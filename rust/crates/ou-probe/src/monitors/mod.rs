@@ -1,33 +1,45 @@
 //! Unified monitor execution engines for `ou-probe`.
 
 pub mod custom_code;
-pub mod database;
+pub(crate) mod database;
 pub mod dns_domain;
+pub(crate) mod dns_monitor;
+pub(crate) mod icmp_capability;
 pub mod network;
+pub(crate) mod online_check;
+pub(crate) mod ping;
 pub mod snmp;
+pub(crate) mod sql;
 pub mod ssl;
 pub mod status_page;
+pub(crate) mod step_limits;
 pub mod synthetic;
 pub mod totp;
 pub mod website_api;
 
 use crate::config::ProbeConfig;
 use crate::monitors::custom_code::{execute_custom_code, CustomCodeOptions};
-use crate::monitors::database::{
-    postgres_health_groups, run_database_health_monitor, run_sql_monitor, DatabaseEngine,
-    DefaultSqlExecutor, SqlMonitorRequest,
-};
+use crate::monitors::database::{execute_database_monitor, CounterHistory, DatabaseMonitorConfig};
 use crate::monitors::dns_domain::{
-    check_dns, check_dnssec, is_valid_domain, normalize_domain, query_rdap_url, system_dns_server,
-    DNS_PORT,
+    check_dnssec, is_valid_domain, normalize_domain, query_rdap_url, system_dns_servers, DNS_PORT,
 };
+use crate::monitors::dns_monitor::{
+    dnssec_server, query_dns, DnsCheck, DnsQuestion, DEFAULT_DNS_RETRIES, DNSSEC_FALLBACK_SERVER,
+};
+use crate::monitors::icmp_capability::IcmpCapability;
 use crate::monitors::network::{
-    check_ntp, check_ping, check_port, HostResolver, NetworkPathMonitor, SystemResolver,
-    PING_FALLBACK_PORT,
+    check_ntp, check_port, HostResolver, NetworkPathMonitor, SystemResolver,
 };
-use crate::monitors::snmp::{poll_snmp_get, SnmpVersion};
+use crate::monitors::online_check::OnlineCheck;
+use crate::monitors::ping::{ping, PingCheck, PingProgram, PingTarget};
+use crate::monitors::sql::js_truthy;
+use crate::monitors::sql::query::{execute_sql_query, SqlQueryConfig};
 use crate::monitors::ssl::check_ssl;
 use crate::monitors::status_page::{check_external_status_page, ExternalStatusPageConfig};
+use crate::monitors::step_limits::{
+    resolve_retry_count, resolve_timeout, DEFAULT_REQUEST_TIMEOUT_MS, LOOKUP_REQUEST_TIMEOUT_MS,
+    SHORT_REQUEST_TIMEOUT_MS,
+};
 use crate::monitors::synthetic::{BrowserRunnerClient, BrowserRunnerEndpoint};
 use crate::monitors::totp::{TotpAlgorithm, TotpSecretSpec};
 use crate::monitors::website_api::{
@@ -36,7 +48,7 @@ use crate::monitors::website_api::{
 use crate::wire::{
     BrowserType, DnsMonitorResponse, DnsRecordType, DnssecMonitorResponse, DomainLookupMethod,
     DomainMonitorResponse, ExternalStatusPageProviderType, ProbeMonitorResponse, ScreenSizeType,
-    SnmpMonitorResponse, TaggedDestination, TaggedPort,
+    TaggedDestination, TaggedPort,
 };
 use chrono::Utc;
 use http::Method;
@@ -61,7 +73,6 @@ const RESOLV_CONF_PATH: &str = "/etc/resolv.conf";
 #[derive(Debug, Clone)]
 pub struct MonitorExecutor {
     ssrf_policy: SsrfPolicy,
-    default_timeout: Duration,
     custom_code_timeout: Duration,
     synthetic_timeout: Duration,
     retry_limit: u32,
@@ -69,7 +80,18 @@ pub struct MonitorExecutor {
     path_monitor: NetworkPathMonitor,
     rdap_base_url: String,
     resolv_conf_path: PathBuf,
+    /// Whom a DNS step without a server asks whether its answer is DNSSEC-validated.
+    dnssec_fallback_server: SocketAddr,
     host_resolver: Arc<dyn HostResolver>,
+    /// Asked before a failed check is reported: a probe that is itself offline reports
+    /// nothing.
+    online_check: OnlineCheck,
+    /// Each Database monitor's counters at its last check, for the next check's ratios.
+    database_counters: CounterHistory,
+    /// What Ping and IP checks ping with.
+    ping_program: PingProgram,
+    /// Whether they can ping, or connect to their destination's port 80 instead.
+    icmp: IcmpCapability,
 }
 
 impl MonitorExecutor {
@@ -84,9 +106,9 @@ impl MonitorExecutor {
             .browser_runner_url
             .as_deref()
             .and_then(|raw| BrowserRunnerEndpoint::parse(raw).ok());
+        let online_check = OnlineCheck::new(config.billing_enabled, ssrf_policy.clone());
         Self {
             ssrf_policy,
-            default_timeout: Duration::from_millis(config.monitor_check_timeout_ms),
             custom_code_timeout: Duration::from_millis(config.custom_code_script_timeout_ms),
             synthetic_timeout: Duration::from_millis(config.synthetic_script_timeout_ms),
             retry_limit: config.monitor_retry_limit,
@@ -98,8 +120,24 @@ impl MonitorExecutor {
             path_monitor: NetworkPathMonitor::new(config.max_concurrent_traceroutes),
             rdap_base_url: DEFAULT_RDAP_BASE_URL.to_string(),
             resolv_conf_path: PathBuf::from(RESOLV_CONF_PATH),
+            dnssec_fallback_server: DNSSEC_FALLBACK_SERVER,
             host_resolver: Arc::new(SystemResolver),
+            online_check,
+            database_counters: CounterHistory::default(),
+            ping_program: PingProgram::default(),
+            icmp: IcmpCapability::default(),
         }
+    }
+
+    /// Decides whether this probe pings its Ping and IP monitors or connects to their port 80
+    /// instead, then checks again every `recheck_interval` while it does not ping
+    /// (`Register.reportIfOffline`, `ProbeCapabilityCheck.startPeriodicRecheck`). Runs until
+    /// dropped.
+    pub fn watch_icmp_capability(
+        &self,
+        recheck_interval: Duration,
+    ) -> impl std::future::Future<Output = ()> + '_ {
+        self.icmp.watch(&self.online_check, recheck_interval)
     }
 
     /// Overrides the `SsrfPolicy` (useful in loopback integration tests).
@@ -122,15 +160,45 @@ impl MonitorExecutor {
         self
     }
 
-    /// Looks up the names of DNS, DNSSEC and SNMP servers with `resolver` (a fake in tests).
+    /// Asks `server` whether a DNS step's answer is DNSSEC-validated when the step names no
+    /// server (a local fake in tests).
+    #[cfg(test)]
+    pub(crate) fn with_dnssec_fallback_server(mut self, server: SocketAddr) -> Self {
+        self.dnssec_fallback_server = server;
+        self
+    }
+
+    /// Looks up the names of DNS and DNSSEC servers with `resolver` (a fake in tests).
     #[cfg(test)]
     pub(crate) fn with_host_resolver(mut self, resolver: impl HostResolver + 'static) -> Self {
         self.host_resolver = Arc::new(resolver);
         self
     }
 
+    /// Asks `check` whether this probe is online (one asking local fakes in tests).
+    #[cfg(test)]
+    pub(crate) fn with_online_check(mut self, check: OnlineCheck) -> Self {
+        self.online_check = check;
+        self
+    }
+
+    /// Pings with `program` (fake scripts in tests).
+    #[cfg(test)]
+    pub(crate) fn with_ping_program(mut self, program: PingProgram) -> Self {
+        self.ping_program = program;
+        self
+    }
+
+    /// Learns whether this probe pings from `icmp` (one looking at fakes in tests).
+    #[cfg(test)]
+    pub(crate) fn with_icmp_capability(mut self, icmp: IcmpCapability) -> Self {
+        self.icmp = icmp;
+        self
+    }
+
     /// Executes all steps in a monitor wire JSON payload returned by `/monitor/list`
-    /// or `/monitor-test/list` and produces one `ProbeMonitorResponse` per step.
+    /// or `/monitor-test/list` and produces one `ProbeMonitorResponse` per step that reports
+    /// one.
     pub async fn execute_monitor_json(
         &self,
         monitor: &Value,
@@ -165,12 +233,13 @@ impl MonitorExecutor {
                 step_val,
             ))
             .await;
-            results.push(resp);
+            results.extend(resp);
         }
         results
     }
 
-    /// Executes a single monitor step and populates the exact `ProbeMonitorResponse`.
+    /// Executes a single monitor step and populates the exact `ProbeMonitorResponse`, or
+    /// reports nothing (`None`) when the check failed because this probe itself is offline.
     pub async fn execute_step(
         &self,
         monitor_type: &str,
@@ -179,10 +248,14 @@ impl MonitorExecutor {
         step_id: &str,
         probe_id: &str,
         step: &Value,
-    ) -> ProbeMonitorResponse {
+    ) -> Option<ProbeMonitorResponse> {
         let mut resp = ProbeMonitorResponse::new(project_id, monitor_id, step_id, probe_id);
         resp.monitored_at = Utc::now();
         let totp_secrets = parse_totp_secrets(step.get("totpSecrets"));
+        // Monitor.ts: what the step sets for an attempt's time and the retries after a
+        // failed one, else 60 seconds and the probe's PROBE_MONITOR_RETRY_LIMIT.
+        let request_timeout = resolve_timeout(step, None, DEFAULT_REQUEST_TIMEOUT_MS);
+        let retries = resolve_retry_count(step, None, self.retry_limit, self.retry_limit);
 
         match monitor_type {
             "Website" => {
@@ -194,8 +267,8 @@ impl MonitorExecutor {
                 resp.monitor_destination = Some(TaggedDestination::Url(dest.clone()));
                 let mut cfg =
                     HttpMonitorRequestConfig::website(dest, use_head, self.ssrf_policy.clone());
-                cfg.timeout = self.default_timeout;
-                cfg.retries = self.retry_limit;
+                cfg.timeout = request_timeout;
+                cfg.retries = retries;
                 cfg.totp_secrets = totp_secrets;
                 let out = execute_http_monitor(&cfg).await;
                 apply_http_outcome(&mut resp, out);
@@ -222,8 +295,8 @@ impl MonitorExecutor {
                     body,
                     self.ssrf_policy.clone(),
                 );
-                cfg.timeout = self.default_timeout;
-                cfg.retries = self.retry_limit;
+                cfg.timeout = request_timeout;
+                cfg.retries = retries;
                 cfg.totp_secrets = totp_secrets;
                 let out = execute_http_monitor(&cfg).await;
                 apply_http_outcome(&mut resp, out);
@@ -233,7 +306,7 @@ impl MonitorExecutor {
                 let port = extract_port(step.get("monitorDestinationPort")).unwrap_or(80);
                 resp.monitor_destination = Some(destination_for_host(&host));
                 resp.monitor_destination_port = Some(TaggedPort(port));
-                let out = check_port(&host, port, self.default_timeout, self.retry_limit).await;
+                let out = check_port(&host, port, request_timeout, retries).await;
                 resp.is_online = Some(out.is_online);
                 resp.is_timeout = Some(out.is_timeout);
                 resp.response_time_in_ms = out.response_time_in_ms;
@@ -251,23 +324,58 @@ impl MonitorExecutor {
                 }
             }
             "Ping" | "IP" => {
-                let host = extract_wrapped_str(step.get("monitorDestination")).unwrap_or_default();
-                resp.monitor_destination = Some(destination_for_host(&host));
-                let out =
-                    check_ping(&host, 3, self.default_timeout, true, PING_FALLBACK_PORT).await;
-                resp.is_online = Some(out.is_online);
-                resp.is_timeout = Some(out.is_timeout);
-                resp.response_time_in_ms = out.response_time_in_ms;
-                resp.failure_cause = out.failure_cause;
-                resp.ping_response = out.ping_response;
-                resp.ping_fallback = out.ping_fallback;
-                resp.port_timings = out.port_timings;
+                // A step without a destination reports nothing of its own (Monitor.ts).
+                let Some((destination, host)) = ping_destination(step.get("monitorDestination"))
+                else {
+                    return Some(resp);
+                };
+                let Some(target) = PingTarget::new(&host) else {
+                    // PingMonitor.getPingTarget threw, and the step's check failed with it.
+                    resp.is_online = Some(false);
+                    resp.failure_cause = "Ping target has no hostname".to_string();
+                    return Some(resp);
+                };
+                resp.monitor_destination = Some(destination);
+                // Ping and IP wait 5 seconds for a reply unless the step sets otherwise, and the
+                // connection to port 80 that stands in for them waits as long.
+                let ping_timeout = resolve_timeout(step, None, SHORT_REQUEST_TIMEOUT_MS);
+                if self.icmp.is_fallback_active() {
+                    let port = self.icmp.fallback_port();
+                    let out = check_port(target.address(), port, ping_timeout, retries).await;
+                    resp.is_online = Some(out.is_online);
+                    resp.is_timeout = Some(out.is_timeout);
+                    resp.response_time_in_ms = out.response_time_in_ms;
+                    resp.failure_cause = out.failure_cause;
+                    resp.probe_attempts = Some(out.probe_attempts);
+                    resp.total_attempts = Some(out.total_attempts);
+                    resp.port_timings = out.port_timings;
+                    resp.request_failed_details = out.request_failed_details;
+                    // Says it was a TCP connection to port 80, and why.
+                    resp.ping_fallback = Some(self.icmp.ping_fallback());
+                } else {
+                    let check = PingCheck {
+                        program: &self.ping_program,
+                        timeout: ping_timeout,
+                        retries,
+                        monitor_id: Some(monitor_id),
+                        online_check: Some(&self.online_check),
+                    };
+                    let out = ping(&target, check).await?;
+                    resp.is_online = Some(out.is_online);
+                    resp.is_timeout = out.is_timeout;
+                    resp.response_time_in_ms = out.response_time_in_ms;
+                    resp.failure_cause = out.failure_cause;
+                    resp.total_attempts =
+                        Some(u32::try_from(out.probe_attempts.len()).unwrap_or(u32::MAX));
+                    resp.probe_attempts = Some(out.probe_attempts);
+                    resp.ping_response = out.ping_response;
+                }
             }
             "SSL Certificate" => {
                 let dest = extract_wrapped_str(step.get("monitorDestination")).unwrap_or_default();
                 let (host, port) = parse_host_port(&dest, 443);
                 resp.monitor_destination = Some(TaggedDestination::Url(dest));
-                match check_ssl(&host, port, self.default_timeout, &[]).await {
+                match check_ssl(&host, port, request_timeout, &[]).await {
                     Ok(ssl_res) => {
                         resp.is_online = Some(true);
                         resp.response_time_in_ms = ssl_res.response_time_in_ms;
@@ -280,11 +388,20 @@ impl MonitorExecutor {
                 }
             }
             "DNS" => {
-                let cfg = step.get("dnsMonitor").unwrap_or(step);
+                // A step without a DNS configuration or a name to ask about is refused
+                // (Monitor.ts).
+                let Some(cfg) = step.get("dnsMonitor").filter(|cfg| js_truthy(Some(cfg))) else {
+                    resp.failure_cause = "DNS configuration not specified".to_string();
+                    return Some(resp);
+                };
                 let query_name = cfg
                     .get("queryName")
                     .and_then(Value::as_str)
                     .unwrap_or_default();
+                if query_name.is_empty() {
+                    resp.failure_cause = "DNS query name (domain) not specified".to_string();
+                    return Some(resp);
+                }
                 let record_type = cfg
                     .get("recordType")
                     .and_then(Value::as_str)
@@ -298,6 +415,14 @@ impl MonitorExecutor {
                     .unwrap_or_default()
                     .trim();
                 let port = cfg.get("port").and_then(Value::as_u64).unwrap_or(53) as u16;
+                let dns_timeout =
+                    resolve_timeout(step, cfg.get("timeout"), SHORT_REQUEST_TIMEOUT_MS);
+                let dns_retries = resolve_retry_count(
+                    step,
+                    cfg.get("retries"),
+                    self.retry_limit,
+                    DEFAULT_DNS_RETRIES,
+                );
                 // Without a server the TS probe's `dns.Resolver` keeps the system's
                 // nameservers (and their ports): the dashboard saves a blank `hostname`.
                 // A server named by host name differs on purpose: the TS probe handed it to
@@ -305,14 +430,38 @@ impl MonitorExecutor {
                 // failed with "Invalid IP address: <name>", saying nothing of the server. The
                 // dashboard's field is free text, so the name is looked up and its first
                 // address asked instead.
-                let server = if resolver_str.is_empty() {
-                    Ok(system_dns_server(&self.resolv_conf_path).await)
+                // Without a server, the system's nameservers are asked, each in turn.
+                let servers = if resolver_str.is_empty() {
+                    Ok(system_dns_servers(&self.resolv_conf_path).await)
                 } else {
-                    self.resolve_server_addr(resolver_str, port).await
+                    self.resolve_server_addr(resolver_str, port, dns_timeout)
+                        .await
+                        .map(|addr| vec![addr])
                 };
-                let dns_res = match server {
-                    Ok(addr) => {
-                        check_dns(addr, query_name, record_type, self.default_timeout).await
+                let question = DnsQuestion {
+                    name: query_name,
+                    record_type,
+                };
+                let dns_res = match servers {
+                    Ok(servers) => {
+                        let named = servers
+                            .first()
+                            .filter(|_| !resolver_str.is_empty())
+                            .map(|addr| (resolver_str, *addr));
+                        let check = DnsCheck {
+                            servers: &servers,
+                            timeout: dns_timeout,
+                            retries: dns_retries,
+                            monitor_id,
+                            online_check: &self.online_check,
+                            dnssec_server: dnssec_server(
+                                step,
+                                question,
+                                named,
+                                self.dnssec_fallback_server,
+                            ),
+                        };
+                        query_dns(question, check).await?
                     }
                     Err(failure) => DnsMonitorResponse {
                         failure_cause: failure.cause("DNS server", resolver_str),
@@ -321,8 +470,11 @@ impl MonitorExecutor {
                     },
                 };
                 resp.is_online = Some(dns_res.is_online);
+                resp.is_timeout = dns_res.is_timeout;
                 resp.response_time_in_ms = Some(dns_res.response_time_in_ms);
                 resp.failure_cause = dns_res.failure_cause.clone();
+                resp.probe_attempts = dns_res.probe_attempts.clone();
+                resp.total_attempts = dns_res.total_attempts;
                 resp.dns_response = Some(dns_res);
             }
             "DNSSEC" => {
@@ -331,8 +483,10 @@ impl MonitorExecutor {
                     .get("domainName")
                     .and_then(Value::as_str)
                     .unwrap_or_default();
-                let sec_res = match self.resolve_dnssec_resolvers(cfg).await {
-                    Ok(resolvers) => check_dnssec(domain, &resolvers, self.default_timeout).await,
+                let dnssec_timeout =
+                    resolve_timeout(step, cfg.get("timeout"), LOOKUP_REQUEST_TIMEOUT_MS);
+                let sec_res = match self.resolve_dnssec_resolvers(cfg, dnssec_timeout).await {
+                    Ok(resolvers) => check_dnssec(domain, &resolvers, dnssec_timeout).await,
                     Err((failure_cause, is_timeout)) => DnssecMonitorResponse {
                         failure_cause,
                         domain_name: domain.to_string(),
@@ -376,7 +530,9 @@ impl MonitorExecutor {
                     resp.domain_response = Some(dom_res);
                 } else {
                     let rdap_url = format!("{}{domain}", self.rdap_base_url);
-                    match query_rdap_url(&domain, &rdap_url, self.default_timeout).await {
+                    let domain_timeout =
+                        resolve_timeout(step, cfg.get("timeout"), LOOKUP_REQUEST_TIMEOUT_MS);
+                    match query_rdap_url(&domain, &rdap_url, domain_timeout).await {
                         Ok(dom_res) => {
                             resp.is_online = Some(dom_res.is_online);
                             resp.response_time_in_ms = Some(dom_res.response_time_in_ms);
@@ -397,7 +553,7 @@ impl MonitorExecutor {
                 else {
                     resp.is_online = Some(false);
                     resp.failure_cause = "NTP server is not specified.".to_string();
-                    return resp;
+                    return Some(resp);
                 };
                 let (host, port) = ntp_target(
                     &destination,
@@ -405,7 +561,8 @@ impl MonitorExecutor {
                 );
                 resp.monitor_destination = Some(destination_for_host(&destination));
                 resp.monitor_destination_port = Some(TaggedPort(port));
-                let ntp_res = check_ntp(&host, port, self.default_timeout).await;
+                let ntp_timeout = resolve_timeout(step, None, SHORT_REQUEST_TIMEOUT_MS);
+                let ntp_res = check_ntp(&host, port, ntp_timeout).await;
                 resp.is_online = Some(ntp_res.is_online);
                 resp.response_time_in_ms = Some(ntp_res.response_time_in_ms);
                 resp.failure_cause = ntp_res.failure_cause.clone();
@@ -442,7 +599,7 @@ impl MonitorExecutor {
                         .and_then(Value::as_str)
                         .map(ToString::to_string),
                     component_names,
-                    timeout: self.default_timeout,
+                    timeout: resolve_timeout(step, cfg.get("timeout"), LOOKUP_REQUEST_TIMEOUT_MS),
                     ssrf_policy: self.ssrf_policy.clone(),
                 })
                 .await;
@@ -451,119 +608,60 @@ impl MonitorExecutor {
                 resp.failure_cause = sp_res.failure_cause.clone();
                 resp.external_status_page_response = Some(sp_res);
             }
-            "SQL" => {
-                let cfg = step.get("sqlMonitor").unwrap_or(step);
-                let engine = cfg
-                    .get("engine")
-                    .and_then(Value::as_str)
-                    .and_then(DatabaseEngine::parse)
-                    .unwrap_or(DatabaseEngine::Postgres);
-                let sql_res = run_sql_monitor(
-                    &SqlMonitorRequest {
-                        engine,
-                        connection_string: cfg
-                            .get("connectionString")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default()
-                            .to_string(),
-                        query: cfg
-                            .get("query")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default()
-                            .to_string(),
-                        max_rows: cfg.get("maxRows").and_then(Value::as_u64).unwrap_or(100)
-                            as usize,
-                        timeout: self.default_timeout,
-                        enforce_read_only: true,
-                    },
-                    &DefaultSqlExecutor,
-                )
-                .await;
+            "SQL Query" => {
+                // Monitor.ts: the step must hold a SQL configuration, a host and a query.
+                let Some(cfg) = step.get("sqlMonitor").filter(|cfg| js_truthy(Some(cfg))) else {
+                    resp.failure_cause = "SQL monitor configuration not specified".to_string();
+                    return Some(resp);
+                };
+                let config = SqlQueryConfig::from_json(cfg);
+                if config.connection.host.is_empty() {
+                    resp.failure_cause = "Database host not specified".to_string();
+                    return Some(resp);
+                }
+                if config.query.is_empty() {
+                    resp.failure_cause = "SQL query not specified".to_string();
+                    return Some(resp);
+                }
+                let sql_res =
+                    execute_sql_query(&config, retries, &self.online_check, monitor_id).await?;
                 resp.is_online = Some(sql_res.is_online);
+                resp.is_timeout = sql_res.is_timeout;
                 resp.response_time_in_ms = Some(sql_res.response_time_in_ms);
                 resp.failure_cause = sql_res.failure_cause.clone();
+                resp.probe_attempts = sql_res.probe_attempts.clone();
+                resp.total_attempts = sql_res.total_attempts;
                 resp.sql_query_monitor_response = Some(sql_res);
             }
             "Database" => {
-                let cfg = step.get("databaseMonitor").unwrap_or(step);
-                let engine = cfg
-                    .get("engine")
-                    .and_then(Value::as_str)
-                    .and_then(DatabaseEngine::parse)
-                    .unwrap_or(DatabaseEngine::Postgres);
-                let conn_str = cfg
-                    .get("connectionString")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                let groups = postgres_health_groups();
-                let db_res = run_database_health_monitor(
-                    engine,
-                    conn_str,
-                    &groups,
-                    self.default_timeout,
-                    &DefaultSqlExecutor,
+                // Monitor.ts: the step must hold a database configuration and a host.
+                let Some(cfg) = step
+                    .get("databaseMonitor")
+                    .filter(|cfg| js_truthy(Some(cfg)))
+                else {
+                    resp.failure_cause = "Database monitor configuration not specified".to_string();
+                    return Some(resp);
+                };
+                let config = DatabaseMonitorConfig::from_json(cfg);
+                if config.connection.host.is_empty() {
+                    resp.failure_cause = "Database host not specified".to_string();
+                    return Some(resp);
+                }
+                let db_res = execute_database_monitor(
+                    &config,
+                    retries,
+                    &self.online_check,
+                    &self.database_counters,
+                    monitor_id,
                 )
-                .await;
+                .await?;
                 resp.is_online = Some(db_res.is_online);
+                resp.is_timeout = db_res.is_timeout;
                 resp.response_time_in_ms = Some(db_res.response_time_in_ms);
                 resp.failure_cause = db_res.failure_cause.clone();
+                resp.probe_attempts = db_res.probe_attempts.clone();
+                resp.total_attempts = db_res.total_attempts;
                 resp.database_monitor_response = Some(db_res);
-            }
-            "SNMP" => {
-                let cfg = step.get("snmpMonitor").unwrap_or(step);
-                // Monitor.ts: `if (!snmpConfig.hostname)`, before anything is polled.
-                let Some(host) = cfg
-                    .get("hostname")
-                    .and_then(Value::as_str)
-                    .filter(|host| !host.is_empty())
-                else {
-                    resp.failure_cause = "SNMP hostname not specified".to_string();
-                    return resp;
-                };
-                let port = cfg.get("port").and_then(Value::as_u64).unwrap_or(161) as u16;
-                let community = cfg
-                    .get("community")
-                    .and_then(Value::as_str)
-                    .unwrap_or("public");
-                let oids: Vec<String> = cfg
-                    .get("oids")
-                    .and_then(Value::as_array)
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(|o| {
-                                o.as_str()
-                                    .or_else(|| o.get("oid").and_then(Value::as_str))
-                                    .map(ToString::to_string)
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                // net-snmp's default udp4 transport, which the TS probe keeps for names,
-                // resolves A records only; an IPv6 literal goes over udp6.
-                let snmp_res = match self
-                    .resolve_server_addr_where(host, port, SocketAddr::is_ipv4)
-                    .await
-                {
-                    Ok(target) => {
-                        poll_snmp_get(
-                            target,
-                            SnmpVersion::V2c,
-                            community,
-                            &oids,
-                            self.default_timeout,
-                        )
-                        .await
-                    }
-                    Err(failure) => SnmpMonitorResponse {
-                        failure_cause: failure.cause("SNMP host", host),
-                        is_timeout: Some(failure.is_timeout()),
-                        ..SnmpMonitorResponse::default()
-                    },
-                };
-                resp.is_online = Some(snmp_res.is_online);
-                resp.response_time_in_ms = Some(snmp_res.response_time_in_ms);
-                resp.failure_cause = snmp_res.failure_cause.clone();
-                resp.snmp_response = Some(snmp_res);
             }
             "Custom JavaScript Code" => {
                 let script = step
@@ -630,7 +728,7 @@ impl MonitorExecutor {
                 resp.failure_cause = format!("unsupported monitor type '{other}'");
             }
         }
-        resp
+        Some(resp)
     }
 }
 
@@ -663,33 +761,24 @@ impl ServerLookupFailure {
 type ResolverFailure = (String, Option<bool>);
 
 impl MonitorExecutor {
-    /// Resolves a configured server (an IP address, or a hostname looked up within the
-    /// check timeout) to the first socket address to query.
+    /// Resolves a configured server (an IP address, or a hostname looked up within
+    /// `timeout`, the check's) to the first socket address to query.
     async fn resolve_server_addr(
         &self,
         host: &str,
         port: u16,
-    ) -> Result<SocketAddr, ServerLookupFailure> {
-        self.resolve_server_addr_where(host, port, |_| true).await
-    }
-
-    /// [`Self::resolve_server_addr`], taking a name's first address that is `usable`.
-    async fn resolve_server_addr_where(
-        &self,
-        host: &str,
-        port: u16,
-        usable: fn(&SocketAddr) -> bool,
+        timeout: Duration,
     ) -> Result<SocketAddr, ServerLookupFailure> {
         if let Ok(ip) = host.parse::<IpAddr>() {
             return Ok(SocketAddr::new(ip, port));
         }
         let lookup = self.host_resolver.lookup(host, port);
-        let addrs = tokio::time::timeout(self.default_timeout, lookup)
+        let addrs = tokio::time::timeout(timeout, lookup)
             .await
             .map_err(|_| ServerLookupFailure::TimedOut)?;
         addrs
             .ok()
-            .and_then(|addrs| addrs.into_iter().find(usable))
+            .and_then(|addrs| addrs.into_iter().next())
             .ok_or(ServerLookupFailure::Unresolved)
     }
 
@@ -698,13 +787,14 @@ impl MonitorExecutor {
     async fn resolve_dnssec_resolvers(
         &self,
         cfg: &Value,
+        timeout: Duration,
     ) -> Result<Vec<SocketAddr>, ResolverFailure> {
         let mut resolvers = Vec::new();
         for entry in dnssec_resolver_entries(cfg) {
             let addr = match entry.parse::<SocketAddr>() {
                 Ok(addr) => addr,
                 Err(_) if is_resolver_host(entry) => self
-                    .resolve_server_addr(entry, DNS_PORT)
+                    .resolve_server_addr(entry, DNS_PORT, timeout)
                     .await
                     .map_err(|failure| {
                         let cause = failure.cause("DNSSEC resolver", entry);
@@ -832,6 +922,26 @@ fn parse_totp_secrets(val: Option<&Value>) -> BTreeMap<String, TotpSecretSpec> {
     out
 }
 
+/// A Ping or IP step's destination as reported, and the host it pings
+/// (`MonitorStep.fromJSON`, `PingMonitor.getPingTarget`): a URL's host, a host name's or an
+/// address's value as written. `None` for a destination of no such type.
+fn ping_destination(value: Option<&Value>) -> Option<(TaggedDestination, String)> {
+    let value = value?;
+    let text = value.get("value").and_then(Value::as_str)?.to_string();
+    match value.get("_type").and_then(Value::as_str)? {
+        "URL" => {
+            let host = url::Url::parse(text.trim())
+                .ok()
+                .and_then(|url| url.host_str().map(ToString::to_string))
+                .unwrap_or_default();
+            Some((TaggedDestination::Url(text), host))
+        }
+        "Hostname" => Some((TaggedDestination::Hostname(text.clone()), text)),
+        "IP" => Some((TaggedDestination::Ip(text.clone()), text)),
+        _ => None,
+    }
+}
+
 fn destination_for_host(host: &str) -> TaggedDestination {
     if host.parse::<IpAddr>().is_ok() {
         TaggedDestination::Ip(host.to_string())
@@ -900,7 +1010,11 @@ fn parse_host_port(dest: &str, default_port: u16) -> (String, u16) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{joined, loopback_ssrf_policy, serve, FakeResolver};
+    use crate::test_support::{
+        dns_reply, fake_ping, joined, loopback_ssrf_policy, serve, FakeDns, FakeResolver,
+        DNS_FLAG_AD, PING_ANSWERED, PING_UNANSWERED,
+    };
+    use crate::wire::PingFallbackCause;
     use axum::body::Bytes;
     use axum::http::{HeaderMap, Method as AxumMethod};
     use axum::routing::{any, get, post};
@@ -940,9 +1054,19 @@ mod tests {
         exec: &MonitorExecutor,
         monitor_type: &str,
         step: Value,
-    ) -> ProbeMonitorResponse {
-        Box::pin(exec.execute_step(monitor_type, "proj-1", "mon-1", "step-1", "probe-1", &step))
+    ) -> Result<ProbeMonitorResponse, Box<dyn std::error::Error>> {
+        Ok(
+            Box::pin(exec.execute_step(
+                monitor_type,
+                "proj-1",
+                "mon-1",
+                "step-1",
+                "probe-1",
+                &step,
+            ))
             .await
+            .ok_or("the check reported nothing")?,
+        )
     }
 
     /// Echoes `queries` DNS queries back as NOERROR responses without answers.
@@ -975,29 +1099,6 @@ mod tests {
         let now = network::NtpPacket::unix_ms_to_ntp_timestamp(Utc::now().timestamp_millis());
         reply[32..40].copy_from_slice(&now);
         reply[40..48].copy_from_slice(&now);
-        socket.send_to(&reply, peer).await?;
-        Ok(())
-    }
-
-    /// Answers one SNMP GET with `sysDescr.0 = "OK"`.
-    async fn answer_snmp_get(
-        socket: UdpSocket,
-    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        let mut buf = [0u8; 2048];
-        let (n, peer) = socket.recv_from(&mut buf).await?;
-        let request = snmp::decode_snmp_message(&buf[..n])?;
-        let reply = snmp::encode_snmp_v1_v2c_message(
-            SnmpVersion::V2c,
-            "public",
-            snmp::PDU_GET_RESPONSE,
-            request.request_id,
-            0,
-            0,
-            &[snmp::SnmpVarbind {
-                oid: "1.3.6.1.2.1.1.1.0".to_string(),
-                value: snmp::SnmpValue::OctetString(b"OK".to_vec()),
-            }],
-        )?;
         socket.send_to(&reply, peer).await?;
         Ok(())
     }
@@ -1157,7 +1258,7 @@ mod tests {
                     "requestType": request_type
                 }),
             )
-            .await;
+            .await?;
             assert_eq!(res.is_online, Some(true), "{request_type}");
             assert_eq!(res.response_code, Some(200), "{request_type}");
             assert!(res.response_headers.is_some(), "{request_type}");
@@ -1172,11 +1273,42 @@ mod tests {
             "Website",
             json!({ "monitorDestination": "http://127.0.0.1:1/" }),
         )
-        .await;
+        .await?;
         assert_eq!(res.is_online, Some(false));
         assert_eq!(res.response_code, None);
         assert_eq!(res.response_headers, None);
         assert!(!res.failure_cause.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_step_sets_its_own_attempt_time_and_retries() -> TestResult {
+        // A server that takes connections and never answers them.
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let silent = tokio::spawn(async move {
+            let mut held = Vec::new();
+            loop {
+                held.push(listener.accept().await);
+            }
+        });
+        let started = std::time::Instant::now();
+        let res = run_step(
+            &executor()?,
+            "Website",
+            json!({
+                "monitorDestination": format!("http://{addr}/"),
+                "requestTimeoutInMs": 200,
+                "retryCount": 1,
+            }),
+        )
+        .await?;
+        silent.abort();
+        assert_eq!(res.is_online, Some(false));
+        assert_eq!(res.is_timeout, Some(true));
+        assert_eq!(res.total_attempts, Some(2));
+        // Two attempts of 200 ms, not of the 60 s a step without a timeout waits.
+        assert!(started.elapsed() < Duration::from_secs(10));
         Ok(())
     }
 
@@ -1194,7 +1326,7 @@ mod tests {
                 "totpSecrets": { "OTP": "JBSWY3DPEHPK3PXP" }
             }),
         )
-        .await;
+        .await?;
         assert_eq!(res.is_online, Some(true), "{}", res.failure_cause);
         let echoed = res.response_body.ok_or("missing body")?;
         assert_eq!(echoed["method"], json!("PUT"));
@@ -1225,7 +1357,7 @@ mod tests {
                     "requestBody": body
                 }),
             )
-            .await;
+            .await?;
             let echoed = res.response_body.ok_or("missing body")?;
             assert_eq!(echoed["method"], json!("POST"));
             assert_eq!(echoed["body"], json!(expected));
@@ -1246,7 +1378,7 @@ mod tests {
                 "monitorDestinationPort": { "_type": "Port", "value": addr.port() }
             }),
         )
-        .await;
+        .await?;
         assert_eq!(open.is_online, Some(true));
         assert_eq!(open.monitor_destination_port, Some(TaggedPort(addr.port())));
         assert!(open.network_path_trace.is_none());
@@ -1259,25 +1391,187 @@ mod tests {
                 "monitorDestinationPort": { "_type": "Port", "value": "1" }
             }),
         )
-        .await;
+        .await?;
         assert_eq!(closed.is_online, Some(false));
         assert!(closed.network_path_trace.is_some());
         Ok(())
     }
 
+    /// An executor whose pings run the fake `ping` and `ping6` in `dir`.
+    fn pinging_executor(
+        dir: &std::path::Path,
+    ) -> Result<MonitorExecutor, Box<dyn std::error::Error>> {
+        Ok(executor()?.with_ping_program(PingProgram::in_dir(dir, Duration::from_secs(5))))
+    }
+
     #[tokio::test]
-    async fn ping_step_reports_a_result_for_loopback() -> TestResult {
-        let res = run_step(
-            &executor()?,
-            "Ping",
-            json!({ "monitorDestination": { "_type": "IP", "value": "127.0.0.1" } }),
+    async fn a_ping_step_pings_its_destination_as_the_step_says() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        fake_ping(dir.path(), "ping", PING_ANSWERED, 0)?;
+        fake_ping(dir.path(), "ping6", PING_ANSWERED, 0)?;
+        let exec = pinging_executor(dir.path())?;
+        for (destination, reported) in [
+            (
+                json!({ "_type": "IP", "value": "127.0.0.1" }),
+                TaggedDestination::Ip("127.0.0.1".into()),
+            ),
+            (
+                json!({ "_type": "Hostname", "value": "probe.example" }),
+                TaggedDestination::Hostname("probe.example".into()),
+            ),
+            (
+                json!({ "_type": "URL", "value": "https://[::1]:8443/health" }),
+                TaggedDestination::Url("https://[::1]:8443/health".into()),
+            ),
+        ] {
+            let step = json!({
+                "monitorDestination": destination,
+                "requestTimeoutInMs": 2500,
+                "retryCount": 2,
+            });
+            let res = run_step(&exec, "IP", step).await?;
+            assert_eq!(res.monitor_destination, Some(reported));
+            assert_eq!(res.is_online, Some(true));
+            assert_eq!(res.is_timeout, None);
+            assert_eq!(res.response_time_in_ms, Some(1.0));
+            assert_eq!(res.total_attempts, Some(1));
+            assert_eq!(res.probe_attempts.map(|attempts| attempts.len()), Some(1));
+            assert!(res
+                .ping_response
+                .is_some_and(|stats| stats.packets_received == 5));
+            assert!(res.ping_fallback.is_none());
+        }
+        // Each reply waited for as long as the step says, in whole seconds.
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("ping.args"))?,
+            "-n -W 3 -c 5 -s 56 -i 0.2 127.0.0.1 LANG=C\n-n -W 3 -c 5 -s 56 -i 0.2 probe.example LANG=C\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("ping6.args"))?,
+            "-n -W 3 -c 5 -s 56 -i 0.2 ::1 LANG=C\n"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_ping_step_without_a_destination_pings_nothing() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let exec = pinging_executor(dir.path())?;
+        for step in [
+            json!({}),
+            json!({ "monitorDestination": "127.0.0.1" }),
+            json!({ "monitorDestination": { "_type": "Port", "value": "80" } }),
+            json!({ "monitorDestination": { "_type": "IP", "value": 1 } }),
+        ] {
+            let res = run_step(&exec, "Ping", step).await?;
+            assert_eq!(res.is_online, None);
+            assert_eq!(res.failure_cause, "");
+            assert_eq!(res.monitor_destination, None);
+        }
+        for value in [" ", "https:// /"] {
+            let step = json!({ "monitorDestination": { "_type": "URL", "value": value } });
+            let res = run_step(&exec, "Ping", step).await?;
+            assert_eq!(res.is_online, Some(false));
+            assert_eq!(res.failure_cause, "Ping target has no hostname");
+            assert_eq!(res.monitor_destination, None);
+        }
+        assert!(!dir.path().join("ping.args").exists());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_ping_step_tries_a_silent_host_as_often_as_the_step_says() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        fake_ping(dir.path(), "ping", PING_UNANSWERED, 1)?;
+        let step = json!({
+            "monitorDestination": { "_type": "IP", "value": "192.0.2.1" },
+            "retryCount": 1,
+        });
+        let res = run_step(&pinging_executor(dir.path())?, "Ping", step).await?;
+        assert_eq!(res.is_online, Some(false));
+        assert_eq!(res.is_timeout, Some(false));
+        assert_eq!(
+            res.failure_cause,
+            "Error: Unable to reach host 192.0.2.1. No ICMP echo reply from 192.0.2.1 (5 sent) Monitor ID: mon-1"
+        );
+        assert_eq!(res.total_attempts, Some(2));
+        assert!(res.ping_response.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_ping_step_of_a_probe_that_cannot_ping_connects_to_port_80() -> TestResult {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        let icmp = IcmpCapability::looking_at(Vec::new()).with_fallback_port(port);
+        // A self-hosted probe reaches the sites it needs, so it falls back.
+        icmp.decide_at_start(&OnlineCheck::new(false, SsrfPolicy::default()))
+            .await;
+        let exec = executor()?.with_icmp_capability(icmp);
+        let step = json!({
+            "monitorDestination": { "_type": "Hostname", "value": "127.0.0.1" },
+            "retryCount": 2,
+        });
+        let res = run_step(&exec, "Ping", step).await?;
+        assert_eq!(res.is_online, Some(true), "{}", res.failure_cause);
+        assert_eq!(res.is_timeout, Some(false));
+        assert_eq!(res.total_attempts, Some(1));
+        assert!(res.port_timings.is_some());
+        assert!(res.ping_response.is_none());
+        let fallback = res.ping_fallback.ok_or("no pingFallback")?;
+        assert_eq!(fallback.port, port);
+        assert_eq!(fallback.cause, PingFallbackCause::NoIcmpOnProbe);
+        assert!(fallback
+            .reason
+            .starts_with("ICMP ping binary (/bin/ping) was not found."));
+
+        // A port that refuses: offline, with its attempts and why.
+        drop(listener);
+        let step = json!({
+            "monitorDestination": { "_type": "IP", "value": "127.0.0.1" },
+            "retryCount": 1,
+        });
+        let res = run_step(&exec, "IP", step).await?;
+        assert_eq!(res.is_online, Some(false));
+        assert_eq!(res.total_attempts, Some(2));
+        assert!(res.request_failed_details.is_some());
+        assert!(res.ping_fallback.is_some());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_executor_learns_whether_it_can_ping_and_keeps_watching() -> TestResult {
+        let exec = executor()?.with_icmp_capability(IcmpCapability::looking_at(Vec::new()));
+        // Watching never ends: it is stopped once the probe has decided.
+        let watched = tokio::time::timeout(
+            Duration::from_millis(500),
+            exec.watch_icmp_capability(Duration::from_secs(600)),
         )
         .await;
-        assert!(matches!(
-            res.monitor_destination,
-            Some(TaggedDestination::Ip(_))
-        ));
-        assert!(res.ping_response.is_some() || res.ping_fallback.is_some());
+        assert!(watched.is_err());
+        assert!(exec.icmp.is_fallback_active());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_probe_that_cannot_ping_the_reference_sites_reports_no_ping_result() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        fake_ping(dir.path(), "ping", PING_UNANSWERED, 1)?;
+        let program = PingProgram::in_dir(dir.path(), Duration::from_secs(5));
+        let exec = executor()?
+            .with_ping_program(program.clone())
+            .with_online_check(
+                OnlineCheck::asking(Vec::new()).pinging(vec!["192.0.2.9".into()], program),
+            );
+        let monitor = json!({
+            "_id": "mon-ping",
+            "monitorType": "Ping",
+            "monitorSteps": { "monitorStepsInstanceArray": [
+                { "value": { "id": "step-ping", "retryCount": 0, "monitorDestination": { "_type": "IP", "value": "192.0.2.1" } } },
+            ] },
+        });
+        let results = Box::pin(exec.execute_monitor_json(&monitor, "probe-1")).await;
+        assert!(results.is_empty());
         Ok(())
     }
 
@@ -1289,7 +1583,7 @@ mod tests {
             "SSL Certificate",
             json!({ "monitorDestination": format!("https://127.0.0.1:{}", addr.port()) }),
         )
-        .await;
+        .await?;
         assert_eq!(res.is_online, Some(true), "{}", res.failure_cause);
         let ssl = res.ssl_response.ok_or("missing SSL response")?;
         assert_eq!(ssl.is_self_signed, Some(true));
@@ -1306,7 +1600,7 @@ mod tests {
             "SSL Certificate",
             json!({ "monitorDestination": "https://127.0.0.1:1" }),
         )
-        .await;
+        .await?;
         assert_eq!(res.is_online, Some(false));
         assert!(
             res.failure_cause.contains("127.0.0.1:1"),
@@ -1317,9 +1611,20 @@ mod tests {
         Ok(())
     }
 
+    /// Answers every DNS query with one address, validated (AD) when it asks for DNSSEC (DO).
+    fn answer_with_an_address(query: &[u8]) -> Option<Vec<u8>> {
+        let flags = if query[11] == 1 { DNS_FLAG_AD } else { 0 };
+        Some(dns_reply(query, flags, &[(None, 1, 60, vec![10, 0, 0, 1])]))
+    }
+
+    /// Answers every DNS query that the name does not exist.
+    fn answer_nxdomain(query: &[u8]) -> Option<Vec<u8>> {
+        Some(dns_reply(query, 3, &[]))
+    }
+
     #[tokio::test]
     async fn dns_step_queries_the_configured_resolver() -> TestResult {
-        let resolver = start_dns(1).await?;
+        let server = FakeDns::start(answer_with_an_address).await?;
         let res = run_step(
             &executor()?,
             "DNS",
@@ -1327,71 +1632,188 @@ mod tests {
                 "queryName": "example.com",
                 "recordType": "A",
                 "hostname": "127.0.0.1",
-                "port": resolver.port()
+                "port": server.address.port()
             } }),
         )
-        .await;
+        .await?;
         assert_eq!(res.is_online, Some(true), "{}", res.failure_cause);
-        assert!(res.dns_response.is_some_and(|dns| dns.is_online));
+        assert_eq!(res.is_timeout, None);
+        assert_eq!(res.total_attempts, Some(1));
+        assert!(res
+            .probe_attempts
+            .is_some_and(|attempts| attempts.len() == 1));
+        let dns = res.dns_response.ok_or("missing DNS response")?;
+        assert_eq!(
+            dns.records
+                .iter()
+                .map(|record| record.value.as_str())
+                .collect::<Vec<_>>(),
+            ["10.0.0.1"]
+        );
+        assert_eq!(dns.is_dnssec_valid, None);
         Ok(())
     }
 
     #[tokio::test]
-    async fn dns_step_without_a_server_asks_the_system_nameserver() -> TestResult {
-        let resolver = start_dns(3).await?;
+    async fn dns_step_without_a_server_asks_each_system_nameserver_in_turn() -> TestResult {
+        let silent = FakeDns::start(|_| None).await?;
+        let answering = FakeDns::start(answer_with_an_address).await?;
         let dir = tempfile::tempdir()?;
         let resolv_conf = dir.path().join("resolv.conf");
-        std::fs::write(&resolv_conf, format!("nameserver {resolver}\n"))?;
+        let nameservers = format!(
+            "nameserver {}\nnameserver {}\n",
+            silent.address, answering.address
+        );
+        std::fs::write(&resolv_conf, nameservers)?;
         let exec = executor()?.with_resolv_conf_path(&resolv_conf);
         // The dashboard saves a blank hostname; the step's port only applies to a named server.
         for step in [
-            json!({ "dnsMonitor": { "queryName": "example.com", "hostname": "" } }),
-            json!({ "dnsMonitor": { "queryName": "example.com", "hostname": " ", "port": 9 } }),
-            json!({ "dnsMonitor": { "queryName": "example.com" } }),
+            json!({ "dnsMonitor": { "queryName": "example.com", "hostname": "", "timeout": 250 } }),
+            json!({ "dnsMonitor": { "queryName": "example.com", "hostname": " ", "port": 9, "timeout": 250 } }),
+            json!({ "dnsMonitor": { "queryName": "example.com", "timeout": 250 } }),
         ] {
-            let res = run_step(&exec, "DNS", step.clone()).await;
+            let res = run_step(&exec, "DNS", step.clone()).await?;
             assert_eq!(res.is_online, Some(true), "{step}: {}", res.failure_cause);
         }
+        // The first does not answer within a quarter second, so the second is asked.
+        assert_eq!((silent.queries().len(), answering.queries().len()), (3, 3));
         Ok(())
     }
 
     #[tokio::test]
     async fn dns_step_looks_up_a_named_server() -> TestResult {
-        let resolver = start_dns(1).await?;
-        let exec = executor()?.with_host_resolver(FakeResolver::answering(&[resolver.ip()]));
+        let server = FakeDns::start(answer_with_an_address).await?;
+        let address = server.address;
+        let exec = executor()?.with_host_resolver(FakeResolver::answering(&[address.ip()]));
         let res = run_step(
             &exec,
             "DNS",
-            json!({ "queryName": "example.com", "hostname": "dns.example", "port": resolver.port() }),
+            json!({ "dnsMonitor": { "queryName": "example.com", "hostname": "dns.example", "port": address.port() } }),
         )
-        .await;
+        .await?;
         assert_eq!(res.is_online, Some(true), "{}", res.failure_cause);
         Ok(())
     }
 
     #[tokio::test]
-    async fn dns_and_snmp_steps_report_servers_that_do_not_resolve() -> TestResult {
+    async fn dns_steps_without_a_configuration_or_a_name_are_refused() -> TestResult {
+        let exec = executor()?;
+        for (step, cause) in [
+            (json!({}), "DNS configuration not specified"),
+            (
+                json!({ "dnsMonitor": null }),
+                "DNS configuration not specified",
+            ),
+            (
+                json!({ "dnsMonitor": {} }),
+                "DNS query name (domain) not specified",
+            ),
+            (
+                json!({ "dnsMonitor": { "queryName": "" } }),
+                "DNS query name (domain) not specified",
+            ),
+        ] {
+            let res = run_step(&exec, "DNS", step).await?;
+            assert_eq!(res.is_online, None);
+            assert_eq!(res.failure_cause, cause);
+            assert!(res.dns_response.is_none());
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn dns_steps_retry_as_the_step_else_its_configuration_says() -> TestResult {
+        let server = FakeDns::start(answer_nxdomain).await?;
+        let exec = executor()?;
+        let config = json!({
+            "queryName": "nx.example",
+            "hostname": "127.0.0.1",
+            "port": server.address.port(),
+            "retries": 1,
+        });
+        let res = run_step(&exec, "DNS", json!({ "dnsMonitor": config })).await?;
+        assert_eq!(res.is_online, Some(false));
+        assert_eq!(res.is_timeout, Some(false));
+        assert_eq!(res.failure_cause, "queryA ENOTFOUND nx.example");
+        assert_eq!(res.total_attempts, Some(2));
+        let res = run_step(
+            &exec,
+            "DNS",
+            json!({ "dnsMonitor": config, "retryCount": 0 }),
+        )
+        .await?;
+        assert_eq!(res.total_attempts, Some(1));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn dns_steps_ask_whether_answers_are_validated_when_they_want_to_know() -> TestResult {
+        let server = FakeDns::start(answer_with_an_address).await?;
+        let fallback = FakeDns::start(answer_with_an_address).await?;
+        let dir = tempfile::tempdir()?;
+        let resolv_conf = dir.path().join("resolv.conf");
+        std::fs::write(&resolv_conf, format!("nameserver {}\n", server.address))?;
+        let exec = executor()?
+            .with_resolv_conf_path(&resolv_conf)
+            .with_dnssec_fallback_server(fallback.address);
+        // Without a server of its own, the step asks the validating fallback.
+        let step = json!({ "checkDnssec": true, "dnsMonitor": { "queryName": "example.com" } });
+        let res = run_step(&exec, "DNS", step).await?;
+        assert_eq!(
+            res.dns_response.and_then(|dns| dns.is_dnssec_valid),
+            Some(true)
+        );
+        let step = json!({ "checkDnssec": true, "dnsMonitor": {
+            "queryName": "example.com",
+            "hostname": "127.0.0.1",
+            "port": server.address.port(),
+        } });
+        let res = run_step(&exec, "DNS", step).await?;
+        assert_eq!(
+            res.dns_response.and_then(|dns| dns.is_dnssec_valid),
+            Some(true)
+        );
+        assert_eq!((server.queries().len(), fallback.queries().len()), (3, 1));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_probe_that_is_offline_reports_no_dns_result() -> TestResult {
+        let server = FakeDns::start(answer_nxdomain).await?;
+        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let exec =
+            executor()?.with_online_check(OnlineCheck::asking(vec![format!("http://{closed}/")]));
+        let monitor = json!({
+            "_id": "mon-dns",
+            "monitorType": "DNS",
+            "monitorSteps": { "monitorStepsInstanceArray": [
+                { "value": { "id": "step-dns", "dnsMonitor": {
+                    "queryName": "nx.example",
+                    "hostname": "127.0.0.1",
+                    "port": server.address.port(),
+                } } },
+            ] },
+        });
+        let results = Box::pin(exec.execute_monitor_json(&monitor, "probe-1")).await;
+        assert!(results.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn dns_steps_report_servers_that_do_not_resolve() -> TestResult {
         let exec = executor()?.with_host_resolver(FakeResolver::failing("no such host"));
         let dns = run_step(
             &exec,
             "DNS",
-            json!({ "queryName": "example.com", "hostname": "dns.example" }),
+            json!({ "dnsMonitor": { "queryName": "example.com", "hostname": "dns.example" } }),
         )
-        .await;
+        .await?;
         assert_eq!(dns.is_online, Some(false));
         assert_eq!(
             dns.failure_cause,
             "Could not resolve DNS server 'dns.example'"
         );
         assert_eq!(dns.dns_response.and_then(|d| d.is_timeout), Some(false));
-
-        let snmp = run_step(&exec, "SNMP", json!({ "hostname": "snmp.example" })).await;
-        assert_eq!(snmp.is_online, Some(false));
-        assert_eq!(
-            snmp.failure_cause,
-            "Could not resolve SNMP host 'snmp.example'"
-        );
-        assert_eq!(snmp.snmp_response.and_then(|s| s.is_timeout), Some(false));
         Ok(())
     }
 
@@ -1399,29 +1821,24 @@ mod tests {
     async fn server_name_lookups_give_up_at_the_check_timeout() -> TestResult {
         let exec = executor_with(&[("PROBE_MONITOR_CHECK_TIMEOUT_IN_MS", "1000")])?
             .with_host_resolver(FakeResolver::hanging());
-        let (dns, snmp, dnssec) = tokio::join!(
+        let (dns, dnssec) = tokio::join!(
             run_step(
                 &exec,
                 "DNS",
-                json!({ "queryName": "example.com", "hostname": "dns.example" }),
+                json!({ "dnsMonitor": { "queryName": "example.com", "hostname": "dns.example" } }),
             ),
-            run_step(&exec, "SNMP", json!({ "hostname": "snmp.example" })),
             run_step(
                 &exec,
                 "DNSSEC",
                 json!({ "domainName": "example.com", "resolvers": ["dns.example"] }),
             ),
         );
+        let (dns, dnssec) = (dns?, dnssec?);
         assert_eq!(
             dns.failure_cause,
             "Timed out resolving DNS server 'dns.example'"
         );
         assert_eq!(dns.dns_response.and_then(|d| d.is_timeout), Some(true));
-        assert_eq!(
-            snmp.failure_cause,
-            "Timed out resolving SNMP host 'snmp.example'"
-        );
-        assert_eq!(snmp.snmp_response.and_then(|s| s.is_timeout), Some(true));
         assert_eq!(
             dnssec.failure_cause,
             "Timed out resolving DNSSEC resolver 'dns.example'"
@@ -1442,7 +1859,7 @@ mod tests {
             "DNSSEC",
             json!({ "dnssecMonitor": { "domainName": "example.com", "resolvers": [resolver.to_string()] } }),
         )
-        .await;
+        .await?;
         let dnssec = res.dnssec_response.ok_or("missing DNSSEC response")?;
         assert_eq!(dnssec.domain_name, "example.com");
         assert_eq!(dnssec.resolver_checks.len(), 1);
@@ -1469,7 +1886,7 @@ mod tests {
                 "DNSSEC",
                 json!({ "domainName": "example.com", "resolvers": ["127.0.0.1", entry] }),
             )
-            .await;
+            .await?;
             assert_eq!(res.is_online, Some(false));
             assert_eq!(res.failure_cause, format!("Invalid resolver: {entry}"));
             let dnssec = res.dnssec_response.ok_or("missing DNSSEC response")?;
@@ -1488,7 +1905,7 @@ mod tests {
             "DNSSEC",
             json!({ "domainName": "example.com", "resolvers": ["127.0.0.1", "dns.example"] }),
         )
-        .await;
+        .await?;
         assert_eq!(res.is_online, Some(false));
         assert_eq!(
             res.failure_cause,
@@ -1517,7 +1934,8 @@ mod tests {
             executor()?.with_host_resolver(FakeResolver::answering(&[[192, 0, 2, 53].into()]));
         let cfg = json!({ "resolvers": ["9.9.9.9", "[::1]:5353", "::1", "dns.example"] });
         assert_eq!(
-            exec.resolve_dnssec_resolvers(&cfg).await,
+            exec.resolve_dnssec_resolvers(&cfg, Duration::from_secs(5))
+                .await,
             Ok(vec![
                 "9.9.9.9:53".parse::<SocketAddr>()?,
                 "[::1]:5353".parse()?,
@@ -1547,13 +1965,13 @@ mod tests {
             "Domain",
             json!({ "domainMonitor": { "domainName": "Example.COM." } }),
         )
-        .await;
+        .await?;
         assert_eq!(found.is_online, Some(true), "{}", found.failure_cause);
         let domain = found.domain_response.ok_or("missing domain response")?;
         assert_eq!(domain.domain_name, "example.com");
         assert!(domain.expires_date.is_some());
 
-        let missing = run_step(&exec, "Domain", json!({ "domainName": "missing.org" })).await;
+        let missing = run_step(&exec, "Domain", json!({ "domainName": "missing.org" })).await?;
         assert_eq!(missing.is_online, Some(false));
         assert_eq!(missing.failure_cause, "RDAP returned HTTP 404 Not Found");
         assert!(missing.domain_response.is_none());
@@ -1567,7 +1985,7 @@ mod tests {
             "Domain",
             json!({ "domainMonitor": { "domainName": "not_a_domain" } }),
         )
-        .await;
+        .await?;
         assert_eq!(res.is_online, Some(false));
         assert_eq!(
             res.failure_cause,
@@ -1594,7 +2012,7 @@ mod tests {
                     "monitorDestinationPort": { "_type": "Port", "value": port }
                 })
             };
-            let res = run_step(&executor()?, "NTP", step).await;
+            let res = run_step(&executor()?, "NTP", step).await?;
             joined(server).await??;
             assert_eq!(res.is_online, Some(true), "{}", res.failure_cause);
             assert_eq!(res.monitor_destination_port, Some(TaggedPort(port)));
@@ -1609,7 +2027,7 @@ mod tests {
             json!({}),
             json!({ "monitorDestination": { "_type": "Hostname", "value": " " } }),
         ] {
-            let res = run_step(&executor()?, "NTP", step).await;
+            let res = run_step(&executor()?, "NTP", step).await?;
             assert_eq!(res.is_online, Some(false));
             assert_eq!(res.failure_cause, "NTP server is not specified.");
             assert!(res.ntp_response.is_none());
@@ -1664,7 +2082,7 @@ mod tests {
                 "componentNames": ["API"]
             } }),
         )
-        .await;
+        .await?;
         assert_eq!(res.is_online, Some(true), "{}", res.failure_cause);
         let page = res
             .external_status_page_response
@@ -1675,99 +2093,196 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sql_and_database_steps_fail_cleanly_without_a_server() -> TestResult {
+    async fn sql_query_steps_need_a_configuration_a_host_and_a_query() -> TestResult {
         let exec = executor()?;
-        let sql = run_step(
-            &exec,
-            "SQL",
-            json!({ "sqlMonitor": {
-                "engine": "redis",
-                "connectionString": "redis://127.0.0.1:1",
-                "query": "SELECT 1",
-                "maxRows": 10
-            } }),
-        )
-        .await;
-        assert_eq!(sql.is_online, Some(false));
-        assert!(sql.sql_query_monitor_response.is_some());
-
-        let db = run_step(
-            &exec,
-            "Database",
-            json!({ "databaseMonitor": { "engine": "redis", "connectionString": "redis://127.0.0.1:1" } }),
-        )
-        .await;
-        assert_eq!(db.is_online, Some(false));
-        assert!(db.database_monitor_response.is_some());
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn an_snmp_step_without_a_hostname_polls_nothing() -> TestResult {
-        let exec = executor()?;
-        for cfg in [
-            json!({ "port": 161 }),
-            json!({ "hostname": "", "port": 161 }),
+        for (step, cause) in [
+            (json!({}), "SQL monitor configuration not specified"),
+            (
+                json!({ "sqlMonitor": null }),
+                "SQL monitor configuration not specified",
+            ),
+            (
+                json!({ "sqlMonitor": { "query": "SELECT 1" } }),
+                "Database host not specified",
+            ),
+            (
+                json!({ "sqlMonitor": { "host": "db.internal" } }),
+                "SQL query not specified",
+            ),
         ] {
-            let res = run_step(&exec, "SNMP", json!({ "snmpMonitor": cfg })).await;
-            // What the TypeScript probe reports, without asking any agent.
-            assert_eq!(res.failure_cause, "SNMP hostname not specified", "{cfg}");
+            let res = run_step(&exec, "SQL Query", step).await?;
             assert_eq!(res.is_online, None);
-            assert!(res.snmp_response.is_none());
+            assert_eq!(res.failure_cause, cause);
+            assert!(res.sql_query_monitor_response.is_none());
         }
         Ok(())
     }
 
-    #[tokio::test]
-    async fn snmp_step_polls_the_first_ipv4_address_of_a_name() -> TestResult {
-        let socket = UdpSocket::bind("127.0.0.1:0").await?;
-        let port = socket.local_addr()?.port();
-        let agent = tokio::spawn(answer_snmp_get(socket));
-        let exec = executor()?.with_host_resolver(FakeResolver::answering(&[
-            IpAddr::V6(std::net::Ipv6Addr::LOCALHOST),
-            IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
-        ]));
-        let res = run_step(
-            &exec,
-            "SNMP",
-            json!({ "snmpMonitor": { "hostname": "localhost", "port": port, "oids": ["1.3.6.1.2.1.1.1.0"] } }),
-        )
-        .await;
-        joined(agent).await?.map_err(std::io::Error::other)?;
-        assert_eq!(res.is_online, Some(true), "{}", res.failure_cause);
+    /// A SQL Query step against the database at `addr`.
+    fn sql_query_step(addr: SocketAddr, retry_count: u32) -> Value {
+        json!({
+            "id": "step-sql",
+            "retryCount": retry_count,
+            "sqlMonitor": {
+                "databaseType": "PostgreSQL",
+                "host": addr.ip().to_string(),
+                "port": addr.port(),
+                "databaseName": "app",
+                "username": "monitor",
+                "password": concat!("hun", "ter2"),
+                "query": "SELECT pg_sleep(30)",
+            },
+        })
+    }
 
-        // A name with no IPv4 address is one net-snmp cannot resolve.
-        let exec = executor()?.with_host_resolver(FakeResolver::answering(&[IpAddr::V6(
-            std::net::Ipv6Addr::LOCALHOST,
-        )]));
-        let res = run_step(&exec, "SNMP", json!({ "hostname": "v6only.example" })).await;
+    #[tokio::test]
+    async fn a_sql_query_step_runs_its_query_as_often_as_the_step_says() -> TestResult {
+        let server = sql::fakes::postgres(sql::fakes::script(vec![(
+            "DECLARE",
+            sql::fakes::Answer::Error(
+                "57014".to_string(),
+                "canceling statement due to statement timeout".to_string(),
+            ),
+        )]))
+        .await?;
+        let res = run_step(&executor()?, "SQL Query", sql_query_step(server.addr, 1)).await?;
+        assert_eq!(res.is_online, Some(false));
+        assert_eq!(res.is_timeout, Some(true));
         assert_eq!(
             res.failure_cause,
-            "Could not resolve SNMP host 'v6only.example'"
+            "canceling statement due to statement timeout"
+        );
+        assert_eq!(res.total_attempts, Some(2));
+        assert_eq!(res.probe_attempts.map(|attempts| attempts.len()), Some(2));
+        assert_eq!(
+            res.sql_query_monitor_response
+                .and_then(|sql| sql.query_error)
+                .as_deref(),
+            Some("canceling statement due to statement timeout")
         );
         Ok(())
     }
 
     #[tokio::test]
-    async fn snmp_step_polls_the_configured_agent() -> TestResult {
-        let socket = UdpSocket::bind("127.0.0.1:0").await?;
-        let port = socket.local_addr()?.port();
-        tokio::spawn(answer_snmp_get(socket));
-        let res = run_step(
-            &executor()?,
-            "SNMP",
-            json!({ "snmpMonitor": {
-                "hostname": "127.0.0.1",
-                "port": port,
-                "community": "public",
-                "oids": [{ "oid": "1.3.6.1.2.1.1.1.0" }, 7]
-            } }),
-        )
-        .await;
-        assert_eq!(res.is_online, Some(true), "{}", res.failure_cause);
-        let snmp = res.snmp_response.ok_or("missing SNMP response")?;
-        assert_eq!(snmp.oid_responses.len(), 1);
-        assert_eq!(snmp.oid_responses[0].oid, "1.3.6.1.2.1.1.1.0");
+    async fn a_probe_that_is_offline_reports_no_sql_query_result() -> TestResult {
+        // Neither the database nor the one reference site can be reached.
+        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let exec =
+            executor()?.with_online_check(OnlineCheck::asking(vec![format!("http://{closed}/")]));
+        let monitor = json!({
+            "_id": "mon-sql",
+            "monitorType": "SQL Query",
+            "monitorSteps": { "monitorStepsInstanceArray": [
+                { "value": sql_query_step(closed, 0) },
+            ] },
+        });
+        let results = Box::pin(exec.execute_monitor_json(&monitor, "probe-1")).await;
+        assert!(results.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn database_steps_need_a_configuration_and_a_host() -> TestResult {
+        let exec = executor()?;
+        for (step, cause) in [
+            (json!({}), "Database monitor configuration not specified"),
+            (
+                json!({ "databaseMonitor": false }),
+                "Database monitor configuration not specified",
+            ),
+            (
+                json!({ "databaseMonitor": { "databaseType": "MySQL" } }),
+                "Database host not specified",
+            ),
+            (
+                json!({ "databaseMonitor": "db.internal" }),
+                "Database host not specified",
+            ),
+        ] {
+            let res = run_step(&exec, "Database", step).await?;
+            assert_eq!(res.is_online, None);
+            assert_eq!(res.failure_cause, cause);
+            assert!(res.database_monitor_response.is_none());
+        }
+        Ok(())
+    }
+
+    /// A Database step against the PostgreSQL database at `addr`.
+    fn database_step(addr: SocketAddr, retry_count: u32) -> Value {
+        json!({
+            "id": "step-db",
+            "retryCount": retry_count,
+            "databaseMonitor": {
+                "databaseType": "PostgreSQL",
+                "host": addr.ip().to_string(),
+                "port": addr.port(),
+                "databaseName": "app",
+                "username": "monitor",
+                "password": concat!("hun", "ter2"),
+                "enabledMetricGroups": ["Storage"],
+            },
+        })
+    }
+
+    #[tokio::test]
+    async fn a_database_step_reports_its_check() -> TestResult {
+        let server = sql::fakes::postgres(sql::fakes::script(vec![(
+            "has_stats_access",
+            sql::fakes::Answer::Rows(
+                vec![sql::fakes::FakeColumn::pg("engine_version", 25)],
+                vec![vec![Some(b"PostgreSQL 16.4".to_vec())]],
+            ),
+        )]))
+        .await?;
+        let res = run_step(&executor()?, "Database", database_step(server.addr, 0)).await?;
+        assert_eq!(res.is_online, Some(true));
+        assert_eq!(res.is_timeout, None);
+        assert_eq!(res.failure_cause, "");
+        assert_eq!(res.total_attempts, Some(1));
+        let db = res
+            .database_monitor_response
+            .ok_or("no database response")?;
+        assert_eq!(res.response_time_in_ms, Some(db.response_time_in_ms));
+        assert_eq!(res.probe_attempts, db.probe_attempts);
+        assert_eq!(db.engine_version.as_deref(), Some("PostgreSQL 16.4"));
+        assert_eq!(db.collected_groups, ["Storage"]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_database_step_is_tried_as_often_as_the_step_says() -> TestResult {
+        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let res = run_step(&executor()?, "Database", database_step(closed, 1)).await?;
+        let cause = format!("connect ECONNREFUSED ***:{}", closed.port());
+        assert_eq!(res.is_online, Some(false));
+        assert_eq!(res.is_timeout, Some(false));
+        assert_eq!(res.failure_cause, cause);
+        assert_eq!(res.total_attempts, Some(2));
+        assert_eq!(res.probe_attempts.map(|attempts| attempts.len()), Some(2));
+        assert_eq!(
+            res.database_monitor_response
+                .and_then(|db| db.connection_error)
+                .as_deref(),
+            Some(cause.as_str())
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_probe_that_is_offline_reports_no_database_result() -> TestResult {
+        // Neither the database nor the one reference site can be reached.
+        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let exec =
+            executor()?.with_online_check(OnlineCheck::asking(vec![format!("http://{closed}/")]));
+        let monitor = json!({
+            "_id": "mon-db",
+            "monitorType": "Database",
+            "monitorSteps": { "monitorStepsInstanceArray": [
+                { "value": database_step(closed, 0) },
+            ] },
+        });
+        let results = Box::pin(exec.execute_monitor_json(&monitor, "probe-1")).await;
+        assert!(results.is_empty());
         Ok(())
     }
 
@@ -1779,7 +2294,7 @@ mod tests {
             "Custom JavaScript Code",
             json!({ "customCode": "console.log('hi'); return { v: 42 };" }),
         )
-        .await;
+        .await?;
         assert_eq!(ok.is_online, Some(true));
         let cc = ok
             .custom_code_monitor_response
@@ -1792,7 +2307,7 @@ mod tests {
             "Custom JavaScript Code",
             json!({ "customCode": "throw 'boom';" }),
         )
-        .await;
+        .await?;
         assert_eq!(failed.is_online, Some(false));
         assert_eq!(failed.failure_cause, "script threw: boom");
         Ok(())
@@ -1814,7 +2329,7 @@ mod tests {
             "Synthetic Monitor",
             json!({ "customCode": "return 1;", "browserTypes": ["Chromium", "Netscape"], "screenSizeTypes": ["Desktop"] }),
         )
-        .await;
+        .await?;
         assert_eq!(res.is_online, Some(true), "{}", res.failure_cause);
         let runs = res
             .synthetic_monitor_response
@@ -1831,7 +2346,7 @@ mod tests {
             "Synthetic Monitor",
             json!({ "customCode": "return 1;", "browserTypes": ["Chromium"], "screenSizeTypes": ["Desktop"] }),
         )
-        .await;
+        .await?;
         assert_eq!(res.is_online, Some(false));
         assert!(!res.failure_cause.is_empty());
         Ok(())
@@ -1839,7 +2354,7 @@ mod tests {
 
     #[tokio::test]
     async fn unsupported_monitor_types_are_reported() -> TestResult {
-        let res = run_step(&executor()?, "Manual", json!({})).await;
+        let res = run_step(&executor()?, "Manual", json!({})).await?;
         assert_eq!(res.is_online, Some(false));
         assert_eq!(res.failure_cause, "unsupported monitor type 'Manual'");
         Ok(())

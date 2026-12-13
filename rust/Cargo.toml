@@ -111,9 +111,12 @@ sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio",
 subtle = "2"
 tempfile = "3"
 thiserror = "2"
+# The SQL Server driver of the probe's SQL Query and Database monitors (TDS over tokio, rustls for TLS).
+tiberius = { version = "0.13", default-features = false, features = ["tds73", "rustls", "chrono"] }
 tokio = { version = "1", features = ["full"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
 tokio-tungstenite = "0.29"
+tokio-util = { version = "0.7", features = ["compat"] }
 tower = { version = "0.5", features = ["util"] }
 log = { version = "0.4", features = ["std"] }
 tracing = "0.1"

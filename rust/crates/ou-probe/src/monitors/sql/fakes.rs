@@ -1,0 +1,601 @@
+//! Local fake PostgreSQL, MySQL and SQL Server servers for the SQL Query and Database
+//! monitors' tests: each speaks just enough of its wire protocol for the probe's driver to
+//! connect and run statements, answering every statement as a test's script says.
+
+use parking_lot::Mutex;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::task::JoinHandle;
+
+/// What a fake answers a statement with.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Answer {
+    /// A result set: its columns, then its rows of cells in the engine's wire format
+    /// (`None` is SQL NULL).
+    Rows(Vec<FakeColumn>, Vec<Vec<Option<Vec<u8>>>>),
+    /// The statement ran and returned nothing.
+    Done,
+    /// An error with the engine's code (SQLSTATE, or the error number) and message.
+    Error(String, String),
+    /// No answer at all: the client has to give up.
+    Hang,
+}
+
+/// A result set's column: its name and the engine's type for it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct FakeColumn {
+    pub(crate) name: String,
+    /// PostgreSQL's type OID, MySQL's column type byte, or SQL Server's TYPE_INFO bytes.
+    pub(crate) wire_type: Vec<u8>,
+}
+
+impl FakeColumn {
+    /// A PostgreSQL column of type `oid`.
+    pub(crate) fn pg(name: &str, oid: u32) -> Self {
+        Self {
+            name: name.to_string(),
+            wire_type: oid.to_be_bytes().to_vec(),
+        }
+    }
+
+    /// A MySQL column: its type byte, flags and character set.
+    pub(crate) fn mysql(name: &str, column_type: u8, flags: u16, charset: u16) -> Self {
+        let mut wire_type = vec![column_type];
+        wire_type.extend_from_slice(&flags.to_le_bytes());
+        wire_type.extend_from_slice(&charset.to_le_bytes());
+        Self {
+            name: name.to_string(),
+            wire_type,
+        }
+    }
+
+    /// A SQL Server column with TYPE_INFO `type_info`.
+    pub(crate) fn tds(name: &str, type_info: &[u8]) -> Self {
+        Self {
+            name: name.to_string(),
+            wire_type: type_info.to_vec(),
+        }
+    }
+}
+
+/// Answers statements: given the statement's text (or `"<connect>"` for the login), what to
+/// reply.
+pub(crate) type Script = Arc<dyn Fn(&str) -> Answer + Send + Sync>;
+
+/// A running fake: where it listens, what it was sent, and its accepting task.
+pub(crate) struct FakeServer {
+    pub(crate) addr: SocketAddr,
+    /// The statements received, in order, with `"<connect> …"` entries for logins.
+    pub(crate) received: Arc<Mutex<Vec<String>>>,
+    task: JoinHandle<()>,
+}
+
+impl FakeServer {
+    /// The statements received so far.
+    pub(crate) fn statements(&self) -> Vec<String> {
+        self.received.lock().clone()
+    }
+}
+
+impl Drop for FakeServer {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// The wire protocols the fakes speak.
+#[derive(Debug, Clone, Copy)]
+enum Protocol {
+    Postgres,
+    MySql,
+    Tds,
+}
+
+/// Starts a fake PostgreSQL server answering with `script`.
+pub(crate) async fn postgres(script: Script) -> std::io::Result<FakeServer> {
+    start(Protocol::Postgres, script).await
+}
+
+/// Starts a fake MySQL server answering with `script`.
+pub(crate) async fn mysql(script: Script) -> std::io::Result<FakeServer> {
+    start(Protocol::MySql, script).await
+}
+
+/// Starts a fake SQL Server answering with `script`.
+pub(crate) async fn sql_server(script: Script) -> std::io::Result<FakeServer> {
+    start(Protocol::Tds, script).await
+}
+
+async fn start(protocol: Protocol, script: Script) -> std::io::Result<FakeServer> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&received);
+    // Each conversation ends when the client goes away; nothing to report.
+    let task = tokio::spawn(async move {
+        loop {
+            let accepted = listener.accept().await;
+            let (script, log) = (Arc::clone(&script), Arc::clone(&log));
+            tokio::spawn(async move {
+                let (socket, _) = accepted?;
+                match protocol {
+                    Protocol::Postgres => serve_postgres(socket, script, log).await,
+                    Protocol::MySql => serve_mysql(socket, script, log).await,
+                    Protocol::Tds => serve_tds(socket, script, log).await,
+                }
+            });
+        }
+    });
+    Ok(FakeServer {
+        addr,
+        received,
+        task,
+    })
+}
+
+/// A script answering `"<connect>"` and every statement with [`Answer::Done`] except those
+/// `rules` match first (by a part of their text).
+pub(crate) fn script(rules: Vec<(&'static str, Answer)>) -> Script {
+    Arc::new(move |statement: &str| {
+        rules
+            .iter()
+            .find(|(part, _)| statement.contains(part))
+            .map_or(Answer::Done, |(_, answer)| answer.clone())
+    })
+}
+
+/// Keeps the connection open without a word until the client leaves.
+async fn hang(socket: &mut TcpStream) -> std::io::Result<()> {
+    let mut sink = [0u8; 1024];
+    while socket.read(&mut sink).await? > 0 {}
+    Ok(())
+}
+
+// --- PostgreSQL ---------------------------------------------------------------------------
+
+fn pg_message(tag: u8, body: &[u8]) -> Vec<u8> {
+    let mut out = vec![tag];
+    out.extend_from_slice(&(body.len() as i32 + 4).to_be_bytes());
+    out.extend_from_slice(body);
+    out
+}
+
+fn pg_error(code: &str, message: &str) -> Vec<u8> {
+    let mut body = Vec::new();
+    for (field, value) in [
+        (b'S', "ERROR"),
+        (b'V', "ERROR"),
+        (b'C', code),
+        (b'M', message),
+    ] {
+        body.push(field);
+        body.extend_from_slice(value.as_bytes());
+        body.push(0);
+    }
+    body.push(0);
+    pg_message(b'E', &body)
+}
+
+fn pg_row_description(columns: &[FakeColumn], format: i16) -> Vec<u8> {
+    let mut body = (columns.len() as i16).to_be_bytes().to_vec();
+    for column in columns {
+        body.extend_from_slice(column.name.as_bytes());
+        body.push(0);
+        body.extend_from_slice(&0u32.to_be_bytes());
+        body.extend_from_slice(&0i16.to_be_bytes());
+        body.extend_from_slice(&column.wire_type);
+        body.extend_from_slice(&(-1i16).to_be_bytes());
+        body.extend_from_slice(&(-1i32).to_be_bytes());
+        body.extend_from_slice(&format.to_be_bytes());
+    }
+    pg_message(b'T', &body)
+}
+
+fn pg_rows(rows: &[Vec<Option<Vec<u8>>>]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for row in rows {
+        let mut body = (row.len() as i16).to_be_bytes().to_vec();
+        for cell in row {
+            match cell {
+                Some(bytes) => {
+                    body.extend_from_slice(&(bytes.len() as i32).to_be_bytes());
+                    body.extend_from_slice(bytes);
+                }
+                None => body.extend_from_slice(&(-1i32).to_be_bytes()),
+            }
+        }
+        out.extend(pg_message(b'D', &body));
+    }
+    out.extend(pg_message(
+        b'C',
+        format!("SELECT {}\0", rows.len()).as_bytes(),
+    ));
+    out
+}
+
+const PG_READY: &[u8] = b"Z\0\0\0\x05I";
+
+async fn serve_postgres(
+    mut socket: TcpStream,
+    script: Script,
+    log: Arc<Mutex<Vec<String>>>,
+) -> std::io::Result<()> {
+    let mut length = socket.read_u32().await? as usize;
+    // An SSLRequest (no startup message is that short): refused, as by a server without
+    // TLS, or answered with nonsense when the script fails `"<ssl>"`.
+    if length == 8 {
+        socket.read_u32().await?;
+        log.lock().push("<ssl>".to_string());
+        let refusal = match script("<ssl>") {
+            Answer::Error(..) => b"X",
+            _ => b"N",
+        };
+        socket.write_all(refusal).await?;
+        length = socket.read_u32().await? as usize;
+    }
+    let mut startup = vec![0u8; length.saturating_sub(4)];
+    socket.read_exact(&mut startup).await?;
+    // The startup parameters, as `key=value` pairs after the protocol version.
+    let parameters = startup
+        .get(4..)
+        .unwrap_or_default()
+        .split(|b| *b == 0)
+        .map(|part| String::from_utf8_lossy(part).into_owned())
+        .collect::<Vec<_>>()
+        .chunks(2)
+        .filter(|pair| pair.len() == 2 && !pair[0].is_empty())
+        .map(|pair| format!("{}={}", pair[0], pair[1]))
+        .collect::<Vec<_>>()
+        .join(" ");
+    log.lock().push(format!("<connect> {parameters}"));
+    match script("<connect>") {
+        Answer::Error(code, message) => {
+            socket.write_all(&pg_error(&code, &message)).await?;
+            return Ok(());
+        }
+        Answer::Hang => return hang(&mut socket).await,
+        // A message no startup is answered with.
+        Answer::Rows(..) => return socket.write_all(&pg_message(b'C', b"OK\0")).await,
+        Answer::Done => {}
+    }
+    let mut hello = pg_message(b'R', &0i32.to_be_bytes());
+    hello.extend(pg_message(b'K', &[0, 0, 0, 7, 0, 0, 0, 9]));
+    hello.extend_from_slice(PG_READY);
+    socket.write_all(&hello).await?;
+    // The answer to the statement parsed last, and whether the rest of the extended-query
+    // exchange is skipped (after an error, up to Sync) or never answered.
+    let mut current = Answer::Done;
+    let mut failed = false;
+    loop {
+        let tag = socket.read_u8().await?;
+        let length = socket.read_u32().await? as usize;
+        let mut body = vec![0u8; length.saturating_sub(4)];
+        socket.read_exact(&mut body).await?;
+        let text_at = |at: usize| {
+            let rest = body.get(at..).unwrap_or_default();
+            let end = rest.iter().position(|b| *b == 0).unwrap_or(rest.len());
+            String::from_utf8_lossy(&rest[..end]).into_owned()
+        };
+        let reply = match tag {
+            b'X' => return Ok(()),
+            b'Q' => {
+                let statement = text_at(0);
+                log.lock().push(statement.clone());
+                // Rows are read through the extended protocol only.
+                let mut reply = match script(&statement) {
+                    Answer::Rows(..) | Answer::Done => pg_message(b'C', b"OK\0"),
+                    Answer::Error(code, message) => pg_error(&code, &message),
+                    Answer::Hang => return hang(&mut socket).await,
+                };
+                reply.extend_from_slice(PG_READY);
+                reply
+            }
+            b'P' => {
+                let name_end = body.iter().position(|b| *b == 0).unwrap_or(0);
+                let statement = text_at(name_end + 1);
+                log.lock().push(statement.clone());
+                current = script(&statement);
+                match &current {
+                    Answer::Error(code, message) => {
+                        failed = true;
+                        pg_error(code, message)
+                    }
+                    Answer::Hang => return hang(&mut socket).await,
+                    _ => pg_message(b'1', &[]),
+                }
+            }
+            b'D' if !failed => {
+                let mut reply = pg_message(b't', &0i16.to_be_bytes());
+                match &current {
+                    Answer::Rows(columns, _) => reply.extend(pg_row_description(columns, 0)),
+                    _ => reply.extend(pg_message(b'n', &[])),
+                }
+                reply
+            }
+            b'B' if !failed => pg_message(b'2', &[]),
+            b'E' if !failed => match &current {
+                Answer::Rows(_, rows) => pg_rows(rows),
+                _ => pg_message(b'C', b"OK\0"),
+            },
+            b'C' if !failed => pg_message(b'3', &[]),
+            b'S' => {
+                failed = false;
+                PG_READY.to_vec()
+            }
+            _ => Vec::new(),
+        };
+        socket.write_all(&reply).await?;
+    }
+}
+
+// --- MySQL --------------------------------------------------------------------------------
+
+/// Writes MySQL packets, numbering them from `sequence`.
+async fn mysql_write(
+    socket: &mut TcpStream,
+    mut sequence: u8,
+    packets: &[Vec<u8>],
+) -> std::io::Result<()> {
+    let mut out = Vec::new();
+    for payload in packets {
+        out.extend_from_slice(&(payload.len() as u32).to_le_bytes()[..3]);
+        out.push(sequence);
+        out.extend_from_slice(payload);
+        sequence = sequence.wrapping_add(1);
+    }
+    socket.write_all(&out).await
+}
+
+async fn mysql_read(socket: &mut TcpStream) -> std::io::Result<Vec<u8>> {
+    let mut header = [0u8; 4];
+    socket.read_exact(&mut header).await?;
+    let length = u32::from_le_bytes([header[0], header[1], header[2], 0]) as usize;
+    let mut payload = vec![0u8; length];
+    socket.read_exact(&mut payload).await?;
+    Ok(payload)
+}
+
+/// A length-encoded string; the fakes' strings are all shorter than 251 bytes.
+fn lenenc(bytes: &[u8]) -> Vec<u8> {
+    let mut out = vec![bytes.len() as u8];
+    out.extend_from_slice(bytes);
+    out
+}
+
+const MYSQL_OK: &[u8] = &[0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00];
+const MYSQL_EOF: &[u8] = &[0xfe, 0x00, 0x00, 0x02, 0x00];
+
+fn mysql_error(code: &str, message: &str) -> Vec<u8> {
+    let mut out = vec![0xff];
+    out.extend_from_slice(&code.parse::<u16>().unwrap_or(1105).to_le_bytes());
+    out.extend_from_slice(b"#HY000");
+    out.extend_from_slice(message.as_bytes());
+    out
+}
+
+fn mysql_result_set(columns: &[FakeColumn], rows: &[Vec<Option<Vec<u8>>>]) -> Vec<Vec<u8>> {
+    let mut packets = vec![vec![columns.len() as u8]];
+    for column in columns {
+        let mut definition = Vec::new();
+        for part in ["def", "", "", ""] {
+            definition.extend(lenenc(part.as_bytes()));
+        }
+        definition.extend(lenenc(column.name.as_bytes()));
+        definition.extend(lenenc(column.name.as_bytes()));
+        definition.push(0x0c);
+        // Character set, column length, type, flags, decimals, filler.
+        definition.extend_from_slice(column.wire_type.get(3..5).unwrap_or(&[0x21, 0]));
+        definition.extend_from_slice(&255u32.to_le_bytes());
+        definition.push(column.wire_type.first().copied().unwrap_or(0xfd));
+        definition.extend_from_slice(column.wire_type.get(1..3).unwrap_or(&[0, 0]));
+        definition.extend_from_slice(&[0, 0, 0]);
+        packets.push(definition);
+    }
+    packets.push(MYSQL_EOF.to_vec());
+    for row in rows {
+        let mut packet = Vec::new();
+        for cell in row {
+            match cell {
+                Some(bytes) => packet.extend(lenenc(bytes)),
+                None => packet.push(0xfb),
+            }
+        }
+        packets.push(packet);
+    }
+    packets.push(MYSQL_EOF.to_vec());
+    packets
+}
+
+async fn serve_mysql(
+    mut socket: TcpStream,
+    script: Script,
+    log: Arc<Mutex<Vec<String>>>,
+) -> std::io::Result<()> {
+    let mut handshake = vec![0x0a];
+    handshake.extend_from_slice(b"8.0.36-fake\0");
+    handshake.extend_from_slice(&7u32.to_le_bytes());
+    handshake.extend_from_slice(b"abcdefgh\0");
+    // Capabilities (no TLS, classic EOF packets), utf8mb4, autocommit.
+    handshake.extend_from_slice(&0xf7ffu16.to_le_bytes());
+    handshake.push(0xff);
+    handshake.extend_from_slice(&0x0002u16.to_le_bytes());
+    handshake.extend_from_slice(&0x002au16.to_le_bytes());
+    handshake.push(21);
+    handshake.extend_from_slice(&[0; 10]);
+    handshake.extend_from_slice(b"ijklmnopqrst\0");
+    handshake.extend_from_slice(b"mysql_native_password\0");
+    mysql_write(&mut socket, 0, &[handshake]).await?;
+    let response = mysql_read(&mut socket).await?;
+    // The username follows the 32 fixed bytes of the handshake response.
+    let user = response
+        .get(32..)
+        .and_then(|rest| rest.split(|b| *b == 0).next())
+        .map(|user| String::from_utf8_lossy(user).into_owned())
+        .unwrap_or_default();
+    log.lock().push(format!("<connect> user={user}"));
+    match script("<connect>") {
+        Answer::Error(code, message) => {
+            return mysql_write(&mut socket, 2, &[mysql_error(&code, &message)]).await;
+        }
+        Answer::Hang => return hang(&mut socket).await,
+        // A packet no login is answered with.
+        Answer::Rows(..) => return mysql_write(&mut socket, 2, &[vec![0x99]]).await,
+        Answer::Done => {}
+    }
+    mysql_write(&mut socket, 2, &[MYSQL_OK.to_vec()]).await?;
+    loop {
+        let command = mysql_read(&mut socket).await?;
+        match command.first() {
+            Some(0x03) => {
+                let statement = String::from_utf8_lossy(&command[1..]).into_owned();
+                log.lock().push(statement.clone());
+                let packets = match script(&statement) {
+                    Answer::Rows(columns, rows) => mysql_result_set(&columns, &rows),
+                    Answer::Done => vec![MYSQL_OK.to_vec()],
+                    Answer::Error(code, message) => vec![mysql_error(&code, &message)],
+                    Answer::Hang => return hang(&mut socket).await,
+                };
+                mysql_write(&mut socket, 1, &packets).await?;
+            }
+            // COM_QUIT, or anything else.
+            _ => return Ok(()),
+        }
+    }
+}
+
+// --- SQL Server (TDS) ---------------------------------------------------------------------
+
+/// Reads a message: the client's are all short enough to fit one packet.
+async fn tds_read(socket: &mut TcpStream) -> std::io::Result<Vec<u8>> {
+    let mut header = [0u8; 8];
+    socket.read_exact(&mut header).await?;
+    let length = usize::from(u16::from_be_bytes([header[2], header[3]]));
+    let mut payload = vec![0u8; length.saturating_sub(8)];
+    socket.read_exact(&mut payload).await?;
+    Ok(payload)
+}
+
+async fn tds_write(socket: &mut TcpStream, payload: &[u8]) -> std::io::Result<()> {
+    let mut packet = vec![0x04, 0x01];
+    packet.extend_from_slice(&((payload.len() + 8) as u16).to_be_bytes());
+    packet.extend_from_slice(&[0, 0, 1, 0]);
+    packet.extend_from_slice(payload);
+    socket.write_all(&packet).await
+}
+
+fn utf16(text: &str) -> Vec<u8> {
+    text.encode_utf16().flat_map(u16::to_le_bytes).collect()
+}
+
+fn b_varchar(text: &str) -> Vec<u8> {
+    let mut out = vec![text.encode_utf16().count() as u8];
+    out.extend(utf16(text));
+    out
+}
+
+/// A DONE token: `status` (0x10 counts rows, 0x02 is an error) and the row count.
+fn tds_done(status: u16, rows: u64) -> Vec<u8> {
+    let mut out = vec![0xfd];
+    out.extend_from_slice(&status.to_le_bytes());
+    out.extend_from_slice(&0xc1u16.to_le_bytes());
+    out.extend_from_slice(&rows.to_le_bytes());
+    out
+}
+
+fn tds_error(number: &str, message: &str) -> Vec<u8> {
+    let mut body = number
+        .parse::<u32>()
+        .unwrap_or(50_000)
+        .to_le_bytes()
+        .to_vec();
+    body.extend_from_slice(&[1, 16]);
+    body.extend_from_slice(&(message.encode_utf16().count() as u16).to_le_bytes());
+    body.extend(utf16(message));
+    body.extend(b_varchar("fake"));
+    body.extend(b_varchar(""));
+    body.extend_from_slice(&1u32.to_le_bytes());
+    let mut out = vec![0xaa];
+    out.extend_from_slice(&(body.len() as u16).to_le_bytes());
+    out.extend(body);
+    out.extend(tds_done(0x02, 0));
+    out
+}
+
+fn tds_result_set(columns: &[FakeColumn], rows: &[Vec<Option<Vec<u8>>>]) -> Vec<u8> {
+    let mut out = vec![0x81];
+    out.extend_from_slice(&(columns.len() as u16).to_le_bytes());
+    for column in columns {
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&0x0001u16.to_le_bytes());
+        out.extend_from_slice(&column.wire_type);
+        out.extend(b_varchar(&column.name));
+    }
+    for row in rows {
+        out.push(0xd1);
+        for cell in row.iter().flatten() {
+            out.extend_from_slice(cell);
+        }
+    }
+    out.extend(tds_done(0x10, rows.len() as u64));
+    out
+}
+
+async fn serve_tds(
+    mut socket: TcpStream,
+    script: Script,
+    log: Arc<Mutex<Vec<String>>>,
+) -> std::io::Result<()> {
+    // PRELOGIN: version 15.0, no encryption, no instance, no MARS.
+    tds_read(&mut socket).await?;
+    let mut prelogin = Vec::new();
+    for (token, offset, length) in [(0u8, 16u16, 6u16), (1, 22, 1), (2, 23, 1)] {
+        prelogin.push(token);
+        prelogin.extend_from_slice(&offset.to_be_bytes());
+        prelogin.extend_from_slice(&length.to_be_bytes());
+    }
+    prelogin.push(0xff);
+    prelogin.extend_from_slice(&[15, 0, 0x07, 0xd0, 0, 0, 0x02, 0x00]);
+    tds_write(&mut socket, &prelogin).await?;
+    let login = tds_read(&mut socket).await?;
+    log.lock().push(format!("<connect> {} bytes", login.len()));
+    match script("<connect>") {
+        Answer::Error(number, message) => {
+            return tds_write(&mut socket, &tds_error(&number, &message)).await;
+        }
+        Answer::Hang => return hang(&mut socket).await,
+        Answer::Done | Answer::Rows(..) => {}
+    }
+    let mut ack_body = vec![1];
+    ack_body.extend_from_slice(&0x7400_0004u32.to_be_bytes());
+    ack_body.extend(b_varchar("Microsoft SQL Server"));
+    ack_body.extend_from_slice(&0x0f00_07d0u32.to_le_bytes());
+    let mut accepted = vec![0xad];
+    accepted.extend_from_slice(&(ack_body.len() as u16).to_le_bytes());
+    accepted.extend(ack_body);
+    accepted.extend(tds_done(0, 0));
+    tds_write(&mut socket, &accepted).await?;
+    loop {
+        // A SQL batch (the only request the client sends): ALL_HEADERS (its length first),
+        // then the UTF-16 text.
+        let payload = tds_read(&mut socket).await?;
+        let headers = u32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]);
+        let text = payload.get(headers as usize..).unwrap_or_default();
+        let units = text
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| u16::from_le_bytes(*pair))
+            .collect::<Vec<_>>();
+        let statement = String::from_utf16_lossy(&units);
+        log.lock().push(statement.clone());
+        let reply = match script(&statement) {
+            Answer::Rows(columns, rows) => tds_result_set(&columns, &rows),
+            Answer::Done => tds_done(0, 0),
+            Answer::Error(number, message) => tds_error(&number, &message),
+            Answer::Hang => return hang(&mut socket).await,
+        };
+        tds_write(&mut socket, &reply).await?;
+    }
+}

@@ -1,0 +1,1186 @@
+//! The Ping and IP monitors' check (`PingMonitor.ts`).
+//!
+//! A check runs the system's `ping` as the TS probe's `ping` library runs it on Linux: five
+//! echo requests a fifth of a second apart, each reply waited for as long as the step's
+//! timeout, and reads its output as that library reads it. A host that does not answer is
+//! tried again a second later as often as the step says, and so is one slower than ten
+//! seconds to answer. A host that still does not answer is described as the TS probe
+//! describes it, saying so when the failure is the probe's own; and a probe that cannot ping
+//! the reference sites itself reports nothing.
+
+use crate::monitors::online_check::OnlineCheck;
+use crate::monitors::sql::is_js_space;
+use crate::monitors::step_limits::{can_retry, probe_timeout_failure_cause, RETRY_PAUSE};
+use crate::wire::{PingMonitorResponse, ProbeAttempt};
+use chrono::{DateTime, Utc};
+use futures::future::{BoxFuture, FutureExt};
+use std::net::Ipv6Addr;
+use std::path::PathBuf;
+use std::time::Duration;
+
+/// Echo requests sent per check (`PING_PACKET_COUNT`).
+pub(crate) const PING_PACKET_COUNT: u32 = 5;
+
+/// The time between a check's echo requests (`PING_PACKET_SPACING_IN_MS`), as `ping -i`
+/// takes it.
+const PING_PACKET_SPACING: &str = "0.2";
+const PING_PACKET_SPACING_DURATION: Duration = Duration::from_millis(200);
+
+/// The bytes of data in an echo request: the `ping` library's default `packetSize`.
+const PING_PACKET_SIZE: &str = "56";
+
+/// The reply wait of a check that sets none (`DEFAULT_PING_REQUEST_TIMEOUT_IN_MS`).
+pub(crate) const DEFAULT_PING_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The retries of a check that sets none, a reference site's
+/// (`DEFAULT_PING_RETRIES_WHEN_UNSET`).
+pub(crate) const DEFAULT_PING_RETRIES: u32 = 4;
+
+/// A reply slower than this is tried again, to confirm it.
+const SLOW_REPLY_RETRY_AFTER_MS: f64 = 10_000.0;
+
+/// How long a ping still running after its last reply wait is waited for before it is
+/// killed. The TS probe waits for it however long it takes; this only keeps a ping that
+/// never ends from holding the check for good.
+const PING_GRACE: Duration = Duration::from_secs(30);
+
+/// Words in ping's output that mean pinging itself is broken (no ICMP privileges, no binary)
+/// rather than that the host is down (`PING_INFRA_FAILURE_MARKERS`).
+const PING_INFRA_FAILURE_MARKERS: [&str; 10] = [
+    "operation not permitted",
+    "permission denied",
+    "must be superuser",
+    "lacks privilege",
+    "cap_net_raw",
+    "enoent",
+    "socket:",
+    "not found",
+    "no such file",
+    "cannot open",
+];
+
+/// Words in ping's output that mean the name never resolved, so nothing was pinged
+/// (`PING_NAME_RESOLUTION_MARKERS`).
+const PING_NAME_RESOLUTION_MARKERS: [&str; 5] = [
+    "name or service not known",
+    "temporary failure in name resolution",
+    "nodename nor servname provided",
+    "unknown host",
+    "cannot resolve",
+];
+
+/// What the `ping` library rejects with when ping could not be started.
+const PING_DID_NOT_RUN: &str = "ping.probe: there was an error while executing the ping program. . Check the path or permissions...";
+
+/// The programs a check runs: `ping` for IPv4 and `ping6` for IPv6, as the `ping` library
+/// picks them on Linux.
+#[derive(Debug, Clone)]
+pub(crate) struct PingProgram {
+    ipv4: PathBuf,
+    ipv6: PathBuf,
+    grace: Duration,
+}
+
+impl Default for PingProgram {
+    fn default() -> Self {
+        Self {
+            ipv4: PathBuf::from("ping"),
+            ipv6: PathBuf::from("ping6"),
+            grace: PING_GRACE,
+        }
+    }
+}
+
+impl PingProgram {
+    /// The scripts `ping` and `ping6` in `dir`, killed `grace` after their last reply wait.
+    #[cfg(test)]
+    pub(crate) fn in_dir(dir: &std::path::Path, grace: Duration) -> Self {
+        Self {
+            ipv4: dir.join("ping"),
+            ipv6: dir.join("ping6"),
+            grace,
+        }
+    }
+
+    /// What one run at `target`, waiting `reply_wait_secs` for each reply, printed: standard
+    /// output then standard error. Nothing when ping could not be started, and an empty
+    /// output when it was killed for running too long.
+    async fn run(&self, target: &PingTarget, reply_wait_secs: u64) -> Option<String> {
+        let program = if target.is_ipv6 {
+            &self.ipv6
+        } else {
+            &self.ipv4
+        };
+        let reply_wait = reply_wait_secs.to_string();
+        let count = PING_PACKET_COUNT.to_string();
+        let run = tokio::process::Command::new(program)
+            .args([
+                "-n",
+                "-W",
+                &reply_wait,
+                "-c",
+                &count,
+                "-s",
+                PING_PACKET_SIZE,
+            ])
+            .args(["-i", PING_PACKET_SPACING, &target.address])
+            .env("LANG", "C")
+            .kill_on_drop(true)
+            .output();
+        let bound = Duration::from_secs(reply_wait_secs)
+            + PING_PACKET_SPACING_DURATION * (PING_PACKET_COUNT - 1)
+            + self.grace;
+        match tokio::time::timeout(bound, run).await {
+            Ok(Ok(output)) => Some(format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            )),
+            Ok(Err(_)) => None,
+            Err(_) => Some(String::new()),
+        }
+    }
+}
+
+/// The address ping is handed, and whether it is an IPv6 one (`getPingTarget`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PingTarget {
+    address: String,
+    is_ipv6: bool,
+}
+
+impl PingTarget {
+    /// `host` trimmed and without URL brackets round an IPv6 address
+    /// (`HostAddressUtil.stripBrackets`); `None` when nothing is left.
+    pub(crate) fn new(host: &str) -> Option<Self> {
+        let trimmed = host.trim_matches(is_js_space);
+        let address = trimmed
+            .strip_prefix('[')
+            .and_then(|rest| rest.strip_suffix(']'))
+            .filter(|inner| inner.parse::<Ipv6Addr>().is_ok())
+            .unwrap_or(trimmed);
+        (!address.is_empty()).then(|| Self {
+            is_ipv6: address.parse::<Ipv6Addr>().is_ok(),
+            address: address.to_string(),
+        })
+    }
+
+    /// The address ping is handed.
+    pub(crate) fn address(&self) -> &str {
+        &self.address
+    }
+}
+
+/// How a check pings: with what, waiting how long, trying how often, for which monitor, and
+/// whom it asks whether this probe is online when the host does not answer (`None` for a
+/// reference site's ping, `isOnlineCheckRequest`).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PingCheck<'a> {
+    pub(crate) program: &'a PingProgram,
+    pub(crate) timeout: Duration,
+    pub(crate) retries: u32,
+    pub(crate) monitor_id: Option<&'a str>,
+    pub(crate) online_check: Option<&'a OnlineCheck>,
+}
+
+/// A check's outcome (`PingResponse`).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct PingOutcome {
+    pub(crate) is_online: bool,
+    /// `None` when the host answered.
+    pub(crate) is_timeout: Option<bool>,
+    /// The average round trip, rounded up to whole milliseconds.
+    pub(crate) response_time_in_ms: Option<f64>,
+    pub(crate) failure_cause: String,
+    pub(crate) probe_attempts: Vec<ProbeAttempt>,
+    pub(crate) ping_response: Option<PingMonitorResponse>,
+}
+
+/// Pings `target` as `check` says (`PingMonitor.ping`). `None` when the host did not answer
+/// and this probe cannot ping the reference sites either: the check says nothing.
+pub(crate) async fn ping(target: &PingTarget, check: PingCheck<'_>) -> Option<PingOutcome> {
+    let monitor_id = check.monitor_id.unwrap_or("undefined");
+    let host = target.address.as_str();
+    // The reply wait in whole seconds, rounded up (`getReplyWaitInSeconds`).
+    let reply_wait_secs =
+        u64::try_from(check.timeout.as_nanos().div_ceil(1_000_000_000)).unwrap_or(u64::MAX);
+    let mut attempts = Vec::new();
+    let mut attempt_number = 1u32;
+    loop {
+        let message = format!("Pinging host: {monitor_id}  {host} - Retry: {attempt_number}");
+        tracing::debug!("{message}");
+        let attempted_at = Utc::now();
+        let (error, is_permanent) = match check.program.run(target, reply_wait_secs).await {
+            Some(output) => {
+                let reading = PingReading::of(&output);
+                if reading.is_alive() {
+                    let message = format!("Pinging host {monitor_id} {host} success: {output}");
+                    tracing::debug!("{message}");
+                    let statistics = reading.statistics();
+                    let response_time = statistics.avg_round_trip_time_in_ms.map(f64::ceil);
+                    attempts.push(ProbeAttempt {
+                        attempt_number,
+                        attempted_at,
+                        response_received_at: Utc::now(),
+                        response_time_in_ms: response_time,
+                        response_code: None,
+                        is_online: true,
+                        failure_cause: None,
+                    });
+                    if response_time.is_some_and(|ms| ms > SLOW_REPLY_RETRY_AFTER_MS)
+                        && can_retry(attempt_number, check.retries)
+                    {
+                        attempt_number += 1;
+                        tokio::time::sleep(RETRY_PAUSE).await;
+                        continue;
+                    }
+                    return Some(PingOutcome {
+                        is_online: true,
+                        is_timeout: None,
+                        response_time_in_ms: response_time,
+                        failure_cause: String::new(),
+                        probe_attempts: attempts,
+                        ping_response: Some(statistics),
+                    });
+                }
+                let dead = describe_dead_host(target, &output);
+                let message = if dead.is_probe_side {
+                    format!("{} Monitor ID: {monitor_id}", dead.cause)
+                } else {
+                    format!(
+                        "Unable to reach host {host}. {} Monitor ID: {monitor_id}",
+                        dead.cause
+                    )
+                };
+                (message, dead.is_permanent)
+            }
+            None => (PING_DID_NOT_RUN.to_string(), false),
+        };
+        // What the TS probe stores: the thrown error's name and its message.
+        let failure = format!("Error: {error}");
+        let message = format!("Pinging host {monitor_id} {host} error: {failure}");
+        tracing::debug!("{message}");
+        let response_received_at = Utc::now();
+        attempts.push(ProbeAttempt {
+            attempt_number,
+            attempted_at,
+            response_received_at,
+            response_time_in_ms: Some(whole_ms_between(attempted_at, response_received_at)),
+            response_code: None,
+            is_online: false,
+            failure_cause: Some(failure.clone()),
+        });
+        // A probe that cannot ping at all, or cannot send to this address, does not retry.
+        let fails_fast = is_permanent || is_permanent_infra_error(&error, target.is_ipv6);
+        if !fails_fast && can_retry(attempt_number, check.retries) {
+            attempt_number += 1;
+            tokio::time::sleep(RETRY_PAUSE).await;
+            continue;
+        }
+        if let Some(online_check) = check.online_check {
+            if !online_check.can_probe_ping_monitors().await {
+                let message = format!(
+                    "PingMonitor Monitor - Probe is not online. Cannot ping {monitor_id} {host} - ERROR: {failure}"
+                );
+                tracing::error!("{message}");
+                return None;
+            }
+        }
+        let (is_online, is_timeout, failure_cause) = if failure.contains("timeout")
+            && failure.contains("exceeded")
+        {
+            let message =
+                format!("Ping Monitor - Timeout exceeded {monitor_id} {host} - ERROR: {failure}");
+            tracing::debug!("{message}");
+            (true, true, probe_timeout_failure_cause(attempt_number))
+        } else if failure.contains("AggregateError") {
+            let cause = format!(
+                "Request failed with AggregateError (all connection attempts failed). {failure}"
+            );
+            (false, false, cause)
+        } else {
+            (false, false, failure)
+        };
+        return Some(PingOutcome {
+            is_online,
+            is_timeout: Some(is_timeout),
+            response_time_in_ms: None,
+            failure_cause,
+            probe_attempts: attempts,
+            ping_response: None,
+        });
+    }
+}
+
+/// Whether a reference site answers a ping (`OnlineCheck.canProbeMonitorPingMonitors`): the
+/// check a monitor's ping makes, for no monitor and asking no one.
+pub(crate) fn ping_reference_site(
+    program: PingProgram,
+    site: String,
+    timeout: Duration,
+    retries: u32,
+) -> BoxFuture<'static, bool> {
+    async move {
+        let Some(target) = PingTarget::new(&site) else {
+            return false;
+        };
+        let check = PingCheck {
+            program: &program,
+            timeout,
+            retries,
+            monitor_id: None,
+            online_check: None,
+        };
+        ping(&target, check)
+            .await
+            .is_some_and(|outcome| outcome.is_online)
+    }
+    .boxed()
+}
+
+/// The milliseconds between two times as JavaScript dates subtract.
+fn whole_ms_between(from: DateTime<Utc>, to: DateTime<Utc>) -> f64 {
+    (to.timestamp_millis() - from.timestamp_millis()) as f64
+}
+
+/// What a run of ping printed, read as the `ping` library reads it on Linux.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct PingReading {
+    /// The round trip of every reply line, in order (`times`).
+    times: Vec<f64>,
+    /// The summary's packet loss, to three decimals.
+    packet_loss: Option<f64>,
+    /// The summary's minimum, average, maximum and deviation, to three decimals.
+    summary: Option<[f64; 4]>,
+}
+
+/// Where the `ping` library is in ping's output.
+enum ReadingState {
+    Header,
+    Body,
+    Footer,
+    End,
+}
+
+impl PingReading {
+    fn of(output: &str) -> Self {
+        let mut reading = Self::default();
+        let mut state = ReadingState::Header;
+        for line in output.split('\n') {
+            let line = line
+                .strip_suffix('\r')
+                .unwrap_or(line)
+                .trim_end_matches(' ');
+            if line.is_empty() {
+                continue;
+            }
+            match state {
+                // The first line names the host, which a check does not read.
+                ReadingState::Header => state = ReadingState::Body,
+                ReadingState::Body => {
+                    if line.matches('=').count() >= 3 {
+                        if let Some(time) = round_trip(line) {
+                            reading.times.push(time);
+                        }
+                    }
+                    if line.contains("---") {
+                        state = ReadingState::Footer;
+                    }
+                }
+                ReadingState::Footer => {
+                    if let Some(loss) = packet_loss(line) {
+                        reading.packet_loss = Some(loss);
+                    }
+                    if line.matches('/').count() >= 3 {
+                        let figures: Vec<f64> =
+                            number_runs(line).take(4).map(parse_float_prefix).collect();
+                        if let [min, avg, max, deviation] = figures[..] {
+                            reading.summary = Some([min, avg, max, deviation]);
+                        }
+                        state = ReadingState::End;
+                    }
+                }
+                ReadingState::End => {}
+            }
+        }
+        reading
+    }
+
+    /// Whether any reply was read (`alive`).
+    fn is_alive(&self) -> bool {
+        !self.times.is_empty()
+    }
+
+    /// The packet statistics of the check (`getPacketStatistics`): the summary's figures
+    /// where it gave them, else worked out from the replies.
+    fn statistics(&self) -> PingMonitorResponse {
+        let times: Vec<f64> = self
+            .times
+            .iter()
+            .copied()
+            .filter(|t| t.is_finite())
+            .collect();
+        let received = times.len();
+        let summary = |index: usize| {
+            self.summary
+                .map(|figures| to_three_decimals(figures[index]))
+                .filter(|figure| figure.is_finite())
+        };
+        let packet_loss = self
+            .packet_loss
+            .map(to_three_decimals)
+            .filter(|loss| loss.is_finite())
+            .unwrap_or_else(|| {
+                (f64::from(PING_PACKET_COUNT) - received as f64) / f64::from(PING_PACKET_COUNT)
+                    * 100.0
+            });
+        let mean = (!times.is_empty()).then(|| times.iter().sum::<f64>() / received as f64);
+        let avg = summary(1).or(mean);
+        let deviation = summary(3).or_else(|| {
+            avg.filter(|_| !times.is_empty()).map(|avg| {
+                let variance =
+                    times.iter().map(|t| (t - avg).powi(2)).sum::<f64>() / received as f64;
+                variance.sqrt()
+            })
+        });
+        PingMonitorResponse {
+            packets_sent: PING_PACKET_COUNT,
+            packets_received: u32::try_from(received).unwrap_or(u32::MAX),
+            packet_loss_percent: round_to_hundredths(packet_loss),
+            min_round_trip_time_in_ms: summary(0)
+                .or_else(|| times.iter().copied().reduce(f64::min)),
+            max_round_trip_time_in_ms: summary(2)
+                .or_else(|| times.iter().copied().reduce(f64::max)),
+            avg_round_trip_time_in_ms: avg,
+            jitter_in_ms: deviation.map(round_to_hundredths),
+            is_reachable: None,
+            failure_cause: None,
+        }
+    }
+}
+
+/// The round trip a reply line gives: the first run of digits and dots followed by "ms".
+fn round_trip(line: &str) -> Option<f64> {
+    let bytes = line.as_bytes();
+    let mut at = 0;
+    while at < bytes.len() {
+        if !is_number_byte(bytes[at]) {
+            at += 1;
+            continue;
+        }
+        let end = at
+            + bytes[at..]
+                .iter()
+                .take_while(|b| is_number_byte(**b))
+                .count();
+        if line[end..].trim_start_matches(' ').starts_with("ms") {
+            return Some(parse_float_prefix(&line[at..end]));
+        }
+        at = end;
+    }
+    None
+}
+
+/// The packet loss a summary line gives: the run of digits and dots between a space and "%".
+fn packet_loss(line: &str) -> Option<f64> {
+    let bytes = line.as_bytes();
+    (0..bytes.len())
+        .filter(|at| bytes[*at] == b' ')
+        .find_map(|space| {
+            let run = bytes[space + 1..]
+                .iter()
+                .take_while(|b| is_number_byte(**b))
+                .count();
+            let end = space + 1 + run;
+            (run > 0 && bytes.get(end) == Some(&b'%'))
+                .then(|| parse_float_prefix(&line[space + 1..end]))
+        })
+}
+
+/// Every run of digits and dots in `line`, in order.
+fn number_runs(line: &str) -> impl Iterator<Item = &str> {
+    line.split(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .filter(|run| !run.is_empty())
+}
+
+fn is_number_byte(byte: u8) -> bool {
+    byte.is_ascii_digit() || byte == b'.'
+}
+
+/// `parseFloat` of a run of digits and dots: its longest leading number, or NaN.
+fn parse_float_prefix(run: &str) -> f64 {
+    let integer = run.bytes().take_while(u8::is_ascii_digit).count();
+    let fraction = run[integer..].strip_prefix('.').map_or(0, |rest| {
+        1 + rest.bytes().take_while(u8::is_ascii_digit).count()
+    });
+    run[..integer + fraction].parse().unwrap_or(f64::NAN)
+}
+
+/// `Number(value.toFixed(3))`.
+fn to_three_decimals(value: f64) -> f64 {
+    format!("{value:.3}").parse().unwrap_or(f64::NAN)
+}
+
+/// `Math.round(value * 100) / 100`.
+fn round_to_hundredths(value: f64) -> f64 {
+    let scaled = value * 100.0;
+    let floor = scaled.floor();
+    let rounded = if scaled - floor >= 0.5 {
+        floor + 1.0
+    } else {
+        floor
+    };
+    rounded / 100.0
+}
+
+/// Why a host did not answer (`DeadHostDescription`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DeadHost {
+    cause: String,
+    /// The cause is certainly this probe's, so it is not worded as a verdict on the host.
+    is_probe_side: bool,
+    /// The probe cannot ping, or cannot send to this address, and retrying will not change
+    /// that.
+    is_permanent: bool,
+}
+
+/// Why ping's run at `target` saw no reply (`describeDeadHost`): the probe's failure where
+/// its output says the probe could not send or cannot ping, else the name not resolving,
+/// else no echo reply.
+fn describe_dead_host(target: &PingTarget, output: &str) -> DeadHost {
+    let host = target.address.as_str();
+    let output = output.trim_matches(is_js_space);
+    let lower = output.to_lowercase();
+    let has_marker = |markers: &[&str]| markers.iter().any(|marker| lower.contains(marker));
+    let failure = SendFailure::in_output(output);
+    if let Some(failure) = failure.as_ref().filter(|_| target.is_ipv6) {
+        return DeadHost {
+            cause: failure.describe_for_ipv6(host),
+            is_probe_side: true,
+            is_permanent: true,
+        };
+    }
+    if has_marker(&PING_INFRA_FAILURE_MARKERS) {
+        return DeadHost {
+            cause: format!(
+                "ICMP ping is not usable on this probe: {}",
+                js_prefix(output, 200)
+            ),
+            is_probe_side: true,
+            is_permanent: true,
+        };
+    }
+    if let Some(failure) = failure {
+        return DeadHost {
+            cause: failure.describe_for_ipv4(host),
+            is_probe_side: failure.is_certain(),
+            is_permanent: failure.is_certain(),
+        };
+    }
+    if has_marker(&PING_NAME_RESOLUTION_MARKERS) {
+        return DeadHost {
+            cause: format!(
+                "This probe could not resolve {host}: {}",
+                js_prefix(output, 200)
+            ),
+            is_probe_side: false,
+            is_permanent: false,
+        };
+    }
+    DeadHost {
+        cause: format!("No ICMP echo reply from {host} ({PING_PACKET_COUNT} sent)"),
+        is_probe_side: false,
+        is_permanent: false,
+    }
+}
+
+/// Whether a failed ping's message shows a failure retrying will not change
+/// (`isPermanentInfraError`): pinging itself broken, or the probe certainly unable to send
+/// (any send failure, for an IPv6 address).
+fn is_permanent_infra_error(message: &str, is_ipv6: bool) -> bool {
+    let lower = message.to_lowercase();
+    PING_INFRA_FAILURE_MARKERS
+        .iter()
+        .any(|marker| lower.contains(marker))
+        || SendFailure::in_output(message).is_some_and(|failure| is_ipv6 || failure.is_certain())
+}
+
+/// What kept ping from sending, as its output says (`ProbeNetworkFailureKind`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SendFailureKind {
+    /// No local address of the destination's family to send from.
+    NoSourceAddress,
+    /// The probe's kernel has the address family switched off.
+    AddressFamilyNotSupported,
+    /// No route for the destination's network.
+    NetworkUnreachable,
+    /// "No route to host", which a dead host on the probe's own network also gets.
+    NoRouteToHost,
+}
+
+/// The words in ping's output that show each kind, most specific first (`OUTPUT_MARKERS`).
+const SEND_FAILURE_MARKERS: [(&str, SendFailureKind); 6] = [
+    (
+        "cannot assign requested address",
+        SendFailureKind::NoSourceAddress,
+    ),
+    (
+        "can't assign requested address",
+        SendFailureKind::NoSourceAddress,
+    ),
+    (
+        "address family not supported",
+        SendFailureKind::AddressFamilyNotSupported,
+    ),
+    (
+        "network is unreachable",
+        SendFailureKind::NetworkUnreachable,
+    ),
+    ("no route to host", SendFailureKind::NoRouteToHost),
+    ("unreachable host", SendFailureKind::NoRouteToHost),
+];
+
+/// The longest line of output quoted.
+const MAX_DETAIL_CHARS: usize = 200;
+
+/// A failure to send that ping's output shows (`ProbeNetworkFailureUtil.classifyOutput` for
+/// ping).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SendFailure {
+    kind: SendFailureKind,
+    /// The line of output that shows it.
+    detail: String,
+}
+
+impl SendFailure {
+    fn in_output(output: &str) -> Option<Self> {
+        let lower = output.to_lowercase();
+        SEND_FAILURE_MARKERS
+            .iter()
+            .find(|(marker, _)| lower.contains(marker))
+            .map(|(marker, kind)| Self {
+                kind: *kind,
+                detail: detail_line(output, marker),
+            })
+    }
+
+    /// Whether only the probe can have failed so: anything but "no route to host".
+    fn is_certain(&self) -> bool {
+        self.kind != SendFailureKind::NoRouteToHost
+    }
+
+    /// The cause for an IPv6 address (`describe` with `isIPv6Destination`).
+    fn describe_for_ipv6(&self, host: &str) -> String {
+        let detail = &self.detail;
+        if self.is_certain() {
+            format!("This probe cannot send IPv6 traffic ({detail}), so {host} was never contacted. The probe has no usable IPv6 address or route; this says nothing about whether {host} is up. Monitor IPv6 destinations from a probe that has IPv6 connectivity.")
+        } else {
+            format!("This probe could not reach {host} over IPv6 ({detail}). Most likely this probe has no IPv6 route rather than {host} being down. Monitor IPv6 destinations from a probe that has IPv6 connectivity.")
+        }
+    }
+
+    /// The cause for an IPv4 address or a name (`describe`).
+    fn describe_for_ipv4(&self, host: &str) -> String {
+        let detail = &self.detail;
+        match self.kind {
+            SendFailureKind::NoRouteToHost => format!(
+                "This probe may have no route to {host} ({detail}); {host} itself may also be down."
+            ),
+            SendFailureKind::NetworkUnreachable => {
+                format!("This probe has no route to {host}: {detail}.")
+            }
+            SendFailureKind::NoSourceAddress | SendFailureKind::AddressFamilyNotSupported => {
+                format!("This probe could not send traffic to {host} ({detail}), so {host} was never contacted. The failure is on the probe, not on {host}.")
+            }
+        }
+    }
+}
+
+/// The first line of `text` holding `marker` (`getDetail`), trimmed, without trailing dots,
+/// and at most 200 characters long.
+fn detail_line(text: &str, marker: &str) -> String {
+    let line = text
+        .split('\n')
+        .map(|line| line.trim_matches(is_js_space))
+        .filter(|line| !line.is_empty())
+        .find(|line| line.to_lowercase().contains(marker))
+        .unwrap_or_default();
+    js_prefix(line.trim_end_matches('.'), MAX_DETAIL_CHARS)
+}
+
+/// The first `units` UTF-16 code units of `text` (`substring(0, units)`), never splitting a
+/// character.
+pub(crate) fn js_prefix(text: &str, units: usize) -> String {
+    let mut taken = 0;
+    text.chars()
+        .take_while(|c| {
+            taken += c.len_utf16();
+            taken <= units
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{
+        capture_logs, fake_ping, hanging_script_fifo, read_until_script_exits, write_script,
+        HANGING_SCRIPT, PING_ANSWERED as ANSWERED, PING_UNANSWERED as UNANSWERED,
+    };
+    use tokio::time::Instant;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn check(program: &PingProgram, retries: u32) -> PingCheck<'_> {
+        PingCheck {
+            program,
+            timeout: Duration::from_millis(1500),
+            retries,
+            monitor_id: Some("mon-1"),
+            online_check: None,
+        }
+    }
+
+    fn target(host: &str) -> Result<PingTarget, Box<dyn std::error::Error>> {
+        Ok(PingTarget::new(host).ok_or("no target")?)
+    }
+
+    async fn bounded(
+        future: impl std::future::Future<Output = Option<PingOutcome>>,
+    ) -> Result<PingOutcome, Box<dyn std::error::Error>> {
+        Ok(tokio::time::timeout(Duration::from_secs(20), future)
+            .await?
+            .ok_or("the check reported nothing")?)
+    }
+
+    /// A cloud probe's online check whose ping round pings 127.0.0.1 with a ping in `dir`
+    /// that answers.
+    fn online(dir: &std::path::Path) -> Result<OnlineCheck, Box<dyn std::error::Error>> {
+        fake_ping(dir, "ping", ANSWERED, 0)?;
+        let program = PingProgram::in_dir(dir, Duration::from_secs(5));
+        Ok(OnlineCheck::asking(Vec::new()).pinging(vec!["127.0.0.1".into()], program))
+    }
+
+    #[tokio::test]
+    async fn a_host_that_answers_reports_its_round_trips() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        fake_ping(dir.path(), "ping", ANSWERED, 0)?;
+        let program = PingProgram::in_dir(dir.path(), Duration::from_secs(5));
+        let res = bounded(ping(&target(" 127.0.0.1 ")?, check(&program, 3))).await?;
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("ping.args"))?,
+            "-n -W 2 -c 5 -s 56 -i 0.2 127.0.0.1 LANG=C\n"
+        );
+        assert!(res.is_online);
+        assert_eq!(res.is_timeout, None);
+        assert_eq!(res.failure_cause, "");
+        assert_eq!(res.response_time_in_ms, Some(1.0));
+        assert_eq!(
+            res.ping_response,
+            Some(PingMonitorResponse {
+                packets_sent: 5,
+                packets_received: 5,
+                packet_loss_percent: 0.0,
+                min_round_trip_time_in_ms: Some(0.041),
+                max_round_trip_time_in_ms: Some(0.06),
+                avg_round_trip_time_in_ms: Some(0.05),
+                jitter_in_ms: Some(0.01),
+                is_reachable: None,
+                failure_cause: None,
+            })
+        );
+        assert_eq!(res.probe_attempts.len(), 1);
+        let attempt = res.probe_attempts.first().ok_or("no attempt")?;
+        assert_eq!(attempt.attempt_number, 1);
+        assert!(attempt.is_online);
+        assert_eq!(attempt.response_time_in_ms, Some(1.0));
+        assert_eq!(attempt.failure_cause, None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_ipv6_address_is_pinged_with_ping6_without_its_brackets() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        fake_ping(
+            dir.path(),
+            "ping6",
+            &ANSWERED.replace("127.0.0.1", "::1"),
+            0,
+        )?;
+        let program = PingProgram::in_dir(dir.path(), Duration::from_secs(5));
+        let check = PingCheck {
+            timeout: Duration::from_millis(1),
+            ..check(&program, 0)
+        };
+        let res = bounded(ping(&target("[::1]")?, check)).await?;
+        assert!(res.is_online);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("ping6.args"))?,
+            "-n -W 1 -c 5 -s 56 -i 0.2 ::1 LANG=C\n"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn targets_lose_their_brackets_only_round_an_ipv6_address() {
+        let address = |host: &str| PingTarget::new(host).map(|t| (t.address, t.is_ipv6));
+        assert_eq!(address("[2001:db8::1]"), Some(("2001:db8::1".into(), true)));
+        assert_eq!(address("2001:db8::1"), Some(("2001:db8::1".into(), true)));
+        assert_eq!(
+            address("[example.com]"),
+            Some(("[example.com]".into(), false))
+        );
+        assert_eq!(
+            address("example.com:8080"),
+            Some(("example.com:8080".into(), false))
+        );
+        assert_eq!(address(" \t"), None);
+        assert_eq!(address("[]"), Some(("[]".into(), false)));
+    }
+
+    #[tokio::test]
+    async fn a_host_that_does_not_answer_is_tried_again_a_second_later() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        fake_ping(dir.path(), "ping", UNANSWERED, 1)?;
+        let program = PingProgram::in_dir(dir.path(), Duration::from_secs(5));
+        let reference = tempfile::tempdir()?;
+        let online_check = online(reference.path())?;
+        let started = Instant::now();
+        let check = PingCheck {
+            online_check: Some(&online_check),
+            ..check(&program, 1)
+        };
+        let res = bounded(ping(&target("192.0.2.1")?, check)).await?;
+        assert!(started.elapsed() >= RETRY_PAUSE);
+        let cause = "Error: Unable to reach host 192.0.2.1. No ICMP echo reply from 192.0.2.1 (5 sent) Monitor ID: mon-1";
+        assert!(!res.is_online);
+        assert_eq!(res.is_timeout, Some(false));
+        assert_eq!(res.failure_cause, cause);
+        assert_eq!(res.response_time_in_ms, None);
+        assert_eq!(res.ping_response, None);
+        let numbers: Vec<u32> = res
+            .probe_attempts
+            .iter()
+            .map(|a| a.attempt_number)
+            .collect();
+        assert_eq!(numbers, [1, 2]);
+        for attempt in &res.probe_attempts {
+            assert!(!attempt.is_online);
+            assert_eq!(attempt.failure_cause.as_deref(), Some(cause));
+            assert!(attempt.response_time_in_ms.is_some_and(|ms| ms >= 0.0));
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_probe_that_cannot_ping_does_not_retry() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        fake_ping(
+            dir.path(),
+            "ping",
+            "ping: socket: Operation not permitted",
+            2,
+        )?;
+        let program = PingProgram::in_dir(dir.path(), Duration::from_secs(5));
+        let res = bounded(ping(&target("192.0.2.1")?, check(&program, 3))).await?;
+        assert_eq!(
+            res.failure_cause,
+            "Error: ICMP ping is not usable on this probe: ping: socket: Operation not permitted Monitor ID: mon-1"
+        );
+        assert_eq!(res.probe_attempts.len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_ping_that_could_not_start_is_tried_again() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let program = PingProgram::in_dir(dir.path(), Duration::from_secs(5));
+        let check = PingCheck {
+            monitor_id: None,
+            ..check(&program, 1)
+        };
+        let res = bounded(ping(&target("192.0.2.1")?, check)).await?;
+        assert_eq!(res.failure_cause, format!("Error: {PING_DID_NOT_RUN}"));
+        assert_eq!(res.probe_attempts.len(), 2);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_reply_slower_than_ten_seconds_is_tried_again() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let slow = ANSWERED.replace("0.041/0.050/", "0.041/10000.250/");
+        // The first run answers slowly, the second quickly.
+        write_script(
+            dir.path(),
+            "ping",
+            &format!(
+                "if [ -e \"$0.ran\" ]; then cat <<'OUTPUT'\n{ANSWERED}\nOUTPUT\nelse touch \"$0.ran\"; cat <<'OUTPUT'\n{slow}\nOUTPUT\nfi"
+            ),
+        )?;
+        let program = PingProgram::in_dir(dir.path(), Duration::from_secs(5));
+        let res = bounded(ping(&target("127.0.0.1")?, check(&program, 1))).await?;
+        assert_eq!(res.response_time_in_ms, Some(1.0));
+        let times: Vec<Option<f64>> = res
+            .probe_attempts
+            .iter()
+            .map(|a| a.response_time_in_ms)
+            .collect();
+        assert_eq!(times, [Some(10_001.0), Some(1.0)]);
+
+        // Without a retry left, the slow answer stands.
+        std::fs::remove_file(dir.path().join("ping.ran"))?;
+        let res = bounded(ping(&target("127.0.0.1")?, check(&program, 0))).await?;
+        assert_eq!(res.response_time_in_ms, Some(10_001.0));
+        assert_eq!(res.probe_attempts.len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_probe_that_cannot_ping_the_reference_sites_reports_nothing() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        fake_ping(dir.path(), "ping", UNANSWERED, 1)?;
+        let program = PingProgram::in_dir(dir.path(), Duration::from_secs(5));
+        // The reference site is pinged with the same program, and does not answer either.
+        let online_check =
+            OnlineCheck::asking(Vec::new()).pinging(vec!["192.0.2.9".to_string()], program.clone());
+        let (logs, _guard) = capture_logs();
+        let check = PingCheck {
+            online_check: Some(&online_check),
+            ..check(&program, 0)
+        };
+        let res = tokio::time::timeout(Duration::from_secs(20), ping(&target("192.0.2.1")?, check))
+            .await?;
+        assert_eq!(res, None);
+        assert_eq!(
+            logs.count("PingMonitor Monitor - Probe is not online. Cannot ping mon-1 192.0.2.1 - ERROR: Error: Unable to reach host 192.0.2.1."),
+            1
+        );
+        // A reference site that answers: the check is reported.
+        fake_ping(dir.path(), "ping", ANSWERED, 0)?;
+        assert!(
+            ping_reference_site(program.clone(), "127.0.0.1".into(), DEFAULT_PING_TIMEOUT, 0).await
+        );
+        assert!(!ping_reference_site(program, " ".into(), DEFAULT_PING_TIMEOUT, 0).await);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_timeout_the_error_names_is_online_but_timed_out() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        fake_ping(dir.path(), "ping", UNANSWERED, 1)?;
+        let program = PingProgram::in_dir(dir.path(), Duration::from_secs(5));
+        // The TS probe looks for the words in the whole error, the host's name with it.
+        let res = bounded(ping(
+            &target("timeout.exceeded.example")?,
+            check(&program, 0),
+        ))
+        .await?;
+        assert!(res.is_online);
+        assert_eq!(res.is_timeout, Some(true));
+        assert_eq!(
+            res.failure_cause,
+            "Request was tried 1 times and it timed out."
+        );
+
+        let res = bounded(ping(&target("AggregateError.example")?, check(&program, 0))).await?;
+        assert!(!res.is_online);
+        assert_eq!(res.is_timeout, Some(false));
+        assert_eq!(
+            res.failure_cause,
+            "Request failed with AggregateError (all connection attempts failed). Error: Unable to reach host AggregateError.example. No ICMP echo reply from AggregateError.example (5 sent) Monitor ID: mon-1"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_ping_that_never_ends_is_killed() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let script = write_script(dir.path(), "ping", HANGING_SCRIPT)?;
+        let mut fifo = hanging_script_fifo(&script)?;
+        let program = PingProgram::in_dir(dir.path(), Duration::from_millis(100));
+        let check = PingCheck {
+            timeout: Duration::from_millis(1),
+            ..check(&program, 0)
+        };
+        let res = bounded(ping(&target("192.0.2.1")?, check)).await?;
+        assert_eq!(
+            res.failure_cause,
+            "Error: Unable to reach host 192.0.2.1. No ICMP echo reply from 192.0.2.1 (5 sent) Monitor ID: mon-1"
+        );
+        assert_eq!(read_until_script_exits(&mut fifo).await?, "started\n");
+        Ok(())
+    }
+
+    #[test]
+    fn output_is_read_as_the_ping_library_reads_it() {
+        assert_eq!(
+            PingReading::of(ANSWERED),
+            PingReading {
+                times: vec![0.041, 0.052, 0.048, 0.060, 0.049],
+                packet_loss: Some(0.0),
+                summary: Some([0.041, 0.050, 0.060, 0.006]),
+            }
+        );
+        // The first line is the header whatever it says, a reply line needs three "=", and
+        // its round trip is the first number followed by "ms".
+        let reading = PingReading::of(
+            "64 bytes from a: icmp_seq=1 ttl=64 time=9 ms\r\n\
+             64 bytes from 10.0.0.1 ms: icmp_seq=1 ttl=64 time=1.5.2 ms  \n\
+             64 bytes: icmp_seq=2 time=3 ms\n\
+             64 bytes: icmp_seq=3 ttl=64 time=4 xs\n\
+             64 bytes: a=b=c time=.\tms\n\
+             64 bytes: a=b=c time=.  ms\n\
+             --- statistics ---\n\
+             2 packets transmitted, 1 received, +1 errors, 50.5% packet loss\n\
+             no / summary / here / 1\n\
+             rtt min/avg/max/mdev = 1/2/3/4 ms\n",
+        );
+        assert_eq!(reading.times.len(), 2);
+        assert_eq!(reading.times[0], 10.0);
+        assert!(reading.times[1].is_nan());
+        assert_eq!(reading.packet_loss, Some(50.5));
+        // The line with three "/" but too few figures ends the reading.
+        assert_eq!(reading.summary, None);
+        assert!(reading.is_alive());
+        assert!(!PingReading::of(UNANSWERED).is_alive());
+        assert_eq!(PingReading::of(UNANSWERED).packet_loss, Some(100.0));
+        assert_eq!(packet_loss("loss 5%"), Some(5.0));
+        assert_eq!(packet_loss("a %, b 7x%, c 9%"), Some(9.0));
+        assert_eq!(packet_loss("100%"), None);
+        assert_eq!(parse_float_prefix("12.5.1"), 12.5);
+        assert_eq!(parse_float_prefix(".5"), 0.5);
+        assert!(parse_float_prefix(".").is_nan());
+    }
+
+    #[test]
+    fn statistics_come_from_the_summary_or_else_the_replies() {
+        // No summary: worked out from the replies (the NaN one not counted).
+        let reading = PingReading {
+            times: vec![10.0, 20.0, f64::NAN, 30.0],
+            packet_loss: None,
+            summary: None,
+        };
+        let stats = reading.statistics();
+        assert_eq!(stats.packets_received, 3);
+        assert_eq!(stats.packet_loss_percent, 40.0);
+        assert_eq!(stats.min_round_trip_time_in_ms, Some(10.0));
+        assert_eq!(stats.max_round_trip_time_in_ms, Some(30.0));
+        assert_eq!(stats.avg_round_trip_time_in_ms, Some(20.0));
+        assert_eq!(stats.jitter_in_ms, Some(8.16));
+
+        // A summary that gives not-a-number figures counts as none.
+        let reading = PingReading {
+            times: vec![f64::NAN],
+            packet_loss: Some(f64::NAN),
+            summary: Some([f64::NAN; 4]),
+        };
+        let stats = reading.statistics();
+        assert_eq!(stats.packets_received, 0);
+        assert_eq!(stats.packet_loss_percent, 100.0);
+        assert_eq!(stats.avg_round_trip_time_in_ms, None);
+        assert_eq!(stats.min_round_trip_time_in_ms, None);
+        assert_eq!(stats.jitter_in_ms, None);
+
+        // Figures to three decimals, loss and deviation to two.
+        let reading = PingReading {
+            times: vec![1.0],
+            packet_loss: Some(33.33349),
+            summary: Some([1.00049, 2.0, 3.0, 0.125]),
+        };
+        let stats = reading.statistics();
+        assert_eq!(stats.min_round_trip_time_in_ms, Some(1.0));
+        assert_eq!(stats.packet_loss_percent, 33.33);
+        assert_eq!(stats.jitter_in_ms, Some(0.13));
+        assert_eq!(round_to_hundredths(-0.125), -0.12);
+    }
+
+    #[test]
+    fn a_dead_host_is_described_as_the_ts_probe_describes_it() -> TestResult {
+        let ipv4 = target("10.0.0.1")?;
+        let ipv6 = target("2001:db8::1")?;
+        let dead = |target: &PingTarget, output: &str| {
+            let dead = describe_dead_host(target, output);
+            (dead.cause, dead.is_probe_side, dead.is_permanent)
+        };
+        // The probe could not send: certain, except "no route to host".
+        assert_eq!(
+            dead(
+                &ipv4,
+                "PING 10.0.0.1\nping: connect: Network is unreachable...\n"
+            ),
+            (
+                "This probe has no route to 10.0.0.1: ping: connect: Network is unreachable."
+                    .into(),
+                true,
+                true
+            )
+        );
+        assert_eq!(
+            dead(&ipv4, "ping: sendmsg: Cannot assign requested address"),
+            ("This probe could not send traffic to 10.0.0.1 (ping: sendmsg: Cannot assign requested address), so 10.0.0.1 was never contacted. The failure is on the probe, not on 10.0.0.1.".into(), true, true)
+        );
+        assert_eq!(
+            dead(&ipv4, "From 10.0.0.9 icmp_seq=1 No route to host"),
+            ("This probe may have no route to 10.0.0.1 (From 10.0.0.9 icmp_seq=1 No route to host); 10.0.0.1 itself may also be down.".into(), false, false)
+        );
+        // For an IPv6 address, before the ICMP markers: "socket:" is the family switched off.
+        assert_eq!(
+            dead(&ipv6, "ping6: socket: Address family not supported by protocol"),
+            ("This probe cannot send IPv6 traffic (ping6: socket: Address family not supported by protocol), so 2001:db8::1 was never contacted. The probe has no usable IPv6 address or route; this says nothing about whether 2001:db8::1 is up. Monitor IPv6 destinations from a probe that has IPv6 connectivity.".into(), true, true)
+        );
+        assert_eq!(
+            dead(&ipv6, "ping6: connect: Unreachable host"),
+            ("This probe could not reach 2001:db8::1 over IPv6 (ping6: connect: Unreachable host). Most likely this probe has no IPv6 route rather than 2001:db8::1 being down. Monitor IPv6 destinations from a probe that has IPv6 connectivity.".into(), true, true)
+        );
+        assert_eq!(
+            dead(&ipv4, " ping: socket: Operation not permitted \n"),
+            (
+                "ICMP ping is not usable on this probe: ping: socket: Operation not permitted"
+                    .into(),
+                true,
+                true
+            )
+        );
+        assert_eq!(
+            dead(&ipv4, "ping: nosuch: Temporary failure in name resolution"),
+            ("This probe could not resolve 10.0.0.1: ping: nosuch: Temporary failure in name resolution".into(), false, false)
+        );
+        assert_eq!(
+            dead(&ipv4, ""),
+            (
+                "No ICMP echo reply from 10.0.0.1 (5 sent)".into(),
+                false,
+                false
+            )
+        );
+        // Quoted output stops at 200 characters (UTF-16 code units).
+        let long = format!("ping: {}é😀 unknown host", "x".repeat(192));
+        let (cause, _, _) = dead(&ipv4, &long);
+        assert_eq!(
+            cause,
+            format!(
+                "This probe could not resolve 10.0.0.1: ping: {}é",
+                "x".repeat(192)
+            )
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_failure_is_permanent_when_retrying_cannot_change_it() {
+        assert!(is_permanent_infra_error(
+            "ping: socket: Permission denied",
+            false
+        ));
+        assert!(is_permanent_infra_error(
+            "connect: Network is unreachable",
+            false
+        ));
+        assert!(!is_permanent_infra_error(
+            "connect: No route to host",
+            false
+        ));
+        assert!(is_permanent_infra_error("connect: No route to host", true));
+        assert!(!is_permanent_infra_error(PING_DID_NOT_RUN, false));
+    }
+}

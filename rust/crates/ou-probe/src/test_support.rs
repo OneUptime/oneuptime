@@ -196,6 +196,301 @@ impl crate::monitors::network::HostResolver for FakeResolver {
     }
 }
 
+/// Writes an executable `/bin/sh` script `name` into `dir`.
+///
+/// A child process writes it, so this process never holds it open for writing:
+/// exec'ing a file fails with ETXTBSY ("Text file busy") while any process has it
+/// open for writing, and a child another test thread forks right then keeps a copy
+/// of every descriptor open here until it execs.
+pub(crate) fn write_script(
+    dir: &std::path::Path,
+    name: &str,
+    body: &str,
+) -> std::io::Result<std::path::PathBuf> {
+    let path = dir.join(name);
+    std::process::Command::new("/bin/sh")
+        .args(["-c", r#"printf '%s' "$1" > "$0""#])
+        .arg(&path)
+        .arg(format!("#!/bin/sh\n{body}\n"))
+        .status()?
+        .success()
+        .then_some(())
+        .ok_or(std::io::Error::other("could not write the script"))?;
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+    }
+    Ok(path)
+}
+
+/// A script that announces itself on the FIFO `$0.fifo`, then hangs holding it open.
+pub(crate) const HANGING_SCRIPT: &str = "exec 3> \"$0.fifo\"\necho started >&3\nexec sleep 30";
+
+/// Creates the FIFO of a [`HANGING_SCRIPT`] at `script` and opens its read end, which
+/// reaches end-of-file once the script has started and its process is gone.
+pub(crate) fn hanging_script_fifo(
+    script: &std::path::Path,
+) -> std::io::Result<tokio::net::unix::pipe::Receiver> {
+    let fifo = std::path::PathBuf::from(format!("{}.fifo", script.display()));
+    std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()?
+        .success()
+        .then_some(())
+        .ok_or(std::io::Error::other("mkfifo failed"))?;
+    tokio::net::unix::pipe::OpenOptions::new().open_receiver(&fifo)
+}
+
+/// Reads everything a [`HANGING_SCRIPT`] wrote to `fifo`, waiting up to 10 s for its exit.
+pub(crate) async fn read_until_script_exits(
+    fifo: &mut tokio::net::unix::pipe::Receiver,
+) -> Result<String, Box<dyn std::error::Error>> {
+    use tokio::io::AsyncReadExt;
+    let mut announced = String::new();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        fifo.read_to_string(&mut announced),
+    )
+    .await
+    .ok()
+    .ok_or("the script process outlived the check")??;
+    Ok(announced)
+}
+
+/// What iputils' ping prints for 127.0.0.1 answering five echo requests.
+pub(crate) const PING_ANSWERED: &str = "PING 127.0.0.1 (127.0.0.1) 56(84) bytes of data.
+64 bytes from 127.0.0.1: icmp_seq=1 ttl=64 time=0.041 ms
+64 bytes from 127.0.0.1: icmp_seq=2 ttl=64 time=0.052 ms
+64 bytes from 127.0.0.1: icmp_seq=3 ttl=64 time=0.048 ms
+64 bytes from 127.0.0.1: icmp_seq=4 ttl=64 time=0.060 ms
+64 bytes from 127.0.0.1: icmp_seq=5 ttl=64 time=0.049 ms
+
+--- 127.0.0.1 ping statistics ---
+5 packets transmitted, 5 received, 0% packet loss, time 816ms
+rtt min/avg/max/mdev = 0.041/0.050/0.060/0.006 ms
+";
+
+/// What it prints for a host that answers none of them.
+pub(crate) const PING_UNANSWERED: &str = "PING 192.0.2.1 (192.0.2.1) 56(84) bytes of data.
+
+--- 192.0.2.1 ping statistics ---
+5 packets transmitted, 0 received, 100% packet loss, time 820ms
+";
+
+/// A ping script `dir/name` that records its arguments and `LANG` in `dir/name.args`, then
+/// prints `output` and exits with `status`.
+pub(crate) fn fake_ping(
+    dir: &std::path::Path,
+    name: &str,
+    output: &str,
+    status: u8,
+) -> std::io::Result<()> {
+    let body = format!(
+        "printf '%s LANG=%s\\n' \"$*\" \"$LANG\" >> \"$0.args\"\ncat <<'OUTPUT'\n{output}\nOUTPUT\nexit {status}"
+    );
+    write_script(dir, name, &body).map(|_| ())
+}
+
+/// The TC flag of a DNS answer: truncated, ask again over TCP.
+pub(crate) const DNS_FLAG_TC: u16 = 0x0200;
+
+/// The AD flag of a DNS answer: the resolver validated it with DNSSEC.
+pub(crate) const DNS_FLAG_AD: u16 = 0x0020;
+
+/// The queries a [`FakeDns`] got.
+type DnsQueries = Arc<Mutex<Vec<Vec<u8>>>>;
+
+/// What a [`FakeDns`] answers a UDP query with: any number of datagrams.
+type DnsUdpReplies = Box<dyn Fn(&[u8]) -> Vec<Vec<u8>> + Send + Sync>;
+
+/// What a [`FakeDns`] answers a TCP query with.
+type DnsTcpReply = fn(&[u8]) -> Vec<u8>;
+
+/// The two datagrams a [`FakeDns`] answers a UDP query with.
+type TwoDnsReplies = fn(&[u8]) -> (Vec<u8>, Vec<u8>);
+
+/// A DNS server on a loopback port for tests. It answers each UDP query with the datagrams
+/// its reply function makes of it (none: it stays silent), and each TCP query with its TCP
+/// reply function's answer, and keeps the queries. It runs until the test's runtime stops.
+pub(crate) struct FakeDns {
+    pub(crate) address: std::net::SocketAddr,
+    udp_queries: DnsQueries,
+    tcp_queries: DnsQueries,
+}
+
+impl FakeDns {
+    /// Answers each UDP query with `reply(query)`, if any.
+    pub(crate) async fn start(reply: fn(&[u8]) -> Option<Vec<u8>>) -> std::io::Result<Self> {
+        Self::start_with(
+            Box::new(move |query| reply(query).into_iter().collect()),
+            None,
+        )
+    }
+
+    /// Answers each UDP query with both datagrams of `reply(query)`, in turn.
+    pub(crate) async fn start_answering_twice(reply: TwoDnsReplies) -> std::io::Result<Self> {
+        Self::start_with(
+            Box::new(move |query| {
+                let (first, second) = reply(query);
+                vec![first, second]
+            }),
+            None,
+        )
+    }
+
+    /// Answers UDP queries with `udp(query)`, if any, and TCP ones with `tcp(query)`.
+    pub(crate) async fn start_with_tcp(
+        udp: fn(&[u8]) -> Option<Vec<u8>>,
+        tcp: DnsTcpReply,
+    ) -> std::io::Result<Self> {
+        Self::start_with(
+            Box::new(move |query| udp(query).into_iter().collect()),
+            Some(tcp),
+        )
+    }
+
+    fn start_with(udp: DnsUdpReplies, tcp: Option<DnsTcpReply>) -> std::io::Result<Self> {
+        let (socket, listener) = udp_and_tcp_on_one_port()?;
+        let address = socket.local_addr()?;
+        let (udp_queries, tcp_queries) = (DnsQueries::default(), DnsQueries::default());
+        let udp_log = Arc::clone(&udp_queries);
+        tokio::spawn(async move {
+            let mut buf = vec![0u8; 4096];
+            loop {
+                let received = socket.recv_from(&mut buf).await;
+                let _ = answer_dns_over_udp(&socket, &buf, received, &udp, &udp_log).await;
+            }
+        });
+        if let Some(tcp) = tcp {
+            let tcp_log = Arc::clone(&tcp_queries);
+            tokio::spawn(async move {
+                loop {
+                    let accepted = listener.accept().await;
+                    let _ = answer_dns_over_tcp(accepted, tcp, &tcp_log).await;
+                }
+            });
+        }
+        Ok(Self {
+            address,
+            udp_queries,
+            tcp_queries,
+        })
+    }
+
+    /// The UDP queries so far.
+    pub(crate) fn queries(&self) -> Vec<Vec<u8>> {
+        self.udp_queries.lock().clone()
+    }
+
+    /// The TCP queries so far.
+    pub(crate) fn tcp_queries(&self) -> Vec<Vec<u8>> {
+        self.tcp_queries.lock().clone()
+    }
+}
+
+/// A UDP socket and a TCP listener on the same loopback port, as a DNS server has.
+fn udp_and_tcp_on_one_port() -> std::io::Result<(tokio::net::UdpSocket, tokio::net::TcpListener)> {
+    let (udp, tcp) = (0..64)
+        .find_map(|_| {
+            let tcp = std::net::TcpListener::bind("127.0.0.1:0").ok()?;
+            let udp = std::net::UdpSocket::bind(tcp.local_addr().ok()?).ok()?;
+            Some((udp, tcp))
+        })
+        .ok_or(std::io::Error::other(
+            "no loopback port free for UDP and TCP",
+        ))?;
+    udp.set_nonblocking(true)?;
+    tcp.set_nonblocking(true)?;
+    Ok((
+        tokio::net::UdpSocket::from_std(udp)?,
+        tokio::net::TcpListener::from_std(tcp)?,
+    ))
+}
+
+/// Keeps a received UDP query and sends it its answers.
+async fn answer_dns_over_udp(
+    socket: &tokio::net::UdpSocket,
+    buf: &[u8],
+    received: std::io::Result<(usize, std::net::SocketAddr)>,
+    replies: &DnsUdpReplies,
+    queries: &DnsQueries,
+) -> std::io::Result<()> {
+    let (length, peer) = received?;
+    let query = buf[..length].to_vec();
+    queries.lock().push(query.clone());
+    for datagram in replies(&query) {
+        socket.send_to(&datagram, peer).await?;
+    }
+    Ok(())
+}
+
+/// Reads an accepted connection's query, keeps it, and sends its answer.
+async fn answer_dns_over_tcp(
+    accepted: std::io::Result<(tokio::net::TcpStream, std::net::SocketAddr)>,
+    reply: DnsTcpReply,
+    queries: &DnsQueries,
+) -> std::io::Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (mut stream, _) = accepted?;
+    let mut query = vec![0u8; usize::from(stream.read_u16().await?)];
+    stream.read_exact(&mut query).await?;
+    queries.lock().push(query.clone());
+    let answer = reply(&query);
+    let length = u16::try_from(answer.len())
+        .unwrap_or(u16::MAX)
+        .to_be_bytes();
+    stream.write_all(&[&length[..], &answer].concat()).await?;
+    Ok(())
+}
+
+/// `name` in DNS wire form: length-prefixed labels and the root's zero.
+pub(crate) fn dns_name(name: &str) -> Vec<u8> {
+    let mut encoded: Vec<u8> = name
+        .split('.')
+        .flat_map(|label| [&[label.len() as u8][..], label.as_bytes()].concat())
+        .collect();
+    encoded.push(0);
+    encoded
+}
+
+/// The name a DNS query asks about.
+pub(crate) fn dns_question(query: &[u8]) -> String {
+    let mut labels = Vec::new();
+    let mut at = 12;
+    while query[at] != 0 {
+        let end = at + 1 + usize::from(query[at]);
+        labels.push(String::from_utf8_lossy(&query[at + 1..end]).into_owned());
+        at = end;
+    }
+    labels.join(".")
+}
+
+/// The answer to `query`: its ID and question, the QR, RD and RA flags with `flags` (a
+/// response code, [`DNS_FLAG_TC`], [`DNS_FLAG_AD`]) and `answers` (owner, type, TTL, RDATA),
+/// owned by the question's name where the owner is `None`.
+pub(crate) fn dns_reply(
+    query: &[u8],
+    flags: u16,
+    answers: &[(Option<&str>, u16, u32, Vec<u8>)],
+) -> Vec<u8> {
+    let question_end = 12 + dns_name(&dns_question(query)).len() + 4;
+    let mut reply = query[..2].to_vec();
+    reply.extend_from_slice(&(0x8180 | flags).to_be_bytes());
+    reply.extend_from_slice(&[0, 1]);
+    reply.extend_from_slice(&(answers.len() as u16).to_be_bytes());
+    reply.extend_from_slice(&[0, 0, 0, 0]);
+    reply.extend_from_slice(&query[12..question_end]);
+    for (owner, record_type, ttl, rdata) in answers {
+        reply.extend(owner.map_or(vec![0xc0, 0x0c], dns_name));
+        reply.extend_from_slice(&record_type.to_be_bytes());
+        reply.extend_from_slice(&[0, 1]);
+        reply.extend_from_slice(&ttl.to_be_bytes());
+        reply.extend_from_slice(&(rdata.len() as u16).to_be_bytes());
+        reply.extend_from_slice(rdata);
+    }
+    reply
+}
+
 /// Every event emitted while a [`capture_logs`] guard is alive, rendered as
 /// `LEVEL field=value ...` lines.
 #[derive(Clone, Default)]

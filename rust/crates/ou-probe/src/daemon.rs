@@ -17,6 +17,7 @@ use crate::ingress::{
     build_incoming_request_ingress_router, build_probe_control_router, IngressState,
     NetworkDevicePollTracker, ProbeControlState,
 };
+use crate::monitors::icmp_capability::ICMP_RECHECK_INTERVAL;
 use crate::monitors::MonitorExecutor;
 use crate::receivers::netflow::NetFlowReceiver;
 use crate::receivers::snmp_trap::SnmpTrapReceiver;
@@ -132,16 +133,35 @@ impl ProbeDaemon {
             let exec = self.executor.clone();
             let batcher = self.batcher.clone();
             let pid = probe_id.clone();
+            let deadline_ms = self.config.monitor_check_timeout_ms;
 
             tasks.spawn(async move {
                 // The semaphores are never closed, so this always holds a permit.
                 let _permit = sem.acquire_owned().await;
-                let results = exec.execute_monitor_json(&monitor, &pid).await;
-                for result in results {
-                    let label = format!("monitor {}", result.monitor_id.as_str());
-                    if let Err(err) = batcher.enqueue(result, label).await {
-                        tracing::warn!(error = %err, "failed to enqueue probe monitor response");
+                let check = async {
+                    let results = exec.execute_monitor_json(&monitor, &pid).await;
+                    for result in results {
+                        let label = format!("monitor {}", result.monitor_id.as_str());
+                        if let Err(err) = batcher.enqueue(result, label).await {
+                            tracing::warn!(error = %err, "failed to enqueue probe monitor response");
+                        }
                     }
+                };
+                // A check that does not settle is abandoned at the deadline, reporting
+                // nothing, as the TS probe's `probeMonitorWithDeadline` does.
+                if tokio::time::timeout(Duration::from_millis(deadline_ms), check)
+                    .await
+                    .is_err()
+                {
+                    let message = format!(
+                        "Monitor {} ({}) did not finish probing within {deadline_ms}ms. Abandoning \
+                         this check \u{2014} the monitor implementation is not settling. Raise \
+                         PROBE_MONITOR_CHECK_TIMEOUT_IN_MS if this monitor legitimately needs \
+                         longer.",
+                        monitor_label(&monitor, &["_id", "id"]),
+                        monitor_label(&monitor, &["monitorType"]),
+                    );
+                    tracing::error!("{message}");
                 }
             });
         }
@@ -260,6 +280,18 @@ impl ProbeDaemon {
             self.spawn_passive_receivers(&mut bg_tasks, &shutdown).await;
         }
 
+        // Whether Ping and IP monitors are pinged or checked over TCP port 80: decided while
+        // monitors already run, as the TS probe's `Register.reportIfOffline` is, and again
+        // every ten minutes while they are not pinged.
+        let icmp_executor = self.executor.clone();
+        let icmp_shutdown = shutdown.clone();
+        bg_tasks.spawn(async move {
+            tokio::select! {
+                () = icmp_shutdown.wait() => {}
+                () = icmp_executor.watch_icmp_capability(ICMP_RECHECK_INTERVAL) => {}
+            }
+        });
+
         runtime_state.gate().open();
         tracing::info!(%local_control_addr, "native Rust probe daemon ready");
 
@@ -369,6 +401,20 @@ impl ProbeDaemon {
             }
         }
     }
+}
+
+/// The text of the first of `keys` a monitor carries (a plain or wrapped value), as the TS
+/// probe printed it in its logs: "undefined" when it has none.
+fn monitor_label(monitor: &Value, keys: &[&str]) -> String {
+    keys.iter()
+        .filter_map(|key| monitor.get(*key))
+        .find_map(|value| {
+            value
+                .as_str()
+                .or_else(|| value.get("value").and_then(Value::as_str))
+        })
+        .unwrap_or("undefined")
+        .to_string()
 }
 
 /// Convenience entrypoint invoked by `oneuptime --role=probe`.
@@ -737,6 +783,73 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_check_that_does_not_settle_is_abandoned_at_the_deadline() -> TestResult {
+        // A monitored server that takes connections and never answers them.
+        let target = TcpListener::bind("127.0.0.1:0").await?;
+        let target_addr = target.local_addr()?;
+        let silent = tokio::spawn(async move {
+            let mut held = Vec::new();
+            loop {
+                held.push(target.accept().await);
+            }
+        });
+        let monitor = json!({
+            "_id": { "_type": "ObjectID", "value": "mon-slow" },
+            "projectId": "proj-1",
+            "monitorType": "Website",
+            "monitorSteps": { "monitorStepsInstanceArray": [{
+                "id": "step-1",
+                "monitorDestination": format!("http://{target_addr}/"),
+            }] }
+        });
+        // Every request is recorded and answered with the monitor list.
+        let requested = Arc::new(Mutex::new(Vec::new()));
+        let record = Arc::clone(&requested);
+        let app = Router::new().fallback(move |uri: axum::http::Uri| {
+            record.lock().push(uri.path().to_string());
+            let monitor = monitor.clone();
+            async move { Json(json!([monitor])) }
+        });
+        let base = format!("http://{}", serve(app).await?);
+        let config = daemon_config(&base, &[("PROBE_MONITOR_CHECK_TIMEOUT_IN_MS", "1000")])?;
+        let exec = MonitorExecutor::from_config(&config)
+            .with_ssrf_policy(crate::test_support::loopback_ssrf_policy());
+        let daemon = ProbeDaemon::new(config)?.with_executor(exec);
+        let (logs, _guard) = capture_logs();
+        let started = std::time::Instant::now();
+        let (claimed, _) = tokio::time::timeout(
+            Duration::from_secs(20),
+            daemon.poll_and_execute_monitors_once(),
+        )
+        .await??;
+        silent.abort();
+        assert_eq!(claimed, 1);
+        // The step would wait 60 s for its answer; the check ends at the 1 s deadline.
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert_eq!(
+            logs.count(
+                "Monitor mon-slow (Website) did not finish probing within 1000ms. Abandoning \
+                 this check \u{2014} the monitor implementation is not settling. Raise \
+                 PROBE_MONITOR_CHECK_TIMEOUT_IN_MS if this monitor legitimately needs longer."
+            ),
+            1
+        );
+        daemon.batcher().flush().await;
+        assert_eq!(daemon.batcher().pending_count(), 0);
+        // The monitor list was fetched, and nothing was ever reported.
+        assert_eq!(*requested.lock(), ["/probe-ingest/monitor/list"]);
+        Ok(())
+    }
+
+    #[test]
+    fn monitors_are_named_in_logs_by_plain_or_wrapped_values() {
+        let monitor = json!({ "id": "mon-1", "monitorType": { "value": "Ping" } });
+        assert_eq!(monitor_label(&monitor, &["_id", "id"]), "mon-1");
+        assert_eq!(monitor_label(&monitor, &["monitorType"]), "Ping");
+        assert_eq!(monitor_label(&monitor, &["missing"]), "undefined");
+    }
+
+    #[tokio::test]
     async fn monitor_test_ids_come_from_wrapped_or_plain_ids_and_failed_reports_are_logged(
     ) -> TestResult {
         let reported = Arc::new(Mutex::new(Vec::new()));
@@ -800,7 +913,7 @@ mod tests {
         );
         assert_eq!(
             logs.count(
-                "WARN message=PROBE_MONITOR_CHECK_TIMEOUT_IN_MS: invalid integer 'soon', falling back to 60000"
+                "WARN message=PROBE_MONITOR_CHECK_TIMEOUT_IN_MS: invalid integer 'soon', falling back to 900000"
             ),
             1
         );

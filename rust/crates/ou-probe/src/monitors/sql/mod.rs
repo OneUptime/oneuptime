@@ -1,0 +1,1054 @@
+//! What the SQL Query and Database monitors share: the connection a step names
+//! (`SqlConnectionConfig.ts`), rows as the TS probe's drivers built them, and how a
+//! driver's error is cleaned of the connection's secrets before it is reported
+//! (`SqlMonitor.sanitizeError`, `DatabaseErrorRedaction.ts`).
+
+#[cfg(test)]
+pub(crate) mod fakes;
+pub(crate) mod mssql;
+pub(crate) mod mysql;
+pub(crate) mod postgres;
+pub(crate) mod query;
+pub(crate) mod validator;
+
+use crate::monitors::custom_code::js_number_to_string;
+use chrono::{DateTime, Datelike, Utc};
+use serde_json::{Map, Value};
+use std::time::Duration;
+
+/// A SQL Query check's statement timeout when its step sets none
+/// (`DEFAULT_SQL_STATEMENT_TIMEOUT_IN_MS`).
+pub(crate) const DEFAULT_STATEMENT_TIMEOUT_MS: f64 = 15_000.0;
+/// The longest statement timeout a step may ask for (`MAX_SQL_STATEMENT_TIMEOUT_IN_MS`).
+const MAX_STATEMENT_TIMEOUT_MS: f64 = 60_000.0;
+/// A check's connection timeout when its step sets none (`DEFAULT_SQL_CONNECTION_TIMEOUT_IN_MS`).
+pub(crate) const DEFAULT_CONNECTION_TIMEOUT_MS: f64 = 10_000.0;
+/// The longest connection timeout a step may ask for (`MAX_SQL_CONNECTION_TIMEOUT_IN_MS`).
+const MAX_CONNECTION_TIMEOUT_MS: f64 = 30_000.0;
+/// The port a step without one names (`fromJSON`'s `|| 5432`, whatever the engine).
+const DEFAULT_PORT: u16 = 5432;
+
+/// The engines a step may name (`SqlDatabaseType`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SqlDatabaseType {
+    /// `"PostgreSQL"`.
+    PostgreSql,
+    /// `"MySQL"`.
+    MySql,
+    /// `"Microsoft SQL Server"`.
+    MicrosoftSqlServer,
+}
+
+impl SqlDatabaseType {
+    /// The engine a step's `databaseType` names, if the probe runs it.
+    pub(crate) fn parse(name: &str) -> Option<Self> {
+        match name {
+            "PostgreSQL" => Some(Self::PostgreSql),
+            "MySQL" => Some(Self::MySql),
+            "Microsoft SQL Server" => Some(Self::MicrosoftSqlServer),
+            _ => None,
+        }
+    }
+}
+
+/// The engines the probe runs, as a refusal of another lists them.
+pub(crate) const SUPPORTED_DATABASE_TYPES: &str = "PostgreSQL, MySQL, Microsoft SQL Server";
+
+/// The database a step connects to, read as `MonitorStepSqlMonitorUtil.fromJSON` and
+/// `MonitorStepDatabaseMonitorUtil.fromJSON` read it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct SqlConnectionConfig {
+    /// The engine as the step names it (`"PostgreSQL"` when it names none).
+    pub(crate) database_type: String,
+    pub(crate) host: String,
+    /// The port, or the number the step gave that is no port.
+    pub(crate) port: Result<u16, f64>,
+    pub(crate) database_name: String,
+    pub(crate) username: String,
+    pub(crate) password: String,
+    pub(crate) use_windows_integrated_authentication: bool,
+    pub(crate) use_ssl: bool,
+    /// Whether a TLS connection checks the server's certificate (`rejectUnauthorizedSsl`).
+    pub(crate) reject_unauthorized_ssl: bool,
+    /// The time a connection may take to open, in milliseconds.
+    pub(crate) connection_timeout_ms: f64,
+    /// The time a statement may run, in milliseconds.
+    pub(crate) statement_timeout_ms: f64,
+}
+
+impl SqlConnectionConfig {
+    /// Reads the connection fields of a step's `sqlMonitor` or `databaseMonitor`. A statement
+    /// timeout the step leaves unset is `default_statement_timeout_ms`; one it sets is
+    /// clamped as `clampSqlStatementTimeoutInMs` clamps it, so a negative one is 15 seconds.
+    pub(crate) fn from_json(config: &Value, default_statement_timeout_ms: f64) -> Self {
+        let database_type = match config.get("databaseType") {
+            Some(value) if js_truthy(Some(value)) => js_template_string(Some(value)),
+            _ => "PostgreSQL".to_string(),
+        };
+        let statement_timeout = config.get("statementTimeoutInMs");
+        let port = match js_number(config.get("port")) {
+            Some(port) if port != 0.0 && !port.is_nan() => {
+                if port.fract() == 0.0 && (1.0..=65_535.0).contains(&port) {
+                    Ok(port as u16)
+                } else {
+                    Err(port)
+                }
+            }
+            _ => Ok(DEFAULT_PORT),
+        };
+        // `rejectUnauthorizedSsl` is on unless the step turns it off.
+        let reject_unauthorized_ssl = match config.get("rejectUnauthorizedSsl") {
+            None | Some(Value::Null) => true,
+            value => js_truthy(value),
+        };
+        Self {
+            database_type,
+            host: js_string(config.get("host")),
+            port,
+            database_name: js_string(config.get("databaseName")),
+            username: js_string(config.get("username")),
+            password: js_string(config.get("password")),
+            use_windows_integrated_authentication: js_truthy(
+                config.get("useWindowsIntegratedAuthentication"),
+            ),
+            use_ssl: js_truthy(config.get("useSsl")),
+            reject_unauthorized_ssl,
+            connection_timeout_ms: clamp_ms(
+                js_number(config.get("connectionTimeoutInMs")),
+                DEFAULT_CONNECTION_TIMEOUT_MS,
+                MAX_CONNECTION_TIMEOUT_MS,
+            ),
+            statement_timeout_ms: if js_truthy(statement_timeout) {
+                clamp_ms(
+                    js_number(statement_timeout),
+                    DEFAULT_STATEMENT_TIMEOUT_MS,
+                    MAX_STATEMENT_TIMEOUT_MS,
+                )
+            } else {
+                default_statement_timeout_ms
+            },
+        }
+    }
+
+    /// The engine, if the probe runs the one the step names.
+    pub(crate) fn engine(&self) -> Option<SqlDatabaseType> {
+        SqlDatabaseType::parse(&self.database_type)
+    }
+
+    /// The engine to run the step on, or why the TS probe refused to before connecting: an
+    /// engine it does not run, or Windows Integrated Authentication on one without it.
+    pub(crate) fn runnable_engine(&self) -> Result<SqlDatabaseType, String> {
+        let engine = self.engine().ok_or_else(|| {
+            format!(
+                "Database type \"{}\" is not supported yet. Supported: {SUPPORTED_DATABASE_TYPES}.",
+                self.database_type
+            )
+        })?;
+        if self.use_windows_integrated_authentication
+            && engine != SqlDatabaseType::MicrosoftSqlServer
+        {
+            return Err(
+                "Windows Integrated Authentication is only supported for Microsoft SQL Server."
+                    .to_string(),
+            );
+        }
+        Ok(engine)
+    }
+
+    /// The port as the TS probe's logs wrote it.
+    pub(crate) fn port_text(&self) -> String {
+        self.port
+            .map_or_else(js_number_to_string, |port| port.to_string())
+    }
+
+    /// The port to connect to, or the error Node's sockets give for a number that is none.
+    pub(crate) fn port(&self) -> Result<u16, DbError> {
+        self.port.map_err(|port| {
+            DbError::new(format!(
+                "Port should be >= 0 and < 65536. Received type number ({}).",
+                js_number_to_string(port)
+            ))
+        })
+    }
+
+    /// The time a connection may take to open.
+    pub(crate) fn connection_timeout(&self) -> Duration {
+        Duration::from_secs_f64(self.connection_timeout_ms / 1000.0)
+    }
+
+    /// The time a statement may run.
+    pub(crate) fn statement_timeout(&self) -> Duration {
+        Duration::from_secs_f64(self.statement_timeout_ms / 1000.0)
+    }
+
+    /// The statement timeout as the engines' `SET` statements write it (whole milliseconds).
+    pub(crate) fn statement_timeout_whole_ms(&self) -> u64 {
+        self.statement_timeout_ms.floor() as u64
+    }
+
+    /// The time the TS probe gave a statement before giving up on the server: its timeout
+    /// and two seconds more.
+    pub(crate) fn hard_statement_timeout(&self) -> Duration {
+        Duration::from_secs_f64((self.statement_timeout_ms + 2000.0) / 1000.0)
+    }
+
+    /// A driver error's message without the connection's secrets.
+    pub(crate) fn sanitize(&self, error: &DbError) -> String {
+        sanitize_error(
+            &error.message,
+            &self.password,
+            &[&self.host, &self.username, &self.database_name],
+        )
+    }
+}
+
+/// `clampSql…TimeoutInMs`: no, a non-positive or a non-number value is `default`, one over
+/// `max` is `max`.
+fn clamp_ms(value: Option<f64>, default: f64, max: f64) -> f64 {
+    match value {
+        Some(ms) if ms > 0.0 => ms.min(max),
+        _ => default,
+    }
+}
+
+/// JavaScript's truthiness of a JSON value.
+pub(crate) fn js_truthy(value: Option<&Value>) -> bool {
+    match value {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(flag)) => *flag,
+        Some(Value::Number(number)) => number.as_f64().is_some_and(|n| n != 0.0),
+        Some(Value::String(text)) => !text.is_empty(),
+        Some(Value::Array(_) | Value::Object(_)) => true,
+    }
+}
+
+/// A JSON value as the TS probe's arithmetic read it: a number, or a string holding one.
+pub(crate) fn js_number(value: Option<&Value>) -> Option<f64> {
+    match value? {
+        Value::Number(number) => number.as_f64(),
+        Value::String(text) => text.trim().parse().ok(),
+        _ => None,
+    }
+}
+
+/// A value as a JavaScript template literal writes it (`${value}`).
+pub(crate) fn js_template_string(value: Option<&Value>) -> String {
+    match value {
+        None => "undefined".to_string(),
+        Some(Value::Null) => "null".to_string(),
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Bool(flag)) => flag.to_string(),
+        Some(Value::Number(number)) => js_number_to_string(number.as_f64().unwrap_or_default()),
+        // `Array.prototype.toString`: the items joined, null and undefined as nothing.
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|item| match item {
+                Value::Null => String::new(),
+                item => js_template_string(Some(item)),
+            })
+            .collect::<Vec<_>>()
+            .join(","),
+        Some(Value::Object(_)) => "[object Object]".to_string(),
+    }
+}
+
+/// `Number(text)`: a string read as JavaScript reads it as a number, NaN when it is none.
+pub(crate) fn js_string_to_number(text: &str) -> f64 {
+    let text = text.trim_matches(is_js_space);
+    if text.is_empty() {
+        return 0.0;
+    }
+    // Hexadecimal, octal and binary literals, unsigned.
+    for (prefix, radix) in [("0x", 16), ("0o", 8), ("0b", 2)] {
+        let literal = text
+            .get(..2)
+            .filter(|start| start.eq_ignore_ascii_case(prefix))
+            .map(|_| &text[2..]);
+        if let Some(digits) = literal {
+            return digits
+                .chars()
+                .try_fold(0.0, |value: f64, digit| {
+                    Some(value * f64::from(radix) + f64::from(digit.to_digit(radix)?))
+                })
+                .filter(|_| !digits.is_empty())
+                .unwrap_or(f64::NAN);
+        }
+    }
+    let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
+    if unsigned == "Infinity" {
+        return if text.starts_with('-') {
+            f64::NEG_INFINITY
+        } else {
+            f64::INFINITY
+        };
+    }
+    // Digits with at most one point, at least one digit, then an optional exponent: what
+    // Rust's parser takes besides its `inf` and `nan`.
+    let mantissa = unsigned.split(['e', 'E']).next().unwrap_or_default();
+    let is_decimal = mantissa.bytes().any(|b| b.is_ascii_digit())
+        && unsigned
+            .bytes()
+            .all(|b| b.is_ascii_digit() || b".eE+-".contains(&b));
+    if is_decimal {
+        text.parse().unwrap_or(f64::NAN)
+    } else {
+        f64::NAN
+    }
+}
+
+/// A text field as `(json[key] as string) || ""` left it, numbers and `true` written out.
+fn js_string(value: Option<&Value>) -> String {
+    match value {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Number(number)) if js_truthy(value) => {
+            js_number_to_string(number.as_f64().unwrap_or_default())
+        }
+        Some(Value::Bool(true)) => "true".to_string(),
+        _ => String::new(),
+    }
+}
+
+/// A row as the TS probe's drivers built it: a JavaScript object keyed by column name, its
+/// cells already as `SqlMonitor.coerceCell` reported them. A repeated name keeps its first
+/// place and its last value.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct JsRow {
+    entries: Vec<(String, Value)>,
+}
+
+impl JsRow {
+    /// Sets the cell of column `name`.
+    pub(crate) fn insert(&mut self, name: &str, value: Value) {
+        match self.entries.iter_mut().find(|(key, _)| key == name) {
+            Some(entry) => entry.1 = value,
+            None => self.entries.push((name.to_string(), value)),
+        }
+    }
+
+    /// The cell of column `name` (`row[name]`).
+    pub(crate) fn get(&self, name: &str) -> Option<&Value> {
+        self.entries
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value)
+    }
+
+    /// The column names in the order `Object.keys` lists them: the array indexes first,
+    /// smallest first, then the others in the order they were added.
+    pub(crate) fn keys(&self) -> Vec<&str> {
+        let mut indexes = self
+            .entries
+            .iter()
+            .filter_map(|(key, _)| Some((array_index(key)?, key.as_str())))
+            .collect::<Vec<_>>();
+        indexes.sort_unstable();
+        indexes
+            .into_iter()
+            .map(|(_, key)| key)
+            .chain(
+                self.entries
+                    .iter()
+                    .map(|(key, _)| key.as_str())
+                    .filter(|key| array_index(key).is_none()),
+            )
+            .collect()
+    }
+
+    /// The cell `Object.keys` lists first: JavaScript lists the keys that are array indexes
+    /// first, smallest first, then the others in the order they were added.
+    pub(crate) fn first_value(&self) -> Option<&Value> {
+        self.entries
+            .iter()
+            .filter_map(|(key, value)| Some((array_index(key)?, value)))
+            .min_by_key(|(index, _)| *index)
+            .map(|(_, value)| value)
+            .or_else(|| self.entries.first().map(|(_, value)| value))
+    }
+
+    /// The row as a JSON object.
+    pub(crate) fn into_map(self) -> Map<String, Value> {
+        self.entries.into_iter().collect()
+    }
+}
+
+/// The array index `key` is (`"0"`, `"1"`, …, without leading zeros, below 2³² − 1).
+fn array_index(key: &str) -> Option<u32> {
+    let canonical = key == "0" || (!key.starts_with('0') && !key.is_empty());
+    if !canonical || !key.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    key.parse::<u32>().ok().filter(|index| *index < u32::MAX)
+}
+
+/// A driver's error, with what the Database monitor tells failures apart by.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct DbError {
+    /// The message the TS probe's driver gave.
+    pub(crate) message: String,
+    /// PostgreSQL's SQLSTATE, mysql2's code (`ER_…`) or tedious's (`ETIMEOUT`, `ELOGIN`, …).
+    pub(crate) code: Option<String>,
+    /// MySQL's error number or SQL Server's.
+    pub(crate) number: Option<i64>,
+}
+
+impl DbError {
+    /// An error with `message` alone.
+    pub(crate) fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            ..Self::default()
+        }
+    }
+
+    /// An error with `message` and the driver's `code`.
+    pub(crate) fn coded(message: impl Into<String>, code: &str) -> Self {
+        Self {
+            message: message.into(),
+            code: Some(code.to_string()),
+            number: None,
+        }
+    }
+}
+
+/// What the TS probe's sockets said of a connection that failed, by the I/O error: Node's
+/// words for the usual ones, the error's own otherwise.
+pub(crate) fn socket_error_message(error: &std::io::Error, host: &str, port: u16) -> String {
+    use std::io::ErrorKind;
+    let text = error.to_string();
+    match error.kind() {
+        ErrorKind::ConnectionRefused => format!("connect ECONNREFUSED {host}:{port}"),
+        ErrorKind::TimedOut => format!("connect ETIMEDOUT {host}:{port}"),
+        ErrorKind::ConnectionReset => "read ECONNRESET".to_string(),
+        ErrorKind::UnexpectedEof => "Connection terminated unexpectedly".to_string(),
+        _ if text.contains("failed to lookup address") || text.contains("not known") => {
+            format!("getaddrinfo ENOTFOUND {host}")
+        }
+        _ => text,
+    }
+}
+
+/// `SqlMonitor.sanitizeError`: the message without the password, without any other of the
+/// connection's fields at least four characters long, without connection URIs, and without
+/// `password=`/`pwd=` settings.
+pub(crate) fn sanitize_error(message: &str, password: &str, other_secrets: &[&str]) -> String {
+    let mut message = if message.is_empty() {
+        "SQL error".to_string()
+    } else {
+        message.to_string()
+    };
+    if !password.is_empty() {
+        message = message.replace(password, "***");
+    }
+    for secret in other_secrets {
+        if secret.encode_utf16().count() >= 4 {
+            message = message.replace(secret, "***");
+        }
+    }
+    redact_password_settings(&redact_dsns(&message, "[redacted-dsn]"))
+}
+
+/// Whether a sanitized error says the check ran out of time (`isTimeout` in
+/// `SqlMonitor.execute`, `DatabaseMonitor.isTimeoutMessage`).
+pub(crate) fn is_timeout_message(message: &str) -> bool {
+    let lower = message.to_lowercase();
+    [
+        "timeout",
+        "timed out",
+        "etimedout",
+        // Postgres statement_timeout.
+        "canceling statement",
+        // MySQL MAX_EXECUTION_TIME (ER_QUERY_TIMEOUT).
+        "maximum statement execution time",
+        "execution was interrupted",
+        // SQL Server request timeout.
+        "request timed out",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+/// JavaScript's `\s`: Unicode white space and the byte-order mark.
+pub(crate) fn is_js_space(c: char) -> bool {
+    c.is_whitespace() || c == '\u{feff}'
+}
+
+/// `redactDsns`: each run of non-space characters holding `scheme://…@…` loses everything
+/// from the scheme on.
+pub(crate) fn redact_dsns(text: &str, replacement: &str) -> String {
+    if !text.contains("://") {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut run_start = None;
+    for (at, c) in text.char_indices() {
+        match (is_js_space(c), run_start) {
+            (true, Some(start)) => {
+                out.push_str(&redact_dsn_in_run(&text[start..at], replacement));
+                out.push(c);
+                run_start = None;
+            }
+            (true, None) => out.push(c),
+            (false, None) => run_start = Some(at),
+            (false, Some(_)) => {}
+        }
+    }
+    if let Some(start) = run_start {
+        out.push_str(&redact_dsn_in_run(&text[start..], replacement));
+    }
+    out
+}
+
+/// `redactDsnInRun`.
+fn redact_dsn_in_run(run: &str, replacement: &str) -> String {
+    let bytes = run.as_bytes();
+    let mut from = 0;
+    while let Some(found) = run[from..].find("://") {
+        let separator = from + found;
+        let mut scheme_start = separator;
+        while scheme_start > 0 && bytes[scheme_start - 1].is_ascii_alphabetic() {
+            scheme_start -= 1;
+        }
+        if scheme_start == separator {
+            from = separator + 1;
+            continue;
+        }
+        if !run[separator + 3..].contains('@') {
+            return run.to_string();
+        }
+        return format!("{}{replacement}", &run[..scheme_start]);
+    }
+    run.to_string()
+}
+
+/// `redactPasswordSettings`: every `password` or `pwd` (any case) followed by `=` or `:`
+/// becomes `<name>=***`, its value (braced, quoted or up to `;` or the line's end) removed.
+pub(crate) fn redact_password_settings(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut parts = String::new();
+    let mut redacted = false;
+    let mut copied = 0;
+    let mut search_from = 0;
+    // `firstCloseFrom`: the first `}` at or after a position, remembered.
+    let mut close_search_start: Option<usize> = None;
+    let mut known_close: Option<usize> = None;
+    let mut first_close_from = |from: usize| -> Option<usize> {
+        if let Some(start) = close_search_start {
+            if from >= start && known_close.is_none_or(|close| close >= from) {
+                return known_close;
+            }
+        }
+        close_search_start = Some(from);
+        known_close = text.get(from..)?.find('}').map(|at| at + from);
+        known_close
+    };
+    let whitespace_run = |start: usize| -> usize {
+        text.get(start..).map_or(0, |rest| {
+            rest.char_indices()
+                .find(|(_, c)| !is_js_space(*c))
+                .map_or(rest.len(), |(at, _)| at)
+        })
+    };
+    while let Some((name_start, name_len)) = find_password_name(bytes, search_from) {
+        let name_end = name_start + name_len;
+        let separator = name_end + whitespace_run(name_end);
+        if !matches!(bytes.get(separator), Some(b'=' | b':')) {
+            search_from = name_start + 1;
+            continue;
+        }
+        let gap_start = separator + 1;
+        let value_start = gap_start + whitespace_run(gap_start);
+        let mut value_end = |start: usize| -> Option<usize> {
+            match bytes.get(start) {
+                Some(b'{') => {
+                    if let Some(close) = first_close_from(start + 1) {
+                        return Some(close + 1);
+                    }
+                }
+                Some(&quote @ (b'"' | b'\'')) => {
+                    if let Some(close) = bytes[start + 1..].iter().position(|b| *b == quote) {
+                        return Some(start + 1 + close + 1);
+                    }
+                }
+                _ => {}
+            }
+            match bytes.get(start) {
+                None | Some(b';' | b'\r' | b'\n') => None,
+                Some(_) => Some(
+                    start
+                        + bytes[start..]
+                            .iter()
+                            .position(|b| matches!(b, b';' | b'\r' | b'\n'))
+                            .unwrap_or(bytes.len() - start),
+                ),
+            }
+        };
+        let mut end = value_end(value_start);
+        let mut start = value_start;
+        while end.is_none() && start > gap_start {
+            start -= 1;
+            end = value_end(start);
+        }
+        let Some(end) = end else {
+            search_from = name_start + 1;
+            continue;
+        };
+        parts.push_str(&text[copied..name_start]);
+        parts.push_str(&text[name_start..name_end]);
+        parts.push_str("=***");
+        redacted = true;
+        copied = end;
+        search_from = end;
+    }
+    if !redacted {
+        return text.to_string();
+    }
+    parts.push_str(&text[copied..]);
+    parts
+}
+
+/// The first `password` or `pwd`, any case, at or after `from`: its start and length.
+fn find_password_name(bytes: &[u8], from: usize) -> Option<(usize, usize)> {
+    (from..bytes.len()).find_map(|at| {
+        ["password", "pwd"].iter().find_map(|name| {
+            bytes
+                .get(at..at + name.len())
+                .filter(|candidate| candidate.eq_ignore_ascii_case(name.as_bytes()))
+                .map(|_| (at, name.len()))
+        })
+    })
+}
+
+/// `dt` as JavaScript's `Date.prototype.toISOString()` writes it.
+pub(crate) fn js_iso_string(dt: DateTime<Utc>) -> String {
+    let year = dt.year();
+    let year = if (0..=9999).contains(&year) {
+        format!("{year:04}")
+    } else {
+        format!("{year:+07}")
+    };
+    format!("{year}-{}", dt.format("%m-%dT%H:%M:%S%.3fZ"))
+}
+
+/// A JSON cell as the TS probe's drivers parsed it (`JSON.parse`) and `coerceCell` reported
+/// it: a scalar as itself, an object or array as its `JSON.stringify` text.
+pub(crate) fn json_cell(text: &[u8]) -> Option<Value> {
+    let text = std::str::from_utf8(text).ok()?;
+    match serde_json::from_str::<Value>(text).ok()? {
+        Value::Object(_) | Value::Array(_) => Some(Value::String(js_json_compact(text))),
+        scalar => Some(scalar),
+    }
+}
+
+/// `JSON.stringify(JSON.parse(text))` for valid JSON `text`: keys stay in order,
+/// whitespace goes, and strings and numbers are written as JavaScript writes them.
+/// (JavaScript also moves integer-like keys first and keeps one of repeated keys.)
+fn js_json_compact(text: &str) -> String {
+    let mut compact = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(first) = rest.chars().next() {
+        let token_len = match first {
+            '"' => json_string_len(rest),
+            '-' | '0'..='9' => rest
+                .find(|c: char| !matches!(c, '-' | '+' | '.' | 'e' | 'E' | '0'..='9'))
+                .unwrap_or(rest.len()),
+            _ => first.len_utf8(),
+        };
+        let (token, tail) = rest.split_at(token_len);
+        match first {
+            '"' => {
+                let value = serde_json::from_str::<String>(token).unwrap_or_default();
+                compact.push_str(&serde_json::to_string(&value).unwrap_or_default());
+            }
+            '-' | '0'..='9' => {
+                compact.push_str(&js_number_to_string(token.parse().unwrap_or_default()));
+            }
+            ' ' | '\t' | '\n' | '\r' => {}
+            _ => compact.push_str(token),
+        }
+        rest = tail;
+    }
+    compact
+}
+
+/// The length of the JSON string token (quotes included) that `text` starts with.
+fn json_string_len(text: &str) -> usize {
+    let mut escaped = false;
+    text.char_indices()
+        .skip(1)
+        .find(|&(_, c)| {
+            let closes = c == '"' && !escaped;
+            escaped = c == '\\' && !escaped;
+            closes
+        })
+        .map_or(text.len(), |(at, _)| at + 1)
+}
+
+/// A number as the TS probe's drivers gave it to JavaScript: a whole number stays whole,
+/// NaN and the infinities (which `JSON.stringify` writes as `null`) are `null`.
+pub(crate) fn js_number_value(number: f64) -> Value {
+    if number.fract() == 0.0 && number.abs() < 9_007_199_254_740_992.0 {
+        Value::from(number as i64)
+    } else {
+        serde_json::Number::from_f64(number).map_or(Value::Null, Value::Number)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_step_reads_as_the_ts_probe_reads_it() {
+        let config = SqlConnectionConfig::from_json(&json!({}), DEFAULT_STATEMENT_TIMEOUT_MS);
+        assert_eq!(
+            config,
+            SqlConnectionConfig {
+                database_type: "PostgreSQL".to_string(),
+                host: String::new(),
+                port: Ok(5432),
+                database_name: String::new(),
+                username: String::new(),
+                password: String::new(),
+                use_windows_integrated_authentication: false,
+                use_ssl: false,
+                reject_unauthorized_ssl: true,
+                connection_timeout_ms: 10_000.0,
+                statement_timeout_ms: 15_000.0,
+            }
+        );
+        assert_eq!(config.engine(), Some(SqlDatabaseType::PostgreSql));
+        let config = SqlConnectionConfig::from_json(
+            &json!({
+                "databaseType": "MySQL",
+                "host": "db.internal",
+                "port": "3306",
+                "databaseName": 7,
+                "username": true,
+                "password": null,
+                "useWindowsIntegratedAuthentication": 1,
+                "useSsl": "yes",
+                "rejectUnauthorizedSsl": 0,
+                "connectionTimeoutInMs": 90_000,
+                "statementTimeoutInMs": -1,
+            }),
+            10_000.0,
+        );
+        assert_eq!(config.engine(), Some(SqlDatabaseType::MySql));
+        assert_eq!(config.host, "db.internal");
+        assert_eq!(config.port(), Ok(3306));
+        assert_eq!(config.database_name, "7");
+        assert_eq!(config.username, "true");
+        assert_eq!(config.password, "");
+        assert!(config.use_windows_integrated_authentication);
+        assert!(config.use_ssl);
+        assert!(!config.reject_unauthorized_ssl);
+        assert_eq!(config.connection_timeout(), Duration::from_secs(30));
+        // `clampSqlStatementTimeoutInMs(-1 || 10000)`: a timeout the step sets but that is
+        // no time is the SQL default, whatever the monitor's own default.
+        assert_eq!(config.statement_timeout(), Duration::from_secs(15));
+        assert_eq!(config.hard_statement_timeout(), Duration::from_secs(17));
+        for (timeout, ms) in [
+            (json!(0), 10_000.0),
+            (json!(""), 10_000.0),
+            (json!(false), 10_000.0),
+            (json!("soon"), 15_000.0),
+            (json!("2500"), 2_500.0),
+            (json!(61_000), 60_000.0),
+        ] {
+            let config = SqlConnectionConfig::from_json(
+                &json!({ "statementTimeoutInMs": timeout }),
+                10_000.0,
+            );
+            assert_eq!(config.statement_timeout_ms, ms, "{timeout}");
+        }
+        let config = SqlConnectionConfig::from_json(
+            &json!({ "databaseType": "Microsoft SQL Server", "statementTimeoutInMs": 2500.7 }),
+            DEFAULT_STATEMENT_TIMEOUT_MS,
+        );
+        assert_eq!(config.engine(), Some(SqlDatabaseType::MicrosoftSqlServer));
+        assert_eq!(config.statement_timeout_whole_ms(), 2500);
+        let config = SqlConnectionConfig::from_json(&json!({ "databaseType": "Oracle" }), 15_000.0);
+        assert_eq!(config.engine(), None);
+        let config = SqlConnectionConfig::from_json(&json!({ "databaseType": [1, 2] }), 15_000.0);
+        assert_eq!(config.database_type, "1,2");
+    }
+
+    #[test]
+    fn steps_the_ts_probe_would_not_run_are_refused() {
+        let refusal =
+            |step: Value| SqlConnectionConfig::from_json(&step, 15_000.0).runnable_engine();
+        assert_eq!(
+            refusal(json!({ "databaseType": { "name": "Oracle" } })),
+            Err(
+                "Database type \"[object Object]\" is not supported yet. Supported: PostgreSQL, \
+                 MySQL, Microsoft SQL Server."
+                    .to_string()
+            )
+        );
+        for engine in ["PostgreSQL", "MySQL"] {
+            assert_eq!(
+                refusal(json!({
+                    "databaseType": engine,
+                    "useWindowsIntegratedAuthentication": true,
+                })),
+                Err(
+                    "Windows Integrated Authentication is only supported for Microsoft SQL \
+                     Server."
+                        .to_string()
+                )
+            );
+        }
+        assert_eq!(
+            refusal(json!({
+                "databaseType": "Microsoft SQL Server",
+                "useWindowsIntegratedAuthentication": true,
+            })),
+            Ok(SqlDatabaseType::MicrosoftSqlServer)
+        );
+        assert_eq!(refusal(json!({})), Ok(SqlDatabaseType::PostgreSql));
+    }
+
+    #[test]
+    fn a_port_that_is_no_port_fails_as_node_sockets_fail() {
+        for (port, received) in [(json!(70_000), "70000"), (json!(80.5), "80.5")] {
+            let config = SqlConnectionConfig::from_json(&json!({ "port": port }), 15_000.0);
+            assert_eq!(
+                config.port(),
+                Err(DbError::new(format!(
+                    "Port should be >= 0 and < 65536. Received type number ({received})."
+                )))
+            );
+        }
+        let config = SqlConnectionConfig::from_json(&json!({ "port": 0 }), 15_000.0);
+        assert_eq!(config.port(), Ok(5432));
+        assert_eq!(config.port_text(), "5432");
+        let config = SqlConnectionConfig::from_json(&json!({ "port": 80.5 }), 15_000.0);
+        assert_eq!(config.port_text(), "80.5");
+    }
+
+    #[test]
+    fn json_values_read_as_javascript_reads_them() {
+        assert!(!js_truthy(None));
+        assert!(!js_truthy(Some(&json!(null))));
+        assert!(!js_truthy(Some(&json!(0))));
+        assert!(!js_truthy(Some(&json!(""))));
+        assert!(js_truthy(Some(&json!([]))));
+        assert!(js_truthy(Some(&json!({}))));
+        assert!(js_truthy(Some(&json!("false"))));
+        assert_eq!(js_number(Some(&json!(" 12 "))), Some(12.0));
+        assert_eq!(js_number(Some(&json!("twelve"))), None);
+        assert_eq!(js_number(Some(&json!([]))), None);
+        assert_eq!(js_number(None), None);
+        assert_eq!(js_string(Some(&json!(0))), "");
+        assert_eq!(js_string(Some(&json!(false))), "");
+        assert_eq!(js_string(Some(&json!({ "a": 1 }))), "");
+    }
+
+    #[test]
+    fn strings_read_as_javascript_reads_them_as_numbers() {
+        for (text, number) in [
+            ("", 0.0),
+            (" \u{feff}12\n", 12.0),
+            ("+5", 5.0),
+            ("-0.5", -0.5),
+            (".5", 0.5),
+            ("5.", 5.0),
+            ("1e3", 1000.0),
+            ("1E-3", 0.001),
+            ("0x1f", 31.0),
+            ("0X1F", 31.0),
+            ("0o17", 15.0),
+            ("0b101", 5.0),
+            ("Infinity", f64::INFINITY),
+            ("+Infinity", f64::INFINITY),
+            ("-Infinity", f64::NEG_INFINITY),
+        ] {
+            assert_eq!(js_string_to_number(text), number, "{text:?}");
+        }
+        for text in [
+            "inf", "infinity", "NaN", "nan", "0x", "0xg", "-0x10", "1e", "e5", ".", "1.2.3", "+-1",
+            "1_000", "12abc", "١٢",
+        ] {
+            assert!(js_string_to_number(text).is_nan(), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn rows_list_their_cells_as_javascript_objects_do() {
+        let mut row = JsRow::default();
+        assert_eq!(row.first_value(), None);
+        row.insert("x", json!(5));
+        row.insert("2", json!("two"));
+        row.insert("10", json!("ten"));
+        row.insert("x", json!(6));
+        row.insert("01", json!("not an index"));
+        // Integer-like keys come first, smallest first.
+        assert_eq!(row.first_value(), Some(&json!("two")));
+        let map = row.into_map();
+        assert_eq!(map.len(), 4);
+        assert_eq!(map.get("x"), Some(&json!(6)));
+        let mut named = JsRow::default();
+        named.insert("b", json!(1));
+        named.insert("a", json!(2));
+        named.insert("4294967295", json!(3));
+        named.insert("", json!(4));
+        assert_eq!(named.first_value(), Some(&json!(1)));
+        assert_eq!(named.keys(), ["b", "a", "4294967295", ""]);
+        assert_eq!(named.get("a"), Some(&json!(2)));
+        assert_eq!(named.get("A"), None);
+        let mut indexed = JsRow::default();
+        indexed.insert("x", json!(1));
+        indexed.insert("10", json!(2));
+        indexed.insert("2", json!(3));
+        assert_eq!(indexed.keys(), ["2", "10", "x"]);
+        assert_eq!(array_index("4294967294"), Some(4_294_967_294));
+        assert_eq!(array_index("4294967295"), None);
+        assert_eq!(array_index("1e3"), None);
+    }
+
+    #[test]
+    fn errors_lose_the_connections_secrets() {
+        assert_eq!(sanitize_error("", "", &[]), "SQL error");
+        assert_eq!(
+            sanitize_error(
+                "password authentication failed for user \"monitor\" at db.internal using hunter2",
+                "hunter2",
+                &["db.internal", "monitor", "app"],
+            ),
+            "password authentication failed for user \"***\" at *** using ***"
+        );
+        assert_eq!(
+            sanitize_error(
+                "could not connect to postgres://monitor:s3cret@db.internal/app now",
+                "",
+                &[],
+            ),
+            "could not connect to [redacted-dsn] now"
+        );
+        assert_eq!(
+            sanitize_error("Server=db;Password=s3cret;Database=app", "", &[]),
+            "Server=db;Password=***;Database=app"
+        );
+        let config = SqlConnectionConfig::from_json(
+            &json!({ "host": "db.internal", "password": "pw", "username": "sa" }),
+            15_000.0,
+        );
+        assert_eq!(
+            config.sanitize(&DbError::new(
+                "Login failed for user 'sa' on db.internal: pw"
+            )),
+            "Login failed for user 'sa' on ***: ***"
+        );
+    }
+
+    #[test]
+    fn dsns_are_redacted_as_the_ts_probe_redacts_them() {
+        for (text, redacted) in [
+            ("no scheme here", "no scheme here"),
+            ("see mysql://u:p@h/d", "see [redacted-dsn]"),
+            ("x=sqlserver://u:p@h;y", "x=[redacted-dsn]"),
+            ("a ://b@c", "a ://b@c"),
+            ("1://x 2://y@z", "1://x 2://y@z"),
+            ("http://example.com/no-user", "http://example.com/no-user"),
+            ("\tpostgres://u@h\u{a0}tail", "\t[redacted-dsn]\u{a0}tail"),
+            ("postgres://u@h ", "[redacted-dsn] "),
+        ] {
+            assert_eq!(redact_dsns(text, "[redacted-dsn]"), redacted, "{text}");
+        }
+    }
+
+    #[test]
+    fn password_settings_are_redacted_as_the_ts_probe_redacts_them() {
+        for (text, redacted) in [
+            ("nothing to see", "nothing to see"),
+            ("Password=abc;Server=x", "Password=***;Server=x"),
+            ("PWD : 'a b';x", "PWD=***;x"),
+            ("pwd={a;b}};c", "pwd=***};c"),
+            ("password=\"quoted; value\" tail", "password=*** tail"),
+            ("password=\"unclosed", "password=***"),
+            ("password={unclosed", "password=***"),
+            ("password", "password"),
+            ("password is secret", "password is secret"),
+            ("password=;next", "password=;next"),
+            ("password= \nx", "password=***"),
+            ("password= \n", "password=***\n"),
+            ("pwd={a;pwd={b", "pwd=***;pwd=***"),
+            ("passwords: a\npwd=b", "passwords: a\npwd=***"),
+            ("pwd={a} pwd={b}", "pwd=*** pwd=***"),
+        ] {
+            assert_eq!(redact_password_settings(text), redacted, "{text}");
+        }
+    }
+
+    #[test]
+    fn timeouts_are_told_by_their_words() {
+        for message in [
+            "Connection terminated due to connection timeout",
+            "SQL query timed out.",
+            "connect ETIMEDOUT 10.0.0.1:5432",
+            "canceling statement due to statement timeout",
+            "Query execution was interrupted, maximum statement execution time exceeded",
+            "Timeout: Request failed to complete in 15000ms",
+        ] {
+            assert!(is_timeout_message(message), "{message}");
+        }
+        assert!(!is_timeout_message("relation \"x\" does not exist"));
+    }
+
+    #[test]
+    fn socket_errors_read_as_node_wrote_them() {
+        use std::io::{Error, ErrorKind};
+        for (error, message) in [
+            (
+                Error::from(ErrorKind::ConnectionRefused),
+                "connect ECONNREFUSED db:5432",
+            ),
+            (
+                Error::from(ErrorKind::TimedOut),
+                "connect ETIMEDOUT db:5432",
+            ),
+            (Error::from(ErrorKind::ConnectionReset), "read ECONNRESET"),
+            (
+                Error::from(ErrorKind::UnexpectedEof),
+                "Connection terminated unexpectedly",
+            ),
+            (
+                Error::other("failed to lookup address information: Name or service not known"),
+                "getaddrinfo ENOTFOUND db",
+            ),
+            (Error::other("something else"), "something else"),
+        ] {
+            assert_eq!(socket_error_message(&error, "db", 5432), message);
+        }
+    }
+
+    #[test]
+    fn json_cells_read_as_the_ts_probe_reported_them() {
+        // JSON.parse, then coerceCell: objects and arrays become their JSON.stringify
+        // text, as Node v26 writes it.
+        assert_eq!(
+            json_cell(
+                br#"{"s": "\u00e9\/\n", "n": -0.0, "e": 1E3, "big": 1e21, "small": 0.0000001}"#
+            ),
+            Some(json!(
+                r#"{"s":"é/\n","n":0,"e":1000,"big":1e+21,"small":1e-7}"#
+            ))
+        );
+        assert_eq!(json_cell(b"[ ]"), Some(json!("[]")));
+        assert_eq!(json_cell(b"42"), Some(json!(42)));
+        assert_eq!(json_cell(br#""text""#), Some(json!("text")));
+        assert_eq!(json_cell(b"null"), Some(Value::Null));
+        assert_eq!(json_cell(b"{"), None);
+        assert_eq!(json_cell(&[0xff]), None);
+    }
+
+    #[test]
+    fn numbers_read_as_javascript_held_them() {
+        assert_eq!(js_number_value(5.0), json!(5));
+        assert_eq!(js_number_value(-0.5), json!(-0.5));
+        assert_eq!(js_number_value(1e300), json!(1e300));
+        assert_eq!(js_number_value(f64::NAN), Value::Null);
+        assert_eq!(js_number_value(f64::INFINITY), Value::Null);
+    }
+}
