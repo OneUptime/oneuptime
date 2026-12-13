@@ -5,33 +5,38 @@
 pub mod files_settings;
 pub mod monitors_probes;
 pub mod network_inventory;
+pub mod pg_store;
 pub mod projects;
 pub mod reauthentication;
 pub mod state;
 pub mod users;
 
+pub use pg_store::PgCoreStore;
 pub use reauthentication::{
-    InMemoryReauthenticationStore, ReauthenticationPurpose, ReauthenticationStore,
+    CacheReauthenticationStore, InMemoryReauthenticationStore, ReauthenticationPurpose,
+    ReauthenticationStore,
 };
 
 pub use state::{
-    AcmeChallengeRecord, AiQueryConverter, ApiKeyRecord, AuditLogEntry, CloudConnectionClient,
-    CloudConnectionRecord, ControllerProber, CoreDomainConfig, CoreDomainState, CoreStore,
-    CustomDomainKind, CustomDomainRecord, CustomFieldCopier, CustomFieldDefinitionEntry,
-    CustomFieldOptionCount, CustomFieldRecordEntry, CustomNotificationChannelRecord, DnsChecker,
-    DnsVerificationOutcome, DomainRecord, DomainVerifier, FailedAttemptIncrement, GitHubClient,
-    GitHubConnectStateRecord, GlobalConfigState, HostLogSessionRecord, HostRecord,
+    AcmeChallengeRecord, AiQueryConverter, ApiKeyRecord, AuditLogEntry, ChannelStore,
+    CloudConnectionClient, CloudConnectionRecord, ControllerProber, CoreDomainConfig,
+    CoreDomainState, CoreStore, CustomDomainKind, CustomDomainRecord, CustomFieldCopier,
+    CustomFieldDefinitionEntry, CustomFieldOptionCount, CustomFieldRecordEntry,
+    CustomNotificationChannelRecord, DnsChecker, DnsVerificationOutcome, DomainRecord,
+    DomainVerifier, FailedAttemptIncrement, GitHubClient, GitHubConnectStateRecord,
+    GlobalConfigState, GlobalConfigStore, HostLogSessionRecord, HostRecord,
     InMemoryAiQueryConverter, InMemoryCloudConnectionClient, InMemoryControllerProber,
     InMemoryCoreStore, InMemoryDnsChecker, InMemoryDomainVerifier, InMemoryGitHubClient,
     InMemoryProbeNotifier, InMemorySslOrderer, MemberOnboardingState, MonitorGroupRecord,
-    MonitorLockRegistry, MonitorRecord, MonitorStatusTimelineRow, MonitorTemplateChangeRecord,
-    MonitorTemplateRecord, NetworkDeviceRecord, NetworkDiscoveredDeviceRecord,
-    NetworkDiscoveryImportRecord, NetworkSiteRecord, NotificationChannelRecord,
-    OpenStackNoticeRecord, PacketCaptureRecord, ProbeNotifier, ProbeRecord, ProjectInvoice,
-    ProjectNumbering, ProjectRecord, ProjectRetentionConfig, ProjectTelemetryLimits,
-    PushDeviceRecord, ResourceAiAgentRecord, ServerAlertDestination, SslOrderer, StoredFileRecord,
+    MonitorLockRegistry, MonitorRecord, MonitorStatusTimelineRow, MonitorStore,
+    MonitorTemplateChangeRecord, MonitorTemplateRecord, NetworkDeviceRecord,
+    NetworkDiscoveredDeviceRecord, NetworkDiscoveryImportRecord, NetworkInventoryStore,
+    NetworkSiteRecord, NotificationChannelRecord, OpenStackNoticeRecord, PacketCaptureRecord,
+    ProbeNotifier, ProbeRecord, ProjectInvoice, ProjectNumbering, ProjectRecord,
+    ProjectRetentionConfig, ProjectStore, ProjectTelemetryLimits, PushDeviceRecord,
+    ResourceAiAgentRecord, ServerAlertDestination, SettingsStore, SslOrderer, StoredFileRecord,
     TeamMemberRecord, TeamRecord, TelegramChannelRecord, TestableChannelRecord, UserRecord,
-    UserTotpAuthenticator, UserWebAuthnCredential, VerificationChannelKind,
+    UserStore, UserTotpAuthenticator, UserWebAuthnCredential, VerificationChannelKind,
 };
 
 use axum::body::Bytes;
@@ -284,10 +289,18 @@ async fn assert_master_api_key_is_current(
     Err(DomainError::BadData(INVALID_API_KEY_MESSAGE.to_string()))
 }
 
-/// How the server keeps a master API key (Node's `HashedApiKey.hash`): the
-/// SHA-256 of the encryption secret and the key, written in lower case.
-pub fn master_api_key_hash(key: &str, encryption_secret: &str) -> String {
+/// How the server keeps an API key, a project's or the master one (Node's
+/// `HashedApiKey.hash`): the SHA-256 of the encryption secret and the key,
+/// written in lower case. Node finds a key by this digest, so a key made
+/// here works there too.
+pub fn api_key_hash(key: &str, encryption_secret: &str) -> String {
     legacy_hash_bare(&key.trim().to_ascii_lowercase(), encryption_secret)
+}
+
+/// How the server keeps the master API key: as every API key
+/// (`api_key_hash`).
+pub fn master_api_key_hash(key: &str, encryption_secret: &str) -> String {
+    api_key_hash(key, encryption_secret)
 }
 
 /// What an anonymous caller is told (Node's

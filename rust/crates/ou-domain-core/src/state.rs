@@ -302,8 +302,8 @@ impl ProjectRecord {
             telemetry_limits: ProjectTelemetryLimits::default(),
             invoices: Vec::new(),
             visible_products: vec![
-                "incidents".to_string(),
                 "monitors".to_string(),
+                "incidents".to_string(),
                 "on-call".to_string(),
                 "status-pages".to_string(),
             ],
@@ -1766,10 +1766,9 @@ pub struct FailedAttemptIncrement {
     pub challenge_burned: bool,
 }
 
-/// Pluggable persistence backend for all Wave 1 & Wave 2 domain entities.
+/// Projects, their members' onboarding, teams and team members.
 #[async_trait]
-pub trait CoreStore: Send + Sync + std::fmt::Debug {
-    // --- Projects & Onboarding ---
+pub trait ProjectStore: Send + Sync {
     /// Fetches a project by ID.
     async fn get_project(&self, project_id: &str) -> Result<Option<ProjectRecord>, DomainError>;
     /// Saves (inserts or updates) a project record.
@@ -1790,7 +1789,6 @@ pub trait CoreStore: Send + Sync + std::fmt::Debug {
         state: MemberOnboardingState,
     ) -> Result<(), DomainError>;
 
-    // --- Teams & Team Members ---
     /// Fetches a team by ID.
     async fn get_team(&self, team_id: &str) -> Result<Option<TeamRecord>, DomainError>;
     /// Lists all teams in a project.
@@ -1820,8 +1818,11 @@ pub trait CoreStore: Send + Sync + std::fmt::Debug {
         project_id: &str,
         user_id: &str,
     ) -> Result<bool, DomainError>;
+}
 
-    // --- Users, API Keys & Notification Channels ---
+/// Users, their sign-in methods and sessions, and API keys.
+#[async_trait]
+pub trait UserStore: Send + Sync {
     /// Fetches a user by ID.
     async fn get_user(&self, user_id: &str) -> Result<Option<UserRecord>, DomainError>;
     /// Lists all users.
@@ -1862,6 +1863,12 @@ pub trait CoreStore: Send + Sync + std::fmt::Debug {
     async fn get_api_key(&self, id: &str) -> Result<Option<ApiKeyRecord>, DomainError>;
     /// Inserts or updates an API key (hash-only!).
     async fn upsert_api_key(&self, key: ApiKeyRecord) -> Result<(), DomainError>;
+}
+
+/// Where people are reached: verified channels, Telegram, workspace channels
+/// and push devices.
+#[async_trait]
+pub trait ChannelStore: Send + Sync {
     /// Fetches a verifiable notification channel row by ID & kind.
     async fn get_notification_channel(
         &self,
@@ -1924,8 +1931,20 @@ pub trait CoreStore: Send + Sync + std::fmt::Debug {
         &self,
         project_id: Option<&str>,
     ) -> Result<Vec<CustomNotificationChannelRecord>, DomainError>;
+}
 
-    // --- Files, Custom Fields, Global Config, Domains & GitHub ---
+/// The server's own settings, kept in one row.
+#[async_trait]
+pub trait GlobalConfigStore: Send + Sync {
+    /// Reads global config state.
+    async fn get_global_config(&self) -> Result<GlobalConfigState, DomainError>;
+    /// Saves global config state.
+    async fn set_global_config(&self, cfg: GlobalConfigState) -> Result<(), DomainError>;
+}
+
+/// Files, custom fields, custom domains, ACME challenges and GitHub.
+#[async_trait]
+pub trait SettingsStore: Send + Sync {
     /// Fetches a stored file by ID.
     async fn get_file_by_id(&self, id: &str) -> Result<Option<StoredFileRecord>, DomainError>;
     /// Fetches a stored file by inline image access token.
@@ -1946,10 +1965,6 @@ pub trait CoreStore: Send + Sync + std::fmt::Debug {
         table_path: &str,
         field_id: &str,
     ) -> Result<Option<CustomFieldDefinitionEntry>, DomainError>;
-    /// Reads global config state.
-    async fn get_global_config(&self) -> Result<GlobalConfigState, DomainError>;
-    /// Saves global config state.
-    async fn set_global_config(&self, cfg: GlobalConfigState) -> Result<(), DomainError>;
     /// Fetches a custom domain by kind and ID.
     async fn get_custom_domain(
         &self,
@@ -1991,8 +2006,12 @@ pub trait CoreStore: Send + Sync + std::fmt::Debug {
         &self,
         state_hash: &str,
     ) -> Result<Option<GitHubConnectStateRecord>, DomainError>;
+}
 
-    // --- Wave 2: Monitors, Probes, Packet Captures, Audit ---
+/// Monitors, their templates and groups, probes, packet captures and the
+/// audit log.
+#[async_trait]
+pub trait MonitorStore: Send + Sync {
     /// Fetches a monitor by ID.
     async fn get_monitor(&self, id: &str) -> Result<Option<MonitorRecord>, DomainError>;
     /// Lists all monitors in a project.
@@ -2058,8 +2077,12 @@ pub trait CoreStore: Send + Sync + std::fmt::Debug {
     async fn record_audit_log(&self, entry: AuditLogEntry) -> Result<u64, DomainError>;
     /// Lists recorded audit log entries.
     async fn list_audit_logs(&self) -> Result<Vec<AuditLogEntry>, DomainError>;
+}
 
-    // --- Wave 2: Network, Hosts, OpenStack, Cloud, AI Agents ---
+/// Network inventory, hosts, OpenStack notices, cloud connections and
+/// resource AI agents.
+#[async_trait]
+pub trait NetworkInventoryStore: Send + Sync {
     /// Lists network devices in a project.
     async fn list_network_devices(
         &self,
@@ -2178,6 +2201,33 @@ pub trait CoreStore: Send + Sync + std::fmt::Debug {
         &self,
         record: ResourceAiAgentRecord,
     ) -> Result<(), DomainError>;
+}
+
+/// Pluggable persistence backend for all Wave 1 & Wave 2 domain entities:
+/// every area's store, which whatever implements them all is.
+pub trait CoreStore:
+    ProjectStore
+    + UserStore
+    + ChannelStore
+    + GlobalConfigStore
+    + SettingsStore
+    + MonitorStore
+    + NetworkInventoryStore
+    + std::fmt::Debug
+{
+}
+
+impl<T> CoreStore for T where
+    T: ProjectStore
+        + UserStore
+        + ChannelStore
+        + GlobalConfigStore
+        + SettingsStore
+        + MonitorStore
+        + NetworkInventoryStore
+        + std::fmt::Debug
+        + ?Sized
+{
 }
 
 #[derive(Debug, Default)]
@@ -2492,7 +2542,7 @@ impl InMemoryCoreStore {
 }
 
 #[async_trait]
-impl CoreStore for InMemoryCoreStore {
+impl ProjectStore for InMemoryCoreStore {
     async fn get_project(&self, project_id: &str) -> Result<Option<ProjectRecord>, DomainError> {
         Ok(self
             .inner
@@ -2658,7 +2708,10 @@ impl CoreStore for InMemoryCoreStore {
                     .is_some_and(|u| u.eq_ignore_ascii_case(&uid))
         }))
     }
+}
 
+#[async_trait]
+impl UserStore for InMemoryCoreStore {
     async fn get_user(&self, user_id: &str) -> Result<Option<UserRecord>, DomainError> {
         Ok(self
             .inner
@@ -2754,7 +2807,10 @@ impl CoreStore for InMemoryCoreStore {
             .insert(key.id.to_ascii_lowercase(), key);
         Ok(())
     }
+}
 
+#[async_trait]
+impl ChannelStore for InMemoryCoreStore {
     async fn get_notification_channel(
         &self,
         kind: VerificationChannelKind,
@@ -2927,7 +2983,22 @@ impl CoreStore for InMemoryCoreStore {
             .cloned()
             .collect())
     }
+}
 
+#[async_trait]
+impl GlobalConfigStore for InMemoryCoreStore {
+    async fn get_global_config(&self) -> Result<GlobalConfigState, DomainError> {
+        Ok(self.inner.read().global_config.clone())
+    }
+
+    async fn set_global_config(&self, cfg: GlobalConfigState) -> Result<(), DomainError> {
+        self.inner.write().global_config = cfg;
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl SettingsStore for InMemoryCoreStore {
     async fn get_file_by_id(&self, id: &str) -> Result<Option<StoredFileRecord>, DomainError> {
         Ok(self
             .inner
@@ -2982,15 +3053,6 @@ impl CoreStore for InMemoryCoreStore {
                 field_id.to_ascii_lowercase(),
             ))
             .cloned())
-    }
-
-    async fn get_global_config(&self) -> Result<GlobalConfigState, DomainError> {
-        Ok(self.inner.read().global_config.clone())
-    }
-
-    async fn set_global_config(&self, cfg: GlobalConfigState) -> Result<(), DomainError> {
-        self.inner.write().global_config = cfg;
-        Ok(())
     }
 
     async fn get_custom_domain(
@@ -3083,7 +3145,10 @@ impl CoreStore for InMemoryCoreStore {
     ) -> Result<Option<GitHubConnectStateRecord>, DomainError> {
         Ok(self.inner.write().github_connect_states.remove(state_hash))
     }
+}
 
+#[async_trait]
+impl MonitorStore for InMemoryCoreStore {
     async fn get_monitor(&self, id: &str) -> Result<Option<MonitorRecord>, DomainError> {
         Ok(self
             .inner
@@ -3261,7 +3326,10 @@ impl CoreStore for InMemoryCoreStore {
     async fn list_audit_logs(&self) -> Result<Vec<AuditLogEntry>, DomainError> {
         Ok(self.inner.read().audit_logs.clone())
     }
+}
 
+#[async_trait]
+impl NetworkInventoryStore for InMemoryCoreStore {
     async fn list_network_devices(
         &self,
         project_id: &str,

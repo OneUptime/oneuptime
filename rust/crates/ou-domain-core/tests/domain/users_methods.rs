@@ -8,7 +8,7 @@ use axum::http::StatusCode;
 use ou_domain_core::users::CHANNEL_NOT_FOUND_MESSAGE;
 use ou_domain_core::users::CHANNEL_NO_ITEM_MESSAGE;
 use ou_domain_core::{
-    CoreStore, CustomNotificationChannelRecord, PushDeviceRecord, TelegramChannelRecord,
+    CustomNotificationChannelRecord, PushDeviceRecord, TelegramChannelRecord,
     TestableChannelRecord, VerificationChannelKind,
 };
 use serde_json::{json, Value};
@@ -477,7 +477,8 @@ async fn a_page_action_from_a_custom_channel_is_one_of_three() -> TestResult {
 }
 
 /// A key's secret is handed out once, never cached, and kept only as a
-/// keyed hash with its last four characters as the hint.
+/// keyed hash with its last four characters as the hint: Node's
+/// `HashedApiKey.hash`, so Node finds the key a request presents.
 #[tokio::test]
 async fn a_project_api_key_is_shown_once_and_stored_only_as_a_hash() -> TestResult {
     let fx = Fixture::new()?;
@@ -505,7 +506,11 @@ async fn a_project_api_key_is_shown_once_and_stored_only_as_a_hash() -> TestResu
         .ok_or("the key was not stored")?;
     assert_ne!(stored.key_hash, secret);
     assert!(!stored.key_hash.contains(&secret));
-    assert_eq!(stored.key_hash.len(), 64);
+    let secret_key = &fx.state.config.encryption_secret;
+    assert_eq!(
+        stored.key_hash,
+        ou_domain_core::api_key_hash(&secret, secret_key)
+    );
     assert_eq!(stored.expires_at_ms, Some(1_800_000_000_000));
 
     let reset = fx
@@ -521,7 +526,10 @@ async fn a_project_api_key_is_shown_once_and_stored_only_as_a_hash() -> TestResu
         .to_string();
     assert_ne!(rotated, secret);
     let after = fx.store.get_api_key(&id).await?.ok_or("the key is gone")?;
-    assert_ne!(after.key_hash, stored.key_hash);
+    assert_eq!(
+        after.key_hash,
+        ou_domain_core::api_key_hash(&rotated, secret_key)
+    );
     assert_eq!(after.api_key_hint, rotated[rotated.len() - 4..]);
     assert_eq!(after.name, "Deploys");
     Ok(())

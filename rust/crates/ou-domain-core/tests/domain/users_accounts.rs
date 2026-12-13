@@ -17,8 +17,7 @@ use ou_domain_core::users::{
     SSO_MANAGED_SIGN_IN_MESSAGE,
 };
 use ou_domain_core::{
-    CoreDomainConfig, CoreStore, ProjectRecord, UserRecord, UserTotpAuthenticator,
-    UserWebAuthnCredential,
+    CoreDomainConfig, ProjectRecord, UserRecord, UserTotpAuthenticator, UserWebAuthnCredential,
 };
 use serde_json::json;
 use std::sync::Arc;
@@ -46,7 +45,7 @@ fn owner_with_credentials(fx: &Fixture) -> Res<String> {
     owner.password_salt = Some(salt);
     owner.totp_authenticators = vec![authenticator(&secret, true)];
     owner.webauthn_credentials = vec![UserWebAuthnCredential {
-        id: "passkey-1".to_string(),
+        id: "0f000000-0000-4000-8000-0000000000b2".to_string(),
         name: "Laptop".to_string(),
         created_at_ms: 1,
         credential_id: "cGFzc2tleS0x".to_string(),
@@ -837,6 +836,12 @@ const MASTERS_APP: &str = "0f000000-0000-4000-8000-000000000002";
 /// `who` with a password and an authenticator app being set up, showing
 /// codes of `secret`.
 fn setting_up_an_app(fx: &Fixture, who: UserRecord, secret: &str) -> Res<()> {
+    setting_up_an_app_with_id(fx, who, secret, APP)
+}
+
+/// `setting_up_an_app`, the app's row being `id`: no two people's apps
+/// share a row.
+fn setting_up_an_app_with_id(fx: &Fixture, who: UserRecord, secret: &str, id: &str) -> Res<()> {
     let salt = generate_password_salt();
     let mut who = who;
     who.password_hash = Some(hash_password(
@@ -845,7 +850,10 @@ fn setting_up_an_app(fx: &Fixture, who: UserRecord, secret: &str) -> Res<()> {
         &fx.state.config.encryption_secret,
     )?);
     who.password_salt = Some(salt);
-    who.totp_authenticators = vec![authenticator(secret, false)];
+    who.totp_authenticators = vec![UserTotpAuthenticator {
+        id: id.to_string(),
+        ..authenticator(secret, false)
+    }];
     fx.store.insert_user(who);
     Ok(())
 }
@@ -919,7 +927,11 @@ async fn a_code_verifies_the_app_it_names_once_its_owner_confirmed_its_them() ->
         .iter()
         .map(|code| hash_backup_code(code, MEMBER, secret_key))
         .collect();
-    assert_eq!((shown.len(), &saved.backup_code_hashes), (10, &hashes));
+    let mut kept = saved.backup_code_hashes.clone();
+    let mut hashes = hashes;
+    kept.sort_unstable();
+    hashes.sort_unstable();
+    assert_eq!((shown.len(), &kept), (10, &hashes));
     assert_eq!(saved.backup_codes_generated_at_ms, Some(fx.now_ms()));
     // Shown as Node's formatForDisplay shows them: two groups of five.
     assert!(shown
@@ -929,7 +941,9 @@ async fn a_code_verifies_the_app_it_names_once_its_owner_confirmed_its_them() ->
     // An account that has backup codes gets no new ones.
     let again = validate(json!({ "id": APP, "code": totp_now(&fx, &secret)? })).await?;
     assert_eq!(again.json, json!({ "backupCodes": [] }));
-    assert_eq!(user(&fx, MEMBER).await?.backup_code_hashes, hashes);
+    let mut still = user(&fx, MEMBER).await?.backup_code_hashes;
+    still.sort_unstable();
+    assert_eq!(still, hashes);
 
     // An unreadable secret verifies no code, as Node's TotpAuth.verifyToken decides.
     let mut broken = user(&fx, MEMBER).await?;
@@ -956,10 +970,7 @@ async fn no_app_is_set_up_where_single_sign_on_manages_sign_in() -> TestResult {
     setting_up_an_app(&fx, milo(), &generate_totp_secret())?;
     let mut mara = UserRecord::new(MASTER, "master@oneuptime.test", "Mara Master");
     mara.is_master_admin = true;
-    setting_up_an_app(&fx, mara, &generate_totp_secret())?;
-    let mut mara = user(&fx, MASTER).await?;
-    mara.totp_authenticators[0].id = MASTERS_APP.to_string();
-    fx.store.insert_user(mara);
+    setting_up_an_app_with_id(&fx, mara, &generate_totp_secret(), MASTERS_APP)?;
     let body = json!({ "id": APP, "code": "123456" });
     let required = "Confirm it's you before you change how you sign in, then try again.";
 
@@ -1127,10 +1138,16 @@ async fn a_passkey_registers_only_against_the_challenge_issued_for_it() -> TestR
         json!({ "verified": true, "credentialId": "key-1" })
     );
     let saved = user(&fx, OWNER).await?;
+    let row = saved
+        .webauthn_credentials
+        .first()
+        .map(|key| key.id.clone())
+        .ok_or("no key")?;
+    assert!(uuid::Uuid::parse_str(&row).is_ok(), "{row}");
     assert_eq!(
         saved.webauthn_credentials,
         vec![UserWebAuthnCredential {
-            id: "key-1".to_string(),
+            id: row,
             name: "Security Key".to_string(),
             created_at_ms: fx.now_ms(),
             credential_id: "key-1".to_string(),

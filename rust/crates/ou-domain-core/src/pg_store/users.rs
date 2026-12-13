@@ -1,0 +1,636 @@
+//! Users, their sign-in methods and sessions, and API keys, over Node's
+//! `User`, `File`, `UserTotpAuth`, `UserTwoFactorBackupCode`,
+//! `UserWebAuthn`, `UserSession` and `ApiKey`: the `User` columns written as
+//! ou-auth's `PgIdentityStore` writes them (the email lowercased, the slug
+//! made once from the name, `version` moved on), so the reset page reads the
+//! links the admin routes keep.
+//!
+//! A user's authenticator apps, backup codes and keys are rows of their own,
+//! kept to what the record lists: the ones it no longer lists are deleted, a
+//! backup code it no longer lists among the unused ones too. The codes'
+//! moment is the newest code's `createdAt`. Their profile picture is a
+//! `File` row `profilePictureId` names.
+//!
+//! The sessions a user signed in to without SSO are their live `UserSession`
+//! rows that are not an SSO sign-in (`UserSessionService.getSessionKindSql`);
+//! a record holding none ends them, as `endSessionsSignedInWithoutSso` does.
+//! Whether a user can sign in on their own is whether they have a password, a
+//! passkey or security key, or an authenticator app. Not in Node's tables, so
+//! answered as `UserRecord::new` holds it and never written: whether an
+//! administrator requires them to use two-factor authentication (the
+//! server's `requireTwoFactorAuthForMasterAdmins` decides that for master
+//! admins) and whether they asked for fewer routine emails (Node keeps that
+//! per project, in `UserNotificationSetting`).
+//!
+//! An API key without an end is kept with Node's furthest date (its
+//! `expiresAt` must hold one) and read back without one.
+
+use super::{at, failed, flag, id_of, ms_of, nonempty, text, uuid_text, PgCoreStore, SYSTEM_ACTOR};
+use crate::state::{
+    ApiKeyRecord, UserRecord, UserStore, UserTotpAuthenticator, UserWebAuthnCredential,
+};
+use crate::DomainError;
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use ou_auth::crypto_tokens::totp_otp_url;
+use ou_db_pg::Slug;
+use sqlx::postgres::PgRow;
+use sqlx::Row;
+use std::collections::HashMap;
+use uuid::Uuid;
+
+/// What `revokedReason` holds for a session ended because it was signed in
+/// without SSO (`SESSION_END_REVOKED_REASONS[SignedInWithoutSso]`).
+pub const SIGNED_IN_WITHOUT_SSO_REASON: &str = "Signed in without SSO";
+
+/// What `revokedReason` holds for a session ended after too many wrong
+/// attempts to confirm it was its owner's.
+pub const REAUTHENTICATION_FAILED_REASON: &str = "Too many failed re-authentications";
+
+/// The `expiresAt` of an API key that does not end: 9999-12-31T23:59:59Z.
+pub const API_KEY_WITHOUT_END_MS: i64 = 253_402_300_799_000;
+
+/// A live session that did not sign in with SSO, as `getSessionKindSql(false)`
+/// and `getLiveSessionsQuery` select it.
+const LIVE_SESSION_WITHOUT_SSO: &str = r#"s."isRevoked" = false AND s."refreshTokenExpiresAt" > now()
+    AND (s."additionalInfo" ->> 'isGlobalLogin') IS DISTINCT FROM 'false' AND s."deletedAt" IS NULL"#;
+
+const SELECT_USERS: &str = r#"SELECT u."_id", u."email", u."name", u."timezone", u."companyName",
+    u."isMasterAdmin", u."password", u."passwordSalt", u."isPasswordGenerated",
+    u."enableTwoFactorAuth", u."webauthnRegistrationChallenge", u."resetPasswordToken",
+    u."resetPasswordExpires", f."file" AS "pictureBytes", f."fileType" AS "pictureType"
+    FROM "User" u LEFT JOIN "File" f ON f."_id" = u."profilePictureId" AND f."deletedAt" IS NULL
+    WHERE u."deletedAt" IS NULL"#;
+
+fn user_from(row: &PgRow) -> Result<(Uuid, UserRecord), sqlx::Error> {
+    let id: Uuid = row.try_get("_id")?;
+    let mut user = UserRecord::new(id.to_string(), text(row, "email")?, text(row, "name")?);
+    user.timezone = row.try_get("timezone")?;
+    user.company_name = row.try_get("companyName")?;
+    user.is_master_admin = flag(row, "isMasterAdmin")?;
+    user.password_hash = row.try_get("password")?;
+    user.password_salt = row.try_get("passwordSalt")?;
+    user.is_password_generated = flag(row, "isPasswordGenerated")?;
+    user.enable_two_factor_auth = flag(row, "enableTwoFactorAuth")?;
+    user.pending_webauthn_challenge = row.try_get("webauthnRegistrationChallenge")?;
+    user.reset_password_token_hash = row.try_get("resetPasswordToken")?;
+    user.reset_password_expires_at_ms = ms_of(row, "resetPasswordExpires")?;
+    user.profile_picture_bytes = row.try_get("pictureBytes")?;
+    user.profile_picture_mime = row.try_get("pictureType")?;
+    Ok((id, user))
+}
+
+fn totp_from(row: &PgRow) -> Result<(Uuid, UserTotpAuthenticator), sqlx::Error> {
+    let id: Uuid = row.try_get("_id")?;
+    Ok((
+        row.try_get("userId")?,
+        UserTotpAuthenticator {
+            id: id.to_string(),
+            name: text(row, "name")?,
+            secret: text(row, "twoFactorSecret")?,
+            is_verified: flag(row, "isVerified")?,
+        },
+    ))
+}
+
+fn key_from(row: &PgRow) -> Result<(Uuid, UserWebAuthnCredential), sqlx::Error> {
+    let id: Uuid = row.try_get("_id")?;
+    let transports: Vec<String> = row
+        .try_get::<Option<String>, _>("transports")?
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
+    let created: DateTime<Utc> = row.try_get("createdAt")?;
+    Ok((
+        row.try_get("userId")?,
+        UserWebAuthnCredential {
+            id: id.to_string(),
+            name: text(row, "name")?,
+            created_at_ms: created.timestamp_millis(),
+            credential_id: text(row, "credentialId")?,
+            public_key: text(row, "publicKey")?,
+            counter: text(row, "counter")?.trim().parse().unwrap_or(0),
+            is_passkey: flag(row, "isPasskey")?,
+            transports,
+            is_verified: flag(row, "isVerified")?,
+        },
+    ))
+}
+
+fn api_key_from(row: &PgRow) -> Result<ApiKeyRecord, sqlx::Error> {
+    let id: Uuid = row.try_get("_id")?;
+    Ok(ApiKeyRecord {
+        id: id.to_string(),
+        project_id: uuid_text(row, "projectId")?.unwrap_or_default(),
+        name: text(row, "name")?,
+        key_hash: text(row, "apiKey")?,
+        api_key_hint: text(row, "apiKeyHint")?,
+        expires_at_ms: ms_of(row, "expiresAt")?.filter(|ms| *ms < API_KEY_WITHOUT_END_MS),
+    })
+}
+
+impl PgCoreStore {
+    /// The users `rows` hold, each with its sign-in methods and the count of
+    /// its live sessions without SSO.
+    async fn users_from(&self, rows: Vec<PgRow>) -> Result<Vec<UserRecord>, DomainError> {
+        let mut users = Vec::with_capacity(rows.len());
+        for row in &rows {
+            users.push(user_from(row).map_err(failed)?);
+        }
+        let ids: Vec<Uuid> = users.iter().map(|(id, _)| *id).collect();
+        let apps = sqlx::query(
+            r#"SELECT "_id", "userId", "name", "twoFactorSecret", "isVerified" FROM "UserTotpAuth"
+               WHERE "userId" = ANY($1) AND "deletedAt" IS NULL ORDER BY "createdAt", "_id""#,
+        )
+        .bind(&ids)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
+        let mut apps_of: HashMap<Uuid, Vec<UserTotpAuthenticator>> = HashMap::new();
+        for row in &apps {
+            let (user, app) = totp_from(row).map_err(failed)?;
+            apps_of.entry(user).or_default().push(app);
+        }
+        let codes = sqlx::query(
+            r#"SELECT "userId", "codeHash", "usedAt", "createdAt" FROM "UserTwoFactorBackupCode"
+               WHERE "userId" = ANY($1) AND "deletedAt" IS NULL ORDER BY "createdAt", "_id""#,
+        )
+        .bind(&ids)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
+        // When each person's codes were made, and those not used yet.
+        let mut codes_of: HashMap<Uuid, (Option<i64>, Vec<String>)> = HashMap::new();
+        for row in &codes {
+            let user: Uuid = row.try_get("userId").map_err(failed)?;
+            let made = ms_of(row, "createdAt").map_err(failed)?;
+            let unused = ms_of(row, "usedAt").map_err(failed)?.is_none();
+            let hash = text(row, "codeHash").map_err(failed)?;
+            let kept = codes_of.entry(user).or_default();
+            kept.0 = kept.0.max(made);
+            kept.1.extend(unused.then_some(hash));
+        }
+        let keys = sqlx::query(
+            r#"SELECT "_id", "userId", "name", "createdAt", "credentialId", "publicKey", "counter",
+               "isPasskey", "transports", "isVerified" FROM "UserWebAuthn"
+               WHERE "userId" = ANY($1) AND "deletedAt" IS NULL ORDER BY "createdAt", "_id""#,
+        )
+        .bind(&ids)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
+        let mut keys_of: HashMap<Uuid, Vec<UserWebAuthnCredential>> = HashMap::new();
+        for row in &keys {
+            let (user, key) = key_from(row).map_err(failed)?;
+            keys_of.entry(user).or_default().push(key);
+        }
+        let sessions = sqlx::query(&format!(
+            r#"SELECT s."userId", COUNT(*)::bigint AS "sessions" FROM "UserSession" s
+               WHERE s."userId" = ANY($1) AND {LIVE_SESSION_WITHOUT_SSO} GROUP BY s."userId""#
+        ))
+        .bind(&ids)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
+        let mut sessions_of: HashMap<Uuid, i64> = HashMap::new();
+        for row in &sessions {
+            let user: Uuid = row.try_get("userId").map_err(failed)?;
+            sessions_of.insert(user, row.try_get("sessions").map_err(failed)?);
+        }
+        Ok(users
+            .into_iter()
+            .map(|(id, mut user)| {
+                user.totp_authenticators = apps_of.remove(&id).unwrap_or_default();
+                let (made, unused) = codes_of.remove(&id).unwrap_or_default();
+                user.backup_codes_generated_at_ms = made;
+                user.backup_code_hashes = unused;
+                user.webauthn_credentials = keys_of.remove(&id).unwrap_or_default();
+                let live = sessions_of.remove(&id).unwrap_or(0);
+                user.sessions_without_sso = u32::try_from(live).unwrap_or(u32::MAX);
+                user.has_local_sign_in = user.password_hash.is_some()
+                    || !user.webauthn_credentials.is_empty()
+                    || !user.totp_authenticators.is_empty();
+                user
+            })
+            .collect())
+    }
+
+    /// Points `user`'s `profilePictureId` at a `File` holding `bytes`, made
+    /// when it holds other bytes, or at none.
+    async fn write_picture(
+        &self,
+        user: Uuid,
+        picture: Option<(&[u8], &str)>,
+    ) -> Result<(), DomainError> {
+        let Some((bytes, mime)) = picture else {
+            sqlx::query(
+                r#"UPDATE "User" SET "profilePictureId" = NULL WHERE "_id" = $1
+                   AND "profilePictureId" IS NOT NULL"#,
+            )
+            .bind(user)
+            .execute(&self.pool)
+            .await
+            .map_err(failed)?;
+            return Ok(());
+        };
+        let same: bool = sqlx::query_scalar(
+            r#"SELECT EXISTS (SELECT 1 FROM "User" u JOIN "File" f ON f."_id" = u."profilePictureId"
+               WHERE u."_id" = $1 AND f."file" = $2 AND f."fileType" = $3)"#,
+        )
+        .bind(user)
+        .bind(bytes)
+        .bind(mime)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(failed)?;
+        if same {
+            return Ok(());
+        }
+        let file = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "File" ("_id", "file", "name", "fileType", "slug", "isPublic",
+               "createdByUserId", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, 'profile-picture', $3, $4, true, $5, 1, now(), now())"#,
+        )
+        .bind(file)
+        .bind(bytes)
+        .bind(mime)
+        .bind(Slug::get_slug("profile-picture", Some(100)))
+        .bind(user)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        sqlx::query(r#"UPDATE "User" SET "profilePictureId" = $2 WHERE "_id" = $1"#)
+            .bind(user)
+            .bind(file)
+            .execute(&self.pool)
+            .await
+            .map_err(failed)?;
+        Ok(())
+    }
+
+    /// Keeps `user`'s authenticator apps, unused backup codes and keys to
+    /// what `record` lists.
+    async fn write_sign_in_methods(
+        &self,
+        user: Uuid,
+        record: &UserRecord,
+    ) -> Result<(), DomainError> {
+        let apps: Vec<Uuid> = record
+            .totp_authenticators
+            .iter()
+            .filter_map(|a| id_of(&a.id))
+            .collect();
+        sqlx::query(r#"DELETE FROM "UserTotpAuth" WHERE "userId" = $1 AND NOT ("_id" = ANY($2))"#)
+            .bind(user)
+            .bind(&apps)
+            .execute(&self.pool)
+            .await
+            .map_err(failed)?;
+        for app in &record.totp_authenticators {
+            let Some(id) = id_of(&app.id) else { continue };
+            sqlx::query(
+                r#"INSERT INTO "UserTotpAuth" ("_id", "userId", "name", "twoFactorSecret",
+                   "twoFactorOtpUrl", "isVerified", "version", "createdByActorType", "createdAt",
+                   "updatedAt") VALUES ($1, $2, $3, $4, $5, $6, 1, $7, now(), now())
+                   ON CONFLICT ("_id") DO UPDATE SET "name" = EXCLUDED."name",
+                   "twoFactorSecret" = EXCLUDED."twoFactorSecret",
+                   "twoFactorOtpUrl" = EXCLUDED."twoFactorOtpUrl",
+                   "isVerified" = EXCLUDED."isVerified",
+                   "version" = "UserTotpAuth"."version" + 1, "updatedAt" = now()
+                   WHERE "UserTotpAuth"."userId" = EXCLUDED."userId"
+                   AND ("UserTotpAuth"."name", "UserTotpAuth"."twoFactorSecret",
+                   "UserTotpAuth"."isVerified") IS DISTINCT FROM
+                   (EXCLUDED."name", EXCLUDED."twoFactorSecret", EXCLUDED."isVerified")"#,
+            )
+            .bind(id)
+            .bind(user)
+            .bind(&app.name)
+            .bind(&app.secret)
+            .bind(totp_otp_url(
+                &app.secret,
+                &record.email.trim().to_ascii_lowercase(),
+            ))
+            .bind(app.is_verified)
+            .bind(SYSTEM_ACTOR)
+            .execute(&self.pool)
+            .await
+            .map_err(failed)?;
+        }
+        sqlx::query(
+            r#"DELETE FROM "UserTwoFactorBackupCode" WHERE "userId" = $1 AND "usedAt" IS NULL
+               AND NOT ("codeHash" = ANY($2))"#,
+        )
+        .bind(user)
+        .bind(&record.backup_code_hashes)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        let made = record
+            .backup_codes_generated_at_ms
+            .and_then(at)
+            .unwrap_or_else(Utc::now);
+        for hash in &record.backup_code_hashes {
+            sqlx::query(
+                r#"INSERT INTO "UserTwoFactorBackupCode" ("_id", "userId", "codeHash", "version",
+                   "createdByActorType", "createdAt", "updatedAt")
+                   SELECT $1, $2, $3, 1, $4, $5, $5 WHERE NOT EXISTS (SELECT 1 FROM
+                   "UserTwoFactorBackupCode" WHERE "userId" = $2 AND "codeHash" = $3
+                   AND "usedAt" IS NULL AND "deletedAt" IS NULL)"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(user)
+            .bind(hash)
+            .bind(SYSTEM_ACTOR)
+            .bind(made)
+            .execute(&self.pool)
+            .await
+            .map_err(failed)?;
+        }
+        let keys: Vec<Uuid> = record
+            .webauthn_credentials
+            .iter()
+            .filter_map(|k| id_of(&k.id))
+            .collect();
+        sqlx::query(r#"DELETE FROM "UserWebAuthn" WHERE "userId" = $1 AND NOT ("_id" = ANY($2))"#)
+            .bind(user)
+            .bind(&keys)
+            .execute(&self.pool)
+            .await
+            .map_err(failed)?;
+        for key in &record.webauthn_credentials {
+            let Some(id) = id_of(&key.id) else { continue };
+            sqlx::query(
+                r#"INSERT INTO "UserWebAuthn" ("_id", "userId", "name", "credentialId", "publicKey",
+                   "counter", "transports", "isVerified", "isPasskey", "version",
+                   "createdByActorType", "createdAt", "updatedAt")
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 1, $10, $11, $11)
+                   ON CONFLICT ("_id") DO UPDATE SET "name" = EXCLUDED."name",
+                   "credentialId" = EXCLUDED."credentialId", "publicKey" = EXCLUDED."publicKey",
+                   "counter" = EXCLUDED."counter", "transports" = EXCLUDED."transports",
+                   "isVerified" = EXCLUDED."isVerified", "isPasskey" = EXCLUDED."isPasskey",
+                   "version" = "UserWebAuthn"."version" + 1, "updatedAt" = now()
+                   WHERE "UserWebAuthn"."userId" = EXCLUDED."userId"
+                   AND ("UserWebAuthn"."name", "UserWebAuthn"."credentialId",
+                   "UserWebAuthn"."publicKey", "UserWebAuthn"."counter", "UserWebAuthn"."transports",
+                   "UserWebAuthn"."isVerified", "UserWebAuthn"."isPasskey") IS DISTINCT FROM
+                   (EXCLUDED."name", EXCLUDED."credentialId", EXCLUDED."publicKey",
+                   EXCLUDED."counter", EXCLUDED."transports", EXCLUDED."isVerified",
+                   EXCLUDED."isPasskey")"#,
+            )
+            .bind(id)
+            .bind(user)
+            .bind(&key.name)
+            .bind(&key.credential_id)
+            .bind(&key.public_key)
+            .bind(key.counter.to_string())
+            .bind(serde_json::to_string(&key.transports).unwrap_or_default())
+            .bind(key.is_verified)
+            .bind(key.is_passkey)
+            .bind(SYSTEM_ACTOR)
+            .bind(at(key.created_at_ms).unwrap_or_else(Utc::now))
+            .execute(&self.pool)
+            .await
+            .map_err(failed)?;
+        }
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl UserStore for PgCoreStore {
+    async fn get_user(&self, user_id: &str) -> Result<Option<UserRecord>, DomainError> {
+        let Some(id) = id_of(user_id) else {
+            return Ok(None);
+        };
+        let rows = sqlx::query(&format!(r#"{SELECT_USERS} AND u."_id" = $1"#))
+            .bind(id)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(failed)?;
+        Ok(self.users_from(rows).await?.pop())
+    }
+
+    async fn list_users(&self) -> Result<Vec<UserRecord>, DomainError> {
+        let rows = sqlx::query(&format!(
+            r#"{SELECT_USERS} ORDER BY u."createdAt", u."_id""#
+        ))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
+        self.users_from(rows).await
+    }
+
+    async fn upsert_user(&self, user: UserRecord) -> Result<(), DomainError> {
+        let id = id_of(&user.id)
+            .ok_or_else(|| DomainError::BadData("A user's ID must be a UUID.".to_string()))?;
+        let email = user.email.trim().to_ascii_lowercase();
+        let slug = Slug::get_slug(nonempty(&user.name).unwrap_or("user"), Some(100));
+        sqlx::query(
+            r#"INSERT INTO "User" AS u ("_id", "email", "name", "slug", "timezone", "companyName",
+               "isMasterAdmin", "password", "passwordSalt", "isPasswordGenerated",
+               "enableTwoFactorAuth", "webauthnRegistrationChallenge", "resetPasswordToken",
+               "resetPasswordExpires", "isEmailVerified", "isBlocked", "version",
+               "createdByActorType", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, false, false,
+               1, $15, now(), now())
+               ON CONFLICT ("_id") DO UPDATE SET "email" = EXCLUDED."email",
+               "name" = EXCLUDED."name", "timezone" = EXCLUDED."timezone",
+               "companyName" = EXCLUDED."companyName", "isMasterAdmin" = EXCLUDED."isMasterAdmin",
+               "password" = EXCLUDED."password", "passwordSalt" = EXCLUDED."passwordSalt",
+               "isPasswordGenerated" = EXCLUDED."isPasswordGenerated",
+               "enableTwoFactorAuth" = EXCLUDED."enableTwoFactorAuth",
+               "webauthnRegistrationChallenge" = EXCLUDED."webauthnRegistrationChallenge",
+               "webauthnRegistrationChallengeExpiresAt" = CASE
+                 WHEN EXCLUDED."webauthnRegistrationChallenge" IS NULL THEN NULL
+                 ELSE u."webauthnRegistrationChallengeExpiresAt" END,
+               "resetPasswordToken" = EXCLUDED."resetPasswordToken",
+               "resetPasswordExpires" = EXCLUDED."resetPasswordExpires",
+               "version" = u."version" + 1, "updatedAt" = now()"#,
+        )
+        .bind(id)
+        .bind(&email)
+        .bind(nonempty(&user.name))
+        .bind(&slug)
+        .bind(&user.timezone)
+        .bind(&user.company_name)
+        .bind(user.is_master_admin)
+        .bind(&user.password_hash)
+        .bind(&user.password_salt)
+        .bind(user.is_password_generated)
+        .bind(user.enable_two_factor_auth)
+        .bind(&user.pending_webauthn_challenge)
+        .bind(&user.reset_password_token_hash)
+        .bind(user.reset_password_expires_at_ms.and_then(at))
+        .bind(SYSTEM_ACTOR)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        let picture = user.profile_picture_bytes.as_deref().map(|bytes| {
+            (
+                bytes,
+                user.profile_picture_mime.as_deref().unwrap_or("image/png"),
+            )
+        });
+        self.write_picture(id, picture).await?;
+        self.write_sign_in_methods(id, &user).await?;
+        if user.sessions_without_sso == 0 {
+            // `UserSessionService.endSessionsSignedInWithoutSso`, for this user.
+            sqlx::query(&format!(
+                r#"UPDATE "UserSession" s SET "isRevoked" = true, "revokedAt" = now(),
+                   "revokedReason" = $2, "version" = s."version" + 1, "updatedAt" = now()
+                   WHERE s."userId" = $1 AND {LIVE_SESSION_WITHOUT_SSO}"#
+            ))
+            .bind(id)
+            .bind(SIGNED_IN_WITHOUT_SSO_REASON)
+            .execute(&self.pool)
+            .await
+            .map_err(failed)?;
+        }
+        Ok(())
+    }
+
+    async fn find_totp_authenticator(
+        &self,
+        authenticator_id: &str,
+    ) -> Result<Option<(UserRecord, UserTotpAuthenticator)>, DomainError> {
+        let Some(id) = id_of(authenticator_id) else {
+            return Ok(None);
+        };
+        let owner: Option<Option<Uuid>> = sqlx::query_scalar(
+            r#"SELECT "userId" FROM "UserTotpAuth" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed)?;
+        let Some(owner) = owner.flatten() else {
+            return Ok(None);
+        };
+        let id = id.to_string();
+        Ok(self.get_user(&owner.to_string()).await?.and_then(|user| {
+            let app = user
+                .totp_authenticators
+                .iter()
+                .find(|a| a.id == id)
+                .cloned();
+            app.map(|app| (user, app))
+        }))
+    }
+
+    async fn consume_backup_code(
+        &self,
+        user_id: &str,
+        code_hash: &str,
+    ) -> Result<bool, DomainError> {
+        let Some(user) = id_of(user_id) else {
+            return Ok(false);
+        };
+        // `UserTwoFactorBackupCodeService`: one conditional update, so of two
+        // sign-ins with one code only one spends it.
+        let done = sqlx::query(
+            r#"UPDATE "UserTwoFactorBackupCode" SET "usedAt" = now(), "updatedAt" = now(),
+               "version" = "version" + 1 WHERE "_id" = (SELECT "_id" FROM "UserTwoFactorBackupCode"
+               WHERE "userId" = $1 AND "codeHash" = $2 AND "usedAt" IS NULL AND "deletedAt" IS NULL
+               LIMIT 1) AND "usedAt" IS NULL"#,
+        )
+        .bind(user)
+        .bind(code_hash)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(done.rows_affected() == 1)
+    }
+
+    async fn set_webauthn_counter(
+        &self,
+        user_id: &str,
+        credential_id: &str,
+        counter: u32,
+    ) -> Result<(), DomainError> {
+        let (Some(user), Some(key)) = (id_of(user_id), id_of(credential_id)) else {
+            return Ok(());
+        };
+        sqlx::query(
+            r#"UPDATE "UserWebAuthn" SET "counter" = $3, "updatedAt" = now(),
+               "version" = "version" + 1 WHERE "_id" = $2 AND "userId" = $1"#,
+        )
+        .bind(user)
+        .bind(key)
+        .bind(counter.to_string())
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn revoke_live_session(
+        &self,
+        user_id: &str,
+        session_id: &str,
+    ) -> Result<bool, DomainError> {
+        let (Some(user), Some(session)) = (id_of(user_id), id_of(session_id)) else {
+            return Ok(false);
+        };
+        // `UserSessionService.revokeLiveSessionOfUser` with cause
+        // `ReauthenticationFailed`, the one caller this method has.
+        let done = sqlx::query(
+            r#"UPDATE "UserSession" SET "isRevoked" = true, "revokedAt" = now(),
+               "revokedReason" = $3, "updatedAt" = now(), "version" = "version" + 1
+               WHERE "_id" = $2 AND "userId" = $1 AND "isRevoked" = false"#,
+        )
+        .bind(user)
+        .bind(session)
+        .bind(REAUTHENTICATION_FAILED_REASON)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(done.rows_affected() == 1)
+    }
+
+    async fn get_api_key(&self, id: &str) -> Result<Option<ApiKeyRecord>, DomainError> {
+        let Some(id) = id_of(id) else {
+            return Ok(None);
+        };
+        let row = sqlx::query(
+            r#"SELECT "_id", "projectId", "name", "apiKey", "apiKeyHint", "expiresAt" FROM "ApiKey"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed)?;
+        row.as_ref().map(api_key_from).transpose().map_err(failed)
+    }
+
+    async fn upsert_api_key(&self, key: ApiKeyRecord) -> Result<(), DomainError> {
+        let (Some(id), Some(project)) = (id_of(&key.id), id_of(&key.project_id)) else {
+            return Err(DomainError::BadData(
+                "An API key's and its project's IDs must be UUIDs.".to_string(),
+            ));
+        };
+        let expires = key
+            .expires_at_ms
+            .unwrap_or(API_KEY_WITHOUT_END_MS)
+            .min(API_KEY_WITHOUT_END_MS);
+        sqlx::query(
+            r#"INSERT INTO "ApiKey" AS k ("_id", "projectId", "name", "slug", "apiKey",
+               "apiKeyHint", "expiresAt", "isEnabled", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, $5, $6, $7, true, 1, now(), now())
+               ON CONFLICT ("_id") DO UPDATE SET "projectId" = EXCLUDED."projectId",
+               "name" = EXCLUDED."name", "apiKey" = EXCLUDED."apiKey", "apiKeyHint" = EXCLUDED."apiKeyHint",
+               "expiresAt" = EXCLUDED."expiresAt", "version" = k."version" + 1,
+               "updatedAt" = now()"#,
+        )
+        .bind(id)
+        .bind(project)
+        .bind(&key.name)
+        .bind(Slug::get_slug(nonempty(&key.name).unwrap_or("api-key"), Some(100)))
+        .bind(&key.key_hash)
+        .bind(nonempty(&key.api_key_hint))
+        .bind(at(expires))
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+}

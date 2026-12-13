@@ -3,7 +3,7 @@
 
 use crate::support::*;
 use axum::http::StatusCode;
-use ou_domain_core::{CoreDomainConfig, CoreDomainState, CoreStore, VerificationChannelKind};
+use ou_domain_core::{CoreDomainConfig, CoreDomainState, VerificationChannelKind};
 
 #[tokio::test]
 async fn a_team_is_found_by_its_id_in_any_case() -> TestResult {

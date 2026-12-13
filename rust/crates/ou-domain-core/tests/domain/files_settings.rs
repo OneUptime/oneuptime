@@ -15,7 +15,7 @@ use ou_domain_core::files_settings::{
     RECHARGE_CANNOT_BE_PAID_MESSAGE, SUBSCRIPTION_UNPAID_MESSAGE,
 };
 use ou_domain_core::{
-    master_api_key_hash, AcmeChallengeRecord, CoreDomainConfig, CoreStore, CustomDomainKind,
+    master_api_key_hash, AcmeChallengeRecord, CoreDomainConfig, CustomDomainKind,
     CustomDomainRecord, CustomFieldCopier, CustomFieldDefinitionEntry, CustomFieldOptionCount,
     CustomFieldRecordEntry, DomainRecord, GitHubConnectStateRecord, GlobalConfigState,
     InMemoryDomainVerifier, InMemorySslOrderer, ServerAlertDestination, StoredFileRecord,
@@ -794,14 +794,14 @@ async fn once_sso_is_required_everybody_but_master_admins_is_signed_out_and_clea
     owner.password_salt = Some("salt".to_string());
     owner.enable_two_factor_auth = true;
     owner.totp_authenticators = vec![UserTotpAuthenticator {
-        id: "totp-1".to_string(),
+        id: "0f000000-0000-4000-8000-0000000000c1".to_string(),
         name: "Phone".to_string(),
         secret: "JBSWY3DPEHPK3PXP".to_string(),
         is_verified: true,
     }];
     owner.backup_code_hashes = vec!["backup-code-hash".to_string()];
     owner.webauthn_credentials = vec![UserWebAuthnCredential {
-        id: "credential-1".to_string(),
+        id: "0f000000-0000-4000-8000-0000000000b1".to_string(),
         name: "Security key".to_string(),
         created_at_ms: fx.now_ms(),
         credential_id: "Y3JlZGVudGlhbC0x".to_string(),

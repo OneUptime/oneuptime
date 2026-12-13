@@ -334,9 +334,12 @@ async fn adjust_balance(
         .ok_or_else(|| DomainError::BadData("amountInCents is required.".to_string()))?;
 
     let mut project = require_project(&state, &project_id).await?;
+    // Node keeps the balance in an `integer` column: it holds no more and no
+    // less than an `i32` does.
     project.sms_or_call_balance_cents = project
         .sms_or_call_balance_cents
-        .saturating_add(delta_cents);
+        .saturating_add(delta_cents)
+        .clamp(i64::from(i32::MIN), i64::from(i32::MAX));
     state.store.upsert_project(project.clone()).await?;
     Ok(Json(json!({
         "projectId": project.id,
@@ -831,14 +834,23 @@ async fn update_project_products_visibility(
         &["ProjectOwner", "ProjectAdmin"],
         "Only Project Owners or Admins can change project product visibility.",
     )?;
-    let products: Vec<String> = payload
+    let requested: Vec<&str> = payload
         .get("visibleProducts")
         .and_then(Value::as_array)
         .ok_or_else(|| DomainError::BadData("visibleProducts array is required.".to_string()))?
         .iter()
         .filter_map(Value::as_str)
-        .map(ToString::to_string)
         .collect();
+    // What Node keeps is which products are hidden, of the ones a project can
+    // hide: the products shown are those, in the menu's order.
+    let hidden = crate::pg_store::hidden_products_of(
+        &requested
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+    );
+    let products: Vec<String> =
+        crate::pg_store::visible_products_of(Some(&json!({ "hidden": hidden })));
     let mut project = require_project(&state, &project_id).await?;
     project.visible_products = products.clone();
     state.store.upsert_project(project).await?;

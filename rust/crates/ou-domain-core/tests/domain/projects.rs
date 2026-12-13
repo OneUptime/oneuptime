@@ -12,7 +12,7 @@ use ou_domain_core::projects::{
     LAST_TEAM_MEMBER_ERROR_MESSAGE,
 };
 use ou_domain_core::state::ProjectInvoice;
-use ou_domain_core::{CoreStore, ProjectRecord, TeamRecord, UserRecord, UserTotpAuthenticator};
+use ou_domain_core::{ProjectRecord, TeamRecord, UserRecord, UserTotpAuthenticator};
 use serde_json::{json, Value};
 
 const READ_ONLY: &str = "This credential is read-only and cannot perform write operations.";
@@ -263,8 +263,9 @@ async fn a_master_administrator_changes_a_plan_and_adjusts_the_balance() -> Test
         .send()
         .await?;
     assert_eq!(reply.json["balanceInCents"], -500);
+    // The most Node's `integer` column holds, which a top-up stops at.
     edit_project(&fx, PROJECT, "Acme Prod", |p| {
-        p.sms_or_call_balance_cents = i64::MAX
+        p.sms_or_call_balance_cents = i64::from(i32::MAX)
     });
     let reply = fx
         .put(&balance)
@@ -272,7 +273,7 @@ async fn a_master_administrator_changes_a_plan_and_adjusts_the_balance() -> Test
         .json(json!({ "amountInCents": 1 }))
         .send()
         .await?;
-    assert_eq!(reply.json["balanceInCents"], i64::MAX);
+    assert_eq!(reply.json["balanceInCents"], i32::MAX);
     fx.put(&balance)
         .by_master()
         .json(json!({ "amountInCents": "10" }))
@@ -513,7 +514,7 @@ fn seed_saved_sign_in(fx: &Fixture, managed: bool) {
     member.password_salt = Some("salt".to_string());
     member.enable_two_factor_auth = true;
     member.totp_authenticators = vec![UserTotpAuthenticator {
-        id: "totp-1".to_string(),
+        id: "0f000000-0000-4000-8000-0000000000c1".to_string(),
         name: "Phone".to_string(),
         secret: "secret".to_string(),
         is_verified: true,
@@ -827,7 +828,7 @@ async fn what_a_project_can_send_and_shows_is_read_by_its_principals() -> TestRe
         mine.json,
         json!({
             "projectId": PROJECT,
-            "visibleProducts": ["incidents", "monitors", "on-call", "status-pages"],
+            "visibleProducts": ["monitors", "incidents", "on-call", "status-pages"],
             "pinnedProducts": ["monitors", "incidents"],
         })
     );
@@ -1113,9 +1114,16 @@ async fn invite_suggestions_offer_each_address_once() -> TestResult {
         .json(json!({ "query": "Nina" }))
         .send()
         .await?;
+    // Node makes an account for an invitee who has none; memory keeps none.
+    let invitee = fx
+        .store
+        .get_team_member(PENDING_MEMBERSHIP)
+        .await?
+        .ok_or("no invitation")?
+        .user_id;
     assert_eq!(
         reply.json,
-        json!({ "data": [{ "email": "new@acme.test", "name": "Nina New", "userId": null }], "count": 1 })
+        json!({ "data": [{ "email": "new@acme.test", "name": "Nina New", "userId": invitee }], "count": 1 })
     );
 
     // Any principal of the project asks, a project API key too, as in
@@ -1547,7 +1555,8 @@ async fn the_sign_in_page_learns_only_the_enabled_providers_names() -> TestResul
             "clientSecret": "okta-secret",
             "publicCertificate": "-----BEGIN CERTIFICATE-----",
         }),
-        json!({ "id": "50000000-0000-4000-8000-000000000002", "name": "Azure", "isEnabled": true }),
+        // Node's `description` is never null: a provider without one has "".
+        json!({ "id": "50000000-0000-4000-8000-000000000002", "name": "Azure", "description": "", "isEnabled": true }),
         json!({ "_id": "50000000-0000-4000-8000-000000000003", "name": "Old", "isEnabled": false }),
         json!({ "_id": "50000000-0000-4000-8000-000000000004", "name": "Unset" }),
     ];
@@ -1573,7 +1582,7 @@ async fn the_sign_in_page_learns_only_the_enabled_providers_names() -> TestResul
                     {
                         "_id": "50000000-0000-4000-8000-000000000002",
                         "name": "Azure",
-                        "description": null,
+                        "description": "",
                     },
                 ],
                 "count": 2,
