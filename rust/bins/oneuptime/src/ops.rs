@@ -69,7 +69,7 @@ mod tests {
     #[tokio::test]
     async fn run_cli_never_starts_a_server_for_an_ou_ops_command() {
         let mut env = ou_config::EnvSource::new();
-        let said = crate::run_cli(["oneuptime", "doctor", "--json"], &mut env).await;
+        let said = crate::run_cli(["oneuptime", "doctor", "--json"], &mut env, None).await;
         assert_eq!(said, Err(refused()));
     }
 }
