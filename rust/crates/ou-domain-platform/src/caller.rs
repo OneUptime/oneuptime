@@ -3,8 +3,10 @@
 //! Node gives these routes their caller through `UserMiddleware` and
 //! `ProjectMiddleware`: the session, project API key, master API key or MCP
 //! delegation behind the request, and the project its `tenantid` names. The
-//! platform does the same through ou-base-api's [`authenticate_request`] over
-//! an [`AuthResolver`], never from headers a client writes.
+//! platform does the same through ou-base-api's [`resolve_caller`] over an
+//! [`AuthResolver`], never from headers a client writes, and refuses a
+//! credential as Node does: in `message` where the middleware answers the
+//! refusal itself, in `error` where it hands it to Express's error handler.
 //!
 //! [`crate::build_router`] installs the caller layer on every route. The layer
 //! removes the identity headers this crate once trusted and attaches what the
@@ -25,7 +27,7 @@ use axum::middleware::{self, Next};
 use axum::response::Response;
 use axum::Router;
 use ou_base_api::{
-    authenticate_request, AuthRequestInput, AuthResolver, MASTER_API_KEY_AUDIT_NAME,
+    resolve_caller, AuthRequestInput, AuthResolver, RefusedBy, MASTER_API_KEY_AUDIT_NAME,
 };
 use ou_db_pg::{InteractionProps, RbacEngine, UserType};
 use ou_wire::ExceptionCode;
@@ -95,28 +97,57 @@ async fn attach_caller(State(auth): State<PlatformAuth>, request: Request, next:
         headers: parts.headers.clone(),
         body: None,
     };
-    let verified = match authenticate_request(auth.resolver.as_ref(), &input).await {
-        Ok(props) => Ok(principal_of(&props)),
-        Err(err) => Err(Refusal {
-            code: err.exception_code(),
-            message: err.to_string(),
+    let verified = match resolve_caller(auth.resolver.as_ref(), &input).await {
+        Ok(props) => Ok(Verified {
+            principal: principal_of(&props),
+            props: Arc::new(props),
+        }),
+        Err(refusal) => Err(Refusal {
+            code: refusal.error.exception_code(),
+            message: refusal.error.to_string(),
+            refused_by: refusal.refused_by,
         }),
     };
     parts.extensions.insert(VerifiedCaller(verified));
     next.run(Request::from_parts(parts, body)).await
 }
 
-/// Why the request's credential was refused, as Node refuses it.
+/// Why the request's credential was refused, as Node refuses it, and who
+/// answers the refusal.
 #[derive(Debug, Clone)]
 struct Refusal {
     code: ExceptionCode,
     message: String,
+    refused_by: RefusedBy,
 }
 
-/// What the caller layer proved of a request: its caller (none without a
-/// credential), or why its credential was refused.
+impl Refusal {
+    /// The refusal, in the field Node answers it in.
+    fn answer(&self) -> PlatformError {
+        let code = self.code;
+        let message = self.message.clone();
+        match self.refused_by {
+            RefusedBy::Middleware => PlatformError::Refused { code, message },
+            RefusedBy::ErrorHandler => PlatformError::Thrown { code, message },
+        }
+    }
+}
+
+/// What the caller layer proved of a request, or why its credential was
+/// refused.
 #[derive(Clone)]
-struct VerifiedCaller(Result<Option<CallerPrincipal>, Refusal>);
+struct VerifiedCaller(Result<Verified, Refusal>);
+
+/// A request's caller, as the caller layer proved it.
+#[derive(Clone)]
+struct Verified {
+    /// Who is calling: none without a credential.
+    principal: Option<CallerPrincipal>,
+    /// The props Node's middleware hands the route's handler
+    /// (`CommonAPI.getDatabaseCommonInteractionProps`), an anonymous
+    /// request's included.
+    props: Arc<InteractionProps>,
+}
 
 /// The caller `props` describe; `None` for an anonymous request.
 fn principal_of(props: &InteractionProps) -> Option<CallerPrincipal> {
@@ -162,7 +193,7 @@ fn principal_of(props: &InteractionProps) -> Option<CallerPrincipal> {
 /// and the address it came from. Only the layer attaches what this reads.
 pub struct RequestHeaders {
     headers: HeaderMap,
-    caller: Result<Option<CallerPrincipal>, Refusal>,
+    caller: Result<Verified, Refusal>,
     client_ip: Option<String>,
 }
 
@@ -178,20 +209,30 @@ impl RequestHeaders {
     /// Who is calling: `None` for a request with no credential, and for one
     /// whose credential was refused.
     pub fn principal(&self) -> Option<CallerPrincipal> {
-        self.caller.as_ref().ok().cloned().flatten()
+        self.caller
+            .as_ref()
+            .ok()
+            .and_then(|verified| verified.principal.clone())
     }
 
     /// Who is calling (`None` without a credential), or the refusal of the
     /// credential the request carried, as `UserMiddleware.getUserMiddleware`
     /// refuses it before a route's handler runs.
     pub fn caller(&self) -> Result<Option<CallerPrincipal>, PlatformError> {
-        match &self.caller {
-            Ok(principal) => Ok(principal.clone()),
-            Err(refusal) => Err(PlatformError::Refused {
-                code: refusal.code,
-                message: refusal.message.clone(),
-            }),
-        }
+        Ok(self.verified()?.principal.clone())
+    }
+
+    /// What `UserMiddleware.getUserMiddleware` hands a route's handler as its
+    /// props, an anonymous request's included, or the refusal of the
+    /// credential the request carried.
+    pub(crate) fn props(&self) -> Result<&InteractionProps, PlatformError> {
+        Ok(&self.verified()?.props)
+    }
+
+    /// What the caller layer proved of the request, or the refusal of the
+    /// credential it carried, as the middleware refuses it.
+    fn verified(&self) -> Result<&Verified, PlatformError> {
+        self.caller.as_ref().map_err(Refusal::answer)
     }
 
     /// Who is calling, or why not: the refusal of the credential the request
@@ -260,7 +301,10 @@ mod tests {
         headers.insert("cookie", HeaderValue::from_static("user-token=placeholder"));
         let request = RequestHeaders {
             headers,
-            caller: Ok(None),
+            caller: Ok(Verified {
+                principal: None,
+                props: Arc::new(InteractionProps::public()),
+            }),
             client_ip: None,
         };
         assert_eq!(format!("{request:?}"), "RequestHeaders { .. }");

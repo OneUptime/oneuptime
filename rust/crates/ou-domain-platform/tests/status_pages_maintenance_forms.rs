@@ -373,30 +373,6 @@ async fn status_page_data_assets_subscribers_legacy_unsubscribe_rss_and_llms_txt
     .await?;
     assert_eq!(acme_resp.status, StatusCode::OK);
     assert_eq!(acme_resp.text()?, "acme-tok.thumbprint");
-    assert_eq!(
-        send_json(
-            &router,
-            Method::POST,
-            "/api/status-page/listing-monitors",
-            &auth,
-            &json!({ "monitorIds": ["m1"] })
-        )
-        .await?
-        .status,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send_json(
-            &router,
-            Method::POST,
-            "/api/status-page/test-email-report",
-            &auth,
-            &json!({ "email": "ops@acme.test" })
-        )
-        .await?
-        .status,
-        StatusCode::OK
-    );
 
     // LEGACY StatusPageSubscriberAPI: NEVER mutates state and NEVER leaks token!
     let legacy = send(
@@ -1223,18 +1199,6 @@ async fn status_page_maintenance_and_form_error_and_edge_branches() -> TestResul
         send_json(
             &router,
             Method::POST,
-            "/api/status-page/test-email-report",
-            &auth,
-            &json!({ "email": "invalid" })
-        )
-        .await?
-        .status,
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
-        send_json(
-            &router,
-            Method::POST,
             &format!("/api/status-page/subscribe/{noindex_id}"),
             &[],
             &json!({ "subscriberEmail": "bad" })
@@ -1349,20 +1313,7 @@ async fn status_page_maintenance_and_form_error_and_edge_branches() -> TestResul
     )
     .await?;
 
-    // Scheduled maintenance: a note for an event that is not there, and
-    // attachments that are not there.
-    assert_eq!(
-        send(
-            &router,
-            Method::POST,
-            "/api/scheduled-maintenance/generate-note-from-ai/missing",
-            &auth,
-            None
-        )
-        .await?
-        .status,
-        StatusCode::NOT_FOUND
-    );
+    // Scheduled maintenance: attachments that are not there.
     assert_eq!(
         send(
             &router,
@@ -2775,7 +2726,8 @@ async fn attachments_are_served_as_node_serves_them() -> TestResult {
     }
 
     // An incident's files wait for the port of incident visibility: they
-    // are refused as not served here, never guessed at.
+    // are refused as not served here, as Node's error handler answers what
+    // the route throws, never guessed at.
     let incident = Uuid::new_v4();
     let note = Uuid::new_v4();
     let file = Uuid::new_v4();
@@ -2785,81 +2737,32 @@ async fn attachments_are_served_as_node_serves_them() -> TestResult {
         format!("/api/status-page/incident/postmortem/attachment/{page_id}/{incident}/{file}"),
     ] {
         let refused = send(&router, Method::GET, &uri, &[], None).await?;
-        assert_eq!(refused.status, StatusCode::SERVICE_UNAVAILABLE, "{uri}");
+        assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{uri}");
         assert_eq!(
-            refused.json()?["message"],
-            INCIDENT_ATTACHMENTS_NOT_SERVED,
+            refused.json()?,
+            json!({ "error": INCIDENT_ATTACHMENTS_NOT_SERVED }),
             "{uri}"
         );
     }
     Ok(())
 }
 
-/// The scheduled maintenance routes that stand in for Node's own until
-/// they are ported (the AI note writer, the reach counts, a calendar read
-/// and the public note approvals) still answer a member.
-async fn the_scheduled_maintenance_stand_in_routes_answer_a_member() -> TestResult {
-    let (state, store) = common::twin_platform();
+/// The scheduled maintenance reach counts answer a member. (The routes
+/// not served yet are refused in `tests/not_served_routes.rs`.)
+async fn the_scheduled_maintenance_reach_routes_answer_a_member() -> TestResult {
+    let (state, _) = common::twin_platform();
     let project_id = Uuid::new_v4().to_string();
-    let maintenance = ScheduledMaintenanceRecord {
-        id: Uuid::new_v4().to_string(),
-        project_id: project_id.clone(),
-        title: "Upgrade".to_string(),
-        current_state_name: "Ongoing".to_string(),
-        ..ScheduledMaintenanceRecord::default()
-    };
-    store
-        .seed_scheduled_maintenance(maintenance.clone())
-        .await?;
     let router = common::router(Arc::clone(&state));
     let auth = user_headers("maintenance-owner", &project_id);
-    let note = send(
-        &router,
-        Method::POST,
-        &format!(
-            "/api/scheduled-maintenance/generate-note-from-ai/{}",
-            maintenance.id
-        ),
-        &auth,
-        None,
-    )
-    .await?;
-    assert_eq!(note.status, StatusCode::OK);
-    assert!(note.text()?.contains("is currently Ongoing"));
-    let mut calls = vec![
-        (Method::POST, "/api/scheduled-maintenance/reach".to_string()),
-        (
-            Method::POST,
-            "/api/scheduled-maintenance/public-note-reach".to_string(),
-        ),
-        (
-            Method::POST,
-            "/api/scheduled-maintenance-template/reach".to_string(),
-        ),
-        (
-            Method::POST,
-            "/api/scheduled-maintenance-external-calendar/cal-1/read-now".to_string(),
-        ),
-        (
-            Method::POST,
-            "/api/scheduled-maintenance-public-note/approval/notes".to_string(),
-        ),
-        (
-            Method::POST,
-            "/api/scheduled-maintenance-public-note/approval/policy".to_string(),
-        ),
-    ];
-    for act in ["approve", "reject", "resubmit", "discard-edit"] {
-        calls.push((
-            Method::POST,
-            format!("/api/scheduled-maintenance-public-note/n1/{act}"),
-        ));
-    }
-    for (method, uri) in calls {
+    for uri in [
+        "/api/scheduled-maintenance/reach",
+        "/api/scheduled-maintenance/public-note-reach",
+        "/api/scheduled-maintenance-template/reach",
+    ] {
         let answered = send_json(
             &router,
-            method,
-            &uri,
+            Method::POST,
+            uri,
             &auth,
             &json!({ "statusPageIds": [] }),
         )
@@ -2873,6 +2776,6 @@ ou_domain_platform::twin_tests!(
     attachments_are_served_as_node_serves_them,
     a_private_status_page_is_read_only_with_its_master_password,
     a_status_page_llms_txt_is_written_as_llms_txt_ts_writes_it,
-    the_scheduled_maintenance_stand_in_routes_answer_a_member,
+    the_scheduled_maintenance_reach_routes_answer_a_member,
     a_forms_allowlist_reads_the_address_the_proxy_wrote,
 );

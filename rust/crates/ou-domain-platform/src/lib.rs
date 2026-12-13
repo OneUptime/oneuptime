@@ -29,6 +29,7 @@ pub mod state;
 pub mod status_pages_forms;
 #[cfg(feature = "testing")]
 pub mod testing;
+pub mod unserved;
 
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -135,6 +136,16 @@ pub enum PlatformError {
         /// Its message.
         message: String,
     },
+    /// An exception a Node route throws and Express's error handler answers
+    /// (`expressErrorHandler`): the exception's status, and its message as
+    /// `error` rather than `message`.
+    #[error("{message}")]
+    Thrown {
+        /// The exception Node throws.
+        code: ExceptionCode,
+        /// Its message.
+        message: String,
+    },
     /// HTTP 503 Service Unavailable with optional `Retry-After` seconds.
     #[error("{message}")]
     ServiceUnavailable {
@@ -219,13 +230,24 @@ impl IntoResponse for PlatformError {
             }
             Self::Internal(message) => error_envelope(ExceptionCode::ServerException, &message),
             Self::Refused { code, message } => error_envelope(code, &message),
+            Self::Thrown { code, message } => thrown_envelope(code, &message),
         }
     }
 }
 
 /// The OneUptime error envelope for `code`, with its status.
 fn error_envelope(code: ExceptionCode, message: &str) -> Response {
-    let envelope = build_error_response(code, message, ErrorField::Message, None, None, None);
+    envelope_in(code, message, ErrorField::Message)
+}
+
+/// The envelope Express's error handler answers a thrown `code` with.
+fn thrown_envelope(code: ExceptionCode, message: &str) -> Response {
+    envelope_in(code, message, ErrorField::Error)
+}
+
+/// The OneUptime error envelope for `code`, its message in `field`.
+fn envelope_in(code: ExceptionCode, message: &str, field: ErrorField) -> Response {
+    let envelope = build_error_response(code, message, field, None, None, None);
     let status = StatusCode::from_u16(envelope.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     (status, Json(Value::Object(envelope.body))).into_response()
 }

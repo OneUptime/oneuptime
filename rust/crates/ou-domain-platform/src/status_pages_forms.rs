@@ -11,6 +11,7 @@ use crate::state::{
     PlatformDomainState, StatusPageContent, StatusPageDomainRecord, StatusPageRecord,
     StatusPageSubscriberRecord, StoredFile,
 };
+use crate::unserved::{refusing, Check, Model, Permissions, Unserved};
 use crate::{
     assert_authenticated_project_principal, assert_can_write, caller_reads_in_project,
     custom_domain_readiness, ip_allowlist_allows, limit_password_attempts, PlatformError,
@@ -23,10 +24,11 @@ use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post, put};
+use axum::routing::{get, post, put, MethodFilter};
 use axum::{Json, Router};
 use ou_base_api::extract_cookie_value;
 use ou_crypto::{sign_hs256_jwt, timing_safe_equal, verify_hs256_jwt};
+use ou_db_pg::DatabaseRequestType;
 use ou_security::{
     FormRateLimit, FormRateLimitBucket, PublicDashboardRateLimit, PublicDashboardRateLimitBucket,
     RateLimitDecision, SameOriginRequest,
@@ -226,15 +228,15 @@ pub fn api_routes() -> Router<Arc<PlatformDomainState>> {
         .route("/status-page/badge/{statusPageId}", get(status_page_badge))
         .route(
             "/status-page/incident-public-note/attachment/{statusPageId}/{incidentId}/{noteId}/{fileId}",
-            get(status_page_incident_attachment),
+            refusing(MethodFilter::GET, &INCIDENT_ATTACHMENT),
         )
         .route(
             "/status-page/incident-episode-public-note/attachment/{statusPageId}/{episodeId}/{noteId}/{fileId}",
-            get(status_page_incident_attachment),
+            refusing(MethodFilter::GET, &INCIDENT_ATTACHMENT),
         )
         .route(
             "/status-page/incident/postmortem/attachment/{statusPageId}/{incidentId}/{fileId}",
-            get(status_page_incident_attachment),
+            refusing(MethodFilter::GET, &INCIDENT_ATTACHMENT),
         )
         .route(
             "/status-page/scheduled-maintenance-public-note/attachment/{statusPageId}/{scheduledMaintenanceId}/{noteId}/{fileId}",
@@ -324,11 +326,11 @@ pub fn api_routes() -> Router<Arc<PlatformDomainState>> {
         )
         .route(
             "/status-page/listing-monitors",
-            post(status_page_listing_monitors),
+            refusing(MethodFilter::POST, &LISTING_MONITORS),
         )
         .route(
             "/status-page/test-email-report",
-            post(status_page_test_email_report),
+            refusing(MethodFilter::POST, &TEST_EMAIL_REPORT),
         )
         // -- StatusPage Subscribers --
         .route(
@@ -401,7 +403,7 @@ pub fn api_routes() -> Router<Arc<PlatformDomainState>> {
         // -- ScheduledMaintenanceAPI & Companions --
         .route(
             "/scheduled-maintenance/generate-note-from-ai/{scheduledMaintenanceId}",
-            post(maintenance_generate_note_from_ai),
+            refusing(MethodFilter::POST, &GENERATE_NOTE_FROM_AI),
         )
         .route(
             "/scheduled-maintenance/public-note-reach",
@@ -414,7 +416,7 @@ pub fn api_routes() -> Router<Arc<PlatformDomainState>> {
         )
         .route(
             "/scheduled-maintenance-external-calendar/{id}/read-now",
-            post(maintenance_external_calendar_read_now),
+            refusing(MethodFilter::POST, &EXTERNAL_CALENDAR_READ_NOW),
         )
         .route(
             "/scheduled-maintenance-public-note/attachment/{projectId}/{noteId}/{fileId}",
@@ -426,27 +428,27 @@ pub fn api_routes() -> Router<Arc<PlatformDomainState>> {
         )
         .route(
             "/scheduled-maintenance-public-note/{noteId}/approve",
-            post(maintenance_note_approve),
+            refusing(MethodFilter::POST, &NOTE_DECISION),
         )
         .route(
             "/scheduled-maintenance-public-note/{noteId}/reject",
-            post(maintenance_note_reject),
+            refusing(MethodFilter::POST, &NOTE_DECISION),
         )
         .route(
             "/scheduled-maintenance-public-note/{noteId}/resubmit",
-            post(maintenance_note_resubmit),
+            refusing(MethodFilter::POST, &NOTE_OF_THE_PROJECT),
         )
         .route(
             "/scheduled-maintenance-public-note/{noteId}/discard-edit",
-            post(maintenance_note_discard_edit),
+            refusing(MethodFilter::POST, &NOTE_OF_THE_PROJECT),
         )
         .route(
             "/scheduled-maintenance-public-note/approval/notes",
-            post(maintenance_note_approval_notes),
+            refusing(MethodFilter::POST, &NOTE_OF_THE_PROJECT),
         )
         .route(
             "/scheduled-maintenance-public-note/approval/policy",
-            post(maintenance_note_approval_policy),
+            refusing(MethodFilter::POST, &NOTE_APPROVAL_POLICY),
         )
         // -- FormAPI (Share-Key Public Routes) --
         .route(
@@ -944,21 +946,16 @@ async fn status_page_maintenance_note_attachment(
     Ok(attachment_response(&file, &headers))
 }
 
+/// Why an incident's attachment on a status page is not served here.
+pub const INCIDENT_ATTACHMENTS_NOT_SERVED: &str =
+    "Incident attachments on status pages are not served by this OneUptime server yet.";
+
 /// The files of an incident's or an episode's public notes and of an
 /// incident's postmortem, on a status page. Node serves one when the page
 /// shows the incident - on its monitors, in its scope, not private - and
 /// the note is published; none of that is read here yet, so no file is
-/// guessed at: each is refused as one the server cannot serve now.
-async fn status_page_incident_attachment() -> PlatformError {
-    PlatformError::ServiceUnavailable {
-        message: INCIDENT_ATTACHMENTS_NOT_SERVED.to_string(),
-        retry_after_secs: None,
-    }
-}
-
-/// Why an incident's attachment on a status page is not served here.
-pub const INCIDENT_ATTACHMENTS_NOT_SERVED: &str =
-    "Incident attachments on status pages are not served by this OneUptime server yet.";
+/// guessed at.
+static INCIDENT_ATTACHMENT: Unserved = Unserved::thrown(&[], INCIDENT_ATTACHMENTS_NOT_SERVED);
 
 async fn status_page_overview(
     State(state): State<Arc<PlatformDomainState>>,
@@ -1319,44 +1316,6 @@ async fn status_page_acme_challenge(
         challenge,
     )
         .into_response())
-}
-
-async fn status_page_listing_monitors(
-    State(state): State<Arc<PlatformDomainState>>,
-    headers: RequestHeaders,
-    Json(body): Json<Value>,
-) -> Result<Json<Value>, PlatformError> {
-    let (_principal, _project_id) = assert_authenticated_project_principal(&headers)?;
-    let monitor_ids: Vec<String> = body
-        .get("monitorIds")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .map(ToString::to_string)
-                .collect()
-        })
-        .unwrap_or_default();
-    let _ = &state;
-    Ok(Json(json!({
-        "monitorIds": monitor_ids,
-        "statusPages": []
-    })))
-}
-
-async fn status_page_test_email_report(
-    headers: RequestHeaders,
-    Json(body): Json<Value>,
-) -> Result<Json<Value>, PlatformError> {
-    let (principal, _project_id) = assert_authenticated_project_principal(&headers)?;
-    assert_can_write(&principal)?;
-    let email = body
-        .get("email")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| s.contains('@'))
-        .ok_or_else(|| PlatformError::BadData("Valid email is required.".to_string()))?;
-    Ok(Json(json!({ "sent": true, "email": email })))
 }
 
 async fn status_page_subscribe(
@@ -1838,23 +1797,6 @@ async fn status_page_form_follow_up_stop(
 // Scheduled Maintenance Handlers
 // ============================================================================
 
-async fn maintenance_generate_note_from_ai(
-    State(state): State<Arc<PlatformDomainState>>,
-    headers: RequestHeaders,
-    Path(maintenance_id): Path<String>,
-) -> Result<Json<Value>, PlatformError> {
-    let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
-    let record = state
-        .store
-        .get_scheduled_maintenance(&project_id, &maintenance_id)
-        .await?
-        .ok_or_else(|| PlatformError::NotFound("Scheduled maintenance not found.".to_string()))?;
-    Ok(Json(json!({
-        "scheduledMaintenanceId": record.id,
-        "note": format!("Maintenance \"{}\" is currently {}.", record.title, record.current_state_name),
-    })))
-}
-
 async fn maintenance_public_note_reach(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
@@ -1877,19 +1819,6 @@ async fn maintenance_template_reach(
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
     announcement_reach(State(state), headers, Json(body)).await
-}
-
-async fn maintenance_external_calendar_read_now(
-    headers: RequestHeaders,
-    Path(id): Path<String>,
-) -> Result<Json<Value>, PlatformError> {
-    let (principal, _project_id) = assert_authenticated_project_principal(&headers)?;
-    assert_can_write(&principal)?;
-    Ok(Json(json!({
-        "externalCalendarId": id,
-        "synced": true,
-        "eventsRead": 0,
-    })))
 }
 
 async fn maintenance_public_note_attachment(
@@ -1920,58 +1849,6 @@ async fn maintenance_internal_note_attachment(
         "ScheduledMaintenanceInternalNote",
     )
     .await
-}
-
-async fn maintenance_note_approve(
-    headers: RequestHeaders,
-    Path(note_id): Path<String>,
-) -> Result<Json<Value>, PlatformError> {
-    let (principal, _project_id) = assert_authenticated_project_principal(&headers)?;
-    assert_can_write(&principal)?;
-    Ok(Json(json!({ "noteId": note_id, "status": "Approved" })))
-}
-
-async fn maintenance_note_reject(
-    headers: RequestHeaders,
-    Path(note_id): Path<String>,
-) -> Result<Json<Value>, PlatformError> {
-    let (principal, _project_id) = assert_authenticated_project_principal(&headers)?;
-    assert_can_write(&principal)?;
-    Ok(Json(json!({ "noteId": note_id, "status": "Rejected" })))
-}
-
-async fn maintenance_note_resubmit(
-    headers: RequestHeaders,
-    Path(note_id): Path<String>,
-) -> Result<Json<Value>, PlatformError> {
-    let (principal, _project_id) = assert_authenticated_project_principal(&headers)?;
-    assert_can_write(&principal)?;
-    Ok(Json(
-        json!({ "noteId": note_id, "status": "PendingApproval" }),
-    ))
-}
-
-async fn maintenance_note_discard_edit(
-    headers: RequestHeaders,
-    Path(note_id): Path<String>,
-) -> Result<Json<Value>, PlatformError> {
-    let (principal, _project_id) = assert_authenticated_project_principal(&headers)?;
-    assert_can_write(&principal)?;
-    Ok(Json(json!({ "noteId": note_id, "discarded": true })))
-}
-
-async fn maintenance_note_approval_notes(
-    headers: RequestHeaders,
-) -> Result<Json<Value>, PlatformError> {
-    let (_principal, _project_id) = assert_authenticated_project_principal(&headers)?;
-    Ok(Json(json!({ "notes": [] })))
-}
-
-async fn maintenance_note_approval_policy(
-    headers: RequestHeaders,
-) -> Result<Json<Value>, PlatformError> {
-    let (_principal, _project_id) = assert_authenticated_project_principal(&headers)?;
-    Ok(Json(json!({ "requireApproval": false })))
 }
 
 // ============================================================================
@@ -2541,3 +2418,91 @@ fn extract_string_array(body: &Value, key: &str) -> Vec<String> {
         })
         .unwrap_or_default()
 }
+
+// ============================================================================
+// Routes Not Served Yet: Node's Refusals of the Caller, Then This Server's
+// ============================================================================
+
+/// `StatusPageAPI`'s `/listing-monitors`: which of the project's status
+/// pages list a monitor.
+static LISTING_MONITORS: Unserved = Unserved::thrown(
+    &[Check::SignedIn, Check::Principal],
+    "Finding the status pages that list a monitor is not served by this OneUptime server yet.",
+);
+
+/// `StatusPageAPI`'s `/test-email-report` (`TestSendAccess.assertMaySendTestOfSetting`;
+/// the plan it asks for, and what it checks of the body and the page, are
+/// not).
+static TEST_EMAIL_REPORT: Unserved = Unserved::thrown(
+    &[
+        Check::SignedIn,
+        Check::Member,
+        Check::CanWrite,
+        Check::Permitted(
+            Permissions::Of(Model::Table("StatusPage"), DatabaseRequestType::Update),
+            "You do not have permission to send this status page's report.",
+        ),
+    ],
+    "Sending a status page's report is not served by this OneUptime server yet.",
+);
+
+/// `ScheduledMaintenanceAPI`'s `/generate-note-from-ai/:scheduledMaintenanceId`.
+static GENERATE_NOTE_FROM_AI: Unserved = Unserved::thrown(
+    &[
+        Check::SignedIn,
+        Check::TenantScoped,
+        Check::HoldsAnyOf(
+            &[
+                "ProjectOwner",
+                "ProjectAdmin",
+                "EditProjectScheduledMaintenance",
+                "CreateScheduledMaintenanceInternalNote",
+                "CreateScheduledMaintenancePublicNote",
+            ],
+            "You do not have permission to generate notes for this scheduled maintenance.",
+        ),
+    ],
+    "Drafting a note with OneUptime AI is not served by this OneUptime server yet.",
+);
+
+/// `ScheduledMaintenanceExternalCalendarAPI`'s `/:id/read-now`. The read of
+/// the calendar it then makes with the caller's props is not.
+static EXTERNAL_CALENDAR_READ_NOW: Unserved = Unserved::thrown(
+    &[Check::Principal],
+    "Reading an external calendar now is not served by this OneUptime server yet.",
+);
+
+/// What a public note's approval routes are refused with here.
+const NOTE_APPROVAL_NOT_SERVED: &str =
+    "Approving public notes is not served by this OneUptime server yet.";
+
+/// `PublicNoteApprovalRoutes`' `/approve` and `/reject`: approvers are people.
+static NOTE_DECISION: Unserved = Unserved::thrown(
+    &[
+        Check::Person(
+            "Only a signed-in person can approve or reject a public note: approvers are people.",
+        ),
+        Check::Member,
+    ],
+    NOTE_APPROVAL_NOT_SERVED,
+);
+
+/// `/resubmit`, `/discard-edit` and `/approval/notes`: a person of the
+/// project or its API key.
+static NOTE_OF_THE_PROJECT: Unserved =
+    Unserved::thrown(&[Check::Principal], NOTE_APPROVAL_NOT_SERVED);
+
+/// `/approval/policy`: told to those who read the notes they approve.
+static NOTE_APPROVAL_POLICY: Unserved = Unserved::thrown(
+    &[
+        Check::Principal,
+        Check::Permitted(
+            Permissions::Of(
+                Model::Table("ScheduledMaintenancePublicNote"),
+                DatabaseRequestType::Read,
+            ),
+            "Reading who approves public notes takes a role that can read them.",
+        ),
+    ],
+    NOTE_APPROVAL_NOT_SERVED,
+);

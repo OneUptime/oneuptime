@@ -627,23 +627,10 @@ async fn security_cases_data_obs_data_security_data_source_dashboards_integratio
     let auth = user_headers("user-1", &project_id);
     let apikey = api_key_headers(&project_id);
 
-    // Detection rules, Security cases, AI triage/response, evidence, watchlists, campaigns, blocks
+    // Security cases and their AI triage and response (the routes not served
+    // yet are refused in tests/not_served_routes.rs)
     for uri in [
-        "/api/detection-rule/draft-with-ai",
-        "/api/detection-rule/retrohunt",
-        "/api/detection-rule/late-arrivals",
-        "/api/detection-rule/uncounted",
-        "/api/detection-rule/retention",
         "/api/security-case/overview",
-        "/api/security-case/entity-activity",
-        "/api/security-case/connections",
-        "/api/security-case/connections/telemetry",
-        "/api/security-case/resource-security",
-        "/api/security-case/resource-security-scope",
-        "/api/security-case/incident-security",
-        "/api/security-case/setup/status",
-        "/api/security-case/setup/turn-on-recommended",
-        "/api/security-case/setup/test",
         &format!("/api/security-case/{case_id}/declare-incident"),
         &format!("/api/security-case/{case_id}/ai-triage"),
         &format!("/api/security-case/{case_id}/ai-triage/start"),
@@ -654,36 +641,6 @@ async fn security_cases_data_obs_data_security_data_source_dashboards_integratio
         &format!("/api/security-case/{case_id}/ai-response/page-now"),
         &format!("/api/security-case/{case_id}/ai-response/actions/act-1/approve"),
         &format!("/api/security-case/{case_id}/ai-response/actions/act-2/decline"),
-        "/api/security-case-context/story",
-        "/api/security-case-context/impact",
-        "/api/security-case-context/matches",
-        "/api/security-watchlist/import",
-        "/api/security-watchlist/readers",
-        "/api/security-watchlist/read-now",
-        "/api/security-event/attack-campaigns",
-        "/api/security-event/attack-campaigns/block-check",
-        "/api/security-event/attack-campaigns/block",
-        "/api/security-event/attack-campaigns/network-check",
-        "/api/security-event/attack-campaigns/network-challenge",
-        "/api/security-event/attack-campaigns/of-case-address",
-        "/api/security-automatic-response-policy/overview",
-        "/api/security-block/check",
-        "/api/security-block/destinations",
-        "/api/security-block/for-values",
-        "/api/security-block/repeat-offenders",
-        "/api/security-block-cloud-waf/candidates",
-        "/api/security-block-cloud-waf/check-access",
-        "/api/security-block-cloud-waf/waf-1/remove",
-        "/api/security-event-connection/test",
-        "/api/security-event-connection/field-choices",
-        "/api/security-event-connection/conn-1/run",
-        "/api/security-event-connection/conn-1/crowdsec/lift-ban",
-        "/api/security-event-connection/conn-1/blocking/enable",
-        "/api/security-event-destination/test",
-        "/api/security-protected-entity/automatic",
-        "/api/security-trusted-proxies/automatic",
-        "/api/security-log-lines/check",
-        "/api/security-user-erasure-request/progress",
     ] {
         let r = send(&router, Method::POST, uri, &auth, None).await?;
         assert_eq!(r.status, StatusCode::OK, "POST {uri} failed");
@@ -713,70 +670,6 @@ async fn security_cases_data_obs_data_security_data_source_dashboards_integratio
         .status,
         StatusCode::OK
     );
-
-    // DataObservability badge + POST routes
-    assert_eq!(
-        send(
-            &router,
-            Method::GET,
-            "/api/data-observability/data-products/dp-1/badge?token=abc",
-            &[],
-            None
-        )
-        .await?
-        .status,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send(
-            &router,
-            Method::GET,
-            "/api/data-observability/data-products/dp-1/badge",
-            &[],
-            None
-        )
-        .await?
-        .status,
-        StatusCode::NOT_FOUND
-    );
-    for uri in [
-        "/api/data-observability/overview",
-        "/api/data-observability/attention/count",
-        "/api/data-observability/stores/connect",
-        "/api/data-observability/stores/s1/collect-now",
-        "/api/data-observability/alerts/a1/explanation",
-        "/api/data-observability/checks/health",
-        "/api/data-observability/checks/c1/run-now",
-        "/api/data-observability/data-products/dp-1/sync",
-        "/api/data-observability/data-products/dp-1/badge/reset",
-        "/api/data-observability/reconciliations/r1/run-now",
-        "/api/data-observability/bi-connections",
-        "/api/data-observability/bi-connections/b1/sync",
-        "/api/data-observability/tables/freshness",
-        "/api/data-observability/tables/lineage/answer",
-        "/api/data-observability/pipelines/lineage",
-        "/api/data-observability/pipelines/p1/circuit-breaker",
-        "/api/data-observability/lineage/expand",
-        "/api/data-observability/storage-paths",
-        "/api/data-observability/storage-paths/sp-1",
-        "/api/data-observability/spend/summary",
-        // DataSecurity
-        "/api/data-security/overview",
-        "/api/data-security/audit-evidence/draft",
-        "/api/data-store/ds1/scan-now",
-        "/api/data-store/ds1/impact-assessment/draft",
-        "/api/data-store-finding/f1/scrub",
-        "/api/data-security-issue/i1/fix-plan",
-        "/api/data-security-issue-group/g1/fix",
-        "/api/data-security-ai-proposal/p1/approve",
-        &format!("/api/security-case/{case_id}/exposure-assessment"),
-        &format!("/api/security-case/{case_id}/exposure-assessment/assess"),
-        "/api/data-security-actions/run",
-        "/api/data-security-custom-data-type/draft-with-ai",
-    ] {
-        let r = send(&router, Method::POST, uri, &auth, None).await?;
-        assert_eq!(r.status, StatusCode::OK, "POST {uri} failed");
-    }
 
     // DataSourceAPI: test, query, 100k char cap, <=100 serviceIds & <=100 seriesLabels, human-only
     assert_eq!(
@@ -900,18 +793,6 @@ async fn security_cases_data_obs_data_security_data_source_dashboards_integratio
             StatusCode::OK
         );
     }
-    assert_eq!(
-        send_json(
-            &router,
-            Method::POST,
-            "/api/dashboard/import/convert-query-with-ai",
-            &auth,
-            &json!({ "query": "up" })
-        )
-        .await?
-        .status,
-        StatusCode::OK
-    );
     assert_eq!(
         send_json(
             &router,
@@ -1043,69 +924,7 @@ async fn security_cases_data_obs_data_security_data_source_dashboards_integratio
     assert_eq!(priv_host_llms.status, StatusCode::NOT_FOUND);
     assert_eq!(priv_host_llms.header("x-robots-tag"), Some("noindex"));
 
-    // Mattermost routes
-    for uri in [
-        "/api/mattermost/teams",
-        "/api/mattermost/connect",
-        "/api/mattermost/channels/test",
-        "/api/mattermost/sign-in-link",
-        "/api/mattermost/interactive",
-        "/api/mattermost/dialog",
-    ] {
-        assert_eq!(
-            send(&router, Method::POST, uri, &auth, None).await?.status,
-            StatusCode::OK
-        );
-    }
-    for uri in [
-        "/api/mattermost/connected-teams",
-        "/api/mattermost/channels",
-        "/api/mattermost/account-suggestion",
-        "/api/mattermost/auth/user",
-    ] {
-        assert_eq!(
-            send(&router, Method::GET, uri, &auth, None).await?.status,
-            StatusCode::OK
-        );
-    }
-    assert_eq!(
-        send(
-            &router,
-            Method::PUT,
-            "/api/mattermost/default-team",
-            &auth,
-            None
-        )
-        .await?
-        .status,
-        StatusCode::OK
-    );
-
-    // VideoCallConnection & VideoCallOAuth (Zoom, Google Meet, Microsoft Teams + Zoom webhook)
-    assert_eq!(
-        send(
-            &router,
-            Method::POST,
-            "/api/video-call-connection/test",
-            &auth,
-            None
-        )
-        .await?
-        .status,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send(
-            &router,
-            Method::GET,
-            "/api/video-call-connection/zoom-transcript-reconnect",
-            &auth,
-            None
-        )
-        .await?
-        .status,
-        StatusCode::OK
-    );
+    // Video call sign-in (Zoom, Google Meet, Microsoft Teams) and Zoom's events
     for provider in ["zoom", "google-meet", "microsoft-teams"] {
         let auth_url = send(
             &router,
@@ -1137,28 +956,6 @@ async fn security_cases_data_obs_data_security_data_source_dashboards_integratio
     assert_eq!(zoom_challenge.status, StatusCode::OK);
     assert_eq!(zoom_challenge.json()?["plainToken"], "tok-123");
     assert!(zoom_challenge.json()?["encryptedToken"].as_str().is_some());
-
-    // Topology & Telemetry dependency/status/receiving-gaps/rule-run
-    for uri in [
-        "/api/telemetry/topology/service-map",
-        "/api/telemetry/topology/infrastructure",
-        "/api/telemetry/topology/infrastructure/collection",
-        "/api/telemetry/topology/infrastructure/collection-search",
-        "/api/telemetry/topology/entity",
-        "/api/telemetry/topology/entity/connections",
-        "/api/telemetry/topology/entity/all-time",
-        "/api/telemetry/topology/entity/all-time/connections",
-        "/api/telemetry/message-queues/topology",
-        "/api/telemetry/service-dependency-timeseries",
-        "/api/telemetry/service-operational-status",
-        "/api/receiving-gaps",
-        "/api/rule-run/owner/rule-1/run",
-    ] {
-        assert_eq!(
-            send(&router, Method::POST, uri, &auth, None).await?.status,
-            StatusCode::OK
-        );
-    }
 
     Ok(())
 }
@@ -2121,45 +1918,6 @@ async fn llms_txt_for_a_bare_dashboard_and_an_unknown_host() -> TestResult {
     Ok(())
 }
 
-/// Mattermost's authed routes and the topology routes are stubs that echo
-/// what they were sent (follow-ups: MattermostAPI, TopologyAPI).
-#[tokio::test]
-async fn the_mattermost_and_topology_stubs_echo_their_request() -> TestResult {
-    let (state, _) = common::platform();
-    let project_id = Uuid::new_v4().to_string();
-    let router = common::router(state);
-    let headers = api_key_headers(&project_id);
-
-    let connect = send_json(
-        &router,
-        Method::POST,
-        "/api/mattermost/connect",
-        &headers,
-        &json!({ "teamId": "team-1" }),
-    )
-    .await?;
-    assert_eq!(connect.status, StatusCode::OK);
-    assert_eq!(
-        connect.json()?,
-        json!({ "ok": true, "projectId": project_id, "payload": { "teamId": "team-1" } })
-    );
-
-    let map = send_json(
-        &router,
-        Method::POST,
-        "/api/telemetry/topology/service-map",
-        &headers,
-        &json!({ "window": "1h" }),
-    )
-    .await?;
-    assert_eq!(map.status, StatusCode::OK);
-    assert_eq!(
-        map.json()?,
-        json!({ "projectId": project_id, "nodes": [], "edges": [], "request": { "window": "1h" } })
-    );
-    Ok(())
-}
-
 fn contained_target(value: &str, state: &str) -> PlaybookStepTarget {
     PlaybookStepTarget {
         value: value.to_string(),
@@ -2659,30 +2417,6 @@ async fn a_blocklist_feed_without_its_secret_and_with_an_uncommented_entry() -> 
     .await?;
     assert_eq!(unchanged.status, StatusCode::NOT_MODIFIED);
     assert_eq!(unchanged.header("etag"), Some(etag.as_str()));
-    Ok(())
-}
-
-/// Detection-rule actions, a case's side routes and the generic security
-/// routes are stubs that echo the JSON they were sent (follow-ups:
-/// DetectionRuleAPI, SecurityCaseAPI, SecurityAutomaticResponsePolicyAPI).
-#[tokio::test]
-async fn the_security_stubs_echo_their_request() -> TestResult {
-    let router = common::router(Arc::new(PlatformDomainState::in_memory()));
-    let project_id = Uuid::new_v4().to_string();
-    let headers = api_key_headers(&project_id);
-    let sent = json!({ "query": "failed logins" });
-    for (uri, key) in [
-        ("/api/detection-rule/draft-with-ai", "input"),
-        ("/api/security-case/entity-activity", "payload"),
-        (
-            "/api/security-automatic-response-policy/overview",
-            "payload",
-        ),
-    ] {
-        let echoed = send_json(&router, Method::POST, uri, &headers, &sent).await?;
-        assert_eq!(echoed.status, StatusCode::OK, "{uri}");
-        assert_eq!(echoed.json()?[key], sent, "{uri}");
-    }
     Ok(())
 }
 

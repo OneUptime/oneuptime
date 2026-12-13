@@ -7,14 +7,17 @@ use crate::state::{DashboardRecord, DataSourceQueryRequest, PlatformDomainState}
 use crate::status_pages_forms::{
     llms_txt_ok_response, status_page_llms_not_found_response, status_page_llms_txt_response,
 };
+use crate::unserved::{
+    refusing, Check, Envelope, Holding, Model, Permissions, TableRead, Unserved,
+};
 use crate::{
-    assert_authenticated_project_principal, assert_can_write, extract_principal,
-    limit_password_attempts, PlatformError, RequestHeaders,
+    assert_authenticated_project_principal, extract_principal, limit_password_attempts,
+    PlatformError, RequestHeaders,
 };
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post, put};
+use axum::routing::{get, post, MethodFilter};
 use axum::{Json, Router};
 use ou_crypto::timing_safe_equal;
 use ou_security::{PublicDashboardRateLimit, PublicDashboardRateLimitBucket};
@@ -120,7 +123,7 @@ pub fn api_routes() -> Router<Arc<PlatformDomainState>> {
         // -- DashboardAPI --
         .route(
             "/dashboard/import/convert-query-with-ai",
-            post(dashboard_convert_query_with_ai),
+            refusing(MethodFilter::POST, &CONVERT_QUERY_WITH_AI),
         )
         .route("/dashboard/seo/{dashboardIdOrDomain}", get(dashboard_seo))
         .route(
@@ -176,22 +179,58 @@ pub fn api_routes() -> Router<Arc<PlatformDomainState>> {
         .route("/dashboard/header-counts", post(dashboard_header_counts))
         .route("/dashboard/home-overview", post(dashboard_home_overview))
         // -- MattermostAPI --
-        .route("/mattermost/teams", post(mattermost_authed_post))
-        .route("/mattermost/connect", post(mattermost_authed_post))
-        .route("/mattermost/channels/test", post(mattermost_authed_post))
-        .route("/mattermost/sign-in-link", post(mattermost_authed_post))
-        .route("/mattermost/interactive", post(mattermost_webhook))
-        .route("/mattermost/dialog", post(mattermost_webhook))
-        .route("/mattermost/connected-teams", get(mattermost_authed_get))
-        .route("/mattermost/channels", get(mattermost_authed_get))
-        .route("/mattermost/account-suggestion", get(mattermost_authed_get))
-        .route("/mattermost/auth/user", get(mattermost_authed_get))
-        .route("/mattermost/default-team", put(mattermost_authed_post))
+        .route(
+            "/mattermost/teams",
+            refusing(MethodFilter::POST, &MATTERMOST_CONNECTING),
+        )
+        .route(
+            "/mattermost/connect",
+            refusing(MethodFilter::POST, &MATTERMOST_CONNECTING),
+        )
+        .route(
+            "/mattermost/channels/test",
+            refusing(MethodFilter::POST, &MATTERMOST_TEST_SEND),
+        )
+        .route(
+            "/mattermost/sign-in-link",
+            refusing(MethodFilter::POST, &MATTERMOST_OF_A_MEMBER),
+        )
+        .route(
+            "/mattermost/interactive",
+            refusing(MethodFilter::POST, &MATTERMOST_PRESS),
+        )
+        .route(
+            "/mattermost/dialog",
+            refusing(MethodFilter::POST, &MATTERMOST_DIALOG),
+        )
+        .route(
+            "/mattermost/connected-teams",
+            refusing(MethodFilter::GET, &MATTERMOST_OF_A_MEMBER),
+        )
+        .route(
+            "/mattermost/channels",
+            refusing(MethodFilter::GET, &MATTERMOST_OF_A_MEMBER),
+        )
+        .route(
+            "/mattermost/account-suggestion",
+            refusing(MethodFilter::GET, &MATTERMOST_OF_A_MEMBER),
+        )
+        .route(
+            "/mattermost/auth/user",
+            refusing(MethodFilter::GET, &MATTERMOST_SIGN_IN_CALLBACK),
+        )
+        .route(
+            "/mattermost/default-team",
+            refusing(MethodFilter::PUT, &MATTERMOST_DEFAULT_TEAM),
+        )
         // -- VideoCallConnectionAPI & VideoCallOAuthAPI --
-        .route("/video-call-connection/test", post(video_call_test))
+        .route(
+            "/video-call-connection/test",
+            refusing(MethodFilter::POST, &VIDEO_CALL_CONNECTION_TEST),
+        )
         .route(
             "/video-call-connection/zoom-transcript-reconnect",
-            get(video_call_zoom_reconnect),
+            refusing(MethodFilter::GET, &ZOOM_TRANSCRIPT_RECONNECT),
         )
         .route(
             "/video-call-oauth/{provider}/authorize-url",
@@ -206,34 +245,58 @@ pub fn api_routes() -> Router<Arc<PlatformDomainState>> {
             post(video_call_zoom_events),
         )
         // -- TopologyAPI & Telemetry Dependency/Status/Gaps/RuleRun --
-        .route("/telemetry/topology/service-map", post(topology_post))
-        .route("/telemetry/topology/infrastructure", post(topology_post))
+        .route(
+            "/telemetry/topology/service-map",
+            refusing(MethodFilter::POST, &TOPOLOGY_MAP),
+        )
+        .route(
+            "/telemetry/topology/infrastructure",
+            refusing(MethodFilter::POST, &TOPOLOGY_MAP),
+        )
         .route(
             "/telemetry/topology/infrastructure/collection",
-            post(topology_post),
+            refusing(MethodFilter::POST, &TOPOLOGY_ITEMS),
         )
         .route(
             "/telemetry/topology/infrastructure/collection-search",
-            post(topology_post),
+            refusing(MethodFilter::POST, &TOPOLOGY_ITEMS),
         )
-        .route("/telemetry/topology/entity", post(topology_post))
+        .route(
+            "/telemetry/topology/entity",
+            refusing(MethodFilter::POST, &TOPOLOGY_MAP),
+        )
         .route(
             "/telemetry/topology/entity/connections",
-            post(topology_post),
+            refusing(MethodFilter::POST, &TOPOLOGY_MAP),
         )
-        .route("/telemetry/topology/entity/all-time", post(topology_post))
+        .route(
+            "/telemetry/topology/entity/all-time",
+            refusing(MethodFilter::POST, &TOPOLOGY_MAP),
+        )
         .route(
             "/telemetry/topology/entity/all-time/connections",
-            post(topology_post),
+            refusing(MethodFilter::POST, &TOPOLOGY_MAP),
         )
-        .route("/telemetry/message-queues/topology", post(topology_post))
+        .route(
+            "/telemetry/message-queues/topology",
+            refusing(MethodFilter::POST, &MESSAGE_QUEUE_TOPOLOGY),
+        )
         .route(
             "/telemetry/service-dependency-timeseries",
-            post(topology_post),
+            refusing(MethodFilter::POST, &SERVICE_DEPENDENCY_TIMESERIES),
         )
-        .route("/telemetry/service-operational-status", post(topology_post))
-        .route("/receiving-gaps", post(topology_post))
-        .route("/rule-run/{ruleType}/{ruleId}/run", post(rule_run_handler))
+        .route(
+            "/telemetry/service-operational-status",
+            refusing(MethodFilter::POST, &SERVICE_OPERATIONAL_STATUS),
+        )
+        .route(
+            "/receiving-gaps",
+            refusing(MethodFilter::POST, &RECEIVING_GAPS),
+        )
+        .route(
+            "/rule-run/{ruleType}/{ruleId}/run",
+            refusing(MethodFilter::POST, &RULE_RUN),
+        )
 }
 
 // ============================================================================
@@ -261,23 +324,6 @@ async fn resolve_accessible_dashboard(
         }
     }
     Ok(dash)
-}
-
-async fn dashboard_convert_query_with_ai(
-    headers: RequestHeaders,
-    Json(body): Json<Value>,
-) -> Result<Json<Value>, PlatformError> {
-    let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
-    let query = body
-        .get("query")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| PlatformError::BadData("query is required.".to_string()))?;
-    Ok(Json(json!({
-        "projectId": project_id,
-        "convertedQuery": query,
-    })))
 }
 
 async fn dashboard_seo(
@@ -562,59 +608,8 @@ async fn dashboard_home_overview(
 }
 
 // ============================================================================
-// Mattermost Handlers
+// VideoCall OAuth Handlers (Zoom / Google Meet / MS Teams)
 // ============================================================================
-
-async fn mattermost_authed_post(
-    headers: RequestHeaders,
-    body: Option<Json<Value>>,
-) -> Result<Json<Value>, PlatformError> {
-    let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
-    assert_can_write(&principal)?;
-    Ok(Json(json!({
-        "ok": true,
-        "projectId": project_id,
-        "payload": body.map(|b| b.0).unwrap_or(Value::Null),
-    })))
-}
-
-async fn mattermost_authed_get(headers: RequestHeaders) -> Result<Json<Value>, PlatformError> {
-    let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
-    Ok(Json(
-        json!({ "ok": true, "projectId": project_id, "items": [] }),
-    ))
-}
-
-async fn mattermost_webhook(body: Option<Json<Value>>) -> Json<Value> {
-    Json(json!({
-        "ephemeral_text": "Handled by OneUptime",
-        "received": body.is_some(),
-    }))
-}
-
-// ============================================================================
-// VideoCall Connection & OAuth Handlers (Zoom / Google Meet / MS Teams)
-// ============================================================================
-
-async fn video_call_test(
-    headers: RequestHeaders,
-    body: Option<Json<Value>>,
-) -> Result<Json<Value>, PlatformError> {
-    let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
-    Ok(Json(json!({
-        "ok": true,
-        "projectId": project_id,
-        "tested": body.is_some(),
-    })))
-}
-
-async fn video_call_zoom_reconnect(headers: RequestHeaders) -> Result<Json<Value>, PlatformError> {
-    let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
-    Ok(Json(json!({
-        "projectId": project_id,
-        "reconnectRequired": false,
-    })))
-}
 
 fn validate_video_provider(provider: &str) -> Result<&str, PlatformError> {
     match provider {
@@ -674,32 +669,282 @@ async fn video_call_zoom_events(
 }
 
 // ============================================================================
-// Topology & Telemetry Dependency/Status/Gaps/RuleRun Handlers
+// Routes Not Served Yet: Node's Refusals of the Caller, Then This Server's
 // ============================================================================
 
-async fn topology_post(
-    headers: RequestHeaders,
-    body: Option<Json<Value>>,
-) -> Result<Json<Value>, PlatformError> {
-    let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
-    Ok(Json(json!({
-        "projectId": project_id,
-        "nodes": [],
-        "edges": [],
-        "request": body.map(|b| b.0).unwrap_or(Value::Null),
-    })))
-}
+/// The words `DashboardAPI` refuses a converter without the role with.
+const CONVERT_QUERY_REFUSED: &str =
+    "Converting a query with OneUptime AI takes a role that can create dashboards.";
 
-async fn rule_run_handler(
-    headers: RequestHeaders,
-    Path((rule_type, rule_id)): Path<(String, String)>,
-) -> Result<Json<Value>, PlatformError> {
-    let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
-    assert_can_write(&principal)?;
-    Ok(Json(json!({
-        "projectId": project_id,
-        "ruleType": rule_type,
-        "ruleId": rule_id,
-        "ran": true,
-    })))
-}
+/// `DashboardAPI`'s `/import/convert-query-with-ai`.
+static CONVERT_QUERY_WITH_AI: Unserved = Unserved::thrown(
+    &[
+        Check::SignedIn,
+        Check::Member,
+        Check::CanCreate("Dashboard", CONVERT_QUERY_REFUSED),
+    ],
+    "Converting a query with OneUptime AI is not served by this OneUptime server yet.",
+);
+
+/// What the Mattermost routes are refused with here.
+pub const MATTERMOST_NOT_SERVED: &str = "Mattermost is not served by this OneUptime server yet.";
+
+/// `WorkspaceOAuthState.MANAGE_CONNECTION_PERMISSIONS`.
+const MANAGE_CONNECTION_PERMISSIONS: &[&str] = &["ProjectOwner", "ProjectAdmin", "ProjectMember"];
+
+/// `MattermostAPI`'s `CONNECT_PERMISSION_MESSAGE`.
+const MATTERMOST_CONNECT_REFUSED: &str = "You do not have permission to connect this project to Mattermost. Ask a Project Admin to connect it.";
+
+/// `MattermostAPI`'s `DEFAULT_TEAM_PERMISSION_MESSAGE`.
+const MATTERMOST_DEFAULT_TEAM_REFUSED: &str = "You do not have permission to change this project's Mattermost settings. Ask a Project Admin to change the default team.";
+
+/// `TestSendAccess`'s `TEST_NOTIFICATION_PERMISSION_MESSAGE`.
+const TEST_NOTIFICATION_REFUSED: &str =
+    "You do not have permission to send test notifications in this project.";
+
+/// `/mattermost/teams` and `/mattermost/connect`.
+static MATTERMOST_CONNECTING: Unserved = Unserved::sent(
+    &[
+        Check::Member,
+        Check::Permitted(
+            Permissions::Listed(MANAGE_CONNECTION_PERMISSIONS),
+            MATTERMOST_CONNECT_REFUSED,
+        ),
+    ],
+    MATTERMOST_NOT_SERVED,
+);
+
+/// `/mattermost/default-team`.
+static MATTERMOST_DEFAULT_TEAM: Unserved = Unserved::sent(
+    &[
+        Check::Member,
+        Check::Permitted(
+            Permissions::Listed(MANAGE_CONNECTION_PERMISSIONS),
+            MATTERMOST_DEFAULT_TEAM_REFUSED,
+        ),
+    ],
+    MATTERMOST_NOT_SERVED,
+);
+
+/// The routes any member of the project may call, which then read the
+/// project's connection: `/connected-teams`, `/channels`,
+/// `/account-suggestion` and `/sign-in-link`.
+static MATTERMOST_OF_A_MEMBER: Unserved = Unserved::sent(&[Check::Member], MATTERMOST_NOT_SERVED);
+
+/// `/mattermost/channels/test` (`TestSendAccess.assertMaySendTest`; the
+/// plan it asks for is not).
+static MATTERMOST_TEST_SEND: Unserved = Unserved::sent(
+    &[
+        Check::Member,
+        Check::CanWrite,
+        Check::CanCreate("WorkspaceNotificationRule", TEST_NOTIFICATION_REFUSED),
+    ],
+    MATTERMOST_NOT_SERVED,
+);
+
+/// `/mattermost/auth/user`, where Mattermost sends a person back after they
+/// sign in. Node sends them on to the page they came from, with what went
+/// wrong; this answers it as the video call sign-in callbacks are answered.
+static MATTERMOST_SIGN_IN_CALLBACK: Unserved = Unserved::sent(&[], MATTERMOST_NOT_SERVED);
+
+/// `/mattermost/interactive`: a press of a button in Mattermost.
+static MATTERMOST_PRESS: Unserved = Unserved {
+    checks: &[],
+    refusal: MATTERMOST_NOT_SERVED,
+    envelope: Envelope::MattermostPress,
+};
+
+/// `/mattermost/dialog`: a dialog submitted in Mattermost.
+static MATTERMOST_DIALOG: Unserved = Unserved {
+    checks: &[],
+    refusal: MATTERMOST_NOT_SERVED,
+    envelope: Envelope::MattermostDialog,
+};
+
+/// `VideoCallConnectionAPI`'s `/test`: whoever may create or update a
+/// connection (`assertCanTest`).
+static VIDEO_CALL_CONNECTION_TEST: Unserved = Unserved::thrown(
+    &[
+        Check::SignedIn,
+        Check::Member,
+        Check::Permitted(
+            Permissions::Listed(&[
+                "ProjectOwner",
+                "ProjectAdmin",
+                "SettingsAdmin",
+                "CreateVideoCallConnection",
+                "EditVideoCallConnection",
+            ]),
+            "Project Owners, Project Admins and Settings Admins can test video call connections.",
+        ),
+    ],
+    "Testing a video call connection is not served by this OneUptime server yet.",
+);
+
+/// `VideoCallConnectionAPI`'s `/zoom-transcript-reconnect`: whoever may
+/// read a connection's settings (`getSetupReadPermissions`).
+static ZOOM_TRANSCRIPT_RECONNECT: Unserved = Unserved::thrown(
+    &[
+        Check::SignedIn,
+        Check::Member,
+        Check::Permitted(
+            Permissions::Listed(&[
+                "ProjectOwner",
+                "ProjectAdmin",
+                "SettingsAdmin",
+                "SettingsMember",
+                "SettingsViewer",
+                "ReadVideoCallConnection",
+            ]),
+            "Only people who can read the project's settings can see which video call connections to reconnect.",
+        ),
+    ],
+    "Finding the Zoom connections to reconnect is not served by this OneUptime server yet.",
+);
+
+/// What the topology routes are refused with here.
+pub const TOPOLOGY_NOT_SERVED: &str = "Topology is not served by this OneUptime server yet.";
+
+/// `authorizeTopologyRead`'s refusal of a request across projects.
+const TOPOLOGY_ONE_PROJECT: &str = "Topology is read one project at a time.";
+
+/// Who may read inventory items and their relationships, as both models
+/// declare it.
+const INVENTORY_READERS: &[(&str, &str)] = &[
+    ("ProjectOwner", "Project Owner"),
+    ("ProjectAdmin", "Project Admin"),
+    ("ProjectMember", "Project Member"),
+    ("Viewer", "Viewer"),
+    ("TelemetryAdmin", "Telemetry Admin"),
+    ("TelemetryMember", "Telemetry Member"),
+    ("TelemetryViewer", "Telemetry Viewer"),
+    ("ReadTelemetryService", "Read Inventory Item"),
+    ("InventoryAdmin", "Inventory Admin"),
+    ("InventoryViewer", "Inventory Viewer"),
+];
+
+/// `authorizeTopologyRead`'s read of the project's inventory items.
+pub static INVENTORY_ITEM_READ: TableRead = TableRead {
+    table: "InventoryItem",
+    columns: &[],
+    singular_name: "Inventory Item",
+    records: "inventory items",
+    permissions: INVENTORY_READERS,
+};
+
+/// `authorizeTopologyRead`'s read of the relationships between them.
+pub static INVENTORY_ITEM_RELATIONSHIP_READ: TableRead = TableRead {
+    table: "InventoryItemRelationship",
+    columns: &[],
+    singular_name: "Inventory Item Relationship",
+    records: "inventory item relationships",
+    permissions: INVENTORY_READERS,
+};
+
+/// A topology route that reads items and their relationships: the maps
+/// and an entity's.
+static TOPOLOGY_MAP: Unserved = Unserved::thrown(
+    &[
+        Check::TenantScoped,
+        Check::OneProjectAtATime(TOPOLOGY_ONE_PROJECT),
+        Check::Reads(&INVENTORY_ITEM_READ),
+        Check::Reads(&INVENTORY_ITEM_RELATIONSHIP_READ),
+    ],
+    TOPOLOGY_NOT_SERVED,
+);
+
+/// A topology route that reads items alone: a collection's page and search.
+static TOPOLOGY_ITEMS: Unserved = Unserved::thrown(
+    &[
+        Check::TenantScoped,
+        Check::OneProjectAtATime(TOPOLOGY_ONE_PROJECT),
+        Check::Reads(&INVENTORY_ITEM_READ),
+    ],
+    TOPOLOGY_NOT_SERVED,
+);
+
+/// What the trace routes refuse a caller who may not read traces with.
+const TRACES_REFUSED: &str = "You do not have permission to read traces for this project.";
+
+/// `/telemetry/message-queues/topology`.
+static MESSAGE_QUEUE_TOPOLOGY: Unserved = Unserved::thrown(
+    &[
+        Check::TenantScoped,
+        Check::OneProjectAtATime("The queues topology is read one project at a time."),
+        Check::Holds(
+            Holding::ModelRead(Model::Analytics("SpanItemV3")),
+            TRACES_REFUSED,
+        ),
+    ],
+    "The message queue topology is not served by this OneUptime server yet.",
+);
+
+/// `/telemetry/service-dependency-timeseries`.
+static SERVICE_DEPENDENCY_TIMESERIES: Unserved = Unserved::thrown(
+    &[
+        Check::Credentials,
+        Check::ProjectInRequest,
+        Check::Holds(
+            Holding::ModelRead(Model::Analytics("SpanItemV3")),
+            TRACES_REFUSED,
+        ),
+    ],
+    "Service dependency charts are not served by this OneUptime server yet.",
+);
+
+/// The read of the project's services' names that
+/// `/telemetry/service-operational-status` makes. `Service` declares some
+/// of its readers twice, and Node's refusal names them as declared.
+pub static SERVICE_NAMES_READ: TableRead = TableRead {
+    table: "Service",
+    columns: &["_id", "name"],
+    singular_name: "Service",
+    records: "services",
+    permissions: &[
+        ("ProjectOwner", "Project Owner"),
+        ("ProjectAdmin", "Project Admin"),
+        ("ProjectMember", "Project Member"),
+        ("Viewer", "Viewer"),
+        ("SettingsAdmin", "Settings Admin"),
+        ("SettingsMember", "Settings Member"),
+        ("SettingsViewer", "Settings Viewer"),
+        ("ProjectMember", "Project Member"),
+        ("Viewer", "Viewer"),
+        ("SettingsAdmin", "Settings Admin"),
+        ("SettingsMember", "Settings Member"),
+        ("SettingsViewer", "Settings Viewer"),
+        ("ReadService", "Read Service"),
+        ("ServiceAdmin", "Service Admin"),
+        ("ServiceMember", "Service Member"),
+        ("ServiceViewer", "Service Viewer"),
+    ],
+};
+
+/// `/telemetry/service-operational-status`: it asks for the project alone,
+/// and reads the project's services with the caller's props, which is
+/// what refuses a caller who may not read them.
+static SERVICE_OPERATIONAL_STATUS: Unserved = Unserved::thrown(
+    &[Check::ProjectInRequest, Check::Reads(&SERVICE_NAMES_READ)],
+    "Service operational status is not served by this OneUptime server yet.",
+);
+
+/// `/receiving-gaps`.
+static RECEIVING_GAPS: Unserved = Unserved::thrown(
+    &[
+        Check::Credentials,
+        Check::ProjectInRequest,
+        Check::Holds(
+            Holding::ModelRead(Model::Analytics("MetricItemV3")),
+            "You do not have permission to read metrics for this project.",
+        ),
+    ],
+    "Receiving gaps are not served by this OneUptime server yet.",
+);
+
+/// `/rule-run/:ruleType/:ruleId/run`. What it asks next - that the rule
+/// type is one that runs, and the permissions that type takes
+/// (`RuleRunPermission`) - is not asked here.
+static RULE_RUN: Unserved = Unserved::thrown(
+    &[Check::TenantScoped],
+    "Running a rule is not served by this OneUptime server yet.",
+);
