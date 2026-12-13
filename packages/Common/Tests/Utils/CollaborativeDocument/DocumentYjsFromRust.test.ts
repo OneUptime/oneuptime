@@ -27,9 +27,7 @@ const RUST_FOLDED_STATE: string =
 
 describe("a postmortem document the Rust release folded", () => {
   test("is the document Node made, with the edit", () => {
-    const document: Y.Doc = createYDocFromState(
-      base64ToBytes(RUST_FOLDED_STATE),
-    );
+    const document: Y.Doc = createYDocFromState(RUST_FOLDED_STATE);
 
     expect(getDocumentFragment(document).toString()).toBe(
       '<heading level="2">Impact</heading><paragraph>Customers could not sign in. Sign-ins work again.</paragraph>',
@@ -38,9 +36,7 @@ describe("a postmortem document the Rust release folded", () => {
   });
 
   test("takes a page's next edit as one Node folded would", () => {
-    const document: Y.Doc = createYDocFromState(
-      base64ToBytes(RUST_FOLDED_STATE),
-    );
+    const document: Y.Doc = createYDocFromState(RUST_FOLDED_STATE);
     const page: Y.Doc = new Y.Doc();
     Y.applyUpdate(page, base64ToBytes(encodeYDocState(document)));
     const before: Uint8Array = Y.encodeStateVector(page);

@@ -287,7 +287,9 @@ const openPostmortem: OpenPostmortemFunction = async (data: {
   return { answer: answer, channel: channel };
 };
 
-const describeWithServer: typeof describe = PORT ? describe : describe.skip;
+const describeWithServer: typeof describe.skip = PORT
+  ? describe
+  : describe.skip;
 
 describeWithServer("the dashboard's live updates, from the Rust server", () => {
   let Realtime: RealtimeClass | null = null;
