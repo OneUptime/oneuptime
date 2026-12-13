@@ -9,15 +9,28 @@
 //! - `redaction`: `ToolResultSerializer::redact`, Node's redaction rules in Node's order.
 //! - `agentic`: Reusable `AgenticStepRunner` with bounded 22-tool read-only observability toolbox,
 //!   external read-only MCP tool dispatch, and JSON Schema structured output extraction + repair.
-//! - `pipelines`: Complete Axum HTTP router and domain services for Ask AI Chat, SRE
-//!   Investigations, Postmortems & Notes, AI Insights & Exceptions, Auto-Remediation, Security AI,
-//!   Code-Fix Server APIs, Billing/Usage, LLM Providers, and External MCP Servers.
+//! - `pipelines`: Axum HTTP router and domain services for Ask AI Chat, SRE Investigations,
+//!   Postmortems & Notes, AI Insights & Exceptions, Auto-Remediation, Security AI, Code-Fix Server
+//!   APIs, Billing/Usage, LLM Providers, and External MCP Servers, with their records in memory
+//!   (not mounted: [`build_router`] serves the routes ported onto PostgreSQL).
+//! - `store`, `tokens`, `daily_limits`, `daily_usage`, `usage`, `billing`, `api`, `hooks`: the
+//!   AI records on PostgreSQL over Node's tables (`Project`, `LlmProvider`, `LlmLog`), today's AI
+//!   usage counted in Valkey under Node's keys, AI credits and Auto Recharge, the routes served
+//!   over them, and the AI models' hooks.
 
 pub mod agentic;
+pub mod api;
+pub mod billing;
+pub mod daily_limits;
+pub mod daily_usage;
 pub mod governance;
+pub mod hooks;
 pub mod llm;
 pub mod pipelines;
 pub mod redaction;
+pub mod store;
+pub mod tokens;
+pub mod usage;
 
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -178,9 +191,12 @@ impl IntoResponse for AiError {
     }
 }
 
-/// Builds the complete `ou-ai` Axum HTTP router covering Ask AI Chat, SRE Investigations,
-/// Postmortems & Notes, AI Insights & Exceptions, Auto-Remediation, Security AI, Code-Fix APIs,
-/// Billing/Usage, LLM Providers, and External MCP Servers.
-pub fn build_router(state: Arc<AiState>) -> Router {
-    pipelines::build_pipelines_router(state)
+/// The AI routes served on PostgreSQL (see [`api`]): `/ai/daily-usage`, `/ai/recharge`,
+/// `/ai/auto-recharge-state`, `/llm-provider/global-llms` and `/ai-chat/providers`, with
+/// investigation rules' retired route (410 Gone).
+///
+/// The other AI pipeline routes (`pipelines::build_pipelines_router`) still keep their records
+/// in memory, and some answer for routes other crates own; they are not mounted.
+pub fn build_router(state: Arc<api::AiApiState>) -> Router {
+    api::build_ai_api_router(state)
 }

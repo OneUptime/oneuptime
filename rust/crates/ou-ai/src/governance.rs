@@ -132,14 +132,17 @@ pub const AUTONOMOUS_AI_FEATURES: &[&str] = &[
     "Sentinel Insight Triage",
 ];
 
-const LEGACY_INCIDENT_LANE_FEATURES: &[&str] = &[
+/// The features whose AI Logs, from before calls recorded their incident, still count in the
+/// incident lane (Node's `LEGACY_INCIDENT_LANE_FEATURES`).
+pub const LEGACY_INCIDENT_LANE_FEATURES: &[&str] = &[
     AI_INCIDENT_INVESTIGATION_FEATURE,
     AI_INVESTIGATION_GRADING_FEATURE,
     "Sentinel Incident Investigation",
     "Sentinel Investigation Grading",
 ];
 
-const LEGACY_ALERT_LANE_FEATURES: &[&str] = &[
+/// The features whose AI Logs still count in the alert lane (`LEGACY_ALERT_LANE_FEATURES`).
+pub const LEGACY_ALERT_LANE_FEATURES: &[&str] = &[
     AI_ALERT_INVESTIGATION_FEATURE,
     "Sentinel Alert Investigation",
 ];

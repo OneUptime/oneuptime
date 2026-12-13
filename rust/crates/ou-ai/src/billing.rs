@@ -1,0 +1,558 @@
+//! AI credits, as Node's `AIBillingService` keeps them: what Auto Recharge is set to and
+//! whether it can run, and charging the project's payment method - by hand, or automatically
+//! when the credits run low - to add credits to the `Project` row in one statement.
+//!
+//! One recharge of a project runs at a time on every server: the recharge lock is Node's
+//! (`mutex:AIBillingService.recharge-<projectId>` in Valkey), and a failed automatic charge is
+//! remembered where Node remembers it (`ai-auto-recharge-failed-<projectId>`, an hour), so
+//! Auto Recharge waits before it tries the card again. Without Valkey there is no lock, and
+//! Auto Recharge does not run: two servers could each charge the card.
+//!
+//! The charge itself is the payment provider's: an [`AiCreditCharger`] (Stripe, or the cloud
+//! marketplace that bills the project).
+
+use std::fmt;
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use chrono::Utc;
+use ou_cache::{CacheBackend, DistributedLock, LockLease};
+use ou_db_pg::DbError;
+use rand::Rng;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::daily_limits::to_iso_string;
+use crate::store::{ProjectAiRow, ProjectAiStore};
+
+/// The recharge lock's namespace (`AI_RECHARGE_LOCK_NAMESPACE`).
+pub const AI_RECHARGE_LOCK_NAMESPACE: &str = "AIBillingService.recharge";
+
+/// Where a failed automatic charge is remembered (`AI_AUTO_RECHARGE_FAILED_NAMESPACE`).
+pub const AI_AUTO_RECHARGE_FAILED_NAMESPACE: &str = "ai-auto-recharge-failed";
+
+/// How long Auto Recharge waits after a failed charge (`AUTO_RECHARGE_RETRY_AFTER_IN_SECONDS`).
+pub const AUTO_RECHARGE_RETRY_AFTER: Duration = Duration::from_secs(60 * 60);
+
+/// How long the recharge lock lasts (`RECHARGE_LOCK_TIMEOUT_IN_MS`).
+pub const RECHARGE_LOCK_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long a recharge waits for one already under way (`RECHARGE_LOCK_ACQUIRE_TIMEOUT_IN_MS`).
+pub const RECHARGE_LOCK_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// A recharge where AI is not billed.
+pub const BILLING_NOT_ENABLED_MESSAGE: &str = "Billing is not enabled";
+
+/// A card recharge of a project without a payment method.
+pub const NO_PAYMENT_METHODS_MESSAGE: &str = "No payment methods found for the project. Please add a payment method in Project Settings to continue.";
+
+/// What is said when the payment provider refused and gave no words of its own
+/// (`PAYMENT_PROVIDER_REFUSED_MESSAGE`).
+pub const PAYMENT_PROVIDER_REFUSED_MESSAGE: &str =
+    "The payment provider did not accept this payment.";
+
+/// The invoice item a card recharge is billed as.
+pub const AI_BALANCE_RECHARGE_ITEM: &str = "AI Balance Recharge";
+
+/// A recharge on a server that has no payment provider to charge.
+pub const NO_PAYMENT_PROVIDER_MESSAGE: &str =
+    "AI credits cannot be recharged: this server has no payment provider to charge.";
+
+/// Whether Auto Recharge can run (`AutoRechargeState`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AutoRechargeState {
+    /// It is not set up.
+    Off,
+    /// It runs when the credits fall low.
+    Ready,
+    /// Its last charge failed, within the hour: it waits.
+    Failed,
+}
+
+/// What Auto Recharge is set to (`AutoRechargeSettings`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AutoRechargeSettings {
+    /// On, with an amount and a balance to recharge at.
+    pub is_set_up: bool,
+    /// What it adds, in US dollars.
+    pub recharge_by_in_usd: i64,
+    /// The balance it adds at, in US dollars.
+    pub when_balance_falls_to_in_usd: i64,
+}
+
+/// A change to Auto Recharge being saved (`AiAutoRechargeChange`): the recharge it starts is
+/// the saver's, not automatic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct AutoRechargeChange {
+    /// Whether it is turned on.
+    pub enable_auto_recharge_ai_balance: bool,
+    /// What it adds, when changed.
+    pub auto_ai_recharge_by_balance_in_usd: Option<i64>,
+    /// The balance it adds at, when changed.
+    pub auto_recharge_ai_when_current_balance_falls_in_usd: Option<i64>,
+    /// Charges now even after a recent failure: the saver just put the card right.
+    pub ignore_recent_failure: bool,
+}
+
+/// What Auto Recharge is set to, on the row or as `change` sets it (`getAutoRechargeSettings`).
+pub fn auto_recharge_settings(
+    project: &ProjectAiRow,
+    change: Option<&AutoRechargeChange>,
+) -> AutoRechargeSettings {
+    let is_enabled = change.map_or(project.enable_auto_recharge_ai_balance, |change| {
+        change.enable_auto_recharge_ai_balance
+    });
+    let recharge_by_in_usd = change
+        .and_then(|change| change.auto_ai_recharge_by_balance_in_usd)
+        .unwrap_or(project.auto_ai_recharge_by_balance_in_usd);
+    let when_balance_falls_to_in_usd = change
+        .and_then(|change| change.auto_recharge_ai_when_current_balance_falls_in_usd)
+        .unwrap_or(project.auto_recharge_ai_when_current_balance_falls_in_usd);
+    AutoRechargeSettings {
+        is_set_up: is_enabled && recharge_by_in_usd > 0 && when_balance_falls_to_in_usd > 0,
+        recharge_by_in_usd,
+        when_balance_falls_to_in_usd,
+    }
+}
+
+/// Set up, and below the balance it recharges at (`needsRecharge`).
+fn needs_recharge(project: &ProjectAiRow, change: Option<&AutoRechargeChange>) -> bool {
+    let settings = auto_recharge_settings(project, change);
+    settings.is_set_up
+        && i128::from(project.ai_current_balance_in_usd_cents)
+            < i128::from(settings.when_balance_falls_to_in_usd) * 100
+}
+
+/// A charge of the project's payment method, invoiced (`generateInvoiceAndChargeCustomer`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct CustomerCharge {
+    /// The project's customer at the payment provider.
+    pub customer_id: Option<String>,
+    /// What the invoice item says (`AI Balance Recharge`).
+    pub item: &'static str,
+    /// What is charged, in US dollars.
+    pub amount_in_usd: f64,
+    /// Whether the invoice is sent by email (`sendInvoicesByEmail`).
+    pub send_invoice_by_email: bool,
+    /// Who it is sent to (`financeAccountingEmail`, as `Email.parseList` reads it).
+    pub recipient_emails: Vec<String>,
+    /// The project.
+    pub project_id: Uuid,
+}
+
+/// Why a charge did not go through.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ChargeError {
+    /// The payment provider refused the payment (a Stripe error): its words, if it gave any.
+    #[error("The payment provider refused the payment: {0}")]
+    Refused(String),
+    /// Anything else, as the caller is told it.
+    #[error(transparent)]
+    Failed(#[from] DbError),
+}
+
+impl ChargeError {
+    /// The error the person who asked for the recharge sees (`toPaymentRefusalForWhoAsked`):
+    /// the provider's refusal in its words, with where to put the payment method right.
+    fn for_who_asked(self) -> DbError {
+        match self {
+            Self::Refused(words) => {
+                let words = words.trim();
+                let words = if words.is_empty() {
+                    PAYMENT_PROVIDER_REFUSED_MESSAGE
+                } else {
+                    words
+                };
+                let sentence = if words.ends_with(['.', '!', '?']) {
+                    words.to_string()
+                } else {
+                    format!("{words}.")
+                };
+                DbError::BadData(format!("Your payment could not be completed: {sentence} Please update your payment method in Project Settings > Billing and Invoices > Billing and try again."))
+            }
+            Self::Failed(error) => error,
+        }
+    }
+
+    /// The error an automatic charge ends with: logged where it ran.
+    fn into_logged(self) -> DbError {
+        match self {
+            Self::Refused(_) => DbError::BadData(self.to_string()),
+            Self::Failed(error) => error,
+        }
+    }
+}
+
+/// The payment provider that charges for AI credits: Stripe through Node's `BillingService`,
+/// or the cloud marketplace that bills the project (`MarketplaceChargeService`).
+#[async_trait]
+pub trait AiCreditCharger: Send + Sync + fmt::Debug {
+    /// Bills `amount_in_usd` through the project's cloud marketplace, with its next usage
+    /// report (`MarketplaceChargeService.recordBalanceRecharge`, balance type AI).
+    async fn record_marketplace_recharge(
+        &self,
+        project_id: Uuid,
+        amount_in_usd: f64,
+        is_automatic: bool,
+    ) -> Result<(), ChargeError>;
+
+    /// Whether the customer has a payment method on file (`BillingService.hasPaymentMethods`).
+    async fn has_payment_methods(&self, customer_id: Option<&str>) -> Result<bool, ChargeError>;
+
+    /// Invoices the customer and charges the payment method
+    /// (`BillingService.generateInvoiceAndChargeCustomer`).
+    async fn charge_customer(&self, charge: &CustomerCharge) -> Result<(), ChargeError>;
+}
+
+/// The recharge lock and the memory of a failed automatic charge, in Valkey
+/// (`BalanceRechargeGuard`).
+#[derive(Clone)]
+pub struct RechargeGuard {
+    cache: Option<Arc<dyn CacheBackend>>,
+    lock: Option<Arc<dyn DistributedLock>>,
+    acquire_timeout: Duration,
+}
+
+impl fmt::Debug for RechargeGuard {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RechargeGuard")
+            .field("on_valkey", &self.lock.is_some())
+            .field("acquire_timeout", &self.acquire_timeout)
+            .finish()
+    }
+}
+
+impl RechargeGuard {
+    /// The lock and the failure memory in `cache` (Valkey on the server: the same keys for
+    /// every replica and for Node's servers).
+    pub fn new(cache: Arc<dyn CacheBackend>, lock: Arc<dyn DistributedLock>) -> Self {
+        Self {
+            cache: Some(cache),
+            lock: Some(lock),
+            acquire_timeout: RECHARGE_LOCK_ACQUIRE_TIMEOUT,
+        }
+    }
+
+    /// Neither: no lock can be taken, and no failure is remembered.
+    pub fn without_valkey() -> Self {
+        Self {
+            cache: None,
+            lock: None,
+            acquire_timeout: RECHARGE_LOCK_ACQUIRE_TIMEOUT,
+        }
+    }
+
+    /// Waits at most `timeout` for a recharge already under way.
+    pub fn with_acquire_timeout(mut self, timeout: Duration) -> Self {
+        self.acquire_timeout = timeout;
+        self
+    }
+
+    /// The lock's key, as redis-semaphore's `Mutex` names it.
+    pub fn lock_key(project_id: Uuid) -> String {
+        format!("mutex:{AI_RECHARGE_LOCK_NAMESPACE}-{project_id}")
+    }
+
+    /// The failure memory's key, as `GlobalCache` names it.
+    pub fn failure_key(project_id: Uuid) -> String {
+        format!("{AI_AUTO_RECHARGE_FAILED_NAMESPACE}-{project_id}")
+    }
+
+    /// Takes the project's recharge lock, waiting for one under way; `None` when it cannot be
+    /// taken (`takeLock`).
+    pub async fn take_lock(&self, project_id: Uuid) -> Option<LockLease> {
+        let Some(lock) = &self.lock else {
+            tracing::error!(%project_id, "AI credits: could not take the recharge lock: the shared cache is not connected.");
+            return None;
+        };
+        let key = Self::lock_key(project_id);
+        let deadline = tokio::time::Instant::now() + self.acquire_timeout;
+        loop {
+            match lock.acquire(&key, RECHARGE_LOCK_TIMEOUT).await {
+                Ok(Some(lease)) => return Some(lease),
+                Ok(None) if tokio::time::Instant::now() < deadline => {
+                    let wait = rand::thread_rng().gen_range(50..=100);
+                    tokio::time::sleep(Duration::from_millis(wait)).await;
+                }
+                Ok(None) => {
+                    tracing::error!(%project_id, "AI credits: could not take the recharge lock: another recharge held it past the wait.");
+                    return None;
+                }
+                Err(error) => {
+                    tracing::error!(%project_id, %error, "AI credits: could not take the recharge lock.");
+                    return None;
+                }
+            }
+        }
+    }
+
+    /// Gives the lock back (`releaseLock`); never fails.
+    pub async fn release_lock(&self, lease: Option<LockLease>) {
+        let (Some(lock), Some(lease)) = (&self.lock, lease) else {
+            return;
+        };
+        if let Err(error) = lock.release(&lease).await {
+            tracing::error!(key = %lease.key, %error, "AI credits: could not release the recharge lock.");
+        }
+    }
+
+    /// Whether an automatic charge of the project failed within the hour (`hasRecentFailure`).
+    pub async fn has_recent_failure(&self, project_id: Uuid) -> bool {
+        let Some(cache) = &self.cache else {
+            return false;
+        };
+        match cache.get(&Self::failure_key(project_id)).await {
+            Ok(failed_at) => failed_at.is_some_and(|at| !at.is_empty()),
+            Err(error) => {
+                tracing::error!(%project_id, %error, "AI credits: could not read whether Auto Recharge failed recently.");
+                false
+            }
+        }
+    }
+
+    /// Remembers that an automatic charge failed, for an hour (`rememberFailure`).
+    pub async fn remember_failure(&self, project_id: Uuid) {
+        let Some(cache) = &self.cache else {
+            return;
+        };
+        let now = to_iso_string(Utc::now());
+        if let Err(error) = cache
+            .set(
+                &Self::failure_key(project_id),
+                now,
+                AUTO_RECHARGE_RETRY_AFTER,
+            )
+            .await
+        {
+            tracing::error!(%project_id, %error, "AI credits: could not record that Auto Recharge failed.");
+        }
+    }
+
+    /// Forgets it: the card works (`forgetFailure`).
+    pub async fn forget_failure(&self, project_id: Uuid) {
+        let Some(cache) = &self.cache else {
+            return;
+        };
+        if let Err(error) = cache.delete(&Self::failure_key(project_id)).await {
+            tracing::error!(%project_id, %error, "AI credits: could not clear the Auto Recharge failure.");
+        }
+    }
+}
+
+/// The addresses a list names (`Email.parseList`): split on commas, semicolons and white
+/// space, each once.
+pub fn parse_email_list(value: Option<&str>) -> Vec<String> {
+    let mut emails: Vec<String> = Vec::new();
+    for part in value
+        .unwrap_or_default()
+        .split(|c: char| c == ',' || c == ';' || c.is_whitespace())
+    {
+        let email = part.trim().to_lowercase();
+        if !email.is_empty() && !emails.contains(&email) {
+            emails.push(email);
+        }
+    }
+    emails
+}
+
+/// AI credits (`AIBillingService`).
+#[derive(Debug, Clone)]
+pub struct AiBilling {
+    projects: Arc<dyn ProjectAiStore>,
+    guard: RechargeGuard,
+    is_billing_enabled: bool,
+    charger: Option<Arc<dyn AiCreditCharger>>,
+}
+
+impl AiBilling {
+    /// AI credits over `projects`; `is_billing_enabled` is the server's `BILLING_ENABLED`, and
+    /// `charger` the payment provider recharges charge (none: they are refused).
+    pub fn new(
+        projects: Arc<dyn ProjectAiStore>,
+        guard: RechargeGuard,
+        is_billing_enabled: bool,
+        charger: Option<Arc<dyn AiCreditCharger>>,
+    ) -> Self {
+        Self {
+            projects,
+            guard,
+            is_billing_enabled,
+            charger,
+        }
+    }
+
+    /// Whether AI is billed where this server runs.
+    pub fn is_billing_enabled(&self) -> bool {
+        self.is_billing_enabled
+    }
+
+    /// Whether Auto Recharge of the project can run (`getAutoRechargeState`).
+    pub async fn auto_recharge_state(
+        &self,
+        project_id: Uuid,
+        project: &ProjectAiRow,
+    ) -> AutoRechargeState {
+        if !auto_recharge_settings(project, None).is_set_up {
+            return AutoRechargeState::Off;
+        }
+        if self.guard.has_recent_failure(project_id).await {
+            return AutoRechargeState::Failed;
+        }
+        AutoRechargeState::Ready
+    }
+
+    /// Charges `amount_in_usd` for AI credits by hand, under the recharge lock (taken if it can
+    /// be: a recharge by hand proceeds without it); the balance after (`rechargeBalance`).
+    pub async fn recharge_balance(
+        &self,
+        project_id: Uuid,
+        amount_in_usd: f64,
+    ) -> Result<i64, DbError> {
+        if !self.is_billing_enabled {
+            return Err(DbError::BadData(BILLING_NOT_ENABLED_MESSAGE.to_string()));
+        }
+        let lease = self.guard.take_lock(project_id).await;
+        let charged = self
+            .charge_and_credit(project_id, amount_in_usd, false)
+            .await;
+        self.guard.release_lock(lease).await;
+        charged
+    }
+
+    /// Auto Recharge (`rechargeIfBalanceIsLow`): when it is set up - or `change` sets it up -
+    /// and the credits are below the balance it recharges at, charges what it adds, once
+    /// across servers; the balance after. With `change`, the recharge is the saver's.
+    pub async fn recharge_if_balance_is_low(
+        &self,
+        project_id: Uuid,
+        change: Option<&AutoRechargeChange>,
+    ) -> Result<i64, DbError> {
+        if !self.is_billing_enabled {
+            return Ok(0);
+        }
+        let Some(first_look) = self.projects.project_ai_row(project_id).await? else {
+            return Ok(0);
+        };
+        if let Some(balance) = self
+            .no_recharge_needed(project_id, &first_look, change)
+            .await
+        {
+            return Ok(balance);
+        }
+        let Some(lease) = self.guard.take_lock(project_id).await else {
+            tracing::error!(%project_id, "AI credits: Auto Recharge did not run: the recharge lock could not be taken, and without it two servers could each charge the card.");
+            return Ok(first_look.ai_current_balance_in_usd_cents);
+        };
+        let recharged = self.recharge_under_lock(project_id, change).await;
+        self.guard.release_lock(Some(lease)).await;
+        recharged
+    }
+
+    /// The balance, when the project needs no recharge now: not set up, above the balance it
+    /// recharges at, or within the hour after a failed charge.
+    async fn no_recharge_needed(
+        &self,
+        project_id: Uuid,
+        project: &ProjectAiRow,
+        change: Option<&AutoRechargeChange>,
+    ) -> Option<i64> {
+        let waits = || async {
+            !change.is_some_and(|change| change.ignore_recent_failure)
+                && self.guard.has_recent_failure(project_id).await
+        };
+        (!needs_recharge(project, change) || waits().await)
+            .then_some(project.ai_current_balance_in_usd_cents)
+    }
+
+    async fn recharge_under_lock(
+        &self,
+        project_id: Uuid,
+        change: Option<&AutoRechargeChange>,
+    ) -> Result<i64, DbError> {
+        // Another server may have recharged while this one waited for the lock.
+        let Some(project) = self.projects.project_ai_row(project_id).await? else {
+            return Ok(0);
+        };
+        if let Some(balance) = self.no_recharge_needed(project_id, &project, change).await {
+            return Ok(balance);
+        }
+        let amount_in_usd = auto_recharge_settings(&project, change).recharge_by_in_usd;
+        self.charge_and_credit(project_id, amount_in_usd as f64, change.is_none())
+            .await
+    }
+
+    /// Charges the project's payment method and adds the credits (`chargeAndCredit`); the
+    /// balance after.
+    async fn charge_and_credit(
+        &self,
+        project_id: Uuid,
+        amount_in_usd: f64,
+        is_automatic: bool,
+    ) -> Result<i64, DbError> {
+        let Some(project) = self.projects.project_billing_details(project_id).await? else {
+            return Ok(0);
+        };
+        let Some(charger) = &self.charger else {
+            return Err(DbError::ServiceUnavailable(
+                NO_PAYMENT_PROVIDER_MESSAGE.to_string(),
+            ));
+        };
+        let charged = match project
+            .billing_marketplace
+            .as_deref()
+            .filter(|marketplace| !marketplace.is_empty())
+        {
+            Some(_) => {
+                charger
+                    .record_marketplace_recharge(project_id, amount_in_usd, is_automatic)
+                    .await
+            }
+            None => {
+                let customer_id = project.payment_provider_customer_id.as_deref();
+                match charger.has_payment_methods(customer_id).await {
+                    Ok(true) => {
+                        let charge = CustomerCharge {
+                            customer_id: customer_id.map(str::to_string),
+                            item: AI_BALANCE_RECHARGE_ITEM,
+                            amount_in_usd,
+                            send_invoice_by_email: project.send_invoices_by_email,
+                            recipient_emails: parse_email_list(
+                                project.finance_accounting_email.as_deref(),
+                            ),
+                            project_id,
+                        };
+                        charger.charge_customer(&charge).await
+                    }
+                    Ok(false) => Err(ChargeError::Failed(DbError::BadData(
+                        NO_PAYMENT_METHODS_MESSAGE.to_string(),
+                    ))),
+                    Err(error) => Err(error),
+                }
+            }
+        };
+        if let Err(error) = charged {
+            if is_automatic {
+                // Auto Recharge waits before it tries the card again.
+                self.guard.remember_failure(project_id).await;
+            }
+            tracing::error!(%project_id, %error, "AI credits: the recharge was not charged.");
+            return Err(if is_automatic {
+                error.into_logged()
+            } else {
+                error.for_who_asked()
+            });
+        }
+        let cents = (amount_in_usd * 100.0).round() as i64;
+        if let Err(error) = self.projects.credit_ai_balance(project_id, cents).await {
+            tracing::error!(%project_id, amount_in_usd, %error, "AI credits: the project was charged for AI credits, and the credits could not be added.");
+            return Err(error);
+        }
+        self.guard.forget_failure(project_id).await;
+        Ok(self
+            .projects
+            .project_ai_row(project_id)
+            .await?
+            .map_or(0, |project| project.ai_current_balance_in_usd_cents))
+    }
+}

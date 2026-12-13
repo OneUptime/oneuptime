@@ -57,7 +57,7 @@ fn app() -> (axum::Router, Arc<AiState>) {
         Arc::new(Nameless),
     ));
     state.register_project("p1", 5_000);
-    (build_router(Arc::clone(&state)), state)
+    (pipelines::build_pipelines_router(Arc::clone(&state)), state)
 }
 
 async fn post(

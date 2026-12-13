@@ -316,7 +316,7 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
     disabled.enable_ai = false;
     state.billing.upsert_project(disabled);
 
-    let app = build_router(Arc::clone(&state));
+    let app = pipelines::build_pipelines_router(Arc::clone(&state));
 
     // Kill switch returns 400 AI_DISABLED_MESSAGE
     let (st, body) = send_json(
