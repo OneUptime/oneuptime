@@ -14,6 +14,7 @@ pub mod error;
 pub mod output;
 pub mod resources;
 pub mod telemetry;
+pub mod v8_json;
 
 pub use commands::{run_cli, CliOutput, CliRuntime};
 pub use error::{CliError, CliExitCode};

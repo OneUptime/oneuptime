@@ -26,6 +26,7 @@ use crate::telemetry::{
     generate_completion_script, normalize_log_severity, parse_key_value_attributes, parse_since,
     trim_dbt_manifest, trim_dbt_run_results, DSYM_UPLOAD_MAX_ATTEMPTS,
 };
+use crate::v8_json::json_parse_error;
 use chrono::Utc;
 use clap::{Args, Parser, Subcommand};
 use ou_config::EnvSource;
@@ -2449,14 +2450,20 @@ async fn cmd_resource_create(
     runtime: &CliRuntime,
     stderr_lines: &mut Vec<String>,
 ) -> Result<(String, CliExitCode), CliError> {
-    let WritePayload {
-        mut data,
-        email_flags,
-    } = parse_write_payload(resource, rest)?;
     let creds = runtime
         .config
         .resolve_credentials(cred_flags, &runtime.env)
         .map_err(CliError::new)?;
+    let WritePayload {
+        mut data,
+        email_flags,
+    } = parse_write_payload(resource, rest)?;
+    if data.is_empty() && email_flags.is_empty() {
+        return Err(CliError::new(format!(
+            "Give the new {}'s fields: with their flags (`oneuptime {} create --help` lists them), or as JSON with --data or --file.",
+            resource.singular_name, resource.name
+        )));
+    }
     let client = ApiClient::new(&creds.api_url, &creds.api_key)?;
 
     let mut misc = Map::new();
@@ -2486,12 +2493,6 @@ async fn cmd_resource_create(
                 ));
             }
         }
-    }
-
-    if data.is_empty() && misc.is_empty() {
-        return Err(CliError::new(
-            "No fields provided. Pass --data, --file, or field flags.",
-        ));
     }
 
     let resp = client
@@ -2529,14 +2530,20 @@ async fn cmd_resource_update(
     let Some(id) = rest.first().filter(|a| !a.starts_with('-')).cloned() else {
         return Err(CliError::new("Missing required <id> argument for update."));
     };
-    let WritePayload {
-        mut data,
-        email_flags,
-    } = parse_write_payload(resource, &rest[1..])?;
     let creds = runtime
         .config
         .resolve_credentials(cred_flags, &runtime.env)
         .map_err(CliError::new)?;
+    let WritePayload {
+        mut data,
+        email_flags,
+    } = parse_write_payload(resource, &rest[1..])?;
+    if data.is_empty() && email_flags.is_empty() {
+        return Err(CliError::new(format!(
+            "Give the fields to change: with their flags (`oneuptime {} update --help` lists them), or as JSON with --data or --file.",
+            resource.name
+        )));
+    }
     let client = ApiClient::new(&creds.api_url, &creds.api_key)?;
 
     for (flag, email) in email_flags {
@@ -2560,12 +2567,6 @@ async fn cmd_resource_update(
                 )
             })?;
         data.insert(target_col, Value::String(uid));
-    }
-
-    if data.is_empty() {
-        return Err(CliError::new(
-            "No fields provided. Pass --data, --file, or field flags.",
-        ));
     }
 
     let resp = client
@@ -3141,28 +3142,19 @@ fn parse_write_payload(
         i += 1;
     }
 
-    if let Some(raw_data) = data_arg {
-        let parsed: Value =
-            serde_json::from_str(&raw_data).map_err(|_| invalid_json_argument(&raw_data))?;
-        let obj = parsed
-            .as_object()
-            .ok_or_else(|| CliError::new("--data must be a JSON object."))?;
-        for (k, v) in obj {
-            base.insert(k.clone(), v.clone());
+    // `readDataOptions`: --file wins, and --data is then not read; an empty one is none.
+    // Whatever `JSON.parse` gives is spread into the fields as JavaScript spreads it.
+    let given = match (
+        file_arg.filter(|path| !path.is_empty()),
+        data_arg.filter(|data| !data.is_empty()),
+    ) {
+        (Some(path), _) => read_json_file(&path)?,
+        (None, Some(raw_data)) => {
+            serde_json::from_str(&raw_data).map_err(|_| invalid_json_argument(&raw_data))?
         }
-    }
-    if let Some(path) = file_arg {
-        let raw = fs::read_to_string(&path)
-            .map_err(|e| CliError::new(format!("Failed reading --file {path}: {e}")))?;
-        let parsed: Value = serde_json::from_str(&raw)
-            .map_err(|e| CliError::new(format!("{path} is not valid JSON: {e}")))?;
-        let obj = parsed
-            .as_object()
-            .ok_or_else(|| CliError::new("--file must contain a JSON object."))?;
-        for (k, v) in obj {
-            base.insert(k.clone(), v.clone());
-        }
-    }
+        (None, None) => Value::Null,
+    };
+    spread_into(&mut base, given);
 
     let parsed_dyn = parse_dynamic_field_flags(resource, &dynamic_tokens)?;
     for (k, v) in parsed_dyn.fields {
@@ -3172,6 +3164,74 @@ fn parse_write_payload(
         data: base,
         email_flags: parsed_dyn.email_fields,
     })
+}
+
+/// `JSON.parse(fs.readFileSync(path, "utf-8"))`, failing as it fails in Node: with the
+/// file system's error, or the parser's.
+fn read_json_file(path: &str) -> Result<Value, CliError> {
+    let bytes = fs::read(path).map_err(|error| CliError::new(node_read_error(path, &error)))?;
+    let text = String::from_utf8_lossy(&bytes);
+    serde_json::from_str(&text).map_err(|error| {
+        // A text V8 reads that serde does not: a string with half a surrogate pair.
+        CliError::new(json_parse_error(&text).unwrap_or_else(|| error.to_string()))
+    })
+}
+
+/// Errors Node's `fs.readFileSync` throws, by the kind of error the system gave: its code,
+/// its words, and the call and path when Node names them.
+const NODE_READ_ERRORS: &[(std::io::ErrorKind, &str)] = &[
+    (
+        std::io::ErrorKind::NotFound,
+        "ENOENT: no such file or directory, open '{}'",
+    ),
+    (
+        std::io::ErrorKind::PermissionDenied,
+        "EACCES: permission denied, open '{}'",
+    ),
+    (
+        std::io::ErrorKind::IsADirectory,
+        "EISDIR: illegal operation on a directory, read",
+    ),
+    (
+        std::io::ErrorKind::NotADirectory,
+        "ENOTDIR: not a directory, open '{}'",
+    ),
+    (
+        std::io::ErrorKind::InvalidFilename,
+        "ENAMETOOLONG: name too long, open '{}'",
+    ),
+];
+
+/// The message Node's `fs.readFileSync(path)` throws for `error`; the system's own words
+/// for an error it seldom meets.
+fn node_read_error(path: &str, error: &std::io::Error) -> String {
+    NODE_READ_ERRORS
+        .iter()
+        .find(|(kind, _)| *kind == error.kind())
+        .map_or_else(
+            || error.to_string(),
+            |(_, message)| message.replace("{}", path),
+        )
+}
+
+/// `{ ...value }` into `fields`: an object's fields, an array's items under their indexes, a
+/// text's characters under theirs, and nothing of a number, a boolean or `null`.
+fn spread_into(fields: &mut Map<String, Value>, value: Value) {
+    match value {
+        Value::Object(object) => fields.extend(object),
+        Value::Array(items) => fields.extend(
+            items
+                .into_iter()
+                .enumerate()
+                .map(|(index, item)| (index.to_string(), item)),
+        ),
+        Value::String(text) => fields.extend(
+            text.chars()
+                .enumerate()
+                .map(|(index, ch)| (index.to_string(), Value::String(ch.to_string()))),
+        ),
+        _ => {}
+    }
 }
 
 fn parse_non_negative_int(flag: &str, raw: &str) -> Result<u64, CliError> {
@@ -4910,10 +4970,6 @@ mod tests {
                 "Missing value for --file.",
             ),
             (
-                &["incident", "create", "--data", "[1]"],
-                "--data must be a JSON object.",
-            ),
-            (
                 &[
                     "on-call-duty-policy-user-override",
                     "create",
@@ -4930,7 +4986,7 @@ mod tests {
             ),
             (
                 &["incident", "update", "i1"],
-                "No fields provided. Pass --data, --file, or field flags.",
+                "Give the fields to change: with their flags (`oneuptime incident update --help` lists them), or as JSON with --data or --file.",
             ),
             (
                 &["incident", "delete", "i1", "--bogus"],
@@ -5029,14 +5085,13 @@ mod tests {
             &rt,
         )
         .await;
-        assert_eq!(out.exit_code, CliExitCode::GeneralError);
-        assert!(
-            out.stderr
-                .starts_with("Error: Cargo.toml is not valid JSON: "),
-            "{}",
-            out.stderr
+        assert_eq!(
+            (out.exit_code, out.stderr.as_str()),
+            (
+                CliExitCode::GeneralError,
+                "Error: Unexpected token 'p', \"[package]\nn\"... is not valid JSON"
+            )
         );
-        assert!(!out.stderr.contains('\n'), "{}", out.stderr);
         Ok(())
     }
 
@@ -5114,28 +5169,104 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn create_file_must_exist_and_hold_a_json_object(
+    async fn create_and_update_read_file_and_data_as_node_reads_them(
     ) -> Result<(), Box<dyn std::error::Error>> {
+        let (base_url, fake) = spawn_fake(vec![
+            (
+                Method::POST,
+                "/api/incident",
+                vec![Reply::ok(json!({ "_id": "i1" }))],
+            ),
+            (Method::PUT, "/api/incident/i1/", vec![Reply::ok(json!({}))]),
+        ])
+        .await?;
         let dir = tempdir()?;
-        let rt = env_runtime(dir.path(), UNREACHABLE_URL)?;
-        assert_fails(
-            &rt,
-            &["incident", "create", "--file", "no-such-incident.json"],
-            CliExitCode::GeneralError,
-            "Error: Failed reading --file no-such-incident.json: No such file or directory (os error 2)",
-        )
-        .await;
+        let rt = env_runtime(dir.path(), &base_url)?;
+        let file = |name: &str, text: &str| -> Result<String, Box<dyn std::error::Error>> {
+            let path = dir.path().join(name);
+            fs::write(&path, text)?;
+            Ok(path
+                .to_str()
+                .ok_or("temp dir path is not UTF-8")?
+                .to_string())
+        };
+        let broken = file("broken.json", "{\"title\": x}")?;
+        let lone_half = file("half.json", "{\"title\": \"\\ud83d\"}")?;
+        let as_file = file("file.json", "{\"title\": \"From the file\"}")?;
+        let list = file("list.json", "[{\"title\": \"First\"}, 7]")?;
+        let folder = dir
+            .path()
+            .to_str()
+            .ok_or("temp dir path is not UTF-8")?
+            .to_string();
+        let not_a_folder = format!("{as_file}/x.json");
+        let too_long = "n".repeat(300);
 
-        let array_file = dir.path().join("array.json");
-        fs::write(&array_file, "[{\"title\":\"Disk full\"}]")?;
-        let array = array_file.to_str().ok_or("temp dir path is not UTF-8")?;
-        assert_fails(
-            &rt,
-            &["incident", "create", "--file", array],
-            CliExitCode::GeneralError,
-            "Error: --file must contain a JSON object.",
-        )
-        .await;
+        // Node's file system and JSON.parse errors, as Node throws them.
+        let cases: Vec<(Vec<&str>, String)> = vec![
+            (
+                vec!["create", "--file", "no-such-incident.json"],
+                "Error: ENOENT: no such file or directory, open 'no-such-incident.json'".into(),
+            ),
+            (
+                vec!["create", "--file", &folder],
+                "Error: EISDIR: illegal operation on a directory, read".into(),
+            ),
+            (
+                vec!["update", "i1", "--file", &not_a_folder],
+                format!("Error: ENOTDIR: not a directory, open '{not_a_folder}'"),
+            ),
+            (
+                vec!["create", "--file", &too_long],
+                format!("Error: ENAMETOOLONG: name too long, open '{too_long}'"),
+            ),
+            (
+                vec!["create", "--file", &broken, "--data", "{\"title\":\"x\"}"],
+                "Error: Unexpected token 'x', \"{\"title\": x}\" is not valid JSON".into(),
+            ),
+            (
+                vec!["create", "--file", &lone_half],
+                "Error: unexpected end of hex escape at line 1 column 18".into(),
+            ),
+            // Nothing to send: --data that spreads to nothing, or empty flags.
+            (
+                vec!["create", "--data", "5"],
+                "Error: Give the new Incident's fields: with their flags (`oneuptime incident create --help` lists them), or as JSON with --data or --file.".into(),
+            ),
+            (
+                vec!["update", "i1", "--data", "null", "--file", ""],
+                "Error: Give the fields to change: with their flags (`oneuptime incident update --help` lists them), or as JSON with --data or --file.".into(),
+            ),
+        ];
+        for (tokens, stderr) in &cases {
+            let mut argv = vec!["incident"];
+            argv.extend(tokens.iter().copied());
+            assert_fails(&rt, &argv, CliExitCode::GeneralError, stderr).await;
+        }
+
+        // --file wins, and --data is not even read; an array or a text is spread by index.
+        for (flags, sent) in [
+            (
+                vec!["--file", as_file.as_str(), "--data", "not json"],
+                json!({ "title": "From the file" }),
+            ),
+            (
+                vec!["--file", list.as_str()],
+                json!({ "0": { "title": "First" }, "1": 7 }),
+            ),
+            (
+                vec!["--data", "\"ab\"", "--title", "T"],
+                json!({ "0": "a", "1": "b", "title": "T" }),
+            ),
+        ] {
+            let mut argv = vec!["oneuptime", "incident", "create"];
+            argv.extend(flags.iter().copied());
+            let out = run_cli(&args(&argv), &rt).await;
+            assert_eq!(out.exit_code, CliExitCode::Success, "{}", out.stderr);
+            let bodies = fake.bodies(Method::POST, "/api/incident").await;
+            assert_eq!(bodies.last().map(|body| &body["data"]), Some(&sent));
+        }
+        assert_eq!(node_read_error("x", &std::io::Error::other("boom")), "boom");
         Ok(())
     }
 
