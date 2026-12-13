@@ -14,6 +14,7 @@ pub mod line_items;
 pub mod off_hours;
 pub mod recommendation;
 pub mod required_tags;
+pub mod service_references;
 pub mod settings;
 pub mod views;
 
@@ -64,6 +65,7 @@ pub fn register_model_hooks(
         registry.register(table, hooks)?;
     }
     label_and_owner_rules::register_label_and_owner_rule_hooks(registry)?;
+    service_references::register_service_reference_hooks(registry)?;
     Ok(())
 }
 
@@ -85,6 +87,11 @@ mod tests {
             "RecommendationDismissal",
         ];
         tables.extend(label_and_owner_rules::LABEL_AND_OWNER_RULE_TABLES);
+        tables.extend(
+            service_references::TAKEOVERS
+                .iter()
+                .map(|takeover| takeover.table),
+        );
         tables.sort_unstable();
         assert_eq!(registry.table_names(), tables);
         assert_eq!(
