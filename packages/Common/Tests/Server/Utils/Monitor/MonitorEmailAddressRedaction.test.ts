@@ -102,6 +102,23 @@ describe("redactMonitorEmailAddress - the custom address is masked", () => {
     ).toBe(`${MASKED}, ${MASKED};${MASKED}`);
   });
 
+  it("the address is masked wherever it appears, whatever letters come before it", () => {
+    const befores: Array<string> = [
+      "",
+      "Write to ",
+      "İstanbul <",
+      "Straße ",
+      "ΣΊΣΥΦΟΣ ",
+      "İ".repeat(20),
+    ];
+
+    for (const before of befores) {
+      expect(redact({ emailBody: `${before}${ADDRESS}.` })["emailBody"]).toBe(
+        `${before}${MASKED}.`,
+      );
+    }
+  });
+
   it("masks header names too, which are no more trustworthy than values", () => {
     const result: JSONObject = redact({
       emailHeaders: { [`rfc822;${ADDRESS}`]: "1" },

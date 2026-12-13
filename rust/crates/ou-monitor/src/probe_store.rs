@@ -14,9 +14,10 @@ use crate::claimed_monitor::{
     derive_probe_monitor_steps, monitor_for_probe, read_test_steps, ClaimedMonitorRow,
     PROBE_MONITOR_STEPS_VERSION,
 };
+use crate::monitor_keys::KeySecrets;
 use crate::schedule::MonitorProbeSchedules;
 use chrono::{DateTime, Duration, Utc};
-use ou_crypto::{decrypt_with_rotation, timing_safe_equal, ENCRYPTED_VALUE_PREFIX};
+use ou_crypto::timing_safe_equal;
 use ou_db_pg::{find_table, DbError, InteractionProps, PgService};
 use ou_http_kit::is_shipped_secret_value;
 use ou_wire::{ErrorField, WireErrorResponse};
@@ -706,8 +707,7 @@ struct ClaimedRow {
 pub struct PgProbeStore {
     pool: PgPool,
     service: Arc<PgService>,
-    encryption_secret: String,
-    previous_encryption_secret: Option<String>,
+    secrets: KeySecrets,
     schedules: Arc<MonitorProbeSchedules>,
     steps_pace: Arc<ProbeMonitorStepsPace>,
 }
@@ -730,25 +730,10 @@ impl PgProbeStore {
         Self {
             pool,
             service,
-            encryption_secret: encryption_secret.into(),
-            previous_encryption_secret,
+            secrets: KeySecrets::new(encryption_secret, previous_encryption_secret),
             schedules: Arc::new(MonitorProbeSchedules::new()),
             steps_pace: Arc::new(ProbeMonitorStepsPace::new()),
         }
-    }
-
-    /// A stored key as Node reads its encrypted column: decrypted when it is
-    /// ciphertext, as written when it is not; `None` when it cannot be decrypted.
-    fn reveal(&self, stored: &str) -> Option<String> {
-        if !stored.starts_with(ENCRYPTED_VALUE_PREFIX) {
-            return Some(stored.to_string());
-        }
-        decrypt_with_rotation(
-            stored,
-            &self.encryption_secret,
-            self.previous_encryption_secret.as_deref(),
-        )
-        .ok()
     }
 
     /// The probe with this id holding `presented_key`, or `None`
@@ -777,7 +762,7 @@ impl PgProbeStore {
         };
         let stored: Option<String> = row.try_get("key")?;
         let matches = stored
-            .and_then(|stored| self.reveal(&stored))
+            .and_then(|stored| self.secrets.reveal(&stored))
             .is_some_and(|stored| timing_safe_equal(presented_key, &stored));
         if !matches {
             return Ok(None);
@@ -965,7 +950,7 @@ impl PgProbeStore {
         for row in rows {
             let stored: Option<String> = row.try_get("key")?;
             let is_match = stored
-                .and_then(|stored| self.reveal(&stored))
+                .and_then(|stored| self.secrets.reveal(&stored))
                 .is_some_and(|stored| timing_safe_equal(presented_key, &stored));
             if is_match && found.is_none() {
                 found = Some(row.try_get::<Uuid, _>("_id")?);
@@ -996,7 +981,7 @@ impl PgProbeStore {
             let stored: Option<String> = row.try_get("key")?;
             candidates.push(TakeoverCandidate {
                 id: row.try_get("_id")?,
-                key: stored.and_then(|stored| self.reveal(&stored)),
+                key: stored.and_then(|stored| self.secrets.reveal(&stored)),
                 last_alive: row.try_get("lastAlive")?,
             });
         }

@@ -1,0 +1,4203 @@
+{
+ "about": "Node's own answers (packages/Common, run with ts-node): redactMonitorSecret, IncomingRequestSecretRequest, IncomingRequestSecretPolicy.decide, toStorableJson of an IncomingMonitorRequest, MonitorRecordEvidence.toStoredLatestRequest without response content, IncomingRequestCriteria per filter and processMonitorStep for an Incoming Request monitor, checked at 2026-12-13T12:00:00.000Z. The project secrets of the policies are named by the secret each hash was made of (hashSecret(...)), so that no digest of a secret is written down here; the test makes them. moreFilters: IncomingRequestCriteria on windows that are not numbers and on bodies that are other JSON values, with the error Node fails with where it fails.",
+ "checkedAt": "2026-12-13T12:00:00.000Z",
+ "redactions": [
+  {
+   "name": "short",
+   "payload": {
+    "a": "abc"
+   },
+   "secret": "abc",
+   "redacted": {
+    "a": "abc"
+   }
+  },
+  {
+   "name": "none",
+   "payload": null,
+   "secret": "Sup3rSecretValue",
+   "redacted": null
+  },
+  {
+   "name": "text",
+   "payload": "the sup3rsecretvalue and SUP3RSECRETVALUE end",
+   "secret": "Sup3rSecretValue",
+   "redacted": "the [REDACTED] and [REDACTED] end"
+  },
+  {
+   "name": "nested",
+   "payload": {
+    "key-Sup3rSecretValue": [
+     "Sup3rSecretValue",
+     1,
+     true,
+     null,
+     {
+      "deep": "xSup3rSecretValuey"
+     }
+    ],
+    "n": 2
+   },
+   "secret": "Sup3rSecretValue",
+   "redacted": {
+    "key-[REDACTED]": [
+     "[REDACTED]",
+     1,
+     true,
+     null,
+     {
+      "deep": "x[REDACTED]y"
+     }
+    ],
+    "n": 2
+   }
+  },
+  {
+   "name": "overlap",
+   "payload": "aaaaaaaaaaaaaaaaaa",
+   "secret": "aaaaaaaa",
+   "redacted": "[REDACTED][REDACTED]aa"
+  },
+  {
+   "name": "deep",
+   "payload": {
+    "a": {
+     "b": {
+      "c": {
+       "d": {
+        "e": {
+         "f": {
+          "g": {
+           "h": {
+            "i": {
+             "j": {
+              "k": {
+               "l": {
+                "m": {
+                 "n": "Sup3rSecretValue"
+                }
+               }
+              }
+             }
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     }
+    }
+   },
+   "secret": "Sup3rSecretValue",
+   "redacted": {
+    "a": {
+     "b": {
+      "c": {
+       "d": {
+        "e": {
+         "f": {
+          "g": {
+           "h": {
+            "i": {
+             "j": {
+              "k": {
+               "l": {
+                "m": null
+               }
+              }
+             }
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  {
+   "name": "deepArray",
+   "payload": [
+    [
+     [
+      [
+       [
+        [
+         [
+          [
+           [
+            [
+             [
+              [
+               "x",
+               [
+                "Sup3rSecretValue"
+               ]
+              ]
+             ]
+            ]
+           ]
+          ]
+         ]
+        ]
+       ]
+      ]
+     ]
+    ]
+   ],
+   "secret": "Sup3rSecretValue",
+   "redacted": [
+    [
+     [
+      [
+       [
+        [
+         [
+          [
+           [
+            [
+             [
+              [
+               "x",
+               [
+                null
+               ]
+              ]
+             ]
+            ]
+           ]
+          ]
+         ]
+        ]
+       ]
+      ]
+     ]
+    ]
+   ]
+  },
+  {
+   "name": "numberSecret",
+   "payload": {
+    "a": 12345678
+   },
+   "secret": "12345678",
+   "redacted": {
+    "a": 12345678
+   }
+  }
+ ],
+ "headers": [
+  {
+   "name": "secretHeader",
+   "headers": {
+    "X-OneUptime-Secret": "first",
+    "Content-Type": "application/json"
+   },
+   "hasUndefined": false,
+   "requestHeaders": {
+    "Content-Type": "application/json"
+   },
+   "secretHashes": [
+    "a7937b64b8caa58f03721bb6bacf5c78cb235febe0e70b1b84cd99541461a08e"
+   ],
+   "masked": {
+    "Content-Type": "application/json"
+   }
+  },
+  {
+   "name": "commaSecrets",
+   "headers": {
+    "x-oneuptime-secret": "a, b,, c"
+   },
+   "hasUndefined": false,
+   "requestHeaders": {},
+   "secretHashes": [
+    "6063d8ec7663b8a57d9284dc38118992aa861b287452337c8b852886c1d00e96",
+    "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb",
+    "3e23e8160039594a33894f6564e1b1348bbd7a0088d42c4acb73eeaed59c009d",
+    "2e7d2c03a9507ae265ecf5b5356885a53393a2029d241394997265a1a25aefc6"
+   ],
+   "masked": {}
+  },
+  {
+   "name": "bearer",
+   "headers": {
+    "Authorization": "Bearer tok-1",
+    "Accept": "*/*"
+   },
+   "hasUndefined": false,
+   "requestHeaders": {
+    "Authorization": "Bearer tok-1",
+    "Accept": "*/*"
+   },
+   "secretHashes": [
+    "65dcf16ea3dfa49069628089eb4a75483070f5584b2a21ee64912b5f621f12da"
+   ],
+   "masked": {
+    "Authorization": "Bearer [REDACTED]",
+    "Accept": "*/*"
+   }
+  },
+  {
+   "name": "bearerLower",
+   "headers": {
+    "authorization": "bearer    tok-2  "
+   },
+   "hasUndefined": false,
+   "requestHeaders": {
+    "authorization": "bearer    tok-2  "
+   },
+   "secretHashes": [
+    "b9d7f2826c798e990d30dd291fddb436a01327c293788ce57195e60c7efb82b2"
+   ],
+   "masked": {
+    "authorization": "Bearer [REDACTED]"
+   }
+  },
+  {
+   "name": "bearerNoSpace",
+   "headers": {
+    "Authorization": "Bearertok"
+   },
+   "hasUndefined": false,
+   "requestHeaders": {
+    "Authorization": "Bearertok"
+   },
+   "secretHashes": [],
+   "masked": {
+    "Authorization": "Bearertok"
+   }
+  },
+  {
+   "name": "basic",
+   "headers": {
+    "Authorization": "Basic dXNlcjpwYXNz"
+   },
+   "hasUndefined": false,
+   "requestHeaders": {
+    "Authorization": "Basic dXNlcjpwYXNz"
+   },
+   "secretHashes": [],
+   "masked": {
+    "Authorization": "Basic dXNlcjpwYXNz"
+   }
+  },
+  {
+   "name": "array",
+   "headers": {
+    "X-OneUptime-Secret": [
+     "one",
+     "two"
+    ],
+    "X-Multi": [
+     "v1",
+     "v2"
+    ]
+   },
+   "hasUndefined": false,
+   "requestHeaders": {
+    "X-Multi": "v1, v2"
+   },
+   "secretHashes": [
+    "0c1b6ea1e8cbcff9c63c94c0e27a684db1711542355bf79a6fa989e335830175",
+    "7692c3ad3540bb803c020b3aee66cd8887123234ea0c6e7143c0add73ff431ed",
+    "3fc4ccfe745870e2c0d99f71f30ff0656c8dedd41cc1d7d3d376b0dbe685e2f3"
+   ],
+   "masked": {
+    "X-Multi": "v1, v2"
+   }
+  },
+  {
+   "name": "undefinedValue",
+   "headers": {
+    "X-Here": "yes"
+   },
+   "hasUndefined": true,
+   "requestHeaders": {
+    "X-Here": "yes"
+   },
+   "secretHashes": [],
+   "masked": {
+    "X-Here": "yes"
+   }
+  },
+  {
+   "name": "many",
+   "headers": {
+    "X-OneUptime-Secret": "s1,s2,s3,s4,s5,s6,s7,s8,s9,s10,s11,s12"
+   },
+   "hasUndefined": false,
+   "requestHeaders": {},
+   "secretHashes": [
+    "acdccd42ce4a6d2f981d67209809442ed83e15a641daa5d10bbc2bdaa15a60a9",
+    "e8bc163c82eee18733288c7d4ac636db3a6deb013ef2d37b68322be20edc45cc",
+    "ad328846aa18b32a335816374511cac1063c704b8c57999e51da9f908290a7a4",
+    "41242b9fae56fad4e6e77dfe33cb18d1c3fc583f988cf25ef9f2d9be0d440bbb",
+    "5b840157e7e86aef3b3fd0fc24f3add34d3e7f210370d429475ed1bcd3e7fca2",
+    "3b96fc064fa874a80a132bda60bebf54efbc780a358fdcae4fbbd7e12b66b630",
+    "71e7690959239ca065841eba3ebb281072baa78ba0bb31079b9acb4a009a9fe3",
+    "13d28fed9becbe6637ef6b017fbefef73b2b907e25eb00396f7c2675623e87f6",
+    "1cb7637b6957ac5d6f6cdec745554afd3cd1537bb6e7a8e74d41c2ea58b89e97",
+    "e72d310dbb213f4c2e34da28935b38905332ee3628a04df2dd13859fd769c6c5"
+   ],
+   "masked": {}
+  },
+  {
+   "name": "blank",
+   "headers": {
+    "X-OneUptime-Secret": "   "
+   },
+   "hasUndefined": false,
+   "requestHeaders": {},
+   "secretHashes": [],
+   "masked": {}
+  },
+  {
+   "name": "none",
+   "headers": null,
+   "hasUndefined": false,
+   "requestHeaders": {},
+   "secretHashes": [],
+   "masked": {}
+  },
+  {
+   "name": "nullValues",
+   "headers": {
+    "X-OneUptime-Secret": null,
+    "X-Gone": null,
+    "X-Here": "yes"
+   },
+   "hasUndefined": false,
+   "requestHeaders": {
+    "X-Here": "yes"
+   },
+   "secretHashes": [],
+   "masked": {
+    "X-Here": "yes"
+   }
+  },
+  {
+   "name": "otherValues",
+   "headers": {
+    "X-Number": 1.5,
+    "X-Big": 1e+21,
+    "X-Flag": true,
+    "X-Object": {
+     "a": 1
+    },
+    "X-List": [
+     "a",
+     null,
+     [
+      "b",
+      null,
+      "c"
+     ],
+     2,
+     {
+      "k": 1
+     },
+     true
+    ]
+   },
+   "hasUndefined": false,
+   "requestHeaders": {
+    "X-Number": "1.5",
+    "X-Big": "1e+21",
+    "X-Flag": "true",
+    "X-Object": "[object Object]",
+    "X-List": "a, , b,,c, 2, [object Object], true"
+   },
+   "secretHashes": [],
+   "masked": {
+    "X-Number": "1.5",
+    "X-Big": "1e+21",
+    "X-Flag": "true",
+    "X-Object": "[object Object]",
+    "X-List": "a, , b,,c, 2, [object Object], true"
+   }
+  },
+  {
+   "name": "numberSecret",
+   "headers": {
+    "x-oneuptime-secret": 12345678
+   },
+   "hasUndefined": false,
+   "requestHeaders": {},
+   "secretHashes": [
+    "ef797c8118f02dfb649607dd5d3f8c7623048c9c063d532cc95c5ed7a898a64f"
+   ],
+   "masked": {}
+  },
+  {
+   "name": "nestedSecrets",
+   "headers": {
+    "X-OneUptime-Secret": [
+     "s1",
+     null,
+     [
+      "s2",
+      "s3"
+     ]
+    ]
+   },
+   "hasUndefined": false,
+   "requestHeaders": {},
+   "secretHashes": [
+    "e11e8506d878014e4c9c8e0e978a77effbf9639a7eb2b7213f0c2a3e9eaa9120",
+    "e8bc163c82eee18733288c7d4ac636db3a6deb013ef2d37b68322be20edc45cc",
+    "ad328846aa18b32a335816374511cac1063c704b8c57999e51da9f908290a7a4",
+    "41242b9fae56fad4e6e77dfe33cb18d1c3fc583f988cf25ef9f2d9be0d440bbb"
+   ],
+   "masked": {}
+  }
+ ],
+ "bearer": [
+  {
+   "value": "Bearer abc",
+   "token": "abc"
+  },
+  {
+   "value": " bearer\tabc ",
+   "token": "abc"
+  },
+  {
+   "value": "Bearer",
+   "token": null
+  },
+  {
+   "value": "Bearer ",
+   "token": null
+  },
+  {
+   "value": "Bearerabc",
+   "token": null
+  },
+  {
+   "value": "Basic abc",
+   "token": null
+  },
+  {
+   "value": "",
+   "token": null
+  },
+  {
+   "value": "BEARER   x y",
+   "token": "x y"
+  }
+ ],
+ "policies": [
+  {
+   "name": "notRequiredNoSecrets",
+   "policy": {
+    "isRequired": false,
+    "secrets": []
+   },
+   "presented": [],
+   "labelIds": [],
+   "signatureProblem": null,
+   "decision": {
+    "verdict": "NotRequired",
+    "wrongSecretHashes": []
+   },
+   "isRefused": false
+  },
+  {
+   "name": "notRequiredMatched",
+   "policy": {
+    "isRequired": false,
+    "secrets": [
+     {
+      "secretId": "11111111-1111-4111-8111-111111111111",
+      "secretHash": "hashSecret(project-secret)",
+      "monitorAccess": "All Monitors",
+      "monitorIds": [],
+      "labelIds": []
+     }
+    ]
+   },
+   "presented": [
+    "28d36867dfc416ca7b8fd508ec991ba881e2589c011980be0baac0c38ce0ea92"
+   ],
+   "labelIds": [],
+   "signatureProblem": null,
+   "decision": {
+    "verdict": "NotRequired",
+    "matchedSecretId": "11111111-1111-4111-8111-111111111111",
+    "wrongSecretHashes": [],
+    "sentValidSecret": true
+   },
+   "isRefused": false
+  },
+  {
+   "name": "notRequiredWrong",
+   "policy": {
+    "isRequired": false,
+    "secrets": [
+     {
+      "secretId": "11111111-1111-4111-8111-111111111111",
+      "secretHash": "hashSecret(project-secret)",
+      "monitorAccess": "All Monitors",
+      "monitorIds": [],
+      "labelIds": []
+     }
+    ]
+   },
+   "presented": [
+    "ca3704aa0b06f5954c79ee837faa152d84d6b2d42838f0637a15eda8337dbdce"
+   ],
+   "labelIds": [],
+   "signatureProblem": null,
+   "decision": {
+    "verdict": "NotRequired",
+    "wrongSecretHashes": [],
+    "sentValidSecret": false,
+    "problem": "Wrong Secret"
+   },
+   "isRefused": false
+  },
+  {
+   "name": "requiredMissing",
+   "policy": {
+    "isRequired": true,
+    "secrets": [
+     {
+      "secretId": "11111111-1111-4111-8111-111111111111",
+      "secretHash": "hashSecret(project-secret)",
+      "monitorAccess": "All Monitors",
+      "monitorIds": [],
+      "labelIds": []
+     }
+    ]
+   },
+   "presented": [],
+   "labelIds": [],
+   "signatureProblem": null,
+   "decision": {
+    "verdict": "Missing",
+    "wrongSecretHashes": [],
+    "sentValidSecret": false,
+    "problem": "No Secret"
+   },
+   "isRefused": true
+  },
+  {
+   "name": "requiredMissingNoSecrets",
+   "policy": {
+    "isRequired": true,
+    "secrets": []
+   },
+   "presented": [],
+   "labelIds": [],
+   "signatureProblem": null,
+   "decision": {
+    "verdict": "Missing",
+    "wrongSecretHashes": []
+   },
+   "isRefused": true
+  },
+  {
+   "name": "requiredWrong",
+   "policy": {
+    "isRequired": true,
+    "secrets": [
+     {
+      "secretId": "11111111-1111-4111-8111-111111111111",
+      "secretHash": "hashSecret(project-secret)",
+      "monitorAccess": "All Monitors",
+      "monitorIds": [],
+      "labelIds": []
+     }
+    ]
+   },
+   "presented": [
+    "ca3704aa0b06f5954c79ee837faa152d84d6b2d42838f0637a15eda8337dbdce"
+   ],
+   "labelIds": [],
+   "signatureProblem": null,
+   "decision": {
+    "verdict": "NotRecognized",
+    "wrongSecretHashes": [
+     "ca3704aa0b06f5954c79ee837faa152d84d6b2d42838f0637a15eda8337dbdce"
+    ],
+    "sentValidSecret": false,
+    "problem": "Wrong Secret"
+   },
+   "isRefused": true
+  },
+  {
+   "name": "requiredAccepted",
+   "policy": {
+    "isRequired": true,
+    "secrets": [
+     {
+      "secretId": "11111111-1111-4111-8111-111111111111",
+      "secretHash": "hashSecret(project-secret)",
+      "monitorAccess": "All Monitors",
+      "monitorIds": [],
+      "labelIds": []
+     },
+     {
+      "secretId": "22222222-2222-4222-8222-222222222222",
+      "secretHash": "hashSecret(other-secret)",
+      "monitorAccess": "All Monitors",
+      "monitorIds": [],
+      "labelIds": []
+     }
+    ]
+   },
+   "presented": [
+    "ca3704aa0b06f5954c79ee837faa152d84d6b2d42838f0637a15eda8337dbdce",
+    "9c0ee26e4a1fbb028187486a7ea91f81f8ab81fcf467cba75107dbd3a64244d7"
+   ],
+   "labelIds": [],
+   "signatureProblem": null,
+   "decision": {
+    "verdict": "Accepted",
+    "matchedSecretId": "22222222-2222-4222-8222-222222222222",
+    "wrongSecretHashes": [],
+    "sentValidSecret": true
+   },
+   "isRefused": false
+  },
+  {
+   "name": "requiredUppercaseHash",
+   "policy": {
+    "isRequired": true,
+    "secrets": [
+     {
+      "secretId": "11111111-1111-4111-8111-111111111111",
+      "secretHash": "hashSecret(project-secret)",
+      "monitorAccess": "All Monitors",
+      "monitorIds": [],
+      "labelIds": []
+     }
+    ]
+   },
+   "presented": [
+    "28D36867DFC416CA7B8FD508EC991BA881E2589C011980BE0BAAC0C38CE0EA92"
+   ],
+   "labelIds": [],
+   "signatureProblem": null,
+   "decision": {
+    "verdict": "Accepted",
+    "matchedSecretId": "11111111-1111-4111-8111-111111111111",
+    "wrongSecretHashes": [],
+    "sentValidSecret": true
+   },
+   "isRefused": false
+  },
+  {
+   "name": "requiredNotHex",
+   "policy": {
+    "isRequired": true,
+    "secrets": [
+     {
+      "secretId": "11111111-1111-4111-8111-111111111111",
+      "secretHash": "hashSecret(project-secret)",
+      "monitorAccess": "All Monitors",
+      "monitorIds": [],
+      "labelIds": []
+     }
+    ]
+   },
+   "presented": [
+    "zz"
+   ],
+   "labelIds": [],
+   "signatureProblem": null,
+   "decision": {
+    "verdict": "NotRecognized",
+    "wrongSecretHashes": [
+     "zz"
+    ],
+    "sentValidSecret": false,
+    "problem": "Wrong Secret"
+   },
+   "isRefused": true
+  },
+  {
+   "name": "specificOther",
+   "policy": {
+    "isRequired": true,
+    "secrets": [
+     {
+      "secretId": "11111111-1111-4111-8111-111111111111",
+      "secretHash": "hashSecret(project-secret)",
+      "monitorAccess": "Specific Monitors",
+      "monitorIds": [
+       "99999999-9999-4999-8999-999999999999"
+      ],
+      "labelIds": []
+     }
+    ]
+   },
+   "presented": [
+    "28d36867dfc416ca7b8fd508ec991ba881e2589c011980be0baac0c38ce0ea92"
+   ],
+   "labelIds": [],
+   "signatureProblem": null,
+   "decision": {
+    "verdict": "NotRecognized",
+    "wrongSecretHashes": [
+     "28d36867dfc416ca7b8fd508ec991ba881e2589c011980be0baac0c38ce0ea92"
+    ],
+    "sentValidSecret": false,
+    "problem": "Secret Not For Monitor"
+   },
+   "isRefused": true
+  },
+  {
+   "name": "specificThis",
+   "policy": {
+    "isRequired": true,
+    "secrets": [
+     {
+      "secretId": "11111111-1111-4111-8111-111111111111",
+      "secretHash": "hashSecret(project-secret)",
+      "monitorAccess": "Specific Monitors",
+      "monitorIds": [
+       "6A0F1C2E-3D4A-4B5C-8D6E-7F8091A2B3C5"
+      ],
+      "labelIds": []
+     }
+    ]
+   },
+   "presented": [
+    "28d36867dfc416ca7b8fd508ec991ba881e2589c011980be0baac0c38ce0ea92"
+   ],
+   "labelIds": [],
+   "signatureProblem": null,
+   "decision": {
+    "verdict": "Accepted",
+    "matchedSecretId": "11111111-1111-4111-8111-111111111111",
+    "wrongSecretHashes": [],
+    "sentValidSecret": true
+   },
+   "isRefused": false
+  },
+  {
+   "name": "labelsMatch",
+   "policy": {
+    "isRequired": true,
+    "secrets": [
+     {
+      "secretId": "11111111-1111-4111-8111-111111111111",
+      "secretHash": "hashSecret(project-secret)",
+      "monitorAccess": "Monitors With Labels",
+      "monitorIds": [],
+      "labelIds": [
+       "aaaaaaaa-0000-4000-8000-00000000000a"
+      ]
+     }
+    ]
+   },
+   "presented": [
+    "28d36867dfc416ca7b8fd508ec991ba881e2589c011980be0baac0c38ce0ea92"
+   ],
+   "labelIds": [
+    "AAAAAAAA-0000-4000-8000-00000000000A "
+   ],
+   "signatureProblem": null,
+   "decision": {
+    "verdict": "Accepted",
+    "matchedSecretId": "11111111-1111-4111-8111-111111111111",
+    "wrongSecretHashes": [],
+    "sentValidSecret": true
+   },
+   "isRefused": false
+  },
+  {
+   "name": "labelsMiss",
+   "policy": {
+    "isRequired": true,
+    "secrets": [
+     {
+      "secretId": "11111111-1111-4111-8111-111111111111",
+      "secretHash": "hashSecret(project-secret)",
+      "monitorAccess": "Monitors With Labels",
+      "monitorIds": [],
+      "labelIds": [
+       "aaaaaaaa-0000-4000-8000-00000000000a"
+      ]
+     }
+    ]
+   },
+   "presented": [
+    "28d36867dfc416ca7b8fd508ec991ba881e2589c011980be0baac0c38ce0ea92"
+   ],
+   "labelIds": [],
+   "signatureProblem": null,
+   "decision": {
+    "verdict": "NotRecognized",
+    "wrongSecretHashes": [
+     "28d36867dfc416ca7b8fd508ec991ba881e2589c011980be0baac0c38ce0ea92"
+    ],
+    "sentValidSecret": false,
+    "problem": "Secret Not For Monitor"
+   },
+   "isRefused": true
+  },
+  {
+   "name": "unknownAccess",
+   "policy": {
+    "isRequired": true,
+    "secrets": [
+     {
+      "secretId": "11111111-1111-4111-8111-111111111111",
+      "secretHash": "hashSecret(project-secret)",
+      "monitorAccess": "Everyone",
+      "monitorIds": [],
+      "labelIds": []
+     }
+    ]
+   },
+   "presented": [
+    "28d36867dfc416ca7b8fd508ec991ba881e2589c011980be0baac0c38ce0ea92"
+   ],
+   "labelIds": [],
+   "signatureProblem": null,
+   "decision": {
+    "verdict": "NotRecognized",
+    "wrongSecretHashes": [
+     "28d36867dfc416ca7b8fd508ec991ba881e2589c011980be0baac0c38ce0ea92"
+    ],
+    "sentValidSecret": false,
+    "problem": "Secret Not For Monitor"
+   },
+   "isRefused": true
+  },
+  {
+   "name": "expiredSignature",
+   "policy": {
+    "isRequired": true,
+    "secrets": [
+     {
+      "secretId": "11111111-1111-4111-8111-111111111111",
+      "secretHash": "hashSecret(project-secret)",
+      "monitorAccess": "All Monitors",
+      "monitorIds": [],
+      "labelIds": []
+     }
+    ]
+   },
+   "presented": [],
+   "labelIds": [],
+   "signatureProblem": "Expired Signature",
+   "decision": {
+    "verdict": "NotRecognized",
+    "wrongSecretHashes": [],
+    "sentValidSecret": false,
+    "problem": "Expired Signature"
+   },
+   "isRefused": true
+  },
+  {
+   "name": "expiredSignatureNotRequired",
+   "policy": {
+    "isRequired": false,
+    "secrets": [
+     {
+      "secretId": "11111111-1111-4111-8111-111111111111",
+      "secretHash": "hashSecret(project-secret)",
+      "monitorAccess": "All Monitors",
+      "monitorIds": [],
+      "labelIds": []
+     }
+    ]
+   },
+   "presented": [],
+   "labelIds": [],
+   "signatureProblem": "Expired Signature",
+   "decision": {
+    "verdict": "NotRequired",
+    "wrongSecretHashes": [],
+    "sentValidSecret": false,
+    "problem": "Expired Signature"
+   },
+   "isRefused": false
+  }
+ ],
+ "stored": [
+  {
+   "name": "full",
+   "stored": {
+    "projectId": {
+     "_type": "ObjectID",
+     "value": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4"
+    },
+    "monitorId": {
+     "_type": "ObjectID",
+     "value": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c5"
+    },
+    "requestHeaders": {
+     "Content-Type": "application/json",
+     "X-Nul": "a�b"
+    },
+    "requestBody": {
+     "k�": "v�",
+     "list": [
+      "�"
+     ]
+    },
+    "incomingRequestReceivedAt": "2026-12-13T11:59:30.123Z",
+    "onlyCheckForIncomingRequestReceivedAt": false,
+    "requestMethod": "POST",
+    "checkedAt": "2026-12-13T12:00:00.000Z",
+    "receivedViaProbeId": {
+     "_type": "ObjectID",
+     "value": "7b0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4"
+    },
+    "answeredVerification": "Slack"
+   }
+  },
+  {
+   "name": "bare",
+   "stored": {
+    "projectId": {
+     "_type": "ObjectID",
+     "value": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4"
+    },
+    "monitorId": {
+     "_type": "ObjectID",
+     "value": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c5"
+    },
+    "requestHeaders": {},
+    "requestBody": "text",
+    "incomingRequestReceivedAt": "2026-12-13T11:59:30.000Z",
+    "onlyCheckForIncomingRequestReceivedAt": false,
+    "requestMethod": "GET",
+    "checkedAt": "2026-12-13T12:00:00.000Z"
+   }
+  },
+  {
+   "name": "collidingKeys",
+   "stored": {
+    "a�": 2,
+    "b�": 3
+   }
+  }
+ ],
+ "readersCopies": [
+  {
+   "name": "full",
+   "keepResponseContent": false,
+   "stored": {
+    "projectId": {
+     "_type": "ObjectID",
+     "value": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4"
+    },
+    "monitorId": {
+     "_type": "ObjectID",
+     "value": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c5"
+    },
+    "incomingRequestReceivedAt": "2026-12-13T11:59:30.123Z",
+    "onlyCheckForIncomingRequestReceivedAt": false,
+    "requestMethod": "POST",
+    "checkedAt": "2026-12-13T12:00:00.000Z",
+    "receivedViaProbeId": {
+     "_type": "ObjectID",
+     "value": "7b0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4"
+    },
+    "answeredVerification": "Slack",
+    "isResponseContentOmitted": true
+   }
+  },
+  {
+   "name": "bare",
+   "keepResponseContent": false,
+   "stored": {
+    "projectId": {
+     "_type": "ObjectID",
+     "value": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4"
+    },
+    "monitorId": {
+     "_type": "ObjectID",
+     "value": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c5"
+    },
+    "incomingRequestReceivedAt": "2026-12-13T11:59:30.000Z",
+    "onlyCheckForIncomingRequestReceivedAt": false,
+    "requestMethod": "GET",
+    "checkedAt": "2026-12-13T12:00:00.000Z",
+    "isResponseContentOmitted": true
+   }
+  },
+  {
+   "name": "noBody",
+   "keepResponseContent": false,
+   "stored": {
+    "projectId": {
+     "_type": "ObjectID",
+     "value": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4"
+    },
+    "monitorId": {
+     "_type": "ObjectID",
+     "value": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c5"
+    },
+    "incomingRequestReceivedAt": "2026-12-13T11:59:30.000Z",
+    "onlyCheckForIncomingRequestReceivedAt": false,
+    "requestMethod": "GET",
+    "checkedAt": "2026-12-13T12:00:00.000Z",
+    "isResponseContentOmitted": true
+   }
+  },
+  {
+   "name": "noContent",
+   "keepResponseContent": false,
+   "request": {
+    "requestMethod": "GET",
+    "checkedAt": "2026-12-13T12:00:00.000Z",
+    "onlyCheckForIncomingRequestReceivedAt": false
+   },
+   "stored": {
+    "requestMethod": "GET",
+    "checkedAt": "2026-12-13T12:00:00.000Z",
+    "onlyCheckForIncomingRequestReceivedAt": false
+   }
+  },
+  {
+   "name": "text",
+   "keepResponseContent": false,
+   "request": "text",
+   "stored": "text"
+  },
+  {
+   "name": "null",
+   "keepResponseContent": false,
+   "request": null,
+   "stored": null
+  }
+ ],
+ "requests": {
+  "fresh": {
+   "requestBody": {
+    "status": "ok",
+    "n": 1
+   },
+   "requestHeaders": {
+    "Content-Type": "application/json",
+    "X-Custom": "Value"
+   },
+   "requestMethod": "POST",
+   "incomingRequestReceivedAt": "2026-12-13T11:59:30.000Z"
+  },
+  "stale": {
+   "requestBody": "plain text OK",
+   "requestHeaders": {},
+   "requestMethod": "GET",
+   "incomingRequestReceivedAt": "2026-12-13T11:57:30.000Z"
+  },
+  "twoMinutes": {
+   "requestBody": "",
+   "requestHeaders": {
+    "a": "b"
+   },
+   "requestMethod": "GET",
+   "incomingRequestReceivedAt": "2026-12-13T11:58:00.000Z"
+  },
+  "justUnder": {
+   "requestBody": "x",
+   "requestHeaders": {},
+   "requestMethod": "GET",
+   "incomingRequestReceivedAt": "2026-12-13T11:58:00.001Z"
+  },
+  "future": {
+   "requestBody": "x",
+   "requestHeaders": {},
+   "requestMethod": "GET",
+   "incomingRequestReceivedAt": "2026-12-13T12:01:30.000Z"
+  },
+  "empty": {
+   "incomingRequestReceivedAt": "2026-12-13T11:59:50.000Z"
+  },
+  "numberBody": {
+   "requestBody": "id 1 ok",
+   "requestHeaders": {
+    "X-N": "1"
+   },
+   "requestMethod": "POST",
+   "incomingRequestReceivedAt": "2026-12-13T11:59:50.000Z"
+  }
+ },
+ "filters": [
+  {
+   "request": "fresh",
+   "filter": "received1",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Recieved In Minutes",
+    "value": 1
+   },
+   "finding": "Incoming request / heartbeat received in 1 minutes. It was received 0 minutes ago."
+  },
+  {
+   "request": "fresh",
+   "filter": "received1Text",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Recieved In Minutes",
+    "value": "1"
+   },
+   "finding": "Incoming request / heartbeat received in 1 minutes. It was received 0 minutes ago."
+  },
+  {
+   "request": "fresh",
+   "filter": "received2",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Recieved In Minutes",
+    "value": 2
+   },
+   "finding": "Incoming request / heartbeat received in 2 minutes. It was received 0 minutes ago."
+  },
+  {
+   "request": "fresh",
+   "filter": "receivedFraction",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Recieved In Minutes",
+    "value": "1.9"
+   },
+   "finding": "Incoming request / heartbeat received in 1 minutes. It was received 0 minutes ago."
+  },
+  {
+   "request": "fresh",
+   "filter": "receivedZero",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Recieved In Minutes",
+    "value": 0
+   },
+   "finding": null
+  },
+  {
+   "request": "fresh",
+   "filter": "receivedWords",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Recieved In Minutes",
+    "value": "abc"
+   },
+   "finding": null
+  },
+  {
+   "request": "fresh",
+   "filter": "receivedNone",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Recieved In Minutes"
+   },
+   "finding": null
+  },
+  {
+   "request": "fresh",
+   "filter": "notReceived1",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Not Recieved In Minutes",
+    "value": 1
+   },
+   "finding": null
+  },
+  {
+   "request": "fresh",
+   "filter": "notReceived2",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Not Recieved In Minutes",
+    "value": 2
+   },
+   "finding": null
+  },
+  {
+   "request": "fresh",
+   "filter": "notReceivedHex",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Not Recieved In Minutes",
+    "value": "0x1"
+   },
+   "finding": null
+  },
+  {
+   "request": "fresh",
+   "filter": "incomingEqual",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Equal To",
+    "value": 1
+   },
+   "finding": null
+  },
+  {
+   "request": "fresh",
+   "filter": "bodyHasOk",
+   "criteriaFilter": {
+    "checkOn": "Request Body",
+    "filterType": "Contains",
+    "value": "ok"
+   },
+   "finding": "Request body contains ok."
+  },
+  {
+   "request": "fresh",
+   "filter": "bodyHasOK",
+   "criteriaFilter": {
+    "checkOn": "Request Body",
+    "filterType": "Contains",
+    "value": "OK"
+   },
+   "finding": null
+  },
+  {
+   "request": "fresh",
+   "filter": "bodyHasStatus",
+   "criteriaFilter": {
+    "checkOn": "Request Body",
+    "filterType": "Contains",
+    "value": "\"status\""
+   },
+   "finding": "Request body contains \"status\"."
+  },
+  {
+   "request": "fresh",
+   "filter": "bodyLacks",
+   "criteriaFilter": {
+    "checkOn": "Request Body",
+    "filterType": "Not Contains",
+    "value": "missing"
+   },
+   "finding": "Request body does not contain missing."
+  },
+  {
+   "request": "fresh",
+   "filter": "bodyLacksOk",
+   "criteriaFilter": {
+    "checkOn": "Request Body",
+    "filterType": "Not Contains",
+    "value": "ok"
+   },
+   "finding": null
+  },
+  {
+   "request": "fresh",
+   "filter": "bodyNumber",
+   "criteriaFilter": {
+    "checkOn": "Request Body",
+    "filterType": "Contains",
+    "value": 1
+   },
+   "finding": "Request body contains 1."
+  },
+  {
+   "request": "fresh",
+   "filter": "bodyEmptyValue",
+   "criteriaFilter": {
+    "checkOn": "Request Body",
+    "filterType": "Contains",
+    "value": ""
+   },
+   "finding": null
+  },
+  {
+   "request": "fresh",
+   "filter": "bodyEqual",
+   "criteriaFilter": {
+    "checkOn": "Request Body",
+    "filterType": "Equal To",
+    "value": "ok"
+   },
+   "finding": null
+  },
+  {
+   "request": "fresh",
+   "filter": "headerHas",
+   "criteriaFilter": {
+    "checkOn": "Request Header",
+    "filterType": "Contains",
+    "value": "content-type"
+   },
+   "finding": "Request header contains content-type."
+  },
+  {
+   "request": "fresh",
+   "filter": "headerHasCased",
+   "criteriaFilter": {
+    "checkOn": "Request Header",
+    "filterType": "Contains",
+    "value": "Content-Type"
+   },
+   "finding": "Request header contains Content-Type."
+  },
+  {
+   "request": "fresh",
+   "filter": "headerLacks",
+   "criteriaFilter": {
+    "checkOn": "Request Header",
+    "filterType": "Not Contains",
+    "value": "x-missing"
+   },
+   "finding": "Request header does not contain x-missing."
+  },
+  {
+   "request": "fresh",
+   "filter": "headerLacksPresent",
+   "criteriaFilter": {
+    "checkOn": "Request Header",
+    "filterType": "Not Contains",
+    "value": "X-Custom"
+   },
+   "finding": null
+  },
+  {
+   "request": "fresh",
+   "filter": "headerNumber",
+   "criteriaFilter": {
+    "checkOn": "Request Header",
+    "filterType": "Contains",
+    "value": 1
+   },
+   "finding": null
+  },
+  {
+   "request": "fresh",
+   "filter": "headerValueHas",
+   "criteriaFilter": {
+    "checkOn": "Request Header Value",
+    "filterType": "Contains",
+    "value": "VALUE"
+   },
+   "finding": "Request header value contains VALUE."
+  },
+  {
+   "request": "fresh",
+   "filter": "headerValueLacks",
+   "criteriaFilter": {
+    "checkOn": "Request Header Value",
+    "filterType": "Not Contains",
+    "value": "application/xml"
+   },
+   "finding": "Request header value does not contain application/xml."
+  },
+  {
+   "request": "fresh",
+   "filter": "headerValueNumber",
+   "criteriaFilter": {
+    "checkOn": "Request Header Value",
+    "filterType": "Not Contains",
+    "value": 1
+   },
+   "finding": null
+  },
+  {
+   "request": "fresh",
+   "filter": "isOnline",
+   "criteriaFilter": {
+    "checkOn": "Is Online",
+    "filterType": "True"
+   },
+   "finding": null
+  },
+  {
+   "request": "fresh",
+   "filter": "isTimeout",
+   "criteriaFilter": {
+    "checkOn": "Is Request Timeout",
+    "filterType": "False"
+   },
+   "finding": null
+  },
+  {
+   "request": "fresh",
+   "filter": "responseTime",
+   "criteriaFilter": {
+    "checkOn": "Response Time (in ms)",
+    "filterType": "Greater Than",
+    "value": 1
+   },
+   "finding": null
+  },
+  {
+   "request": "stale",
+   "filter": "received1",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Recieved In Minutes",
+    "value": 1
+   },
+   "finding": null
+  },
+  {
+   "request": "stale",
+   "filter": "received1Text",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Recieved In Minutes",
+    "value": "1"
+   },
+   "finding": null
+  },
+  {
+   "request": "stale",
+   "filter": "received2",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Recieved In Minutes",
+    "value": 2
+   },
+   "finding": "Incoming request / heartbeat received in 2 minutes. It was received 2 minutes ago."
+  },
+  {
+   "request": "stale",
+   "filter": "receivedFraction",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Recieved In Minutes",
+    "value": "1.9"
+   },
+   "finding": null
+  },
+  {
+   "request": "stale",
+   "filter": "receivedZero",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Recieved In Minutes",
+    "value": 0
+   },
+   "finding": null
+  },
+  {
+   "request": "stale",
+   "filter": "receivedWords",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Recieved In Minutes",
+    "value": "abc"
+   },
+   "finding": null
+  },
+  {
+   "request": "stale",
+   "filter": "receivedNone",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Recieved In Minutes"
+   },
+   "finding": null
+  },
+  {
+   "request": "stale",
+   "filter": "notReceived1",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Not Recieved In Minutes",
+    "value": 1
+   },
+   "finding": "Incoming request / heartbeat not received in 1 minutes. It was received 2 minutes ago."
+  },
+  {
+   "request": "stale",
+   "filter": "notReceived2",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Not Recieved In Minutes",
+    "value": 2
+   },
+   "finding": null
+  },
+  {
+   "request": "stale",
+   "filter": "notReceivedHex",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Not Recieved In Minutes",
+    "value": "0x1"
+   },
+   "finding": "Incoming request / heartbeat not received in 1 minutes. It was received 2 minutes ago."
+  },
+  {
+   "request": "stale",
+   "filter": "incomingEqual",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Equal To",
+    "value": 1
+   },
+   "finding": null
+  },
+  {
+   "request": "stale",
+   "filter": "bodyHasOk",
+   "criteriaFilter": {
+    "checkOn": "Request Body",
+    "filterType": "Contains",
+    "value": "ok"
+   },
+   "finding": null
+  },
+  {
+   "request": "stale",
+   "filter": "bodyHasOK",
+   "criteriaFilter": {
+    "checkOn": "Request Body",
+    "filterType": "Contains",
+    "value": "OK"
+   },
+   "finding": "Request body contains OK."
+  },
+  {
+   "request": "stale",
+   "filter": "bodyHasStatus",
+   "criteriaFilter": {
+    "checkOn": "Request Body",
+    "filterType": "Contains",
+    "value": "\"status\""
+   },
+   "finding": null
+  },
+  {
+   "request": "stale",
+   "filter": "bodyLacks",
+   "criteriaFilter": {
+    "checkOn": "Request Body",
+    "filterType": "Not Contains",
+    "value": "missing"
+   },
+   "finding": "Request body does not contain missing."
+  },
+  {
+   "request": "stale",
+   "filter": "bodyLacksOk",
+   "criteriaFilter": {
+    "checkOn": "Request Body",
+    "filterType": "Not Contains",
+    "value": "ok"
+   },
+   "finding": "Request body does not contain ok."
+  },
+  {
+   "request": "stale",
+   "filter": "bodyNumber",
+   "criteriaFilter": {
+    "checkOn": "Request Body",
+    "filterType": "Contains",
+    "value": 1
+   },
+   "finding": null
+  },
+  {
+   "request": "stale",
+   "filter": "bodyEmptyValue",
+   "criteriaFilter": {
+    "checkOn": "Request Body",
+    "filterType": "Contains",
+    "value": ""
+   },
+   "finding": null
+  },
+  {
+   "request": "stale",
+   "filter": "bodyEqual",
+   "criteriaFilter": {
+    "checkOn": "Request Body",
+    "filterType": "Equal To",
+    "value": "ok"
+   },
+   "finding": null
+  },
+  {
+   "request": "stale",
+   "filter": "headerHas",
+   "criteriaFilter": {
+    "checkOn": "Request Header",
+    "filterType": "Contains",
+    "value": "content-type"
+   },
+   "finding": null
+  },
+  {
+   "request": "stale",
+   "filter": "headerHasCased",
+   "criteriaFilter": {
+    "checkOn": "Request Header",
+    "filterType": "Contains",
+    "value": "Content-Type"
+   },
+   "finding": null
+  },
+  {
+   "request": "stale",
+   "filter": "headerLacks",
+   "criteriaFilter": {
+    "checkOn": "Request Header",
+    "filterType": "Not Contains",
+    "value": "x-missing"
+   },
+   "finding": "Request header does not contain x-missing."
+  },
+  {
+   "request": "stale",
+   "filter": "headerLacksPresent",
+   "criteriaFilter": {
+    "checkOn": "Request Header",
+    "filterType": "Not Contains",
+    "value": "X-Custom"
+   },
+   "finding": "Request header does not contain X-Custom."
+  },
+  {
+   "request": "stale",
+   "filter": "headerNumber",
+   "criteriaFilter": {
+    "checkOn": "Request Header",
+    "filterType": "Contains",
+    "value": 1
+   },
+   "finding": null
+  },
+  {
+   "request": "stale",
+   "filter": "headerValueHas",
+   "criteriaFilter": {
+    "checkOn": "Request Header Value",
+    "filterType": "Contains",
+    "value": "VALUE"
+   },
+   "finding": null
+  },
+  {
+   "request": "stale",
+   "filter": "headerValueLacks",
+   "criteriaFilter": {
+    "checkOn": "Request Header Value",
+    "filterType": "Not Contains",
+    "value": "application/xml"
+   },
+   "finding": "Request header value does not contain application/xml."
+  },
+  {
+   "request": "stale",
+   "filter": "headerValueNumber",
+   "criteriaFilter": {
+    "checkOn": "Request Header Value",
+    "filterType": "Not Contains",
+    "value": 1
+   },
+   "finding": null
+  },
+  {
+   "request": "stale",
+   "filter": "isOnline",
+   "criteriaFilter": {
+    "checkOn": "Is Online",
+    "filterType": "True"
+   },
+   "finding": null
+  },
+  {
+   "request": "stale",
+   "filter": "isTimeout",
+   "criteriaFilter": {
+    "checkOn": "Is Request Timeout",
+    "filterType": "False"
+   },
+   "finding": null
+  },
+  {
+   "request": "stale",
+   "filter": "responseTime",
+   "criteriaFilter": {
+    "checkOn": "Response Time (in ms)",
+    "filterType": "Greater Than",
+    "value": 1
+   },
+   "finding": null
+  },
+  {
+   "request": "twoMinutes",
+   "filter": "received1",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Recieved In Minutes",
+    "value": 1
+   },
+   "finding": null
+  },
+  {
+   "request": "twoMinutes",
+   "filter": "received1Text",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Recieved In Minutes",
+    "value": "1"
+   },
+   "finding": null
+  },
+  {
+   "request": "twoMinutes",
+   "filter": "received2",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Recieved In Minutes",
+    "value": 2
+   },
+   "finding": "Incoming request / heartbeat received in 2 minutes. It was received 2 minutes ago."
+  },
+  {
+   "request": "twoMinutes",
+   "filter": "receivedFraction",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Recieved In Minutes",
+    "value": "1.9"
+   },
+   "finding": null
+  },
+  {
+   "request": "twoMinutes",
+   "filter": "receivedZero",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Recieved In Minutes",
+    "value": 0
+   },
+   "finding": null
+  },
+  {
+   "request": "twoMinutes",
+   "filter": "receivedWords",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Recieved In Minutes",
+    "value": "abc"
+   },
+   "finding": null
+  },
+  {
+   "request": "twoMinutes",
+   "filter": "receivedNone",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Recieved In Minutes"
+   },
+   "finding": null
+  },
+  {
+   "request": "twoMinutes",
+   "filter": "notReceived1",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Not Recieved In Minutes",
+    "value": 1
+   },
+   "finding": "Incoming request / heartbeat not received in 1 minutes. It was received 2 minutes ago."
+  },
+  {
+   "request": "twoMinutes",
+   "filter": "notReceived2",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Not Recieved In Minutes",
+    "value": 2
+   },
+   "finding": null
+  },
+  {
+   "request": "twoMinutes",
+   "filter": "notReceivedHex",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Not Recieved In Minutes",
+    "value": "0x1"
+   },
+   "finding": "Incoming request / heartbeat not received in 1 minutes. It was received 2 minutes ago."
+  },
+  {
+   "request": "twoMinutes",
+   "filter": "incomingEqual",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Equal To",
+    "value": 1
+   },
+   "finding": null
+  },
+  {
+   "request": "twoMinutes",
+   "filter": "bodyHasOk",
+   "criteriaFilter": {
+    "checkOn": "Request Body",
+    "filterType": "Contains",
+    "value": "ok"
+   },
+   "finding": null
+  },
+  {
+   "request": "twoMinutes",
+   "filter": "bodyHasOK",
+   "criteriaFilter": {
+    "checkOn": "Request Body",
+    "filterType": "Contains",
+    "value": "OK"
+   },
+   "finding": null
+  },
+  {
+   "request": "twoMinutes",
+   "filter": "bodyHasStatus",
+   "criteriaFilter": {
+    "checkOn": "Request Body",
+    "filterType": "Contains",
+    "value": "\"status\""
+   },
+   "finding": null
+  },
+  {
+   "request": "twoMinutes",
+   "filter": "bodyLacks",
+   "criteriaFilter": {
+    "checkOn": "Request Body",
+    "filterType": "Not Contains",
+    "value": "missing"
+   },
+   "finding": "Request body does not contain missing."
+  },
+  {
+   "request": "twoMinutes",
+   "filter": "bodyLacksOk",
+   "criteriaFilter": {
+    "checkOn": "Request Body",
+    "filterType": "Not Contains",
+    "value": "ok"
+   },
+   "finding": "Request body does not contain ok."
+  },
+  {
+   "request": "twoMinutes",
+   "filter": "bodyNumber",
+   "criteriaFilter": {
+    "checkOn": "Request Body",
+    "filterType": "Contains",
+    "value": 1
+   },
+   "finding": null
+  },
+  {
+   "request": "twoMinutes",
+   "filter": "bodyEmptyValue",
+   "criteriaFilter": {
+    "checkOn": "Request Body",
+    "filterType": "Contains",
+    "value": ""
+   },
+   "finding": null
+  },
+  {
+   "request": "twoMinutes",
+   "filter": "bodyEqual",
+   "criteriaFilter": {
+    "checkOn": "Request Body",
+    "filterType": "Equal To",
+    "value": "ok"
+   },
+   "finding": null
+  },
+  {
+   "request": "twoMinutes",
+   "filter": "headerHas",
+   "criteriaFilter": {
+    "checkOn": "Request Header",
+    "filterType": "Contains",
+    "value": "content-type"
+   },
+   "finding": null
+  },
+  {
+   "request": "twoMinutes",
+   "filter": "headerHasCased",
+   "criteriaFilter": {
+    "checkOn": "Request Header",
+    "filterType": "Contains",
+    "value": "Content-Type"
+   },
+   "finding": null
+  },
+  {
+   "request": "twoMinutes",
+   "filter": "headerLacks",
+   "criteriaFilter": {
+    "checkOn": "Request Header",
+    "filterType": "Not Contains",
+    "value": "x-missing"
+   },
+   "finding": "Request header does not contain x-missing."
+  },
+  {
+   "request": "twoMinutes",
+   "filter": "headerLacksPresent",
+   "criteriaFilter": {
+    "checkOn": "Request Header",
+    "filterType": "Not Contains",
+    "value": "X-Custom"
+   },
+   "finding": "Request header does not contain X-Custom."
+  },
+  {
+   "request": "twoMinutes",
+   "filter": "headerNumber",
+   "criteriaFilter": {
+    "checkOn": "Request Header",
+    "filterType": "Contains",
+    "value": 1
+   },
+   "finding": null
+  },
+  {
+   "request": "twoMinutes",
+   "filter": "headerValueHas",
+   "criteriaFilter": {
+    "checkOn": "Request Header Value",
+    "filterType": "Contains",
+    "value": "VALUE"
+   },
+   "finding": null
+  },
+  {
+   "request": "twoMinutes",
+   "filter": "headerValueLacks",
+   "criteriaFilter": {
+    "checkOn": "Request Header Value",
+    "filterType": "Not Contains",
+    "value": "application/xml"
+   },
+   "finding": "Request header value does not contain application/xml."
+  },
+  {
+   "request": "twoMinutes",
+   "filter": "headerValueNumber",
+   "criteriaFilter": {
+    "checkOn": "Request Header Value",
+    "filterType": "Not Contains",
+    "value": 1
+   },
+   "finding": null
+  },
+  {
+   "request": "twoMinutes",
+   "filter": "isOnline",
+   "criteriaFilter": {
+    "checkOn": "Is Online",
+    "filterType": "True"
+   },
+   "finding": null
+  },
+  {
+   "request": "twoMinutes",
+   "filter": "isTimeout",
+   "criteriaFilter": {
+    "checkOn": "Is Request Timeout",
+    "filterType": "False"
+   },
+   "finding": null
+  },
+  {
+   "request": "twoMinutes",
+   "filter": "responseTime",
+   "criteriaFilter": {
+    "checkOn": "Response Time (in ms)",
+    "filterType": "Greater Than",
+    "value": 1
+   },
+   "finding": null
+  },
+  {
+   "request": "justUnder",
+   "filter": "received1",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Recieved In Minutes",
+    "value": 1
+   },
+   "finding": "Incoming request / heartbeat received in 1 minutes. It was received 1 minutes ago."
+  },
+  {
+   "request": "justUnder",
+   "filter": "received1Text",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Recieved In Minutes",
+    "value": "1"
+   },
+   "finding": "Incoming request / heartbeat received in 1 minutes. It was received 1 minutes ago."
+  },
+  {
+   "request": "justUnder",
+   "filter": "received2",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Recieved In Minutes",
+    "value": 2
+   },
+   "finding": "Incoming request / heartbeat received in 2 minutes. It was received 1 minutes ago."
+  },
+  {
+   "request": "justUnder",
+   "filter": "receivedFraction",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Recieved In Minutes",
+    "value": "1.9"
+   },
+   "finding": "Incoming request / heartbeat received in 1 minutes. It was received 1 minutes ago."
+  },
+  {
+   "request": "justUnder",
+   "filter": "receivedZero",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Recieved In Minutes",
+    "value": 0
+   },
+   "finding": null
+  },
+  {
+   "request": "justUnder",
+   "filter": "receivedWords",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Recieved In Minutes",
+    "value": "abc"
+   },
+   "finding": null
+  },
+  {
+   "request": "justUnder",
+   "filter": "receivedNone",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Recieved In Minutes"
+   },
+   "finding": null
+  },
+  {
+   "request": "justUnder",
+   "filter": "notReceived1",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Not Recieved In Minutes",
+    "value": 1
+   },
+   "finding": null
+  },
+  {
+   "request": "justUnder",
+   "filter": "notReceived2",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Not Recieved In Minutes",
+    "value": 2
+   },
+   "finding": null
+  },
+  {
+   "request": "justUnder",
+   "filter": "notReceivedHex",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Not Recieved In Minutes",
+    "value": "0x1"
+   },
+   "finding": null
+  },
+  {
+   "request": "justUnder",
+   "filter": "incomingEqual",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Equal To",
+    "value": 1
+   },
+   "finding": null
+  },
+  {
+   "request": "justUnder",
+   "filter": "bodyHasOk",
+   "criteriaFilter": {
+    "checkOn": "Request Body",
+    "filterType": "Contains",
+    "value": "ok"
+   },
+   "finding": null
+  },
+  {
+   "request": "justUnder",
+   "filter": "bodyHasOK",
+   "criteriaFilter": {
+    "checkOn": "Request Body",
+    "filterType": "Contains",
+    "value": "OK"
+   },
+   "finding": null
+  },
+  {
+   "request": "justUnder",
+   "filter": "bodyHasStatus",
+   "criteriaFilter": {
+    "checkOn": "Request Body",
+    "filterType": "Contains",
+    "value": "\"status\""
+   },
+   "finding": null
+  },
+  {
+   "request": "justUnder",
+   "filter": "bodyLacks",
+   "criteriaFilter": {
+    "checkOn": "Request Body",
+    "filterType": "Not Contains",
+    "value": "missing"
+   },
+   "finding": "Request body does not contain missing."
+  },
+  {
+   "request": "justUnder",
+   "filter": "bodyLacksOk",
+   "criteriaFilter": {
+    "checkOn": "Request Body",
+    "filterType": "Not Contains",
+    "value": "ok"
+   },
+   "finding": "Request body does not contain ok."
+  },
+  {
+   "request": "justUnder",
+   "filter": "bodyNumber",
+   "criteriaFilter": {
+    "checkOn": "Request Body",
+    "filterType": "Contains",
+    "value": 1
+   },
+   "finding": null
+  },
+  {
+   "request": "justUnder",
+   "filter": "bodyEmptyValue",
+   "criteriaFilter": {
+    "checkOn": "Request Body",
+    "filterType": "Contains",
+    "value": ""
+   },
+   "finding": null
+  },
+  {
+   "request": "justUnder",
+   "filter": "bodyEqual",
+   "criteriaFilter": {
+    "checkOn": "Request Body",
+    "filterType": "Equal To",
+    "value": "ok"
+   },
+   "finding": null
+  },
+  {
+   "request": "justUnder",
+   "filter": "headerHas",
+   "criteriaFilter": {
+    "checkOn": "Request Header",
+    "filterType": "Contains",
+    "value": "content-type"
+   },
+   "finding": null
+  },
+  {
+   "request": "justUnder",
+   "filter": "headerHasCased",
+   "criteriaFilter": {
+    "checkOn": "Request Header",
+    "filterType": "Contains",
+    "value": "Content-Type"
+   },
+   "finding": null
+  },
+  {
+   "request": "justUnder",
+   "filter": "headerLacks",
+   "criteriaFilter": {
+    "checkOn": "Request Header",
+    "filterType": "Not Contains",
+    "value": "x-missing"
+   },
+   "finding": "Request header does not contain x-missing."
+  },
+  {
+   "request": "justUnder",
+   "filter": "headerLacksPresent",
+   "criteriaFilter": {
+    "checkOn": "Request Header",
+    "filterType": "Not Contains",
+    "value": "X-Custom"
+   },
+   "finding": "Request header does not contain X-Custom."
+  },
+  {
+   "request": "justUnder",
+   "filter": "headerNumber",
+   "criteriaFilter": {
+    "checkOn": "Request Header",
+    "filterType": "Contains",
+    "value": 1
+   },
+   "finding": null
+  },
+  {
+   "request": "justUnder",
+   "filter": "headerValueHas",
+   "criteriaFilter": {
+    "checkOn": "Request Header Value",
+    "filterType": "Contains",
+    "value": "VALUE"
+   },
+   "finding": null
+  },
+  {
+   "request": "justUnder",
+   "filter": "headerValueLacks",
+   "criteriaFilter": {
+    "checkOn": "Request Header Value",
+    "filterType": "Not Contains",
+    "value": "application/xml"
+   },
+   "finding": "Request header value does not contain application/xml."
+  },
+  {
+   "request": "justUnder",
+   "filter": "headerValueNumber",
+   "criteriaFilter": {
+    "checkOn": "Request Header Value",
+    "filterType": "Not Contains",
+    "value": 1
+   },
+   "finding": null
+  },
+  {
+   "request": "justUnder",
+   "filter": "isOnline",
+   "criteriaFilter": {
+    "checkOn": "Is Online",
+    "filterType": "True"
+   },
+   "finding": null
+  },
+  {
+   "request": "justUnder",
+   "filter": "isTimeout",
+   "criteriaFilter": {
+    "checkOn": "Is Request Timeout",
+    "filterType": "False"
+   },
+   "finding": null
+  },
+  {
+   "request": "justUnder",
+   "filter": "responseTime",
+   "criteriaFilter": {
+    "checkOn": "Response Time (in ms)",
+    "filterType": "Greater Than",
+    "value": 1
+   },
+   "finding": null
+  },
+  {
+   "request": "future",
+   "filter": "received1",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Recieved In Minutes",
+    "value": 1
+   },
+   "finding": "Incoming request / heartbeat received in 1 minutes. It was received 1 minutes ago."
+  },
+  {
+   "request": "future",
+   "filter": "received1Text",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Recieved In Minutes",
+    "value": "1"
+   },
+   "finding": "Incoming request / heartbeat received in 1 minutes. It was received 1 minutes ago."
+  },
+  {
+   "request": "future",
+   "filter": "received2",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Recieved In Minutes",
+    "value": 2
+   },
+   "finding": "Incoming request / heartbeat received in 2 minutes. It was received 1 minutes ago."
+  },
+  {
+   "request": "future",
+   "filter": "receivedFraction",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Recieved In Minutes",
+    "value": "1.9"
+   },
+   "finding": "Incoming request / heartbeat received in 1 minutes. It was received 1 minutes ago."
+  },
+  {
+   "request": "future",
+   "filter": "receivedZero",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Recieved In Minutes",
+    "value": 0
+   },
+   "finding": null
+  },
+  {
+   "request": "future",
+   "filter": "receivedWords",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Recieved In Minutes",
+    "value": "abc"
+   },
+   "finding": null
+  },
+  {
+   "request": "future",
+   "filter": "receivedNone",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Recieved In Minutes"
+   },
+   "finding": null
+  },
+  {
+   "request": "future",
+   "filter": "notReceived1",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Not Recieved In Minutes",
+    "value": 1
+   },
+   "finding": null
+  },
+  {
+   "request": "future",
+   "filter": "notReceived2",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Not Recieved In Minutes",
+    "value": 2
+   },
+   "finding": null
+  },
+  {
+   "request": "future",
+   "filter": "notReceivedHex",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Not Recieved In Minutes",
+    "value": "0x1"
+   },
+   "finding": null
+  },
+  {
+   "request": "future",
+   "filter": "incomingEqual",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Equal To",
+    "value": 1
+   },
+   "finding": null
+  },
+  {
+   "request": "future",
+   "filter": "bodyHasOk",
+   "criteriaFilter": {
+    "checkOn": "Request Body",
+    "filterType": "Contains",
+    "value": "ok"
+   },
+   "finding": null
+  },
+  {
+   "request": "future",
+   "filter": "bodyHasOK",
+   "criteriaFilter": {
+    "checkOn": "Request Body",
+    "filterType": "Contains",
+    "value": "OK"
+   },
+   "finding": null
+  },
+  {
+   "request": "future",
+   "filter": "bodyHasStatus",
+   "criteriaFilter": {
+    "checkOn": "Request Body",
+    "filterType": "Contains",
+    "value": "\"status\""
+   },
+   "finding": null
+  },
+  {
+   "request": "future",
+   "filter": "bodyLacks",
+   "criteriaFilter": {
+    "checkOn": "Request Body",
+    "filterType": "Not Contains",
+    "value": "missing"
+   },
+   "finding": "Request body does not contain missing."
+  },
+  {
+   "request": "future",
+   "filter": "bodyLacksOk",
+   "criteriaFilter": {
+    "checkOn": "Request Body",
+    "filterType": "Not Contains",
+    "value": "ok"
+   },
+   "finding": "Request body does not contain ok."
+  },
+  {
+   "request": "future",
+   "filter": "bodyNumber",
+   "criteriaFilter": {
+    "checkOn": "Request Body",
+    "filterType": "Contains",
+    "value": 1
+   },
+   "finding": null
+  },
+  {
+   "request": "future",
+   "filter": "bodyEmptyValue",
+   "criteriaFilter": {
+    "checkOn": "Request Body",
+    "filterType": "Contains",
+    "value": ""
+   },
+   "finding": null
+  },
+  {
+   "request": "future",
+   "filter": "bodyEqual",
+   "criteriaFilter": {
+    "checkOn": "Request Body",
+    "filterType": "Equal To",
+    "value": "ok"
+   },
+   "finding": null
+  },
+  {
+   "request": "future",
+   "filter": "headerHas",
+   "criteriaFilter": {
+    "checkOn": "Request Header",
+    "filterType": "Contains",
+    "value": "content-type"
+   },
+   "finding": null
+  },
+  {
+   "request": "future",
+   "filter": "headerHasCased",
+   "criteriaFilter": {
+    "checkOn": "Request Header",
+    "filterType": "Contains",
+    "value": "Content-Type"
+   },
+   "finding": null
+  },
+  {
+   "request": "future",
+   "filter": "headerLacks",
+   "criteriaFilter": {
+    "checkOn": "Request Header",
+    "filterType": "Not Contains",
+    "value": "x-missing"
+   },
+   "finding": "Request header does not contain x-missing."
+  },
+  {
+   "request": "future",
+   "filter": "headerLacksPresent",
+   "criteriaFilter": {
+    "checkOn": "Request Header",
+    "filterType": "Not Contains",
+    "value": "X-Custom"
+   },
+   "finding": "Request header does not contain X-Custom."
+  },
+  {
+   "request": "future",
+   "filter": "headerNumber",
+   "criteriaFilter": {
+    "checkOn": "Request Header",
+    "filterType": "Contains",
+    "value": 1
+   },
+   "finding": null
+  },
+  {
+   "request": "future",
+   "filter": "headerValueHas",
+   "criteriaFilter": {
+    "checkOn": "Request Header Value",
+    "filterType": "Contains",
+    "value": "VALUE"
+   },
+   "finding": null
+  },
+  {
+   "request": "future",
+   "filter": "headerValueLacks",
+   "criteriaFilter": {
+    "checkOn": "Request Header Value",
+    "filterType": "Not Contains",
+    "value": "application/xml"
+   },
+   "finding": "Request header value does not contain application/xml."
+  },
+  {
+   "request": "future",
+   "filter": "headerValueNumber",
+   "criteriaFilter": {
+    "checkOn": "Request Header Value",
+    "filterType": "Not Contains",
+    "value": 1
+   },
+   "finding": null
+  },
+  {
+   "request": "future",
+   "filter": "isOnline",
+   "criteriaFilter": {
+    "checkOn": "Is Online",
+    "filterType": "True"
+   },
+   "finding": null
+  },
+  {
+   "request": "future",
+   "filter": "isTimeout",
+   "criteriaFilter": {
+    "checkOn": "Is Request Timeout",
+    "filterType": "False"
+   },
+   "finding": null
+  },
+  {
+   "request": "future",
+   "filter": "responseTime",
+   "criteriaFilter": {
+    "checkOn": "Response Time (in ms)",
+    "filterType": "Greater Than",
+    "value": 1
+   },
+   "finding": null
+  },
+  {
+   "request": "empty",
+   "filter": "received1",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Recieved In Minutes",
+    "value": 1
+   },
+   "finding": "Incoming request / heartbeat received in 1 minutes. It was received 0 minutes ago."
+  },
+  {
+   "request": "empty",
+   "filter": "received1Text",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Recieved In Minutes",
+    "value": "1"
+   },
+   "finding": "Incoming request / heartbeat received in 1 minutes. It was received 0 minutes ago."
+  },
+  {
+   "request": "empty",
+   "filter": "received2",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Recieved In Minutes",
+    "value": 2
+   },
+   "finding": "Incoming request / heartbeat received in 2 minutes. It was received 0 minutes ago."
+  },
+  {
+   "request": "empty",
+   "filter": "receivedFraction",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Recieved In Minutes",
+    "value": "1.9"
+   },
+   "finding": "Incoming request / heartbeat received in 1 minutes. It was received 0 minutes ago."
+  },
+  {
+   "request": "empty",
+   "filter": "receivedZero",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Recieved In Minutes",
+    "value": 0
+   },
+   "finding": null
+  },
+  {
+   "request": "empty",
+   "filter": "receivedWords",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Recieved In Minutes",
+    "value": "abc"
+   },
+   "finding": null
+  },
+  {
+   "request": "empty",
+   "filter": "receivedNone",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Recieved In Minutes"
+   },
+   "finding": null
+  },
+  {
+   "request": "empty",
+   "filter": "notReceived1",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Not Recieved In Minutes",
+    "value": 1
+   },
+   "finding": null
+  },
+  {
+   "request": "empty",
+   "filter": "notReceived2",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Not Recieved In Minutes",
+    "value": 2
+   },
+   "finding": null
+  },
+  {
+   "request": "empty",
+   "filter": "notReceivedHex",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Not Recieved In Minutes",
+    "value": "0x1"
+   },
+   "finding": null
+  },
+  {
+   "request": "empty",
+   "filter": "incomingEqual",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Equal To",
+    "value": 1
+   },
+   "finding": null
+  },
+  {
+   "request": "empty",
+   "filter": "bodyHasOk",
+   "criteriaFilter": {
+    "checkOn": "Request Body",
+    "filterType": "Contains",
+    "value": "ok"
+   },
+   "finding": null
+  },
+  {
+   "request": "empty",
+   "filter": "bodyHasOK",
+   "criteriaFilter": {
+    "checkOn": "Request Body",
+    "filterType": "Contains",
+    "value": "OK"
+   },
+   "finding": null
+  },
+  {
+   "request": "empty",
+   "filter": "bodyHasStatus",
+   "criteriaFilter": {
+    "checkOn": "Request Body",
+    "filterType": "Contains",
+    "value": "\"status\""
+   },
+   "finding": null
+  },
+  {
+   "request": "empty",
+   "filter": "bodyLacks",
+   "criteriaFilter": {
+    "checkOn": "Request Body",
+    "filterType": "Not Contains",
+    "value": "missing"
+   },
+   "finding": "Request body does not contain missing."
+  },
+  {
+   "request": "empty",
+   "filter": "bodyLacksOk",
+   "criteriaFilter": {
+    "checkOn": "Request Body",
+    "filterType": "Not Contains",
+    "value": "ok"
+   },
+   "finding": "Request body does not contain ok."
+  },
+  {
+   "request": "empty",
+   "filter": "bodyNumber",
+   "criteriaFilter": {
+    "checkOn": "Request Body",
+    "filterType": "Contains",
+    "value": 1
+   },
+   "finding": null
+  },
+  {
+   "request": "empty",
+   "filter": "bodyEmptyValue",
+   "criteriaFilter": {
+    "checkOn": "Request Body",
+    "filterType": "Contains",
+    "value": ""
+   },
+   "finding": null
+  },
+  {
+   "request": "empty",
+   "filter": "bodyEqual",
+   "criteriaFilter": {
+    "checkOn": "Request Body",
+    "filterType": "Equal To",
+    "value": "ok"
+   },
+   "finding": null
+  },
+  {
+   "request": "empty",
+   "filter": "headerHas",
+   "criteriaFilter": {
+    "checkOn": "Request Header",
+    "filterType": "Contains",
+    "value": "content-type"
+   },
+   "finding": null
+  },
+  {
+   "request": "empty",
+   "filter": "headerHasCased",
+   "criteriaFilter": {
+    "checkOn": "Request Header",
+    "filterType": "Contains",
+    "value": "Content-Type"
+   },
+   "finding": null
+  },
+  {
+   "request": "empty",
+   "filter": "headerLacks",
+   "criteriaFilter": {
+    "checkOn": "Request Header",
+    "filterType": "Not Contains",
+    "value": "x-missing"
+   },
+   "finding": "Request header does not contain x-missing."
+  },
+  {
+   "request": "empty",
+   "filter": "headerLacksPresent",
+   "criteriaFilter": {
+    "checkOn": "Request Header",
+    "filterType": "Not Contains",
+    "value": "X-Custom"
+   },
+   "finding": "Request header does not contain X-Custom."
+  },
+  {
+   "request": "empty",
+   "filter": "headerNumber",
+   "criteriaFilter": {
+    "checkOn": "Request Header",
+    "filterType": "Contains",
+    "value": 1
+   },
+   "finding": null
+  },
+  {
+   "request": "empty",
+   "filter": "headerValueHas",
+   "criteriaFilter": {
+    "checkOn": "Request Header Value",
+    "filterType": "Contains",
+    "value": "VALUE"
+   },
+   "finding": null
+  },
+  {
+   "request": "empty",
+   "filter": "headerValueLacks",
+   "criteriaFilter": {
+    "checkOn": "Request Header Value",
+    "filterType": "Not Contains",
+    "value": "application/xml"
+   },
+   "finding": "Request header value does not contain application/xml."
+  },
+  {
+   "request": "empty",
+   "filter": "headerValueNumber",
+   "criteriaFilter": {
+    "checkOn": "Request Header Value",
+    "filterType": "Not Contains",
+    "value": 1
+   },
+   "finding": null
+  },
+  {
+   "request": "empty",
+   "filter": "isOnline",
+   "criteriaFilter": {
+    "checkOn": "Is Online",
+    "filterType": "True"
+   },
+   "finding": null
+  },
+  {
+   "request": "empty",
+   "filter": "isTimeout",
+   "criteriaFilter": {
+    "checkOn": "Is Request Timeout",
+    "filterType": "False"
+   },
+   "finding": null
+  },
+  {
+   "request": "empty",
+   "filter": "responseTime",
+   "criteriaFilter": {
+    "checkOn": "Response Time (in ms)",
+    "filterType": "Greater Than",
+    "value": 1
+   },
+   "finding": null
+  },
+  {
+   "request": "numberBody",
+   "filter": "received1",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Recieved In Minutes",
+    "value": 1
+   },
+   "finding": "Incoming request / heartbeat received in 1 minutes. It was received 0 minutes ago."
+  },
+  {
+   "request": "numberBody",
+   "filter": "received1Text",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Recieved In Minutes",
+    "value": "1"
+   },
+   "finding": "Incoming request / heartbeat received in 1 minutes. It was received 0 minutes ago."
+  },
+  {
+   "request": "numberBody",
+   "filter": "received2",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Recieved In Minutes",
+    "value": 2
+   },
+   "finding": "Incoming request / heartbeat received in 2 minutes. It was received 0 minutes ago."
+  },
+  {
+   "request": "numberBody",
+   "filter": "receivedFraction",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Recieved In Minutes",
+    "value": "1.9"
+   },
+   "finding": "Incoming request / heartbeat received in 1 minutes. It was received 0 minutes ago."
+  },
+  {
+   "request": "numberBody",
+   "filter": "receivedZero",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Recieved In Minutes",
+    "value": 0
+   },
+   "finding": null
+  },
+  {
+   "request": "numberBody",
+   "filter": "receivedWords",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Recieved In Minutes",
+    "value": "abc"
+   },
+   "finding": null
+  },
+  {
+   "request": "numberBody",
+   "filter": "receivedNone",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Recieved In Minutes"
+   },
+   "finding": null
+  },
+  {
+   "request": "numberBody",
+   "filter": "notReceived1",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Not Recieved In Minutes",
+    "value": 1
+   },
+   "finding": null
+  },
+  {
+   "request": "numberBody",
+   "filter": "notReceived2",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Not Recieved In Minutes",
+    "value": 2
+   },
+   "finding": null
+  },
+  {
+   "request": "numberBody",
+   "filter": "notReceivedHex",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Not Recieved In Minutes",
+    "value": "0x1"
+   },
+   "finding": null
+  },
+  {
+   "request": "numberBody",
+   "filter": "incomingEqual",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Equal To",
+    "value": 1
+   },
+   "finding": null
+  },
+  {
+   "request": "numberBody",
+   "filter": "bodyHasOk",
+   "criteriaFilter": {
+    "checkOn": "Request Body",
+    "filterType": "Contains",
+    "value": "ok"
+   },
+   "finding": "Request body contains ok."
+  },
+  {
+   "request": "numberBody",
+   "filter": "bodyHasOK",
+   "criteriaFilter": {
+    "checkOn": "Request Body",
+    "filterType": "Contains",
+    "value": "OK"
+   },
+   "finding": null
+  },
+  {
+   "request": "numberBody",
+   "filter": "bodyHasStatus",
+   "criteriaFilter": {
+    "checkOn": "Request Body",
+    "filterType": "Contains",
+    "value": "\"status\""
+   },
+   "finding": null
+  },
+  {
+   "request": "numberBody",
+   "filter": "bodyLacks",
+   "criteriaFilter": {
+    "checkOn": "Request Body",
+    "filterType": "Not Contains",
+    "value": "missing"
+   },
+   "finding": "Request body does not contain missing."
+  },
+  {
+   "request": "numberBody",
+   "filter": "bodyLacksOk",
+   "criteriaFilter": {
+    "checkOn": "Request Body",
+    "filterType": "Not Contains",
+    "value": "ok"
+   },
+   "finding": null
+  },
+  {
+   "request": "numberBody",
+   "filter": "bodyNumber",
+   "criteriaFilter": {
+    "checkOn": "Request Body",
+    "filterType": "Contains",
+    "value": 1
+   },
+   "finding": "Request body contains 1."
+  },
+  {
+   "request": "numberBody",
+   "filter": "bodyEmptyValue",
+   "criteriaFilter": {
+    "checkOn": "Request Body",
+    "filterType": "Contains",
+    "value": ""
+   },
+   "finding": null
+  },
+  {
+   "request": "numberBody",
+   "filter": "bodyEqual",
+   "criteriaFilter": {
+    "checkOn": "Request Body",
+    "filterType": "Equal To",
+    "value": "ok"
+   },
+   "finding": null
+  },
+  {
+   "request": "numberBody",
+   "filter": "headerHas",
+   "criteriaFilter": {
+    "checkOn": "Request Header",
+    "filterType": "Contains",
+    "value": "content-type"
+   },
+   "finding": null
+  },
+  {
+   "request": "numberBody",
+   "filter": "headerHasCased",
+   "criteriaFilter": {
+    "checkOn": "Request Header",
+    "filterType": "Contains",
+    "value": "Content-Type"
+   },
+   "finding": null
+  },
+  {
+   "request": "numberBody",
+   "filter": "headerLacks",
+   "criteriaFilter": {
+    "checkOn": "Request Header",
+    "filterType": "Not Contains",
+    "value": "x-missing"
+   },
+   "finding": "Request header does not contain x-missing."
+  },
+  {
+   "request": "numberBody",
+   "filter": "headerLacksPresent",
+   "criteriaFilter": {
+    "checkOn": "Request Header",
+    "filterType": "Not Contains",
+    "value": "X-Custom"
+   },
+   "finding": "Request header does not contain X-Custom."
+  },
+  {
+   "request": "numberBody",
+   "filter": "headerNumber",
+   "criteriaFilter": {
+    "checkOn": "Request Header",
+    "filterType": "Contains",
+    "value": 1
+   },
+   "finding": null
+  },
+  {
+   "request": "numberBody",
+   "filter": "headerValueHas",
+   "criteriaFilter": {
+    "checkOn": "Request Header Value",
+    "filterType": "Contains",
+    "value": "VALUE"
+   },
+   "finding": null
+  },
+  {
+   "request": "numberBody",
+   "filter": "headerValueLacks",
+   "criteriaFilter": {
+    "checkOn": "Request Header Value",
+    "filterType": "Not Contains",
+    "value": "application/xml"
+   },
+   "finding": "Request header value does not contain application/xml."
+  },
+  {
+   "request": "numberBody",
+   "filter": "headerValueNumber",
+   "criteriaFilter": {
+    "checkOn": "Request Header Value",
+    "filterType": "Not Contains",
+    "value": 1
+   },
+   "finding": null
+  },
+  {
+   "request": "numberBody",
+   "filter": "isOnline",
+   "criteriaFilter": {
+    "checkOn": "Is Online",
+    "filterType": "True"
+   },
+   "finding": null
+  },
+  {
+   "request": "numberBody",
+   "filter": "isTimeout",
+   "criteriaFilter": {
+    "checkOn": "Is Request Timeout",
+    "filterType": "False"
+   },
+   "finding": null
+  },
+  {
+   "request": "numberBody",
+   "filter": "responseTime",
+   "criteriaFilter": {
+    "checkOn": "Response Time (in ms)",
+    "filterType": "Greater Than",
+    "value": 1
+   },
+   "finding": null
+  }
+ ],
+ "steps": [
+  {
+   "steps": "heartbeat",
+   "request": "fresh",
+   "monitorSteps": {
+    "_type": "MonitorSteps",
+    "value": {
+     "monitorStepsInstanceArray": [
+      {
+       "_type": "MonitorStep",
+       "value": {
+        "id": "5a090000-0000-4000-8000-000000000001",
+        "monitorCriteria": {
+         "_type": "MonitorCriteria",
+         "value": {
+          "monitorCriteriaInstanceArray": [
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "c0ffee00-0000-4000-8000-000000000001",
+             "name": "Offline",
+             "description": "",
+             "filterCondition": "Any",
+             "filters": [
+              {
+               "checkOn": "Incoming Request",
+               "filterType": "Not Recieved In Minutes",
+               "value": 1
+              }
+             ],
+             "incidents": [],
+             "alerts": [],
+             "changeMonitorStatus": true,
+             "monitorStatusId": {
+              "_type": "ObjectID",
+              "value": "c0ffee00-0000-4000-8000-0000000000aa"
+             },
+             "createIncidents": true,
+             "createAlerts": false
+            }
+           },
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "c0ffee00-0000-4000-8000-000000000002",
+             "name": "Online",
+             "description": "",
+             "filterCondition": "Any",
+             "filters": [
+              {
+               "checkOn": "Incoming Request",
+               "filterType": "Recieved In Minutes",
+               "value": 1
+              }
+             ],
+             "incidents": [],
+             "alerts": [],
+             "changeMonitorStatus": true,
+             "monitorStatusId": {
+              "_type": "ObjectID",
+              "value": "c0ffee00-0000-4000-8000-0000000000bb"
+             },
+             "createIncidents": false,
+             "createAlerts": false
+            }
+           }
+          ]
+         }
+        }
+       }
+      }
+     ],
+     "defaultMonitorStatusId": {
+      "_type": "ObjectID",
+      "value": "c0ffee00-0000-4000-8000-0000000000bb"
+     }
+    }
+   },
+   "data": {
+    "projectId": {
+     "_type": "ObjectID",
+     "value": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4"
+    },
+    "monitorId": {
+     "_type": "ObjectID",
+     "value": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c5"
+    },
+    "incomingRequestReceivedAt": "2026-12-13T11:59:30.000Z",
+    "checkedAt": "2026-12-13T12:00:00.000Z",
+    "onlyCheckForIncomingRequestReceivedAt": false,
+    "requestBody": {
+     "status": "ok",
+     "n": 1
+    },
+    "requestHeaders": {
+     "Content-Type": "application/json",
+     "X-Custom": "Value"
+    },
+    "requestMethod": "POST"
+   },
+   "result": {
+    "criteriaMetId": "c0ffee00-0000-4000-8000-000000000002",
+    "rootCause": "\n**Created because the following criteria was met**:\n\n**Criteria Name**: Online\n\n**Filter Conditions Met**: Incoming request / heartbeat received in 1 minutes. It was received 0 minutes ago.\n"
+   }
+  },
+  {
+   "steps": "heartbeat",
+   "request": "stale",
+   "monitorSteps": {
+    "_type": "MonitorSteps",
+    "value": {
+     "monitorStepsInstanceArray": [
+      {
+       "_type": "MonitorStep",
+       "value": {
+        "id": "5a090000-0000-4000-8000-000000000001",
+        "monitorCriteria": {
+         "_type": "MonitorCriteria",
+         "value": {
+          "monitorCriteriaInstanceArray": [
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "c0ffee00-0000-4000-8000-000000000001",
+             "name": "Offline",
+             "description": "",
+             "filterCondition": "Any",
+             "filters": [
+              {
+               "checkOn": "Incoming Request",
+               "filterType": "Not Recieved In Minutes",
+               "value": 1
+              }
+             ],
+             "incidents": [],
+             "alerts": [],
+             "changeMonitorStatus": true,
+             "monitorStatusId": {
+              "_type": "ObjectID",
+              "value": "c0ffee00-0000-4000-8000-0000000000aa"
+             },
+             "createIncidents": true,
+             "createAlerts": false
+            }
+           },
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "c0ffee00-0000-4000-8000-000000000002",
+             "name": "Online",
+             "description": "",
+             "filterCondition": "Any",
+             "filters": [
+              {
+               "checkOn": "Incoming Request",
+               "filterType": "Recieved In Minutes",
+               "value": 1
+              }
+             ],
+             "incidents": [],
+             "alerts": [],
+             "changeMonitorStatus": true,
+             "monitorStatusId": {
+              "_type": "ObjectID",
+              "value": "c0ffee00-0000-4000-8000-0000000000bb"
+             },
+             "createIncidents": false,
+             "createAlerts": false
+            }
+           }
+          ]
+         }
+        }
+       }
+      }
+     ],
+     "defaultMonitorStatusId": {
+      "_type": "ObjectID",
+      "value": "c0ffee00-0000-4000-8000-0000000000bb"
+     }
+    }
+   },
+   "data": {
+    "projectId": {
+     "_type": "ObjectID",
+     "value": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4"
+    },
+    "monitorId": {
+     "_type": "ObjectID",
+     "value": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c5"
+    },
+    "incomingRequestReceivedAt": "2026-12-13T11:57:30.000Z",
+    "checkedAt": "2026-12-13T12:00:00.000Z",
+    "onlyCheckForIncomingRequestReceivedAt": false,
+    "requestBody": "plain text OK",
+    "requestHeaders": {},
+    "requestMethod": "GET"
+   },
+   "result": {
+    "criteriaMetId": "c0ffee00-0000-4000-8000-000000000001",
+    "rootCause": "\n**Created because the following criteria was met**:\n\n**Criteria Name**: Offline\n\n**Filter Conditions Met**: Incoming request / heartbeat not received in 1 minutes. It was received 2 minutes ago.\n"
+   }
+  },
+  {
+   "steps": "heartbeat",
+   "request": "staleOnlyCheck",
+   "monitorSteps": {
+    "_type": "MonitorSteps",
+    "value": {
+     "monitorStepsInstanceArray": [
+      {
+       "_type": "MonitorStep",
+       "value": {
+        "id": "5a090000-0000-4000-8000-000000000001",
+        "monitorCriteria": {
+         "_type": "MonitorCriteria",
+         "value": {
+          "monitorCriteriaInstanceArray": [
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "c0ffee00-0000-4000-8000-000000000001",
+             "name": "Offline",
+             "description": "",
+             "filterCondition": "Any",
+             "filters": [
+              {
+               "checkOn": "Incoming Request",
+               "filterType": "Not Recieved In Minutes",
+               "value": 1
+              }
+             ],
+             "incidents": [],
+             "alerts": [],
+             "changeMonitorStatus": true,
+             "monitorStatusId": {
+              "_type": "ObjectID",
+              "value": "c0ffee00-0000-4000-8000-0000000000aa"
+             },
+             "createIncidents": true,
+             "createAlerts": false
+            }
+           },
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "c0ffee00-0000-4000-8000-000000000002",
+             "name": "Online",
+             "description": "",
+             "filterCondition": "Any",
+             "filters": [
+              {
+               "checkOn": "Incoming Request",
+               "filterType": "Recieved In Minutes",
+               "value": 1
+              }
+             ],
+             "incidents": [],
+             "alerts": [],
+             "changeMonitorStatus": true,
+             "monitorStatusId": {
+              "_type": "ObjectID",
+              "value": "c0ffee00-0000-4000-8000-0000000000bb"
+             },
+             "createIncidents": false,
+             "createAlerts": false
+            }
+           }
+          ]
+         }
+        }
+       }
+      }
+     ],
+     "defaultMonitorStatusId": {
+      "_type": "ObjectID",
+      "value": "c0ffee00-0000-4000-8000-0000000000bb"
+     }
+    }
+   },
+   "data": {
+    "projectId": {
+     "_type": "ObjectID",
+     "value": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4"
+    },
+    "monitorId": {
+     "_type": "ObjectID",
+     "value": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c5"
+    },
+    "incomingRequestReceivedAt": "2026-12-13T11:57:30.000Z",
+    "checkedAt": "2026-12-13T12:00:00.000Z",
+    "onlyCheckForIncomingRequestReceivedAt": true,
+    "requestBody": "plain text OK",
+    "requestHeaders": {},
+    "requestMethod": "GET"
+   },
+   "result": {
+    "criteriaMetId": "c0ffee00-0000-4000-8000-000000000001",
+    "rootCause": "\n**Created because the following criteria was met**:\n\n**Criteria Name**: Offline\n\n**Filter Conditions Met**: Incoming request / heartbeat not received in 1 minutes. It was received 2 minutes ago.\n"
+   }
+  },
+  {
+   "steps": "heartbeat",
+   "request": "down",
+   "monitorSteps": {
+    "_type": "MonitorSteps",
+    "value": {
+     "monitorStepsInstanceArray": [
+      {
+       "_type": "MonitorStep",
+       "value": {
+        "id": "5a090000-0000-4000-8000-000000000001",
+        "monitorCriteria": {
+         "_type": "MonitorCriteria",
+         "value": {
+          "monitorCriteriaInstanceArray": [
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "c0ffee00-0000-4000-8000-000000000001",
+             "name": "Offline",
+             "description": "",
+             "filterCondition": "Any",
+             "filters": [
+              {
+               "checkOn": "Incoming Request",
+               "filterType": "Not Recieved In Minutes",
+               "value": 1
+              }
+             ],
+             "incidents": [],
+             "alerts": [],
+             "changeMonitorStatus": true,
+             "monitorStatusId": {
+              "_type": "ObjectID",
+              "value": "c0ffee00-0000-4000-8000-0000000000aa"
+             },
+             "createIncidents": true,
+             "createAlerts": false
+            }
+           },
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "c0ffee00-0000-4000-8000-000000000002",
+             "name": "Online",
+             "description": "",
+             "filterCondition": "Any",
+             "filters": [
+              {
+               "checkOn": "Incoming Request",
+               "filterType": "Recieved In Minutes",
+               "value": 1
+              }
+             ],
+             "incidents": [],
+             "alerts": [],
+             "changeMonitorStatus": true,
+             "monitorStatusId": {
+              "_type": "ObjectID",
+              "value": "c0ffee00-0000-4000-8000-0000000000bb"
+             },
+             "createIncidents": false,
+             "createAlerts": false
+            }
+           }
+          ]
+         }
+        }
+       }
+      }
+     ],
+     "defaultMonitorStatusId": {
+      "_type": "ObjectID",
+      "value": "c0ffee00-0000-4000-8000-0000000000bb"
+     }
+    }
+   },
+   "data": {
+    "projectId": {
+     "_type": "ObjectID",
+     "value": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4"
+    },
+    "monitorId": {
+     "_type": "ObjectID",
+     "value": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c5"
+    },
+    "incomingRequestReceivedAt": "2026-12-13T11:59:30.000Z",
+    "checkedAt": "2026-12-13T12:00:00.000Z",
+    "onlyCheckForIncomingRequestReceivedAt": false,
+    "requestBody": {
+     "status": "down"
+    },
+    "requestHeaders": {
+     "Content-Type": "application/json",
+     "X-Custom": "Value"
+    },
+    "requestMethod": "POST"
+   },
+   "result": {
+    "criteriaMetId": "c0ffee00-0000-4000-8000-000000000002",
+    "rootCause": "\n**Created because the following criteria was met**:\n\n**Criteria Name**: Online\n\n**Filter Conditions Met**: Incoming request / heartbeat received in 1 minutes. It was received 0 minutes ago.\n"
+   }
+  },
+  {
+   "steps": "withBody",
+   "request": "fresh",
+   "monitorSteps": {
+    "_type": "MonitorSteps",
+    "value": {
+     "monitorStepsInstanceArray": [
+      {
+       "_type": "MonitorStep",
+       "value": {
+        "id": "5a090000-0000-4000-8000-000000000001",
+        "monitorCriteria": {
+         "_type": "MonitorCriteria",
+         "value": {
+          "monitorCriteriaInstanceArray": [
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "c0ffee00-0000-4000-8000-000000000003",
+             "name": "Body says down",
+             "description": "",
+             "filterCondition": "All",
+             "filters": [
+              {
+               "checkOn": "Request Body",
+               "filterType": "Contains",
+               "value": "down"
+              },
+              {
+               "checkOn": "Request Header",
+               "filterType": "Contains",
+               "value": "content-type"
+              }
+             ],
+             "incidents": [],
+             "alerts": [],
+             "changeMonitorStatus": true,
+             "monitorStatusId": {
+              "_type": "ObjectID",
+              "value": "c0ffee00-0000-4000-8000-0000000000aa"
+             },
+             "createIncidents": false,
+             "createAlerts": false
+            }
+           },
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "c0ffee00-0000-4000-8000-000000000001",
+             "name": "Offline",
+             "description": "",
+             "filterCondition": "Any",
+             "filters": [
+              {
+               "checkOn": "Incoming Request",
+               "filterType": "Not Recieved In Minutes",
+               "value": 1
+              }
+             ],
+             "incidents": [],
+             "alerts": [],
+             "changeMonitorStatus": true,
+             "monitorStatusId": {
+              "_type": "ObjectID",
+              "value": "c0ffee00-0000-4000-8000-0000000000aa"
+             },
+             "createIncidents": true,
+             "createAlerts": false
+            }
+           },
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "c0ffee00-0000-4000-8000-000000000002",
+             "name": "Online",
+             "description": "",
+             "filterCondition": "Any",
+             "filters": [
+              {
+               "checkOn": "Incoming Request",
+               "filterType": "Recieved In Minutes",
+               "value": 1
+              }
+             ],
+             "incidents": [],
+             "alerts": [],
+             "changeMonitorStatus": true,
+             "monitorStatusId": {
+              "_type": "ObjectID",
+              "value": "c0ffee00-0000-4000-8000-0000000000bb"
+             },
+             "createIncidents": false,
+             "createAlerts": false
+            }
+           }
+          ]
+         }
+        }
+       }
+      }
+     ],
+     "defaultMonitorStatusId": {
+      "_type": "ObjectID",
+      "value": "c0ffee00-0000-4000-8000-0000000000bb"
+     }
+    }
+   },
+   "data": {
+    "projectId": {
+     "_type": "ObjectID",
+     "value": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4"
+    },
+    "monitorId": {
+     "_type": "ObjectID",
+     "value": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c5"
+    },
+    "incomingRequestReceivedAt": "2026-12-13T11:59:30.000Z",
+    "checkedAt": "2026-12-13T12:00:00.000Z",
+    "onlyCheckForIncomingRequestReceivedAt": false,
+    "requestBody": {
+     "status": "ok",
+     "n": 1
+    },
+    "requestHeaders": {
+     "Content-Type": "application/json",
+     "X-Custom": "Value"
+    },
+    "requestMethod": "POST"
+   },
+   "result": {
+    "criteriaMetId": "c0ffee00-0000-4000-8000-000000000002",
+    "rootCause": "\n**Created because the following criteria was met**:\n\n**Criteria Name**: Online\n\n**Filter Conditions Met**: Incoming request / heartbeat received in 1 minutes. It was received 0 minutes ago.\n"
+   }
+  },
+  {
+   "steps": "withBody",
+   "request": "stale",
+   "monitorSteps": {
+    "_type": "MonitorSteps",
+    "value": {
+     "monitorStepsInstanceArray": [
+      {
+       "_type": "MonitorStep",
+       "value": {
+        "id": "5a090000-0000-4000-8000-000000000001",
+        "monitorCriteria": {
+         "_type": "MonitorCriteria",
+         "value": {
+          "monitorCriteriaInstanceArray": [
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "c0ffee00-0000-4000-8000-000000000003",
+             "name": "Body says down",
+             "description": "",
+             "filterCondition": "All",
+             "filters": [
+              {
+               "checkOn": "Request Body",
+               "filterType": "Contains",
+               "value": "down"
+              },
+              {
+               "checkOn": "Request Header",
+               "filterType": "Contains",
+               "value": "content-type"
+              }
+             ],
+             "incidents": [],
+             "alerts": [],
+             "changeMonitorStatus": true,
+             "monitorStatusId": {
+              "_type": "ObjectID",
+              "value": "c0ffee00-0000-4000-8000-0000000000aa"
+             },
+             "createIncidents": false,
+             "createAlerts": false
+            }
+           },
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "c0ffee00-0000-4000-8000-000000000001",
+             "name": "Offline",
+             "description": "",
+             "filterCondition": "Any",
+             "filters": [
+              {
+               "checkOn": "Incoming Request",
+               "filterType": "Not Recieved In Minutes",
+               "value": 1
+              }
+             ],
+             "incidents": [],
+             "alerts": [],
+             "changeMonitorStatus": true,
+             "monitorStatusId": {
+              "_type": "ObjectID",
+              "value": "c0ffee00-0000-4000-8000-0000000000aa"
+             },
+             "createIncidents": true,
+             "createAlerts": false
+            }
+           },
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "c0ffee00-0000-4000-8000-000000000002",
+             "name": "Online",
+             "description": "",
+             "filterCondition": "Any",
+             "filters": [
+              {
+               "checkOn": "Incoming Request",
+               "filterType": "Recieved In Minutes",
+               "value": 1
+              }
+             ],
+             "incidents": [],
+             "alerts": [],
+             "changeMonitorStatus": true,
+             "monitorStatusId": {
+              "_type": "ObjectID",
+              "value": "c0ffee00-0000-4000-8000-0000000000bb"
+             },
+             "createIncidents": false,
+             "createAlerts": false
+            }
+           }
+          ]
+         }
+        }
+       }
+      }
+     ],
+     "defaultMonitorStatusId": {
+      "_type": "ObjectID",
+      "value": "c0ffee00-0000-4000-8000-0000000000bb"
+     }
+    }
+   },
+   "data": {
+    "projectId": {
+     "_type": "ObjectID",
+     "value": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4"
+    },
+    "monitorId": {
+     "_type": "ObjectID",
+     "value": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c5"
+    },
+    "incomingRequestReceivedAt": "2026-12-13T11:57:30.000Z",
+    "checkedAt": "2026-12-13T12:00:00.000Z",
+    "onlyCheckForIncomingRequestReceivedAt": false,
+    "requestBody": "plain text OK",
+    "requestHeaders": {},
+    "requestMethod": "GET"
+   },
+   "result": {
+    "criteriaMetId": "c0ffee00-0000-4000-8000-000000000001",
+    "rootCause": "\n**Created because the following criteria was met**:\n\n**Criteria Name**: Offline\n\n**Filter Conditions Met**: Incoming request / heartbeat not received in 1 minutes. It was received 2 minutes ago.\n"
+   }
+  },
+  {
+   "steps": "withBody",
+   "request": "staleOnlyCheck",
+   "monitorSteps": {
+    "_type": "MonitorSteps",
+    "value": {
+     "monitorStepsInstanceArray": [
+      {
+       "_type": "MonitorStep",
+       "value": {
+        "id": "5a090000-0000-4000-8000-000000000001",
+        "monitorCriteria": {
+         "_type": "MonitorCriteria",
+         "value": {
+          "monitorCriteriaInstanceArray": [
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "c0ffee00-0000-4000-8000-000000000003",
+             "name": "Body says down",
+             "description": "",
+             "filterCondition": "All",
+             "filters": [
+              {
+               "checkOn": "Request Body",
+               "filterType": "Contains",
+               "value": "down"
+              },
+              {
+               "checkOn": "Request Header",
+               "filterType": "Contains",
+               "value": "content-type"
+              }
+             ],
+             "incidents": [],
+             "alerts": [],
+             "changeMonitorStatus": true,
+             "monitorStatusId": {
+              "_type": "ObjectID",
+              "value": "c0ffee00-0000-4000-8000-0000000000aa"
+             },
+             "createIncidents": false,
+             "createAlerts": false
+            }
+           },
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "c0ffee00-0000-4000-8000-000000000001",
+             "name": "Offline",
+             "description": "",
+             "filterCondition": "Any",
+             "filters": [
+              {
+               "checkOn": "Incoming Request",
+               "filterType": "Not Recieved In Minutes",
+               "value": 1
+              }
+             ],
+             "incidents": [],
+             "alerts": [],
+             "changeMonitorStatus": true,
+             "monitorStatusId": {
+              "_type": "ObjectID",
+              "value": "c0ffee00-0000-4000-8000-0000000000aa"
+             },
+             "createIncidents": true,
+             "createAlerts": false
+            }
+           },
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "c0ffee00-0000-4000-8000-000000000002",
+             "name": "Online",
+             "description": "",
+             "filterCondition": "Any",
+             "filters": [
+              {
+               "checkOn": "Incoming Request",
+               "filterType": "Recieved In Minutes",
+               "value": 1
+              }
+             ],
+             "incidents": [],
+             "alerts": [],
+             "changeMonitorStatus": true,
+             "monitorStatusId": {
+              "_type": "ObjectID",
+              "value": "c0ffee00-0000-4000-8000-0000000000bb"
+             },
+             "createIncidents": false,
+             "createAlerts": false
+            }
+           }
+          ]
+         }
+        }
+       }
+      }
+     ],
+     "defaultMonitorStatusId": {
+      "_type": "ObjectID",
+      "value": "c0ffee00-0000-4000-8000-0000000000bb"
+     }
+    }
+   },
+   "data": {
+    "projectId": {
+     "_type": "ObjectID",
+     "value": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4"
+    },
+    "monitorId": {
+     "_type": "ObjectID",
+     "value": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c5"
+    },
+    "incomingRequestReceivedAt": "2026-12-13T11:57:30.000Z",
+    "checkedAt": "2026-12-13T12:00:00.000Z",
+    "onlyCheckForIncomingRequestReceivedAt": true,
+    "requestBody": "plain text OK",
+    "requestHeaders": {},
+    "requestMethod": "GET"
+   },
+   "result": {
+    "criteriaMetId": "c0ffee00-0000-4000-8000-000000000001",
+    "rootCause": "\n**Created because the following criteria was met**:\n\n**Criteria Name**: Offline\n\n**Filter Conditions Met**: Incoming request / heartbeat not received in 1 minutes. It was received 2 minutes ago.\n"
+   }
+  },
+  {
+   "steps": "withBody",
+   "request": "down",
+   "monitorSteps": {
+    "_type": "MonitorSteps",
+    "value": {
+     "monitorStepsInstanceArray": [
+      {
+       "_type": "MonitorStep",
+       "value": {
+        "id": "5a090000-0000-4000-8000-000000000001",
+        "monitorCriteria": {
+         "_type": "MonitorCriteria",
+         "value": {
+          "monitorCriteriaInstanceArray": [
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "c0ffee00-0000-4000-8000-000000000003",
+             "name": "Body says down",
+             "description": "",
+             "filterCondition": "All",
+             "filters": [
+              {
+               "checkOn": "Request Body",
+               "filterType": "Contains",
+               "value": "down"
+              },
+              {
+               "checkOn": "Request Header",
+               "filterType": "Contains",
+               "value": "content-type"
+              }
+             ],
+             "incidents": [],
+             "alerts": [],
+             "changeMonitorStatus": true,
+             "monitorStatusId": {
+              "_type": "ObjectID",
+              "value": "c0ffee00-0000-4000-8000-0000000000aa"
+             },
+             "createIncidents": false,
+             "createAlerts": false
+            }
+           },
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "c0ffee00-0000-4000-8000-000000000001",
+             "name": "Offline",
+             "description": "",
+             "filterCondition": "Any",
+             "filters": [
+              {
+               "checkOn": "Incoming Request",
+               "filterType": "Not Recieved In Minutes",
+               "value": 1
+              }
+             ],
+             "incidents": [],
+             "alerts": [],
+             "changeMonitorStatus": true,
+             "monitorStatusId": {
+              "_type": "ObjectID",
+              "value": "c0ffee00-0000-4000-8000-0000000000aa"
+             },
+             "createIncidents": true,
+             "createAlerts": false
+            }
+           },
+           {
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+             "id": "c0ffee00-0000-4000-8000-000000000002",
+             "name": "Online",
+             "description": "",
+             "filterCondition": "Any",
+             "filters": [
+              {
+               "checkOn": "Incoming Request",
+               "filterType": "Recieved In Minutes",
+               "value": 1
+              }
+             ],
+             "incidents": [],
+             "alerts": [],
+             "changeMonitorStatus": true,
+             "monitorStatusId": {
+              "_type": "ObjectID",
+              "value": "c0ffee00-0000-4000-8000-0000000000bb"
+             },
+             "createIncidents": false,
+             "createAlerts": false
+            }
+           }
+          ]
+         }
+        }
+       }
+      }
+     ],
+     "defaultMonitorStatusId": {
+      "_type": "ObjectID",
+      "value": "c0ffee00-0000-4000-8000-0000000000bb"
+     }
+    }
+   },
+   "data": {
+    "projectId": {
+     "_type": "ObjectID",
+     "value": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4"
+    },
+    "monitorId": {
+     "_type": "ObjectID",
+     "value": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c5"
+    },
+    "incomingRequestReceivedAt": "2026-12-13T11:59:30.000Z",
+    "checkedAt": "2026-12-13T12:00:00.000Z",
+    "onlyCheckForIncomingRequestReceivedAt": false,
+    "requestBody": {
+     "status": "down"
+    },
+    "requestHeaders": {
+     "Content-Type": "application/json",
+     "X-Custom": "Value"
+    },
+    "requestMethod": "POST"
+   },
+   "result": {
+    "criteriaMetId": "c0ffee00-0000-4000-8000-000000000003",
+    "rootCause": "\n**Created because the following criteria was met**:\n\n**Criteria Name**: Body says down\n\n**Filter Conditions Met**: All filters met.\n- Request body contains down.\n- Request header contains content-type.\n"
+   }
+  }
+ ],
+ "moreFilters": [
+  {
+   "name": "receivedTrue",
+   "request": "fresh",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Recieved In Minutes",
+    "value": true
+   },
+   "finding": null
+  },
+  {
+   "name": "receivedObject",
+   "request": "fresh",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Recieved In Minutes",
+    "value": {
+     "minutes": 1
+    }
+   },
+   "finding": null
+  },
+  {
+   "name": "notReceivedList",
+   "request": "fresh",
+   "criteriaFilter": {
+    "checkOn": "Incoming Request",
+    "filterType": "Not Recieved In Minutes",
+    "value": [
+     5
+    ]
+   },
+   "finding": null
+  },
+  {
+   "name": "numberBody",
+   "request": "fresh",
+   "criteriaFilter": {
+    "checkOn": "Request Body",
+    "filterType": "Contains",
+    "value": "5"
+   },
+   "requestBody": 5,
+   "error": "body.includes is not a function"
+  },
+  {
+   "name": "trueBody",
+   "request": "fresh",
+   "criteriaFilter": {
+    "checkOn": "Request Body",
+    "filterType": "Not Contains",
+    "value": "x"
+   },
+   "requestBody": true,
+   "error": "body.includes is not a function"
+  },
+  {
+   "name": "falseBody",
+   "request": "fresh",
+   "criteriaFilter": {
+    "checkOn": "Request Body",
+    "filterType": "Not Contains",
+    "value": "x"
+   },
+   "requestBody": false,
+   "finding": "Request body does not contain x."
+  }
+ ]
+}

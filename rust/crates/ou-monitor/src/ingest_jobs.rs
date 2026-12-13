@@ -11,6 +11,7 @@
 //! before the second and ten before the third).
 
 use crate::evaluator::{Evaluation, EvaluationError, PgMonitorEvaluator};
+use crate::json::is_uuid;
 use crate::url_in_text::write_probe_response;
 use async_trait::async_trait;
 use chrono::Utc;
@@ -25,6 +26,9 @@ use std::sync::Arc;
 pub mod jobs {
     /// A probe's check of a monitor (`{"probeId", "probeMonitorResponse"}`).
     pub const PROBE_INGEST: &str = "probe-ingest";
+    /// A request for an Incoming Request monitor
+    /// (`IncomingRequestIngestJobData`, [`crate::incoming_request`]).
+    pub const INCOMING_REQUEST_INGEST: &str = "incoming-request-ingest";
 }
 
 /// The queue monitor reports wait in (Node's `QueueName.MonitorIngest`).
@@ -172,14 +176,6 @@ fn read_named_probe(value: Option<&Value>) -> NamedProbe {
         }
         Some(_) => NamedProbe::Unreadable,
     }
-}
-
-fn is_uuid(id: &str) -> bool {
-    let groups: Vec<&str> = id.split('-').collect();
-    groups.iter().map(|group| group.len()).eq([8, 4, 4, 4, 12])
-        && groups
-            .iter()
-            .all(|group| group.chars().all(|character| character.is_ascii_hexdigit()))
 }
 
 /// The probe that sent a queued report, as the route wrote it down: the probe

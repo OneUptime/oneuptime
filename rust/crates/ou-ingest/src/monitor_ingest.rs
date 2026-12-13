@@ -15,11 +15,12 @@ use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use chrono::Utc;
+use chrono::{SecondsFormat, Utc};
 use ou_http_kit::{
     verify_sha256_signature, verify_slack_signature, verify_timestamped_v1, CLUSTER_KEY_HEADER,
 };
 use ou_jobs::EnqueueJob;
+use ou_monitor::ingest_jobs::{ingest_job, jobs};
 use ou_security::ClientIpResolver;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -430,6 +431,19 @@ pub enum VerificationProvider {
     CloudEvents,
 }
 
+impl VerificationProvider {
+    /// The provider as Node names it (`WebhookVerificationProvider`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::AzureEventGrid => "Azure Event Grid",
+            Self::Slack => "Slack",
+            Self::MicrosoftGraph => "Microsoft Graph",
+            Self::Okta => "Okta",
+            Self::CloudEvents => "CloudEvents",
+        }
+    }
+}
+
 /// Response payload & headers for a recognized webhook verification handshake.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerificationAnswer {
@@ -761,20 +775,23 @@ async fn handle_incoming_request(
         // A signature is checked only when no presented secret matched, so
         // the secret it was made with is never among them already.
         all_hashes.extend(signed_secret_hash.clone());
-        let mut job = EnqueueJob::new(
-            "incoming-request-ingest",
-            json!({
-                "secretKey": trimmed_key,
-                "requestMethod": method.as_str(),
-                "requestHeaders": sanitized.safe_headers,
-                "requestBody": parsed_body,
-                "presentedSecretHashes": all_hashes,
-                "receivedAt": Utc::now().to_rfc3339(),
-            }),
-        );
-        if monitor_policy.as_ref().is_some_and(|p| p.coalesce_pending) {
-            job.idempotency_key = Some(format!("incoming-coalesce:{trimmed_key}"));
+        // On MonitorIngest, in Node's fields (`IncomingRequestIngestJobData`),
+        // for ou-monitor's IncomingRequestJob. Each request is a job of its
+        // own, as Node queues them with coalescing off: a job waiting under
+        // an idempotency key keeps the oldest request and drops the newer
+        // ones, where Node's coalescing keeps the newest.
+        let mut data = json!({
+            "secretKey": trimmed_key,
+            "requestHeaders": sanitized.safe_headers,
+            "requestBody": parsed_body,
+            "requestMethod": method.as_str(),
+            "ingestionTimestamp": Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
+            "presentedSecretHashes": all_hashes,
+        });
+        if let Some(answer) = &verification {
+            data["answeredVerification"] = json!(answer.provider.as_str());
         }
+        let job = ingest_job(jobs::INCOMING_REQUEST_INGEST, data);
 
         if state.job_enqueuer.enqueue(&job).await.is_err() {
             return json_error_with_retry_after(

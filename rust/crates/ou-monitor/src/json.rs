@@ -30,6 +30,16 @@ pub fn object_id(value: Option<&Value>) -> Option<String> {
     }
 }
 
+/// Whether `text` is an id as `ObjectID.isValidUUID` reads one: five groups
+/// of 8, 4, 4, 4 and 12 hex digits, in either case.
+pub fn is_uuid(text: &str) -> bool {
+    let groups: Vec<&str> = text.split('-').collect();
+    groups.len() == 5
+        && groups.iter().zip([8, 4, 4, 4, 12]).all(|(group, length)| {
+            group.len() == length && group.bytes().all(|b| b.is_ascii_hexdigit())
+        })
+}
+
 /// `String(value).trim().toLowerCase()` of an id, or `None` when that is empty
 /// (`MonitorStepRetryHints.idOf`).
 pub fn id_of(value: Option<&Value>) -> Option<String> {

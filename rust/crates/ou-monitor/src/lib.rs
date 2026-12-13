@@ -19,8 +19,12 @@
 pub mod claimed_monitor;
 pub mod criteria;
 pub mod evaluator;
+pub mod incoming_jobs;
+pub mod incoming_request;
+pub mod incoming_secrets;
 pub mod ingest_jobs;
 pub mod json;
+pub mod monitor_keys;
 pub mod probe_store;
 pub mod record_text;
 pub mod records;

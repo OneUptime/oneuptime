@@ -1018,7 +1018,7 @@ impl From<JobError> for JobEnqueueError {
 /// on its MonitorIngest queue, whose backlog the ingest's
 /// `/metrics/queue-size` answers. The Worker, Workflow and other queues are
 /// another tier's, counted by its own endpoint, as Node counts them.
-pub const INGEST_JOB_QUEUES: [&str; 26] = [
+pub const INGEST_JOB_QUEUES: [&str; 25] = [
     "MonitorIngest",
     "probe-offline-report",
     "probe-snmp-trap",
@@ -1044,7 +1044,6 @@ pub const INGEST_JOB_QUEUES: [&str; 26] = [
     "probe-openstack-test",
     "incoming-email",
     "server-monitor-ingest",
-    "incoming-request-ingest",
 ];
 
 /// Pluggable job enqueuer for probe, server-monitor, incoming-request, and async ingest jobs.
