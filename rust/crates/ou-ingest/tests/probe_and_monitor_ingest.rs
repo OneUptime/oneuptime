@@ -462,6 +462,26 @@ async fn probe_all_19_route_groups_queue_503_and_incoming_email() -> TestResult 
     .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(serde_json::from_slice::<Value>(&b)?["ingested"], 2);
+    // A probe's checks go to the worker's MonitorIngest queue, as the job
+    // ou-monitor runs, tried as often as Node's MonitorIngest queue tries one.
+    let checks: Vec<ou_jobs::EnqueueJob> = jobs
+        .snapshot()
+        .into_iter()
+        .filter(|job| job.queue == "MonitorIngest")
+        .collect();
+    assert_eq!(checks.len(), 3);
+    for job in &checks {
+        assert_eq!(job.payload["jobName"], "probe-ingest");
+        assert_eq!(job.payload["isScheduledRun"], false);
+        assert!(job.payload["dueAt"].is_string());
+        assert_eq!(job.payload["data"]["probeId"], "probe-1");
+        assert!(job.payload["data"]["probeMonitorResponse"].is_object());
+        assert_eq!(job.max_attempts, 3);
+    }
+    assert!(jobs
+        .snapshot()
+        .iter()
+        .all(|job| job.queue != "probe-ingest"));
 
     // > 200 items rejected with 400
     let too_many: Vec<Value> = (0..201).map(|i| json!({"i": i})).collect();
@@ -2257,7 +2277,7 @@ async fn probe_queue_size_is_the_queue_backlog_and_503_when_it_cannot_be_read() 
     // The stand-in for Node's count of the probe's overdue monitors.
     let (state, jobs, _buf) = ProbeIngestState::in_memory();
     edge_probe(&state);
-    let job = ou_jobs::EnqueueJob::new("probe-ingest", json!({}));
+    let job = ou_jobs::EnqueueJob::new("MonitorIngest", json!({}));
     ou_ingest::auth::JobEnqueuer::enqueue(jobs.as_ref(), &job).await?;
     let app = probe_ingest::router(state);
     let (status, _, answer) = send(&app, probe_post("/metrics/queue-size", json!({}))?).await?;

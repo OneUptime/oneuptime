@@ -531,7 +531,7 @@ async fn auth_store_shedding_dedup_job_queue_and_buffer() -> TestResult {
 
     // MemoryJobEnqueuer idempotency + failure toggle; only the ingest
     // queues are its backlog.
-    let mut job = EnqueueJob::new("probe-ingest", json!({"x": 1}));
+    let mut job = EnqueueJob::new("MonitorIngest", json!({"x": 1}));
     job.idempotency_key = Some("idem-1".to_string());
     assert_eq!(jobs.enqueue(&job).await?, Some(1));
     assert_eq!(jobs.enqueue(&job).await?, None);

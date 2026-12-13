@@ -1,0 +1,394 @@
+{
+ "sender": "6A0F1C2E-3D4A-4B5C-8D6E-7F8091A2B3C4",
+ "written": [
+  {
+   "response": {
+    "failureCause": "Request failed to https://api.example.com/v1?key=abc123"
+   },
+   "written": {
+    "failureCause": "Request failed to https://api.example.com"
+   }
+  },
+  {
+   "response": {
+    "failureCause": "Request failed to https://who@api.example.com:8443/hook/abc."
+   },
+   "written": {
+    "failureCause": "Request failed to https://api.example.com:8443."
+   }
+  },
+  {
+   "response": {
+    "failureCause": "See (https://example.com/a(b)c) and [https://[2001:db8::1]:8080/x]."
+   },
+   "written": {
+    "failureCause": "See (https://example.com) and [https://[2001:db8::1]:8080]."
+   }
+  },
+  {
+   "response": {
+    "failureCause": "Timed out: HTTP://EXAMPLE.COM:80/path, then http://10.0.0.5:8080/x?y=1;"
+   },
+   "written": {
+    "failureCause": "Timed out: http://example.com, then http://10.0.0.5:8080;"
+   }
+  },
+  {
+   "response": {
+    "failureCause": "quoted 'https://example.com/x' and \"http://example.com/y\" and <https://example.com/z> `http://a.b/c`"
+   },
+   "written": {
+    "failureCause": "quoted 'https://example.com' and \"http://example.com\" and <https://example.com> `http://a.b`"
+   }
+  },
+  {
+   "response": {
+    "failureCause": "word-joined xhttps://example.com/no and _http://example.com/no2 and 9https://e.com/3"
+   },
+   "written": {
+    "failureCause": "word-joined xhttps://example.com/no and _http://example.com/no2 and 9https://e.com/3"
+   }
+  },
+  {
+   "response": {
+    "failureCause": "bad http://exa mple and http:// and https://[::1 and http://a.com:99999/x and http://user@/x"
+   },
+   "written": {
+    "failureCause": "bad http://exa mple and http:// and (an address that is not a URL) and (an address that is not a URL) and (an address that is not a URL)"
+   }
+  },
+  {
+   "response": {
+    "failureCause": "idn https://exämple.com/p and pct http://%41.com/q and ipv4 http://1.2.3/x and http://0x7f.1/"
+   },
+   "written": {
+    "failureCause": "idn https://xn--exmple-cua.com and pct http://a.com and ipv4 http://1.2.0.3 and http://127.0.0.1"
+   }
+  },
+  {
+   "response": {
+    "failureCause": "trailing https://example.com/a}} and https://example.com/{x} and https://example.com/a)"
+   },
+   "written": {
+    "failureCause": "trailing https://example.com}} and https://example.com and https://example.com)"
+   }
+  },
+  {
+   "response": {
+    "failureCause": "unicode space https://example.com/a b and https://example.com/c d and https://example.com/e﻿z"
+   },
+   "written": {
+    "failureCause": "unicode space https://example.com b and https://example.com d and https://example.com﻿z"
+   }
+  },
+  {
+   "response": {
+    "failureCause": "https://example.com/?q=1&r=2#frag! done? https://example.com/end:"
+   },
+   "written": {
+    "failureCause": "https://example.com! done? https://example.com:"
+   }
+  },
+  {
+   "response": {
+    "failureCause": "httpS://Example.com/x HtTp://x.y/z hxxp://not.a.url https//no.colon"
+   },
+   "written": {
+    "failureCause": "https://example.com http://x.y hxxp://not.a.url https//no.colon"
+   }
+  },
+  {
+   "response": {
+    "failureCause": ""
+   },
+   "written": {
+    "failureCause": ""
+   }
+  },
+  {
+   "response": {
+    "failureCause": "no urls at all"
+   },
+   "written": {
+    "failureCause": "no urls at all"
+   }
+  },
+  {
+   "response": {
+    "failureCause": "ftp://example.com/x and file:///etc/passwd and mailto:a@b.com"
+   },
+   "written": {
+    "failureCause": "ftp://example.com/x and file:///etc/passwd and mailto:a@b.com"
+   }
+  },
+  {
+   "response": {
+    "failureCause": "Request failed to https://h.example.com/s?token=1",
+    "probeAttempts": [
+     {
+      "failureCause": "attempt https://h.example.com/a?k=2",
+      "isOnline": false
+     },
+     {
+      "isOnline": true
+     },
+     {
+      "failureCause": 7
+     },
+     "not an attempt",
+     null
+    ],
+    "requestFailedDetails": {
+     "failedPhase": "Connect",
+     "errorDescription": "Could not connect to https://h.example.com:444/p?k=3.",
+     "rawErrorMessage": "connect ECONNREFUSED https://h.example.com:444/p?k=3",
+     "errorCode": "ECONNREFUSED"
+    },
+    "externalStatusPageResponse": {
+     "failureCause": "Status page https://status.example.com/api?key=4 failed",
+     "probeAttempts": [
+      {
+       "failureCause": "https://status.example.com/x?y=5"
+      }
+     ]
+    },
+    "responseBody": "https://kept.example.com/body?x=6"
+   },
+   "written": {
+    "failureCause": "Request failed to https://h.example.com",
+    "probeAttempts": [
+     {
+      "failureCause": "attempt https://h.example.com",
+      "isOnline": false
+     },
+     {
+      "isOnline": true
+     },
+     {
+      "failureCause": 7
+     },
+     "not an attempt",
+     null
+    ],
+    "requestFailedDetails": {
+     "failedPhase": "Connect",
+     "errorDescription": "Could not connect to https://h.example.com:444.",
+     "rawErrorMessage": "connect ECONNREFUSED https://h.example.com:444",
+     "errorCode": "ECONNREFUSED"
+    },
+    "externalStatusPageResponse": {
+     "failureCause": "Status page https://status.example.com failed",
+     "probeAttempts": [
+      {
+       "failureCause": "https://status.example.com"
+      }
+     ]
+    },
+    "responseBody": "https://kept.example.com/body?x=6"
+   }
+  },
+  {
+   "response": {
+    "probeAttempts": "not a list",
+    "requestFailedDetails": {
+     "errorDescription": 5
+    },
+    "externalStatusPageResponse": null
+   },
+   "written": {
+    "probeAttempts": "not a list",
+    "requestFailedDetails": {
+     "errorDescription": 5
+    },
+    "externalStatusPageResponse": null
+   }
+  },
+  {
+   "response": {
+    "probeAttempts": [],
+    "requestFailedDetails": {},
+    "failureCause": null
+   },
+   "written": {
+    "probeAttempts": [],
+    "requestFailedDetails": {},
+    "failureCause": null
+   }
+  }
+ ],
+ "readSender": [
+  {
+   "value": "__undefined__",
+   "error": "This probe result does not say which probe sent it."
+  },
+  {
+   "value": null,
+   "error": "This probe result does not say which probe sent it."
+  },
+  {
+   "value": "",
+   "error": "This probe result does not say which probe sent it."
+  },
+  {
+   "value": "  ",
+   "error": "This probe result does not say which probe sent it."
+  },
+  {
+   "value": "6A0F1C2E-3D4A-4B5C-8D6E-7F8091A2B3C4",
+   "sender": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4"
+  },
+  {
+   "value": " 6A0F1C2E-3D4A-4B5C-8D6E-7F8091A2B3C4 ",
+   "sender": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4"
+  },
+  {
+   "value": "not-a-uuid",
+   "error": "This probe result does not say which probe sent it."
+  },
+  {
+   "value": "6a0f1c2e3d4a4b5c8d6e7f8091a2b3c4",
+   "error": "This probe result does not say which probe sent it."
+  },
+  {
+   "value": {
+    "_type": "ObjectID",
+    "value": "6A0F1C2E-3D4A-4B5C-8D6E-7F8091A2B3C4"
+   },
+   "sender": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4"
+  },
+  {
+   "value": {
+    "_type": "ObjectID",
+    "value": 5
+   },
+   "error": "This probe result does not say which probe sent it."
+  },
+  {
+   "value": {
+    "_type": "Other",
+    "value": "6A0F1C2E-3D4A-4B5C-8D6E-7F8091A2B3C4"
+   },
+   "error": "This probe result does not say which probe sent it."
+  },
+  {
+   "value": 5,
+   "error": "This probe result does not say which probe sent it."
+  },
+  {
+   "value": true,
+   "error": "This probe result does not say which probe sent it."
+  },
+  {
+   "value": [
+    "6A0F1C2E-3D4A-4B5C-8D6E-7F8091A2B3C4"
+   ],
+   "error": "This probe result does not say which probe sent it."
+  },
+  {
+   "value": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3cz",
+   "error": "This probe result does not say which probe sent it."
+  }
+ ],
+ "bound": [
+  {
+   "probeId": "__undefined__",
+   "bound": {
+    "monitorId": "m",
+    "probeId": {
+     "_type": "ObjectID",
+     "value": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4"
+    }
+   }
+  },
+  {
+   "probeId": null,
+   "bound": {
+    "monitorId": "m",
+    "probeId": {
+     "_type": "ObjectID",
+     "value": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4"
+    }
+   }
+  },
+  {
+   "probeId": "",
+   "bound": {
+    "monitorId": "m",
+    "probeId": {
+     "_type": "ObjectID",
+     "value": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4"
+    }
+   }
+  },
+  {
+   "probeId": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4",
+   "bound": {
+    "monitorId": "m",
+    "probeId": {
+     "_type": "ObjectID",
+     "value": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4"
+    }
+   }
+  },
+  {
+   "probeId": "6A0F1C2E-3D4A-4B5C-8D6E-7F8091A2B3C4",
+   "bound": {
+    "monitorId": "m",
+    "probeId": {
+     "_type": "ObjectID",
+     "value": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4"
+    }
+   }
+  },
+  {
+   "probeId": "  6A0F1C2E-3D4A-4B5C-8D6E-7F8091A2B3C4",
+   "bound": {
+    "monitorId": "m",
+    "probeId": {
+     "_type": "ObjectID",
+     "value": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4"
+    }
+   }
+  },
+  {
+   "probeId": "11111111-2222-4333-8444-555555555555",
+   "error": "A probe can only report its own results. This result names a different probe."
+  },
+  {
+   "probeId": {
+    "_type": "ObjectID",
+    "value": "6A0F1C2E-3D4A-4B5C-8D6E-7F8091A2B3C4"
+   },
+   "bound": {
+    "monitorId": "m",
+    "probeId": {
+     "_type": "ObjectID",
+     "value": "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4"
+    }
+   }
+  },
+  {
+   "probeId": {
+    "_type": "ObjectID",
+    "value": "11111111-2222-4333-8444-555555555555"
+   },
+   "error": "A probe can only report its own results. This result names a different probe."
+  },
+  {
+   "probeId": {
+    "_type": "ObjectID"
+   },
+   "error": "A probe can only report its own results. This result names a different probe."
+  },
+  {
+   "probeId": 7,
+   "error": "A probe can only report its own results. This result names a different probe."
+  },
+  {
+   "probeId": {
+    "value": "6A0F1C2E-3D4A-4B5C-8D6E-7F8091A2B3C4"
+   },
+   "error": "A probe can only report its own results. This result names a different probe."
+  }
+ ]
+}

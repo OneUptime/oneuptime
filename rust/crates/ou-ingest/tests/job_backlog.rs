@@ -37,23 +37,23 @@ async fn the_backlog_is_the_ingest_jobs_still_waiting_for_a_worker() -> TestResu
     assert_eq!(enqueuer.backlog_size().await?, 0);
 
     for n in 0..5 {
-        let job = EnqueueJob::new("probe-ingest", json!({ "n": n }));
+        let job = EnqueueJob::new("MonitorIngest", json!({ "n": n }));
         enqueuer.enqueue(&job).await?;
     }
     // One a worker holds: capacity being served, not demand.
     queue
-        .claim_next("probe-ingest", "worker-a", Duration::from_secs(60))
+        .claim_next("MonitorIngest", "worker-a", Duration::from_secs(60))
         .await?
         .ok_or("a job to hold")?;
     // One done.
     let done = queue
-        .claim_next("probe-ingest", "worker-b", Duration::from_secs(60))
+        .claim_next("MonitorIngest", "worker-b", Duration::from_secs(60))
         .await?
         .ok_or("a job to finish")?;
     assert!(queue.ack(done.id, "worker-b").await?);
     // One failed, waiting out its backoff: delayed, still to be done.
     let failed = queue
-        .claim_next("probe-ingest", "worker-c", Duration::from_secs(60))
+        .claim_next("MonitorIngest", "worker-c", Duration::from_secs(60))
         .await?
         .ok_or("a job to fail")?;
     queue

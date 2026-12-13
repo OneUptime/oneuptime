@@ -8,11 +8,22 @@
 //! - [`claimed_monitor`]: a claimed monitor as its probe gets it
 //!   (`ClaimedMonitor`), with [`retry_hints`] (`MonitorStepRetryHints`).
 //! - [`schedule`]: when a monitor is next due (`monitoringInterval`).
+//! - [`ingest_jobs`]: the monitor reports ou-ingest queues, taken off the
+//!   queue and applied (`ProcessProbeIngest`), with [`url_in_text`]
+//!   (`MonitorUrlInText`).
+//! - [`evaluator`]: a check applied to its monitor (`MonitorResource`): its
+//!   status, and the incidents and alerts its criteria open and resolve
+//!   ([`records`]: `MonitorIncident`, `MonitorAlert`), titled from the
+//!   criteria's templates ([`record_text`]: `MonitorRecordText`).
 
 pub mod claimed_monitor;
 pub mod criteria;
 pub mod evaluator;
+pub mod ingest_jobs;
 pub mod json;
 pub mod probe_store;
+pub mod record_text;
+pub mod records;
 pub mod retry_hints;
 pub mod schedule;
+pub mod url_in_text;

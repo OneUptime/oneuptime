@@ -105,10 +105,7 @@ fn text_of<'a>(map: &'a Map<String, Value>, key: &str) -> &'a str {
 
 /// A JS number as `String(n)` writes it, for the values checks carry.
 pub fn js_number(value: f64) -> String {
-    if value.is_finite() && value.fract() == 0.0 && value.abs() < 1e21 {
-        return format!("{value:.0}");
-    }
-    value.to_string()
+    crate::json::js_number_text(value)
 }
 
 /// A threshold read as `CompareCriteria.convertToNumber` reads it: text
