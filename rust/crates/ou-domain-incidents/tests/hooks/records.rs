@@ -1,0 +1,1024 @@
+//! Incidents' and alerts' own records and their state timelines: a create starts the record in
+//! its project's state, numbered among its records, with the first row of its timeline, and
+//! each row its timeline gains moves it on, as Node's services do.
+
+use crate::common::{member, row, service, service_with, TestResult, PROJECT, USER_A, USER_B};
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use ou_db_pg::metadata::find_table;
+use ou_db_pg::{
+    CreateBy, DbError, HookContext, InteractionProps, ModelHooks, OnCreate, PgHookRegistry, PgRow,
+    PgService, PgServiceConfig, PlanType, SqlxPgExecutor, UserPermission,
+    UserTenantAccessPermission,
+};
+use ou_domain_incidents::hooks::{
+    register_model_hooks, IncidentsHookDeps, MISSING_ON_CALL_POLICY_MESSAGE, NO_POSTGRES_MESSAGE,
+};
+use serde_json::{json, Value};
+use sqlx::PgPool;
+use std::sync::Arc;
+
+const ELSEWHERE: &str = "c0c0c0c0-0000-4000-8000-000000000001";
+const CREATED: &str = "c1c1c1c1-0001-4000-8000-000000000001";
+const INVESTIGATING: &str = "c1c1c1c1-0002-4000-8000-000000000002";
+const ACKNOWLEDGED: &str = "c1c1c1c1-0003-4000-8000-000000000003";
+const RESOLVED: &str = "c1c1c1c1-0004-4000-8000-000000000004";
+const ELSEWHERE_STATE: &str = "c1c1c1c1-0005-4000-8000-000000000005";
+const ALERT_CREATED: &str = "c2c2c2c2-0001-4000-8000-000000000001";
+const ALERT_ACKNOWLEDGED: &str = "c2c2c2c2-0002-4000-8000-000000000002";
+const SEVERITY: &str = "c3c3c3c3-0001-4000-8000-000000000001";
+const ELSEWHERE_SEVERITY: &str = "c3c3c3c3-0002-4000-8000-000000000002";
+const ALERT_SEVERITY: &str = "c3c3c3c3-0003-4000-8000-000000000003";
+const ELSEWHERE_ALERT_SEVERITY: &str = "c3c3c3c3-0004-4000-8000-000000000004";
+const NOT_STARTED: &str = "c4c4c4c4-0001-4000-8000-000000000001";
+const DRAFT: &str = "c4c4c4c4-0002-4000-8000-000000000002";
+const COMPLETED: &str = "c4c4c4c4-0003-4000-8000-000000000003";
+const ROLE: &str = "c5c5c5c5-0001-4000-8000-000000000001";
+const ELSEWHERE_ROLE: &str = "c5c5c5c5-0002-4000-8000-000000000002";
+const TEAM: &str = "c6c6c6c6-0001-4000-8000-000000000001";
+const ELSEWHERE_TEAM: &str = "c6c6c6c6-0002-4000-8000-000000000002";
+const POLICY: &str = "c7c7c7c7-0001-4000-8000-000000000001";
+const LABEL: &str = "c8c8c8c8-0001-4000-8000-000000000001";
+const TEMPLATE: &str = "c9c9c9c9-0001-4000-8000-000000000001";
+const ODD_TEMPLATE: &str = "c9c9c9c9-0002-4000-8000-000000000002";
+const MISSING_TEMPLATE: &str = "c9c9c9c9-0003-4000-8000-000000000003";
+const STATUS_PAGE: &str = "cacacaca-0001-4000-8000-000000000001";
+const EPISODE: &str = "cbcbcbcb-0001-4000-8000-000000000001";
+
+/// The project's incident and alert states, severities, postmortem statuses, people, teams,
+/// roles, an on-call policy, a label, templates, a status page and an episode; and another
+/// project, with a severity, a role and a team of its own, and no created state.
+async fn seed(pool: &PgPool) -> Result<(), sqlx::Error> {
+    let statements = [
+        format!(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ('{ELSEWHERE}', 1, 'Elsewhere', 'elsewhere')"#
+        ),
+        format!(
+            r#"UPDATE "Project" SET "incidentNumberPrefix" = 'INC-', "incidentNumbersStartAt" = 40 WHERE "_id" = '{PROJECT}'"#
+        ),
+        format!(
+            r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order", "isCreatedState", "isAcknowledgedState", "isResolvedState") VALUES
+                ('{CREATED}', 1, '{PROJECT}', 'Identified', 'identified', '#FF0000', 1, true, false, false),
+                ('{INVESTIGATING}', 1, '{PROJECT}', 'Investigating', 'investigating', '#FF8800', 2, false, false, false),
+                ('{ACKNOWLEDGED}', 1, '{PROJECT}', 'Acknowledged', 'acknowledged', '#FFFF00', 3, false, true, false),
+                ('{RESOLVED}', 1, '{PROJECT}', 'Resolved', 'resolved', '#00FF00', 4, false, false, true),
+                ('{ELSEWHERE_STATE}', 1, '{ELSEWHERE}', 'Elsewhere', 'elsewhere', '#000000', 1, false, false, false)"#
+        ),
+        format!(
+            r#"INSERT INTO "AlertState" ("_id", "version", "projectId", "name", "color", "order", "isCreatedState", "isAcknowledgedState", "isResolvedState") VALUES
+                ('{ALERT_CREATED}', 1, '{PROJECT}', 'Identified', '#FF0000', 1, true, false, false),
+                ('{ALERT_ACKNOWLEDGED}', 1, '{PROJECT}', 'Acknowledged', '#FFFF00', 2, false, true, false)"#
+        ),
+        format!(
+            r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order") VALUES
+                ('{SEVERITY}', 1, '{PROJECT}', 'Sev 1', 'sev-1', '#FF0000', 1),
+                ('{ELSEWHERE_SEVERITY}', 1, '{ELSEWHERE}', 'Sev 1', 'sev-1-elsewhere', '#FF0000', 1)"#
+        ),
+        format!(
+            r#"INSERT INTO "AlertSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order") VALUES
+                ('{ALERT_SEVERITY}', 1, '{PROJECT}', 'High', 'high', '#FF0000', 1),
+                ('{ELSEWHERE_ALERT_SEVERITY}', 1, '{ELSEWHERE}', 'High', 'high-elsewhere', '#FF0000', 1)"#
+        ),
+        format!(
+            r#"INSERT INTO "IncidentPostmortemStatus" ("_id", "version", "projectId", "name", "slug", "color", "order", "isNotStartedStatus", "isDraftStatus", "isCompletedStatus") VALUES
+                ('{NOT_STARTED}', 1, '{PROJECT}', 'Not started', 'not-started', '#999999', 1, true, false, false),
+                ('{DRAFT}', 1, '{PROJECT}', 'Draft', 'draft', '#999999', 2, false, true, false),
+                ('{COMPLETED}', 1, '{PROJECT}', 'Completed', 'completed', '#999999', 3, false, false, true)"#
+        ),
+        format!(
+            r#"INSERT INTO "TeamMember" ("projectId", "userId", "hasAcceptedInvitation", "version") VALUES ('{PROJECT}', '{USER_A}', true, 1), ('{PROJECT}', '{USER_B}', false, 1)"#
+        ),
+        format!(
+            r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug") VALUES ('{TEAM}', 1, '{PROJECT}', 'Ops', 'ops'), ('{ELSEWHERE_TEAM}', 1, '{ELSEWHERE}', 'Ops', 'ops-elsewhere')"#
+        ),
+        format!(
+            r#"INSERT INTO "IncidentRole" ("_id", "version", "projectId", "name", "slug", "color", "isPrimaryRole") VALUES
+                ('{ROLE}', 1, '{PROJECT}', 'Scribe', 'scribe', '#0000FF', false),
+                ('{ELSEWHERE_ROLE}', 1, '{ELSEWHERE}', 'Scribe', 'scribe-elsewhere', '#0000FF', false)"#
+        ),
+        format!(
+            r#"INSERT INTO "OnCallDutyPolicy" ("_id", "version", "projectId", "name", "slug") VALUES ('{POLICY}', 1, '{PROJECT}', 'Primary', 'primary')"#
+        ),
+        format!(
+            r#"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color") VALUES ('{LABEL}', 1, '{PROJECT}', 'Shop', 'shop', '#FF0000')"#
+        ),
+        format!(
+            r#"INSERT INTO "IncidentTemplate" ("_id", "version", "projectId", "templateName", "templateDescription", "slug", "title", "description", "initialIncidentStateId", "incidentSeverityId", "isScopedToStatusPages", "customFields") VALUES
+                ('{TEMPLATE}', 1, '{PROJECT}', 'Database', 'For database outages', 'database', 'Database down', 'Primary is unreachable', '{INVESTIGATING}', '{SEVERITY}', true, '{{"region": "eu", "tier": "1"}}'),
+                ('{ODD_TEMPLATE}', 1, '{PROJECT}', 'Odd', 'Starts elsewhere', 'odd', 'Odd start', NULL, '{ELSEWHERE_STATE}', '{SEVERITY}', false, NULL)"#
+        ),
+        format!(
+            r#"INSERT INTO "IncidentTemplateLabel" ("incidentTemplateId", "labelId") VALUES ('{TEMPLATE}', '{LABEL}')"#
+        ),
+        format!(
+            r#"INSERT INTO "IncidentTemplateOnCallDutyPolicy" ("incidentTemplateId", "onCallDutyPolicyId") VALUES ('{TEMPLATE}', '{POLICY}')"#
+        ),
+        format!(
+            r#"INSERT INTO "StatusPage" ("_id", "version", "projectId", "name", "slug") VALUES ('{STATUS_PAGE}', 1, '{PROJECT}', 'Public', 'public')"#
+        ),
+        format!(
+            r#"INSERT INTO "IncidentEpisode" ("_id", "version", "projectId", "title", "currentIncidentStateId") VALUES ('{EPISODE}', 1, '{PROJECT}', 'Checkout', '{CREATED}')"#
+        ),
+    ];
+    for statement in statements {
+        sqlx::query(&statement).execute(pool).await?;
+    }
+    Ok(())
+}
+
+/// A `PgService` on `pool` that runs this crate's hooks with the database they take numbers
+/// from.
+fn records(pool: &PgPool) -> Result<PgService, Box<dyn std::error::Error>> {
+    service_with(
+        pool,
+        &IncidentsHookDeps::default().with_postgres(pool.clone()),
+    )
+}
+
+/// A `PgService` on `pool` that runs this crate's hooks beneath `base`, the hooks of another
+/// crate that run first on `table_name`, as a Node base class's do (`register_base`).
+fn records_beneath(
+    pool: &PgPool,
+    table_name: &str,
+    base: Arc<dyn ModelHooks>,
+) -> Result<PgService, Box<dyn std::error::Error>> {
+    let mut hooks = PgHookRegistry::new();
+    let deps = IncidentsHookDeps::default().with_postgres(pool.clone());
+    register_model_hooks(&mut hooks, &deps)?;
+    hooks.register_base(table_name, base)?;
+    Ok(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    ))
+}
+
+/// `user`, signed in to the project with `permission` alone.
+fn allowed(user: &str, permission: &str) -> InteractionProps {
+    let mut props = InteractionProps::for_user(user, Some(PROJECT));
+    props.current_plan = Some(PlanType::Enterprise);
+    props.user_tenant_access_permission.insert(
+        PROJECT.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow(permission)],
+            is_sso_sign_in_awaited: false,
+        },
+    );
+    props
+}
+
+/// OneUptime's own write, in the project.
+fn root_in_project() -> InteractionProps {
+    let mut props = InteractionProps::root();
+    props.tenant_id = Some(PROJECT.to_string());
+    props
+}
+
+/// Creates a record of `table_name` by `props`, answering it.
+async fn create(
+    service: &PgService,
+    table_name: &str,
+    data: Value,
+    props: &InteractionProps,
+) -> Result<PgRow, DbError> {
+    let table = find_table(table_name).ok_or_else(|| DbError::Database(table_name.into()))?;
+    Ok(service
+        .create(table, row(data), props, vec![])
+        .await?
+        .record)
+}
+
+/// Creates a record of `table_name` with `misc` beside it.
+async fn create_with_misc(
+    service: &PgService,
+    table_name: &str,
+    data: Value,
+    misc: Value,
+    props: InteractionProps,
+) -> Result<PgRow, DbError> {
+    let table = find_table(table_name).ok_or_else(|| DbError::Database(table_name.into()))?;
+    let mut create_by = CreateBy::new(row(data), props);
+    create_by.misc_data_props = row(misc);
+    Ok(service.create_with(table, create_by).await?.record)
+}
+
+/// The id of `record`.
+fn id(record: &PgRow) -> String {
+    record["_id"].as_str().unwrap_or_default().to_string()
+}
+
+/// What a write refused with is told.
+fn refusal<T: std::fmt::Debug>(result: Result<T, DbError>) -> String {
+    match result {
+        Err(DbError::BadData(message)) => message,
+        other => format!("not a refusal: {other:?}"),
+    }
+}
+
+/// `column` of the record of `table_name` with `id`, as text.
+async fn column(
+    pool: &PgPool,
+    table_name: &str,
+    column: &str,
+    id: &str,
+) -> Result<Option<String>, sqlx::Error> {
+    let sql = format!(r#"SELECT "{column}"::text FROM "{table_name}" WHERE "_id" = $1::uuid"#);
+    sqlx::query_scalar(&sql).bind(id).fetch_one(pool).await
+}
+
+/// A row of a state timeline: its state, whether its owners are told, its subscribers'
+/// notification and why, and when it starts and ends.
+type TimelineRow = (
+    String,
+    Option<bool>,
+    Option<String>,
+    Option<String>,
+    DateTime<Utc>,
+    Option<DateTime<Utc>>,
+);
+
+/// The incident `incident_id`'s state timeline, in order.
+async fn incident_timeline(
+    pool: &PgPool,
+    incident_id: &str,
+) -> Result<Vec<TimelineRow>, sqlx::Error> {
+    sqlx::query_as(
+        r#"SELECT "incidentStateId"::text, "isOwnerNotified", "subscriberNotificationStatus", "subscriberNotificationStatusMessage", "startsAt", "endsAt"
+           FROM "IncidentStateTimeline" WHERE "incidentId" = $1::uuid ORDER BY "startsAt""#,
+    )
+    .bind(incident_id)
+    .fetch_all(pool)
+    .await
+}
+
+/// The alert `alert_id`'s state timeline, in order: each row's state, whether its owners are
+/// told, and when it starts and ends.
+async fn alert_timeline(
+    pool: &PgPool,
+    alert_id: &str,
+) -> Result<Vec<(String, Option<bool>, DateTime<Utc>, Option<DateTime<Utc>>)>, sqlx::Error> {
+    sqlx::query_as(
+        r#"SELECT "alertStateId"::text, "isOwnerNotified", "startsAt", "endsAt"
+           FROM "AlertStateTimeline" WHERE "alertId" = $1::uuid ORDER BY "startsAt""#,
+    )
+    .bind(alert_id)
+    .fetch_all(pool)
+    .await
+}
+
+/// The moment `text` says.
+fn at(text: &str) -> Result<DateTime<Utc>, chrono::ParseError> {
+    Ok(DateTime::parse_from_rfc3339(text)?.with_timezone(&Utc))
+}
+
+/// `IncidentService.onBeforeCreate` and `onCreateSuccess`: a new incident starts in its
+/// project's created state, numbered among the project's incidents from where they start - one
+/// number each, however many are created at once - with its first state timeline row, its
+/// owners' "Created" notification let go once the owners are in.
+#[tokio::test]
+async fn an_incident_starts_in_its_projects_created_state_with_the_next_number() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(crate::common::database().await?);
+    seed(&pool).await?;
+    let service = records(&pool)?;
+    let ada = member(USER_A);
+
+    let created = create(
+        &service,
+        "Incident",
+        json!({"title": "Checkout is down", "incidentSeverityId": SEVERITY}),
+        &ada,
+    )
+    .await?;
+    let incident = id(&created);
+    assert_eq!(created["currentIncidentStateId"], json!(CREATED));
+    assert_eq!(created["incidentNumber"], json!(40));
+    assert_eq!(created["incidentNumberWithPrefix"], json!("INC-40"));
+    assert_eq!(created["holdsMonitors"], json!(true));
+    assert_eq!(created["isScopedToStatusPages"], json!(false));
+    assert_eq!(created["postmortemStatusId"], json!(NOT_STARTED));
+    assert_eq!(
+        created.get("subscriberNotificationStatusOnIncidentCreated"),
+        None
+    );
+    let declared_at = at(created["declaredAt"].as_str().unwrap_or_default())?;
+
+    // The owners are in, so the "Created" notification is theirs to be sent.
+    let told = column(
+        &pool,
+        "Incident",
+        "isOwnerNotifiedOfResourceCreation",
+        &incident,
+    );
+    assert_eq!(told.await?.as_deref(), Some("false"));
+    let held = column(&pool, "Incident", "createdNotificationHeldAt", &incident);
+    assert_eq!(held.await?, None);
+
+    // Its first state, from when it was declared, its owners told already.
+    let timeline = incident_timeline(&pool, &incident).await?;
+    assert_eq!(
+        timeline,
+        [(
+            CREATED.to_string(),
+            Some(true),
+            Some("Pending".to_string()),
+            None,
+            declared_at,
+            None
+        )]
+    );
+
+    // One number each, however many are created at once.
+    let third = json!({"title": "Search is slow", "incidentSeverityId": SEVERITY});
+    let (second, third, fourth) = tokio::try_join!(
+        create(&service, "Incident", third.clone(), &ada),
+        create(&service, "Incident", third.clone(), &ada),
+        create(&service, "Incident", third, &ada),
+    )?;
+    let mut numbers: Vec<i64> = [second, third, fourth]
+        .iter()
+        .filter_map(|incident| incident["incidentNumber"].as_i64())
+        .collect();
+    numbers.sort_unstable();
+    assert_eq!(numbers, [41, 42, 43]);
+    Ok(())
+}
+
+/// `AlertService.onBeforeCreate` and `onCreateSuccess`: a new alert starts in the state its
+/// create names, else its project's created state, numbered among the project's alerts, with
+/// its first state timeline row.
+#[tokio::test]
+async fn an_alert_starts_in_the_state_it_names_or_its_projects_created_state() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(crate::common::database().await?);
+    seed(&pool).await?;
+    let service = records(&pool)?;
+    let ada = member(USER_A);
+    let alert = |state: Option<&str>| {
+        let mut data = json!({"title": "Disk full", "alertSeverityId": ALERT_SEVERITY});
+        if let Some(state) = state {
+            data["currentAlertStateId"] = json!(state);
+        }
+        data
+    };
+
+    let first = create(&service, "Alert", alert(None), &ada).await?;
+    assert_eq!(first["currentAlertStateId"], json!(ALERT_CREATED));
+    assert_eq!(first["alertNumber"], json!(1));
+    assert_eq!(first["alertNumberWithPrefix"], json!("#1"));
+    let second = create(&service, "Alert", alert(Some(ALERT_ACKNOWLEDGED)), &ada).await?;
+    assert_eq!(second["currentAlertStateId"], json!(ALERT_ACKNOWLEDGED));
+    assert_eq!(second["alertNumberWithPrefix"], json!("#2"));
+
+    for (alert, state) in [
+        (id(&first), ALERT_CREATED),
+        (id(&second), ALERT_ACKNOWLEDGED),
+    ] {
+        let timeline = alert_timeline(&pool, &alert).await?;
+        let states: Vec<(&str, Option<bool>, bool)> = timeline
+            .iter()
+            .map(|(state, told, _, ends_at)| (state.as_str(), *told, ends_at.is_none()))
+            .collect();
+        assert_eq!(states, [(state, Some(true), true)]);
+        let told = column(&pool, "Alert", "isOwnerNotifiedOfAlertCreation", &alert);
+        assert_eq!(told.await?.as_deref(), Some("false"));
+        let current = column(&pool, "Alert", "currentAlertStateId", &alert);
+        assert_eq!(current.await?.as_deref(), Some(state));
+    }
+    Ok(())
+}
+
+/// `IncidentStateTimelineService`: a row moves its incident on to its state - never to the
+/// state it is in, nor back up its project's list - and fits between the rows either side of
+/// when it starts, telling status page subscribers as it says.
+#[tokio::test]
+async fn a_timeline_row_moves_its_incident_on_never_back_or_to_where_it_is() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(crate::common::database().await?);
+    seed(&pool).await?;
+    let service = records(&pool)?;
+    let ada = member(USER_A);
+    let declared = json!({
+        "title": "Checkout is down",
+        "incidentSeverityId": SEVERITY,
+        "declaredAt": "2026-01-01T10:00:00.000Z",
+    });
+    let incident = id(&create(&service, "Incident", declared, &ada).await?);
+    let state_of = || column(&pool, "Incident", "currentIncidentStateId", &incident);
+    let row_at = |state: &str, starts_at: &str| json!({"incidentId": incident, "incidentStateId": state, "startsAt": starts_at});
+    let timelines = "IncidentStateTimeline";
+
+    // Acknowledged: the incident moves on, and its first state ends.
+    let acknowledged = row_at(ACKNOWLEDGED, "2026-01-01T12:00:00.000Z");
+    create(&service, timelines, acknowledged, &ada).await?;
+    assert_eq!(state_of().await?.as_deref(), Some(ACKNOWLEDGED));
+
+    // Never to the state it is in, nor back up the list.
+    let again = row_at(ACKNOWLEDGED, "2026-01-01T13:00:00.000Z");
+    assert_eq!(
+        refusal(create(&service, timelines, again, &ada).await),
+        "Incident state cannot be same as previous state."
+    );
+    let back = row_at(INVESTIGATING, "2026-01-01T13:00:00.000Z");
+    assert_eq!(
+        refusal(create(&service, timelines, back, &ada).await),
+        "Incident cannot transition to Investigating state from Acknowledged state because Investigating is before Acknowledged in the order of incident states."
+    );
+
+    // A row from before the last fits between the two either side; the incident stays where
+    // the last row has it.
+    let between = row_at(INVESTIGATING, "2026-01-01T11:00:00.000Z");
+    create(&service, timelines, between, &ada).await?;
+    assert_eq!(state_of().await?.as_deref(), Some(ACKNOWLEDGED));
+    let next_is_the_same = row_at(INVESTIGATING, "2026-01-01T10:30:00.000Z");
+    assert_eq!(
+        refusal(create(&service, timelines, next_is_the_same, &ada).await),
+        "Incident state cannot be same as next state."
+    );
+
+    // Resolved, telling no status page subscriber.
+    let mut resolved = row_at(RESOLVED, "2026-01-01T14:00:00.000Z");
+    resolved["shouldStatusPageSubscribersBeNotified"] = json!(false);
+    create(&service, timelines, resolved, &ada).await?;
+    assert_eq!(state_of().await?.as_deref(), Some(RESOLVED));
+
+    let skipped = "Notifications skipped as subscribers are not to be notified for this incident state change.";
+    let pending = Some("Pending".to_string());
+    let timeline = incident_timeline(&pool, &incident).await?;
+    assert_eq!(
+        timeline,
+        [
+            (
+                CREATED.to_string(),
+                Some(true),
+                pending.clone(),
+                None,
+                at("2026-01-01T10:00:00Z")?,
+                Some(at("2026-01-01T11:00:00Z")?)
+            ),
+            (
+                INVESTIGATING.to_string(),
+                Some(false),
+                pending.clone(),
+                None,
+                at("2026-01-01T11:00:00Z")?,
+                Some(at("2026-01-01T12:00:00Z")?)
+            ),
+            (
+                ACKNOWLEDGED.to_string(),
+                Some(false),
+                pending,
+                None,
+                at("2026-01-01T12:00:00Z")?,
+                Some(at("2026-01-01T14:00:00Z")?)
+            ),
+            (
+                RESOLVED.to_string(),
+                Some(false),
+                Some("Skipped".to_string()),
+                Some(skipped.to_string()),
+                at("2026-01-01T14:00:00Z")?,
+                None
+            ),
+        ]
+    );
+
+    // A row names its incident and its state.
+    let no_incident = json!({"incidentStateId": RESOLVED});
+    assert_eq!(
+        refusal(create(&service, timelines, no_incident, &ada).await),
+        "incidentId is null"
+    );
+    let no_state = json!({"incidentId": incident});
+    assert_eq!(
+        refusal(create(&service, timelines, no_state, &ada).await),
+        "incidentStateId is null"
+    );
+    Ok(())
+}
+
+/// `AlertStateTimelineService`: a row moves its alert on, never to the state it is in nor back.
+#[tokio::test]
+async fn a_timeline_row_moves_its_alert_on() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(crate::common::database().await?);
+    seed(&pool).await?;
+    let service = records(&pool)?;
+    let ada = member(USER_A);
+    let data = json!({"title": "Disk full", "alertSeverityId": ALERT_SEVERITY});
+    let alert = id(&create(&service, "Alert", data, &ada).await?);
+    let timelines = "AlertStateTimeline";
+    let row_in = |state: &str| json!({"alertId": alert, "alertStateId": state});
+
+    create(&service, timelines, row_in(ALERT_ACKNOWLEDGED), &ada).await?;
+    let current = column(&pool, "Alert", "currentAlertStateId", &alert);
+    assert_eq!(current.await?.as_deref(), Some(ALERT_ACKNOWLEDGED));
+    let timeline = alert_timeline(&pool, &alert).await?;
+    let ends: Vec<(&str, Option<DateTime<Utc>>)> = timeline
+        .iter()
+        .map(|(state, _, _, ends_at)| (state.as_str(), *ends_at))
+        .collect();
+    let acknowledged_at = timeline.get(1).map(|(_, _, starts_at, _)| *starts_at);
+    assert_eq!(
+        ends,
+        [(ALERT_CREATED, acknowledged_at), (ALERT_ACKNOWLEDGED, None)]
+    );
+
+    assert_eq!(
+        refusal(create(&service, timelines, row_in(ALERT_ACKNOWLEDGED), &ada).await),
+        "Alert state cannot be same as previous state."
+    );
+    assert_eq!(
+        refusal(create(&service, timelines, row_in(ALERT_CREATED), &ada).await),
+        "Alert cannot transition to Identified state from Acknowledged state because Identified is before Acknowledged in the order of alert states."
+    );
+    let no_alert = json!({"alertStateId": ALERT_CREATED});
+    assert_eq!(
+        refusal(create(&service, timelines, no_alert, &ada).await),
+        "alertId is null"
+    );
+    assert_eq!(
+        refusal(create(&service, timelines, json!({"alertId": alert}), &ada).await),
+        "alertStateId is null"
+    );
+    Ok(())
+}
+
+/// `IncidentService.onBeforeCreate`: an incident created from a template starts in the
+/// template's state, with what the template fills in where the create says nothing itself;
+/// a template the project has no such state for, or no template at all, gives no state.
+#[tokio::test]
+async fn a_template_fills_in_what_the_incident_does_not_say() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(crate::common::database().await?);
+    seed(&pool).await?;
+    let service = records(&pool)?;
+    let root = InteractionProps::root();
+    let from = |template: &str, data: Value| {
+        let mut data = data;
+        data["projectId"] = json!(PROJECT);
+        data["createdIncidentTemplateId"] = json!(template);
+        data
+    };
+
+    let own = json!({"title": "Replica lag", "customFields": {"tier": "2"}});
+    let created = create(&service, "Incident", from(TEMPLATE, own), &root).await?;
+    let incident = id(&created);
+    assert_eq!(created["currentIncidentStateId"], json!(INVESTIGATING));
+    assert_eq!(created["incidentSeverityId"], json!(SEVERITY));
+    assert_eq!(created["title"], json!("Replica lag"));
+    assert_eq!(created["description"], json!("Primary is unreachable"));
+    assert_eq!(
+        created["customFields"],
+        json!({"region": "eu", "tier": "2"})
+    );
+    // Scoped to its template's status pages, which are none.
+    assert_eq!(created["isScopedToStatusPages"], json!(true));
+    for (join_table, list_column, listed) in [
+        ("IncidentLabel", "labelId", LABEL),
+        ("IncidentOnCallDutyPolicy", "onCallDutyPolicyId", POLICY),
+    ] {
+        let sql = format!(
+            r#"SELECT "{list_column}"::text FROM "{join_table}" WHERE "incidentId" = $1::uuid"#
+        );
+        let ids: Vec<String> = sqlx::query_scalar(&sql)
+            .bind(&incident)
+            .fetch_all(&pool)
+            .await?;
+        assert_eq!(ids, [listed]);
+    }
+    let timeline = incident_timeline(&pool, &incident).await?;
+    let states: Vec<&str> = timeline.iter().map(|row| row.0.as_str()).collect();
+    assert_eq!(states, [INVESTIGATING]);
+
+    // The template's title and severity, where the create has none: a severity sent blank is
+    // none.
+    let blank = json!({"incidentSeverityId": {"_type": "ObjectID", "value": ""}});
+    let titled = create(&service, "Incident", from(TEMPLATE, blank), &root).await?;
+    assert_eq!(titled["title"], json!("Database down"));
+    assert_eq!(titled["incidentSeverityId"], json!(SEVERITY));
+
+    // A state of another project, or no template, starts nowhere but the created state.
+    let odd = json!({"incidentSeverityId": SEVERITY});
+    let created = create(&service, "Incident", from(ODD_TEMPLATE, odd), &root).await?;
+    assert_eq!(created["currentIncidentStateId"], json!(CREATED));
+    assert_eq!(created["title"], json!("Odd start"));
+    let missing = json!({"title": "Unknown", "incidentSeverityId": SEVERITY});
+    let created = create(&service, "Incident", from(MISSING_TEMPLATE, missing), &root).await?;
+    assert_eq!(created["currentIncidentStateId"], json!(CREATED));
+    assert_eq!(created["isScopedToStatusPages"], json!(false));
+    // A monitor's criteria name their incident by an id of their own, which names no
+    // template.
+    let criteria = json!({"title": "Checkout is down", "incidentSeverityId": SEVERITY});
+    let created = create(&service, "Incident", from("t-loop", criteria), &root).await?;
+    assert_eq!(created["currentIncidentStateId"], json!(CREATED));
+    assert_eq!(created["createdIncidentTemplateId"], json!("t-loop"));
+    Ok(())
+}
+
+/// `IncidentDeclaredByHandStart`: an open incident a person declares names an on-call policy
+/// where the project requires one, and starts acknowledged where the project says so.
+#[tokio::test]
+async fn an_incident_declared_by_hand_starts_as_its_project_says() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(crate::common::database().await?);
+    seed(&pool).await?;
+    let service = records(&pool)?;
+    let declare = |data: Value, declared_by_hand: Value| {
+        let mut data = data;
+        data["title"] = json!("Checkout is down");
+        data["incidentSeverityId"] = json!(SEVERITY);
+        create_with_misc(
+            &service,
+            "Incident",
+            data,
+            json!({ "declaredByHand": declared_by_hand }),
+            member(USER_A),
+        )
+    };
+    let switch = |column: &str, on: bool| {
+        let sql = format!(r#"UPDATE "Project" SET "{column}" = $1 WHERE "_id" = $2::uuid"#);
+        let pool = pool.clone();
+        async move {
+            sqlx::query(&sql)
+                .bind(on)
+                .bind(PROJECT)
+                .execute(&pool)
+                .await
+        }
+    };
+
+    switch("requireOnCallPolicyWhenDeclaringIncident", true).await?;
+    assert_eq!(
+        refusal(declare(json!({}), json!(true)).await),
+        MISSING_ON_CALL_POLICY_MESSAGE
+    );
+    let with_policy = declare(
+        json!({"onCallDutyPolicies": [{"_id": POLICY}]}),
+        json!(true),
+    );
+    assert_eq!(with_policy.await?["currentIncidentStateId"], json!(CREATED));
+    let acknowledged = declare(json!({"currentIncidentStateId": ACKNOWLEDGED}), json!(true));
+    assert_eq!(
+        acknowledged.await?["currentIncidentStateId"],
+        json!(ACKNOWLEDGED)
+    );
+    let by_a_monitor = declare(json!({}), Value::Null);
+    assert_eq!(
+        by_a_monitor.await?["currentIncidentStateId"],
+        json!(CREATED)
+    );
+    assert_eq!(
+        refusal(declare(json!({}), json!("yes")).await),
+        "declaredByHand must be true or false."
+    );
+
+    switch("requireOnCallPolicyWhenDeclaringIncident", false).await?;
+    switch("startIncidentsDeclaredByHandAcknowledged", true).await?;
+    let created = declare(json!({}), json!(true)).await?;
+    assert_eq!(created["currentIncidentStateId"], json!(ACKNOWLEDGED));
+    let timeline = incident_timeline(&pool, &id(&created)).await?;
+    let states: Vec<&str> = timeline.iter().map(|row| row.0.as_str()).collect();
+    assert_eq!(states, [ACKNOWLEDGED]);
+    let with_policy = declare(
+        json!({"onCallDutyPolicies": [{"_id": POLICY}]}),
+        json!(true),
+    );
+    assert_eq!(with_policy.await?["currentIncidentStateId"], json!(CREATED));
+    // Resolved from the start, it holds none of its monitors.
+    let resolved = declare(json!({"currentIncidentStateId": RESOLVED}), json!(false)).await?;
+    assert_eq!(resolved["holdsMonitors"], json!(false));
+    Ok(())
+}
+
+/// `IncidentService.onBeforeCreate`: a private incident is on no status page and tells no
+/// subscriber, and an incident is scoped to each status page it names once.
+#[tokio::test]
+async fn a_private_incident_tells_no_status_page_subscriber() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(crate::common::database().await?);
+    seed(&pool).await?;
+    let service = records(&pool)?;
+    let ada = member(USER_A);
+
+    let private = json!({
+        "title": "Payroll leak",
+        "incidentSeverityId": SEVERITY,
+        "isPrivate": true,
+        "isVisibleOnStatusPage": true,
+        "shouldStatusPageSubscribersBeNotifiedOnIncidentCreated": true,
+        "statusPages": [{"_id": STATUS_PAGE}, STATUS_PAGE.to_uppercase()],
+    });
+    let created = create(&service, "Incident", private, &ada).await?;
+    let incident = id(&created);
+    assert_eq!(created["isVisibleOnStatusPage"], json!(false));
+    assert_eq!(
+        created["shouldStatusPageSubscribersBeNotifiedOnIncidentCreated"],
+        json!(false)
+    );
+    assert_eq!(
+        created["subscriberNotificationStatusOnIncidentCreated"],
+        json!("Skipped")
+    );
+    assert_eq!(
+        created["subscriberNotificationStatusMessage"],
+        json!("Notifications skipped as subscribers are not to be notified for this incident.")
+    );
+    assert_eq!(created["isScopedToStatusPages"], json!(true));
+    let pages: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "statusPageId"::text FROM "IncidentStatusPage" WHERE "incidentId" = $1::uuid"#,
+    )
+    .bind(&incident)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(pages, [STATUS_PAGE]);
+    let timeline = incident_timeline(&pool, &incident).await?;
+    let first = timeline.first().map(|row| (row.2.clone(), row.3.clone()));
+    assert_eq!(
+        first,
+        Some((
+            Some("Skipped".to_string()),
+            Some("Notifications skipped as subscribers are not to be notified for this incident state change.".to_string())
+        ))
+    );
+
+    let public = json!({
+        "title": "Checkout is down",
+        "incidentSeverityId": SEVERITY,
+        "isPrivate": "no",
+        "shouldStatusPageSubscribersBeNotifiedOnIncidentCreated": true,
+    });
+    let created = create(&service, "Incident", public, &ada).await?;
+    assert_eq!(created.get("isVisibleOnStatusPage"), None);
+    assert_eq!(
+        created["subscriberNotificationStatusOnIncidentCreated"],
+        json!("Pending")
+    );
+    Ok(())
+}
+
+/// `IncidentService.getStartingPostmortemStatusId`: an incident's postmortem starts completed
+/// once it is published, a draft once it has a note, else not started - unless the create
+/// picks a status.
+#[tokio::test]
+async fn an_incidents_postmortem_starts_where_its_note_is() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(crate::common::database().await?);
+    seed(&pool).await?;
+    let service = records(&pool)?;
+    let ada = member(USER_A);
+    for (postmortem, status) in [
+        (json!({}), NOT_STARTED),
+        (json!({"postmortemNote": "Disk filled up"}), DRAFT),
+        (
+            json!({"postmortemNote": "Disk filled up", "showPostmortemOnStatusPage": true}),
+            COMPLETED,
+        ),
+        (
+            json!({"postmortemNote": " \r\n ", "showPostmortemOnStatusPage": true}),
+            NOT_STARTED,
+        ),
+        (json!({"postmortemStatusId": DRAFT}), DRAFT),
+    ] {
+        let mut data = postmortem.clone();
+        data["title"] = json!("Checkout is down");
+        data["incidentSeverityId"] = json!(SEVERITY);
+        let created = create(&service, "Incident", data, &ada).await?;
+        assert_eq!(created["postmortemStatusId"], json!(status), "{postmortem}");
+    }
+    Ok(())
+}
+
+/// `IncidentService.onCreateSuccess`: the roles a monitor's criteria give, and the owners a
+/// create names, are added - each once, to members of the project, of the project's teams -
+/// and told of it as OneUptime's own write asks.
+#[tokio::test]
+async fn a_monitor_hands_over_roles_and_owners_with_the_incident_it_opens() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(crate::common::database().await?);
+    seed(&pool).await?;
+    let service = records(&pool)?;
+    let role = |user: &str, role: &str| json!({"userId": user, "roleId": role});
+    let misc = json!({
+        "monitorCreateAdditions": {
+            "monitorName": "Checkout",
+            "memberRoles": [
+                role(USER_A, ROLE),
+                role(USER_A, ROLE),
+                role(USER_B, ROLE),
+                role("not-an-id", ROLE),
+                role(USER_A, ELSEWHERE_ROLE),
+            ],
+        },
+        "ownerUsers": [{"_type": "ObjectID", "value": USER_A}, USER_B, USER_A],
+        "ownerTeams": [{"_type": "ObjectID", "value": TEAM}, ELSEWHERE_TEAM],
+        "notifyOwners": true,
+    });
+    let data = json!({
+        "projectId": PROJECT,
+        "title": "Checkout is down",
+        "incidentSeverityId": SEVERITY,
+        "isOwnerNotifiedOfResourceCreation": true,
+    });
+    let root = InteractionProps::root();
+    let created = create_with_misc(&service, "Incident", data, misc, root).await?;
+    let incident = id(&created);
+
+    let members: Vec<(String, String)> = sqlx::query_as(
+        r#"SELECT "userId"::text, "incidentRoleId"::text FROM "IncidentMember" WHERE "incidentId" = $1::uuid"#,
+    )
+    .bind(&incident)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(members, [(USER_A.to_string(), ROLE.to_string())]);
+    for (owner_table, owner_column, owner) in [
+        ("IncidentOwnerUser", "userId", USER_A),
+        ("IncidentOwnerTeam", "teamId", TEAM),
+    ] {
+        let sql = format!(
+            r#"SELECT "{owner_column}"::text, "isOwnerNotified" FROM "{owner_table}" WHERE "incidentId" = $1::uuid"#
+        );
+        let owners: Vec<(String, bool)> = sqlx::query_as(&sql)
+            .bind(&incident)
+            .fetch_all(&pool)
+            .await?;
+        // Told of it by the notification job, as OneUptime's write asked.
+        assert_eq!(owners, [(owner.to_string(), false)], "{owner_table}");
+    }
+    // Told already, it held no "Created" notification to let go.
+    let told = column(
+        &pool,
+        "Incident",
+        "isOwnerNotifiedOfResourceCreation",
+        &incident,
+    );
+    assert_eq!(told.await?.as_deref(), Some("true"));
+
+    // A monitor with no name hands over its roles all the same.
+    let misc = json!({"monitorCreateAdditions": {"memberRoles": [role(USER_A, ROLE)]}});
+    let data =
+        json!({"projectId": PROJECT, "title": "Checkout is slow", "incidentSeverityId": SEVERITY});
+    let root = InteractionProps::root();
+    let created = create_with_misc(&service, "Incident", data, misc, root).await?;
+    let members: Vec<(String, String)> = sqlx::query_as(
+        r#"SELECT "userId"::text, "incidentRoleId"::text FROM "IncidentMember" WHERE "incidentId" = $1::uuid"#,
+    )
+    .bind(id(&created))
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(members, [(USER_A.to_string(), ROLE.to_string())]);
+    Ok(())
+}
+
+/// `OwnerRuleAssignment.addOwners` for a person's create: the owners they pick are added as
+/// their own permission to add owners allows - told of the incident by its "Created"
+/// notification, not as owners added - each once, and a person may not hand over a monitor's
+/// roles.
+#[tokio::test]
+async fn the_owners_a_person_picks_are_added_as_their_permission_allows() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(crate::common::database().await?);
+    seed(&pool).await?;
+    let service = records(&pool)?;
+    let data = json!({"title": "Checkout is down", "incidentSeverityId": SEVERITY});
+    let misc = json!({
+        "ownerUsers": [USER_A, USER_B],
+        // One team in two cases: its second row is refused by the owners' unique index.
+        "ownerTeams": [TEAM, TEAM.to_uppercase(), ELSEWHERE_TEAM],
+        "notifyOwners": true,
+        "monitorCreateAdditions": {"memberRoles": [{"userId": USER_A, "roleId": ROLE}]},
+    });
+    let created =
+        create_with_misc(&service, "Incident", data.clone(), misc, member(USER_A)).await?;
+    let incident = id(&created);
+    for (owner_table, owner_column, owner) in [
+        ("IncidentOwnerUser", "userId", USER_A),
+        ("IncidentOwnerTeam", "teamId", TEAM),
+    ] {
+        let sql = format!(
+            r#"SELECT "{owner_column}"::text, "isOwnerNotified" FROM "{owner_table}" WHERE "incidentId" = $1::uuid"#
+        );
+        let owners: Vec<(String, bool)> = sqlx::query_as(&sql)
+            .bind(&incident)
+            .fetch_all(&pool)
+            .await?;
+        assert_eq!(owners, [(owner.to_string(), true)], "{owner_table}");
+    }
+    let roles: i64 = sqlx::query_scalar(
+        r#"SELECT count(*) FROM "IncidentMember" WHERE "incidentId" = $1::uuid"#,
+    )
+    .bind(&incident)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(roles, 0);
+
+    // One who may declare incidents but not add owners declares it with none.
+    let declarer = allowed(USER_A, "CreateProjectIncident");
+    let misc = json!({"ownerUsers": [USER_A]});
+    let created = create_with_misc(&service, "Incident", data, misc, declarer).await?;
+    let owners: i64 = sqlx::query_scalar(
+        r#"SELECT count(*) FROM "IncidentOwnerUser" WHERE "incidentId" = $1::uuid"#,
+    )
+    .bind(id(&created))
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(owners, 0);
+    Ok(())
+}
+
+/// What a create of an incident or an alert is refused with: no database to number it from, no
+/// created state in its project, an episode written directly, no project at all.
+#[tokio::test]
+async fn incidents_and_alerts_are_refused_as_node_refuses_them() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(crate::common::database().await?);
+    seed(&pool).await?;
+    let ada = member(USER_A);
+    let incident = json!({"title": "Checkout is down", "incidentSeverityId": SEVERITY});
+    let alert = json!({"title": "Disk full", "alertSeverityId": ALERT_SEVERITY});
+
+    let unnumbered = service(&pool)?;
+    for (table_name, data) in [("Incident", incident.clone()), ("Alert", alert)] {
+        match create(&unnumbered, table_name, data, &ada).await {
+            Err(DbError::Database(message)) => assert_eq!(message, NO_POSTGRES_MESSAGE),
+            other => return Err(format!("{table_name}: {other:?}").into()),
+        }
+    }
+
+    let service = records(&pool)?;
+    let root = InteractionProps::root();
+    let elsewhere =
+        json!({"projectId": ELSEWHERE, "title": "Down", "incidentSeverityId": ELSEWHERE_SEVERITY});
+    assert_eq!(
+        refusal(create(&service, "Incident", elsewhere, &root).await),
+        "Created incident state not found for this project. Please add created incident state from settings."
+    );
+    let elsewhere = json!({"projectId": ELSEWHERE, "title": "Full", "alertSeverityId": ELSEWHERE_ALERT_SEVERITY});
+    assert_eq!(
+        refusal(create(&service, "Alert", elsewhere, &root).await),
+        "Created alert state not found for this project. Please add created alert state from settings."
+    );
+
+    // A state of another project, as any record of another project.
+    let mut elsewhere_state = incident.clone();
+    elsewhere_state["currentIncidentStateId"] = json!(ELSEWHERE_STATE);
+    let refused = refusal(create(&service, "Incident", elsewhere_state, &ada).await);
+    assert!(
+        refused.contains("references records that are not in this project"),
+        "{refused}"
+    );
+
+    let mut in_episode = incident.clone();
+    in_episode["incidentEpisodeId"] = json!(EPISODE);
+    assert_eq!(
+        refusal(create(&service, "Incident", in_episode, &root_in_project()).await),
+        "incidentEpisodeId cannot be set directly. Add the incident to an episode, or remove it from one, through the episode's members (Incident Episode Member, /incident-episode-member): OneUptime sets the incident's episode from them."
+    );
+    assert_eq!(
+        refusal(create(&service, "Incident", incident, &root).await),
+        "ProjectId required to create incident."
+    );
+    Ok(())
+}
+
+/// The hooks of another crate that run before an alert's own: they give the alert its first
+/// state, and make Ada an owner of it, before the alert's hooks get to either.
+#[derive(Debug)]
+struct WritesFirst;
+
+#[async_trait]
+impl ModelHooks for WritesFirst {
+    async fn on_create_success(
+        &self,
+        ctx: HookContext<'_>,
+        _on_create: &mut OnCreate,
+        created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        let root = root_in_project();
+        let alert = id(&created);
+        let state = created.get("currentAlertStateId").cloned();
+        let row = json!({"alertId": alert, "alertStateId": state, "projectId": PROJECT});
+        create(ctx.service, "AlertStateTimeline", row, &root).await?;
+        let owner = json!({"alertId": alert, "userId": USER_A, "projectId": PROJECT});
+        create(ctx.service, "AlertOwnerUser", owner, &root).await?;
+        Ok(created)
+    }
+}
+
+/// What a hook that ran first wrote is not written again: the alert's first state, and an
+/// owner its create names.
+#[tokio::test]
+async fn what_a_hook_that_ran_first_wrote_is_not_written_again() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(crate::common::database().await?);
+    seed(&pool).await?;
+    let service = records_beneath(&pool, "Alert", Arc::new(WritesFirst))?;
+    let data =
+        json!({"projectId": PROJECT, "title": "Disk full", "alertSeverityId": ALERT_SEVERITY});
+    let misc = json!({"ownerUsers": [USER_A], "notifyOwners": true});
+    let root = InteractionProps::root();
+    let created = create_with_misc(&service, "Alert", data, misc, root).await?;
+    let alert = id(&created);
+
+    let timeline = alert_timeline(&pool, &alert).await?;
+    let states: Vec<&str> = timeline.iter().map(|row| row.0.as_str()).collect();
+    assert_eq!(states, [ALERT_CREATED]);
+    let owners: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "userId"::text FROM "AlertOwnerUser" WHERE "alertId" = $1::uuid"#,
+    )
+    .bind(&alert)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(owners, [USER_A]);
+    Ok(())
+}

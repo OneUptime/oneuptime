@@ -23,9 +23,9 @@ use ou_domain_incidents::state::{
     assert_authenticated_project_member, assert_authenticated_project_principal,
     assert_authenticated_user, assert_credential_can_write, assert_credentials_present,
     assert_tenant_scoped, get_openable_project_ids, has_project_access, holds_any_permission,
-    is_resolved_among, json_no_cache, parse_uuid, schedule_layers_state_of, AffectedResourceEntry,
-    AiActivityLogEntry, CallSummaryStatus, DomainClock, DomainError, EpisodeKind,
-    EscalationRuleRecord, IncidentVideoCallRecord, IncidentsDomainState, ManualClock,
+    is_acknowledged_among, is_resolved_among, json_no_cache, parse_uuid, schedule_layers_state_of,
+    AffectedResourceEntry, AiActivityLogEntry, CallSummaryStatus, DomainClock, DomainError,
+    EpisodeKind, EscalationRuleRecord, IncidentVideoCallRecord, IncidentsDomainState, ManualClock,
     MonitorSummary, NotificationDispatcher, OnCallPolicyRecord, OnCallScheduleRecord,
     PagingLadderStep, PostmortemActionItemRecord, ProjectRecord, ProviderTranscriptResult,
     RecordingNotificationDispatcher, ReferenceAiDraftProvider, ReferenceTranscriptProvider,
@@ -623,6 +623,48 @@ fn a_state_is_resolved_when_flagged_or_placed_at_or_after_the_resolved_one() {
     // With no state flagged resolved, no order reaches one.
     let unflagged: Vec<_> = states.into_iter().filter(|s| s.id != ST_RES).collect();
     assert!(!is_resolved_among(&unflagged, ST_CLOSED));
+}
+
+// ---------------------------------------------------------------------------
+// The acknowledged-state rule (Common/Utils/AcknowledgedState.ts)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_state_is_acknowledged_when_flagged_or_placed_at_or_after_the_acknowledged_one() {
+    let unplaced = "c5555555-5555-4555-8555-555555555555";
+    let mut states = three_states();
+    for state in states.iter_mut().filter(|state| state.id == ST_ACK) {
+        state.is_acknowledged_state = true;
+    }
+    states.push(state(ST_CLOSED, "Closed", Some(4), false, false));
+    states.push(state(unplaced, "Parked", None, false, false));
+    assert!(!is_acknowledged_among(&states, ST_CREATED));
+    assert!(is_acknowledged_among(&states, ST_ACK));
+    // Resolved counts too, as does a state placed after either.
+    assert!(is_acknowledged_among(&states, ST_RES));
+    assert!(is_acknowledged_among(
+        &states,
+        &format!(" {} ", ST_CLOSED.to_uppercase())
+    ));
+    // Unplaced, or not in the list: not acknowledged.
+    assert!(!is_acknowledged_among(&states, unplaced));
+    assert!(!is_acknowledged_among(
+        &states,
+        "c9999999-9999-4999-8999-999999999999"
+    ));
+    // With no state flagged acknowledged, the resolved one is the mark; with neither flagged,
+    // no order reaches one.
+    let unflagged = three_states();
+    assert!(!is_acknowledged_among(&unflagged, ST_ACK));
+    assert!(is_acknowledged_among(&unflagged, ST_RES));
+    let unresolved: Vec<_> = unflagged
+        .into_iter()
+        .map(|mut state| {
+            state.is_resolved_state = false;
+            state
+        })
+        .collect();
+    assert!(!is_acknowledged_among(&unresolved, ST_RES));
 }
 
 // ---------------------------------------------------------------------------

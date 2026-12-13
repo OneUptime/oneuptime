@@ -1,0 +1,2206 @@
+//! The hooks of incidents' and alerts' own records and of their state timelines
+//! (`IncidentService`, `AlertService`, `IncidentStateTimelineService`,
+//! `AlertStateTimelineService`): what a new incident or alert is given before it is written -
+//! its project's starting state and its number among it - the first row of its state timeline
+//! once it is, the owners and roles its create hands over, and the state each row its timeline
+//! gains moves it to.
+//!
+//! What Node's services also start on these writes, and Rust has no engine for yet - privacy,
+//! owner, label and on-call rules, the on-call policies' pages, the AI first responder,
+//! runbooks, grouping, workspace messages, feeds, the follow-up job, custom fields, and on a
+//! resolve the monitors, alerts, episodes and calls it touches - is left to the crates that
+//! port them: the create and state path works without them.
+
+use super::{
+    columns, find_rows, id_of, is_project_member, is_set, is_uuid, moment_of, object, read, refuse,
+    table, IncidentsHookDeps,
+};
+use crate::record_locks::{RecordLockGuard, RecordLocks};
+use crate::state::{
+    is_acknowledged_among, is_resolved_among, StateDefinition, StateTimelineRecordKind,
+};
+use crate::state_timeline::{NumberPrefixUtil, StateMoveState, StateMoveUtil};
+use async_trait::async_trait;
+use chrono::{DateTime, SecondsFormat, Utc};
+use ou_db_pg::relation_id::{is_present, read as read_id, read_consistent, stamp};
+use ou_db_pg::{
+    CarryForward, CreateBy, DbError, HookContext, HookRegistryError, InteractionProps, ModelHooks,
+    OnCreate, PgHookRegistry, PgRow, PostgresErrorTranslator,
+};
+use ou_model_hooks::js;
+use serde_json::{json, Value};
+use sqlx::{PgPool, Row};
+use std::collections::HashSet;
+use std::fmt::Display;
+use std::sync::{Arc, LazyLock};
+use uuid::Uuid;
+
+/// Registers the hooks of incidents' and alerts' records and of their state timelines.
+pub(super) fn register(
+    registry: &mut PgHookRegistry,
+    deps: &IncidentsHookDeps,
+) -> Result<(), HookRegistryError> {
+    for record in [Record::Incident, Record::Alert] {
+        let hooks = RecordHooks {
+            record,
+            postgres: deps.postgres.clone(),
+        };
+        registry.register(record.names().table, Arc::new(hooks))?;
+        registry.register(
+            record.names().timeline_table,
+            Arc::new(TimelineHooks { record }),
+        )?;
+    }
+    Ok(())
+}
+
+/// What a hook running without the database's own statements is told: a new incident or alert
+/// takes its number from its project in one statement, which needs PostgreSQL.
+pub const NO_POSTGRES_MESSAGE: &str = "Incidents and alerts can't be created: OneUptime's incident hooks were set up without a PostgreSQL database to take their numbers from. Report this to OneUptime: it is a fault in how this server was set up, not in your project.";
+
+/// What a create naming a state of another project, or none, is told
+/// (`IncidentService.onBeforeCreate`) - should the state go between the shared reference
+/// check and the hook.
+const INVALID_INCIDENT_STATE_MESSAGE: &str =
+    "Invalid incident state provided. The state does not exist or does not belong to this project.";
+
+/// What an open incident declared by hand with no on-call policy is told in a project that
+/// requires one (`INCIDENT_ON_CALL_POLICY_REQUIREMENT_MESSAGES.missingOnCallPolicy`).
+pub const MISSING_ON_CALL_POLICY_MESSAGE: &str = "Select at least one on-call policy to declare this incident. This project requires an on-call policy on every open incident declared by hand.";
+
+/// The two kinds of record these hooks keep.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Record {
+    Incident,
+    Alert,
+}
+
+impl Record {
+    fn names(self) -> &'static Names {
+        match self {
+            Self::Incident => &INCIDENT,
+            Self::Alert => &ALERT,
+        }
+    }
+}
+
+/// What tells an incident's hooks from an alert's.
+#[derive(Debug)]
+struct Names {
+    /// The record's table, what Node's words call one, and Node's service, as its log lines
+    /// name it.
+    table: &'static str,
+    noun: &'static str,
+    service: &'static str,
+    /// The record's two names of its current state, the ID column first; the state's title
+    /// and table; and what a project without a created state is told.
+    state_keys: [&'static str; 2],
+    state_title: &'static str,
+    state_table: &'static str,
+    no_created_state_message: &'static str,
+    /// Its state timeline: the table, the timeline's column naming the record, its two names
+    /// of the state, and how a state move names the record.
+    timeline_table: &'static str,
+    record_column: &'static str,
+    timeline_state_keys: [&'static str; 2],
+    kind: StateTimelineRecordKind,
+    /// The switch that holds its "Created" notification for its owners, and its owners'
+    /// tables.
+    owner_notified_column: &'static str,
+    owner_user_table: &'static str,
+    owner_team_table: &'static str,
+    /// Its episode's two names, and what a write of them is told.
+    episode_keys: [&'static str; 2],
+    episode_refusal: &'static str,
+    /// Its number's columns, and the project's it is taken from.
+    number_column: &'static str,
+    number_with_prefix_column: &'static str,
+    counter_column: &'static str,
+    starts_at_column: &'static str,
+    prefix_column: &'static str,
+}
+
+const INCIDENT: Names = Names {
+    table: "Incident",
+    noun: "incident",
+    service: "IncidentService",
+    state_keys: ["currentIncidentStateId", "currentIncidentState"],
+    state_title: "Incident State",
+    state_table: "IncidentState",
+    no_created_state_message: "Created incident state not found for this project. Please add created incident state from settings.",
+    timeline_table: "IncidentStateTimeline",
+    record_column: "incidentId",
+    timeline_state_keys: ["incidentStateId", "incidentState"],
+    kind: StateTimelineRecordKind::Incident,
+    owner_notified_column: "isOwnerNotifiedOfResourceCreation",
+    owner_user_table: "IncidentOwnerUser",
+    owner_team_table: "IncidentOwnerTeam",
+    episode_keys: ["incidentEpisodeId", "incidentEpisode"],
+    episode_refusal: "incidentEpisodeId cannot be set directly. Add the incident to an episode, or remove it from one, through the episode's members (Incident Episode Member, /incident-episode-member): OneUptime sets the incident's episode from them.",
+    number_column: "incidentNumber",
+    number_with_prefix_column: "incidentNumberWithPrefix",
+    counter_column: "incidentCounter",
+    starts_at_column: "incidentNumbersStartAt",
+    prefix_column: "incidentNumberPrefix",
+};
+
+const ALERT: Names = Names {
+    table: "Alert",
+    noun: "alert",
+    service: "AlertService",
+    state_keys: ["currentAlertStateId", "currentAlertState"],
+    state_title: "Alert State",
+    state_table: "AlertState",
+    no_created_state_message: "Created alert state not found for this project. Please add created alert state from settings.",
+    timeline_table: "AlertStateTimeline",
+    record_column: "alertId",
+    timeline_state_keys: ["alertStateId", "alertState"],
+    kind: StateTimelineRecordKind::Alert,
+    owner_notified_column: "isOwnerNotifiedOfAlertCreation",
+    owner_user_table: "AlertOwnerUser",
+    owner_team_table: "AlertOwnerTeam",
+    episode_keys: ["alertEpisodeId", "alertEpisode"],
+    episode_refusal: "alertEpisodeId cannot be set directly. Add the alert to an episode, or remove it from one, through the episode's members (Alert Episode Member, /alert-episode-member): OneUptime sets the alert's episode from them.",
+    number_column: "alertNumber",
+    number_with_prefix_column: "alertNumberWithPrefix",
+    counter_column: "alertCounter",
+    starts_at_column: "alertNumbersStartAt",
+    prefix_column: "alertNumberPrefix",
+};
+
+/// An incident's other names of what a template fills in, the ID column first.
+const TEMPLATE_KEYS: [&str; 2] = ["createdIncidentTemplateId", "createdIncidentTemplate"];
+const SEVERITY_KEYS: [&str; 2] = ["incidentSeverityId", "incidentSeverity"];
+const CHANGE_MONITOR_STATUS_KEYS: [&str; 2] = ["changeMonitorStatusToId", "changeMonitorStatusTo"];
+const POSTMORTEM_STATUS_KEYS: [&str; 2] = ["postmortemStatusId", "postmortemStatus"];
+
+/// The lists an incident template fills in on an incident that names none of its own.
+const TEMPLATE_LISTS: [&str; 9] = [
+    "monitors",
+    "hosts",
+    "kubernetesClusters",
+    "dockerHosts",
+    "podmanHosts",
+    "services",
+    "onCallDutyPolicies",
+    "labels",
+    "statusPages",
+];
+
+/// The incident's switch that says whether status page subscribers hear of it.
+const NOTIFIES_SUBSCRIBERS_ON_CREATE: &str =
+    "shouldStatusPageSubscribersBeNotifiedOnIncidentCreated";
+
+/// What a status page subscriber notification that is not sent says.
+const SUBSCRIBERS_SKIPPED_ON_CREATE_MESSAGE: &str =
+    "Notifications skipped as subscribers are not to be notified for this incident.";
+const SUBSCRIBERS_SKIPPED_ON_STATE_CHANGE_MESSAGE: &str =
+    "Notifications skipped as subscribers are not to be notified for this incident state change.";
+
+/// How long the owners' "Created" notification is held at most, as Node's log line says it
+/// (`CreatedNotificationHold.HELD_FOR_AT_MOST_MINUTES`).
+const HELD_FOR_AT_MOST_MINUTES: u32 = 5;
+
+/// What the shared reference check says of a record of another project, which an owner's
+/// create skips as Node's `OwnerAddOutcome.NotProjectRecord` does.
+const NOT_IN_PROJECT: &str = " references records that are not in this project: ";
+
+/// Where a new incident or alert starts (Node's `StartingStage`): open, acknowledged or
+/// resolved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StartingStage {
+    Open,
+    Acknowledged,
+    Resolved,
+}
+
+/// Node's `StartingStageUtil.getStartingState`: where a record created in `state_id` starts,
+/// by the rules every reader shares; `None` for a state the project's `states` do not have.
+fn starting_stage(states: &[StateDefinition], state_id: &str) -> Option<StartingStage> {
+    let id = state_id.trim().to_lowercase();
+    let known = !id.is_empty() && states.iter().any(|state| state.id.to_lowercase() == id);
+    known.then(|| {
+        if is_resolved_among(states, &id) {
+            StartingStage::Resolved
+        } else if is_acknowledged_among(states, &id) {
+            StartingStage::Acknowledged
+        } else {
+            StartingStage::Open
+        }
+    })
+}
+
+/// Where an incident starts in the state its create picks: there, at the stage that state is at
+/// among the project's `states` - refused, as Node refuses it, when the project has no such
+/// state.
+fn picked_start(
+    states: &[StateDefinition],
+    picked: String,
+) -> Result<(String, StartingStage), DbError> {
+    match starting_stage(states, &picked) {
+        Some(stage) => Ok((picked, stage)),
+        None => refuse(INVALID_INCIDENT_STATE_MESSAGE),
+    }
+}
+
+/// The moment `at`, as Node writes a `Date`: to the millisecond.
+fn millis_text(at: &DateTime<Utc>) -> String {
+    at.to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+/// Now (`OneUptimeDate.getCurrentDate()`).
+fn now_text() -> String {
+    millis_text(&Utc::now())
+}
+
+/// A place in a list as Node reads one (`toListOrderNumber`, of a whole-number column).
+fn list_order(value: &Value) -> Option<i32> {
+    value.as_i64().and_then(|order| i32::try_from(order).ok())
+}
+
+/// What Node's `value.toString()` gives of a value a request's JSON was read into: an
+/// ObjectID's id, text as it is, nothing for null, anything else as JavaScript writes it.
+fn id_text(value: &Value) -> String {
+    match value {
+        Value::Null => String::new(),
+        Value::Object(wire) if wire.get("_type").and_then(Value::as_str) == Some("ObjectID") => {
+            wire.get("value").map(id_text).unwrap_or_default()
+        }
+        other => js::to_string(other),
+    }
+}
+
+/// Node's `toStoredBoolean`: the switch PostgreSQL stores a value as - a boolean, 1 or 0, or
+/// a literal it reads as one (`boolin`: true, yes, on, 1 and false, no, off, 0, and their
+/// starts) - and `None` for a value it is not.
+fn to_stored_boolean(value: Option<&Value>) -> Option<bool> {
+    match value? {
+        Value::Bool(flag) => Some(*flag),
+        Value::Number(number) => {
+            let number = number.as_f64()?;
+            if number == 1.0 {
+                Some(true)
+            } else if number == 0.0 {
+                Some(false)
+            } else {
+                None
+            }
+        }
+        Value::String(text) => {
+            let space = |c: char| matches!(c, ' ' | '\t' | '\n' | '\u{b}' | '\u{c}' | '\r');
+            let text = text.trim_matches(space).to_lowercase();
+            if text.is_empty() {
+                None
+            } else if text == "1" || text == "on" {
+                Some(true)
+            } else if text == "0" || text == "off" || text == "of" {
+                Some(false)
+            } else if ["true", "yes"].iter().any(|word| word.starts_with(&text)) {
+                Some(true)
+            } else if ["false", "no"].iter().any(|word| word.starts_with(&text)) {
+                Some(false)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+/// What `result` holds, or `fallback` once its failure is logged as `message` says: a step
+/// Node's chains log and go on from (`logger.error(...)`).
+fn or_logged<T, E: Display>(result: Result<T, E>, fallback: T, message: &str) -> T {
+    result.unwrap_or_else(|error| {
+        tracing::error!("{message}: {error}");
+        fallback
+    })
+}
+
+/// Node's `StateChangeLogScreenshots.leaveOut` of `column`: a monitor's state change log keeps
+/// no Synthetic monitor screenshots, each run that had some saying so instead
+/// (`areScreenshotsOmitted`); other screenshots, a custom script's, stay.
+fn leave_out_screenshots(data: &mut PgRow, column: &str) {
+    let Some(log) = data.get(column).filter(|log| log.is_object()) else {
+        return;
+    };
+    if has_screenshots(log, 0) {
+        let copy = copy_without_screenshots(log, 0);
+        data.insert(column.to_string(), copy);
+    }
+}
+
+/// How deep `leaveOut` looks.
+const SCREENSHOTS_MAX_DEPTH: usize = 12;
+/// Where a Synthetic monitor's runs are, and their screenshots.
+const SYNTHETIC_RUNS: &str = "syntheticMonitorResponse";
+
+fn run_has_screenshots(run: &Value) -> bool {
+    run.get("screenshots")
+        .and_then(Value::as_object)
+        .is_some_and(|screenshots| !screenshots.is_empty())
+}
+
+fn has_screenshots(value: &Value, depth: usize) -> bool {
+    if depth > SCREENSHOTS_MAX_DEPTH {
+        return false;
+    }
+    match value {
+        Value::Array(items) => items.iter().any(|item| has_screenshots(item, depth + 1)),
+        Value::Object(object) => object.iter().any(|(key, child)| {
+            let runs = child.as_array().filter(|_| key == SYNTHETIC_RUNS);
+            runs.is_some_and(|runs| runs.iter().any(run_has_screenshots))
+                || has_screenshots(child, depth + 1)
+        }),
+        _ => false,
+    }
+}
+
+fn copy_without_screenshots(value: &Value, depth: usize) -> Value {
+    if depth > SCREENSHOTS_MAX_DEPTH {
+        return value.clone();
+    }
+    match value {
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|item| copy_without_screenshots(item, depth + 1))
+                .collect(),
+        ),
+        Value::Object(object) => Value::Object(
+            object
+                .iter()
+                .map(|(key, child)| {
+                    let copy = match child {
+                        Value::Array(runs) if key == SYNTHETIC_RUNS => Value::Array(
+                            runs.iter()
+                                .map(|run| run_without_screenshots(run, depth + 2))
+                                .collect(),
+                        ),
+                        _ => copy_without_screenshots(child, depth + 1),
+                    };
+                    (key.clone(), copy)
+                })
+                .collect(),
+        ),
+        _ => value.clone(),
+    }
+}
+
+fn run_without_screenshots(run: &Value, depth: usize) -> Value {
+    let mut copy = copy_without_screenshots(run, depth);
+    if let (true, Value::Object(fields)) = (run_has_screenshots(run), &mut copy) {
+        fields.remove("screenshots");
+        fields.insert("areScreenshotsOmitted".to_string(), json!(true));
+    }
+    copy
+}
+
+/// Node's `CreatedNotificationHold.hold`: a new record's "Created" notification waits for its
+/// owners - written as told, with the moment it was held - unless the create says it is told
+/// already.
+fn hold_created_notification(data: &mut PgRow, column: &str) {
+    if data.get(column) == Some(&json!(true)) {
+        data.remove("createdNotificationHeldAt");
+    } else {
+        data.insert(column.to_string(), json!(true));
+        data.insert("createdNotificationHeldAt".to_string(), json!(now_text()));
+    }
+}
+
+/// Node's `EpisodeMembershipReference.refuseWriteMadeInProject`: a record joins an episode
+/// through the episode's members, never by a write of its own - unless OneUptime writes it
+/// (`isRoot`, in no project).
+fn refuse_episode_written(names: &Names, create_by: &CreateBy) -> Result<(), DbError> {
+    let props = &create_by.props;
+    let is_server_write = props.is_root && props.tenant_id.is_none();
+    if !is_server_write && is_present(&create_by.data, &names.episode_keys) {
+        return refuse(names.episode_refusal);
+    }
+    Ok(())
+}
+
+/// The project a create is made in (`createBy.props.tenantId || createBy.data.projectId`): a
+/// request's, or the one OneUptime's own write names; one made in none is refused in Node's
+/// words.
+fn project_of_create(names: &Names, create_by: &CreateBy) -> Result<String, DbError> {
+    let props = &create_by.props;
+    let project = props
+        .tenant_id
+        .clone()
+        .or_else(|| create_by.data.get("projectId").and_then(read_id));
+    match project {
+        Some(project) if props.is_root || props.tenant_id.is_some() => Ok(project),
+        _ => refuse(format!("ProjectId required to create {}.", names.noun)),
+    }
+}
+
+/// The project's states of `names`' kind, read as OneUptime reads them, top of the list first.
+async fn project_states(
+    ctx: HookContext<'_>,
+    names: &Names,
+    project_id: &str,
+) -> Result<Vec<StateDefinition>, DbError> {
+    let rows = read(
+        ctx,
+        names.state_table,
+        object([("projectId", json!(project_id))]),
+        &[
+            "_id",
+            "name",
+            "order",
+            "isCreatedState",
+            "isAcknowledgedState",
+            "isResolvedState",
+        ],
+        Some(("order", "ASC")),
+    )
+    .await?;
+    let flag = |row: &PgRow, column: &str| row.get(column) == Some(&json!(true));
+    Ok(rows
+        .iter()
+        .map(|row| StateDefinition {
+            id: id_of(row, "_id"),
+            project_id: project_id.to_string(),
+            name: row
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            order: row.get("order").and_then(list_order),
+            is_created_state: flag(row, "isCreatedState"),
+            is_acknowledged_state: flag(row, "isAcknowledgedState"),
+            is_resolved_state: flag(row, "isResolvedState"),
+        })
+        .collect())
+}
+
+/// Node's `getCreatedIncidentStateId` / `getCreatedAlertStateId`: the project's created
+/// state, refused in Node's words when it has none.
+async fn created_state_id(
+    ctx: HookContext<'_>,
+    names: &Names,
+    project_id: &str,
+) -> Result<String, DbError> {
+    let query = object([
+        ("projectId", json!(project_id)),
+        ("isCreatedState", json!(true)),
+    ]);
+    let rows = find_rows(
+        ctx,
+        names.state_table,
+        query,
+        columns(&["_id"]),
+        Some(("_id", "ASC")),
+        1,
+    )
+    .await?;
+    match rows.first().map(|row| id_of(row, "_id")) {
+        Some(id) if !id.is_empty() => Ok(id),
+        _ => refuse(names.no_created_state_message),
+    }
+}
+
+/// Node's `ProjectService.takeNextNumber`: the project's next number of `names`' kind, and its
+/// prefix, taken in one statement - safe across servers - from the project's counter, never
+/// below where its numbers start.
+async fn take_next_number(
+    postgres: Option<&PgPool>,
+    names: &Names,
+    project_id: &str,
+) -> Result<(i64, Option<String>), DbError> {
+    let pool = postgres.ok_or_else(|| DbError::Database(NO_POSTGRES_MESSAGE.to_string()))?;
+    let (counter, starts_at, prefix) = (
+        names.counter_column,
+        names.starts_at_column,
+        names.prefix_column,
+    );
+    let sql = format!(
+        r#"UPDATE "Project" SET "{counter}" = GREATEST("{counter}" + 1, COALESCE("{starts_at}", 0)) WHERE "_id" = $1::uuid RETURNING "{counter}" AS "counter", "{prefix}" AS "prefix""#
+    );
+    let translate = |error| PostgresErrorTranslator::translate_sqlx(&error, Some("Project"));
+    let row = sqlx::query(&sql)
+        .bind(project_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(translate)?;
+    let row = row.ok_or_else(|| no_next_number(counter, project_id))?;
+    let number: i32 = row.try_get("counter").map_err(translate)?;
+    let prefix: Option<String> = row.try_get("prefix").map_err(translate)?;
+    Ok((
+        i64::from(number),
+        prefix.filter(|prefix| !prefix.is_empty()),
+    ))
+}
+
+/// What a create is told when its project's next number could not be taken: the project went
+/// before its number was.
+fn no_next_number(counter: &str, project_id: &str) -> DbError {
+    DbError::BadData(format!(
+        "OneUptime could not read the next number ({counter}) of project {project_id}, so none was taken. Try again."
+    ))
+}
+
+/// The number `names`' record takes: as it was counted, and with the project's prefix
+/// (`NumberPrefixUtil.formatNumber`).
+fn write_number(data: &mut PgRow, names: &Names, number: i64, prefix: Option<&str>) {
+    data.insert(names.number_column.to_string(), json!(number));
+    data.insert(
+        names.number_with_prefix_column.to_string(),
+        json!(NumberPrefixUtil::format_number(prefix, number)),
+    );
+}
+
+/// Node's `StateChangeSubscriberNotification.getDecision` with no public note: a create whose
+/// `switch` says subscribers are not told is skipped, in `skipped`'s words; one that says they
+/// are is pending.
+fn decide_subscribers(data: &mut PgRow, switch: &str, status_column: &str, skipped: &str) {
+    match data.get(switch) {
+        Some(Value::Bool(false)) => {
+            data.insert(status_column.to_string(), json!("Skipped"));
+            data.insert(
+                "subscriberNotificationStatusMessage".to_string(),
+                json!(skipped),
+            );
+        }
+        Some(Value::Bool(true)) => {
+            data.insert(status_column.to_string(), json!("Pending"));
+        }
+        _ => {}
+    }
+}
+
+/// An incident's or an alert's own record (`IncidentService`, `AlertService`).
+#[derive(Debug)]
+struct RecordHooks {
+    record: Record,
+    /// The database the services' own statements run in.
+    postgres: Option<PgPool>,
+}
+
+#[async_trait]
+impl ModelHooks for RecordHooks {
+    async fn on_before_create(
+        &self,
+        ctx: HookContext<'_>,
+        mut create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        match self.record {
+            Record::Incident => self.before_incident(ctx, &mut create_by).await?,
+            Record::Alert => self.before_alert(ctx, &mut create_by).await?,
+        }
+        Ok(OnCreate::new(create_by))
+    }
+
+    /// Node's `onCreateSuccess`, in its chain's order, each step logged and gone on from as
+    /// Node's are: the record's first state, what a monitor handed over with it, the owners
+    /// its create named, and then its owners' "Created" notification, let go.
+    async fn on_create_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+        created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        let names = self.record.names();
+        let create_by = &on_create.create_by;
+        let record_id = id_of(&created, "_id");
+        let project_id = id_of(&created, "projectId");
+        let first_state = first_state(ctx, self.record, &created, &create_by.props).await;
+        or_logged(
+            first_state,
+            (),
+            &format!(
+                "Handle {} state change failed in {}.onCreateSuccess",
+                names.noun, names.service
+            ),
+        );
+        if self.record == Record::Incident {
+            add_member_roles(ctx, &record_id, &project_id, create_by).await;
+        }
+        let owners = add_owners_from_misc(ctx, names, &record_id, &project_id, create_by).await;
+        or_logged(
+            owners,
+            (),
+            &format!("Add owners failed in {}.onCreateSuccess", names.service),
+        );
+        release_created_notification(self.postgres.as_ref(), names, &created).await;
+        Ok(created)
+    }
+}
+
+impl RecordHooks {
+    /// `IncidentService.onBeforeCreate`.
+    async fn before_incident(
+        &self,
+        ctx: HookContext<'_>,
+        create_by: &mut CreateBy,
+    ) -> Result<(), DbError> {
+        let names = &INCIDENT;
+        leave_out_screenshots(&mut create_by.data, "createdStateLog");
+        refuse_episode_written(names, create_by)?;
+        let project_id = project_of_create(names, create_by)?;
+        let is_root = create_by.props.is_root;
+        let declared_by_hand = declared_by_hand(create_by.misc_data_props.get("declaredByHand"))?;
+        let data = &mut create_by.data;
+
+        // A private incident is shown on no status page, and tells no subscriber
+        // (`StatusPageVisibility.normalizeWrite`).
+        let is_private = data.get("isPrivate").filter(|value| !value.is_null());
+        if is_private.is_some_and(|value| to_stored_boolean(Some(value)) != Some(false)) {
+            data.insert("isVisibleOnStatusPage".to_string(), json!(false));
+            data.insert(NOTIFIES_SUBSCRIBERS_ON_CREATE.to_string(), json!(false));
+        }
+        hold_created_notification(data, names.owner_notified_column);
+
+        // Declared now, unless the create says when.
+        if !is_set(data, "declaredAt") {
+            data.insert("declaredAt".to_string(), json!(now_text()));
+        }
+        // A severity sent blank is none.
+        let blank_severity = data
+            .get("incidentSeverityId")
+            .is_some_and(|severity| !js::is_falsy(Some(severity)) && id_text(severity).is_empty());
+        if blank_severity {
+            data.remove("incidentSeverityId");
+        }
+
+        // The state it starts in: the one picked, else its template's, else - declared by
+        // hand - the acknowledged state, else the project's created state.
+        let picked = read_consistent(data, &names.state_keys, names.state_title)?;
+        // A monitor names the incident of its criteria there, by an id of its own: only an id
+        // can name one of the project's templates.
+        let template = match read_consistent(data, &TEMPLATE_KEYS, "Incident Template")? {
+            Some(id) if Uuid::parse_str(&id).is_ok() => {
+                incident_template(ctx, &id, &project_id).await?
+            }
+            _ => None,
+        };
+        let template_state = template
+            .as_ref()
+            .map(|template| id_of(template, "initialIncidentStateId"))
+            .filter(|id| !id.is_empty());
+        let states = if picked.is_some() || template_state.is_some() || declared_by_hand {
+            project_states(ctx, names, &project_id).await?
+        } else {
+            Vec::new()
+        };
+        let mut start = None;
+        if let Some(picked) = picked {
+            start = Some(picked_start(&states, picked)?);
+        } else if let Some(state) = template_state {
+            start = starting_stage(&states, &state).map(|stage| (state, stage));
+        }
+        let scoped_to_nothing = match &template {
+            Some(template) => apply_template(data, template)?,
+            None => false,
+        };
+        scope_to_status_pages(data, is_root, scoped_to_nothing);
+
+        let policies = count_on_call_policies(data.get("onCallDutyPolicies"));
+        let stage = start
+            .as_ref()
+            .map_or(StartingStage::Open, |(_, stage)| *stage);
+        if declared_by_hand
+            && stage == StartingStage::Open
+            && policies == 0
+            && project_switch(ctx, &project_id, "requireOnCallPolicyWhenDeclaringIncident").await
+        {
+            return refuse(MISSING_ON_CALL_POLICY_MESSAGE);
+        }
+        if start.is_none()
+            && declared_by_hand
+            && policies == 0
+            && project_switch(ctx, &project_id, "startIncidentsDeclaredByHandAcknowledged").await
+        {
+            start = acknowledged_start(&states);
+        }
+        let (state_id, stage) = match start {
+            Some(start) => start,
+            None => (
+                created_state_id(ctx, names, &project_id).await?,
+                StartingStage::Open,
+            ),
+        };
+        data.insert(
+            "holdsMonitors".to_string(),
+            json!(stage != StartingStage::Resolved),
+        );
+
+        let postmortem_status = starting_postmortem_status(ctx, data, &project_id).await?;
+        let (number, prefix) = take_next_number(self.postgres.as_ref(), names, &project_id).await?;
+        stamp(data, &names.state_keys, Some(&state_id));
+        if let Some(status) = postmortem_status {
+            stamp(data, &POSTMORTEM_STATUS_KEYS, Some(&status));
+        }
+        write_number(data, names, number, prefix.as_deref());
+        decide_subscribers(
+            data,
+            NOTIFIES_SUBSCRIBERS_ON_CREATE,
+            "subscriberNotificationStatusOnIncidentCreated",
+            SUBSCRIBERS_SKIPPED_ON_CREATE_MESSAGE,
+        );
+        Ok(())
+    }
+
+    /// `AlertService.onBeforeCreate`.
+    async fn before_alert(
+        &self,
+        ctx: HookContext<'_>,
+        create_by: &mut CreateBy,
+    ) -> Result<(), DbError> {
+        let names = &ALERT;
+        leave_out_screenshots(&mut create_by.data, "createdStateLog");
+        hold_created_notification(&mut create_by.data, names.owner_notified_column);
+        refuse_episode_written(names, create_by)?;
+        let project_id = project_of_create(names, create_by)?;
+        let state_id = match read_consistent(&create_by.data, &names.state_keys, names.state_title)?
+        {
+            Some(picked) => picked,
+            None => created_state_id(ctx, names, &project_id).await?,
+        };
+        stamp(&mut create_by.data, &names.state_keys, Some(&state_id));
+        let (number, prefix) = take_next_number(self.postgres.as_ref(), names, &project_id).await?;
+        write_number(&mut create_by.data, names, number, prefix.as_deref());
+        Ok(())
+    }
+}
+
+/// Node's `IncidentDeclaredByHandStartReader.readDeclaredByHand`: whether a person declared the
+/// incident (`miscDataProps.declaredByHand`), refusing anything but true or false.
+fn declared_by_hand(value: Option<&Value>) -> Result<bool, DbError> {
+    match value {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(flag)) => Ok(*flag),
+        Some(_) => refuse("declaredByHand must be true or false."),
+    }
+}
+
+/// The incident template a create names, of the project, with what it fills in - read as
+/// OneUptime reads it; `None` when the project has none of that id.
+async fn incident_template(
+    ctx: HookContext<'_>,
+    template_id: &str,
+    project_id: &str,
+) -> Result<Option<PgRow>, DbError> {
+    let mut select = columns(&[
+        "initialIncidentStateId",
+        "incidentSeverityId",
+        "changeMonitorStatusToId",
+        "title",
+        "description",
+        "isScopedToStatusPages",
+        "customFields",
+    ]);
+    for list in TEMPLATE_LISTS {
+        select.insert(list.to_string(), json!({"_id": true}));
+    }
+    let query = object([
+        ("_id", json!(template_id)),
+        ("projectId", json!(project_id)),
+    ]);
+    let rows = find_rows(ctx, "IncidentTemplate", query, select, None, 1).await?;
+    Ok(rows.into_iter().next())
+}
+
+/// What an incident template fills in on an incident that does not say it itself: its
+/// severity, the monitor status it moves monitors to, its title and description, its lists
+/// and custom fields. Whether the template scopes the incident to no status page at all.
+fn apply_template(data: &mut PgRow, template: &PgRow) -> Result<bool, DbError> {
+    let stamp_from = |data: &mut PgRow, keys: &[&str], column: &str| {
+        let id = id_of(template, column);
+        if !id.is_empty() {
+            stamp(data, keys, Some(&id));
+        }
+    };
+    if read_consistent(data, &SEVERITY_KEYS, "Incident Severity")?.is_none() {
+        stamp_from(data, &SEVERITY_KEYS, "incidentSeverityId");
+    }
+    if !is_present(data, &CHANGE_MONITOR_STATUS_KEYS) {
+        stamp_from(data, &CHANGE_MONITOR_STATUS_KEYS, "changeMonitorStatusToId");
+    }
+    for column in ["title", "description"] {
+        if let (false, Some(Value::String(text))) =
+            (data.contains_key(column), template.get(column))
+        {
+            data.insert(column.to_string(), json!(text));
+        }
+    }
+    let mut scoped_to_nothing = false;
+    for list in TEMPLATE_LISTS {
+        if data.contains_key(list) {
+            continue;
+        }
+        let stubs: Vec<Value> = template
+            .get(list)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|row| row.get("_id").filter(|id| !js::is_falsy(Some(id))))
+            .map(|id| json!({"_id": js::to_string(id)}))
+            .collect();
+        if !stubs.is_empty() {
+            data.insert(list.to_string(), Value::Array(stubs));
+        } else if list == "statusPages" && !js::is_falsy(template.get("isScopedToStatusPages")) {
+            scoped_to_nothing = true;
+        }
+    }
+    if let Some(merged) =
+        merged_custom_fields(template.get("customFields"), data.get("customFields"))
+    {
+        data.insert("customFields".to_string(), merged);
+    }
+    Ok(scoped_to_nothing)
+}
+
+/// Node's `mergeTemplateCustomFields`: the template's custom fields under the create's own;
+/// `None` when the template has none or the create's are no object.
+fn merged_custom_fields(template: Option<&Value>, own: Option<&Value>) -> Option<Value> {
+    let template = template
+        .and_then(Value::as_object)
+        .filter(|fields| !fields.is_empty())?;
+    match own {
+        None | Some(Value::Null) => Some(Value::Object(template.clone())),
+        Some(Value::Object(own)) => {
+            let mut merged = template.clone();
+            merged.extend(own.clone());
+            Some(Value::Object(merged))
+        }
+        Some(_) => None,
+    }
+}
+
+/// Node's `IncidentScopeAddedPagesNotification.getStatusPageId`: the status page an entry of a
+/// write's list names, as its id is compared - trimmed and in lower case.
+fn status_page_id(entry: &Value) -> Option<String> {
+    if js::is_falsy(Some(entry)) {
+        return None;
+    }
+    let id = match entry {
+        Value::Object(relation) => {
+            let named = |key: &str| relation.get(key).filter(|value| !value.is_null());
+            let wire = (relation.get("_type").and_then(Value::as_str) == Some("ObjectID"))
+                .then(|| relation.get("value"))
+                .flatten()
+                .filter(|value| !js::is_falsy(Some(value)));
+            named("_id")
+                .or_else(|| named("id"))
+                .or(wire)
+                .unwrap_or(entry)
+        }
+        _ => entry,
+    };
+    let text = match id {
+        Value::String(text) => text.clone(),
+        Value::Object(_) | Value::Array(_) => id_text(id),
+        _ => return None,
+    };
+    let text = js::trim(&text).to_lowercase();
+    (!text.is_empty() && text != "[object object]").then_some(text)
+}
+
+/// `IncidentService.applyStatusPageScopeToCreate`: the status pages an incident is scoped to,
+/// each once, and whether it is scoped at all; only OneUptime says which pages were told.
+fn scope_to_status_pages(data: &mut PgRow, is_root: bool, scoped_to_nothing: bool) {
+    if !is_root {
+        data.remove("statusPagesNotifiedOnCreation");
+    }
+    let pages = data.get("statusPages").filter(|pages| !pages.is_null());
+    let entries: Vec<Value> = match pages {
+        Some(Value::Array(entries)) => entries.clone(),
+        Some(entry) => vec![entry.clone()],
+        None => Vec::new(),
+    };
+    let mut ids: Vec<String> = Vec::new();
+    for id in entries.iter().filter_map(status_page_id) {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    if pages.is_some() {
+        let stubs = ids.iter().map(|id| json!({"_id": id})).collect();
+        data.insert("statusPages".to_string(), Value::Array(stubs));
+    }
+    data.insert(
+        "isScopedToStatusPages".to_string(),
+        json!(!ids.is_empty() || scoped_to_nothing),
+    );
+}
+
+/// Node's `IncidentDeclaredByHandStart.countOnCallPolicies`: the on-call policies a write
+/// lists, each once.
+fn count_on_call_policies(policies: Option<&Value>) -> usize {
+    let Some(Value::Array(policies)) = policies else {
+        return 0;
+    };
+    let ids: HashSet<String> = policies
+        .iter()
+        .map(policy_id)
+        .filter(|id| !id.is_empty())
+        .collect();
+    ids.len()
+}
+
+/// The id an entry of a write's on-call policies names (`IncidentDeclaredByHandStart.readId`).
+fn policy_id(value: &Value) -> String {
+    match value {
+        Value::String(text) => js::trim(text).to_lowercase(),
+        Value::Object(record) => {
+            if let (Some(Value::String(text)), false) =
+                (record.get("value"), record.contains_key("_id"))
+            {
+                return js::trim(text).to_lowercase();
+            }
+            let named = |key: &str| record.get(key).filter(|value| !value.is_null());
+            named("_id")
+                .or_else(|| named("id"))
+                .map_or_else(String::new, policy_id)
+        }
+        _ => String::new(),
+    }
+}
+
+/// Whether the project has `column` switched on, read as OneUptime reads it; a project that
+/// can't be read has it off, as Node's readers fall back.
+async fn project_switch(ctx: HookContext<'_>, project_id: &str, column: &str) -> bool {
+    let project = find_rows(
+        ctx,
+        "Project",
+        object([("_id", json!(project_id))]),
+        columns(&[column]),
+        None,
+        1,
+    )
+    .await
+    .map(|rows| rows.first().and_then(|row| row.get(column)) == Some(&json!(true)));
+    or_logged(
+        project,
+        false,
+        &format!("Could not read the project's {column}; it is read as off"),
+    )
+}
+
+/// The first of `rows` from the top of their list that is flagged `flag` (Node's
+/// `getStateListBuiltInRows`): by place, a row without one last, then by id.
+fn first_flagged<T>(
+    rows: &[T],
+    is_flagged: impl Fn(&T) -> bool,
+    place: impl Fn(&T) -> (Option<i32>, String),
+) -> Option<&T> {
+    rows.iter().filter(|row| is_flagged(row)).min_by(|a, b| {
+        let ((a_order, a_id), (b_order, b_id)) = (place(a), place(b));
+        (a_order.is_none(), a_order, a_id).cmp(&(b_order.is_none(), b_order, b_id))
+    })
+}
+
+/// Node's `IncidentDeclaredByHandStartReader.getStartingState`, once its switch is on: the
+/// project's acknowledged state, and where an incident in it starts.
+fn acknowledged_start(states: &[StateDefinition]) -> Option<(String, StartingStage)> {
+    let state = first_flagged(
+        states,
+        |state| state.is_acknowledged_state,
+        |state| (state.order, state.id.clone()),
+    )?;
+    starting_stage(states, &state.id).map(|stage| (state.id.clone(), stage))
+}
+
+/// `IncidentService.getStartingPostmortemStatusId`: the postmortem status a new incident
+/// starts in, unless its create picks one - completed once its postmortem is published, a
+/// draft once it has a note, else not started. A project whose statuses can't be read gives
+/// none, as Node's logs and goes on.
+async fn starting_postmortem_status(
+    ctx: HookContext<'_>,
+    data: &PgRow,
+    project_id: &str,
+) -> Result<Option<String>, DbError> {
+    if read_consistent(data, &POSTMORTEM_STATUS_KEYS, "Postmortem Status")?.is_some() {
+        return Ok(None);
+    }
+    let statuses = read(
+        ctx,
+        "IncidentPostmortemStatus",
+        object([("projectId", json!(project_id))]),
+        &[
+            "_id",
+            "name",
+            "order",
+            "isNotStartedStatus",
+            "isDraftStatus",
+            "isCompletedStatus",
+            "isArchived",
+        ],
+        Some(("order", "ASC")),
+    )
+    .await;
+    let statuses = or_logged(
+        statuses,
+        Vec::new(),
+        "Reading the postmortem statuses failed in IncidentService.onBeforeCreate",
+    );
+    Ok(postmortem_status_among(&statuses, data))
+}
+
+/// `PostmortemStatusUtil.getStartingStatus`: the status among the project's `statuses` a new
+/// incident's postmortem starts in, by what its create's `data` writes - completed once it is
+/// published, a draft once it has a note, else not started; not started where the project has
+/// no completed or draft status.
+fn postmortem_status_among(statuses: &[PgRow], data: &PgRow) -> Option<String> {
+    let note = match data.get("postmortemNote") {
+        Some(Value::String(note)) => {
+            js::trim(&note.replace("\r\n", "\n").replace('\r', "\n")).to_string()
+        }
+        _ => String::new(),
+    };
+    let is_published =
+        to_stored_boolean(data.get("showPostmortemOnStatusPage")) == Some(true) && !note.is_empty();
+    let pick = |flag: &str| {
+        first_flagged(
+            statuses,
+            |row| row.get(flag) == Some(&json!(true)),
+            |row| (row.get("order").and_then(list_order), id_of(row, "_id")),
+        )
+    };
+    let status = if is_published {
+        pick("isCompletedStatus").or_else(|| pick("isNotStartedStatus"))
+    } else if !note.is_empty() {
+        pick("isDraftStatus").or_else(|| pick("isNotStartedStatus"))
+    } else {
+        pick("isNotStartedStatus")
+    };
+    status.map(|row| id_of(row, "_id"))
+}
+
+/// Node's `changeIncidentState` / `changeAlertState`, as `onCreateSuccess` runs them: the new
+/// record's first state timeline row, in the state it was created in - unless its timeline is
+/// in that state already - written by OneUptime, its owners told already.
+async fn first_state(
+    ctx: HookContext<'_>,
+    record: Record,
+    created: &PgRow,
+    by: &InteractionProps,
+) -> Result<(), DbError> {
+    let names = record.names();
+    let [state_column, _] = names.timeline_state_keys;
+    let record_id = id_of(created, "_id");
+    let project_id = id_of(created, "projectId");
+    let state_id = id_of(created, names.state_keys[0]);
+    let last = find_rows(
+        ctx,
+        names.timeline_table,
+        object([
+            (names.record_column, json!(record_id)),
+            ("projectId", json!(project_id)),
+        ]),
+        columns(&["_id", state_column]),
+        Some(("createdAt", "DESC")),
+        1,
+    )
+    .await?;
+    let in_state_already = last
+        .first()
+        .is_some_and(|row| id_of(row, state_column) == state_id);
+    if !in_state_already {
+        let row = first_state_row(record, created, last.is_empty());
+        let mut props = InteractionProps::root();
+        if record == Record::Incident {
+            written_by_api_key(&mut props, by);
+        }
+        ctx.service
+            .create(table(names.timeline_table)?, row, &props, Vec::new())
+            .await?;
+    }
+    Ok(())
+}
+
+/// The first state timeline row of `created`, the record's first row when `is_first`.
+fn first_state_row(record: Record, created: &PgRow, is_first: bool) -> PgRow {
+    let names = record.names();
+    let [state_column, _] = names.timeline_state_keys;
+    let mut row = object([
+        (names.record_column, json!(id_of(created, "_id"))),
+        (state_column, json!(id_of(created, names.state_keys[0]))),
+        ("projectId", json!(id_of(created, "projectId"))),
+        ("isOwnerNotified", json!(true)),
+    ]);
+    if record == Record::Incident {
+        // The switch as the created incident holds it: its column's default when the create
+        // did not write it, as Node reads the row the database returns.
+        let notifies = created
+            .get(NOTIFIES_SUBSCRIBERS_ON_CREATE)
+            .is_none_or(|switch| !js::is_falsy(Some(switch)));
+        row.insert(
+            "shouldStatusPageSubscribersBeNotified".to_string(),
+            json!(notifies),
+        );
+        let declared_at = created.get("declaredAt").filter(|_| is_first);
+        if let Some(declared_at) = declared_at.filter(|at| !js::is_falsy(Some(at))) {
+            row.insert("startsAt".to_string(), declared_at.clone());
+        }
+        let status = if notifies { "Success" } else { "Pending" };
+        row.insert("subscriberNotificationStatus".to_string(), json!(status));
+    }
+    for (from, to) in [
+        ("createdStateLog", "stateChangeLog"),
+        ("rootCause", "rootCause"),
+    ] {
+        if let Some(value) = created.get(from).filter(|value| !js::is_falsy(Some(value))) {
+            row.insert(to.to_string(), value.clone());
+        }
+    }
+    row
+}
+
+/// Node's `FeedApiKeyActorUtil`: a write made with an API key by no person is OneUptime's, made
+/// for the key, which it names - "API key" for one with no name.
+fn written_by_api_key(props: &mut InteractionProps, by: &InteractionProps) {
+    if let (None, Some(api_key_id)) = (&by.user_id, &by.api_key_id) {
+        let name = js::trim(by.api_key_name.as_deref().unwrap_or_default());
+        let name = if name.is_empty() { "API key" } else { name };
+        props.api_key_id = Some(api_key_id.clone());
+        props.api_key_name = Some(js::slice(name, 100).to_string());
+    }
+}
+
+/// Node's `MonitorCreateAdditionsUtil`, for an incident: the roles a monitor's criteria give
+/// people on the incident it opens (`miscDataProps.monitorCreateAdditions.memberRoles`, from
+/// OneUptime's own write only), each to a member of the project who does not hold it yet.
+/// Each role that can't be given is logged, and the next given.
+async fn add_member_roles(
+    ctx: HookContext<'_>,
+    incident_id: &str,
+    project_id: &str,
+    create_by: &CreateBy,
+) {
+    let additions = create_by
+        .misc_data_props
+        .get("monitorCreateAdditions")
+        .filter(|_| create_by.props.is_root)
+        .and_then(Value::as_object);
+    let Some(additions) = additions else {
+        return;
+    };
+    let monitor_name = additions
+        .get("monitorName")
+        .and_then(Value::as_str)
+        .filter(|name| !name.is_empty());
+    let roles = additions.get("memberRoles").and_then(Value::as_array);
+    for role in roles.into_iter().flatten() {
+        let id = |key: &str| {
+            role.get(key)
+                .and_then(Value::as_str)
+                .filter(|id| is_uuid(id))
+        };
+        let (Some(user_id), Some(role_id)) = (id("userId"), id("roleId")) else {
+            continue;
+        };
+        let given = add_member_role(ctx, incident_id, project_id, user_id, role_id, monitor_name);
+        or_logged(given.await, (), "Failed to assign incident member role");
+    }
+}
+
+/// One role a monitor gives: to a member of the project, once.
+async fn add_member_role(
+    ctx: HookContext<'_>,
+    incident_id: &str,
+    project_id: &str,
+    user_id: &str,
+    role_id: &str,
+    monitor_name: Option<&str>,
+) -> Result<(), DbError> {
+    if !is_project_member(ctx, project_id, user_id).await? {
+        return Ok(());
+    }
+    let members = table("IncidentMember")?;
+    let mut member = object([
+        ("incidentId", json!(incident_id)),
+        ("userId", json!(user_id)),
+        ("incidentRoleId", json!(role_id)),
+    ]);
+    let root = InteractionProps::root();
+    let given = ctx
+        .service
+        .count_by(members, member.clone(), None, &root, false)
+        .await?;
+    if given.count > 0 {
+        return Ok(());
+    }
+    member.insert("projectId".to_string(), json!(project_id));
+    let mut create_by = CreateBy::new(member, root);
+    if let Some(monitor_name) = monitor_name {
+        let cause = json!({"kind": "monitor", "monitorName": monitor_name});
+        create_by.misc_data_props = object([("incidentRoleAssignmentCause", cause)]);
+    }
+    ctx.service.create_with(members, create_by).await?;
+    Ok(())
+}
+
+/// Node's `uniqueIds`: the ids a list names, each once.
+fn unique_ids(list: Option<&Value>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    list.and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(id_text)
+        .filter(|id| !id.is_empty() && seen.insert(id.clone()))
+        .collect()
+}
+
+/// Node's `onCreateSuccess` step that adds the owners a create names
+/// (`miscDataProps.ownerUsers` / `ownerTeams`, `OwnerRuleAssignment.addOwners`): teams first,
+/// then people, each not owning the record yet; told of it only when OneUptime's own write
+/// asks (`notifyOwners`). A person who is not a member of the project, and a team of another
+/// project, is skipped; one who owns it already, left.
+async fn add_owners_from_misc(
+    ctx: HookContext<'_>,
+    names: &Names,
+    record_id: &str,
+    project_id: &str,
+    create_by: &CreateBy,
+) -> Result<(), DbError> {
+    let misc = &create_by.misc_data_props;
+    if js::is_falsy(misc.get("ownerTeams")) && js::is_falsy(misc.get("ownerUsers")) {
+        return Ok(());
+    }
+    let notifies = create_by.props.is_root && misc.get("notifyOwners") == Some(&json!(true));
+    let kinds = [
+        (names.owner_team_table, "teamId", "ownerTeams"),
+        (names.owner_user_table, "userId", "ownerUsers"),
+    ];
+    let mut pending = Vec::new();
+    for (owner_table, owner_column, key) in kinds {
+        let ids = unique_ids(misc.get(key));
+        let owners = if ids.is_empty() {
+            HashSet::new()
+        } else {
+            let query = object([
+                (names.record_column, json!(record_id)),
+                (owner_column, json!({"_type": "Includes", "value": ids})),
+            ]);
+            read(ctx, owner_table, query, &[owner_column], None)
+                .await?
+                .iter()
+                .map(|row| id_of(row, owner_column))
+                .collect()
+        };
+        let new_ids = ids.into_iter().filter(|id| !owners.contains(id));
+        pending.extend(new_ids.map(|id| (owner_table, owner_column, id)));
+    }
+    for (owner_table, owner_column, owner_id) in pending {
+        if owner_column == "userId" && !is_project_member(ctx, project_id, &owner_id).await? {
+            continue;
+        }
+        let owner = object([
+            (names.record_column, json!(record_id)),
+            ("projectId", json!(project_id)),
+            (owner_column, json!(owner_id)),
+            ("isOwnerNotified", json!(!notifies)),
+        ]);
+        let added = ctx
+            .service
+            .create(table(owner_table)?, owner, &create_by.props, Vec::new())
+            .await;
+        match added {
+            Ok(added) => told_as_asked(ctx, owner_table, &added.record, !notifies).await?,
+            Err(DbError::ValueTaken { .. } | DbError::NameTaken { .. }) => {}
+            Err(DbError::BadData(message)) if message.contains(NOT_IN_PROJECT) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+/// Whether an owner is told is OneUptime's to say, also on a row added as the person who
+/// picked the owner (Node's `ServerSetColumns`): a column most owner tables let nobody create,
+/// which a person's create leaves out, is written once the row is.
+async fn told_as_asked(
+    ctx: HookContext<'_>,
+    owner_table: &str,
+    owner: &PgRow,
+    is_owner_notified: bool,
+) -> Result<(), DbError> {
+    if owner.get("isOwnerNotified") != Some(&json!(is_owner_notified)) {
+        let row = object([("_id", json!(id_of(owner, "_id")))]);
+        let told = object([("isOwnerNotified", json!(is_owner_notified))]);
+        let root = InteractionProps::root();
+        ctx.service
+            .update_one_by(table(owner_table)?, row, told, &root)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Node's `releaseCreatedNotificationHeldForOwners`: once the owners are in, the record's
+/// "Created" notification is let go - for the notification job to send - unless it was let go
+/// or sent meanwhile; a release that fails is logged, and the job sends it once the hold has
+/// lasted its longest.
+async fn release_created_notification(postgres: Option<&PgPool>, names: &Names, created: &PgRow) {
+    let held_at = created.get("createdNotificationHeldAt").and_then(moment_of);
+    let (Some(pool), Some(held_at)) = (postgres, held_at) else {
+        return;
+    };
+    let (table, column) = (names.table, names.owner_notified_column);
+    let sql = format!(
+        r#"WITH "updated" AS (UPDATE "{table}" SET "{column}" = $1, "createdNotificationHeldAt" = $2, "updatedAt" = CURRENT_TIMESTAMP WHERE "_id" = $3::uuid AND "{column}" = $4 AND "createdNotificationHeldAt" = $5 RETURNING "_id") SELECT "_id" FROM "updated""#
+    );
+    let released = sqlx::query(&sql)
+        .bind(false)
+        .bind(None::<DateTime<Utc>>)
+        .bind(id_of(created, "_id"))
+        .bind(true)
+        .bind(held_at)
+        .execute(pool)
+        .await;
+    or_logged(
+        released.map(|_| ()),
+        (),
+        &format!(
+            "Releasing the {table} Created notification held for the owners failed in {}.onCreateSuccess. The owners are told once the hold has lasted {HELD_FOR_AT_MOST_MINUTES} minutes",
+            names.service
+        ),
+    );
+}
+
+/// When a state timeline row starts (`IncidentStateTimelineService.onBeforeCreate`): when its
+/// create says, to the millisecond - a moment that can't be read kept as it is, for the write
+/// to refuse - and now when it says nothing.
+fn timeline_starts_at(at: Option<&Value>) -> Value {
+    match at.filter(|at| !js::is_falsy(Some(at))) {
+        None => json!(now_text()),
+        Some(at) => moment_of(at).map_or_else(|| at.clone(), |at| json!(millis_text(&at))),
+    }
+}
+
+/// A row of an incident's or an alert's state timeline (`IncidentStateTimelineService`,
+/// `AlertStateTimelineService`).
+#[derive(Debug)]
+struct TimelineHooks {
+    record: Record,
+}
+
+/// What a timeline row's create carries from before its write to after: the rows either side
+/// of where it goes, and its record's state-change lock, held until the record is in its
+/// state.
+#[derive(Debug)]
+struct TimelineCreate {
+    before: Option<PgRow>,
+    after: Option<PgRow>,
+    _held: RecordLockGuard<'static, String>,
+}
+
+/// The records whose state changes, one at a time (Node's `StateChangeLock`, held across
+/// servers in Valkey; here, across this server's writes).
+static STATE_CHANGES: LazyLock<RecordLocks<String>> = LazyLock::new(RecordLocks::new);
+
+/// A state a timeline row moves between: `id`, with the name and place `state` gives it.
+fn move_state(id: &str, state: Option<&PgRow>) -> StateMoveState {
+    let field = |key: &str| state.and_then(|state| state.get(key));
+    StateMoveState {
+        id: id.to_string(),
+        name: field("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        order: field("order").and_then(list_order),
+    }
+}
+
+/// The state a timeline row moves to (`StateMoveCheck.assertTimelineRowAllowed`): read with
+/// its name and place only when places are compared - from another state that has one.
+async fn moved_to(
+    ctx: HookContext<'_>,
+    names: &Names,
+    from: Option<&StateMoveState>,
+    state_id: &str,
+) -> Result<StateMoveState, DbError> {
+    let to_id = state_id.trim().to_lowercase();
+    let compares_places =
+        from.is_some_and(|from| from.id.trim().to_lowercase() != to_id && from.order.is_some());
+    let mut state = None;
+    if compares_places {
+        let query = object([("_id", json!(state_id))]);
+        let select = columns(&["order", "name"]);
+        let states = find_rows(ctx, names.state_table, query, select, None, 1).await?;
+        state = states.into_iter().next();
+    }
+    Ok(move_state(state_id, state.as_ref()))
+}
+
+#[async_trait]
+impl ModelHooks for TimelineHooks {
+    async fn on_before_create(
+        &self,
+        ctx: HookContext<'_>,
+        mut create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        let names = self.record.names();
+        let [state_column, state_relation] = names.timeline_state_keys;
+        let data = &mut create_by.data;
+        leave_out_screenshots(data, "stateChangeLog");
+        let Some(record_id) = data.get(names.record_column).and_then(read_id) else {
+            return refuse(format!("{} is null", names.record_column));
+        };
+        let held = STATE_CHANGES
+            .lock(format!(
+                "{}.create {}",
+                names.timeline_table,
+                record_id.to_lowercase()
+            ))
+            .await;
+        let starts_at = timeline_starts_at(data.get("startsAt"));
+        data.insert("startsAt".to_string(), starts_at.clone());
+        let Some(state_id) = read_consistent(data, &names.timeline_state_keys, names.state_title)?
+        else {
+            return refuse(format!("{state_column} is null"));
+        };
+
+        // The rows either side of where it goes.
+        let neighbour = |operator: &str| {
+            object([
+                (names.record_column, json!(record_id)),
+                ("startsAt", json!({"_type": operator, "value": starts_at})),
+            ])
+        };
+        let mut select_before = columns(&["_id", state_column, "startsAt", "endsAt"]);
+        select_before.insert(
+            state_relation.to_string(),
+            json!({"_id": true, "order": true, "name": true}),
+        );
+        let before = find_rows(
+            ctx,
+            names.timeline_table,
+            neighbour("LessThanOrEqual"),
+            select_before,
+            Some(("startsAt", "DESC")),
+            1,
+        )
+        .await?
+        .into_iter()
+        .next();
+        let after = find_rows(
+            ctx,
+            names.timeline_table,
+            neighbour("GreaterThan"),
+            columns(&["_id", state_column, "startsAt", "endsAt"]),
+            Some(("startsAt", "ASC")),
+            1,
+        )
+        .await?
+        .into_iter()
+        .next();
+        if before.is_none() {
+            data.insert("isOwnerNotified".to_string(), json!(true));
+        }
+
+        // A record moves on to another state, never back up its list.
+        let from = before.as_ref().map(|row| {
+            let state = row.get(state_relation).and_then(Value::as_object);
+            move_state(&id_of(row, state_column), state)
+        });
+        let to = moved_to(ctx, names, from.as_ref(), &state_id).await?;
+        let next = after.as_ref().map(|row| id_of(row, state_column));
+        let refusal =
+            StateMoveUtil::get_move_refusal(names.kind, from.as_ref(), &to, next.as_deref(), false);
+        if let Some(refusal) = refusal {
+            return refuse(refusal);
+        }
+        let ends_at = after
+            .as_ref()
+            .and_then(|row| row.get("startsAt"))
+            .filter(|at| !js::is_falsy(Some(at)));
+        if let Some(ends_at) = ends_at {
+            data.insert("endsAt".to_string(), ends_at.clone());
+        }
+        if self.record == Record::Incident {
+            decide_subscribers(
+                data,
+                "shouldStatusPageSubscribersBeNotified",
+                "subscriberNotificationStatus",
+                SUBSCRIBERS_SKIPPED_ON_STATE_CHANGE_MESSAGE,
+            );
+        }
+        let carried = TimelineCreate {
+            before,
+            after,
+            _held: held,
+        };
+        Ok(OnCreate::with_carry_forward(
+            create_by,
+            CarryForward::new(carried),
+        ))
+    }
+
+    /// Node's `onCreateSuccess`: the rows either side end where it starts and start where it
+    /// ends, and a row that does not end moves its record to its state - for whoever changed
+    /// it (`StateChangeFollowOn.getEventWriteProps`) - before the record's lock is let go.
+    async fn on_create_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+        created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        let names = self.record.names();
+        let held = on_create.carry_forward.take::<TimelineCreate>();
+        let timelines = table(names.timeline_table)?;
+        let root = InteractionProps::root();
+        let value_of = |column: &str| created.get(column).cloned().unwrap_or(Value::Null);
+        let by_id = |row: &PgRow| object([("_id", json!(id_of(row, "_id")))]);
+        if let Some(TimelineCreate {
+            before: Some(before),
+            after,
+            ..
+        }) = &held
+        {
+            let ends = object([("endsAt", value_of("startsAt"))]);
+            ctx.service
+                .update_one_by(timelines, by_id(before), ends, &root)
+                .await?;
+            if let Some(after) = after {
+                let starts = object([("startsAt", value_of("endsAt"))]);
+                ctx.service
+                    .update_one_by(timelines, by_id(after), starts, &root)
+                    .await?;
+            }
+        }
+        if !is_set(&created, "endsAt") {
+            let [state_column, _] = names.timeline_state_keys;
+            let record = object([("_id", json!(id_of(&created, names.record_column)))]);
+            let state = object([(names.state_keys[0], json!(id_of(&created, state_column)))]);
+            let props = follow_on_props(&on_create.create_by.props);
+            ctx.service
+                .update_one_by(table(names.table)?, record, state, &props)
+                .await?;
+        }
+        drop(held);
+        Ok(created)
+    }
+}
+
+/// Node's `StateChangeFollowOn.getEventWriteProps`: OneUptime's own write, made for whoever
+/// changed the state and named as they are.
+fn follow_on_props(by: &InteractionProps) -> InteractionProps {
+    let mut props = InteractionProps::root();
+    props.user_id.clone_from(&by.user_id);
+    props.user_type = by.user_type;
+    props.api_key_id.clone_from(&by.api_key_id);
+    props.api_key_name.clone_from(&by.api_key_name);
+    props.mcp_oauth_grant_id.clone_from(&by.mcp_oauth_grant_id);
+    props.mcp_client_name.clone_from(&by.mcp_client_name);
+    props.workflow_id.clone_from(&by.workflow_id);
+    props.workflow_name.clone_from(&by.workflow_name);
+    props
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn row(value: Value) -> PgRow {
+        value.as_object().cloned().unwrap_or_default()
+    }
+
+    fn state(id: &str, order: Option<i32>, flags: [bool; 3]) -> StateDefinition {
+        let [is_created_state, is_acknowledged_state, is_resolved_state] = flags;
+        StateDefinition {
+            id: id.to_string(),
+            project_id: "p".to_string(),
+            name: id.to_string(),
+            order,
+            is_created_state,
+            is_acknowledged_state,
+            is_resolved_state,
+        }
+    }
+
+    /// A refusal with `message`, as a result's error is compared.
+    fn refused(message: &str) -> Option<DbError> {
+        Some(DbError::BadData(message.to_string()))
+    }
+
+    #[test]
+    fn a_stored_boolean_is_read_as_postgresql_reads_one() {
+        for (value, expected) in [
+            (json!(true), Some(true)),
+            (json!(false), Some(false)),
+            (json!(1), Some(true)),
+            (json!(0.0), Some(false)),
+            (json!(2), None),
+            (json!(" Yes\t"), Some(true)),
+            (json!("t"), Some(true)),
+            (json!("on"), Some(true)),
+            (json!("1"), Some(true)),
+            (json!("of"), Some(false)),
+            (json!("OFF"), Some(false)),
+            (json!("0"), Some(false)),
+            (json!("n"), Some(false)),
+            (json!("fal"), Some(false)),
+            (json!("maybe"), None),
+            (json!(" "), None),
+            (json!("o"), None),
+            (json!([true]), None),
+        ] {
+            assert_eq!(to_stored_boolean(Some(&value)), expected, "{value}");
+        }
+        assert_eq!(to_stored_boolean(None), None);
+    }
+
+    #[test]
+    fn a_record_starts_where_its_state_stands_in_the_projects_list() {
+        let states = [
+            state("c", Some(1), [true, false, false]),
+            state("i", Some(2), [false, false, false]),
+            state("a", Some(3), [false, true, false]),
+            state("r", Some(4), [false, false, true]),
+        ];
+        assert_eq!(starting_stage(&states, "c"), Some(StartingStage::Open));
+        assert_eq!(starting_stage(&states, "i"), Some(StartingStage::Open));
+        assert_eq!(
+            starting_stage(&states, "a"),
+            Some(StartingStage::Acknowledged)
+        );
+        assert_eq!(
+            starting_stage(&states, " R "),
+            Some(StartingStage::Resolved)
+        );
+        assert_eq!(starting_stage(&states, "x"), None);
+        assert_eq!(starting_stage(&states, " "), None);
+        assert_eq!(
+            acknowledged_start(&states),
+            Some(("a".to_string(), StartingStage::Acknowledged))
+        );
+        assert_eq!(acknowledged_start(&states[..2]), None);
+        // Of two states flagged acknowledged, the one higher up the list.
+        let flagged_twice = [
+            state("c", Some(1), [true, false, false]),
+            state("later", Some(3), [false, true, false]),
+            state("sooner", Some(2), [false, true, false]),
+        ];
+        assert_eq!(
+            acknowledged_start(&flagged_twice),
+            Some(("sooner".to_string(), StartingStage::Acknowledged))
+        );
+    }
+
+    #[test]
+    fn a_picked_state_is_one_of_the_projects() {
+        let states = [
+            state("c", Some(1), [true, false, false]),
+            state("a", Some(2), [false, true, false]),
+        ];
+        assert_eq!(
+            picked_start(&states, "a".to_string()).ok(),
+            Some(("a".to_string(), StartingStage::Acknowledged))
+        );
+        assert_eq!(
+            picked_start(&states, "elsewhere".to_string()).err(),
+            refused(INVALID_INCIDENT_STATE_MESSAGE)
+        );
+    }
+
+    #[test]
+    fn a_postmortem_starts_completed_once_published_a_draft_once_written_else_not_started() {
+        let status = |id: &str, order: i64, flag: &str| {
+            let mut status = row(json!({"_id": id, "order": order}));
+            status.insert(flag.to_string(), json!(true));
+            status
+        };
+        let statuses = [
+            status("later", 2, "isNotStartedStatus"),
+            status("not-started", 1, "isNotStartedStatus"),
+            status("draft", 3, "isDraftStatus"),
+            status("completed", 4, "isCompletedStatus"),
+        ];
+        let written = |note: &str, published: bool| {
+            row(json!({"postmortemNote": note, "showPostmortemOnStatusPage": published}))
+        };
+        let start = |statuses: &[PgRow], data: &PgRow| postmortem_status_among(statuses, data);
+        let nothing = row(json!({}));
+        assert_eq!(start(&statuses, &nothing).as_deref(), Some("not-started"));
+        let blank = written(" \r\n ", true);
+        assert_eq!(start(&statuses, &blank).as_deref(), Some("not-started"));
+        let note = written("The disk filled up", false);
+        assert_eq!(start(&statuses, &note).as_deref(), Some("draft"));
+        let published = written("The disk filled up", true);
+        assert_eq!(start(&statuses, &published).as_deref(), Some("completed"));
+        // A project with no draft or completed status starts it not started.
+        let unflagged = &statuses[..2];
+        assert_eq!(start(unflagged, &note).as_deref(), Some("not-started"));
+        assert_eq!(start(unflagged, &published).as_deref(), Some("not-started"));
+        assert_eq!(start(&[], &nothing), None);
+    }
+
+    #[test]
+    fn a_timeline_row_starts_when_its_create_says_or_now() {
+        assert_eq!(
+            timeline_starts_at(Some(&json!("2026-03-01T10:00:00+02:00"))),
+            json!("2026-03-01T08:00:00.000Z")
+        );
+        // A moment that can't be read is kept, for the write to refuse.
+        assert_eq!(timeline_starts_at(Some(&json!("soon"))), json!("soon"));
+        for unsaid in [None, Some(&json!("")), Some(&Value::Null)] {
+            let now = timeline_starts_at(unsaid);
+            let now = now.as_str().map(DateTime::parse_from_rfc3339);
+            assert!(matches!(now, Some(Ok(_))));
+        }
+    }
+
+    #[test]
+    fn the_first_flagged_row_is_the_highest_up_the_list() {
+        let rows = [
+            (Some(2), "b", true),
+            (None, "a", true),
+            (Some(1), "z", true),
+            (Some(1), "y", true),
+            (Some(0), "w", false),
+        ];
+        let place = |row: &(Option<i32>, &str, bool)| (row.0, row.1.to_string());
+        let first = first_flagged(&rows, |row| row.2, place);
+        assert_eq!(first.map(|row| row.1), Some("y"));
+        let unplaced = first_flagged(&rows[1..2], |row| row.2, place);
+        assert_eq!(unplaced.map(|row| row.1), Some("a"));
+        assert_eq!(first_flagged(&rows[4..], |row| row.2, place), None);
+    }
+
+    #[test]
+    fn ids_and_places_are_read_as_node_reads_them() {
+        assert_eq!(id_text(&Value::Null), "");
+        assert_eq!(
+            id_text(&json!({"_type": "ObjectID", "value": "abc"})),
+            "abc"
+        );
+        assert_eq!(id_text(&json!({"_type": "ObjectID"})), "");
+        assert_eq!(id_text(&json!("abc")), "abc");
+        assert_eq!(id_text(&json!(5)), "5");
+        assert_eq!(id_text(&json!({"_id": "abc"})), "[object Object]");
+        assert_eq!(list_order(&json!(3)), Some(3));
+        assert_eq!(list_order(&json!("3")), None);
+        assert_eq!(list_order(&json!(1_i64 << 40)), None);
+        let named = row(json!({"name": "Acknowledged", "order": 3}));
+        let to = move_state("a", Some(&named));
+        assert_eq!(
+            (to.id.as_str(), to.name.as_str(), to.order),
+            ("a", "Acknowledged", Some(3))
+        );
+        let unread = move_state("b", None);
+        assert_eq!((unread.name.as_str(), unread.order), ("", None));
+    }
+
+    #[test]
+    fn a_synthetic_monitors_screenshots_are_left_out_of_a_state_change_log() {
+        let mut deep = json!({"syntheticMonitorResponse": [{"screenshots": {"a": "png"}}]});
+        for _ in 0..SCREENSHOTS_MAX_DEPTH {
+            deep = json!([deep]);
+        }
+        let mut data = row(json!({"log": {
+            "responses": [{"syntheticMonitorResponse": [
+                {"screenshots": {"a": "png"}, "logs": "ok"},
+                {"screenshots": {}},
+                "not a run",
+            ]}],
+            "customCodeMonitorResponse": {"screenshots": {"b": "png"}},
+            "deep": deep.clone(),
+        }}));
+        leave_out_screenshots(&mut data, "log");
+        assert_eq!(
+            data["log"],
+            json!({
+                "responses": [{"syntheticMonitorResponse": [
+                    {"logs": "ok", "areScreenshotsOmitted": true},
+                    {"screenshots": {}},
+                    "not a run",
+                ]}],
+                "customCodeMonitorResponse": {"screenshots": {"b": "png"}},
+                "deep": deep,
+            })
+        );
+        // A log with none, deeper than Node looks, or no object, is kept as it is.
+        for log in [json!({"deep": deep}), json!({"runs": []}), json!("text")] {
+            let mut data = row(json!({ "log": log.clone() }));
+            leave_out_screenshots(&mut data, "log");
+            assert_eq!(data["log"], log);
+        }
+        let mut data = row(json!({}));
+        leave_out_screenshots(&mut data, "log");
+        assert!(data.is_empty());
+    }
+
+    #[test]
+    fn a_created_notification_waits_for_the_owners_unless_they_are_told() {
+        let column = INCIDENT.owner_notified_column;
+        for told in [json!(false), Value::Null] {
+            let mut data = row(json!({ column: told }));
+            hold_created_notification(&mut data, column);
+            assert_eq!(data[column], json!(true));
+            assert!(data["createdNotificationHeldAt"].is_string());
+        }
+        let mut data = row(json!({ column: true, "createdNotificationHeldAt": "then" }));
+        hold_created_notification(&mut data, column);
+        assert_eq!(data, row(json!({ column: true })));
+    }
+
+    #[test]
+    fn a_record_joins_an_episode_through_its_members_only() {
+        let member = InteractionProps::for_user("u", Some("p"));
+        let mut root_in_project = InteractionProps::root();
+        root_in_project.tenant_id = Some("p".to_string());
+        let episode = row(json!({"incidentEpisodeId": "e"}));
+        for props in [member.clone(), root_in_project] {
+            let create = CreateBy::new(episode.clone(), props);
+            assert_eq!(
+                refuse_episode_written(&INCIDENT, &create).err(),
+                refused(INCIDENT.episode_refusal)
+            );
+        }
+        let create = CreateBy::new(row(json!({"alertEpisode": {"_id": "e"}})), member.clone());
+        assert_eq!(
+            refuse_episode_written(&ALERT, &create).err(),
+            refused(ALERT.episode_refusal)
+        );
+        for (data, props) in [
+            (episode, InteractionProps::root()),
+            (row(json!({})), member),
+        ] {
+            let create = CreateBy::new(data, props);
+            assert!(refuse_episode_written(&INCIDENT, &create).is_ok());
+        }
+    }
+
+    #[test]
+    fn a_create_is_made_in_a_project() -> TestResult {
+        let named = row(json!({"projectId": "named"}));
+        let create = CreateBy::new(named.clone(), InteractionProps::for_user("u", Some("p")));
+        assert_eq!(project_of_create(&INCIDENT, &create)?, "p");
+        let create = CreateBy::new(named.clone(), InteractionProps::root());
+        assert_eq!(project_of_create(&INCIDENT, &create)?, "named");
+        let create = CreateBy::new(row(json!({})), InteractionProps::root());
+        assert_eq!(
+            project_of_create(&INCIDENT, &create).err(),
+            refused("ProjectId required to create incident.")
+        );
+        let create = CreateBy::new(named, InteractionProps::for_user("u", None::<String>));
+        assert_eq!(
+            project_of_create(&ALERT, &create).err(),
+            refused("ProjectId required to create alert.")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_incident_is_declared_by_hand_or_not() -> TestResult {
+        assert!(!declared_by_hand(None)?);
+        assert!(!declared_by_hand(Some(&Value::Null))?);
+        assert!(declared_by_hand(Some(&json!(true)))?);
+        assert!(!declared_by_hand(Some(&json!(false)))?);
+        assert_eq!(
+            declared_by_hand(Some(&json!("yes"))).err(),
+            refused("declaredByHand must be true or false.")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_template_fills_in_what_the_create_leaves_out() -> TestResult {
+        let template = row(json!({
+            "_id": "t",
+            "incidentSeverityId": "sev",
+            "changeMonitorStatusToId": "down",
+            "title": "Database down",
+            "description": 7,
+            "isScopedToStatusPages": true,
+            "customFields": {"region": "eu"},
+            "labels": [{"_id": "l1"}, {"_id": ""}, {"name": "no id"}],
+            "monitors": [{"_id": "m1"}],
+            "statusPages": [],
+        }));
+        let mut data = row(json!({"monitors": [], "customFields": {"tier": "2"}}));
+        let scoped_to_nothing = apply_template(&mut data, &template)?;
+        assert!(scoped_to_nothing);
+        assert_eq!(
+            data,
+            row(json!({
+                "incidentSeverityId": "sev",
+                "changeMonitorStatusToId": "down",
+                "title": "Database down",
+                "labels": [{"_id": "l1"}],
+                "monitors": [],
+                "customFields": {"region": "eu", "tier": "2"},
+            }))
+        );
+        // What the create says itself stays; a template with nothing to give gives nothing.
+        let mut data = row(json!({
+            "incidentSeverity": {"_id": "own"},
+            "changeMonitorStatusTo": {"_id": "up"},
+            "title": "Own",
+        }));
+        let kept = data.clone();
+        assert!(!apply_template(
+            &mut data,
+            &row(json!({"isScopedToStatusPages": false}))
+        )?);
+        assert_eq!(data, kept);
+        let pages = row(json!({"statusPages": [{"_id": "sp"}], "isScopedToStatusPages": true}));
+        let mut data = row(json!({}));
+        assert!(!apply_template(&mut data, &pages)?);
+        assert_eq!(data["statusPages"], json!([{"_id": "sp"}]));
+        // A severity named twice over, differently, is refused as Node refuses it.
+        let mut data = row(json!({"incidentSeverityId": "a", "incidentSeverity": {"_id": "b"}}));
+        assert!(apply_template(&mut data, &template).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn a_templates_custom_fields_go_under_the_creates_own() {
+        let template = json!({"region": "eu", "tier": "1"});
+        assert_eq!(merged_custom_fields(None, None), None);
+        assert_eq!(merged_custom_fields(Some(&json!({})), None), None);
+        assert_eq!(merged_custom_fields(Some(&json!("eu")), None), None);
+        assert_eq!(
+            merged_custom_fields(Some(&template), None),
+            Some(template.clone())
+        );
+        assert_eq!(
+            merged_custom_fields(Some(&template), Some(&Value::Null)),
+            Some(template.clone())
+        );
+        assert_eq!(
+            merged_custom_fields(Some(&template), Some(&json!({"tier": "2"}))),
+            Some(json!({"region": "eu", "tier": "2"}))
+        );
+        assert_eq!(
+            merged_custom_fields(Some(&template), Some(&json!([1]))),
+            None
+        );
+    }
+
+    #[test]
+    fn an_incident_is_scoped_to_each_status_page_it_names_once() {
+        let mut data = row(json!({
+            "statusPages": [
+                "SP1",
+                {"_id": " sp1 "},
+                {"id": "sp2"},
+                {"_type": "ObjectID", "value": "SP3"},
+                {"_id": null, "id": "sp4"},
+                {"_type": "ObjectID", "value": ""},
+                {"_id": {"_type": "ObjectID", "value": "sp5"}},
+                {"_id": 6},
+                "",
+                " ",
+                null,
+                0,
+                ["sp7"],
+            ],
+            "statusPagesNotifiedOnCreation": ["sp1"],
+        }));
+        scope_to_status_pages(&mut data, false, false);
+        assert_eq!(
+            data,
+            row(json!({
+                "statusPages": [
+                    {"_id": "sp1"}, {"_id": "sp2"}, {"_id": "sp3"}, {"_id": "sp4"},
+                    {"_id": "sp5"}, {"_id": "sp7"},
+                ],
+                "isScopedToStatusPages": true,
+            }))
+        );
+        let mut data =
+            row(json!({"statusPages": {"_id": "SP"}, "statusPagesNotifiedOnCreation": []}));
+        scope_to_status_pages(&mut data, true, false);
+        assert_eq!(data["statusPages"], json!([{"_id": "sp"}]));
+        assert_eq!(data["statusPagesNotifiedOnCreation"], json!([]));
+        for (pages, scoped_to_nothing, scoped) in [
+            (json!(null), false, false),
+            (json!([]), true, true),
+            (json!(["[object Object]"]), false, false),
+        ] {
+            let mut data = row(json!({ "statusPages": pages }));
+            scope_to_status_pages(&mut data, true, scoped_to_nothing);
+            assert_eq!(data["isScopedToStatusPages"], json!(scoped));
+        }
+        let mut data = row(json!({}));
+        scope_to_status_pages(&mut data, true, false);
+        assert_eq!(data, row(json!({"isScopedToStatusPages": false})));
+    }
+
+    #[test]
+    fn on_call_policies_are_counted_once_each() {
+        assert_eq!(count_on_call_policies(None), 0);
+        assert_eq!(count_on_call_policies(Some(&json!({"_id": "p"}))), 0);
+        let policies = json!([
+            "P1",
+            " p1 ",
+            {"_id": "p2"},
+            {"id": "P2"},
+            {"value": "p3", "_type": "ObjectID"},
+            {"_id": null, "id": "p4"},
+            {"_id": {"_type": "ObjectID", "value": "p5"}},
+            {"value": "ignored", "_id": "p6"},
+            {"_id": 7},
+            {},
+            "",
+            8,
+        ]);
+        assert_eq!(count_on_call_policies(Some(&policies)), 6);
+    }
+
+    #[test]
+    fn status_page_subscribers_are_told_as_the_switch_says() {
+        let skipped = "Skipped for this test.";
+        let decide = |data: Value| {
+            let mut data = row(data);
+            decide_subscribers(&mut data, "notify", "status", skipped);
+            data
+        };
+        assert_eq!(
+            decide(json!({"notify": false})),
+            row(
+                json!({"notify": false, "status": "Skipped", "subscriberNotificationStatusMessage": skipped})
+            )
+        );
+        assert_eq!(
+            decide(json!({"notify": true})),
+            row(json!({"notify": true, "status": "Pending"}))
+        );
+        assert_eq!(
+            decide(json!({"notify": "yes"})),
+            row(json!({"notify": "yes"}))
+        );
+    }
+
+    #[test]
+    fn a_write_with_an_api_key_by_no_person_is_made_for_the_key() {
+        let mut by = InteractionProps::for_user("u", Some("p"));
+        by.api_key_id = Some("k".to_string());
+        let mut props = InteractionProps::root();
+        written_by_api_key(&mut props, &by);
+        assert_eq!(props, InteractionProps::root());
+        by.user_id = None;
+        for (name, named) in [
+            (None, "API key"),
+            (Some(" \t"), "API key"),
+            (Some(" CI "), "CI"),
+        ] {
+            by.api_key_name = name.map(str::to_string);
+            let mut props = InteractionProps::root();
+            written_by_api_key(&mut props, &by);
+            assert_eq!(props.api_key_id.as_deref(), Some("k"));
+            assert_eq!(props.api_key_name.as_deref(), Some(named));
+        }
+        by.api_key_name = Some("k".repeat(150));
+        let mut props = InteractionProps::root();
+        written_by_api_key(&mut props, &by);
+        assert_eq!(props.api_key_name.map(|name| name.len()), Some(100));
+    }
+
+    #[test]
+    fn a_state_change_follows_on_for_whoever_made_it() {
+        let mut by = InteractionProps::for_user("u", Some("p"));
+        by.api_key_id = Some("k".to_string());
+        by.api_key_name = Some("CI".to_string());
+        by.mcp_oauth_grant_id = Some("g".to_string());
+        by.mcp_client_name = Some("Agent".to_string());
+        by.workflow_id = Some("w".to_string());
+        by.workflow_name = Some("Flow".to_string());
+        let props = follow_on_props(&by);
+        assert!(props.is_root);
+        assert_eq!(props.tenant_id, None);
+        assert_eq!(props.user_id.as_deref(), Some("u"));
+        assert_eq!(props.user_type, by.user_type);
+        assert_eq!(props.api_key_id.as_deref(), Some("k"));
+        assert_eq!(props.api_key_name.as_deref(), Some("CI"));
+        assert_eq!(props.mcp_oauth_grant_id.as_deref(), Some("g"));
+        assert_eq!(props.mcp_client_name.as_deref(), Some("Agent"));
+        assert_eq!(props.workflow_id.as_deref(), Some("w"));
+        assert_eq!(props.workflow_name.as_deref(), Some("Flow"));
+    }
+
+    #[test]
+    fn owners_are_named_once_each() {
+        let ids = json!(["a", {"_type": "ObjectID", "value": "b"}, "a", "", null, "A"]);
+        assert_eq!(unique_ids(Some(&ids)), ["a", "b", "A"]);
+        assert!(unique_ids(Some(&json!("a"))).is_empty());
+        assert!(unique_ids(None).is_empty());
+    }
+
+    #[test]
+    fn the_first_state_row_carries_what_the_record_was_created_with() {
+        let incident = row(json!({
+            "_id": "i",
+            "projectId": "p",
+            "currentIncidentStateId": "s",
+            "declaredAt": "2026-12-01T10:00:00.000Z",
+            "createdStateLog": {"reason": "down"},
+            "rootCause": "",
+        }));
+        assert_eq!(
+            first_state_row(Record::Incident, &incident, true),
+            row(json!({
+                "incidentId": "i",
+                "incidentStateId": "s",
+                "projectId": "p",
+                "isOwnerNotified": true,
+                "shouldStatusPageSubscribersBeNotified": true,
+                "subscriberNotificationStatus": "Success",
+                "startsAt": "2026-12-01T10:00:00.000Z",
+                "stateChangeLog": {"reason": "down"},
+            }))
+        );
+        let mut quiet = incident.clone();
+        quiet.insert(NOTIFIES_SUBSCRIBERS_ON_CREATE.to_string(), json!(false));
+        quiet.insert("rootCause".to_string(), json!("Disk full"));
+        let later = first_state_row(Record::Incident, &quiet, false);
+        assert_eq!(later["shouldStatusPageSubscribersBeNotified"], json!(false));
+        assert_eq!(later["subscriberNotificationStatus"], json!("Pending"));
+        assert_eq!(later["rootCause"], json!("Disk full"));
+        assert!(!later.contains_key("startsAt"));
+        let alert = row(json!({"_id": "a", "projectId": "p", "currentAlertStateId": "s"}));
+        assert_eq!(
+            first_state_row(Record::Alert, &alert, true),
+            row(json!({
+                "alertId": "a",
+                "alertStateId": "s",
+                "projectId": "p",
+                "isOwnerNotified": true,
+            }))
+        );
+    }
+
+    #[test]
+    fn a_number_is_written_as_counted_and_with_its_prefix() {
+        let mut data = row(json!({}));
+        write_number(&mut data, &INCIDENT, 41, Some("INC-"));
+        write_number(&mut data, &ALERT, 7, None);
+        assert_eq!(
+            data,
+            row(json!({
+                "incidentNumber": 41,
+                "incidentNumberWithPrefix": "INC-41",
+                "alertNumber": 7,
+                "alertNumberWithPrefix": "#7",
+            }))
+        );
+        assert_eq!(
+            Some(no_next_number("alertCounter", "p")),
+            refused("OneUptime could not read the next number (alertCounter) of project p, so none was taken. Try again.")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_number_is_taken_only_from_a_project_postgresql_finds() -> TestResult {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let gone = "c0c0c0c0-9999-4999-8999-999999999999";
+        assert_eq!(
+            take_next_number(Some(&pool), &ALERT, gone).await.err(),
+            Some(no_next_number("alertCounter", gone))
+        );
+        // An id PostgreSQL can't read is refused as its refusals are told.
+        let unreadable = take_next_number(Some(&pool), &INCIDENT, "not-a-project").await;
+        assert!(matches!(unreadable, Err(DbError::BadData(_))));
+        Ok(())
+    }
+
+    #[test]
+    fn a_step_that_fails_is_logged_and_gone_on_from() {
+        assert_eq!(or_logged(Err::<i32, _>("it broke"), 7, "A step failed"), 7);
+        assert_eq!(or_logged(Ok::<_, String>(3), 7, "A step failed"), 3);
+    }
+}

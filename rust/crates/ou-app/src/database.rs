@@ -24,6 +24,7 @@ use ou_db_pg::{
     RealtimeEventEmitter, SqlxPgExecutor,
 };
 use ou_realtime::{RealtimeBus, RealtimeModelEventEmitter};
+use sqlx::PgPool;
 
 use crate::datastores::Datastores;
 use crate::enterprise::{self, EnterpriseModule};
@@ -32,17 +33,21 @@ use crate::keys;
 /// Registers every crate's model hooks into `registry`, the one the app
 /// hands every `PgService`, for a server that bills its projects when
 /// `billing_enabled` (`BILLING_ENABLED`: only then do a plan's limits
-/// hold). A crate that ports its models' hooks adds its line here; a crate
-/// without any yet registers nothing.
+/// hold), on `postgres`, the pool the services' own statements run in: a
+/// new incident or alert takes its project's next number there, and without
+/// one is refused. A crate that ports its models' hooks adds its line here;
+/// a crate without any yet registers nothing.
 pub fn register_model_hooks(
     registry: &mut PgHookRegistry,
     billing_enabled: bool,
+    postgres: Option<&PgPool>,
 ) -> Result<(), HookRegistryError> {
     ou_model_hooks::register_model_hooks(registry, &ou_model_hooks::ModelHookDeps::default())?;
-    ou_domain_incidents::hooks::register_model_hooks(
-        registry,
-        &ou_domain_incidents::hooks::IncidentsHookDeps::new(billing_enabled),
-    )?;
+    let mut incidents = ou_domain_incidents::hooks::IncidentsHookDeps::new(billing_enabled);
+    if let Some(pool) = postgres {
+        incidents = incidents.with_postgres(pool.clone());
+    }
+    ou_domain_incidents::hooks::register_model_hooks(registry, &incidents)?;
     ou_ai::hooks::register_model_hooks(registry)?;
     Ok(())
 }
@@ -75,7 +80,11 @@ impl AppDatabase {
         module: Option<&Arc<dyn EnterpriseModule>>,
     ) -> Result<Self, HookRegistryError> {
         let mut hooks = PgHookRegistry::new();
-        register_model_hooks(&mut hooks, crate::billing_enabled(env))?;
+        register_model_hooks(
+            &mut hooks,
+            crate::billing_enabled(env),
+            Some(&datastores.postgres),
+        )?;
         enterprise::register_model_hooks(module, &mut hooks)?;
         let realtime_bus = datastores
             .cache
