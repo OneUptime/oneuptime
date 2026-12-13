@@ -26,6 +26,7 @@ ou-config.workspace = true
 ou-crypto.workspace = true
 ou-db-ch.workspace = true
 ou-db-pg.workspace = true
+ou-domain-core = { version = "18.7.0", path = "../ou-domain-core" }
 ou-domain-incidents = { version = "18.7.0", path = "../ou-domain-incidents" }
 ou-domain-platform = { version = "18.7.0", path = "../ou-domain-platform" }
 ou-frontend-host = { version = "18.7.0", path = "../ou-frontend-host" }

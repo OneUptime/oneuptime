@@ -25,10 +25,13 @@ fn the_registry_holds_every_crates_hooks_once() -> TestResult {
     )?;
     ou_ai::hooks::register_model_hooks(&mut each_crates)?;
     ou_notifications::model_hooks::register_model_hooks(&mut each_crates)?;
+    ou_domain_core::hooks::register_model_hooks(&mut each_crates)?;
     assert_eq!(app.table_names(), each_crates.table_names());
-    // The incidents', the on-call policies', the AI models' and the chat
-    // links' hooks are Node's too: a person's AI conversations and runs'
-    // events are theirs, and a chat link is read only as signing in wrote it.
+    // The incidents', the on-call policies', the AI models', the chat links'
+    // and the files', projects' and saved views' hooks are Node's too: a
+    // person's AI conversations and runs' events are theirs, a chat link is
+    // read only as signing in wrote it, and a person's saved views are theirs
+    // but those shared with the project.
     let tables = app.table_names();
     for table in [
         "IncidentMember",
@@ -38,6 +41,9 @@ fn the_registry_holds_every_crates_hooks_once() -> TestResult {
         "AIConversationMessage",
         "AIRunEvent",
         "WorkspaceUserAuthToken",
+        "File",
+        "Project",
+        "TableView",
     ] {
         assert!(tables.contains(&table), "{tables:?}");
     }

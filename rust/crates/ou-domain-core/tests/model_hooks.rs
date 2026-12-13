@@ -1,0 +1,608 @@
+//! The hooks this crate registers (`ou_domain_core::hooks`), run by a
+//! `PgService` over a database copied from Node's baseline, as the server
+//! runs them: the files, projects and saved views a caller is handed are
+//! the ones Node's services hand them, and what a caller may not write of
+//! files and saved views is refused as Node's services refuse it.
+
+use ou_db_pg::{
+    DbError, HookRegistryError, InteractionProps, PgHookRegistry, PgRow, PgService,
+    PgServiceConfig, PlanType, SqlxPgExecutor, UserGlobalAccessPermission, UserPermission,
+    UserTenantAccessPermission,
+};
+use ou_domain_core::hooks::{
+    register_model_hooks, FILE_DELETE_REFUSED_MESSAGE, FILE_UPDATE_REFUSED_MESSAGE,
+    VIEW_DELETE_REFUSED_MESSAGE, VIEW_EDIT_REFUSED_MESSAGE, VIEW_SHARE_REFUSED_MESSAGE,
+};
+use ou_testkit::TestPgDatabase;
+use serde_json::{json, Map, Value};
+use sqlx::PgPool;
+use std::sync::Arc;
+use uuid::Uuid;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+const PROJECT: &str = "11111111-1111-4111-8111-111111111111";
+/// The project's owner.
+const ADA: &str = "44444444-4444-4444-8444-444444444444";
+/// Another of its people.
+const BO: &str = "55555555-5555-4555-8555-555555555555";
+const API_KEY: &str = "66666666-6666-4666-8666-666666666666";
+
+/// Ada's view.
+const MINE: &str = "a1000000-0000-4000-8000-000000000001";
+/// One of Bo's.
+const THEIRS: &str = "a1000000-0000-4000-8000-000000000002";
+/// One of Bo's, shared with the project.
+const SHARED: &str = "a1000000-0000-4000-8000-000000000003";
+/// One of Bo's, whose facets say it is shared with something but `true`.
+const SAID_TO_BE_SHARED: &str = "a1000000-0000-4000-8000-000000000004";
+
+/// A database copied from Node's baseline, holding the project and its
+/// people.
+async fn database() -> Result<Option<(TestPgDatabase, PgPool)>, Box<dyn std::error::Error>> {
+    let Some((database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(None);
+    };
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1::uuid, 1, 'Acme', 'acme')"#,
+    )
+    .bind(PROJECT)
+    .execute(&pool)
+    .await?;
+    for (id, email) in [(ADA, "ada@example.com"), (BO, "bo@example.com")] {
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "version", "email", "slug") VALUES ($1::uuid, 1, $2, $2)"#,
+        )
+        .bind(id)
+        .bind(email)
+        .execute(&pool)
+        .await?;
+    }
+    Ok(Some((database, pool)))
+}
+
+/// A `PgService` on `pool` that runs this crate's hooks.
+fn service(pool: &PgPool) -> Result<PgService, HookRegistryError> {
+    let mut hooks = PgHookRegistry::new();
+    register_model_hooks(&mut hooks)?;
+    Ok(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    ))
+}
+
+/// An object from JSON.
+fn object(value: Value) -> Map<String, Value> {
+    value.as_object().cloned().unwrap_or_default()
+}
+
+/// The project's permissions `ProjectOwner` gives, on a plan that has all.
+fn as_owner(mut props: InteractionProps) -> InteractionProps {
+    props.current_plan = Some(PlanType::Enterprise);
+    props.user_tenant_access_permission.insert(
+        PROJECT.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+            is_sso_sign_in_awaited: false,
+        },
+    );
+    props
+}
+
+/// `user`, signed in to the project, holding `permissions` there.
+fn person(user: &str, permissions: &[&str]) -> InteractionProps {
+    let mut props = owner(user);
+    props.user_tenant_access_permission.insert(
+        PROJECT.to_string(),
+        UserTenantAccessPermission {
+            permissions: permissions
+                .iter()
+                .copied()
+                .map(UserPermission::allow)
+                .collect(),
+            is_sso_sign_in_awaited: false,
+        },
+    );
+    props
+}
+
+/// `user`, signed in to the project they own.
+fn owner(user: &str) -> InteractionProps {
+    let mut props = as_owner(InteractionProps::for_user(user, Some(PROJECT)));
+    props.user_global_access_permission = Some(UserGlobalAccessPermission {
+        project_ids: vec![PROJECT.to_string()],
+        global_permissions: Vec::new(),
+    });
+    props
+}
+
+/// A master admin, asking about the project, who belongs to no project.
+fn master_admin() -> InteractionProps {
+    let mut props = InteractionProps::for_user(ADA, Some(PROJECT));
+    props.is_master_admin = true;
+    props
+}
+
+/// The project's API key, which may do what its owner may.
+fn api_key() -> InteractionProps {
+    as_owner(InteractionProps::for_api_key(
+        PROJECT,
+        API_KEY,
+        None::<&str>,
+    ))
+}
+
+/// What `props` reads of `table`'s rows `query` matches, by name.
+async fn read(
+    service: &PgService,
+    table: &str,
+    query: Value,
+    select: Option<Value>,
+    props: &InteractionProps,
+) -> Result<Vec<PgRow>, Box<dyn std::error::Error>> {
+    let table = ou_db_pg::metadata::find_table(table).ok_or("no such table")?;
+    let select = select.map(object);
+    let sort = object(json!({ "name": "ASC" }));
+    Ok(service
+        .find_by(
+            table,
+            object(query),
+            select.as_ref(),
+            Some(&sort),
+            0,
+            100,
+            props,
+            false,
+        )
+        .await?
+        .rows)
+}
+
+/// The names of `rows`.
+fn names(rows: &[PgRow]) -> Vec<&str> {
+    rows.iter()
+        .filter_map(|row| row.get("name").and_then(Value::as_str))
+        .collect()
+}
+
+/// `props`'s create of a row of `table`, and what it answered.
+async fn create(
+    service: &PgService,
+    table: &str,
+    data: Value,
+    props: &InteractionProps,
+) -> Result<Result<(), DbError>, Box<dyn std::error::Error>> {
+    let table = ou_db_pg::metadata::find_table(table).ok_or("no such table")?;
+    Ok(service
+        .create(table, object(data), props, Vec::new())
+        .await
+        .map(|_| ()))
+}
+
+/// `props`'s update of `table`'s row `id` with `data`, and what it
+/// answered: how many rows it changed.
+async fn update(
+    service: &PgService,
+    table: &str,
+    id: &str,
+    data: Value,
+    props: &InteractionProps,
+) -> Result<Result<u64, DbError>, Box<dyn std::error::Error>> {
+    let table = ou_db_pg::metadata::find_table(table).ok_or("no such table")?;
+    let id = Uuid::parse_str(id)?;
+    Ok(service
+        .update_one_by_id(table, id, object(data), None, props)
+        .await)
+}
+
+/// `props`'s delete of `table`'s row `id`, and what it answered: how many
+/// rows it deleted.
+async fn delete(
+    service: &PgService,
+    table: &str,
+    id: &str,
+    props: &InteractionProps,
+) -> Result<Result<u64, DbError>, Box<dyn std::error::Error>> {
+    let table = ou_db_pg::metadata::find_table(table).ok_or("no such table")?;
+    let id = Uuid::parse_str(id)?;
+    Ok(service.delete_one_by_id(table, id, false, props).await)
+}
+
+/// A refusal in Node's `message`.
+fn refused<T>(message: &str) -> Result<T, DbError> {
+    Err(DbError::NotAuthorized(message.to_string()))
+}
+
+/// Ada's view; Bo's, one of them shared with the project; and one of Bo's
+/// whose facets say it is shared with something but `true`.
+async fn insert_views(pool: &PgPool) -> Result<(), sqlx::Error> {
+    for (id, name, made_by, facets) in [
+        (MINE, "a mine", ADA, None),
+        (THEIRS, "b theirs", BO, Some(json!({ "status": ["open"] }))),
+        (
+            SHARED,
+            "c shared",
+            BO,
+            Some(json!({ "_isSharedWithProject": true })),
+        ),
+        (
+            SAID_TO_BE_SHARED,
+            "d said to be shared",
+            BO,
+            Some(json!({ "_isSharedWithProject": "true" })),
+        ),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "TableView" ("_id", "version", "projectId", "name", "tableId", "query",
+               "sort", "itemsOnPage", "createdByUserId", "facets")
+               VALUES ($1::uuid, 1, $2::uuid, $3, 'incidents', '{}', '{}', 10, $4::uuid, $5::jsonb)"#,
+        )
+        .bind(id)
+        .bind(PROJECT)
+        .bind(name)
+        .bind(made_by)
+        .bind(facets.map(|facets| facets.to_string()))
+        .execute(pool)
+        .await?;
+    }
+    Ok(())
+}
+
+/// The views not deleted, by name, as they are stored.
+async fn stored_views(pool: &PgPool) -> Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"SELECT "name" FROM "TableView" WHERE "deletedAt" IS NULL ORDER BY "name""#,
+    )
+    .fetch_all(pool)
+    .await
+}
+
+#[test]
+fn the_hooks_of_files_projects_and_views_register_once() -> Result<(), HookRegistryError> {
+    let mut registry = PgHookRegistry::new();
+    register_model_hooks(&mut registry)?;
+    assert_eq!(registry.table_names(), ["File", "Project", "TableView"]);
+    assert_eq!(
+        register_model_hooks(&mut registry),
+        Err(HookRegistryError::AlreadyRegistered("File"))
+    );
+    Ok(())
+}
+
+/// Whoever is not OneUptime itself - a master admin too - is handed public
+/// files only, whatever the query asks; OneUptime itself, every file.
+#[tokio::test]
+async fn only_oneuptime_itself_reads_files_that_are_not_public() -> TestResult {
+    let (_database, pool) = ou_testkit::or_skip!(database().await?);
+    for (id, name, is_public) in [
+        ("f0000000-0000-4000-8000-000000000001", "logo.png", true),
+        ("f0000000-0000-4000-8000-000000000002", "export.png", false),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "File" ("_id", "version", "name", "file", "fileType", "slug", "isPublic")
+               VALUES ($1::uuid, 1, $2, $3, 'image/png', $2, $4)"#,
+        )
+        .bind(id)
+        .bind(name)
+        .bind(vec![1_u8, 2, 3])
+        .bind(is_public)
+        .execute(&pool)
+        .await?;
+    }
+    let service = service(&pool)?;
+    let select = json!({ "_id": true, "name": true });
+    for query in [json!({}), json!({ "isPublic": false })] {
+        let rows = read(
+            &service,
+            "File",
+            query,
+            Some(select.clone()),
+            &master_admin(),
+        )
+        .await?;
+        assert_eq!(names(&rows), ["logo.png"]);
+    }
+    let root = InteractionProps::root();
+    let rows = read(&service, "File", json!({}), Some(select), &root).await?;
+    assert_eq!(names(&rows), ["export.png", "logo.png"]);
+    Ok(())
+}
+
+/// Somebody in no project is handed none, not even the one the query
+/// names; a master admin, OneUptime itself and the project's people read
+/// it.
+#[tokio::test]
+async fn a_caller_in_no_project_reads_no_project() -> TestResult {
+    let (_database, pool) = ou_testkit::or_skip!(database().await?);
+    let service = service(&pool)?;
+    let select = json!({ "_id": true, "name": true });
+    let mut left_every_project = InteractionProps::for_user(BO, None::<&str>);
+    left_every_project.user_global_access_permission = Some(UserGlobalAccessPermission {
+        project_ids: Vec::new(),
+        global_permissions: Vec::new(),
+    });
+    for props in [
+        InteractionProps::for_user(BO, None::<&str>),
+        left_every_project,
+    ] {
+        for query in [json!({}), json!({ "_id": PROJECT })] {
+            let rows = read(&service, "Project", query, Some(select.clone()), &props).await?;
+            assert!(rows.is_empty(), "{rows:?}");
+        }
+    }
+    for props in [master_admin(), InteractionProps::root(), owner(ADA)] {
+        let query = json!({ "_id": PROJECT });
+        let rows = read(&service, "Project", query, Some(select.clone()), &props).await?;
+        assert_eq!(names(&rows), ["Acme"]);
+    }
+    Ok(())
+}
+
+/// A person is handed the views shared with the project - those whose
+/// facets say so with `true` - and their own, without the columns they did
+/// not ask for; a master admin, an API key and OneUptime itself every view.
+#[tokio::test]
+async fn a_person_reads_the_shared_views_and_their_own() -> TestResult {
+    let (_database, pool) = ou_testkit::or_skip!(database().await?);
+    insert_views(&pool).await?;
+    let service = service(&pool)?;
+    let views = |select: Option<Value>, props: InteractionProps| {
+        let service = &service;
+        async move { read(service, "TableView", json!({}), select, &props).await }
+    };
+    let has = |rows: &[PgRow], column: &str| rows.iter().all(|row| row.contains_key(column));
+    let lacks = |rows: &[PgRow], column: &str| rows.iter().all(|row| !row.contains_key(column));
+
+    let rows = views(Some(json!({ "_id": true, "name": true })), owner(ADA)).await?;
+    assert_eq!(names(&rows), ["a mine", "c shared"]);
+    assert!(lacks(&rows, "createdByUserId") && lacks(&rows, "facets"));
+
+    let select = json!({ "_id": true, "name": true, "facets": true });
+    let rows = views(Some(select), owner(ADA)).await?;
+    assert_eq!(names(&rows), ["a mine", "c shared"]);
+    assert!(lacks(&rows, "createdByUserId") && has(&rows, "facets"));
+
+    let select = json!({ "_id": true, "name": true, "createdByUserId": true, "facets": false });
+    let rows = views(Some(select), owner(ADA)).await?;
+    assert_eq!(names(&rows), ["a mine", "c shared"]);
+    assert!(has(&rows, "createdByUserId") && lacks(&rows, "facets"));
+
+    let rows = views(None, owner(ADA)).await?;
+    assert_eq!(names(&rows), ["a mine", "c shared"]);
+    assert!(has(&rows, "createdByUserId") && has(&rows, "facets"));
+
+    let every_view = ["a mine", "b theirs", "c shared", "d said to be shared"];
+    let select = json!({ "_id": true, "name": true });
+    for props in [master_admin(), api_key(), InteractionProps::root()] {
+        let rows = views(Some(select.clone()), props).await?;
+        assert_eq!(names(&rows), every_view);
+    }
+    Ok(())
+}
+
+/// A person changes and deletes their own personal views, and no one
+/// else's - not even the project's owner; a view shared with the project
+/// only whoever may manage those, its maker or not. OneUptime itself and a
+/// master admin, any view. (A member whom only `CurrentUser` lets write
+/// views writes only those they made: another's is no row of theirs.)
+#[tokio::test]
+async fn a_person_changes_and_deletes_only_their_own_personal_views() -> TestResult {
+    let (_database, pool) = ou_testkit::or_skip!(database().await?);
+    insert_views(&pool).await?;
+    let service = service(&pool)?;
+    let bo = person(BO, &["ProjectMember"]);
+    let rename = |name: &str| json!({ "name": name });
+
+    let answer = update(&service, "TableView", MINE, rename("taken"), &bo).await?;
+    assert_eq!(answer, Ok(0));
+    let answer = delete(&service, "TableView", MINE, &bo).await?;
+    assert_eq!(answer, Ok(0));
+    let answer = update(&service, "TableView", SHARED, rename("taken"), &bo).await?;
+    assert_eq!(answer, refused(VIEW_EDIT_REFUSED_MESSAGE));
+    let answer = delete(&service, "TableView", SHARED, &bo).await?;
+    assert_eq!(answer, refused(VIEW_DELETE_REFUSED_MESSAGE));
+    let answer = update(&service, "TableView", THEIRS, rename("b mine"), &bo).await?;
+    assert_eq!(answer, Ok(1));
+    let answer = delete(&service, "TableView", SAID_TO_BE_SHARED, &bo).await?;
+    assert_eq!(answer, Ok(1));
+    assert_eq!(stored_views(&pool).await?, ["a mine", "b mine", "c shared"]);
+
+    // The project's owner manages the shared views, but a person's own are
+    // theirs; so is it for the project's API key, which is no person.
+    for props in [owner(ADA), api_key()] {
+        let answer = update(&service, "TableView", THEIRS, rename("taken"), &props).await?;
+        assert_eq!(answer, refused(VIEW_EDIT_REFUSED_MESSAGE));
+        let answer = delete(&service, "TableView", THEIRS, &props).await?;
+        assert_eq!(answer, refused(VIEW_DELETE_REFUSED_MESSAGE));
+    }
+    let answer = update(&service, "TableView", MINE, rename("taken"), &api_key()).await?;
+    assert_eq!(answer, refused(VIEW_EDIT_REFUSED_MESSAGE));
+    let answer = update(&service, "TableView", SHARED, rename("c ours"), &owner(ADA)).await?;
+    assert_eq!(answer, Ok(1));
+    let answer = update(
+        &service,
+        "TableView",
+        SHARED,
+        rename("c shared"),
+        &api_key(),
+    )
+    .await?;
+    assert_eq!(answer, Ok(1));
+    assert_eq!(stored_views(&pool).await?, ["a mine", "b mine", "c shared"]);
+
+    let answer = update(
+        &service,
+        "TableView",
+        THEIRS,
+        rename("b theirs"),
+        &master_admin(),
+    )
+    .await?;
+    assert_eq!(answer, Ok(1));
+    let root = InteractionProps::root();
+    let answer = delete(&service, "TableView", MINE, &root).await?;
+    assert_eq!(answer, Ok(1));
+    let answer = delete(&service, "TableView", THEIRS, &master_admin()).await?;
+    assert_eq!(answer, Ok(1));
+    assert_eq!(stored_views(&pool).await?, ["c shared"]);
+    Ok(())
+}
+
+/// A view is shared with the project - created so, or changed to be - by
+/// whoever holds Project Owner, Project Admin or the permission to create,
+/// edit or delete views, and by OneUptime itself and master admins; facets
+/// that say it with something but `true` share nothing.
+#[tokio::test]
+async fn only_who_may_manage_shared_views_shares_one() -> TestResult {
+    let (_database, pool) = ou_testkit::or_skip!(database().await?);
+    insert_views(&pool).await?;
+    let service = service(&pool)?;
+    let bo = person(BO, &["ProjectMember"]);
+    let view = |name: &str, facets: Value| {
+        json!({
+            "projectId": PROJECT,
+            "name": name,
+            "tableId": "incidents",
+            "query": {},
+            "sort": {},
+            "itemsOnPage": 10,
+            "facets": facets,
+        })
+    };
+    let shared = json!({ "_isSharedWithProject": true });
+
+    let answer = create(&service, "TableView", view("e shared", shared.clone()), &bo).await?;
+    assert_eq!(answer, refused(VIEW_SHARE_REFUSED_MESSAGE));
+    let said = json!({ "_isSharedWithProject": "true" });
+    let answer = create(&service, "TableView", view("e said", said.clone()), &bo).await?;
+    assert_eq!(answer, Ok(()));
+    let answer = update(
+        &service,
+        "TableView",
+        THEIRS,
+        json!({ "facets": shared }),
+        &bo,
+    )
+    .await?;
+    assert_eq!(answer, refused(VIEW_SHARE_REFUSED_MESSAGE));
+    let answer = update(
+        &service,
+        "TableView",
+        THEIRS,
+        json!({ "facets": said }),
+        &bo,
+    )
+    .await?;
+    assert_eq!(answer, Ok(1));
+
+    let may_create = person(BO, &["ProjectMember", "CreateTableView"]);
+    let answer = create(
+        &service,
+        "TableView",
+        view("f shared", shared.clone()),
+        &may_create,
+    )
+    .await?;
+    assert_eq!(answer, Ok(()));
+    let may_edit = person(BO, &["ProjectMember", "EditTableView"]);
+    let answer = update(
+        &service,
+        "TableView",
+        THEIRS,
+        json!({ "facets": shared }),
+        &may_edit,
+    )
+    .await?;
+    assert_eq!(answer, Ok(1));
+    let answer = update(
+        &service,
+        "TableView",
+        MINE,
+        json!({ "name": "taken" }),
+        &may_edit,
+    )
+    .await?;
+    assert_eq!(answer, refused(VIEW_EDIT_REFUSED_MESSAGE));
+    let may_delete = person(BO, &["ProjectMember", "DeleteTableView"]);
+    let answer = delete(&service, "TableView", SHARED, &may_delete).await?;
+    assert_eq!(answer, Ok(1));
+    let admin = person(ADA, &["ProjectAdmin"]);
+    let answer = create(
+        &service,
+        "TableView",
+        view("g shared", shared.clone()),
+        &admin,
+    )
+    .await?;
+    assert_eq!(answer, Ok(()));
+    // OneUptime itself and a master admin share views as they like.
+    for (name, props) in [
+        ("h shared", master_admin()),
+        ("i shared", InteractionProps::root()),
+    ] {
+        let answer = create(&service, "TableView", view(name, shared.clone()), &props).await?;
+        assert_eq!(answer, Ok(()));
+    }
+
+    let shared_views: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "name" FROM "TableView"
+           WHERE "deletedAt" IS NULL AND "facets" @> '{"_isSharedWithProject": true}'
+           ORDER BY "name""#,
+    )
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(
+        shared_views,
+        ["b theirs", "f shared", "g shared", "h shared", "i shared"]
+    );
+    assert_eq!(
+        stored_views(&pool).await?,
+        [
+            "a mine",
+            "b theirs",
+            "d said to be shared",
+            "e said",
+            "f shared",
+            "g shared",
+            "h shared",
+            "i shared"
+        ]
+    );
+    Ok(())
+}
+
+/// Only OneUptime itself changes or deletes a file: a master admin, who
+/// may otherwise do anything, is refused in Node's words.
+#[tokio::test]
+async fn only_oneuptime_itself_changes_or_deletes_a_file() -> TestResult {
+    let (_database, pool) = ou_testkit::or_skip!(database().await?);
+    let file = "f0000000-0000-4000-8000-000000000001";
+    sqlx::query(
+        r#"INSERT INTO "File" ("_id", "version", "name", "file", "fileType", "slug", "isPublic")
+           VALUES ($1::uuid, 1, 'logo.png', $2, 'image/png', 'logo.png', true)"#,
+    )
+    .bind(file)
+    .bind(vec![1_u8, 2, 3])
+    .execute(&pool)
+    .await?;
+    let service = service(&pool)?;
+    let rename = json!({ "name": "brand.png" });
+
+    let answer = update(&service, "File", file, rename.clone(), &master_admin()).await?;
+    assert_eq!(answer, refused(FILE_UPDATE_REFUSED_MESSAGE));
+    let answer = delete(&service, "File", file, &master_admin()).await?;
+    assert_eq!(answer, refused(FILE_DELETE_REFUSED_MESSAGE));
+
+    let root = InteractionProps::root();
+    assert_eq!(update(&service, "File", file, rename, &root).await?, Ok(1));
+    let name: String = sqlx::query_scalar(r#"SELECT "name" FROM "File" WHERE "_id" = $1::uuid"#)
+        .bind(file)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(name, "brand.png");
+    assert_eq!(delete(&service, "File", file, &root).await?, Ok(1));
+    Ok(())
+}
