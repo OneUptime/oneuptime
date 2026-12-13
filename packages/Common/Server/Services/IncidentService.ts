@@ -254,6 +254,7 @@ import RecordCreatedFollowUp, {
 import CreatedFollowUpSteps, {
   CreatedFollowUpProgress,
 } from "../Utils/RecordCreatedFollowUp/CreatedFollowUpSteps";
+import PagingRetriedHere from "../Utils/RecordCreatedFollowUp/PagingRetriedHere";
 import PagingLeftToJob, {
   PAGING_STEP,
 } from "../Utils/RecordCreatedFollowUp/PagingLeftToJob";
@@ -3867,6 +3868,13 @@ export class Service extends ProjectReferencesService<Model> {
     let onCallRulesPaging: OnCallRulesPaging = getNoOnCallRulesPaging();
 
     /*
+     * The paging step's hand-over values when it failed here, kept for the
+     * RunHere branch: without a job it runs again before the rest
+     * (PagingRetriedHere, #13628).
+     */
+    let pagingLeftHere: JSONObject | null = null;
+
+    /*
      * Apply privacy rules BEFORE workspace operations so the workspace
      * channel is created with the correct privacy setting. This may set
      * createdItem.isPrivate=true in memory. Kept as its own promise (it never
@@ -4301,10 +4309,8 @@ export class Service extends ProjectReferencesService<Model> {
            * run, and writing only the entries its feed lacks. Only logged
            * before, they were lost on a server that kept running.
            */
-          followUp.leaveToJob(
-            PAGING_STEP,
-            PagingLeftToJob.toJSON(onCallRulesPaging),
-          );
+          pagingLeftHere = PagingLeftToJob.toJSON(onCallRulesPaging);
+          followUp.leaveToJob(PAGING_STEP, pagingLeftHere);
           return Promise.resolve();
         }
       })
@@ -4386,6 +4392,26 @@ export class Service extends ProjectReferencesService<Model> {
           });
           return;
         }
+
+        /*
+         * No job to leave a failed paging step to: it runs again here,
+         * before the rest (#13628).
+         */
+        await PagingRetriedHere.run({
+          left: pagingLeftHere,
+          name: PAGING_STEP,
+          logAttributes: {
+            projectId: createdItem.projectId?.toString(),
+            incidentId: createdItem.id?.toString(),
+          } as LogAttributes,
+          attempt: (left: JSONObject): Promise<void> => {
+            return this.pageLeftOfCreate({
+              createdItem: createdItem,
+              startingStage: startingStage,
+              pagingLeft: left,
+            });
+          },
+        });
 
         await this.followUpCreated({
           createdItem: createdItem,
@@ -5121,20 +5147,12 @@ export class Service extends ProjectReferencesService<Model> {
     const pagingLeft: JSONObject | null = steps.getLeft(PAGING_STEP);
 
     if (pagingLeft) {
-      const onCallRulesPaging: OnCallRulesPaging =
-        PagingLeftToJob.fromJSON(pagingLeft);
-
       await steps.runLeft(PAGING_STEP, async () => {
-        await OnCallPageTiming.runAsRecordIsCreated(
-          { recordCreatedAt: createdItem.createdAt },
-          (): Promise<void> => {
-            return this.executeOnCallDutyPoliciesAsync(
-              createdItem,
-              startingStage,
-              onCallRulesPaging,
-            );
-          },
-        );
+        await this.pageLeftOfCreate({
+          createdItem: createdItem,
+          startingStage: startingStage,
+          pagingLeft: pagingLeft,
+        });
       });
     }
 
@@ -5149,6 +5167,34 @@ export class Service extends ProjectReferencesService<Model> {
       steps: steps,
       opensChannels: opensChannels,
     });
+  }
+
+  /*
+   * A new incident's paging step that failed where it was declared, run
+   * with what its on-call rules paged there (PagingLeftToJob): by its
+   * follow-up job, or - without a job - again where it was declared
+   * (PagingRetriedHere, #13628). Only what has not run is paged, and only
+   * the entries its feed lacks are written. Throws when it fails again.
+   */
+  private async pageLeftOfCreate(data: {
+    createdItem: Model;
+    startingStage: StartingStage;
+    pagingLeft: JSONObject;
+  }): Promise<void> {
+    const onCallRulesPaging: OnCallRulesPaging = PagingLeftToJob.fromJSON(
+      data.pagingLeft,
+    );
+
+    await OnCallPageTiming.runAsRecordIsCreated(
+      { recordCreatedAt: data.createdItem.createdAt },
+      (): Promise<void> => {
+        return this.executeOnCallDutyPoliciesAsync(
+          data.createdItem,
+          data.startingStage,
+          onCallRulesPaging,
+        );
+      },
+    );
   }
 
   /*

@@ -179,6 +179,7 @@ import RecordCreatedFollowUp, {
 import CreatedFollowUpSteps, {
   CreatedFollowUpProgress,
 } from "../Utils/RecordCreatedFollowUp/CreatedFollowUpSteps";
+import PagingRetriedHere from "../Utils/RecordCreatedFollowUp/PagingRetriedHere";
 import PagingLeftToJob, {
   PAGING_STEP,
 } from "../Utils/RecordCreatedFollowUp/PagingLeftToJob";
@@ -1421,6 +1422,13 @@ export class Service extends ProjectReferencesService<Model> {
     let onCallRulesPaging: OnCallRulesPaging = getNoOnCallRulesPaging();
 
     /*
+     * The paging step's hand-over values when it failed here, kept for the
+     * RunHere branch: without a job it runs again before the rest
+     * (PagingRetriedHere, #13628).
+     */
+    let pagingLeftHere: JSONObject | null = null;
+
+    /*
      * The owners' "Alert Created" notification onBeforeCreate held waits
      * for the owners this chain adds - the ones picked on its create form,
      * and the owner rules' - as for everyone else's
@@ -1806,10 +1814,8 @@ export class Service extends ProjectReferencesService<Model> {
             } as LogAttributes,
           );
 
-          followUp.leaveToJob(
-            PAGING_STEP,
-            PagingLeftToJob.toJSON(onCallRulesPaging),
-          );
+          pagingLeftHere = PagingLeftToJob.toJSON(onCallRulesPaging);
+          followUp.leaveToJob(PAGING_STEP, pagingLeftHere);
           return Promise.resolve();
         }
       })
@@ -1884,6 +1890,29 @@ export class Service extends ProjectReferencesService<Model> {
           });
           return;
         }
+
+        /*
+         * No job to leave a failed paging step to: it runs again here,
+         * before the rest (#13628).
+         */
+        await PagingRetriedHere.run({
+          left: pagingLeftHere,
+          name: PAGING_STEP,
+          logAttributes: {
+            projectId: createdItem.projectId?.toString(),
+            alertId: createdItem.id?.toString(),
+          } as LogAttributes,
+          attempt: (left: JSONObject): Promise<void> => {
+            return this.pageLeftOfCreate({
+              createdItem: createdItem,
+              startingStage: startingStage,
+              pagingLeft: left,
+              suppression: suppressAlertNotifications
+                ? { suppress: true, ruleName: suppressedByRuleName }
+                : undefined,
+            });
+          },
+        });
 
         await this.followUpCreated({
           createdItem: createdItem,
@@ -2477,26 +2506,18 @@ export class Service extends ProjectReferencesService<Model> {
     const pagingLeft: JSONObject | null = steps.getLeft(PAGING_STEP);
 
     if (pagingLeft) {
-      const onCallRulesPaging: OnCallRulesPaging =
-        PagingLeftToJob.fromJSON(pagingLeft);
-
       await steps.runLeft(PAGING_STEP, async () => {
-        await OnCallPageTiming.runAsRecordIsCreated(
-          { recordCreatedAt: createdItem.createdAt },
-          (): Promise<void> => {
-            return this.executeAlertOnCallDutyPoliciesAsync(
-              createdItem,
-              startingStage,
-              onCallRulesPaging,
-              suppressingGroupingRule
-                ? {
-                    suppress: true,
-                    ruleName: suppressingGroupingRule.name || undefined,
-                  }
-                : undefined,
-            );
-          },
-        );
+        await this.pageLeftOfCreate({
+          createdItem: createdItem,
+          startingStage: startingStage,
+          pagingLeft: pagingLeft,
+          suppression: suppressingGroupingRule
+            ? {
+                suppress: true,
+                ruleName: suppressingGroupingRule.name || undefined,
+              }
+            : undefined,
+        });
       });
     }
 
@@ -2508,6 +2529,38 @@ export class Service extends ProjectReferencesService<Model> {
       opensChannels: opensChannels,
       suppressNotifications: Boolean(suppressingGroupingRule),
     });
+  }
+
+  /*
+   * A new alert's paging step that failed where it was made, run with what
+   * its on-call rules paged there (PagingLeftToJob): by its follow-up job,
+   * or - without a job - again where it was made (PagingRetriedHere,
+   * #13628). Only what has not run is paged, and only the entries its feed
+   * lacks are written. Throws when it fails again.
+   */
+  private async pageLeftOfCreate(data: {
+    createdItem: Model;
+    startingStage: StartingStage;
+    pagingLeft: JSONObject;
+    suppression?:
+      | { suppress: boolean; ruleName?: string | undefined }
+      | undefined;
+  }): Promise<void> {
+    const onCallRulesPaging: OnCallRulesPaging = PagingLeftToJob.fromJSON(
+      data.pagingLeft,
+    );
+
+    await OnCallPageTiming.runAsRecordIsCreated(
+      { recordCreatedAt: data.createdItem.createdAt },
+      (): Promise<void> => {
+        return this.executeAlertOnCallDutyPoliciesAsync(
+          data.createdItem,
+          data.startingStage,
+          onCallRulesPaging,
+          data.suppression,
+        );
+      },
+    );
   }
 
   /*
