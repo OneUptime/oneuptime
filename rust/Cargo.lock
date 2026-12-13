@@ -2469,6 +2469,8 @@ dependencies = [
  "http-body-util",
  "md-5",
  "ou-base-api",
+ "ou-cache",
+ "ou-config",
  "ou-crypto",
  "ou-db-pg",
  "ou-domain-platform",

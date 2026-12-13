@@ -8,8 +8,8 @@ use crate::status_pages_forms::{
     llms_txt_ok_response, status_page_llms_not_found_response, status_page_llms_txt_response,
 };
 use crate::{
-    assert_authenticated_project_principal, assert_can_write, extract_principal, PlatformError,
-    RequestHeaders,
+    assert_authenticated_project_principal, assert_can_write, extract_principal,
+    limit_password_attempts, PlatformError, RequestHeaders,
 };
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderValue, StatusCode};
@@ -17,6 +17,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use ou_crypto::timing_safe_equal;
+use ou_security::{PublicDashboardRateLimit, PublicDashboardRateLimitBucket};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -485,9 +486,17 @@ async fn dashboard_promql_query(
 
 async fn dashboard_master_password(
     State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
     Path(dashboard_id): Path<String>,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
+    limit_password_attempts(
+        &state,
+        &headers,
+        PublicDashboardRateLimitBucket::MasterPassword,
+        &PublicDashboardRateLimit::resolve_dashboard_key(Some(&dashboard_id)),
+    )
+    .await?;
     let dash = state
         .store
         .find_dashboard(&dashboard_id)
