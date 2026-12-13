@@ -3,7 +3,7 @@
 
 use async_trait::async_trait;
 use ou_db_pg::{
-    find_table, AuditEmitter, AuditEvent, CarryForward, CreateBy, DbError, DeleteBy,
+    find_table, AuditEmitter, AuditEvent, CarryForward, CountBy, CreateBy, DbError, DeleteBy,
     FailedStatement, FindBy, HookContext, HookRegistryError, InMemoryPgExecutor, InteractionProps,
     ModelHooks, MovedRow, OnCreate, OnDelete, OnFind, OnUpdate, OneRowOfWrite, PgDriverErrorInfo,
     PgHookRegistry, PgHooks, PgRow, PgService, PgServiceConfig, PlanType, RealtimeEvent,
@@ -1902,5 +1902,119 @@ async fn a_hook_holds_a_write_of_one_row_to_that_row() -> TestResult {
     let delete_by = DeleteBy::new(row(json!({"name": "memory"})), root());
     assert_eq!(service.delete_by(monitor, delete_by).await?, 0);
     assert_eq!(hooks.last_read(), none);
+    Ok(())
+}
+
+/// A read hook narrowing a read to the rows holding a value in a column, as Node's services
+/// narrow theirs, saying nothing of counts.
+#[derive(Debug)]
+struct Narrows(&'static str, &'static str);
+
+#[async_trait]
+impl ModelHooks for Narrows {
+    async fn on_before_find(
+        &self,
+        _ctx: HookContext<'_>,
+        mut find_by: FindBy,
+    ) -> Result<OnFind, DbError> {
+        find_by.query.insert(self.0.to_string(), json!(self.1));
+        Ok(OnFind::new(find_by))
+    }
+}
+
+/// A read hook whose service says what a count does: it counts every row.
+#[derive(Debug)]
+struct CountsEveryRow;
+
+#[async_trait]
+impl ModelHooks for CountsEveryRow {
+    async fn on_before_find(
+        &self,
+        ctx: HookContext<'_>,
+        find_by: FindBy,
+    ) -> Result<OnFind, DbError> {
+        Narrows("title", "Mine").on_before_find(ctx, find_by).await
+    }
+
+    async fn on_before_count(
+        &self,
+        _ctx: HookContext<'_>,
+        count_by: CountBy,
+    ) -> Result<CountBy, DbError> {
+        Ok(count_by)
+    }
+}
+
+/// What `props` count of the incidents, alone and grouped by project, and how many they read.
+async fn counted(
+    service: &PgService,
+    props: &InteractionProps,
+) -> Result<(u64, u64, usize), DbError> {
+    let incident = table("Incident").map_err(DbError::BadData)?;
+    let count = service
+        .count_by(incident, Map::new(), None, props, false)
+        .await?
+        .count;
+    let by_project = ["projectId".to_string()];
+    let groups = service
+        .count_by_group(incident, Map::new(), &by_project, props, false)
+        .await?;
+    let grouped = groups.groups.iter().map(|group| group.count).sum();
+    let read = service
+        .find_by(incident, Map::new(), None, None, 0, 10, props, false)
+        .await?
+        .rows
+        .len();
+    Ok((count, grouped, read))
+}
+
+/// A count counts what the table's read hooks let a read read, as Node's services repeat their
+/// read filter in their `countBy`: a grouped count too, a count made with hooks ignored too (a
+/// service's `countBy` runs for every count), and a base class's read hooks with the table's
+/// own. A service that says what a count does is asked instead.
+#[tokio::test]
+async fn a_count_counts_what_the_read_hooks_let_a_read_read() -> TestResult {
+    let exec = Arc::new(InMemoryPgExecutor::new());
+    let incidents = [
+        ("Mine", "a"),
+        ("Theirs", "a"),
+        ("Theirs", "b"),
+        ("Ours", "a"),
+    ];
+    for (title, description) in incidents {
+        let id = Uuid::new_v4().to_string();
+        let incident =
+            json!({"_id": id, "projectId": P1, "title": title, "description": description});
+        exec.seed_row("Incident", row(incident));
+    }
+    let service = |hooks: PgHookRegistry| {
+        let config = PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        };
+        PgService::new(exec.clone(), config)
+    };
+    let mut quiet = owner();
+    quiet.ignore_hooks = true;
+
+    let mut hooks = PgHookRegistry::new();
+    hooks.register("Incident", Arc::new(Narrows("title", "Theirs")))?;
+    let narrowed = service(hooks);
+    assert_eq!(counted(&narrowed, &owner()).await?, (2, 2, 2));
+    // With hooks ignored, a read reads every row; a count still counts what a read reads.
+    assert_eq!(counted(&narrowed, &quiet).await?, (2, 2, 4));
+
+    // A base class's read hooks and the table's own, both.
+    let mut hooks = PgHookRegistry::new();
+    hooks.register_base("Incident", Arc::new(Narrows("title", "Theirs")))?;
+    hooks.register("Incident", Arc::new(Narrows("description", "a")))?;
+    let layered = service(hooks);
+    assert_eq!(counted(&layered, &owner()).await?, (1, 1, 1));
+
+    // A service that says what a count does.
+    let mut hooks = PgHookRegistry::new();
+    hooks.register("Incident", Arc::new(CountsEveryRow))?;
+    let own_count = service(hooks);
+    assert_eq!(counted(&own_count, &owner()).await?, (4, 4, 1));
     Ok(())
 }

@@ -494,17 +494,31 @@ pub trait ModelHooks: Send + Sync {
     async fn on_find_error(&self, _ctx: HookContext<'_>, _error: &DbError) {}
 
     /// Node's own `countBy` of a service, which narrows what a count counts as its read hooks
-    /// narrow a read (a count runs no `on_before_find`): before the count is checked; the count
-    /// goes on with the query, props and narrowing of the `CountBy` the hook returns. A count
-    /// by group runs it too, so it counts what the count would: Node refuses a grouped count of
-    /// a service with a count of its own unless the service narrows a grouped count as its
-    /// count (`canCountByGroup`, `narrowGroupedCountQuery`).
+    /// narrow a read: before the count is checked, whatever the props say of hooks (a service's
+    /// `countBy` runs for every count); the count goes on with the query, props and narrowing
+    /// of the `CountBy` the hook returns. A count by group runs it too, so it counts what the
+    /// count would: Node refuses a grouped count of a service with a count of its own unless
+    /// the service narrows a grouped count as its count (`canCountByGroup`,
+    /// `narrowGroupedCountQuery`).
+    ///
+    /// By default a count counts what a read reads: the table's `on_before_find` is asked, and
+    /// its query, props and narrowing are the count's - Node's services repeat their read
+    /// filter in their `countBy`, and one that does not counts rows its readers may not read.
+    /// A hook whose read does more than narrow it - asks another service, carries something to
+    /// `on_find_success` - says here what a count does.
     async fn on_before_count(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         count_by: CountBy,
     ) -> Result<CountBy, DbError> {
-        Ok(count_by)
+        let mut find_by = FindBy::new(count_by.query, count_by.props);
+        find_by.narrowed_by = count_by.narrowed_by;
+        let read = self.on_before_find(ctx, find_by).await?.find_by;
+        Ok(CountBy {
+            query: read.query,
+            props: read.props,
+            narrowed_by: read.narrowed_by,
+        })
     }
 
     /// Node's `onBeforeUpdate`: once the update has passed the checks made before it and,
