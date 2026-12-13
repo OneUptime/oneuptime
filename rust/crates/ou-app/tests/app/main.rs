@@ -3,17 +3,20 @@
 //! `OU_TEST_CLICKHOUSE_URL`), each test skipping when they are not set.
 
 mod admin;
+mod auth;
 mod boot;
 mod compose;
 mod database;
 mod datastores;
+mod edition;
 mod files;
 mod frontend;
 mod health;
 mod healthcheck;
 mod http;
 mod identity;
-mod ingress;
 mod keys;
 mod probes;
+mod realtime;
 mod support;
+mod workers;

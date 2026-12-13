@@ -14,6 +14,7 @@ use ou_frontend_host::spa::NOT_A_MASTER_ADMIN_MESSAGE;
 use ou_http_kit::cluster_key::{encode_cluster_key_header_value, CLUSTER_KEY_HEADER};
 use ou_ingest::probe_ingest::MISSING_PROBE_ID_OR_KEY_MESSAGE;
 use ou_runtime::RuntimeState;
+use ou_wire::HEADER_MULTI_TENANT;
 use serde_json::{json, Value};
 
 use crate::support::{
@@ -93,17 +94,68 @@ async fn the_all_role_mounts_what_has_real_stores() -> TestResult {
     let mounted_names = names(&info, "mounted");
     assert!(mounted_names
         .iter()
-        .any(|name| name.starts_with("ou_app::ingress")));
+        .any(|name| name.starts_with("ou_admin::build_admin_router")));
+    assert!(mounted_names
+        .iter()
+        .any(|name| name.starts_with("ou_workers::WorkerRuntime")));
+    assert!(mounted_names
+        .iter()
+        .any(|name| name.starts_with("ou_realtime::RealtimeServer")));
+    assert!(mounted_names
+        .iter()
+        .any(|name| name.starts_with("ou_ingest::compatible::router")));
+    // The background jobs say which queues they work, and which of the
+    // catalog's jobs they cannot run yet.
+    assert!(
+        info["queuesWorked"]
+            .as_array()
+            .is_some_and(|queues| !queues.is_empty()),
+        "{info}"
+    );
+    assert!(info["unportedJobs"].is_array(), "{info}");
     assert!(mounted_names
         .iter()
         .any(|name| name.starts_with("ou_auth::router")));
+    assert!(mounted_names
+        .iter()
+        .any(|name| name.starts_with("ou_base_api::BaseApiRouter")));
+    assert!(mounted_names
+        .iter()
+        .any(|name| name.starts_with("ou_analytics_api::analytics_router")));
+    assert!(mounted_names
+        .iter()
+        .any(|name| name.starts_with("ou_domain_incidents::build_router")));
     assert!(names(&info, "notMounted")
         .iter()
-        .any(|name| name.starts_with("ou_base_api")));
+        .any(|name| name.starts_with("ou_domain_platform")));
 
     let own = [("host", "oneuptime.example.com")];
     let accounts = get(router, "/accounts/register", &own).await?;
     assert_eq!(accounts.status, 200);
+
+    // The CRUD API tells callers apart from Node's tables: one with no
+    // credentials reads nothing.
+    let query = json!({"query": {}, "select": {}, "skip": 0, "limit": 10});
+    let anonymous = post_json(router, "/api/monitor/get-list", &query, &own).await?;
+    assert_eq!(anonymous.status, 401, "{}", anonymous.body);
+    assert!(
+        anonymous
+            .body
+            .contains("Authenticated user or a valid API key is needed to read record of Monitor."),
+        "{}",
+        anonymous.body
+    );
+    assert!(!anonymous.body.contains("\"data\""), "{}", anonymous.body);
+
+    // The incidents' own routes are Node's, under /api, on Node's tables:
+    // one with no credentials counts no active incident.
+    let across = [
+        ("host", "oneuptime.example.com"),
+        (HEADER_MULTI_TENANT, "true"),
+    ];
+    let active = post_json(router, "/api/incident/active/count", &json!({}), &across).await?;
+    assert_eq!(active.status, 401, "{}", active.body);
+    assert!(!active.body.contains("count"), "{}", active.body);
 
     // The workers' queue size is read at the path a probe posts its own to.
     let queue = get(router, "/metrics/queue-size", &own).await?;
@@ -111,6 +163,12 @@ async fn the_all_role_mounts_what_has_real_stores() -> TestResult {
     let probe = post_json(router, "/metrics/queue-size", &json!({}), &own).await?;
     assert_eq!(probe.status, 400, "{}", probe.body);
     assert_eq!(probe.json()?["message"], MISSING_PROBE_ID_OR_KEY_MESSAGE);
+
+    // Other tools' agents send telemetry with the keys people create in
+    // OneUptime: one that is not there is refused.
+    let unknown = [("x-oneuptime-service-token", "no-such-key")];
+    let loki = post_json(router, "/telemetry/loki/api/v1/push", &json!({}), &unknown).await?;
+    assert_eq!(loki.status, 401, "{}", loki.body);
 
     // The Admin Dashboard's page is refused to a member who is signed in,
     // their session read from the database with the installation's key.
@@ -183,12 +241,30 @@ async fn the_all_role_mounts_what_has_real_stores() -> TestResult {
     assert_eq!(docs.status, 301);
     let english = get(router, "/docs/en/introduction/getting-started", &own).await?;
     assert_eq!(english.status, 200);
+    // Drawn with the image's strings, linking the image's built stylesheet.
+    assert!(english
+        .body
+        .contains(r#"<h1 class="docs-title">Getting started</h1>"#));
+    assert!(english
+        .body
+        .contains("/docs/tailwind/tailwind.0123456789ab.css"));
     let reference = get(router, "/reference", &own).await?;
     assert_ne!(reference.status, 404);
     let spec = get(router, "/api/openapi/spec", &own).await?;
     assert_eq!(spec.status, 200);
+    // The jobs that run as the server starts may be queued already.
     let queue = get(router, "/worker/metrics/queue-size", &[]).await?;
-    assert_eq!(queue.json()?, json!({"queueSize": 0}));
+    assert!(queue.json()?["queueSize"].is_u64(), "{}", queue.body);
+    let health = get(router, "/status/health", &[]).await?;
+    assert_eq!(health.json()?, json!({"status": "unknown"}));
+    // The live updates' socket opens a session, as engine.io's polling does.
+    let socket = get(router, "/realtime/socket/?EIO=4&transport=polling", &[]).await?;
+    assert_eq!(socket.status, 200, "{}", socket.body);
+    assert!(
+        socket.body.starts_with("0{") && socket.body.contains("\"sid\""),
+        "{}",
+        socket.body
+    );
     let install = get(router, "/install/nothing", &[]).await?;
     assert_eq!(install.status, 404);
     let identity = post_json(router, "/api/identity/login", &json!({}), &own).await?;
@@ -232,6 +308,11 @@ async fn what_lacks_a_store_or_a_file_is_not_mounted() -> TestResult {
         .chain([
             ("HOST".to_string(), "localhost".to_string()),
             ("BILLING_ENABLED".to_string(), "true".to_string()),
+            // Billing needs the Enterprise Edition, which this build has not.
+            (
+                "ALLOW_BILLING_WITHOUT_ENTERPRISE".to_string(),
+                "true".to_string(),
+            ),
         ])
         .collect();
     let empty = tempfile::tempdir()?;
@@ -252,6 +333,19 @@ async fn what_lacks_a_store_or_a_file_is_not_mounted() -> TestResult {
     assert!(lacking
         .iter()
         .any(|lacks| lacks.starts_with("the docs' sidebar")));
+    assert!(lacking
+        .iter()
+        .any(|lacks| lacks.starts_with("a Valkey (VALKEY_HOST): the aggregates' cache")));
+    assert!(lacking
+        .iter()
+        .any(|lacks| lacks.starts_with("a Valkey (VALKEY_HOST): which runs of the jobs")));
+    assert!(lacking
+        .iter()
+        .any(|lacks| lacks.starts_with("a Valkey (VALKEY_HOST): the live updates")));
+    assert!(lacking.contains(&ou_app::ingest::COMPATIBLE_LACKS));
+    // Without the background jobs, the queue sizes are read from the queue.
+    let sizes = get(&server.router, "/metrics/queue-size", &[]).await?;
+    assert_eq!(sizes.json()?, json!({"queueSize": 0}));
 
     let files = image()?;
     write(files.path(), "app/FeatureSet/Docs/nav.json", "not json")?;
@@ -281,6 +375,31 @@ async fn what_lacks_a_store_or_a_file_is_not_mounted() -> TestResult {
         unrouted.json()?,
         json!({"message": "Page not found - /dashboard"})
     );
+    // The queues' backlog is read with GET alone.
+    let posted = post_json(&worker.router, "/metrics/queue-size", &json!({}), &[]).await?;
+    assert_eq!(
+        posted.json()?,
+        json!({"message": "Page not found - /metrics/queue-size"})
+    );
+
+    // Every role answers the backlog of the queues it takes jobs from at the
+    // root, as Node's App does before any feature set; the workers' own path
+    // is the Workers feature set's.
+    let ingest = compose(
+        &services.env(&[("APP_ROLE", "ingest")]),
+        files.path(),
+        Vec::new(),
+    )
+    .await?;
+    let mounts = mounted(&ingest).await?;
+    assert!(mounts
+        .mounted
+        .iter()
+        .any(|m| m.feature_set.is_none() && m.router.contains("/metrics/queue-size")));
+    let size = get(&ingest.router, "/metrics/queue-size", &[]).await?;
+    assert!(size.json()?["queueSize"].is_u64(), "{}", size.body);
+    let workers_size = get(&ingest.router, "/worker/metrics/queue-size", &[]).await?;
+    assert_eq!(workers_size.status, 404, "{}", workers_size.body);
     Ok(())
 }
 
@@ -354,6 +473,7 @@ async fn a_datastore_the_role_cannot_use_stops_it() -> TestResult {
         boot_policy: BootPolicy::default(),
         datastore_wait: Duration::from_millis(10),
         health_interval: Duration::from_secs(5),
+        enterprise: None,
     };
     assert!(format!("{inputs:?}").contains("ServerInputs"));
     let refused = ou_app::compose(inputs).await;

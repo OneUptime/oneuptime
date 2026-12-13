@@ -14,19 +14,25 @@ axum.workspace = true
 chrono.workspace = true
 futures.workspace = true
 hex.workspace = true
+ou-admin = { version = "18.7.0", path = "../ou-admin" }
+ou-analytics-api = { version = "18.7.0", path = "../ou-analytics-api" }
 ou-auth.workspace = true
+ou-base-api.workspace = true
 ou-cache.workspace = true
 ou-codegen.workspace = true
 ou-config.workspace = true
 ou-crypto.workspace = true
 ou-db-ch.workspace = true
 ou-db-pg.workspace = true
+ou-domain-incidents = { version = "18.7.0", path = "../ou-domain-incidents" }
 ou-frontend-host = { version = "18.7.0", path = "../ou-frontend-host" }
 ou-ingest = { version = "18.7.0", path = "../ou-ingest" }
 ou-model-hooks = { version = "18.7.0", path = "../ou-model-hooks" }
 ou-monitor.workspace = true
+ou-realtime.workspace = true
 ou-runtime.workspace = true
 ou-security.workspace = true
+ou-telemetry.workspace = true
 ou-wire.workspace = true
 ou-workers = { version = "18.7.0", path = "../ou-workers" }
 percent-encoding.workspace = true

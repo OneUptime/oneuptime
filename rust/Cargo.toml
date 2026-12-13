@@ -152,6 +152,7 @@ ou-mcp = { version = "18.7.0", path = "crates/ou-mcp" }
 ou-monitor = { version = "18.7.0", path = "crates/ou-monitor" }
 ou-ops = { version = "18.7.0", path = "crates/ou-ops" }
 ou-probe = { version = "18.7.0", path = "crates/ou-probe" }
+ou-realtime = { version = "18.7.0", path = "crates/ou-realtime" }
 ou-runbook = { version = "18.7.0", path = "crates/ou-runbook" }
 ou-runtime = { version = "18.7.0", path = "crates/ou-runtime" }
 ou-sandbox = { version = "18.7.0", path = "crates/ou-sandbox" }

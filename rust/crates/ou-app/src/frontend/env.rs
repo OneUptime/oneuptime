@@ -13,6 +13,8 @@ use serde_json::{Map, Value};
 use sqlx::PgPool;
 use tokio::sync::OnceCell;
 
+use crate::edition::{is_enterprise_edition_requested, Edition};
+
 /// The row Node keeps the installation's browser-push keys in (`InstanceVapidKey`).
 const INSTANCE_VAPID_KEY_ROW_ID: &str = "00000000-0000-0000-0000-000000000000";
 
@@ -34,6 +36,22 @@ impl FrontendEnvironment {
             stored_vapid_key: OnceCell::new(),
             postgres,
         }
+    }
+
+    /// The same, telling the frontends the edition the server runs, as Node's
+    /// `IS_ENTERPRISE_EDITION` and `ENTERPRISE_EDITION_REQUESTED_BUT_NOT_LOADED`
+    /// do: whether its Enterprise module is loaded, and whether `env` asks for
+    /// the Enterprise Edition without it.
+    pub fn with_edition(mut self, env: &EnvSource, edition: &Edition) -> Self {
+        let loaded = edition.is_enterprise();
+        let missing = is_enterprise_edition_requested(env) && !loaded;
+        for (name, value) in [
+            ("IS_ENTERPRISE_EDITION", loaded),
+            ("ENTERPRISE_EDITION_REQUESTED_BUT_NOT_LOADED", missing),
+        ] {
+            self.variables.insert(name.to_string(), value.to_string());
+        }
+        self
     }
 
     /// The variables, with the stored browser-push key when the environment

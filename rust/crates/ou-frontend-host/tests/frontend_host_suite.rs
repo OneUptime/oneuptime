@@ -420,18 +420,18 @@ async fn docs_engine_17_locales_search_pii_scrub_and_api_reference_router() -> T
         .render_html_page("en", "introduction/getting-started")
         .await
         .ok_or("en html")?;
-    assert!(en_html.contains("Getting Started"));
+    assert!(en_html.contains("Welcome to OneUptime monitoring and incident management."));
     let fr_html = docs
         .render_html_page("fr", "introduction/getting-started")
         .await
         .ok_or("fr html")?;
-    assert!(fr_html.contains("Demarrage"));
+    assert!(fr_html.contains("Bienvenue sur OneUptime."));
     // Untranslated locale falls back to English
     let de_html = docs
         .render_html_page("de", "introduction/getting-started")
         .await
         .ok_or("de fallback")?;
-    assert!(de_html.contains("Getting Started"));
+    assert!(de_html.contains("Welcome to OneUptime monitoring and incident management."));
 
     // Search index, llms.txt, llms-full.txt, sitemap, outline, glossary
     let idx = docs.search_index_for("en");

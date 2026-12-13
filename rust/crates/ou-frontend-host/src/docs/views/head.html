@@ -1,0 +1,233 @@
+{#
+    The address of one of the docs' own files, named by its content
+    (Utils/DocsStaticAssets.ts, #12398): a browser keeps it a year.
+#}
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script>
+    /*
+     * Theme bootstrap. Runs before anything paints so a reader who chose the
+     * dark theme never sees a white flash on navigation. Shares the Dashboard
+     * storage key (`oneuptime-dashboard-theme`) so switching themes in
+     * Dashboard, Accounts, Docs, or API Reference stays in sync; falls back to
+     * the legacy `oneuptime-docs-theme` key and then to the operating system.
+     */
+    (function () {
+        /*
+         * Scripting is on: tab sets show one panel at a time from the first
+         * paint (see "Tabs" in style.css) instead of every panel at once.
+         */
+        document.documentElement.classList.add('docs-js');
+
+        var STORAGE_KEY = 'oneuptime-dashboard-theme';
+        var LEGACY_KEY = 'oneuptime-docs-theme';
+
+        window.__docsTheme = {
+            key: STORAGE_KEY,
+            legacyKey: LEGACY_KEY,
+            preference: function () {
+                try {
+                    var stored = window.localStorage.getItem(STORAGE_KEY);
+                    if (stored === 'light' || stored === 'dark' || stored === 'system') {
+                        return stored;
+                    }
+                    var legacy = window.localStorage.getItem(LEGACY_KEY);
+                    if (legacy === 'light' || legacy === 'dark' || legacy === 'system') {
+                        return legacy;
+                    }
+                } catch (e) {
+                    /* Private browsing with storage disabled — fall back to system. */
+                }
+                return 'system';
+            },
+            resolved: function () {
+                var preference = window.__docsTheme.preference();
+                if (preference !== 'system') {
+                    return preference;
+                }
+                return (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
+            },
+            apply: function (notify) {
+                var root = document.documentElement;
+                var wasDark = root.classList.contains('dark');
+                var resolved = window.__docsTheme.resolved();
+                var isDark = resolved === 'dark';
+                root.classList.toggle('dark', isDark);
+                root.style.colorScheme = resolved;
+                root.setAttribute('data-theme', resolved);
+                root.setAttribute('data-theme-preference', window.__docsTheme.preference());
+                if (notify && wasDark !== isDark && typeof window.CustomEvent === 'function') {
+                    window.dispatchEvent(new window.CustomEvent('docs:themechange', { detail: { dark: isDark } }));
+                }
+            }
+        };
+
+        window.__docsTheme.apply(false);
+
+        if (window.matchMedia) {
+            var media = window.matchMedia('(prefers-color-scheme: dark)');
+            if (media && typeof media.addEventListener === 'function') {
+                media.addEventListener('change', function () {
+                    if (window.__docsTheme.preference() === 'system') {
+                        window.__docsTheme.apply(true);
+                    }
+                });
+            }
+        }
+
+        /* Keep Docs in sync when another tab (e.g. Dashboard or API Reference) changes the theme. */
+        window.addEventListener('storage', function (event) {
+            if (!event || !event.key || event.key === STORAGE_KEY || event.key === LEGACY_KEY) {
+                window.__docsTheme.apply(true);
+            }
+        });
+    })();
+</script>
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#09090b" media="(prefers-color-scheme: dark)">
+<!-- Shown above a diagram the page could not draw; read by the diagram script below. -->
+<meta name="oneuptime-docs-diagram-not-drawn" content="{{ t("ui.diagramNotDrawn") }}">
+{% include "inter_font_preload.html" %}
+<link rel="preload" href="{{ docs_static("/fonts/JetBrainsMono-Regular.woff2") }}" as="font" type="font/woff2" crossorigin>
+<style>
+  {% include "inter_font_faces.html" %}
+  {#
+    Persian's letters, which Inter does not have, in the Vazirmatn the rest of
+    the product draws them in: the same face from the same address
+    (ArabicScriptFontFace.ejs, #12653), so a reader who goes from the docs to a
+    status page or the Dashboard downloads it once. On a right-to-left page
+    only, which in the docs is a Persian one: every page's language menu names
+    Persian in its own letters, and Chromium downloads the face for a menu's
+    options even while the menu is closed, so any page that declared it
+    would download it for that one word (Tests/FeatureSet/Docs/PersianDocsFont.test.ts).
+  #}
+  {% if dir == "rtl" %}
+  {% include "arabic_script_font_face.html" %}
+  {% endif %}
+  @font-face {
+    font-family: 'JetBrains Mono';
+    font-style: normal;
+    font-weight: 400;
+    font-display: swap;
+    src: url('{{ docs_static("/fonts/JetBrainsMono-Regular.woff2") }}') format('woff2');
+  }
+  @font-face {
+    font-family: 'JetBrains Mono';
+    font-style: normal;
+    font-weight: 500;
+    font-display: swap;
+    src: url('{{ docs_static("/fonts/JetBrainsMono-Medium.woff2") }}') format('woff2');
+  }
+</style>
+<style>
+    /*
+     * Critical CSS. Holds the page's ground colour and structural metrics so
+     * the first paint is already the right theme at the right size — the
+     * stylesheet below only refines it.
+     */
+    :root { --docs-boot-bg: #ffffff; --docs-boot-fg: #334155; }
+    html.dark { --docs-boot-bg: #0b0f19; --docs-boot-fg: #cbd5e1; }
+    html { background-color: var(--docs-boot-bg); }
+    body {
+        margin: 0;
+        min-height: 100vh;
+        background-color: var(--docs-boot-bg);
+        color: var(--docs-boot-fg);
+        font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    }
+    /* Header: fixed height prevents shift when styles load — scoped to page header only */
+    #docs-header { position: sticky; top: 0; z-index: 50; min-height: 3.5rem; display: flex; align-items: center; justify-content: space-between; padding: 0.625rem 1rem; }
+    .docs-logo { height: 1.75rem; width: auto; display: block; }
+    .docs-logo--dark { display: none; }
+    html.dark .docs-logo--dark { display: block; }
+    html.dark .docs-logo--light { display: none; }
+    /* Reserve sidebar width on desktop so the article never reflows sideways */
+    @media (min-width: 1024px) {
+        .docs-layout-sidebar { width: 16rem; min-width: 16rem; flex-shrink: 0; }
+    }
+    .docs-content img { max-width: 100%; height: auto; }
+    nav[data-docs-nav] { width: 100%; }
+</style>
+{#
+    The docs' Tailwind stylesheet, when the image built one
+    (Utils/DocsTailwind.ts): it is linked at the end of this head, where the
+    runtime's styles used to land. Without one, the Tailwind runtime
+    generates them in the browser, with the config below - the one the build
+    uses too.
+#}
+{% if not tailwindStylesheetHref %}
+<!-- Tailwind, served from this install - load synchronously before compiled CSS so both are ready at first paint -->
+<link rel="preload" href="/oneuptime-assets/tailwind/tailwind-3.4.5.js" as="script">
+<script src="/oneuptime-assets/tailwind/tailwind-3.4.5.js"></script>
+<script>
+    tailwind.config = {
+        /*
+         * Class-based, not media-based: the reader's explicit choice has to be
+         * able to disagree with the operating system. Matches the `.dark`
+         * selector the compiled stylesheet was built with.
+         */
+        darkMode: 'selector',
+        theme: {
+            extend: {
+                fontFamily: {
+                    sans: ['Inter', 'ui-sans-serif', 'system-ui', '-apple-system', 'BlinkMacSystemFont', '"Segoe UI"', 'Roboto', '"Helvetica Neue"', 'Arial', 'sans-serif'],
+                    display: ['Inter', 'ui-sans-serif', 'system-ui', 'sans-serif'],
+                    mono: ['"JetBrains Mono"', 'ui-monospace', 'SFMono-Regular', 'Menlo', 'Monaco', 'Consolas', 'monospace'],
+                },
+                maxWidth: {
+                    '8xl': '90rem',
+                },
+            }
+        }
+    }
+</script>
+{% endif %}
+<!-- Compiled CSS: Tailwind build plus the hand-written docs design layer -->
+<link rel="stylesheet" href="{{ docs_static("/css/style.css") }}" crossorigin data-precedence="next">
+{#
+    A page's own description - its first paragraph (Utils/SearchIndex.ts) -
+    is what a search engine or a link preview shows under its title; the
+    site-wide one is the fallback.
+#}
+{% set metaDescription = pageDescription if pageDescription else t("ui.metaDescription") %}
+{% set pageTitle = link.title if link and link.title else "" %}
+<title>{{ (pageTitle ~ " - " ~ t("ui.metaTitleSuffix")) if pageTitle else t("ui.metaTitleDefault") }}</title>
+<meta name="description" content="{{ metaDescription }}">
+{#
+    The page's own address, and the languages it is written in
+    (Utils/Seo.ts). A page served in English under another language's prefix
+    names the English page, and lists no alternates.
+#}
+{% if canonicalUrl %}
+<link rel="canonical" href="{{ canonicalUrl }}">
+{% endif %}
+{% for alternate in alternateLinks or [] %}
+<link rel="alternate" hreflang="{{ alternate.hreflang }}" href="{{ alternate.href }}">
+{% endfor %}
+<meta name="keywords" content="OneUptime, documentation, monitoring, observability, alerts, incidents, status page, open source">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="{{ t("ui.metaTitleSuffix") }}">
+<meta property="og:title" content="{{ pageTitle if pageTitle else t("ui.metaTitleDefault") }}">
+<meta property="og:description" content="{{ metaDescription }}">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:title" content="{{ pageTitle if pageTitle else t("ui.metaTitleDefault") }}">
+<meta name="twitter:description" content="{{ metaDescription }}">
+<link rel="icon" href="/favicon.ico" type="image/x-icon" sizes="16x16">
+<link rel="stylesheet" href="/oneuptime-assets/highlight/styles/github-dark.min.css">
+<script src="/oneuptime-assets/highlight/highlight.min.js" defer></script>
+{# The grammars a page's code blocks name, after highlight.js and deferred like it (#12600). #}
+<script src="{{ docs_static("/js/code-highlight.js") }}" defer></script>
+{# The diagrams: mermaid is fetched only by a page that draws one (#12600). #}
+<script type="module" src="{{ docs_static("/js/diagrams.js") }}"></script>
+
+{#
+    The Google Tag Manager container, through the consent partial the
+    marketing site uses: it loads in Consent Mode's advanced mode, with every
+    tag but Google's waiting for consent, and the answer given on the
+    marketing site's banner is the answer here.
+#}
+{% include "analytics_consent.html" %}
+{% if tailwindStylesheetHref %}
+<!-- Tailwind, built with the image: last in the head, where the runtime put its styles -->
+<link rel="stylesheet" href="{{ tailwindStylesheetHref }}">
+{% endif %}

@@ -81,6 +81,33 @@ fn nav() -> Vec<DocsNavGroup> {
     ]
 }
 
+/// The English strings the nav's titles and the pages' words are read from, as
+/// `Docs/Locales/en.json` holds them.
+fn english() -> ou_frontend_host::docs::DocsLocaleStrings {
+    let own = |names: &[&str]| -> HashMap<String, String> {
+        names
+            .iter()
+            .map(|name| (name.to_string(), name.to_string()))
+            .collect()
+    };
+    ou_frontend_host::docs::DocsLocaleStrings {
+        ui: HashMap::from([
+            ("metaTitleSuffix".to_string(), "OneUptime Docs".to_string()),
+            ("notFoundTitle".to_string(), "Page not found".to_string()),
+        ]),
+        nav_sections: own(&["Get Started", "Monitoring"]),
+        nav_groups: own(&["Introduction", "Monitor", "Probes", "Community"]),
+        nav_links: own(&[
+            "Getting Started",
+            "Glossary",
+            "Website Monitor",
+            "API Monitor",
+            "Ping Monitor",
+            "GitHub",
+        ]),
+    }
+}
+
 /// An engine over `pages` (`(lang, "category/page", markdown)`), kept in memory.
 fn engine_with(nav: Vec<DocsNavGroup>, pages: &[(&str, &str, &str)]) -> DocsEngine {
     let memory_pages = pages
@@ -922,10 +949,14 @@ async fn each_docs_address_is_answered_as_index_ts_routes_it() -> TestResult {
         nothing.header("content-type"),
         Some("text/html; charset=utf-8")
     );
-    assert!(nothing.body.contains(r#"<html lang="en" dir="ltr">"#));
+    assert!(nothing
+        .body
+        .contains(r#"<html lang="en" dir="ltr" class="h-full antialiased">"#));
     let persian = get(&app, "/docs/fa/nothing").await?;
     assert_eq!(persian.status, StatusCode::NOT_FOUND);
-    assert!(persian.body.contains(r#"<html lang="fa" dir="rtl">"#));
+    assert!(persian
+        .body
+        .contains(r#"<html lang="fa" dir="rtl" class="h-full antialiased">"#));
     // Old two-name addresses that were never pages (a file the docs serve, a step
     // up), four names, and three without a language are no docs page: Node hands
     // them on (next()) to the App's other routes, which answer 404; here the docs
@@ -1138,7 +1169,7 @@ async fn a_page_is_drawn_in_its_language_with_the_english_copy_where_none() -> T
         },
         DocsPlaceholderContext::default(),
         DocsScreenManifest::default(),
-        HashMap::from([("de".to_string(), german)]),
+        HashMap::from([("en".to_string(), english()), ("de".to_string(), german)]),
     );
     assert_eq!(
         format!("{engine:?}"),
@@ -1151,17 +1182,29 @@ async fn a_page_is_drawn_in_its_language_with_the_english_copy_where_none() -> T
         .render_html_page("de", "monitor/api-monitor")
         .await
         .ok_or("api monitor")?;
-    assert!(fallback.contains(r#"<html lang="de" dir="ltr">"#));
-    assert!(fallback.contains(r#"<article lang="en" dir="ltr">"#));
+    assert!(fallback.contains(r#"<html lang="de" dir="ltr" class="h-full antialiased">"#));
+    assert!(fallback.contains(r#"id="docs-content" lang="en" dir="ltr">"#));
     assert!(fallback.contains(
         r#"<link rel="canonical" href="https://oneuptime.test/docs/en/monitor/api-monitor">"#
     ));
-    assert!(fallback.contains(r#"<h2>Einführung</h2>"#));
+    // Written in English alone: no translated addresses.
+    assert!(!fallback.contains("hreflang"));
+    assert!(fallback.contains("<title>API Monitor - OneUptime Docs</title>"));
+    assert!(fallback.contains(r#"<h1 class="docs-title">API Monitor</h1>"#));
+    assert!(fallback.contains("data-nav-group-title>Einführung</span>"));
     assert!(
-        fallback.contains(r#"<a href="/docs/de/introduction/getting-started">Erste Schritte</a>"#)
+        fallback.contains("href=\"/docs/de/introduction/getting-started\">\nErste Schritte</a>")
     );
-    assert!(fallback.contains(r#"<a href="/docs/de/monitor/website-monitor">Website Monitor</a>"#));
-    assert!(fallback.contains("Each monitor sends a request."));
+    assert!(fallback.contains("href=\"/docs/de/monitor/website-monitor\">\nWebsite Monitor</a>"));
+    assert!(fallback.contains("<p>Each monitor sends a request.</p>"));
+    // Its neighbours in the nav, and a GitHub issue about it, in English.
+    assert!(fallback.contains(
+        r#"<a href="/docs/de/monitor/website-monitor" class="docs-pager__link" rel="prev">"#
+    ));
+    assert!(fallback.contains(r#"<a href="/docs/de/monitor/ping-monitor" class="docs-pager__link sm:items-end sm:text-end" rel="next">"#));
+    assert!(fallback.contains(
+        "title=Docs%3A%20API%20Monitor&amp;body=Page%3A%20%2Fdocs%2Fde%2Fmonitor%2Fapi-monitor%0A"
+    ));
 
     // The German copy is its own canonical page, and its heading answers the
     // English anchor too.
@@ -1169,18 +1212,24 @@ async fn a_page_is_drawn_in_its_language_with_the_english_copy_where_none() -> T
         .render_html_page("de", "introduction/getting-started")
         .await
         .ok_or("getting started")?;
-    assert!(translated.contains(r#"<article lang="de" dir="ltr">"#));
+    assert!(translated.contains(r#"id="docs-content">"#));
     assert!(translated.contains(
         r#"<link rel="canonical" href="https://oneuptime.test/docs/de/introduction/getting-started">"#
     ));
+    for (hreflang, lang) in [("en", "en"), ("de", "de"), ("x-default", "en")] {
+        let alternate = format!(
+            r#"<link rel="alternate" hreflang="{hreflang}" href="https://oneuptime.test/docs/{lang}/introduction/getting-started">"#
+        );
+        assert!(translated.contains(&alternate), "{alternate}");
+    }
     assert!(translated.contains(r#"id="installieren" data-english-anchor="install""#));
     // Persian reads right to left around the English copy.
     let persian = engine
         .render_html_page("fa", "monitor/api-monitor")
         .await
         .ok_or("persian")?;
-    assert!(persian.contains(r#"<html lang="fa" dir="rtl">"#));
-    assert!(persian.contains(r#"<article lang="en" dir="ltr">"#));
+    assert!(persian.contains(r#"<html lang="fa" dir="rtl" class="h-full antialiased">"#));
+    assert!(persian.contains(r#"id="docs-content" lang="en" dir="ltr">"#));
     // A nav page with no copy at all is none.
     assert!(engine
         .render_html_page("de", "monitor/ping-monitor")
@@ -1782,5 +1831,450 @@ async fn english_anchors_go_only_on_the_docs_own_headings() -> TestResult {
     assert_eq!(headings.len(), 1);
     assert_eq!(headings[0].text, "A");
     assert!(headings[0].code.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_404_page_draws_the_nav_and_the_search_box_at_the_address_asked_for() -> TestResult {
+    let engine = DocsEngine::new(
+        "https://oneuptime.test",
+        nav(),
+        DocsContentStore::default(),
+        DocsPlaceholderContext::default(),
+        DocsScreenManifest::default(),
+        HashMap::from([("en".to_string(), english())]),
+    );
+    let app = router(engine);
+    let missing = get(&app, "/docs/compliance?from=nav").await?;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+    assert!(missing.body.contains("Page not found"));
+    assert!(missing.body.contains("data-search-open"));
+    assert!(missing.body.contains(
+        r#"href="/docs/en/introduction/getting-started" class="docs-btn docs-btn--primary""#
+    ));
+    assert!(missing
+        .body
+        .contains("data-nav-group-title>Introduction</span>"));
+    // The language switcher keeps the address asked for.
+    assert!(missing.body.contains("/docs/compliance?from=nav"));
+    // No stylesheet is built here, so the page builds its styles in the browser.
+    assert!(missing
+        .body
+        .contains("/oneuptime-assets/tailwind/tailwind-3.4.5.js"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_built_stylesheet_is_linked_and_served_as_node_serves_it() -> TestResult {
+    use ou_frontend_host::docs::views::{is_tailwind_stylesheet_name, DocsTailwindStylesheet};
+    assert!(is_tailwind_stylesheet_name("tailwind.0123456789ab.css"));
+    for name in [
+        "tailwind.0123456789AB.css",
+        "tailwind.0123456789a.css",
+        "tailwind.0123456789abc.css",
+        "tailwind.0123456789ab.js",
+        "style.0123456789ab.css",
+        "tailwind.01234567890g.css",
+    ] {
+        assert!(!is_tailwind_stylesheet_name(name), "{name}");
+    }
+
+    // A folder that is not there, or that holds two builds, has none.
+    let dir = tempfile::tempdir()?;
+    assert_eq!(DocsTailwindStylesheet::find(&dir.path().join("none")), None);
+    std::fs::write(dir.path().join("tailwind.aaaaaaaaaaaa.css"), "a{}")?;
+    std::fs::write(dir.path().join("tailwind.bbbbbbbbbbbb.css"), "b{}")?;
+    assert_eq!(DocsTailwindStylesheet::find(dir.path()), None);
+    std::fs::remove_file(dir.path().join("tailwind.bbbbbbbbbbbb.css"))?;
+    std::fs::write(dir.path().join("notes.txt"), "not a build")?;
+    let sheet = DocsTailwindStylesheet::find(dir.path()).ok_or("one build")?;
+    assert_eq!(sheet.href(), "/docs/tailwind/tailwind.aaaaaaaaaaaa.css");
+
+    let engine = engine_with(nav(), &monitor_pages()).with_tailwind_directory(dir.path());
+    let app = router(engine);
+    // The pages link it, and no longer build their styles in the browser.
+    let page = get(&app, "/docs/en/monitor/website-monitor").await?;
+    assert_eq!(page.status, StatusCode::OK);
+    assert!(page
+        .body
+        .contains("/docs/tailwind/tailwind.aaaaaaaaaaaa.css"));
+    // This build's address is kept for a year; another build's gets this one's, kept nowhere.
+    let current = get(&app, "/docs/tailwind/tailwind.aaaaaaaaaaaa.css").await?;
+    assert_eq!(current.status, StatusCode::OK);
+    assert_eq!(current.body, "a{}");
+    assert_eq!(
+        current.header("cache-control"),
+        Some("public, max-age=31536000, immutable")
+    );
+    // Asked for compressed, with no compressed copy built: the file as it is.
+    let gzip = get_with(
+        &app,
+        "/docs/tailwind/tailwind.aaaaaaaaaaaa.css",
+        header::ACCEPT_ENCODING,
+        "gzip, br",
+    )
+    .await?;
+    assert_eq!(gzip.status, StatusCode::OK);
+    assert_eq!(gzip.body, "a{}");
+    let other = get(&app, "/docs/tailwind/tailwind.cccccccccccc.css").await?;
+    assert_eq!(other.status, StatusCode::OK);
+    assert_eq!(other.body, "a{}");
+    assert_eq!(other.header("cache-control"), Some("no-store"));
+    // Any other name there is the docs' to answer (an old address with no language), and a
+    // build that went away is not found.
+    let stranger = get(&app, "/docs/tailwind/site.css").await?;
+    assert_eq!(stranger.status, StatusCode::MOVED_PERMANENTLY);
+    assert_eq!(
+        stranger.header("location"),
+        Some("/docs/en/tailwind/site.css")
+    );
+    std::fs::remove_file(dir.path().join("tailwind.aaaaaaaaaaaa.css"))?;
+    let gone = get(&app, "/docs/tailwind/tailwind.aaaaaaaaaaaa.css").await?;
+    assert_eq!(gone.status, StatusCode::NOT_FOUND);
+
+    // Without a build, the address is the docs' like any other.
+    let plain = router(engine_with(nav(), &monitor_pages()));
+    let unbuilt = get(&plain, "/docs/tailwind/tailwind.aaaaaaaaaaaa.css").await?;
+    assert_eq!(unbuilt.status, StatusCode::MOVED_PERMANENTLY);
+    Ok(())
+}
+
+#[test]
+fn each_language_s_strings_are_read_from_its_file() -> TestResult {
+    use ou_frontend_host::docs::load_docs_locales;
+    let dir = tempfile::tempdir()?;
+    std::fs::write(
+        dir.path().join("en.json"),
+        r#"{"ui":{"menu":"Menu"},"navSections":{},"navGroups":{},"navLinks":{"Glossary":"Glossary"}}"#,
+    )?;
+    std::fs::write(dir.path().join("de.json"), "not json")?;
+    let locales = load_docs_locales(dir.path());
+    assert_eq!(locales.len(), 1);
+    let en = locales.get("en").ok_or("en")?;
+    assert_eq!(en.ui.get("menu").map(String::as_str), Some("Menu"));
+
+    // Every language the image ships reads.
+    let shipped = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../packages/App/FeatureSet/Docs/Locales");
+    let locales = load_docs_locales(&shipped);
+    assert_eq!(locales.len(), 17);
+    let en = locales.get("en").ok_or("shipped en")?;
+    assert_eq!(
+        en.nav_links.get("API Monitor").map(String::as_str),
+        Some("API Monitor")
+    );
+    Ok(())
+}
+
+#[test]
+fn words_are_read_as_make_t_reads_them() {
+    use ou_frontend_host::docs::views::{localize_docs_url, translate};
+    use ou_frontend_host::docs::DocsLocaleStrings;
+    let words = |pairs: &[(&str, &str)]| -> HashMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    };
+    let locales = HashMap::from([
+        (
+            "en".to_string(),
+            DocsLocaleStrings {
+                ui: words(&[("menu", "Menu"), ("search", "Search")]),
+                nav_sections: words(&[("Monitoring", "Monitoring")]),
+                nav_groups: words(&[("Monitor", "Monitor")]),
+                nav_links: words(&[("Glossary", "Glossary")]),
+            },
+        ),
+        (
+            "de".to_string(),
+            DocsLocaleStrings {
+                ui: words(&[("menu", "Menü"), ("search", "")]),
+                nav_sections: words(&[("Monitoring", "Überwachung")]),
+                nav_groups: words(&[("Monitor", "Monitore")]),
+                nav_links: words(&[("Glossary", "Glossar")]),
+            },
+        ),
+    ]);
+    assert_eq!(translate(&locales, "de", "ui.menu"), "Menü");
+    assert_eq!(
+        translate(&locales, "de", "navSections.Monitoring"),
+        "Überwachung"
+    );
+    assert_eq!(translate(&locales, "de", "navGroups.Monitor"), "Monitore");
+    assert_eq!(translate(&locales, "de", "navLinks.Glossary"), "Glossar");
+    // Left empty, English's; in no language, the key; an unknown language reads English.
+    assert_eq!(translate(&locales, "de", "ui.search"), "Search");
+    assert_eq!(translate(&locales, "de", "ui.nothing"), "ui.nothing");
+    assert_eq!(translate(&locales, "xx", "ui.menu"), "Menu");
+    assert_eq!(translate(&locales, "fr", "ui.menu"), "Menu");
+    // A key of no section is itself.
+    assert_eq!(translate(&locales, "de", "menu"), "menu");
+    assert_eq!(translate(&locales, "de", "other.menu"), "other.menu");
+
+    assert_eq!(
+        localize_docs_url("/docs/monitor/api-monitor", "de"),
+        "/docs/de/monitor/api-monitor"
+    );
+    assert_eq!(
+        localize_docs_url("/docs/fr/monitor/api-monitor", "de"),
+        "/docs/de/monitor/api-monitor"
+    );
+    assert_eq!(localize_docs_url("/docs/fr", "de"), "/docs/de/");
+    assert_eq!(
+        localize_docs_url("/docs/monitor/api-monitor", "xx"),
+        "/docs/en/monitor/api-monitor"
+    );
+    assert_eq!(
+        localize_docs_url("https://github.com/OneUptime/oneuptime", "de"),
+        "https://github.com/OneUptime/oneuptime"
+    );
+}
+
+#[test]
+fn the_nav_is_listed_in_runs_of_one_section_with_each_group_s_icon() {
+    use ou_frontend_host::docs::views::{docs_nav_icon, nav_runs, DOCS_DEFAULT_ICON};
+    let locales = HashMap::from([("en".to_string(), english())]);
+    let mut groups = nav();
+    let probes = vec![link("Custom Probes", "/docs/probe/custom-probe", false)];
+    groups.insert(2, group("Monitoring", "Probes", probes));
+    let runs = nav_runs(&groups, &locales, "fr");
+    let shape: Vec<(String, Vec<(usize, String)>)> = runs
+        .iter()
+        .map(|run| {
+            let groups = run
+                .groups
+                .iter()
+                .map(|g| (g.index, g.title.clone()))
+                .collect();
+            (run.title.clone(), groups)
+        })
+        .collect();
+    assert_eq!(
+        shape,
+        vec![
+            (
+                "Get Started".to_string(),
+                vec![(0, "Introduction".to_string())]
+            ),
+            (
+                "Monitoring".to_string(),
+                vec![(1, "Monitor".to_string()), (2, "Probes".to_string())]
+            ),
+            (
+                "Get Started".to_string(),
+                vec![(3, "Community".to_string())]
+            ),
+        ]
+    );
+    let first = runs.first().and_then(|run| run.groups.first());
+    assert_eq!(
+        first.and_then(|g| g.links.first()).map(|l| l.url.as_str()),
+        Some("/docs/fr/introduction/getting-started")
+    );
+    assert_eq!(first.map(|g| g.icon), Some(docs_nav_icon("Introduction")));
+    assert_ne!(docs_nav_icon("Introduction"), DOCS_DEFAULT_ICON);
+    assert_eq!(docs_nav_icon("Community"), DOCS_DEFAULT_ICON);
+}
+
+#[test]
+fn values_are_written_as_ejs_writes_them() -> TestResult {
+    use minijinja::{context, AutoEscape, Environment};
+    use ou_frontend_host::docs::views::{without_indentation, write_as_ejs};
+    let mut env = Environment::new();
+    env.set_formatter(write_as_ejs);
+    env.set_auto_escape_callback(|name| {
+        if name.ends_with(".html") {
+            AutoEscape::Html
+        } else {
+            AutoEscape::None
+        }
+    });
+    env.add_template(
+        "page.html",
+        "[{{ none }}|{{ missing }}|{{ text }}|{{ text|safe }}]",
+    )?;
+    env.add_template("page.txt", "[{{ text }}]")?;
+    let values = context! { none => (), text => r#"<a href="x">Tom & 'Jerry'/</a>"# };
+    assert_eq!(
+        env.get_template("page.html")?.render(&values)?,
+        r#"[||&lt;a href=&#34;x&#34;&gt;Tom &amp; &#39;Jerry&#39;/&lt;/a&gt;|<a href="x">Tom & 'Jerry'/</a>]"#
+    );
+    assert_eq!(
+        env.get_template("page.txt")?.render(&values)?,
+        r#"[<a href="x">Tom & 'Jerry'/</a>]"#
+    );
+    assert_eq!(without_indentation("  <a>\n\n    b  \n\t\n"), "<a>\nb");
+    Ok(())
+}
+
+#[test]
+fn the_views_draw_what_they_are_given_and_nothing_they_do_not_have() {
+    use ou_frontend_host::docs::views::{DocsPageView, DocsStaticUrls, DocsViews};
+    let views = DocsViews::new(
+        Arc::new(HashMap::new()),
+        Arc::new(DocsStaticUrls::default()),
+    );
+    assert_eq!(format!("{views:?}"), "DocsViews { .. }");
+    assert_eq!(views.render("missing.html", &DocsPageView::default()), None);
+    let page = DocsPageView {
+        lang: "en".to_string(),
+        dir: "ltr",
+        ..DocsPageView::default()
+    };
+    let drawn = views.render("not_found.html", &page).unwrap_or_default();
+    assert!(drawn.starts_with("<!DOCTYPE html>"), "{drawn}");
+    assert!(drawn.contains("/docs/static/css/"));
+}
+
+#[test]
+fn the_docs_files_are_addressed_by_their_content() -> TestResult {
+    use ou_frontend_host::docs::views::DocsStaticUrls;
+    let root = tempfile::tempdir()?;
+    std::fs::create_dir_all(root.path().join("css"))?;
+    std::fs::write(root.path().join("css/docs.css"), "body{}")?;
+    std::fs::write(root.path().join("favicon.ico"), "icon")?;
+    let urls = DocsStaticUrls::new(Some(root.path().to_path_buf()));
+    // sha256("body{}"), its first 12 hex digits.
+    let first = urls.url("/css/docs.css");
+    assert_eq!(first, "/docs/static/css/docs.css?v=7c98040a5416");
+    assert_eq!(urls.url("css/docs.css"), first);
+    // A changed file is read again.
+    std::fs::write(root.path().join("css/docs.css"), "body{margin:0}")?;
+    assert_ne!(urls.url("/css/docs.css"), first);
+    // Outside the folders named by content, missing, a folder, or a step up: as it is.
+    assert_eq!(urls.url("/favicon.ico"), "/docs/static/favicon.ico");
+    assert_eq!(urls.url("/css/none.css"), "/docs/static/css/none.css");
+    assert_eq!(urls.url("/css"), "/docs/static/css");
+    assert_eq!(
+        urls.url("/css/../favicon.ico"),
+        "/docs/static/css/../favicon.ico"
+    );
+    assert_eq!(
+        DocsStaticUrls::new(None).url("/css/docs.css"),
+        "/docs/static/css/docs.css"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_copy_left_in_english_is_no_translation() {
+    use ou_frontend_host::docs::translations::{
+        sentences, written_part, EnglishPage, REFERENCE_MARKER, UNTRANSLATED_PAGE_MARKER,
+    };
+    let english = "# Monitors\n\nEach monitor sends a request to your service.\nIt checks the answer against your criteria.\n";
+    let page = EnglishPage::read(english);
+    // The page itself, or a copy that says it is still to be translated.
+    assert!(page.is_copied_by(english));
+    assert!(page.is_copied_by(&format!(
+        "<!-- {UNTRANSLATED_PAGE_MARKER} -->\n# Monitore\n"
+    )));
+    // Most of its sentences English's: a copy. Half or fewer: a translation.
+    assert!(page.is_copied_by(
+        "# Monitore\n\nEach monitor sends a request to your service.\nIt checks the answer against your criteria.\nJeder Monitor sendet eine Anfrage.\n"
+    ));
+    assert!(!page.is_copied_by(
+        "# Monitore\n\nEach monitor sends a request to your service.\nJeder Monitor sendet eine Anfrage an Ihren Dienst.\n"
+    ));
+    // With no sentence to compare, only the page itself, give or take the white space
+    // JavaScript's trim() takes.
+    let glossary = EnglishPage::read("# Glossary\n");
+    assert!(glossary.is_copied_by("\u{feff}# Glossary\n\u{a0}"));
+    assert!(!glossary.is_copied_by("# Glossar\n"));
+    assert!(!page.is_copied_by("# Monitore\n"));
+
+    // What reads as a sentence: prose of 20 letters, in any script, outside code.
+    let read = sentences(concat!(
+        "Short line.\n",
+        "| a table row that is long enough to be one |\n",
+        "::: tip a component that is long enough to be one\n",
+        "@tab a tab that is long enough to be one sentence\n",
+        "<!-- a comment that is long enough to be one -->\n",
+        "> > A quoted line is read without its markers.\n",
+        "```bash\n",
+        "echo this command is long enough to be a sentence\n",
+        "``\n",
+        "~~~\n",
+        "````\n",
+        "Once the code closes, this line is a sentence.\n",
+        "~~~~ a fence that is long enough to be read as one\n",
+        "~~~ inside it\n",
+        "~~~~~\n",
+        "`npm install` [the docs](https://oneuptime.com/docs) {{ placeholder }}\n",
+        "See https://oneuptime.com/docs/introduction/getting-started now\n",
+        "Überwachung für alle Dienste hier\n",
+        "监控您的所有服务并在出现问题时立即通知您的团队成员以便快速处理\n",
+        "𝐀𝐁𝐂𝐃𝐄𝐅𝐆𝐇𝐈𝐉𝐊𝐋𝐌𝐍𝐎𝐏𝐐𝐑𝐒𝐓\n",
+        "```\rnot a fence, as JavaScript reads it\n",
+    ));
+    assert_eq!(
+        read,
+        vec![
+            "A quoted line is read without its markers.",
+            "Once the code closes, this line is a sentence.",
+            "Überwachung für alle Dienste hier",
+            "监控您的所有服务并在出现问题时立即通知您的团队成员以便快速处理",
+            "```\rnot a fence, as JavaScript reads it",
+        ]
+    );
+
+    // The settings reference's generated list is no one's writing.
+    let generated = format!("Written by hand, long enough.\n{REFERENCE_MARKER}\nGenerated.\n");
+    assert_eq!(written_part(&generated), "Written by hand, long enough.\n");
+    assert_eq!(written_part("No marker."), "No marker.");
+}
+
+#[tokio::test]
+async fn a_page_s_translations_are_only_the_languages_it_is_written_in() -> TestResult {
+    let english_page = "# API Monitor\n\nEach monitor sends a request to your service.\nIt checks the answer against your criteria.\n";
+    let engine = engine_with(
+        nav(),
+        &[
+            ("en", "monitor/api-monitor", english_page),
+            (
+                "fr",
+                "monitor/api-monitor",
+                "# API Monitor\n\nChaque moniteur envoie une requête à votre service.\n",
+            ),
+            ("de", "monitor/api-monitor", english_page),
+            (
+                "es",
+                "monitor/api-monitor",
+                "# API Monitor\n\n<!-- TODO(i18n) -->\nEach monitor sends a request.\n",
+            ),
+            // A copy with no English page names nothing.
+            (
+                "fr",
+                "monitor/ping-monitor",
+                "# Ping\n\nUn moniteur ping vérifie que l'hôte répond.\n",
+            ),
+        ],
+    );
+    let french = engine
+        .render_html_page("fr", "monitor/api-monitor")
+        .await
+        .ok_or("french")?;
+    assert!(french.contains(r#"hreflang="en""#));
+    assert!(french.contains(r#"hreflang="fr""#));
+    assert!(french.contains(r#"hreflang="x-default""#));
+    assert!(!french.contains(r#"hreflang="de""#));
+    assert!(!french.contains(r#"hreflang="es""#));
+    // The German copy is English's: its canonical page is English, and it names none.
+    let german = engine
+        .render_html_page("de", "monitor/api-monitor")
+        .await
+        .ok_or("german")?;
+    assert!(german.contains(
+        r#"<link rel="canonical" href="https://oneuptime.test/docs/en/monitor/api-monitor">"#
+    ));
+    assert!(!german.contains("hreflang"));
+    let ping = engine
+        .render_html_page("fr", "monitor/ping-monitor")
+        .await
+        .ok_or("ping")?;
+    assert!(ping.contains(
+        r#"<link rel="canonical" href="https://oneuptime.test/docs/en/monitor/ping-monitor">"#
+    ));
+    assert!(!ping.contains("hreflang"));
     Ok(())
 }

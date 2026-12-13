@@ -5,5 +5,12 @@
 services:
   app:
     image: ${RUST_APP_IMAGE:?Scripts/RustE2E/run.sh sets RUST_APP_IMAGE}
+    environment:
+      # The suite runs with billing on, and billing needs the Enterprise
+      # Edition: the Rust app refuses to start without its module, as Node's
+      # Community image does. Until the Enterprise Rust image exists, the
+      # Rust app runs as the Community Edition through Node's development
+      # escape hatch, and the specs of Enterprise features fail on it.
+      ALLOW_BILLING_WITHOUT_ENTERPRISE: "true"
     healthcheck:
       test: ["CMD", "/usr/local/bin/oneuptime-healthcheck"]

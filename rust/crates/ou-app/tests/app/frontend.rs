@@ -82,6 +82,43 @@ async fn a_server_waits_for_its_first_account_until_it_has_one() -> TestResult {
     Ok(())
 }
 
+/// An Enterprise build's module, as far as the frontends are concerned.
+#[derive(Debug)]
+struct EnterpriseBuild;
+
+impl ou_app::EnterpriseModule for EnterpriseBuild {}
+
+#[tokio::test]
+async fn the_frontends_are_told_the_edition_the_server_runs() -> TestResult {
+    let pairs = [
+        ("VAPID_PUBLIC_KEY", "configured-public"),
+        ("VAPID_PRIVATE_KEY", concat!("configured-", "private")),
+    ];
+    let env = EnvSource::from_pairs(pairs);
+    let told = |env: &EnvSource, edition: &ou_app::Edition| {
+        let frontend = FrontendEnvironment::new(env, &[], unreachable_pool()?);
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(frontend.with_edition(env, edition))
+    };
+    let module: std::sync::Arc<dyn ou_app::EnterpriseModule> = std::sync::Arc::new(EnterpriseBuild);
+    let enterprise = ou_app::edition::decide(&env, Some(module))?;
+    let script = told(&env, &enterprise)?.script().await;
+    assert!(
+        script.contains(r#""IS_ENTERPRISE_EDITION":"true""#),
+        "{script}"
+    );
+    assert!(script.contains(r#""ENTERPRISE_EDITION_REQUESTED_BUT_NOT_LOADED":"false""#));
+
+    // A Community server whose environment asks for the Enterprise Edition
+    // (Node's boot refuses it; the frontends are told all the same).
+    let community = ou_app::edition::decide(&env, None)?;
+    let asking =
+        EnvSource::from_pairs(pairs.into_iter().chain([("IS_ENTERPRISE_EDITION", "true")]));
+    let script = told(&asking, &community)?.script().await;
+    assert!(script.contains(r#""IS_ENTERPRISE_EDITION":"false""#));
+    assert!(script.contains(r#""ENTERPRISE_EDITION_REQUESTED_BUT_NOT_LOADED":"true""#));
+    Ok(())
+}
+
 #[tokio::test]
 async fn the_environment_carries_the_stored_browser_push_key() -> TestResult {
     let names = vec![
