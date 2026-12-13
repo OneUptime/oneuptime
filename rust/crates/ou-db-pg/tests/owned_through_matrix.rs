@@ -10,10 +10,10 @@
 //! in-memory executor, which weighs the conditions the SQL does.
 
 use ou_db_pg::{
-    find_table, narrows_records, parent_access_rule, DatabaseRequestType, DbError, DeleteBy,
-    InMemoryPgExecutor, InteractionProps, OwnedThrough, OwnerTableRegistry, PermissionScope, PgRow,
-    PgService, PgServiceConfig, PlanType, RbacEngine, UpdateBy, UserPermission,
-    UserTenantAccessPermission, OPERATIONAL_RESOURCE_WILDCARDS, OWNED_THROUGH,
+    find_table, narrows_records, parent_access_rule, record_privacy, DatabaseRequestType, DbError,
+    DeleteBy, InMemoryPgExecutor, InteractionProps, OwnedThrough, OwnerTableRegistry,
+    PermissionScope, PgRow, PgService, PgServiceConfig, PlanType, RbacEngine, UpdateBy,
+    UserPermission, UserTenantAccessPermission, OPERATIONAL_RESOURCE_WILDCARDS, OWNED_THROUGH,
     SCOPE_EXEMPT_PERMISSIONS,
 };
 use ou_schema_ir::PgTableDescriptor;
@@ -30,6 +30,7 @@ const TEAM: &str = "d2000000-0000-4000-8000-000000000001";
 const OWNED_PARENT: &str = "c2000000-0000-4000-8000-000000000001";
 const OTHER_PARENT: &str = "c2000000-0000-4000-8000-000000000002";
 const OWNER_ROW: &str = "c2000000-0000-4000-8000-000000000003";
+const COMPANION_PARENT: &str = "c2000000-0000-4000-8000-000000000004";
 const UNDER_OWNED: &str = "e2000000-0000-4000-8000-000000000001";
 const UNDER_OTHER: &str = "e2000000-0000-4000-8000-000000000002";
 const UNDER_PROJECT: &str = "e2000000-0000-4000-8000-000000000003";
@@ -176,6 +177,21 @@ impl Case {
             exec.seed_row(entry.owner_team_table, owner);
         }
         let key = model.key;
+        // Models that are also parts of a second private-record kind (e.g. AlertEpisodeMember,
+        // IncidentEpisodeMember, IncidentAlert) are narrowed by Node's privacy filters on both
+        // parent keys, so each seeded row needs a live public companion parent on the other key.
+        let other_parents: Vec<(&'static str, &'static str)> =
+            record_privacy::private_record_columns(model.table_name)
+                .into_iter()
+                .filter(|col| !col.is_record && col.column != key)
+                .map(|col| (col.kind.table, col.column))
+                .collect();
+        for &(other_table, _) in &other_parents {
+            exec.seed_row(
+                other_table,
+                record(COMPANION_PARENT, "_id", json!(COMPANION_PARENT)),
+            );
+        }
         let rows = [
             (UNDER_OWNED, json!(OWNED_PARENT)),
             (UNDER_OTHER, json!(OTHER_PARENT)),
@@ -183,7 +199,11 @@ impl Case {
             (UNDER_NONE, Value::Null),
         ];
         for (id, parent_id) in rows {
-            exec.seed_row(model.table_name, record(id, key, parent_id));
+            let mut row = record(id, key, parent_id);
+            for &(_, other_col) in &other_parents {
+                row.insert(other_col.to_string(), json!(COMPANION_PARENT));
+            }
+            exec.seed_row(model.table_name, row);
         }
 
         let (key_creators, key_updaters) = key_column_permissions(table, key);

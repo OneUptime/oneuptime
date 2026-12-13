@@ -10,7 +10,7 @@
 use crate::metadata::find_table;
 use crate::project_references::ProjectReferenceWrite;
 use crate::props::{DbError, InteractionProps};
-use crate::query::extract_uuid;
+use crate::query::{extract_uuid, ScopePredicate};
 use crate::service::{ListChanges, MovedRow, PgHooks, PgRow, PgService};
 use async_trait::async_trait;
 use ou_schema_ir::PgTableDescriptor;
@@ -115,6 +115,11 @@ pub struct FindBy {
     pub props: InteractionProps,
     /// Whether deleted rows are read too (Node's `withDeleted`).
     pub include_deleted: bool,
+    /// What the server holds the read to besides `query`: conditions a hook adds that no
+    /// caller sends - Node's privacy filters (`record_privacy`), which its hooks write into the
+    /// query as raw SQL. Each holds on every row the read reaches, beside the caller's
+    /// permissions, and none is weighed against the columns the caller may read.
+    pub narrowed_by: Vec<ScopePredicate>,
 }
 
 impl FindBy {
@@ -128,6 +133,30 @@ impl FindBy {
             limit: LIMIT_MAX,
             props,
             include_deleted: false,
+            narrowed_by: Vec::new(),
+        }
+    }
+}
+
+/// A count, as its hooks are handed it (Node's `CountBy`).
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct CountBy {
+    /// The rows to count.
+    pub query: Map<String, Value>,
+    /// Who counts them.
+    pub props: InteractionProps,
+    /// What the server holds the count to besides `query` (see `FindBy::narrowed_by`).
+    pub narrowed_by: Vec<ScopePredicate>,
+}
+
+impl CountBy {
+    /// A count by `props` of the rows `query` matches.
+    pub fn new(query: Map<String, Value>, props: InteractionProps) -> Self {
+        Self {
+            query,
+            props,
+            narrowed_by: Vec::new(),
         }
     }
 }
@@ -150,6 +179,10 @@ pub struct UpdateBy {
     pub misc_data_props: Map<String, Value>,
     /// Who updates them.
     pub props: InteractionProps,
+    /// What the server holds the update to besides `query` (see `FindBy::narrowed_by`): it
+    /// writes only rows that meet each, and reads only those for the hooks that read the rows
+    /// it writes.
+    pub narrowed_by: Vec<ScopePredicate>,
 }
 
 impl UpdateBy {
@@ -163,6 +196,7 @@ impl UpdateBy {
             limit: LIMIT_MAX,
             misc_data_props: Map::new(),
             props,
+            narrowed_by: Vec::new(),
         }
     }
 
@@ -188,6 +222,10 @@ pub struct DeleteBy {
     pub misc_data_props: Map<String, Value>,
     /// Who deletes them.
     pub props: InteractionProps,
+    /// What the server holds the delete to besides `query` (see `FindBy::narrowed_by`): it
+    /// deletes only rows that meet each, and reads only those for the hooks that read the rows
+    /// it deletes.
+    pub narrowed_by: Vec<ScopePredicate>,
 }
 
 impl DeleteBy {
@@ -199,6 +237,7 @@ impl DeleteBy {
             limit: LIMIT_MAX,
             misc_data_props: Map::new(),
             props,
+            narrowed_by: Vec::new(),
         }
     }
 
@@ -453,6 +492,20 @@ pub trait ModelHooks: Send + Sync {
 
     /// Node's `onFindError`: the read failed. Run even when the props say `ignore_hooks`.
     async fn on_find_error(&self, _ctx: HookContext<'_>, _error: &DbError) {}
+
+    /// Node's own `countBy` of a service, which narrows what a count counts as its read hooks
+    /// narrow a read (a count runs no `on_before_find`): before the count is checked; the count
+    /// goes on with the query, props and narrowing of the `CountBy` the hook returns. A count
+    /// by group runs it too, so it counts what the count would: Node refuses a grouped count of
+    /// a service with a count of its own unless the service narrows a grouped count as its
+    /// count (`canCountByGroup`, `narrowGroupedCountQuery`).
+    async fn on_before_count(
+        &self,
+        _ctx: HookContext<'_>,
+        count_by: CountBy,
+    ) -> Result<CountBy, DbError> {
+        Ok(count_by)
+    }
 
     /// Node's `onBeforeUpdate`: once the update has passed the checks made before it and,
     /// for a caller who is not OneUptime, held to the rows the caller may write (none: the
@@ -893,6 +946,15 @@ impl ModelHooks for Layered {
     async fn on_find_error(&self, ctx: HookContext<'_>, error: &DbError) {
         self.base.on_find_error(ctx, error).await;
         self.own.on_find_error(ctx, error).await;
+    }
+
+    async fn on_before_count(
+        &self,
+        ctx: HookContext<'_>,
+        count_by: CountBy,
+    ) -> Result<CountBy, DbError> {
+        let count_by = self.base.on_before_count(ctx, count_by).await?;
+        self.own.on_before_count(ctx, count_by).await
     }
 
     async fn on_before_update(

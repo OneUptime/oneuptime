@@ -17,6 +17,7 @@ pub mod project_references;
 pub mod props;
 pub mod query;
 pub mod rbac;
+pub mod record_privacy;
 pub mod relation_id;
 pub mod schema_migrations;
 pub mod service;
@@ -32,8 +33,9 @@ pub use baseline::{
 };
 pub use create_scope::PendingRecord;
 pub use hooks::{
-    CarryForward, CreateBy, DeleteBy, FailedStatement, FindBy, HookContext, HookRegistryError,
-    ModelHooks, OnCreate, OnDelete, OnFind, OnUpdate, PgHookRegistry, UpdateBy, WriteStep,
+    CarryForward, CountBy, CreateBy, DeleteBy, FailedStatement, FindBy, HookContext,
+    HookRegistryError, ModelHooks, OnCreate, OnDelete, OnFind, OnUpdate, PgHookRegistry, UpdateBy,
+    WriteStep,
 };
 pub use migration_lock::{AdvisoryLockPolicy, AdvisoryLockTimeout};
 pub use owned_scope::{

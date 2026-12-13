@@ -167,7 +167,7 @@ fn is_object_id(map: &Map<String, Value>) -> bool {
 }
 
 /// Whether JavaScript reads a value as true.
-fn is_truthy(value: &Value) -> bool {
+pub(crate) fn is_truthy(value: &Value) -> bool {
     match value {
         Value::Null => false,
         Value::Bool(flag) => *flag,

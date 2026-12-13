@@ -4,15 +4,15 @@
 //! async `PgHooks` (and the `ModelHooks` of `hooks`), and Audit / Workflow / Realtime emitters.
 
 use crate::hooks::{
-    CreateBy, DeleteBy, FailedStatement, FindBy, HookContext, ModelHooks, OnCreate, OnDelete,
-    OnFind, OnUpdate, PgHookRegistry, PgHooksAsModelHooks, UpdateBy,
+    CountBy, CreateBy, DeleteBy, FailedStatement, FindBy, HookContext, ModelHooks, OnCreate,
+    OnDelete, OnFind, OnUpdate, PgHookRegistry, PgHooksAsModelHooks, UpdateBy,
 };
 use crate::metadata::{
     find_column, find_link_table_relation, find_relation, find_table, is_server_owned_on_create,
     is_server_owned_on_update, join_table_columns, list_order_spec, list_relation_columns,
-    table_name_to_join_fk, target_table_of, OwnerTableRegistry,
+    operational_wildcard_for, table_name_to_join_fk, target_table_of, OwnerTableRegistry,
 };
-use crate::project_references;
+use crate::project_references::{self, refusal_message};
 use crate::props::{DatabaseRequestType, DbError, InteractionProps};
 use crate::query::{
     compile_capped_count, compile_count_by_group, compile_delete, compile_insert,
@@ -23,6 +23,12 @@ use crate::query::{
     COUNT_BY_GROUP_MAX_GROUPS, EXAMPLE_UUID,
 };
 use crate::rbac::{ColumnWithholdingPlan, RbacEngine};
+use crate::record_privacy::{
+    narrows_writes, private_parent_write_reason, private_record_columns, read_through,
+    relation_conditions, service_narrowing, write_narrowing, write_reach, PrivateRecordColumn,
+    PrivateRecordCondition, PrivateRecordKind, RecordReach, ServiceRequest, WriteReach,
+    PRIVATE_WRITE_REASON,
+};
 use crate::relation_id;
 use async_trait::async_trait;
 use chrono::Utc;
@@ -2072,9 +2078,149 @@ fn eval_scope_pred(state: &InMemoryState, row: &PgRow, pred: &ScopePredicate) ->
                         .all(|pp| eval_scope_pred(state, pr, pp))
             })
         }
+        ScopePredicate::PrivateRecord(condition) => eval_private_record(state, row, condition),
         ScopePredicate::Or(items) => items.iter().any(|p| eval_scope_pred(state, row, p)),
         ScopePredicate::And(items) => items.iter().all(|p| eval_scope_pred(state, row, p)),
     }
+}
+
+/// `ScopePredicate::PrivateRecord` over the rows in memory, as PostgreSQL reads it: a deleted
+/// record is none, but where a row names one (`RecordReach::Names`), which is left out deleted
+/// or not.
+fn eval_private_record(
+    state: &InMemoryState,
+    row: &PgRow,
+    condition: &PrivateRecordCondition,
+) -> bool {
+    match condition {
+        PrivateRecordCondition::Readable {
+            kind,
+            reach,
+            user_id,
+        } => {
+            let owns =
+                |record: Uuid| user_id.is_some_and(|user| owns_record(state, kind, record, user));
+            match reach {
+                RecordReach::Itself => !is_private(row) || id_in(row, "_id").is_some_and(owns),
+                RecordReach::PartOf { column, optional } => {
+                    id_in(row, column).map_or(*optional, |record| {
+                        live_rows(state, kind.table).any(|found| {
+                            names(found, "_id", record) && (!is_private(found) || owns(record))
+                        })
+                    })
+                }
+                RecordReach::Names { column } => id_in(row, column).is_none_or(|record| {
+                    !state
+                        .tables
+                        .get(kind.table)
+                        .into_iter()
+                        .flatten()
+                        .any(|found| {
+                            names(found, "_id", record) && is_private(found) && !owns(record)
+                        })
+                }),
+            }
+        }
+        PrivateRecordCondition::Reachable {
+            kind,
+            column,
+            allows_no_record,
+            reach,
+        } => id_in(row, column).map_or(*allows_no_record, |record| {
+            live_rows(state, kind.table).any(|found| {
+                names(found, "_id", record)
+                    && (!is_private(found) || reach_owns(state, kind, record, reach))
+            })
+        }),
+        PrivateRecordCondition::Unreachable { kind, reach } => {
+            id_in(row, "_id").is_some_and(|record| {
+                live_rows(state, kind.table).any(|found| {
+                    names(found, "_id", record)
+                        && is_private(found)
+                        && !reach_owns(state, kind, record, reach)
+                })
+            })
+        }
+    }
+}
+
+/// Whether `row` is a private record.
+fn is_private(row: &PgRow) -> bool {
+    row.get("isPrivate").and_then(Value::as_bool) == Some(true)
+}
+
+/// The record `row`'s `column` names, if it names one.
+fn id_in(row: &PgRow, column: &str) -> Option<Uuid> {
+    row.get(column).and_then(|id| extract_uuid(id).ok())
+}
+
+/// Whether `user` owns the private record `record`: named on it, or a member of a team named
+/// on it who has accepted their invitation.
+fn owns_record(state: &InMemoryState, kind: &PrivateRecordKind, record: Uuid, user: Uuid) -> bool {
+    let by_name = live_rows(state, kind.owner_user_table)
+        .any(|owner| names(owner, kind.key, record) && names(owner, "userId", user));
+    by_name
+        || owner_teams(state, kind, record).any(|team| {
+            live_rows(state, "TeamMember").any(|member| {
+                names(member, "teamId", team)
+                    && names(member, "userId", user)
+                    && member.get("hasAcceptedInvitation") == Some(&Value::Bool(true))
+            })
+        })
+}
+
+/// Whether a write with `reach` owns the private record `record`: the person's own, or a
+/// team's of its own - a labelled team's carrying one of its labels.
+fn reach_owns(
+    state: &InMemoryState,
+    kind: &PrivateRecordKind,
+    record: Uuid,
+    reach: &WriteReach,
+) -> bool {
+    let by_name = reach.user_id.is_some_and(|user| {
+        live_rows(state, kind.owner_user_table)
+            .any(|owner| names(owner, kind.key, record) && names(owner, "userId", user))
+    });
+    let labelled = |team: Uuid, labels: &[Uuid]| {
+        owner_teams(state, kind, record).any(|owner| owner == team)
+            && state.m2m.get(kind.label_table).is_some_and(|pairs| {
+                pairs
+                    .iter()
+                    .any(|(on, label)| *on == record && labels.contains(label))
+            })
+    };
+    by_name
+        || owner_teams(state, kind, record).any(|team| reach.team_ids.contains(&team))
+        || reach
+            .labelled_teams
+            .iter()
+            .any(|(team, labels)| labelled(*team, labels))
+}
+
+/// The teams named, by rows not deleted, as owning the private record `record`.
+fn owner_teams<'a>(
+    state: &'a InMemoryState,
+    kind: &'a PrivateRecordKind,
+    record: Uuid,
+) -> impl Iterator<Item = Uuid> + 'a {
+    live_rows(state, kind.owner_team_table)
+        .filter(move |owner| names(owner, kind.key, record))
+        .filter_map(|owner| id_in(owner, "teamId"))
+}
+
+/// The rows of `table` in memory that are not deleted.
+fn live_rows<'a>(state: &'a InMemoryState, table: &str) -> impl Iterator<Item = &'a PgRow> {
+    state
+        .tables
+        .get(table)
+        .into_iter()
+        .flatten()
+        .filter(|row| row.get("deletedAt").is_none_or(Value::is_null))
+}
+
+/// Whether `row`'s `column` names the record `id`.
+fn names(row: &PgRow, column: &str, id: Uuid) -> bool {
+    row.get(column).and_then(|value| extract_uuid(value).ok()) == Some(id)
 }
 
 fn eval_field_cond(
@@ -2323,6 +2469,12 @@ fn eval_field_cond(
                     return false;
                 };
                 let fk_s = fk_id.to_string();
+                // The related records a filter through a relation to private records matches
+                // are those the caller sees (`record_privacy::relation_conditions`); a level
+                // deeper is no filter of the request's own, whatever its hooks.
+                let seen = relation_conditions(table, key, props, true);
+                let mut deeper = props.clone();
+                deeper.ignore_hooks = false;
                 return state.tables.get(target.table_name).is_some_and(|trows| {
                     trows.iter().any(|tr| {
                         tr.get("_id")
@@ -2332,7 +2484,10 @@ fn eval_field_cond(
                             == Some(fk_s.as_str())
                             && nested
                                 .iter()
-                                .all(|(nk, nv)| eval_field_cond(state, target, tr, nk, nv, props))
+                                .all(|(nk, nv)| eval_field_cond(state, target, tr, nk, nv, &deeper))
+                            && seen
+                                .iter()
+                                .all(|condition| eval_scope_pred(state, tr, condition))
                     })
                 });
             }
@@ -3074,6 +3229,9 @@ pub struct CountResult {
 type RelatedRows<'a> =
     Pin<Box<dyn Future<Output = Result<HashMap<Uuid, PgRow>, DbError>> + Send + 'a>>;
 
+/// The ids of the related records a reader sees, read as `read_rows` reads, which reads them.
+type SeenIds<'a> = Pin<Box<dyn Future<Output = Result<HashSet<Uuid>, DbError>> + Send + 'a>>;
+
 /// Generic PostgreSQL CRUD service supporting all 707 OneUptime models with zero monomorphization.
 pub struct PgService {
     executor: Arc<dyn PgExecutor>,
@@ -3136,7 +3294,57 @@ fn ids_condition(ids: &[Uuid]) -> Value {
     json!({ "_type": "Includes", "value": ids })
 }
 
+/// `branches`, each held to what the request is narrowed by too (`FindBy::narrowed_by`).
+fn narrowed(
+    mut branches: Vec<ScopedQueryBranch>,
+    narrowed_by: &[ScopePredicate],
+) -> Vec<ScopedQueryBranch> {
+    for branch in &mut branches {
+        branch.scope_predicates.extend_from_slice(narrowed_by);
+    }
+    branches
+}
+
 /// `branches`, each held to the rows `ids`.
+/// The private record a write of `table` - of parts of such records - puts its rows under: the
+/// column naming it, the value the write names it by, and its id. None for a write that names
+/// none, or names it by no id (the reference checks refuse that).
+fn parent_named<'a>(
+    table: &PgTableDescriptor,
+    data: &'a PgRow,
+) -> Option<(PrivateRecordColumn, &'a Value, Uuid)> {
+    let parent = read_through(table.table_name).filter(|parent| !parent.is_record)?;
+    let sent = data.get(parent.column)?;
+    Some((parent, sent, extract_uuid(sent).ok()?))
+}
+
+/// OneUptime itself, running none of a table's hooks: how the server reads what decides a
+/// request, as no caller.
+fn unhooked_root() -> InteractionProps {
+    let mut root = InteractionProps::root();
+    root.ignore_hooks = true;
+    root
+}
+
+/// What a write of `table` by `props` is held to about private records beside what its hooks
+/// and RBAC hold it to: the privacy filters of the table's Node service, where it narrows the
+/// write (`record_privacy::service_narrowing`), and the private record rule of Node's permission
+/// layer (`record_privacy::write_narrowing`): a private record, and a part of one, is changed
+/// only with the permissions of the teams that own it and of the people named as its owners.
+fn privacy_narrowing(
+    table: &PgTableDescriptor,
+    props: &InteractionProps,
+    request: ServiceRequest,
+) -> Vec<ScopePredicate> {
+    let op = match request {
+        ServiceRequest::Delete => DatabaseRequestType::Delete,
+        _ => DatabaseRequestType::Update,
+    };
+    let mut narrowing = service_narrowing(table.table_name, props, request);
+    narrowing.extend(write_narrowing(table, props, op));
+    narrowing
+}
+
 fn branches_of_rows(branches: &[ScopedQueryBranch], ids: &[Uuid]) -> Vec<ScopedQueryBranch> {
     let held = match ids {
         [only] => Value::String(only.to_string()),
@@ -3297,6 +3505,11 @@ impl PgService {
             fields_left_out: rbac_res.fields_left_out,
         };
         let checked = hooks.map(|_| create_by.data.clone());
+        // Node's CreatePermission.checkParentPermission, before the hooks: a part goes on a
+        // private record only through its owners.
+        let parent = self
+            .check_created_under_private_parent(table, &create_by, None)
+            .await?;
         // Node's ProjectReferencesService.onBeforeCreate, which each of its services runs
         // before its own: the records the create names are its project's.
         if !create_by.props.ignore_hooks {
@@ -3306,6 +3519,9 @@ impl PgService {
             Some((hooks, checked)) => {
                 let on_create = handed_back.insert(hooks.on_before_create(ctx, create_by).await?);
                 self.check_columns_hook_wrote(table, &checked, &on_create.create_by)?;
+                // And after them, when they named another parent.
+                self.check_created_under_private_parent(table, &on_create.create_by, parent)
+                    .await?;
                 on_create
             }
             None => handed_back.insert(OnCreate::new(create_by)),
@@ -3517,9 +3733,11 @@ impl PgService {
         &self,
         ctx: HookContext<'_>,
         hooks: Option<&dyn ModelHooks>,
-        find_by: FindBy,
+        mut find_by: FindBy,
     ) -> Result<FindResult, DbError> {
         let table = ctx.table;
+        let privacy = service_narrowing(table.table_name, &find_by.props, ServiceRequest::Find);
+        find_by.narrowed_by.extend(privacy);
         let hooks = hooks.filter(|_| !find_by.props.ignore_hooks);
         let mut on_find = match hooks {
             Some(hooks) => {
@@ -3573,7 +3791,7 @@ impl PgService {
         let (mut rows, plan) = self
             .read_rows(
                 table,
-                rbac_res.branches,
+                narrowed(rbac_res.branches, &find_by.narrowed_by),
                 select,
                 sort,
                 (find_by.skip, find_by.limit),
@@ -3634,7 +3852,7 @@ impl PgService {
                 use_read_replica,
             })
             .await?;
-        self.load_relations(table, &mut rows, &plan.select_plan)
+        self.load_relations(table, &mut rows, &plan.select_plan, props)
             .await?;
         for row in &mut rows {
             self.decrypt_row(table, row);
@@ -3650,12 +3868,14 @@ impl PgService {
     /// one as the list of its rows, in the order the join table gives them (Node: TypeORM's
     /// relations, loaded with the read). A related row that is deleted is left out, as
     /// TypeORM's join leaves it out, and the column holding a related row's id is only kept
-    /// when the read selects it as well.
+    /// when the read selects it as well. A related record that is, or is a part of, a private
+    /// record `props` does not see is left out too (`seen_related`).
     async fn load_relations(
         &self,
         table: &PgTableDescriptor,
         rows: &mut [PgRow],
         plan: &SelectPlan,
+        props: &InteractionProps,
     ) -> Result<(), DbError> {
         let many_to_one = plan
             .m2o_relations
@@ -3664,7 +3884,9 @@ impl PgService {
         for (rel, fk, target) in many_to_one {
             let fk_of = |row: &PgRow| row.get(fk).and_then(|v| extract_uuid(v).ok());
             let ids = rows.iter().filter_map(fk_of).collect();
-            let related = self.read_related(target, plan, rel, ids).await?;
+            let mut related = self.read_related(target, plan, rel, ids).await?;
+            self.seen_related(table, (rel, target), plan, props, &mut related)
+                .await?;
             let keep_fk = plan.select_map.contains_key(fk);
             for row in rows.iter_mut() {
                 let found = fk_of(row).and_then(|id| related.get(&id)).cloned();
@@ -3694,7 +3916,9 @@ impl PgService {
                 .read_m2m_pairs(join_table, &src_col, &dst_col, &row_ids)
                 .await?;
             let ids = pairs.iter().map(|(_, dst)| *dst).collect();
-            let related = self.read_related(target, plan, rel, ids).await?;
+            let mut related = self.read_related(target, plan, rel, ids).await?;
+            self.seen_related(table, (rel, target), plan, props, &mut related)
+                .await?;
             let mut lists: HashMap<Uuid, Vec<Value>> = HashMap::new();
             for (src, dst) in pairs {
                 if let Some(found) = related.get(&dst) {
@@ -3714,6 +3938,76 @@ impl PgService {
             }
         }
         Ok(())
+    }
+
+    /// Of `related` - the records of `target` the relation `rel` of `table` reached - the ones
+    /// `props` sees (Node's `PrivateRecordReadFilter.keepSeenRelatedRecords`, #9102): through a
+    /// relation to records that are, or are parts of, private records, which the read selects
+    /// more of than the id, a record that is private, or a part of one, and that the caller
+    /// does not see is left out - unset, or out of the list. Who sees which is read as
+    /// OneUptime, deleted rows too, so that only the rule decides.
+    async fn seen_related(
+        &self,
+        table: &PgTableDescriptor,
+        (rel, target): (&SelectedRelation, &'static PgTableDescriptor),
+        plan: &SelectPlan,
+        props: &InteractionProps,
+        related: &mut HashMap<Uuid, PgRow>,
+    ) -> Result<(), DbError> {
+        let reads_beyond_id = plan
+            .select_map
+            .get(rel.property_name)
+            .and_then(Value::as_object)
+            .is_some_and(|select| {
+                select
+                    .iter()
+                    .any(|(key, wanted)| key != "_id" && project_references::is_truthy(wanted))
+            });
+        let seen = relation_conditions(table, rel.property_name, props, true);
+        if related.is_empty() || !reads_beyond_id || seen.is_empty() {
+            return Ok(());
+        }
+        let ids: Vec<Uuid> = related.keys().copied().collect();
+        let seen = self.read_seen_ids(target, ids, seen).await?;
+        related.retain(|id, _| seen.contains(id));
+        Ok(())
+    }
+
+    /// Of `ids`, the records of `target` that meet `seen`, read as OneUptime, deleted rows too.
+    fn read_seen_ids<'a>(
+        &'a self,
+        target: &'static PgTableDescriptor,
+        ids: Vec<Uuid>,
+        seen: Vec<ScopePredicate>,
+    ) -> SeenIds<'a> {
+        Box::pin(async move {
+            let wanted: Vec<String> = ids.iter().map(ToString::to_string).collect();
+            let mut query = Map::new();
+            query.insert(
+                "_id".to_string(),
+                json!({ "_type": "Includes", "value": wanted }),
+            );
+            let branch = ScopedQueryBranch {
+                query,
+                scope_predicates: seen,
+            };
+            let mut select = Map::new();
+            select.insert("_id".to_string(), Value::Bool(true));
+            let limit = u32::try_from(ids.len()).unwrap_or(u32::MAX);
+            let (rows, _) = self
+                .read_rows(
+                    target,
+                    vec![branch],
+                    Some(&select),
+                    None,
+                    (0, limit),
+                    &unhooked_root(),
+                    true,
+                    false,
+                )
+                .await?;
+            Ok(rows.iter().filter_map(|row| id_in(row, "_id")).collect())
+        })
     }
 
     /// The rows of `target` with the ids `ids` that are not deleted, read as root with the
@@ -3799,24 +4093,29 @@ impl PgService {
         props: &InteractionProps,
         include_deleted: bool,
     ) -> Result<CountResult, DbError> {
+        let mut count_by = CountBy::new(query, props.clone());
+        let privacy = service_narrowing(table.table_name, props, ServiceRequest::Count);
+        count_by.narrowed_by.extend(privacy);
+        let count_by = self.count_as_hooks_leave_it(table, count_by).await?;
+        let props = &count_by.props;
         let rbac_res = self.config.rbac.check_query_permissions(
             table,
-            &query,
+            &count_by.query,
             None,
             None,
             props,
             DatabaseRequestType::Read,
             None,
         )?;
-        let compiled =
-            compile_capped_count(table, &rbac_res.branches, up_to, props, include_deleted)?;
+        let branches = narrowed(rbac_res.branches, &count_by.narrowed_by);
+        let compiled = compile_capped_count(table, &branches, up_to, props, include_deleted)?;
         let use_replica = self.should_use_replica(props, table.table_name, true).await;
         let raw_count = self
             .executor
             .count(&CountExecRequest {
                 table,
                 compiled,
-                branches: rbac_res.branches,
+                branches,
                 up_to,
                 props: props.clone(),
                 include_deleted,
@@ -3846,6 +4145,12 @@ impl PgService {
         props: &InteractionProps,
         include_deleted: bool,
     ) -> Result<CountByGroupResult, DbError> {
+        // What the count would count (Node's narrowGroupedCountQuery).
+        let mut count_by = CountBy::new(query, props.clone());
+        let privacy = service_narrowing(table.table_name, props, ServiceRequest::Count);
+        count_by.narrowed_by.extend(privacy);
+        let count_by = self.count_as_hooks_leave_it(table, count_by).await?;
+        let props = &count_by.props;
         // Verify caller may read every column named in groupBy by passing them through SelectPermission!
         let mut pseudo_select = Map::new();
         for col in group_by {
@@ -3853,27 +4158,50 @@ impl PgService {
         }
         let rbac_res = self.config.rbac.check_query_permissions(
             table,
-            &query,
+            &count_by.query,
             Some(&pseudo_select),
             None,
             props,
             DatabaseRequestType::Read,
             None,
         )?;
-        let compiled =
-            compile_count_by_group(table, &rbac_res.branches, group_by, props, include_deleted)?;
+        let branches = narrowed(rbac_res.branches, &count_by.narrowed_by);
+        let compiled = compile_count_by_group(table, &branches, group_by, props, include_deleted)?;
         let use_replica = self.should_use_replica(props, table.table_name, true).await;
         self.executor
             .count_by_group(&CountByGroupExecRequest {
                 table,
                 compiled,
-                branches: rbac_res.branches,
+                branches,
                 group_by: group_by.to_vec(),
                 props: props.clone(),
                 include_deleted,
                 use_read_replica: use_replica,
             })
             .await
+    }
+
+    /// The count `count_by`, as the table's hooks leave it (`ModelHooks::on_before_count`): none
+    /// runs with `ignore_hooks`, nor for a caller no read lets through whatever it asks.
+    async fn count_as_hooks_leave_it(
+        &self,
+        table: &'static PgTableDescriptor,
+        count_by: CountBy,
+    ) -> Result<CountBy, DbError> {
+        let hooks = self.hooks_for(table.table_name);
+        let Some(hooks) = hooks.filter(|_| !count_by.props.ignore_hooks) else {
+            return Ok(count_by);
+        };
+        self.config.rbac.check_public_and_credential_rules(
+            table,
+            &count_by.props,
+            DatabaseRequestType::Read,
+        )?;
+        let ctx = HookContext {
+            service: self,
+            table,
+        };
+        hooks.on_before_count(ctx, count_by).await
     }
 
     /// The ids of the rows `branches` reach, a page of them.
@@ -3926,7 +4254,13 @@ impl PgService {
         )?;
         let page = (update_by.skip, update_by.limit);
         let rows = self
-            .read_rows_of_write(table, checked.branches, select, page, &update_by.props)
+            .read_rows_of_write(
+                table,
+                narrowed(checked.branches, &update_by.narrowed_by),
+                select,
+                page,
+                &update_by.props,
+            )
             .await?;
         update_by.limit = hold_query_to_rows(&mut update_by.query, &rows);
         update_by.skip = 0;
@@ -3952,7 +4286,13 @@ impl PgService {
         )?;
         let page = (delete_by.skip, delete_by.limit);
         let rows = self
-            .read_rows_of_write(table, checked.branches, select, page, &delete_by.props)
+            .read_rows_of_write(
+                table,
+                narrowed(checked.branches, &delete_by.narrowed_by),
+                select,
+                page,
+                &delete_by.props,
+            )
             .await?;
         delete_by.limit = hold_query_to_rows(&mut delete_by.query, &rows);
         delete_by.skip = 0;
@@ -3982,7 +4322,13 @@ impl PgService {
         )?;
         let page = (update_by.skip, update_by.limit.min(2));
         let mut rows = self
-            .read_rows_of_write(table, checked.branches, select, page, &update_by.props)
+            .read_rows_of_write(
+                table,
+                narrowed(checked.branches, &update_by.narrowed_by),
+                select,
+                page,
+                &update_by.props,
+            )
             .await?;
         if rows.len() > 1 {
             return Ok(OneRowOfWrite::MORE);
@@ -4015,7 +4361,13 @@ impl PgService {
         )?;
         let page = (delete_by.skip, delete_by.limit.min(2));
         let mut rows = self
-            .read_rows_of_write(table, checked.branches, select, page, &delete_by.props)
+            .read_rows_of_write(
+                table,
+                narrowed(checked.branches, &delete_by.narrowed_by),
+                select,
+                page,
+                &delete_by.props,
+            )
             .await?;
         if rows.len() > 1 {
             return Ok(OneRowOfWrite::MORE);
@@ -4122,6 +4474,8 @@ impl PgService {
     ) -> Result<u64, DbError> {
         let table = ctx.table;
         let hooks = hooks.filter(|_| !update_by.props.ignore_hooks);
+        let privacy = privacy_narrowing(table, &update_by.props, ServiceRequest::Update);
+        update_by.narrowed_by.extend(privacy);
         enforce_tenant_relation_matches_scalar(table, &mut update_by.data, &update_by.props)?;
         // An update takes out no relation, so it leaves out nothing more.
         fill_id_columns_from_relations(
@@ -4140,6 +4494,10 @@ impl PgService {
             &update_by.data,
             &update_by.props,
         )?;
+        // Node's UpdatePermission.checkParentPermission: a part moves to a private record only
+        // through its owners.
+        self.check_moved_private_parent(table, &update_by, checked.branches.clone())
+            .await?;
         // Node's CreateScopePermission.checkOwnedUpdate: the parent it names, if it names one.
         self.check_owned_update(table, &update_by.data, &update_by.props)
             .await?;
@@ -4148,8 +4506,9 @@ impl PgService {
             // write, and for none when there are none.
             if !writes_any_row(&update_by.props) {
                 let page = (update_by.skip, update_by.limit);
+                let branches = narrowed(checked.branches, &update_by.narrowed_by);
                 let ids = self
-                    .read_ids(table, &checked.branches, &update_by.props, page)
+                    .read_ids(table, &branches, &update_by.props, page)
                     .await?;
                 if ids.is_empty() {
                     return Ok(0);
@@ -4209,6 +4568,7 @@ impl PgService {
             }
         }
 
+        let branches = narrowed(branches, &on_update.update_by.narrowed_by);
         let updated_ids = self
             .write_update(table, &branches, &on_update.update_by, statement)
             .await?;
@@ -4373,6 +4733,8 @@ impl PgService {
     ) -> Result<u64, DbError> {
         let table = ctx.table;
         let hooks = hooks.filter(|_| !delete_by.props.ignore_hooks);
+        let privacy = privacy_narrowing(table, &delete_by.props, ServiceRequest::Delete);
+        delete_by.narrowed_by.extend(privacy);
         let checked = self.config.rbac.check_query_permissions(
             table,
             &delete_by.query,
@@ -4388,8 +4750,9 @@ impl PgService {
                 // delete, and for none when there are none.
                 if !writes_any_row(&delete_by.props) {
                     let page = (delete_by.skip, delete_by.limit);
+                    let branches = narrowed(checked.branches, &delete_by.narrowed_by);
                     let ids = self
-                        .read_ids(table, &checked.branches, &delete_by.props, page)
+                        .read_ids(table, &branches, &delete_by.props, page)
                         .await?;
                     if ids.is_empty() {
                         return Ok(0);
@@ -4415,10 +4778,11 @@ impl PgService {
             None => (handed_back.insert(OnDelete::new(delete_by)), checked),
         };
 
+        let branches = narrowed(checked.branches, &on_delete.delete_by.narrowed_by);
         let (affected, deleted_ids) = self
             .write_delete(
                 table,
-                &checked.branches,
+                &branches,
                 (&on_delete.delete_by, hard_delete),
                 statement,
             )
@@ -4507,8 +4871,12 @@ impl PgService {
         Ok((affected, ids))
     }
 
-    /// Distinguishes `404 NotFound` (record missing or unreadable) from `422 NotAuthorized`
-    /// (record readable by caller, but write/delete blocked by scope/labels) when affected == 0.
+    /// Node's `getUnwrittenByIdError`: why a write of the record `id` changed nothing - answered
+    /// as missing (`404`) when the caller may not read it, as one that does not exist, and
+    /// refused (`422`) when they may read it but not change it, with why when the record, or the
+    /// incident, alert or episode it is a part of, is private and their permission for the write
+    /// is not one of its owners' (`private_record_write_refusal`). A failure that is no answer
+    /// about the record - the database's - is answered as it is.
     pub async fn get_unwritten_by_id_error(
         &self,
         table: &'static PgTableDescriptor,
@@ -4516,16 +4884,258 @@ impl PgService {
         props: &InteractionProps,
         op: DatabaseRequestType,
     ) -> DbError {
+        let (Ok(error) | Err(error)) = self.unwritten_by_id_error(table, id, props, op).await;
+        error
+    }
+
+    /// `get_unwritten_by_id_error`'s answer, or the error that kept it from one.
+    async fn unwritten_by_id_error(
+        &self,
+        table: &'static PgTableDescriptor,
+        id: Uuid,
+        props: &InteractionProps,
+        op: DatabaseRequestType,
+    ) -> Result<DbError, DbError> {
         let mut sel = Map::new();
         sel.insert("_id".to_string(), Value::Bool(true));
-        match self.find_one_by_id(table, id, Some(&sel), props).await {
-            Ok(Some(_)) => DbError::NotAuthorized(format!(
-                "You do not have permission to {} this {}.",
-                op.verb(),
+        let found = self.find_one_by_id(table, id, Some(&sel), props).await;
+        // A read the caller is refused finds nothing they may know of; any other error is
+        // the answer.
+        let refused = matches!(found, Err(DbError::NotAuthorized(_) | DbError::NotFound(_)));
+        if refused || found?.is_none() {
+            return Ok(DbError::NotFound(format!(
+                "{} not found.",
                 table.singular_name
-            )),
-            _ => DbError::NotFound(format!("{} not found.", table.singular_name)),
+            )));
         }
+        let refused = format!(
+            "You do not have permission to {} this {}.",
+            op.verb(),
+            table.singular_name.to_lowercase()
+        );
+        let reason = self
+            .private_record_write_refusal(table, id, props, op)
+            .await?;
+        Ok(DbError::NotAuthorized(match reason {
+            Some(reason) => format!("{refused} {reason}"),
+            None => refused,
+        }))
+    }
+
+    /// Node's `getPrivateRecordWriteRefusal`: why a change or a delete (`op`) of the record `id`
+    /// of `table`, which `props` may read, did not reach it, when that is because it - or the
+    /// incident, alert or episode it is a part of - is private and the caller's permission for
+    /// the write is not one of its owners'. None for any other reason.
+    async fn private_record_write_refusal(
+        &self,
+        table: &'static PgTableDescriptor,
+        id: Uuid,
+        props: &InteractionProps,
+        op: DatabaseRequestType,
+    ) -> Result<Option<String>, DbError> {
+        if write_narrowing(table, props, op).is_empty() {
+            return Ok(None);
+        }
+        let columns = private_record_columns(table.table_name);
+        // A part of private records: the keys naming them, read as OneUptime.
+        let part = match columns.iter().any(|column| !column.is_record) {
+            true => {
+                let mut select = Map::new();
+                for column in &columns {
+                    select.insert(column.column.to_string(), Value::Bool(true));
+                }
+                self.find_one_by_id(table, id, Some(&select), &unhooked_root())
+                    .await?
+            }
+            false => None,
+        };
+        let named = columns.iter().filter_map(|column| match column.is_record {
+            true => Some((column, id)),
+            false => Some((column, id_in(part.as_ref()?, column.column)?)),
+        });
+        for (column, record) in named {
+            if self
+                .private_record_reached(table, op, record, column.kind, props)
+                .await?
+            {
+                continue;
+            }
+            return Ok(Some(match column.is_record {
+                true => PRIVATE_WRITE_REASON.to_string(),
+                false => private_parent_write_reason(column.kind.noun),
+            }));
+        }
+        Ok(None)
+    }
+
+    /// Node's `PrivateRecordWriteCheck.reaches`: whether `op` on `table` - a private record's
+    /// own table, or one of its parts (a note, an owner, a member of an episode) - made by
+    /// `props` reaches the record `record` of `kind`: true for a record that is not private, or
+    /// that the caller or a team of theirs granting the write owns, and for a caller who acts
+    /// on every private record. For the checks that ask before they write; every write through
+    /// `PgService` is held to the same rule itself.
+    pub async fn private_record_reached(
+        &self,
+        table: &'static PgTableDescriptor,
+        op: DatabaseRequestType,
+        record: Uuid,
+        kind: PrivateRecordKind,
+        props: &InteractionProps,
+    ) -> Result<bool, DbError> {
+        let is_part = private_record_columns(table.table_name)
+            .iter()
+            .any(|column| column.kind == kind);
+        if !is_part || !narrows_writes(table.table_name, props) {
+            return Ok(true);
+        }
+        let records = kind.records()?;
+        let unreachable = PrivateRecordCondition::Unreachable {
+            kind,
+            reach: write_reach(table, props, op),
+        };
+        let found = self
+            .find_ids_in_project(
+                records,
+                &[record],
+                props,
+                ScopePredicate::PrivateRecord(unreachable),
+            )
+            .await?;
+        Ok(found.is_empty())
+    }
+
+    /// Of `ids`, the records of `table` in the project `props` acts in (when it acts in one)
+    /// that meet `condition`, read as OneUptime (Node's `findIdsInProject`).
+    async fn find_ids_in_project(
+        &self,
+        table: &'static PgTableDescriptor,
+        ids: &[Uuid],
+        props: &InteractionProps,
+        condition: ScopePredicate,
+    ) -> Result<Vec<Uuid>, DbError> {
+        let wanted: Vec<String> = ids.iter().map(ToString::to_string).collect();
+        let mut query = Map::new();
+        query.insert(
+            "_id".to_string(),
+            json!({ "_type": "Includes", "value": wanted }),
+        );
+        let project = props
+            .tenant_id
+            .as_ref()
+            .filter(|_| find_column(table, "projectId").is_some());
+        query.extend(project.map(|project| ("projectId".to_string(), json!(project))));
+        let branch = ScopedQueryBranch {
+            query,
+            scope_predicates: vec![condition],
+        };
+        let limit = u32::try_from(ids.len()).unwrap_or(u32::MAX);
+        self.read_ids(table, &[branch], &unhooked_root(), (0, limit))
+            .await
+    }
+
+    /// Node's `CreatePermission.checkParentIds`, for a parent that can be private: a part of a
+    /// private incident, alert or episode - a note, an owner, a state change, a member - goes
+    /// on it, or moves to it (`op`), only with the permission of a team that owns it or of a
+    /// person who does. `sent` is the parent the write names, as it names it. One the caller
+    /// sees is refused in so many words; one they do not, as one that does not exist - telling
+    /// them nothing about it. Nothing to ask of a parent that is not private, of one that does
+    /// not exist (the reference checks answer for those), or of a caller who acts on every
+    /// private record.
+    async fn check_private_parent(
+        &self,
+        table: &'static PgTableDescriptor,
+        (parent, sent, id): (PrivateRecordColumn, &Value, Uuid),
+        props: &InteractionProps,
+        op: DatabaseRequestType,
+    ) -> Result<(), DbError> {
+        if self
+            .private_record_reached(table, op, id, parent.kind, props)
+            .await?
+        {
+            return Ok(());
+        }
+        let records = parent.kind.records()?;
+        // The parent's read rule held (BasePermission.isHeldToParentRead): one who may read
+        // none of the parent's kind - a link to an incident, which an alert's reader makes - is
+        // told nothing about it.
+        let held = RbacEngine::held_permissions_for(props, props.tenant_id.as_deref());
+        let wildcard = operational_wildcard_for(records, DatabaseRequestType::Read);
+        let seen = match (
+            held.is_granted_any(records.read_permissions(), wildcard),
+            parent.kind.self_filter(props),
+        ) {
+            (true, Some(readable)) => !self
+                .find_ids_in_project(records, &[id], props, readable)
+                .await?
+                .is_empty(),
+            _ => false,
+        };
+        if seen {
+            return Err(DbError::NotAuthorized(format!(
+                "You do not have permission to {} {}. {}",
+                op.verb(),
+                table.singular_name,
+                private_parent_write_reason(parent.kind.noun)
+            )));
+        }
+        let named = sent
+            .as_str()
+            .map_or(id.to_string(), |text| text.trim().to_string());
+        Err(DbError::BadData(refusal_message(
+            Some(&table.singular_name.to_lowercase()),
+            &[format!("{} \"{named}\"", records.singular_name)],
+        )))
+    }
+
+    /// Node's `CreatePermission.checkParentPermission`, for a parent that can be private: the
+    /// parent `create_by` names, held as a create under it (`check_private_parent`) unless it
+    /// is `checked`, the one asked about before the hooks ran. The parent it names.
+    async fn check_created_under_private_parent(
+        &self,
+        table: &'static PgTableDescriptor,
+        create_by: &CreateBy,
+        checked: Option<Uuid>,
+    ) -> Result<Option<Uuid>, DbError> {
+        let named = parent_named(table, &create_by.data);
+        if let Some(named) = named.filter(|(_, _, id)| Some(*id) != checked) {
+            let create = DatabaseRequestType::Create;
+            self.check_private_parent(table, named, &create_by.props, create)
+                .await?;
+        }
+        Ok(named.map(|(_, _, id)| id))
+    }
+
+    /// Node's `UpdatePermission.checkParentPermission`, for a parent that can be private: an
+    /// update that moves a part to a private record it is not under yet - one of the rows it
+    /// writes, read through `branches`, has another parent - is held as a create under it is
+    /// (`check_private_parent`). The parents the rows have are not asked about again, and an
+    /// update that writes no row asks nothing.
+    async fn check_moved_private_parent(
+        &self,
+        table: &'static PgTableDescriptor,
+        update_by: &UpdateBy,
+        branches: Vec<ScopedQueryBranch>,
+    ) -> Result<(), DbError> {
+        let props = &update_by.props;
+        let Some(named) = parent_named(table, &update_by.data) else {
+            return Ok(());
+        };
+        if !narrows_writes(table.table_name, props) {
+            return Ok(());
+        }
+        let (parent, _, id) = named;
+        let mut select = Map::new();
+        select.insert(parent.column.to_string(), Value::Bool(true));
+        let page = (update_by.skip, update_by.limit);
+        let branches = narrowed(branches, &update_by.narrowed_by);
+        let rows = self
+            .read_rows_of_write(table, branches, &select, page, props)
+            .await?;
+        if rows.iter().all(|row| id_in(row, parent.column) == Some(id)) {
+            return Ok(());
+        }
+        self.check_private_parent(table, named, props, DatabaseRequestType::Update)
+            .await
     }
 
     /// Transactionally moves row `id` into `place_of_id`'s position and renumbers the sibling list.
@@ -5980,7 +6590,7 @@ mod tests {
             1,
             "private incident MUST NOT trigger workflow"
         );
-        let _omitted_priv = service
+        let unmarked = service
             .create(
                 incident,
                 json!({"title": "Unmarked Incident"})
@@ -5997,6 +6607,7 @@ mod tests {
             "missing isPrivate MUST fail closed and not trigger workflow"
         );
         let priv_id = validate_uuid(priv_inc.record["_id"].as_str().ok_or("id")?)?;
+        let unmarked_id = validate_uuid(unmarked.record["_id"].as_str().ok_or("id")?)?;
 
         // 4. Encrypted column encrypt-on-write, decrypt-on-read, key rotation & plaintext passthrough
         let repo_created = service
@@ -6176,11 +6787,12 @@ mod tests {
                 UserPermission::allow("EditProjectIncident").with_labels([L1]),
             ],
         );
-        // priv_id has NO labels, so label_limited_editor can READ it, but update affects 0 -> 422!
+        // The unmarked incident has NO labels and is not private, so label_limited_editor can READ
+        // it, but update affects 0 -> 422! (A private one they do not own they cannot read.)
         let affected0 = service
             .update_one_by_id(
                 incident,
-                priv_id,
+                unmarked_id,
                 json!({"title": "hacked"})
                     .as_object()
                     .cloned()
@@ -6193,7 +6805,7 @@ mod tests {
         let unw_err = service
             .get_unwritten_by_id_error(
                 incident,
-                priv_id,
+                unmarked_id,
                 &label_limited_editor,
                 DatabaseRequestType::Update,
             )
@@ -8060,6 +8672,71 @@ mod tests {
         assert!(!reached(&row_of(json!({})), &in_project));
         assert!(reached(&naming(Value::Null), &pred(Some(&project), true)?));
         assert!(reached(&row_of(json!({})), &pred(Some(&project), true)?));
+        Ok(())
+    }
+
+    /// Node's UpdatePermission.checkParentPermission, for a part of a private record: an update
+    /// moving it under another private record is held as a create under that record. No part's
+    /// own key is any member's to update in the Node release (each is `update: []`), so the rule
+    /// is asked here directly.
+    #[tokio::test]
+    async fn a_part_moved_under_a_private_record_is_held_as_a_create_under_it(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let exec = Arc::new(InMemoryPgExecutor::new());
+        let service = PgService::new(exec.clone(), PgServiceConfig::default());
+        let notes = find_pg_table("IncidentInternalNote").ok_or("IncidentInternalNote")?;
+        let (public, private, note) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        for (id, is_private) in [(public, false), (private, true)] {
+            let incident = json!({"_id": id.to_string(), "projectId": P1, "isPrivate": is_private});
+            exec.seed_row("Incident", row_of(incident));
+        }
+        let on_public =
+            json!({"_id": note.to_string(), "projectId": P1, "incidentId": public.to_string()});
+        exec.seed_row("IncidentInternalNote", row_of(on_public));
+        // T1 owns the private incident and lets its member read incidents; T2, owning
+        // nothing, lets them write notes.
+        let owner = json!({"_id": Uuid::new_v4().to_string(), "projectId": P1, "incidentId": private.to_string(), "teamId": T1});
+        exec.seed_row("IncidentOwnerTeam", row_of(owner));
+        let membership = json!({"_id": Uuid::new_v4().to_string(), "projectId": P1, "teamId": T1, "userId": U1, "hasAcceptedInvitation": true});
+        exec.seed_row("TeamMember", row_of(membership));
+        let member = tenant_props(
+            P1,
+            vec![
+                UserPermission::allow("ReadProjectIncident").with_team(T1, None::<String>),
+                UserPermission::allow("EditIncidentInternalNote").with_team(T2, None::<String>),
+            ],
+        );
+        let admin = tenant_props(P1, vec![UserPermission::allow("ProjectAdmin")]);
+        let update = |data: Value, props: &InteractionProps| {
+            UpdateBy::by_id(note, row_of(data), props.clone())
+        };
+        let branches = || {
+            vec![ScopedQueryBranch {
+                query: row_of(json!({"_id": note.to_string()})),
+                scope_predicates: Vec::new(),
+            }]
+        };
+        let to_private = json!({"incidentId": private.to_string()});
+        let said = service
+            .check_moved_private_parent(notes, &update(to_private.clone(), &member), branches())
+            .await;
+        assert_eq!(
+            said,
+            Err(DbError::NotAuthorized(format!(
+                "You do not have permission to update Incident Internal Note. {}",
+                private_parent_write_reason("incident")
+            )))
+        );
+        // A parent the rows have already is not asked about again; an update naming none asks
+        // nothing; nor is one the rule does not narrow, a Project Admin's.
+        let stays = json!({"incidentId": public.to_string(), "note": "Rotated"});
+        let renamed = json!({"note": "Rotated"});
+        for (data, props) in [(stays, &member), (renamed, &member), (to_private, &admin)] {
+            let update_by = update(data, props);
+            service
+                .check_moved_private_parent(notes, &update_by, branches())
+                .await?;
+        }
         Ok(())
     }
 }

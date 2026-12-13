@@ -654,6 +654,9 @@ pub enum ScopePredicate {
         /// Nested scope predicates evaluated against the parent table alias.
         parent_predicates: Vec<ScopePredicate>,
     },
+    /// A rule about the private incidents, alerts and episodes the rows are or name: who reads
+    /// them and what a write reaches (`record_privacy`).
+    PrivateRecord(crate::record_privacy::PrivateRecordCondition),
     /// Logical OR of two or more predicates (e.g. Label Grant OR Owned Grant).
     Or(Vec<ScopePredicate>),
     /// Logical AND of predicates.
@@ -818,6 +821,7 @@ impl ScopePredicate {
                     conds.join(" AND ")
                 ))
             }
+            Self::PrivateRecord(condition) => condition.compile(alias, binder),
             Self::Or(items) => {
                 if items.is_empty() {
                     return Ok("FALSE".to_string());
@@ -990,7 +994,8 @@ fn compile_field_predicate(
                 "Relation filter '{key}' is not allowed inside FilterGroups (scalar columns only)."
             )));
         }
-        return compile_relation_filter(table, alias, rel, val, props, binder);
+        let top_level = !opts.in_nested_relation;
+        return compile_held_relation_filter(table, alias, (rel, top_level), val, props, binder);
     }
 
     // 3. Scalar / JSONB column filters
@@ -1097,10 +1102,27 @@ fn m2m_join_table(rel: &PgRelationDescriptor) -> Result<&'static str, DbError> {
     })
 }
 
+/// A filter of the request's own through the relation `rel` (`compile_held_relation_filter`).
+#[cfg(test)]
 fn compile_relation_filter(
     table: &PgTableDescriptor,
     alias: &str,
     rel: &PgRelationDescriptor,
+    val: &Value,
+    props: &InteractionProps,
+    binder: &mut ParamBinder,
+) -> Result<String, DbError> {
+    compile_held_relation_filter(table, alias, (rel, true), val, props, binder)
+}
+
+/// A filter through the relation `rel` of `table`, a filter of the request's own (`top_level`)
+/// or one a level deeper: the related records it matches are those the caller sees, where the
+/// relation is to private records (`record_privacy::relation_conditions`, Node's
+/// `PrivateRecordReadFilter.addToRelationFilters`), in a read, a count, an update and a delete.
+fn compile_held_relation_filter(
+    table: &PgTableDescriptor,
+    alias: &str,
+    (rel, top_level): (&PgRelationDescriptor, bool),
     val: &Value,
     props: &InteractionProps,
     binder: &mut ParamBinder,
@@ -1135,7 +1157,12 @@ fn compile_relation_filter(
         let qfk = quote_ident(fk)?;
         let nested_branch = ScopedQueryBranch {
             query: nested_map.clone(),
-            scope_predicates: Vec::new(),
+            scope_predicates: crate::record_privacy::relation_conditions(
+                table,
+                rel.property_name,
+                props,
+                top_level,
+            ),
         };
         let nested_where = compile_single_branch_where(
             target,
@@ -1308,7 +1335,12 @@ fn compile_relation_filter(
             let q_target = quote_ident(target.table_name)?;
             let nested_branch = ScopedQueryBranch {
                 query: map.clone(),
-                scope_predicates: Vec::new(),
+                scope_predicates: crate::record_privacy::relation_conditions(
+                    table,
+                    rel.property_name,
+                    props,
+                    top_level,
+                ),
             };
             let nested_where = compile_single_branch_where(
                 target,
