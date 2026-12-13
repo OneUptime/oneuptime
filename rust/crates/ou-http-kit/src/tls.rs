@@ -327,6 +327,8 @@ mod tests {
         let intermediate = certificate("Root", "Intermediate", false);
         let first_version_root = certificate("Root", "Root", true);
         let garbage = CertificateDer::from(vec![0x30, 0x05, 0x01]);
+        // A length no machine word holds.
+        let overflowing = CertificateDer::from([vec![0x30, 0x89], vec![0xff; 9]].concat());
         let cases = [
             (
                 certificate(&long, &long, false),
@@ -346,7 +348,12 @@ mod tests {
             ),
             (
                 leaf.clone(),
-                vec![garbage, first_version_root, intermediate.clone()],
+                vec![
+                    garbage,
+                    overflowing,
+                    first_version_root,
+                    intermediate.clone(),
+                ],
                 CertificateProblem::SelfSignedInChain,
             ),
             (

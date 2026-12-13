@@ -551,15 +551,13 @@ mod tests {
         let ca = CertifiedIssuer::self_signed(ca, KeyPair::generate()?)?;
         let key = KeyPair::generate()?;
         let leaf = CertificateParams::new(vec![name.to_string()])?.signed_by(&key, &ca)?;
-        let config = rustls::ServerConfig::builder_with_provider(Arc::new(
-            rustls::crypto::aws_lc_rs::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()?
-        .with_no_client_auth()
-        .with_single_cert(
-            vec![leaf.der().clone()],
-            PrivateKeyDer::from(PrivatePkcs8KeyDer::from(key.serialize_der())),
-        )?;
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let chain = vec![leaf.der().clone()];
+        let leaf_key = PrivateKeyDer::from(PrivatePkcs8KeyDer::from(key.serialize_der()));
+        let config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()?
+            .with_no_client_auth()
+            .with_single_cert(chain, leaf_key)?;
         let acceptor = TlsAcceptor::from(Arc::new(config));
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
         let port = listener.local_addr()?.port();
@@ -613,18 +611,16 @@ mod tests {
         // For another name, rustls's words stand: Node's would name every
         // name the certificate holds, as OpenSSL writes them.
         let refused = get_from_test_ca("other.test", false).await?;
-        let Err(PinnedRequestError::Unanswered {
-            reason: Unanswered::Other(words),
-            ..
-        }) = refused
-        else {
-            return Err(format!("not refused for its name: {refused:?}").into());
-        };
+        let rustls_words = ": client error (Connect): invalid peer certificate: certificate not valid for name \"pinned.test\"; certificate is only valid for DnsName(\"other.test\")";
         assert!(
-            words.ends_with(
-                ": client error (Connect): invalid peer certificate: certificate not valid for name \"pinned.test\"; certificate is only valid for DnsName(\"other.test\")"
+            matches!(
+                &refused,
+                Err(PinnedRequestError::Unanswered {
+                    reason: Unanswered::Other(words),
+                    ..
+                }) if words.ends_with(rustls_words)
             ),
-            "{words}"
+            "{refused:?}"
         );
         Ok(())
     }
@@ -632,12 +628,9 @@ mod tests {
     #[tokio::test]
     async fn no_request_is_sent_without_a_root_to_check_certificates_against() -> TestResult {
         let refused = get_from_test_ca("pinned.test", true).await?;
-        let Err(error) = refused else {
-            return Err("sent without roots".into());
-        };
         assert_eq!(
-            error.to_string(),
-            "TLS could not be set up: no root trust anchors were provided"
+            refused.map_err(|error| error.to_string()),
+            Err("TLS could not be set up: no root trust anchors were provided".to_string())
         );
         Ok(())
     }

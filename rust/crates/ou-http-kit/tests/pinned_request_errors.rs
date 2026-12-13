@@ -459,6 +459,14 @@ async fn tls_server(
         .with_protocol_versions(versions)?
         .with_no_client_auth()
         .with_single_cert(chain, key)?;
+    serve_tls(config).await
+}
+
+/// An HTTPS server on 127.0.0.1 set up as `config` says, answering every
+/// request with `tls ok`.
+async fn serve_tls(
+    config: rustls::ServerConfig,
+) -> Result<(u16, Server), Box<dyn std::error::Error + Send + Sync>> {
     let acceptor = TlsAcceptor::from(Arc::new(config));
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let port = listener.local_addr()?.port();
@@ -566,6 +574,38 @@ async fn a_refused_certificate_is_worded_as_openssl_words_the_chain() -> TestRes
         let got = tls_get(chain, key, tls13, CertificateCheck::Required).await?;
         assert_eq!(got, Err(words.to_string()));
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_refusal_openssl_would_word_otherwise_keeps_rustls_words() -> TestResult {
+    // A server whose certificate is not one: what Node would say is not
+    // ported, and the words are the chain of the request's causes.
+    let provider = rustls::crypto::aws_lc_rs::default_provider();
+    let key = KeyPair::generate()?;
+    let key = PrivateKeyDer::from(PrivatePkcs8KeyDer::from(key.serialize_der()));
+    let signing_key = provider.key_provider.load_private_key(key)?;
+    let not_a_certificate = CertificateDer::from(vec![0x30, 0x03, 0x02, 0x01, 0x00]);
+    let presented = rustls::sign::CertifiedKey::new(vec![not_a_certificate], signing_key);
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+        .with_protocol_versions(&[&rustls::version::TLS13])?
+        .with_no_client_auth()
+        .with_cert_resolver(Arc::new(rustls::sign::SingleCertAndKey::from(presented)));
+    let (port, _server) = serve_tls(config).await?;
+    let url = format!("https://{HOST}:{port}/");
+    let Ok(Err(PinnedRequestError::Unanswered {
+        reason: Unanswered::Other(words),
+        detail,
+    })) = get(&url, vec![LOCALHOST], CertificateCheck::Required, 1024).await
+    else {
+        return Err("a certificate that is not one was not refused in rustls's words".into());
+    };
+    assert_eq!(
+        words,
+        format!("error sending request for url ({url}): client error (Connect): invalid peer certificate: BadEncoding")
+    );
+    // The older senders' words for it, as before.
+    assert_eq!(detail, format!("error sending request for url ({url})"));
     Ok(())
 }
 
