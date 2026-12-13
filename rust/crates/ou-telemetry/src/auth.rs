@@ -16,12 +16,14 @@ pub const HEADER_ONEUPTIME_TOKEN: &str = "x-oneuptime-token";
 pub const HEADER_ONEUPTIME_SERVICE_TOKEN: &str = "x-oneuptime-service-token";
 /// Tertiary OTLP ingestion key header.
 pub const HEADER_ONEUPTIME_INGESTION_KEY: &str = "x-oneuptime-ingestion-key";
-/// Session replay recorder kind header (`rn-view-tree` for React Native).
-pub const HEADER_SESSION_REPLAY_RECORDER_KIND: &str = "x-oneuptime-replay-recorder";
-/// Session replay mobile app identifier header (reverse-DNS bundle/package ID).
-pub const HEADER_SESSION_REPLAY_MOBILE_APP_ID: &str = "x-oneuptime-mobile-app-id";
-/// Session replay RUM app identifier header.
-pub const HEADER_SESSION_REPLAY_APP_ID: &str = "x-oneuptime-app-id";
+/// Session replay recorder kind header (`rn-view-tree` for React Native):
+/// Node's `SESSION_REPLAY_RECORDER_KIND_HEADER`.
+pub const HEADER_SESSION_REPLAY_RECORDER_KIND: &str = "x-oneuptime-replay-recorder-kind";
+/// Session replay mobile app identifier header (reverse-DNS bundle/package ID):
+/// Node's `SESSION_REPLAY_MOBILE_APP_IDENTIFIER_HEADER`.
+pub const HEADER_SESSION_REPLAY_MOBILE_APP_ID: &str = "x-oneuptime-mobile-app-identifier";
+/// Session replay RUM app identifier header: Node's `SESSION_REPLAY_APP_IDENTIFIER_HEADER`.
+pub const HEADER_SESSION_REPLAY_APP_ID: &str = "x-oneuptime-app-identifier";
 
 /// Maximum length of a mobile app bundle/package identifier.
 pub const MAX_MOBILE_APP_IDENTIFIER_LEN: usize = 255;
@@ -57,7 +59,8 @@ pub const BYTES_PER_GIB: u64 = 1024 * 1024 * 1024;
 /// Bytes per MiB used for per-second rate limits.
 pub const BYTES_PER_MIB: u64 = 1024 * 1024;
 
-/// Every distinct ingest endpoint family that accepts a `TelemetryIngestionKey`.
+/// Every distinct ingest endpoint family that accepts a `TelemetryIngestionKey`:
+/// Node's `TelemetryIngestSurface`, in its order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum TelemetryIngestSurface {
     /// `/otlp/v1/traces`
@@ -68,28 +71,93 @@ pub enum TelemetryIngestSurface {
     OtelMetrics,
     /// `/otlp/v1/profiles`
     OtelProfiles,
-    /// Session replay chunk ingest.
+    /// Session replay chunk ingest, and product analytics events.
     SessionReplay,
+    /// Source map uploads.
+    SourceMap,
+    /// An iOS app's dSYMs, uploaded after a build.
+    Dsym,
+    /// Syslog ingest.
+    Syslog,
+    /// Fluentd / Fluent Bit ingest.
+    Fluent,
+    /// Vercel log drains.
+    VercelLogDrain,
+    /// Pyroscope profiles.
+    Pyroscope,
+    /// Kubernetes cost allocations.
+    KubernetesCost,
+    /// Change events.
+    ChangeEvents,
+    /// OpenLineage run events.
+    OpenLineage,
+    /// A dbt project's manifest and run results.
+    DbtArtifacts,
+    /// Fivetran's and Airbyte's sync webhooks.
+    SyncWebhooks,
+    /// Security events ingest.
+    SecurityEvents,
+    /// Prometheus remote write.
+    PrometheusRemoteWrite,
+    /// Loki's push API.
+    Loki,
+    /// Splunk's HTTP Event Collector.
+    SplunkHec,
+    /// The Datadog Agent's and HTTP API's intake.
+    Datadog,
     /// Sentry envelopes / events.
     Sentry,
     /// OTLP over gRPC (`:4317`).
     Grpc,
-    /// Fluentd / Fluent Bit ingest.
-    Fluent,
-    /// Syslog ingest.
-    Syslog,
-    /// Security events ingest.
-    SecurityEvents,
+    /// MQTT ingest.
+    Mqtt,
     /// Kubernetes agent Runner identity registration.
     KubernetesAgentRunner,
     /// Kubernetes AI agent identity registration.
     KubernetesAiAgent,
     /// Infrastructure / resource AI agent identity registration.
     ResourceAiAgent,
+    /// A host's OpAMP supervisor (host collector management).
+    HostCollectorManagement,
+    /// The Android agent's log sessions.
+    AndroidAgentLogSessions,
 }
 
 impl TelemetryIngestSurface {
-    /// Stable wire/log slug for the surface.
+    /// Every surface, in Node's order.
+    pub const ALL: [Self; 29] = [
+        Self::OtelTraces,
+        Self::OtelLogs,
+        Self::OtelMetrics,
+        Self::OtelProfiles,
+        Self::SessionReplay,
+        Self::SourceMap,
+        Self::Dsym,
+        Self::Syslog,
+        Self::Fluent,
+        Self::VercelLogDrain,
+        Self::Pyroscope,
+        Self::KubernetesCost,
+        Self::ChangeEvents,
+        Self::OpenLineage,
+        Self::DbtArtifacts,
+        Self::SyncWebhooks,
+        Self::SecurityEvents,
+        Self::PrometheusRemoteWrite,
+        Self::Loki,
+        Self::SplunkHec,
+        Self::Datadog,
+        Self::Sentry,
+        Self::Grpc,
+        Self::Mqtt,
+        Self::KubernetesAgentRunner,
+        Self::KubernetesAiAgent,
+        Self::ResourceAiAgent,
+        Self::HostCollectorManagement,
+        Self::AndroidAgentLogSessions,
+    ];
+
+    /// Stable wire/log slug for the surface (the Node enum's value).
     pub fn as_slug(self) -> &'static str {
         match self {
             Self::OtelTraces => "otel-traces",
@@ -97,18 +165,35 @@ impl TelemetryIngestSurface {
             Self::OtelMetrics => "otel-metrics",
             Self::OtelProfiles => "otel-profiles",
             Self::SessionReplay => "session-replay",
+            Self::SourceMap => "source-map",
+            Self::Dsym => "dsym",
+            Self::Syslog => "syslog",
+            Self::Fluent => "fluent",
+            Self::VercelLogDrain => "vercel-log-drain",
+            Self::Pyroscope => "pyroscope",
+            Self::KubernetesCost => "kubernetes-cost",
+            Self::ChangeEvents => "change-events",
+            Self::OpenLineage => "openlineage",
+            Self::DbtArtifacts => "dbt-artifacts",
+            Self::SyncWebhooks => "sync-webhooks",
+            Self::SecurityEvents => "security-events",
+            Self::PrometheusRemoteWrite => "prometheus-remote-write",
+            Self::Loki => "loki",
+            Self::SplunkHec => "splunk-hec",
+            Self::Datadog => "datadog",
             Self::Sentry => "sentry",
             Self::Grpc => "grpc",
-            Self::Fluent => "fluent",
-            Self::Syslog => "syslog",
-            Self::SecurityEvents => "security-events",
+            Self::Mqtt => "mqtt",
             Self::KubernetesAgentRunner => "kubernetes-agent-runner",
             Self::KubernetesAiAgent => "kubernetes-ai-agent",
             Self::ResourceAiAgent => "resource-ai-agent",
+            Self::HostCollectorManagement => "host-collector-management",
+            Self::AndroidAgentLogSessions => "android-agent-log-sessions",
         }
     }
 
-    /// Human-readable surface name used in refusal messages.
+    /// Human-readable surface name used in refusal messages
+    /// (`getIngestSurfaceReadableName`).
     pub fn readable_name(self) -> &'static str {
         match self {
             Self::OtelTraces => "OTLP trace ingest",
@@ -116,14 +201,30 @@ impl TelemetryIngestSurface {
             Self::OtelMetrics => "OTLP metric ingest",
             Self::OtelProfiles => "OTLP profile ingest",
             Self::SessionReplay => "session replay ingest",
+            Self::SourceMap => "source map upload",
+            Self::Dsym => "dSYM upload",
+            Self::Syslog => "syslog ingest",
+            Self::Fluent => "Fluentd / Fluent Bit ingest",
+            Self::VercelLogDrain => "Vercel log drain ingest",
+            Self::Pyroscope => "Pyroscope profile ingest",
+            Self::KubernetesCost => "Kubernetes cost ingest",
+            Self::ChangeEvents => "change event ingest",
+            Self::OpenLineage => "OpenLineage event ingest",
+            Self::DbtArtifacts => "dbt artifacts upload",
+            Self::SyncWebhooks => "Fivetran and Airbyte sync webhooks",
+            Self::SecurityEvents => "security event ingest",
+            Self::PrometheusRemoteWrite => "Prometheus remote write",
+            Self::Loki => "Loki push",
+            Self::SplunkHec => "Splunk HTTP Event Collector",
+            Self::Datadog => "Datadog intake",
             Self::Sentry => "Sentry ingest",
             Self::Grpc => "gRPC ingest",
-            Self::Fluent => "Fluentd / Fluent Bit ingest",
-            Self::Syslog => "syslog ingest",
-            Self::SecurityEvents => "security event ingest",
+            Self::Mqtt => "MQTT ingest",
             Self::KubernetesAgentRunner => "Kubernetes agent Runner registration",
             Self::KubernetesAiAgent => "Kubernetes AI agent registration",
             Self::ResourceAiAgent => "infrastructure AI agent registration",
+            Self::HostCollectorManagement => "host collector management (OpAMP)",
+            Self::AndroidAgentLogSessions => "Android agent log sessions",
         }
     }
 
@@ -163,20 +264,37 @@ impl TelemetryIngestSurface {
         )
     }
 
-    /// Signal metered against ingestion budgets for this surface.
+    /// Signal metered against ingestion budgets for this surface
+    /// (`getTelemetryIngestionBudgetSignalForSurface`). Splunk HEC, Datadog
+    /// and Sentry may carry several signals in one request, so each part is
+    /// counted on its own and the surface names none.
     pub fn budget_signal(self) -> Option<BudgetSignal> {
         match self {
             Self::OtelTraces => Some(BudgetSignal::Traces),
-            Self::OtelLogs | Self::Fluent | Self::Syslog => Some(BudgetSignal::Logs),
-            Self::OtelMetrics => Some(BudgetSignal::Metrics),
-            Self::OtelProfiles => Some(BudgetSignal::Profiles),
+            Self::OtelLogs | Self::Fluent | Self::Syslog | Self::VercelLogDrain | Self::Loki => {
+                Some(BudgetSignal::Logs)
+            }
+            Self::OtelMetrics | Self::PrometheusRemoteWrite => Some(BudgetSignal::Metrics),
+            Self::OtelProfiles | Self::Pyroscope => Some(BudgetSignal::Profiles),
             Self::SecurityEvents => Some(BudgetSignal::SecurityEvents),
             Self::SessionReplay
+            | Self::SourceMap
+            | Self::Dsym
+            | Self::KubernetesCost
+            | Self::ChangeEvents
+            | Self::OpenLineage
+            | Self::DbtArtifacts
+            | Self::SyncWebhooks
+            | Self::SplunkHec
+            | Self::Datadog
             | Self::Sentry
             | Self::Grpc
+            | Self::Mqtt
             | Self::KubernetesAgentRunner
             | Self::KubernetesAiAgent
-            | Self::ResourceAiAgent => None,
+            | Self::ResourceAiAgent
+            | Self::HostCollectorManagement
+            | Self::AndroidAgentLogSessions => None,
         }
     }
 }
@@ -449,13 +567,129 @@ pub fn resolve_telemetry_client_origin(
         return None;
     }
 
-    let recorder = header_str(headers, HEADER_SESSION_REPLAY_RECORDER_KIND)?.trim();
-    if recorder != "rn-view-tree" {
+    if parse_session_replay_recorder_kind(headers) != Some("rn-view-tree") {
         return None;
     }
 
     let mobile_app_id = header_non_empty(headers, HEADER_SESSION_REPLAY_MOBILE_APP_ID)?;
     OriginAllowList::mobile_app_origin(&mobile_app_id)
+}
+
+/// `getOriginRefusalMessage`: a browser key's request that sent no Origin.
+pub const BROWSER_KEY_WITHOUT_ORIGIN_MESSAGE: &str = "This request did not send an Origin header, so it cannot be checked against the allowed origins of this browser ingestion key. Use a mobile ingestion key in a mobile app, and a server ingestion key on a server.";
+/// `getMobileKeyRefusalMessage`: a mobile key's request sent from a web page.
+pub const MOBILE_KEY_FROM_WEB_PAGE_MESSAGE: &str = "A mobile ingestion key cannot be used from a web page: this request sent an Origin header, which only a browser sends. Use a browser ingestion key in a web page.";
+/// `MOBILE_KEY_SESSION_REPLAY_WEB_RECORDER_MESSAGE`: a mobile key's replay
+/// that is not from the React Native recorder.
+pub const MOBILE_KEY_SESSION_REPLAY_WEB_RECORDER_MESSAGE: &str = "A mobile ingestion key can send session replays only from a React Native app's recorder. Use a browser ingestion key in a web page.";
+/// `MOBILE_KEY_SESSION_REPLAY_OTHER_APP_MESSAGE`: a mobile key's replay for
+/// an app other than the one it is pinned to.
+pub const MOBILE_KEY_SESSION_REPLAY_OTHER_APP_MESSAGE: &str = "A mobile ingestion key can send session replays only for the app it is pinned to. Set the recorder's appIdentifier to the key's Pinned Service Name, or send with that app's own mobile ingestion key.";
+/// What Node's refusals call a route that names no surface.
+pub const UNNAMED_SURFACE_READABLE_NAME: &str = "this ingest endpoint";
+
+/// `parseSessionReplayRecorderKindHeader`: no header is the DOM recorder,
+/// `dom` and `rn-view-tree` are themselves, anything else is no recorder
+/// OneUptime knows (`None`).
+pub fn parse_session_replay_recorder_kind(headers: &HeaderMap) -> Option<&'static str> {
+    match headers
+        .get(HEADER_SESSION_REPLAY_RECORDER_KIND)
+        .map(HeaderValue::as_bytes)
+    {
+        None | Some(b"dom") => Some("dom"),
+        Some(b"rn-view-tree") => Some("rn-view-tree"),
+        Some(_) => None,
+    }
+}
+
+/// `isMobileKeyPinnedToApp`: the key names an app, and it is the one the
+/// request names, in any case.
+pub fn is_mobile_key_pinned_to_app(
+    pinned_service_name: Option<&str>,
+    app_identifier: Option<&str>,
+) -> bool {
+    let pinned = pinned_service_name.unwrap_or("").trim().to_lowercase();
+    let named = app_identifier.unwrap_or("").trim().to_lowercase();
+    !pinned.is_empty() && pinned == named
+}
+
+/// `getMobileKeySessionReplayRefusalMessage`: why a mobile key may not send
+/// this replay, or `None` when it may. Only the React Native recorder, and
+/// only for the app the key is pinned to.
+pub fn mobile_key_session_replay_refusal(
+    pinned_service_name: Option<&str>,
+    app_identifier: Option<&str>,
+    recorder_kind: Option<&str>,
+) -> Option<&'static str> {
+    if recorder_kind != Some("rn-view-tree") {
+        return Some(MOBILE_KEY_SESSION_REPLAY_WEB_RECORDER_MESSAGE);
+    }
+    if !is_mobile_key_pinned_to_app(pinned_service_name, app_identifier) {
+        return Some(MOBILE_KEY_SESSION_REPLAY_OTHER_APP_MESSAGE);
+    }
+    None
+}
+
+/// `getMobileKeySurfaceRefusalMessage`: a mobile key on a surface it may not
+/// write to (`None` is a route that names no surface).
+pub fn mobile_key_surface_refusal_message(surface: Option<TelemetryIngestSurface>) -> String {
+    let name = surface.map_or(
+        UNNAMED_SURFACE_READABLE_NAME,
+        TelemetryIngestSurface::readable_name,
+    );
+    format!(
+        "A mobile ingestion key cannot be used for {name}: it sends only a mobile app's OTLP traces, logs and metrics over HTTP, and its session replays. Use a server ingestion key here."
+    )
+}
+
+/// The refusal of a browser key on a surface it may not write to.
+pub fn browser_key_surface_refusal_message(surface: TelemetryIngestSurface) -> String {
+    format!(
+        "A browser ingestion key cannot be used for {}. Use a server ingestion key.",
+        surface.readable_name()
+    )
+}
+
+/// `getOriginRefusalMessage`: why a browser key may not send from the
+/// request's origin (as `resolve_telemetry_client_origin` resolved it), or
+/// `None` when it may. An empty allow list admits no origin.
+pub fn browser_key_origin_refusal(
+    origin: Option<&str>,
+    allowed_origins: &[String],
+) -> Option<String> {
+    match origin.filter(|o| !o.is_empty()) {
+        None => Some(BROWSER_KEY_WITHOUT_ORIGIN_MESSAGE.to_string()),
+        Some(origin) if !OriginAllowList::matches(origin, allowed_origins) => Some(format!(
+            "Origin {origin} is not allowed for this browser ingestion key."
+        )),
+        Some(_) => None,
+    }
+}
+
+/// `getMobileKeyRefusalMessage`: why a mobile key may not send this request,
+/// or `None` when it may. Only the surfaces a mobile app's SDK sends to,
+/// never from a web page (an Origin header), and for session replay only
+/// its own app's React Native recordings.
+pub fn mobile_key_refusal_message(
+    headers: &HeaderMap,
+    surface: TelemetryIngestSurface,
+    pinned_service_name: Option<&str>,
+) -> Option<String> {
+    if !surface.is_mobile_allowed() {
+        return Some(mobile_key_surface_refusal_message(Some(surface)));
+    }
+    if header_non_empty(headers, "origin").is_some() {
+        return Some(MOBILE_KEY_FROM_WEB_PAGE_MESSAGE.to_string());
+    }
+    if surface == TelemetryIngestSurface::SessionReplay {
+        return mobile_key_session_replay_refusal(
+            pinned_service_name,
+            header_str(headers, HEADER_SESSION_REPLAY_APP_ID),
+            parse_session_replay_recorder_kind(headers),
+        )
+        .map(str::to_string);
+    }
+    None
 }
 
 /// Result of looking up an ingestion token in Postgres / cache.
@@ -1192,75 +1426,28 @@ pub async fn authorize_before_body(
         if !surface.is_browser_allowed() {
             return Err(AuthRefusal::simple(
                 StatusCode::UNPROCESSABLE_ENTITY,
-                format!(
-                    "A browser ingestion key cannot be used for {}. Use a server ingestion key.",
-                    surface.readable_name()
-                ),
+                browser_key_surface_refusal_message(surface),
             ));
         }
-        match resolved_client_origin.as_deref() {
-            None | Some("") => {
-                return Err(AuthRefusal::simple(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "This request did not send an Origin header, so it cannot be checked against the allowed origins of this browser ingestion key. Use a mobile ingestion key in a mobile app, and a server ingestion key on a server.",
-                ));
-            }
-            Some(origin) => {
-                if policy.allowed_origins.is_empty()
-                    || !OriginAllowList::matches(origin, &policy.allowed_origins)
-                {
-                    return Err(AuthRefusal::simple(
-                        StatusCode::UNPROCESSABLE_ENTITY,
-                        format!("Origin {origin} is not allowed for this browser ingestion key."),
-                    ));
-                }
-            }
+        if let Some(message) =
+            browser_key_origin_refusal(resolved_client_origin.as_deref(), &policy.allowed_origins)
+        {
+            return Err(AuthRefusal::simple(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                message,
+            ));
         }
     }
 
     // Step 7: Mobile key surface + reject Origin header (+ replay checks) -> 422
     if policy.key_type == TelemetryIngestionKeyType::Mobile {
-        if !surface.is_mobile_allowed() {
+        if let Some(message) =
+            mobile_key_refusal_message(headers, surface, policy.pinned_service_name.as_deref())
+        {
             return Err(AuthRefusal::simple(
                 StatusCode::UNPROCESSABLE_ENTITY,
-                format!(
-                    "A mobile ingestion key cannot be used for {}: it sends only a mobile app's OTLP traces, logs and metrics over HTTP, and its session replays. Use a server ingestion key here.",
-                    surface.readable_name()
-                ),
+                message,
             ));
-        }
-        if header_non_empty(headers, "origin").is_some() {
-            return Err(AuthRefusal::simple(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "A mobile ingestion key cannot be used from a web page: this request sent an Origin header, which only a browser sends. Use a browser ingestion key in a web page.",
-            ));
-        }
-        if surface == TelemetryIngestSurface::SessionReplay {
-            let recorder = header_str(headers, HEADER_SESSION_REPLAY_RECORDER_KIND)
-                .map(str::trim)
-                .unwrap_or("");
-            if recorder != "rn-view-tree" {
-                return Err(AuthRefusal::simple(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "A mobile ingestion key can send session replays only from a React Native app's recorder. Use a browser ingestion key in a web page.",
-                ));
-            }
-            let pinned = policy
-                .pinned_service_name
-                .as_deref()
-                .map(str::trim)
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            let app_id = header_str(headers, HEADER_SESSION_REPLAY_APP_ID)
-                .map(str::trim)
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            if pinned.is_empty() || pinned != app_id {
-                return Err(AuthRefusal::simple(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "A mobile ingestion key can send session replays only for the app it is pinned to. Set the recorder's appIdentifier to the key's Pinned Service Name, or send with that app's own mobile ingestion key.",
-                ));
-            }
         }
     }
 
