@@ -77,8 +77,6 @@ pub struct UserRecord {
     pub pending_totp_secret: Option<String>,
     /// SHA-256 hashes of unused backup codes.
     pub backup_code_hashes: Vec<String>,
-    /// Active email verification token.
-    pub email_verification_token: Option<String>,
     /// The password reset (or set-password) link's token, as Node keeps it:
     /// its hash (`HashedString.hashValue` with the encryption secret), never
     /// the token the email carries.
@@ -268,6 +266,9 @@ pub struct OidcProviderConfig {
     pub is_enabled: bool,
     /// OIDC discovery URL.
     pub discovery_url: String,
+    /// The issuer its ID tokens must name, as its administrator wrote it
+    /// (`issuerURL`): compared as written.
+    pub issuer_url: String,
     /// Authorization endpoint (cached / direct).
     pub authorization_endpoint: String,
     /// OAuth Client ID.
@@ -370,8 +371,15 @@ pub struct PrivateResourceConfig {
     pub require_sign_in: bool,
     /// Whether password sign-in is allowed (false => SSO only).
     pub allow_password_sign_in: bool,
+    /// Whether a status page signs its private users in with emailed links
+    /// (`enableMagicLinkLogin`): off unless turned on.
+    pub allow_magic_link_sign_in: bool,
     /// Public link base URL for SSO login code redirect.
     pub public_url: String,
+    /// The name its emails give it: a status page's title, else its name
+    /// (`pageTitle || name`); a dashboard's or a form's name
+    /// (`getDashboardName`, `getFormName`).
+    pub name: String,
 }
 
 /// Private user belonging to a StatusPage, Dashboard, or Form.
@@ -389,10 +397,16 @@ pub struct PrivateUserRecord {
     pub password_hash: String,
     /// Password salt.
     pub password_salt: Option<String>,
-    /// Reset password token.
+    /// The password reset link's token, as Node keeps it: its hash
+    /// (`HashedString.hashValue` with the encryption secret), never the
+    /// token the email carries.
     pub reset_password_token: Option<String>,
-    /// Magic link token (StatusPage).
+    /// When the reset link stops working (`resetPasswordExpires`).
+    pub reset_password_expires_at: Option<DateTime<Utc>>,
+    /// A status page's sign-in link's token, hashed as the reset link's is.
     pub magic_link_token: Option<String>,
+    /// When the sign-in link stops working (`magicLinkExpires`).
+    pub magic_link_expires_at: Option<DateTime<Utc>>,
 }
 
 /// A private user's password hash and emailed tokens are not printed.
@@ -451,11 +465,6 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
     async fn find_user_by_email(&self, email: &str) -> Result<Option<UserRecord>, AuthError>;
     /// Finds a user by UUID.
     async fn find_user_by_id(&self, user_id: &str) -> Result<Option<UserRecord>, AuthError>;
-    /// Finds a user by email verification token.
-    async fn find_user_by_verification_token(
-        &self,
-        token: &str,
-    ) -> Result<Option<UserRecord>, AuthError>;
     /// Finds a user by reset-password token.
     async fn find_user_by_reset_token(&self, token: &str) -> Result<Option<UserRecord>, AuthError>;
     /// Finds a user by magic-link token.
@@ -632,16 +641,24 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
         &self,
         user_id: &str,
     ) -> Result<Option<PrivateUserRecord>, AuthError>;
+    /// The private user of `kind`'s `resource_id` whose reset link's token
+    /// hashes to `token_hash`, live or not (`findByResetPasswordToken`).
     async fn find_private_user_by_reset_token(
         &self,
         kind: PrivateResourceKind,
-        token: &str,
+        resource_id: &str,
+        token_hash: &str,
     ) -> Result<Option<PrivateUserRecord>, AuthError>;
-    async fn find_private_user_by_magic_link(
+    /// Spends the sign-in link of `kind`'s `resource_id` whose token hashes
+    /// to `token_hash` if it works past `now`, and answers its private user:
+    /// one conditional update, so two requests racing on one link sign in
+    /// once (`consumeMagicLinkToken`).
+    async fn consume_private_user_magic_link(
         &self,
         kind: PrivateResourceKind,
         resource_id: &str,
-        token: &str,
+        token_hash: &str,
+        now: DateTime<Utc>,
     ) -> Result<Option<PrivateUserRecord>, AuthError>;
     async fn upsert_private_user(
         &self,
@@ -687,6 +704,7 @@ struct MemState {
     private_users: HashMap<String, PrivateUserRecord>,
     private_sessions: HashMap<String, PrivateSessionRecord>,
     is_session_revocation_down: bool,
+    is_account_store_down: bool,
 }
 
 /// Complete thread-safe in-memory `IdentityStore` reference implementation.
@@ -795,6 +813,12 @@ impl InMemoryIdentityStore {
         self.inner.write().is_session_revocation_down = is_down;
     }
 
+    /// Makes saving an account fail until turned off again, as a database
+    /// that is down would (for tests of work that cannot save one).
+    pub fn simulate_account_store_outage(&self, is_down: bool) {
+        self.inner.write().is_account_store_down = is_down;
+    }
+
     /// Marks an existing session as recently re-authenticated (for WebAuthn registration tests).
     pub fn mark_session_reauthenticated(&self, session_id: &str) {
         if let Some(s) = self.inner.write().sessions.get_mut(session_id) {
@@ -832,19 +856,6 @@ impl IdentityStore for InMemoryIdentityStore {
 
     async fn find_user_by_id(&self, user_id: &str) -> Result<Option<UserRecord>, AuthError> {
         Ok(self.inner.read().users.get(user_id).cloned())
-    }
-
-    async fn find_user_by_verification_token(
-        &self,
-        token: &str,
-    ) -> Result<Option<UserRecord>, AuthError> {
-        Ok(self
-            .inner
-            .read()
-            .users
-            .values()
-            .find(|u| u.email_verification_token.as_deref() == Some(token))
-            .cloned())
     }
 
     async fn find_user_by_reset_token(&self, token: &str) -> Result<Option<UserRecord>, AuthError> {
@@ -891,10 +902,12 @@ impl IdentityStore for InMemoryIdentityStore {
 
     async fn upsert_user(&self, mut user: UserRecord) -> Result<UserRecord, AuthError> {
         user.email = user.email.trim().to_ascii_lowercase();
-        self.inner
-            .write()
-            .users
-            .insert(user.id.clone(), user.clone());
+        let mut inner = self.inner.write();
+        if inner.is_account_store_down {
+            let refusal = "The account could not be saved.".to_string();
+            return Err(AuthError::ServiceUnavailable(refusal));
+        }
+        inner.users.insert(user.id.clone(), user.clone());
         Ok(user)
     }
 
@@ -1357,22 +1370,8 @@ impl IdentityStore for InMemoryIdentityStore {
     async fn find_private_user_by_reset_token(
         &self,
         kind: PrivateResourceKind,
-        token: &str,
-    ) -> Result<Option<PrivateUserRecord>, AuthError> {
-        Ok(self
-            .inner
-            .read()
-            .private_users
-            .values()
-            .find(|u| u.kind == kind && u.reset_password_token.as_deref() == Some(token))
-            .cloned())
-    }
-
-    async fn find_private_user_by_magic_link(
-        &self,
-        kind: PrivateResourceKind,
         resource_id: &str,
-        token: &str,
+        token_hash: &str,
     ) -> Result<Option<PrivateUserRecord>, AuthError> {
         Ok(self
             .inner
@@ -1381,10 +1380,31 @@ impl IdentityStore for InMemoryIdentityStore {
             .values()
             .find(|u| {
                 u.kind == kind
-                    && u.resource_id == resource_id
-                    && u.magic_link_token.as_deref() == Some(token)
+                    && u.resource_id.eq_ignore_ascii_case(resource_id)
+                    && u.reset_password_token.as_deref() == Some(token_hash)
             })
             .cloned())
+    }
+
+    async fn consume_private_user_magic_link(
+        &self,
+        kind: PrivateResourceKind,
+        resource_id: &str,
+        token_hash: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Option<PrivateUserRecord>, AuthError> {
+        let mut inner = self.inner.write();
+        let user = inner.private_users.values_mut().find(|u| {
+            u.kind == kind
+                && u.resource_id.eq_ignore_ascii_case(resource_id)
+                && u.magic_link_token.as_deref() == Some(token_hash)
+                && u.magic_link_expires_at.is_some_and(|at| at > now)
+        });
+        Ok(user.map(|user| {
+            user.magic_link_token = None;
+            user.magic_link_expires_at = None;
+            user.clone()
+        }))
     }
 
     async fn upsert_private_user(

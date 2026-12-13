@@ -74,12 +74,18 @@ impl Authenticator {
         signed.extend(Sha256::digest(client_data.as_bytes()));
         let rng = SystemRandom::new();
         let signature = self.key.sign(&rng, &signed).map_err(|_| "sign")?;
+        // `WebAuthn.authenticate`'s answer, as the browser posts it.
         Ok(json!({
             "id": self.credential_id,
-            "clientDataJsonB64": URL_SAFE_NO_PAD.encode(client_data),
-            "authenticatorDataB64": URL_SAFE_NO_PAD.encode(auth_data),
-            "signatureB64": URL_SAFE_NO_PAD.encode(signature.as_ref()),
-            "userHandleB64": URL_SAFE_NO_PAD.encode(user_id),
+            "rawId": self.credential_id,
+            "type": "public-key",
+            "clientExtensionResults": {},
+            "response": {
+                "clientDataJSON": URL_SAFE_NO_PAD.encode(client_data),
+                "authenticatorData": URL_SAFE_NO_PAD.encode(auth_data),
+                "signature": URL_SAFE_NO_PAD.encode(signature.as_ref()),
+                "userHandle": URL_SAFE_NO_PAD.encode(user_id),
+            },
         }))
     }
 }

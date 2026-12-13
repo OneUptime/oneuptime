@@ -6,8 +6,8 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use chrono::{DateTime, TimeZone, Utc};
 use ou_auth::oidc::{
-    complete_oidc_code_exchange, verify_asymmetric_id_token, IdTokenValidation, Jwk, JwkSet,
-    OidcCallbackOutcome, OidcHttpFetcher, OidcHttpResponse,
+    complete_oidc_code_exchange, provider_signing_keys, verify_asymmetric_id_token,
+    IdTokenValidation, Jwk, JwkSet, OidcCallbackOutcome, OidcHttpFetcher, OidcHttpResponse,
 };
 use ou_auth::AuthError;
 use serde_json::{json, Map, Value};
@@ -270,6 +270,158 @@ async fn an_id_token_names_its_subject_and_this_client_as_its_party() -> TestRes
         let provider = s.provider(&s.claims(&changes), None)?;
         let outcome = s.sign_in(&provider).await?;
         assert_eq!(outcome.email, "ada@example.com", "{changes} is taken");
+    }
+    Ok(())
+}
+
+/// The refusal `result` carries, as words.
+fn refusal(result: Result<OidcCallbackOutcome, AuthError>) -> String {
+    match result {
+        Ok(outcome) => format!("taken: {}", outcome.email),
+        Err(AuthError::BadData(words)) => words,
+        Err(other) => format!("{other:?}"),
+    }
+}
+
+/// openid-client validateJWT: an ID token says when it was issued, as a
+/// JSON number - however long ago.
+#[tokio::test]
+async fn an_id_token_says_when_it_was_issued() -> TestResult {
+    let s = signer()?;
+    for (changes, words) in [
+        (json!({"iat": null}), "missing required JWT property iat"),
+        (
+            json!({"iat": "1780315200"}),
+            "JWT iat claim must be a JSON numeric value",
+        ),
+    ] {
+        let provider = s.provider(&s.claims(&changes), None)?;
+        assert_eq!(refusal(s.sign_in(&provider).await), words, "{changes}");
+    }
+    let provider = s.provider(&s.claims(&json!({"iat": 0})), None)?;
+    assert_eq!(s.sign_in(&provider).await?.email, "ada@example.com");
+    Ok(())
+}
+
+/// openid-client validateIdToken: an at_hash, when the token has one and
+/// the token endpoint answered an access token, is that token's (the values
+/// are oidc-token-hash's for "at-1").
+#[tokio::test]
+async fn an_id_tokens_at_hash_is_its_access_tokens() -> TestResult {
+    let s = signer()?;
+    let taken = s.claims(&json!({"at_hash": "R8PYaIQdcYEdkSc9TeGyiQ"}));
+    let provider = s.provider(&taken, None)?;
+    assert_eq!(s.sign_in(&provider).await?.email, "ada@example.com");
+    for (at_hash, words) in [
+        (
+            json!("wrong"),
+            "at_hash mismatch, expected R8PYaIQdcYEdkSc9TeGyiQ, got: wrong",
+        ),
+        (json!(""), "at_hash must be a non-empty string"),
+        (json!(7), "at_hash must be a non-empty string"),
+    ] {
+        let provider = s.provider(&s.claims(&json!({ "at_hash": at_hash })), None)?;
+        assert_eq!(refusal(s.sign_in(&provider).await), words, "{at_hash}");
+    }
+    // With no access token there is nothing to hold it to.
+    let provider = s.provider(&s.claims(&json!({"at_hash": "wrong"})), None)?;
+    let token = s.token(&s.claims(&json!({"at_hash": "wrong"})))?;
+    provider.set(
+        "https://idp.example.com/token",
+        &json!({ "id_token": token }),
+    )?;
+    assert_eq!(s.sign_in(&provider).await?.email, "ada@example.com");
+    Ok(())
+}
+
+/// openid-client's userinfo: an answer about anyone but the ID token's
+/// subject is refused, and OIDC.ts then reads nothing from it.
+#[tokio::test]
+async fn a_userinfo_answer_is_read_only_about_the_tokens_subject() -> TestResult {
+    let s = signer()?;
+    let claims = s.claims(&json!({"email": null}));
+    let missing = "OIDC response did not include a usable 'email' claim";
+    for answer in [
+        json!({"sub": "user-2", "email": "eve@example.com"}),
+        json!({"email": "eve@example.com"}),
+    ] {
+        let provider = s.provider(&claims, Some(&answer))?;
+        assert_eq!(refusal(s.sign_in(&provider).await), missing, "{answer}");
+    }
+    let answer = json!({"sub": "user-1", "email": "ada@example.com"});
+    let provider = s.provider(&claims, Some(&answer))?;
+    assert_eq!(s.sign_in(&provider).await?.email, "ada@example.com");
+    Ok(())
+}
+
+/// A compact token of `header` and a payload, its signature unread.
+fn unsigned(header: &str) -> String {
+    format!("{}.e30.c2ln", URL_SAFE_NO_PAD.encode(header))
+}
+
+/// RemoteJwtVerifier: Continue with Google and Sign in with Microsoft take
+/// a token signed with RS256 by the RSA signing key it names.
+#[test]
+fn google_and_microsoft_tokens_are_rs256_by_the_key_they_name() -> TestResult {
+    let rsa = |kid: &str, key_use: Option<&str>, n: Option<&str>| Jwk {
+        kty: "RSA".to_string(),
+        kid: Some(kid.to_string()),
+        key_use: key_use.map(str::to_string),
+        alg: None,
+        n: n.map(str::to_string),
+        e: Some("AQAB".to_string()),
+        crv: None,
+        x: None,
+        y: None,
+    };
+    let ec = signer()?.jwks.keys.remove(0);
+    let jwks = JwkSet {
+        keys: vec![
+            rsa("r1", Some("sig"), Some("AQAB")),
+            rsa("r1", None, Some("AQAB")),
+            rsa("r1", Some("enc"), Some("AQAB")),
+            rsa("r2", Some("sig"), None),
+            ec,
+        ],
+    };
+    let named = |kid: &str| unsigned(&format!(r#"{{"alg":"RS256","kid":"{kid}"}}"#));
+    let picked = provider_signing_keys(&named("r1"), &jwks)?;
+    assert_eq!(picked.keys.len(), 2);
+    assert!(picked
+        .keys
+        .iter()
+        .all(|key| key.key_use.as_deref() != Some("enc")));
+
+    let too_long = format!("{}.{}", named("r1"), "a".repeat(16 * 1024));
+    for (token, words) in [
+        (String::new(), "The token is missing or malformed."),
+        (too_long, "The token is missing or malformed."),
+        ("e30".to_string(), "The token is malformed."),
+        (".e30.c2ln".to_string(), "The token is malformed."),
+        ("!!!.e30.c2ln".to_string(), "The token header is malformed."),
+        (unsigned("[1]"), "The token header is malformed."),
+        (
+            unsigned(r#"{"alg":"ES256","kid":"r1"}"#),
+            "The token is not signed with RS256.",
+        ),
+        (
+            unsigned(r#"{"kid":"r1"}"#),
+            "The token is not signed with RS256.",
+        ),
+        (
+            unsigned(r#"{"alg":"RS256"}"#),
+            "The token does not name its key.",
+        ),
+        (
+            unsigned(r#"{"alg":"RS256","kid":""}"#),
+            "The token does not name its key.",
+        ),
+        (named("r2"), "The token is signed with an unknown key."),
+        (named("k1"), "The token is signed with an unknown key."),
+        (named("r9"), "The token is signed with an unknown key."),
+    ] {
+        let refused = provider_signing_keys(&token, &jwks).err();
+        assert_eq!(refused.as_deref(), Some(words), "{token:.40}");
     }
     Ok(())
 }

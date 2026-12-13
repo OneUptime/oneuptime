@@ -85,9 +85,25 @@ impl App {
         config: AuthConfig,
         challenges: Arc<dyn ChallengeStore>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
+        Self::with_parts(config, challenges, Arc::new(NoFetcher))
+    }
+
+    /// A server whose requests to identity providers `fetcher` answers.
+    pub fn with_fetcher(
+        config: AuthConfig,
+        fetcher: Arc<dyn OidcHttpFetcher>,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        Self::with_parts(config, Arc::new(InMemoryChallengeStore::new()), fetcher)
+    }
+
+    fn with_parts(
+        config: AuthConfig,
+        challenges: Arc<dyn ChallengeStore>,
+        fetcher: Arc<dyn OidcHttpFetcher>,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         let store = Arc::new(InMemoryIdentityStore::new());
         let mailer = Arc::new(InMemoryAccountMailer::new());
-        let state = IdentityAppState::new(config, store.clone(), challenges, Arc::new(NoFetcher))?
+        let state = IdentityAppState::new(config, store.clone(), challenges, fetcher)?
             .with_mailer(mailer.clone());
         let state = Arc::new(state);
         Ok(Self {
@@ -232,7 +248,6 @@ pub fn user(email: &str, password: &str) -> Result<UserRecord, AuthError> {
         totp_secret: None,
         pending_totp_secret: None,
         backup_code_hashes: Vec::new(),
-        email_verification_token: None,
         reset_password_token: None,
         reset_password_expires_at: None,
         magic_link_token: None,

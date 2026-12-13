@@ -24,6 +24,26 @@ pub enum AccountMailKind {
     SetPassword,
     /// `MagicLink`: a link that signs its account in, for fifteen minutes.
     MagicLink,
+    /// `SignupWelcomeEmail`: a new account's welcome, with a link to verify
+    /// its address, for a day.
+    SignUpWelcome,
+    /// `AccountAlreadyExists`: someone tried to sign up with the address of
+    /// an account that has signed up; a link to sign in.
+    AccountAlreadyExists,
+    /// `CompleteRegistration`: an account nobody has signed up to yet (an
+    /// invitation's), with a link to finish setting it up, for a week.
+    CompleteRegistration,
+    /// `EmailVerified`: the account's address is verified.
+    EmailVerified,
+    /// `StatusPageForgotPassword`: a link for a status page's private user
+    /// to choose a new password, for a day.
+    StatusPageForgotPassword,
+    /// `StatusPageMagicLink`: a link that signs a status page's private user
+    /// in, for fifteen minutes.
+    StatusPageMagicLink,
+    /// `PrivateUserForgotPassword`: a link for a dashboard's or a form's
+    /// private user to choose a new password, for a day.
+    PrivateUserForgotPassword,
 }
 
 /// One email, as the route hands it over.

@@ -8,7 +8,7 @@ use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::rsa::KeySize;
 use aws_lc_rs::signature::{
     EcdsaKeyPair, KeyPair, RsaKeyPair, ECDSA_P256_SHA256_ASN1_SIGNING,
-    ECDSA_P256_SHA256_FIXED_SIGNING,
+    ECDSA_P256_SHA256_FIXED_SIGNING, RSA_PKCS1_SHA256,
 };
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
@@ -64,6 +64,25 @@ fn emailed_token(
         .find_map(|mail| mail.link.filter(|link| link.contains(page)))
         .ok_or("no such email")?;
     Ok(link.rsplit('/').next().unwrap_or_default().to_string())
+}
+
+/// The token of the newest reset link emailed for a private user: the last
+/// part of a status page's or a dashboard's link, a form's in its query.
+fn emailed_private_reset_token(
+    mailer: &InMemoryAccountMailer,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let link = mailer
+        .sent()
+        .into_iter()
+        .rev()
+        .find(|mail| mail.subject.starts_with("Password Reset Request for "))
+        .and_then(|mail| mail.link)
+        .ok_or("no reset email")?;
+    let token = match link.split_once("resetPasswordToken=") {
+        Some((_, token)) => token,
+        None => link.rsplit('/').next().unwrap_or_default(),
+    };
+    Ok(token.to_string())
 }
 
 // ============================================================================
@@ -282,6 +301,67 @@ fn build_webauthn_auth_data(
     out
 }
 
+/// `{"fmt": "none", "attStmt": {}, "authData": auth_data}` in CBOR: the
+/// attestation object a browser answers options that ask for `none` with.
+fn none_attestation_object(auth_data: &[u8]) -> Vec<u8> {
+    let mut out = vec![0xa3, 0x63];
+    out.extend_from_slice(b"fmt");
+    out.push(0x64);
+    out.extend_from_slice(b"none");
+    out.push(0x67);
+    out.extend_from_slice(b"attStmt");
+    out.push(0xa0);
+    out.push(0x68);
+    out.extend_from_slice(b"authData");
+    out.push(0x59);
+    out.extend_from_slice(&(auth_data.len() as u16).to_be_bytes());
+    out.extend_from_slice(auth_data);
+    out
+}
+
+/// `WebAuthn.register`'s answer, as the browser posts it.
+fn browser_registration(
+    cred_id: &[u8],
+    client_data: &[u8],
+    auth_data: &[u8],
+    transports: &[&str],
+) -> Value {
+    let id = URL_SAFE_NO_PAD.encode(cred_id);
+    json!({
+        "id": id,
+        "rawId": id,
+        "type": "public-key",
+        "clientExtensionResults": {},
+        "response": {
+            "attestationObject": URL_SAFE_NO_PAD.encode(none_attestation_object(auth_data)),
+            "clientDataJSON": URL_SAFE_NO_PAD.encode(client_data),
+            "transports": transports,
+        },
+    })
+}
+
+/// `WebAuthn.authenticate`'s answer, as the browser posts it.
+fn browser_assertion(
+    cred_id_b64: &str,
+    client_data: &[u8],
+    auth_data: &[u8],
+    signature: &[u8],
+    user_handle: Option<&[u8]>,
+) -> Value {
+    json!({
+        "id": cred_id_b64,
+        "rawId": cred_id_b64,
+        "type": "public-key",
+        "clientExtensionResults": {},
+        "response": {
+            "authenticatorData": URL_SAFE_NO_PAD.encode(auth_data),
+            "clientDataJSON": URL_SAFE_NO_PAD.encode(client_data),
+            "signature": URL_SAFE_NO_PAD.encode(signature),
+            "userHandle": user_handle.map(|handle| URL_SAFE_NO_PAD.encode(handle)),
+        },
+    })
+}
+
 fn sign_saml_assertion_xml(
     idp_kp: &RsaKeyPair,
     idp_cert_pem: &str,
@@ -325,12 +405,59 @@ fn sign_es256_id_token(
     let h = URL_SAFE_NO_PAD.encode(serde_json::to_vec(
         &json!({"alg":"ES256","typ":"JWT","kid":kid}),
     )?);
-    let p = URL_SAFE_NO_PAD.encode(serde_json::to_vec(claims)?);
+    // Every provider's ID token says when it was issued (OIDC Core 2).
+    let mut claims = claims.clone();
+    if let Some(claims) = claims.as_object_mut() {
+        claims.entry("iat").or_insert(json!(Utc::now().timestamp()));
+    }
+    let p = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims)?);
     let inp = format!("{h}.{p}");
     let sig = kp
         .sign(&SystemRandom::new(), inp.as_bytes())
         .map_err(|_| "sign")?;
     Ok(format!("{inp}.{}", URL_SAFE_NO_PAD.encode(sig.as_ref())))
+}
+
+/// An ID token signed as Google and Microsoft sign theirs: RS256, by `kp`
+/// as the key `kid`.
+fn sign_rs256_id_token(
+    kp: &RsaKeyPair,
+    kid: &str,
+    claims: &Value,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let h = URL_SAFE_NO_PAD.encode(serde_json::to_vec(
+        &json!({"alg":"RS256","typ":"JWT","kid":kid}),
+    )?);
+    let p = URL_SAFE_NO_PAD.encode(serde_json::to_vec(claims)?);
+    let inp = format!("{h}.{p}");
+    let mut sig = vec![0; kp.public_modulus_len()];
+    kp.sign(
+        &RSA_PKCS1_SHA256,
+        &SystemRandom::new(),
+        inp.as_bytes(),
+        &mut sig,
+    )
+    .map_err(|_| "sign")?;
+    Ok(format!("{inp}.{}", URL_SAFE_NO_PAD.encode(&sig)))
+}
+
+/// `kp`'s public key, as the RSA signing key `kid` of a key set.
+fn rs256_jwks(kp: &RsaKeyPair, kid: &str) -> JwkSet {
+    let public = kp.public_key();
+    let encode = |bytes: &[u8]| Some(URL_SAFE_NO_PAD.encode(bytes));
+    JwkSet {
+        keys: vec![Jwk {
+            kty: "RSA".to_string(),
+            kid: Some(kid.to_string()),
+            key_use: Some("sig".to_string()),
+            alg: Some("RS256".to_string()),
+            n: encode(public.modulus().big_endian_without_leading_zero()),
+            e: encode(public.exponent().big_endian_without_leading_zero()),
+            crv: None,
+            x: None,
+            y: None,
+        }],
+    }
 }
 
 fn es256_jwks(kp: &EcdsaKeyPair, kid: &str) -> JwkSet {
@@ -402,7 +529,7 @@ async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
     let (st, hdrs, body) = app
         .post_json(
             "/api/identity/verify-totp-enrolment",
-            json!({"email":"admin@example.com","password":"Password123!","token": totp_code}),
+            json!({"email":"admin@example.com","password":"Password123!","code": totp_code}),
             &[],
         )
         .await?;
@@ -433,7 +560,7 @@ async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
     let (st, _, _) = app
         .post_json(
             "/verify-totp-auth",
-            json!({"email":"admin@example.com","password":"Password123!","token": generate_totp_code(&totp_secret, Utc::now().timestamp() as u64)?}),
+            json!({"email":"admin@example.com","password":"Password123!","code": generate_totp_code(&totp_secret, Utc::now().timestamp() as u64)?}),
             &[],
         )
         .await?;
@@ -442,7 +569,7 @@ async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
     let (st, _, backup_resp) = app
         .post_json(
             "/verify-backup-code",
-            json!({"email":"admin@example.com","password":"Password123!","code": backup_code}),
+            json!({"email":"admin@example.com","password":"Password123!","backupCode": backup_code}),
             &[],
         )
         .await?;
@@ -589,14 +716,13 @@ async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
         )
         .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(su["emailVerificationRequired"], true);
-    assert!(su.get("verificationToken").is_none());
-    let ver_tok = hosted_app
-        .store
-        .find_user_by_email("unverified@example.com")
-        .await?
-        .and_then(|u| u.email_verification_token)
-        .ok_or("ver tok")?;
+    assert_eq!(
+        su,
+        json!({"_miscData": {"emailVerificationRequired": true}})
+    );
+    let mailed = hosted_app.state.after_answer.wait();
+    tokio::time::timeout(std::time::Duration::from_secs(30), mailed).await?;
+    let ver_tok = emailed_token(&hosted_app.mailer, "/accounts/verify-email/")?;
     let (st, _, _) = hosted_app
         .post_json("/api/identity/verify-email", json!({"token": ver_tok}), &[])
         .await?;
@@ -608,7 +734,7 @@ async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
             &[],
         )
         .await?;
-    assert_eq!(st, StatusCode::OK);
+    assert_eq!(st, StatusCode::BAD_REQUEST);
 
     // 4. Invitations, Sign-in methods, Send SSO links, Reseller auth, SAML signing cert
     let proj_id = Uuid::new_v4().to_string();
@@ -756,12 +882,7 @@ async fn e2e_webauthn_security_keys_passkeys_and_mobile_passkey_pkce(
             "/api/user-webauthn/verify-registration",
             json!({
                 "name": "iPhone Passkey",
-                "credential": {
-                    "id": cred_b64,
-                    "clientDataJsonB64": URL_SAFE_NO_PAD.encode(&reg_cd),
-                    "authenticatorDataB64": URL_SAFE_NO_PAD.encode(&reg_ad),
-                    "transports": ["internal"]
-                }
+                "credential": browser_registration(cred_raw, &reg_cd, &reg_ad, &["internal"]),
             }),
             &[("authorization", &auth)],
         )
@@ -791,12 +912,7 @@ async fn e2e_webauthn_security_keys_passkeys_and_mobile_passkey_pkce(
             json!({
                 "email":"pk@example.com",
                 "password":"Password123!",
-                "credential": {
-                    "id": cred_b64,
-                    "clientDataJsonB64": URL_SAFE_NO_PAD.encode(&sk_cd),
-                    "authenticatorDataB64": URL_SAFE_NO_PAD.encode(&sk_ad),
-                    "signatureB64": URL_SAFE_NO_PAD.encode(sk_sig.as_ref()),
-                }
+                "credential": browser_assertion(&cred_b64, &sk_cd, &sk_ad, sk_sig.as_ref(), None),
             }),
             &[],
         )
@@ -847,13 +963,13 @@ async fn e2e_webauthn_security_keys_passkeys_and_mobile_passkey_pkce(
         .post_json(
             "/api/identity/passkey-login",
             json!({
-                "credential": {
-                    "id": cred_b64,
-                    "clientDataJsonB64": URL_SAFE_NO_PAD.encode(&pk_cd),
-                    "authenticatorDataB64": URL_SAFE_NO_PAD.encode(&pk_ad),
-                    "signatureB64": URL_SAFE_NO_PAD.encode(pk_sig.as_ref()),
-                    "userHandleB64": URL_SAFE_NO_PAD.encode(user_id.as_bytes()),
-                }
+                "credential": browser_assertion(
+                    &cred_b64,
+                    &pk_cd,
+                    &pk_ad,
+                    pk_sig.as_ref(),
+                    Some(user_id.as_bytes()),
+                ),
             }),
             &[("origin", origin), ("cookie", &pk_cookie)],
         )
@@ -906,12 +1022,7 @@ async fn e2e_webauthn_security_keys_passkeys_and_mobile_passkey_pkce(
                 "email":"pk@example.com",
                 "password":"Password123!",
                 "name":"Second Passkey",
-                "credential": {
-                    "id": URL_SAFE_NO_PAD.encode(cred2),
-                    "clientDataJsonB64": URL_SAFE_NO_PAD.encode(&reg2_cd),
-                    "authenticatorDataB64": URL_SAFE_NO_PAD.encode(&reg2_ad),
-                    "transports": ["hybrid"]
-                }
+                "credential": browser_registration(cred2, &reg2_cd, &reg2_ad, &["hybrid"]),
             }),
             &[],
         )
@@ -1006,6 +1117,8 @@ async fn e2e_all_five_saml_scopes_slo_and_mobile_sso_exchange(
             require_sign_in: true,
             allow_password_sign_in: true,
             public_url: pub_url.to_string(),
+            name: "Private Page".to_string(),
+            allow_magic_link_sign_in: true,
         });
         app.store.seed_saml_provider(SamlProviderConfig {
             id: sso_id.clone(),
@@ -1373,15 +1486,17 @@ async fn e2e_all_five_oidc_scopes_google_microsoft_and_private_user_auth(
     );
     app.fetcher
         .set("https://oidc.example.com/jwks", 200, jwks_bytes.clone());
+    let social_kp = RsaKeyPair::generate(KeySize::Rsa2048).map_err(|_| "rsa")?;
+    let social_jwks = serde_json::to_vec(&rs256_jwks(&social_kp, "rk1"))?;
     app.fetcher.set(
         "https://www.googleapis.com/oauth2/v3/certs",
         200,
-        jwks_bytes.clone(),
+        social_jwks.clone(),
     );
     app.fetcher.set(
         "https://login.microsoftonline.com/common/discovery/v2.0/keys",
         200,
-        jwks_bytes,
+        social_jwks,
     );
 
     let proj_id = Uuid::new_v4().to_string();
@@ -1426,6 +1541,7 @@ async fn e2e_all_five_oidc_scopes_google_microsoft_and_private_user_auth(
             description: "OIDC".to_string(),
             is_enabled: true,
             discovery_url: disc_url.to_string(),
+            issuer_url: "https://oidc.example.com".to_string(),
             authorization_endpoint: "https://oidc.example.com/authorize".to_string(),
             client_id: "oidc-cid".to_string(),
             client_secret: "oidc-sec".to_string(),
@@ -1460,6 +1576,8 @@ async fn e2e_all_five_oidc_scopes_google_microsoft_and_private_user_auth(
             require_sign_in: true,
             allow_password_sign_in: true,
             public_url: url.to_string(),
+            name: "Private Page".to_string(),
+            allow_magic_link_sign_in: true,
         });
     }
 
@@ -1644,7 +1762,7 @@ async fn e2e_all_five_oidc_scopes_google_microsoft_and_private_user_auth(
             .find(|(k, _)| k == "nonce")
             .map(|(_, v)| v.into_owned())
             .ok_or("nonce")?;
-        let tok = sign_es256_id_token(&oidc_kp, "k1", &claims_fn(nonce_p))?;
+        let tok = sign_rs256_id_token(&social_kp, "rk1", &claims_fn(nonce_p))?;
         app.fetcher
             .set(tok_url, 200, serde_json::to_vec(&json!({"id_token": tok}))?);
         let (st, cb_hdrs, _) = app
@@ -1682,7 +1800,9 @@ async fn e2e_all_five_oidc_scopes_google_microsoft_and_private_user_auth(
                 password_hash: pw_hash.clone(),
                 password_salt: Some(salt.clone()),
                 reset_password_token: None,
+                reset_password_expires_at: None,
                 magic_link_token: None,
+                magic_link_expires_at: None,
             })
             .await?;
     }
@@ -1723,20 +1843,11 @@ async fn e2e_all_five_oidc_scopes_google_microsoft_and_private_user_auth(
         .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(sp_fp, json!({}));
-    let sp_reset_tok = app
-        .store
-        .find_private_user_by_email(
-            PrivateResourceKind::StatusPage,
-            &sp_id,
-            "priv-sp@example.com",
-        )
-        .await?
-        .and_then(|u| u.reset_password_token)
-        .ok_or("sp reset tok")?;
+    let sp_reset_tok = emailed_private_reset_token(&app.mailer)?;
     let (st, _, _) = app
         .post_json(
             "/status-page/reset-password",
-            json!({"resetPasswordToken": sp_reset_tok, "password": "NewPrivate2!"}),
+            json!({"statusPageId": sp_id, "resetPasswordToken": sp_reset_tok, "password": "NewPrivate2!"}),
             &[],
         )
         .await?;
@@ -1750,16 +1861,7 @@ async fn e2e_all_five_oidc_scopes_google_microsoft_and_private_user_auth(
         .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(sp_ml, json!({}));
-    let sp_ml_tok = app
-        .store
-        .find_private_user_by_email(
-            PrivateResourceKind::StatusPage,
-            &sp_id,
-            "priv-sp@example.com",
-        )
-        .await?
-        .and_then(|u| u.magic_link_token)
-        .ok_or("sp magic link tok")?;
+    let sp_ml_tok = emailed_token(&app.mailer, "/magic-link-login/")?;
     let (st, _, _) = app
         .post_json(
             &format!("/status-page/login-with-magic-link/{sp_id}"),
@@ -1829,12 +1931,10 @@ async fn e2e_all_five_oidc_scopes_google_microsoft_and_private_user_auth(
             .await?;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(fp, json!({}));
-        let reset_tok = app
-            .store
-            .find_private_user_by_email(kind, res_id, email)
-            .await?
-            .and_then(|u| u.reset_password_token)
-            .ok_or("private reset tok")?;
+        let reset_tok = emailed_private_reset_token(&app.mailer)?;
+        let kept = app.store.find_private_user_by_email(kind, res_id, email);
+        let kept = kept.await?.and_then(|u| u.reset_password_token);
+        assert!(kept.is_some_and(|kept| kept != reset_tok));
         let (st, _, _) = app
             .post_json(
                 &format!("{prefix}/reset-password/{res_id}"),
@@ -1915,7 +2015,6 @@ async fn e2e_security_guards_fail_closed_and_error_branches(
             totp_secret: None,
             pending_totp_secret: None,
             backup_code_hashes: vec![],
-            email_verification_token: None,
             reset_password_token: None,
             reset_password_expires_at: None,
             magic_link_token: None,
@@ -2095,6 +2194,8 @@ async fn e2e_security_guards_fail_closed_and_error_branches(
         require_sign_in: false,
         allow_password_sign_in: true,
         public_url: "https://d.example.com".to_string(),
+        name: "Private Page".to_string(),
+        allow_magic_link_sign_in: true,
     });
     app.store.seed_private_resource(PrivateResourceConfig {
         kind: PrivateResourceKind::Dashboard,
@@ -2102,6 +2203,8 @@ async fn e2e_security_guards_fail_closed_and_error_branches(
         require_sign_in: true,
         allow_password_sign_in: false,
         public_url: "https://d.example.com".to_string(),
+        name: "Private Page".to_string(),
+        allow_magic_link_sign_in: true,
     });
     let (st, _, _) = app
         .post_json(
@@ -2204,6 +2307,7 @@ async fn e2e_security_guards_fail_closed_and_error_branches(
         description: "".to_string(),
         is_enabled: true,
         discovery_url: disc.to_string(),
+        issuer_url: "https://mob-oidc.example.com".to_string(),
         authorization_endpoint: "https://mob-oidc.example.com/auth".to_string(),
         client_id: "mcid".to_string(),
         client_secret: "msec".to_string(),
@@ -2383,7 +2487,6 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
             totp_secret: None,
             pending_totp_secret: None,
             backup_code_hashes: vec![],
-            email_verification_token: None,
             reset_password_token: None,
             reset_password_expires_at: None,
             magic_link_token: Some("ml-unv".to_string()),
@@ -2408,7 +2511,6 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
             totp_secret: None,
             pending_totp_secret: None,
             backup_code_hashes: vec![],
-            email_verification_token: None,
             reset_password_token: None,
             reset_password_expires_at: None,
             magic_link_token: Some(hash_link_token(ML_OK, &app.secret)),
@@ -2433,7 +2535,6 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
             totp_secret: None,
             pending_totp_secret: None,
             backup_code_hashes: vec![],
-            email_verification_token: None,
             reset_password_token: None,
             reset_password_expires_at: None,
             magic_link_token: Some(hash_link_token(ML_BLOCKED, &app.secret)),
@@ -2441,7 +2542,8 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
         })
         .await?;
 
-    // Unverified login refused + resend verification email sets fresh token
+    // Unverified login refused (and mailed a fresh link); an address alone
+    // is resent nothing.
     let (st, _, _) = app
         .post_json(
             "/api/identity/login",
@@ -2457,7 +2559,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
             &[],
         )
         .await?;
-    assert_eq!(st, StatusCode::OK);
+    assert_eq!(st, StatusCode::BAD_REQUEST);
     // Empty password hash & wrong password
     let (st, _, _) = app
         .post_json(
@@ -2641,7 +2743,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
     let (st, _, _) = app
         .post_json(
             "/api/identity/verify-totp-auth",
-            json!({"email":"root@example.com","password":"Password1!","token":"123456"}),
+            json!({"email":"root@example.com","password":"Password1!","code":"123456"}),
             &[],
         )
         .await?;
@@ -2649,7 +2751,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
     let (st, _, _) = app
         .post_json(
             "/api/identity/verify-totp-enrolment",
-            json!({"email":"root@example.com","password":"Password1!","token":"123456"}),
+            json!({"email":"root@example.com","password":"Password1!","code":"123456"}),
             &[],
         )
         .await?;
@@ -2665,7 +2767,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
     let (st, _, _) = app
         .post_json(
             "/api/identity/verify-totp-auth",
-            json!({"email":"root@example.com","password":"Password1!","token":"000000"}),
+            json!({"email":"root@example.com","password":"Password1!","code":"000000"}),
             &[],
         )
         .await?;
@@ -2673,7 +2775,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
     let (st, _, _) = app
         .post_json(
             "/api/identity/verify-totp-enrolment",
-            json!({"email":"root@example.com","password":"Password1!","token":"000000"}),
+            json!({"email":"root@example.com","password":"Password1!","code":"000000"}),
             &[],
         )
         .await?;
@@ -2681,7 +2783,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
     let (st, _, _) = app
         .post_json(
             "/api/identity/verify-backup-code",
-            json!({"email":"root@example.com","password":"Password1!","code":"XXXX-YYYY"}),
+            json!({"email":"root@example.com","password":"Password1!","backupCode":"XXXX-YYYY"}),
             &[],
         )
         .await?;
@@ -2699,7 +2801,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
     let (st, _, _) = app
         .post_json(
             "/api/identity/verify-webauthn-auth",
-            json!({"email":"root@example.com","password":"Password1!","credential":{"id":"c","clientDataJsonB64":"a","authenticatorDataB64":"a","signatureB64":"a"}}),
+            json!({"email":"root@example.com","password":"Password1!","credential":{"id":"c","rawId":"c","type":"public-key","response":{"clientDataJSON":"a","authenticatorData":"a","signature":"a"}}}),
             &[],
         )
         .await?;
@@ -2856,12 +2958,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
         .post_json(
             "/api/user-webauthn/verify-registration",
             json!({
-                "credential": {
-                    "id": cred_id_b64,
-                    "clientDataJsonB64": URL_SAFE_NO_PAD.encode(&reg_cd),
-                    "authenticatorDataB64": URL_SAFE_NO_PAD.encode(&reg_ad),
-                    "transports": ["internal"]
-                }
+                "credential": browser_registration(cred_id_raw, &reg_cd, &reg_ad, &["internal"]),
             }),
             &[("authorization", &auth_hdr)],
         )
@@ -2892,13 +2989,13 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
         .post_json(
             "/api/identity/passkey-login",
             json!({
-                "credential": {
-                    "id": cred_id_b64,
-                    "clientDataJsonB64": URL_SAFE_NO_PAD.encode(&pk_cd),
-                    "authenticatorDataB64": URL_SAFE_NO_PAD.encode(&pk_ad),
-                    "signatureB64": URL_SAFE_NO_PAD.encode(pk_sig.as_ref()),
-                    "userHandleB64": URL_SAFE_NO_PAD.encode(root_u.id.as_bytes()),
-                }
+                "credential": browser_assertion(
+                    &cred_id_b64,
+                    &pk_cd,
+                    &pk_ad,
+                    pk_sig.as_ref(),
+                    Some(root_u.id.as_bytes()),
+                ),
             }),
             &[origin, ("cookie", &pk_cookie)],
         )
@@ -2973,12 +3070,9 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
         .await?;
     assert_eq!(st, StatusCode::BAD_REQUEST);
 
-    let ec_pk8 =
-        EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).map_err(|_| "ec")?;
-    let ec_kp = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, ec_pk8.as_ref())
-        .map_err(|_| "kp")?;
-    let g_blocked_tok = sign_es256_id_token(
-        &ec_kp,
+    let g_kp = RsaKeyPair::generate(KeySize::Rsa2048).map_err(|_| "rsa")?;
+    let g_blocked_tok = sign_rs256_id_token(
+        &g_kp,
         "gk",
         &json!({
             "iss": "https://accounts.google.com",
@@ -3011,7 +3105,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
     app.fetcher.set(
         "https://www.googleapis.com/oauth2/v3/certs",
         200,
-        serde_json::to_vec(&es256_jwks(&ec_kp, "gk"))?,
+        serde_json::to_vec(&rs256_jwks(&g_kp, "gk"))?,
     );
     let (st, _, _) = app
         .get_req(
@@ -3022,8 +3116,8 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
     assert_eq!(st, StatusCode::FORBIDDEN); // blocked existing user refused!
 
     // Existing normal user signs in cleanly via Google
-    let g_ok_tok = sign_es256_id_token(
-        &ec_kp,
+    let g_ok_tok = sign_rs256_id_token(
+        &g_kp,
         "gk",
         &json!({
             "iss": "https://accounts.google.com",
@@ -3265,7 +3359,6 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
             totp_secret: None,
             pending_totp_secret: None,
             backup_code_hashes: vec![],
-            email_verification_token: None,
             reset_password_token: None,
             reset_password_expires_at: None,
             magic_link_token: None,
@@ -3407,6 +3500,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
         description: "".into(),
         is_enabled: false,
         discovery_url: "https://oidc.edge/disc".into(),
+        issuer_url: "https://oidc.edge".into(),
         authorization_endpoint: "https://oidc.edge/auth".into(),
         client_id: "c".into(),
         client_secret: "s".into(),
@@ -3428,6 +3522,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
         description: "".into(),
         is_enabled: true,
         discovery_url: "https://oidc.edge/disc".into(),
+        issuer_url: "https://oidc.edge".into(),
         authorization_endpoint: "https://oidc.edge/auth".into(),
         client_id: "c".into(),
         client_secret: "s".into(),
@@ -3532,6 +3627,8 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
         require_sign_in: true,
         allow_password_sign_in: true,
         public_url: "https://sp-priv.example.com".into(),
+        name: "Private Page".to_string(),
+        allow_magic_link_sign_in: true,
     });
     let p_salt = PasswordHash::generate_salt();
     let p_hash = PasswordHash::hash("Secret1!", &p_salt, &app.secret)?;
@@ -3544,7 +3641,9 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
             password_hash: p_hash,
             password_salt: Some(p_salt),
             reset_password_token: None,
+            reset_password_expires_at: None,
             magic_link_token: None,
+            magic_link_expires_at: None,
         })
         .await?;
     // Unknown user & wrong password

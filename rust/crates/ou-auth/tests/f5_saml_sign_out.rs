@@ -320,6 +320,8 @@ async fn saml_sign_ins_reach_each_outcome() -> TestResult {
         require_sign_in: true,
         allow_password_sign_in: true,
         public_url: "https://status.example.com/?page=1".to_string(),
+        name: "Private Page".to_string(),
+        allow_magic_link_sign_in: true,
     });
     let viewer = f5_common::private_user(
         PrivateResourceKind::StatusPage,

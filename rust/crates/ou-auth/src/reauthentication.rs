@@ -19,8 +19,6 @@ use crate::passkeys::{
     UserVerificationPolicy, WEBAUTHN_CHALLENGE_TTL,
 };
 use crate::AuthError;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use base64::Engine as _;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -46,13 +44,6 @@ pub const KIND_REQUIRED_MESSAGE: &str = "Say which key to use: SecurityKey or Pa
 /// How long the browser is given to answer: `generateAuthenticationOptions`'
 /// default, which Node's re-authentication options keep.
 pub const REAUTHENTICATION_WEBAUTHN_TIMEOUT_MS: u64 = 60_000;
-
-/// User present (`authenticatorData` flags, bit 0).
-const FLAG_USER_PRESENT: u8 = 0x01;
-/// Backup eligible (bit 3).
-const FLAG_BACKUP_ELIGIBLE: u8 = 0x08;
-/// Backed up (bit 4).
-const FLAG_BACKED_UP: u8 = 0x10;
 
 /// Which key a session confirms it's its person's with: Node's
 /// `ReauthenticationWebAuthnKind`, read from the options request's `kind`.
@@ -188,7 +179,8 @@ pub async fn verify_webauthn_assertion(
     let challenge = kept
         .and_then(|kept| issued_challenge(&kept, user_id, kind))
         .ok_or_else(not_accepted)?;
-    let assertion = browser_assertion(answer).ok_or_else(not_accepted)?;
+    let assertion =
+        AuthenticationAssertionPayload::from_browser_json(answer).ok_or_else(not_accepted)?;
     let credential = credentials
         .iter()
         .find(|credential| {
@@ -225,77 +217,4 @@ fn issued_challenge(
         .as_str()
         .filter(|challenge| !challenge.is_empty())
         .map(str::to_string)
-}
-
-/// The browser's `AuthenticationResponseJSON`, held to what
-/// `verifyAuthenticationResponse` insists on before it verifies anything: an
-/// `id` that is its own `rawId`, `type` `public-key`, the response's
-/// `clientDataJSON`, `authenticatorData` and `signature` as base64url text, a
-/// `userHandle` that is text when there is one, a `tokenBinding` with a known
-/// status when there is one, and no claim to be backed up by a key that
-/// cannot be.
-fn browser_assertion(answer: &Value) -> Option<AuthenticationAssertionPayload> {
-    let id = answer["id"].as_str().filter(|id| !id.is_empty())?;
-    if answer["rawId"].as_str() != Some(id) || answer["type"].as_str() != Some("public-key") {
-        return None;
-    }
-    let response = &answer["response"];
-    let text = |field: &str| response[field].as_str().map(|value| value.replace('=', ""));
-    let client_data_json_b64 = text("clientDataJSON")?;
-    let authenticator_data_b64 = text("authenticatorData")?;
-    let signature_b64 = text("signature")?;
-    let well_formed = is_falsy_or_text(&response["userHandle"])
-        && token_binding_is_known(&client_data_json_b64)
-        && backup_flags_are_possible(&authenticator_data_b64);
-    well_formed.then(|| AuthenticationAssertionPayload {
-        id: id.to_string(),
-        client_data_json_b64,
-        authenticator_data_b64,
-        signature_b64,
-        user_handle_b64: None,
-    })
-}
-
-/// JavaScript's falsiness, for the values a JSON body holds.
-fn is_falsy(value: &Value) -> bool {
-    match value {
-        Value::Null | Value::Bool(false) => true,
-        Value::Number(number) => number.as_f64() == Some(0.0),
-        Value::String(text) => text.is_empty(),
-        _ => false,
-    }
-}
-
-/// JavaScript's `!value || typeof value === "string"`.
-fn is_falsy_or_text(value: &Value) -> bool {
-    is_falsy(value) || value.is_string()
-}
-
-/// Whether the client data's `tokenBinding`, when it has one, is an object
-/// whose status is `present`, `supported` or `notSupported`. Client data
-/// that cannot be read is left for the verification to refuse.
-fn token_binding_is_known(client_data_json_b64: &str) -> bool {
-    let client_data: Value = URL_SAFE_NO_PAD
-        .decode(client_data_json_b64)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or(Value::Null);
-    let binding = &client_data["tokenBinding"];
-    is_falsy(binding)
-        || matches!(
-            binding["status"].as_str(),
-            Some("present" | "supported" | "notSupported")
-        )
-}
-
-/// `parseBackupFlags`: a key that cannot be backed up (`BE` clear) never
-/// says it was (`BS`). Authenticator data too short to hold flags is left for
-/// the verification to refuse.
-fn backup_flags_are_possible(authenticator_data_b64: &str) -> bool {
-    let flags = URL_SAFE_NO_PAD
-        .decode(authenticator_data_b64)
-        .ok()
-        .and_then(|bytes| bytes.get(32).copied())
-        .unwrap_or(FLAG_USER_PRESENT);
-    flags & FLAG_BACKED_UP == 0 || flags & FLAG_BACKUP_ELIGIBLE != 0
 }

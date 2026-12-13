@@ -26,8 +26,8 @@ use ou_frontend_host::spa::{
     should_skip_dashboard_fallback_route, should_skip_status_page_domain_fallback_route,
     stamp_diagnose_script, CustomDomainKind, DefaultProductBrandingProvider,
     InMemoryFrontendResolver, InstallScriptHost, ProductBranding, PublicDashboardDocumentMeta,
-    SpaApp, SpaHostConfig, SpaHostState, StaticProductBrandingProvider, StatusPageDocumentMeta,
-    STATUS_PAGE_FALLBACK_CSP,
+    RequestSession, SpaApp, SpaHostConfig, SpaHostState, StaticProductBrandingProvider,
+    StatusPageDocumentMeta, STATUS_PAGE_FALLBACK_CSP,
 };
 use serde_json::json;
 use std::collections::HashMap;
@@ -105,9 +105,20 @@ async fn spa_all_five_apps_custom_domains_feeds_csp_and_install_scripts() -> Tes
 
     let mut mem = InMemoryFrontendResolver {
         first_account_setup: true,
-        require_master_admin_header: true,
         ..Default::default()
     };
+    mem.sessions.insert(
+        "member-token".to_string(),
+        RequestSession::Signed {
+            is_master_admin: false,
+        },
+    );
+    mem.sessions.insert(
+        "admin-token".to_string(),
+        RequestSession::Signed {
+            is_master_admin: true,
+        },
+    );
     mem.custom_domains.insert(
         "status.acme.test".to_string(),
         CustomDomainKind::StatusPage {
@@ -250,16 +261,24 @@ async fn spa_all_five_apps_custom_domains_feeds_csp_and_install_scripts() -> Tes
         StatusCode::OK
     );
 
-    // /admin MasterAdmin gate (403 without header, 200 with header)
+    // /admin is refused to a member's session, and served to a master admin's
+    let mut member_hdrs = primary.clone();
+    member_hdrs.insert(
+        header::COOKIE,
+        HeaderValue::from_static("user-token=member-token"),
+    );
     assert_eq!(
         state
-            .handle_request(&primary, &Uri::from_static("/admin"), ip)
+            .handle_request(&member_hdrs, &Uri::from_static("/admin"), ip)
             .await
             .status(),
-        StatusCode::FORBIDDEN
+        StatusCode::UNPROCESSABLE_ENTITY
     );
     let mut admin_hdrs = primary.clone();
-    admin_hdrs.insert("x-master-admin", HeaderValue::from_static("true"));
+    admin_hdrs.insert(
+        header::COOKIE,
+        HeaderValue::from_static("user-token=admin-token"),
+    );
     assert_eq!(
         state
             .handle_request(&admin_hdrs, &Uri::from_static("/admin"), ip)

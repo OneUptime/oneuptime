@@ -69,7 +69,6 @@ fn nothing_secret_is_printed() {
                 totp_secret: Some(secret()),
                 pending_totp_secret: Some(secret()),
                 backup_code_hashes: vec![secret()],
-                email_verification_token: Some(secret()),
                 reset_password_token: Some(secret()),
                 reset_password_expires_at: None,
                 magic_link_token: Some(secret()),
@@ -112,6 +111,7 @@ fn nothing_secret_is_printed() {
                 description: String::new(),
                 is_enabled: true,
                 discovery_url: "https://idp.example/.well-known/openid-configuration".to_string(),
+                issuer_url: "https://idp.example".to_string(),
                 authorization_endpoint: "https://idp.example/authorize".to_string(),
                 client_id: "client".to_string(),
                 client_secret: secret(),
@@ -140,7 +140,9 @@ fn nothing_secret_is_printed() {
                 password_hash: secret(),
                 password_salt: Some(secret()),
                 reset_password_token: Some(secret()),
+                reset_password_expires_at: None,
                 magic_link_token: Some(secret()),
+                magic_link_expires_at: None,
             }
         ),
         format!(

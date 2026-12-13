@@ -12,7 +12,7 @@ use ou_auth::invitation_sso_sign_in::{
 };
 use ou_auth::router::{
     EmailVerificationTokenRecord, GlobalAuthSettings, IdentityStore, InvitationRecord,
-    OidcProviderConfig, PrivateResourceKind,
+    OidcProviderConfig, PrivateResourceConfig, PrivateResourceKind,
 };
 use ou_auth::{AuthConfig, HttpProtocol};
 use serde_json::json;
@@ -49,6 +49,15 @@ async fn reset_sign_in_link_and_verification_tokens_reach_only_the_inbox() -> Te
     assert!(victim.magic_link_token.is_some());
 
     let sp_id = "5e0d4c2a-7a51-4d77-9d8e-2f8f9a3b1c01";
+    app.store.seed_private_resource(PrivateResourceConfig {
+        kind: PrivateResourceKind::StatusPage,
+        resource_id: sp_id.to_string(),
+        require_sign_in: true,
+        allow_password_sign_in: true,
+        public_url: "https://status.example.com".to_string(),
+        name: "Status".to_string(),
+        allow_magic_link_sign_in: true,
+    });
     app.store
         .upsert_private_user(private_user(
             PrivateResourceKind::StatusPage,
@@ -90,16 +99,10 @@ async fn reset_sign_in_link_and_verification_tokens_reach_only_the_inbox() -> Te
         )
         .await?;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["emailVerificationRequired"], true);
-    let pending = cloud
-        .store
-        .find_user_by_email("new@example.com")
-        .await?
-        .ok_or("new account")?;
-    let token = pending
-        .email_verification_token
-        .ok_or("verification token")?;
-    assert!(!body.to_string().contains(&token), "{body}");
+    // The verification link goes to the inbox alone: the answer is the same
+    // for every address, and carries nothing.
+    let alike = json!({ "_miscData": { "emailVerificationRequired": true } });
+    assert_eq!(body, alike);
     Ok(())
 }
 
@@ -196,7 +199,7 @@ async fn backup_codes_node_issued_sign_in_once() -> TestResult {
     let attempt = json!({ "data": {
         "email": "backup@example.com",
         "password": "Backup-Password-1",
-        "code": "7kq2m-z9xa4",
+        "backupCode": "7kq2m-z9xa4",
     }});
     let (status, _, body) = app
         .post("/api/identity/verify-backup-code", attempt.clone(), &[])
@@ -302,7 +305,7 @@ async fn authenticator_codes_are_taken_as_node_takes_them() -> TestResult {
         let (status, _, body) = app
             .post(
                 "/api/identity/verify-totp-auth",
-                json!({ "data": { "email": "totp@example.com", "password": "Totp-Password-1", "token": code } }),
+                json!({ "data": { "email": "totp@example.com", "password": "Totp-Password-1", "code": code } }),
                 &[],
             )
             .await?;
@@ -876,6 +879,7 @@ fn project_oidc_provider(project: &str) -> OidcProviderConfig {
         description: String::new(),
         is_enabled: true,
         discovery_url: "https://idp.example/.well-known/openid-configuration".to_string(),
+        issuer_url: "https://idp.example".to_string(),
         authorization_endpoint: "https://idp.example/authorize".to_string(),
         client_id: "client".to_string(),
         client_secret: "client-secret".to_string(),

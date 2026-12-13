@@ -124,7 +124,7 @@ const ENCODE_URI_COMPONENT_SET: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'(')
     .remove(b')');
 
-fn encode_uri_component(s: &str) -> String {
+pub(crate) fn encode_uri_component(s: &str) -> String {
     utf8_percent_encode(s, ENCODE_URI_COMPONENT_SET).to_string()
 }
 

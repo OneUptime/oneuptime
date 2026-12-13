@@ -45,6 +45,7 @@ fn oidc(id: &str, owner_id: Option<&str>) -> OidcProviderConfig {
         description: "OIDC".to_string(),
         is_enabled: true,
         discovery_url: "https://idp.example.com/.well-known/openid-configuration".to_string(),
+        issuer_url: "https://idp.example.com".to_string(),
         authorization_endpoint: "https://idp.example.com/authorize".to_string(),
         client_id: "client".to_string(),
         client_secret: "secret".to_string(),
@@ -109,7 +110,7 @@ async fn every_token_route_refuses_a_missing_token_and_reads_its_other_name() ->
 }
 
 #[tokio::test]
-async fn second_factor_routes_refuse_a_missing_code_and_read_its_other_name() -> TestResult {
+async fn second_factor_routes_refuse_a_missing_code_and_read_it_by_its_node_name() -> TestResult {
     let app = App::new()?;
     app.store
         .upsert_user(user("two@example.com", "Two-Password-1")?)
@@ -121,14 +122,14 @@ async fn second_factor_routes_refuse_a_missing_code_and_read_its_other_name() ->
         }
         json!({ "data": data })
     };
-    for (route, other_name) in [
-        ("/api/identity/verify-totp-auth", "totpCode"),
-        ("/api/identity/verify-totp-enrolment", "totpCode"),
+    for (route, name) in [
+        ("/api/identity/verify-totp-auth", "code"),
+        ("/api/identity/verify-totp-enrolment", "code"),
         ("/api/identity/verify-backup-code", "backupCode"),
     ] {
         let missing = status(&app, route, credentials(json!({})), &[]).await;
         assert_eq!(missing, StatusCode::BAD_REQUEST, "{route}");
-        let named = credentials(json!({ other_name: "000000" }));
+        let named = credentials(json!({ name: "000000" }));
         assert_eq!(
             status(&app, route, named, &[]).await,
             StatusCode::BAD_REQUEST
@@ -147,9 +148,9 @@ async fn second_factor_routes_refuse_a_missing_code_and_read_its_other_name() ->
         .await?;
     let assertion = json!({
         "id": "not-registered",
-        "clientDataJsonB64": "e30",
-        "authenticatorDataB64": "AA",
-        "signatureB64": "AA",
+        "rawId": "not-registered",
+        "type": "public-key",
+        "response": { "clientDataJSON": "e30", "authenticatorData": "AA", "signature": "AA" },
     });
     let body = credentials(json!({ "credential": assertion }));
     let unregistered = status(&app, "/api/identity/verify-webauthn-auth", body, &[]).await;
@@ -170,7 +171,12 @@ async fn passkey_routes_refuse_another_origin_and_an_unreadable_or_unknown_key()
     }
     for credential in [
         json!("unreadable"),
-        json!({ "id": "unknown", "clientDataJsonB64": "e30", "authenticatorDataB64": "AA", "signatureB64": "AA" }),
+        json!({
+            "id": "unknown",
+            "rawId": "unknown",
+            "type": "public-key",
+            "response": { "clientDataJSON": "e30", "authenticatorData": "AA", "signature": "AA" },
+        }),
     ] {
         let (_, headers, _) = app
             .post(
@@ -229,20 +235,6 @@ async fn sign_out_ends_what_it_can_read_and_nothing_else() -> TestResult {
         .ok_or("account")?;
     assert_eq!(app.store.list_user_sessions(&account.id).await?.len(), 1);
     app.store.mark_session_reauthenticated("no-such-session");
-
-    // Nor does an address with no account, or one already verified.
-    let nobody = json!({ "data": { "email": "nobody@example.com" } });
-    let resent = status(&app, "/api/identity/resend-verification-email", nobody, &[]).await;
-    assert_eq!(resent, StatusCode::OK);
-    let resend = json!({ "data": { "email": "out@example.com" } });
-    let resent = status(&app, "/api/identity/resend-verification-email", resend, &[]).await;
-    assert_eq!(resent, StatusCode::OK);
-    let account = app
-        .store
-        .find_user_by_email("out@example.com")
-        .await?
-        .ok_or("account")?;
-    assert!(account.email_verification_token.is_none());
     Ok(())
 }
 
@@ -263,6 +255,8 @@ async fn sign_in_methods_list_the_providers_of_their_scope() -> TestResult {
         require_sign_in: true,
         allow_password_sign_in: true,
         public_url: "https://dashboards.example.com/d".to_string(),
+        name: "Private Page".to_string(),
+        allow_magic_link_sign_in: true,
     });
 
     let names = |body: &Value, list: &str| -> Vec<String> {

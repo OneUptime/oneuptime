@@ -506,23 +506,20 @@ pub enum CosePublicKey {
 }
 
 /// WebAuthn registration response payload from the browser.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RegistrationResponsePayload {
     /// Base64url-encoded credential ID.
     pub id: String,
     /// Base64url-encoded `clientDataJSON`.
     pub client_data_json_b64: String,
-    /// Base64url-encoded `authenticatorData` (either directly or extracted from attestationObject).
+    /// Base64url-encoded `authenticatorData`: the `authData` of the browser's `attestationObject`.
     pub authenticator_data_b64: String,
     /// Optional transports reported by the authenticator.
-    #[serde(default)]
     pub transports: Vec<String>,
 }
 
 /// WebAuthn authentication assertion payload from the browser.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthenticationAssertionPayload {
     /// Base64url-encoded credential ID.
     pub id: String,
@@ -533,8 +530,144 @@ pub struct AuthenticationAssertionPayload {
     /// Base64url-encoded assertion signature.
     pub signature_b64: String,
     /// Optional base64url-encoded `userHandle` (required for discoverable passkeys).
-    #[serde(default)]
     pub user_handle_b64: Option<String>,
+}
+
+/// Backup eligible (`authenticatorData` flags, bit 3).
+const FLAG_BACKUP_ELIGIBLE: u8 = 0x08;
+/// Backed up (bit 4).
+const FLAG_BACKED_UP: u8 = 0x10;
+
+impl RegistrationResponsePayload {
+    /// The browser's `RegistrationResponseJSON`, as `WebAuthn.register`
+    /// posts it, held to what `verifyRegistrationResponse` asks of it before
+    /// it verifies anything: an `id` that is its own `rawId`, `type`
+    /// `public-key`, the response's `clientDataJSON` as base64url text, a
+    /// `tokenBinding` with a known status when there is one, an
+    /// `attestationObject` whose `authData` is a byte string
+    /// (`decodeAttestationObject`), and no claim to be backed up by a key
+    /// that cannot be (`parseBackupFlags`). `None` for anything else.
+    pub fn from_browser_json(credential: &Value) -> Option<Self> {
+        let id = browser_credential_id(credential)?;
+        let response = &credential["response"];
+        let client_data_json_b64 = base64url_text(&response["clientDataJSON"])?;
+        let attestation_object = base64url_text(&response["attestationObject"])?;
+        let attestation_object = URL_SAFE_NO_PAD.decode(attestation_object).ok()?;
+        let auth_data = attested_authenticator_data(&attestation_object)?;
+        let well_formed = token_binding_is_known(&client_data_json_b64, "not-supported")
+            && backup_flags_are_possible(&auth_data);
+        let transports = response["transports"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect();
+        well_formed.then(|| Self {
+            id,
+            client_data_json_b64,
+            authenticator_data_b64: URL_SAFE_NO_PAD.encode(auth_data),
+            transports,
+        })
+    }
+}
+
+impl AuthenticationAssertionPayload {
+    /// The browser's `AuthenticationResponseJSON`, as `WebAuthn.authenticate`
+    /// posts it, held to what `verifyAuthenticationResponse` insists on
+    /// before it verifies anything: an `id` that is its own `rawId`, `type`
+    /// `public-key`, the response's `clientDataJSON`, `authenticatorData`
+    /// and `signature` as base64url text, a `userHandle` that is text when
+    /// there is one, a `tokenBinding` with a known status when there is one,
+    /// and no claim to be backed up by a key that cannot be. `None` for
+    /// anything else.
+    pub fn from_browser_json(credential: &Value) -> Option<Self> {
+        let id = browser_credential_id(credential)?;
+        let response = &credential["response"];
+        let client_data_json_b64 = base64url_text(&response["clientDataJSON"])?;
+        let authenticator_data_b64 = base64url_text(&response["authenticatorData"])?;
+        let signature_b64 = base64url_text(&response["signature"])?;
+        let user_handle = &response["userHandle"];
+        // Data that is not base64url is left for the verification to refuse.
+        let auth_data = URL_SAFE_NO_PAD
+            .decode(&authenticator_data_b64)
+            .unwrap_or_default();
+        let well_formed = (is_falsy(user_handle) || user_handle.is_string())
+            && token_binding_is_known(&client_data_json_b64, "notSupported")
+            && backup_flags_are_possible(&auth_data);
+        well_formed.then(|| Self {
+            id,
+            client_data_json_b64,
+            authenticator_data_b64,
+            signature_b64,
+            user_handle_b64: base64url_text(user_handle).filter(|handle| !handle.is_empty()),
+        })
+    }
+}
+
+/// A browser credential's `id`, when it is there and is its own `rawId`
+/// (what base64url-encoded means to simplewebauthn), and its `type` is
+/// `public-key`.
+fn browser_credential_id(credential: &Value) -> Option<String> {
+    let id = credential["id"].as_str().filter(|id| !id.is_empty())?;
+    let is_key = credential["rawId"].as_str() == Some(id)
+        && credential["type"].as_str() == Some("public-key");
+    is_key.then(|| id.to_string())
+}
+
+/// `value` as base64url text without padding, when it is text.
+fn base64url_text(value: &Value) -> Option<String> {
+    value.as_str().map(|text| text.replace('=', ""))
+}
+
+/// JavaScript's falsiness, for the values a JSON body holds.
+fn is_falsy(value: &Value) -> bool {
+    match value {
+        Value::Null | Value::Bool(false) => true,
+        Value::Number(number) => number.as_f64() == Some(0.0),
+        Value::String(text) => text.is_empty(),
+        Value::Bool(true) | Value::Array(_) | Value::Object(_) => false,
+    }
+}
+
+/// Whether the client data's `tokenBinding`, when it has one, is an object
+/// whose status is `present`, `supported` or `not_supported` (simplewebauthn
+/// spells that one `not-supported` for a registration, `notSupported` for an
+/// assertion). Client data that cannot be read is left for the verification
+/// to refuse.
+fn token_binding_is_known(client_data_json_b64: &str, not_supported: &str) -> bool {
+    let client_data: Value = URL_SAFE_NO_PAD
+        .decode(client_data_json_b64)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or(Value::Null);
+    let binding = &client_data["tokenBinding"];
+    is_falsy(binding)
+        || binding["status"]
+            .as_str()
+            .is_some_and(|status| ["present", "supported", not_supported].contains(&status))
+}
+
+/// `parseBackupFlags`: a key that cannot be backed up (`BE` clear) never
+/// says it was (`BS`). Authenticator data too short to hold flags is left
+/// for the verification to refuse.
+fn backup_flags_are_possible(auth_data: &[u8]) -> bool {
+    let flags = auth_data.get(32).copied().unwrap_or_default();
+    flags & FLAG_BACKED_UP == 0 || flags & FLAG_BACKUP_ELIGIBLE != 0
+}
+
+/// The authenticator data a browser's `attestationObject` carries
+/// (`decodeAttestationObject`): the byte string under `authData` in the CBOR
+/// map it is.
+fn attested_authenticator_data(attestation_object: &[u8]) -> Option<Vec<u8>> {
+    let mut pos = 0;
+    let CborItem::Map(entries) = decode_cbor(attestation_object, &mut pos).ok()? else {
+        return None;
+    };
+    entries.into_iter().find_map(|entry| match entry {
+        (CborItem::Text(key), CborItem::Bytes(auth_data)) if key == "authData" => Some(auth_data),
+        _ => None,
+    })
 }
 
 /// Generates a random 32-byte base64url WebAuthn challenge.
@@ -954,13 +1087,26 @@ pub fn verify_cose_signature(
     }
 }
 
-/// Minimal pure-Rust CBOR decoder for COSE_Key maps (RFC 8152 / RFC 8949).
+/// Minimal pure-Rust CBOR decoder for COSE_Key maps (RFC 8152 / RFC 8949)
+/// and attestation objects.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum CborItem {
     Int(i64),
     Bytes(Vec<u8>),
+    Text(String),
+    Array(Vec<CborItem>),
     Map(Vec<(CborItem, CborItem)>),
 }
+
+/// How deep a CBOR item may nest. A COSE key is a map of numbers and byte
+/// strings; an attestation object a map holding a statement map holding a
+/// list of certificates. Anything deeper is no WebAuthn item, and is refused
+/// rather than followed down: a request could otherwise nest a map in a map
+/// until the decoder ran out of stack.
+const MAX_CBOR_DEPTH: usize = 8;
+
+/// The most entries one CBOR map or list may hold.
+const MAX_CBOR_ENTRIES: usize = 64;
 
 /// Parses a CBOR-encoded COSE public key (ES256, RS256, or Ed25519).
 pub fn parse_cose_public_key(bytes: &[u8]) -> Result<CosePublicKey, AuthError> {
@@ -1097,6 +1243,14 @@ fn push_der_len(out: &mut Vec<u8>, len: usize) {
 }
 
 fn decode_cbor(bytes: &[u8], pos: &mut usize) -> Result<CborItem, AuthError> {
+    decode_cbor_at(bytes, pos, 0)
+}
+
+/// [`decode_cbor`] of an item `depth` items down.
+fn decode_cbor_at(bytes: &[u8], pos: &mut usize, depth: usize) -> Result<CborItem, AuthError> {
+    if depth > MAX_CBOR_DEPTH {
+        return Err(AuthError::BadData("CBOR nests too deeply.".to_string()));
+    }
     if *pos >= bytes.len() {
         return Err(AuthError::BadData("Unexpected EOF in CBOR.".to_string()));
     }
@@ -1105,40 +1259,62 @@ fn decode_cbor(bytes: &[u8], pos: &mut usize) -> Result<CborItem, AuthError> {
     let major = initial >> 5;
     let ai = initial & 0x1f;
     let arg = decode_cbor_uint(bytes, pos, ai)?;
+    // A length past what usize holds is past what any input holds.
+    let len = usize::try_from(arg).unwrap_or(usize::MAX);
 
     match major {
         // A four-byte argument always fits an i64.
         0 => Ok(CborItem::Int(i64::from(arg))),
         1 => Ok(CborItem::Int(-1 - i64::from(arg))),
-        2 => {
-            // A length past what usize holds is past what any input holds.
-            let len = usize::try_from(arg).unwrap_or(usize::MAX);
-            if bytes.len().saturating_sub(*pos) < len {
-                return Err(AuthError::BadData(
-                    "Truncated CBOR byte string.".to_string(),
-                ));
+        2 => Ok(CborItem::Bytes(take_cbor_bytes(bytes, pos, len)?)),
+        3 => String::from_utf8(take_cbor_bytes(bytes, pos, len)?)
+            .map(CborItem::Text)
+            .map_err(|_| AuthError::BadData("CBOR text is not UTF-8.".to_string())),
+        4 => {
+            let count = cbor_entry_count(len)?;
+            let mut items = Vec::with_capacity(count);
+            for _ in 0..count {
+                items.push(decode_cbor_at(bytes, pos, depth + 1)?);
             }
-            let slice = bytes[*pos..*pos + len].to_vec();
-            *pos += len;
-            Ok(CborItem::Bytes(slice))
+            Ok(CborItem::Array(items))
         }
         5 => {
-            let count = usize::try_from(arg).unwrap_or(usize::MAX);
-            if count > 64 {
-                return Err(AuthError::BadData("CBOR map too large.".to_string()));
-            }
+            let count = cbor_entry_count(len)?;
             let mut entries = Vec::with_capacity(count);
             for _ in 0..count {
-                let k = decode_cbor(bytes, pos)?;
-                let v = decode_cbor(bytes, pos)?;
+                let k = decode_cbor_at(bytes, pos, depth + 1)?;
+                let v = decode_cbor_at(bytes, pos, depth + 1)?;
                 entries.push((k, v));
             }
             Ok(CborItem::Map(entries))
         }
         _ => Err(AuthError::BadData(format!(
-            "Unsupported CBOR major type {major} in COSE key."
+            "Unsupported CBOR major type {major}."
         ))),
     }
+}
+
+/// The `len` bytes at `pos`, when the input holds that many.
+fn take_cbor_bytes(bytes: &[u8], pos: &mut usize, len: usize) -> Result<Vec<u8>, AuthError> {
+    if bytes.len().saturating_sub(*pos) < len {
+        return Err(AuthError::BadData(
+            "Truncated CBOR byte string.".to_string(),
+        ));
+    }
+    let slice = bytes[*pos..*pos + len].to_vec();
+    *pos += len;
+    Ok(slice)
+}
+
+/// A map's or a list's `count` of entries, when it is no more than
+/// [`MAX_CBOR_ENTRIES`].
+fn cbor_entry_count(count: usize) -> Result<usize, AuthError> {
+    if count > MAX_CBOR_ENTRIES {
+        return Err(AuthError::BadData(
+            "CBOR map or list is too large.".to_string(),
+        ));
+    }
+    Ok(count)
 }
 
 /// A CBOR argument: at most four bytes wide, as WebAuthn's COSE keys and
@@ -1457,6 +1633,49 @@ mod tests {
         encode_cbor_int(-2, &mut out);
         encode_cbor_bytes(pub_bytes, &mut out);
         out
+    }
+
+    fn encode_cbor_text(text: &str, out: &mut Vec<u8>) {
+        encode_cbor_uint(3, text.len() as u64, out);
+        out.extend_from_slice(text.as_bytes());
+    }
+
+    /// A CBOR attestation object: `fmt`, the CBOR `statement`, and
+    /// `auth_data`.
+    fn attestation_object(fmt: &str, statement: &[u8], auth_data: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        encode_cbor_uint(5, 3, &mut out);
+        encode_cbor_text("fmt", &mut out);
+        encode_cbor_text(fmt, &mut out);
+        encode_cbor_text("attStmt", &mut out);
+        out.extend_from_slice(statement);
+        encode_cbor_text("authData", &mut out);
+        encode_cbor_bytes(auth_data, &mut out);
+        out
+    }
+
+    /// `WebAuthn.register`'s answer around `client_data` and
+    /// `attestation_object`.
+    fn browser_registration(client_data: &Value, attestation_object: &[u8]) -> Value {
+        json!({
+            "id": "a2V5",
+            "rawId": "a2V5",
+            "type": "public-key",
+            "clientExtensionResults": {},
+            "response": {
+                "clientDataJSON": URL_SAFE_NO_PAD.encode(client_data.to_string()),
+                "attestationObject": URL_SAFE_NO_PAD.encode(attestation_object),
+                "transports": ["usb", 7, "nfc"],
+            },
+        })
+    }
+
+    /// `credential` with the value at `pointer` replaced by `value`.
+    fn with(credential: &Value, pointer: &str, value: Value) -> Value {
+        let mut changed = credential.clone();
+        let mut nowhere = Value::Null;
+        *changed.pointer_mut(pointer).unwrap_or(&mut nowhere) = value;
+        changed
     }
 
     fn build_auth_data(
@@ -2426,5 +2645,204 @@ mod tests {
         .is_err());
 
         Ok(())
+    }
+
+    #[test]
+    fn a_browser_registration_is_read_as_simplewebauthn_reads_it(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let origin = "https://oneuptime.example.com";
+        let client_data = json!({ "type": "webauthn.create", "challenge": "c", "origin": origin });
+        let auth_data = build_auth_data("oneuptime.example.com", 0x45, 0, Some((b"key", &[0xa0])));
+        let none = attestation_object("none", &[0xa0], &auth_data);
+        let good = browser_registration(&client_data, &none);
+        let read = RegistrationResponsePayload::from_browser_json(&good).ok_or("read")?;
+        let expected = RegistrationResponsePayload {
+            id: "a2V5".to_string(),
+            client_data_json_b64: URL_SAFE_NO_PAD.encode(client_data.to_string()),
+            authenticator_data_b64: URL_SAFE_NO_PAD.encode(&auth_data),
+            transports: vec!["usb".to_string(), "nfc".to_string()],
+        };
+        assert_eq!(read, expected);
+        let without_transports = with(&good, "/response/transports", json!(null));
+        let read = RegistrationResponsePayload::from_browser_json(&without_transports);
+        assert_eq!(read.map(|r| r.transports), Some(Vec::new()));
+
+        // A statement holding a list, as `packed` with certificates does,
+        // is read; what it attests is the attestation check's to judge.
+        let mut packed = Vec::new();
+        encode_cbor_uint(5, 2, &mut packed);
+        encode_cbor_text("sig", &mut packed);
+        encode_cbor_bytes(b"signature", &mut packed);
+        encode_cbor_text("x5c", &mut packed);
+        encode_cbor_uint(4, 1, &mut packed);
+        encode_cbor_bytes(b"certificate", &mut packed);
+        let packed = attestation_object("packed", &packed, &auth_data);
+        let read = RegistrationResponsePayload::from_browser_json(&browser_registration(
+            &client_data,
+            &packed,
+        ));
+        assert_eq!(
+            read.map(|r| r.authenticator_data_b64),
+            Some(expected.authenticator_data_b64)
+        );
+
+        let refused = |credential: Value| {
+            RegistrationResponsePayload::from_browser_json(&credential).is_none()
+        };
+        assert!(refused(json!("unreadable")));
+        assert!(refused(with(&good, "/id", json!(""))));
+        assert!(refused(with(&good, "/rawId", json!("b3RoZXI"))));
+        assert!(refused(with(&good, "/type", json!("password"))));
+        assert!(refused(with(&good, "/response/clientDataJSON", json!(7))));
+        assert!(refused(with(
+            &good,
+            "/response/attestationObject",
+            json!(7)
+        )));
+        assert!(refused(with(
+            &good,
+            "/response/attestationObject",
+            json!("!!")
+        )));
+        let number = URL_SAFE_NO_PAD.encode([0x01]);
+        assert!(refused(with(
+            &good,
+            "/response/attestationObject",
+            json!(number)
+        )));
+        let mut text_auth_data = Vec::new();
+        encode_cbor_uint(5, 1, &mut text_auth_data);
+        encode_cbor_text("authData", &mut text_auth_data);
+        encode_cbor_text("not bytes", &mut text_auth_data);
+        let text_auth_data = URL_SAFE_NO_PAD.encode(text_auth_data);
+        assert!(refused(with(
+            &good,
+            "/response/attestationObject",
+            json!(text_auth_data)
+        )));
+
+        // simplewebauthn's token binding statuses for a registration.
+        for (status, is_read) in [
+            (json!({ "status": "present" }), true),
+            (json!({ "status": "supported" }), true),
+            (json!({ "status": "not-supported" }), true),
+            (json!({ "status": "notSupported" }), false),
+            (json!("present"), false),
+        ] {
+            let bound = json!({
+                "type": "webauthn.create",
+                "challenge": "c",
+                "origin": origin,
+                "tokenBinding": status,
+            });
+            let read = RegistrationResponsePayload::from_browser_json(&browser_registration(
+                &bound, &none,
+            ));
+            assert_eq!(read.is_some(), is_read, "{bound}");
+        }
+
+        // `parseBackupFlags`: backed up (BS) only when it can be (BE).
+        for (flags, is_read) in [(0x45 | 0x10, false), (0x45 | 0x18, true)] {
+            let auth_data =
+                build_auth_data("oneuptime.example.com", flags, 0, Some((b"key", &[0xa0])));
+            let object = attestation_object("none", &[0xa0], &auth_data);
+            let read = RegistrationResponsePayload::from_browser_json(&browser_registration(
+                &client_data,
+                &object,
+            ));
+            assert_eq!(read.is_some(), is_read, "{flags:#x}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_browser_assertion_is_read_as_simplewebauthn_reads_it(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let client_data = |binding: Value| {
+            let data = json!({
+                "type": "webauthn.get",
+                "challenge": "c",
+                "origin": "https://oneuptime.example.com",
+                "tokenBinding": binding,
+            });
+            URL_SAFE_NO_PAD.encode(data.to_string())
+        };
+        let assertion = |user_handle: Value| {
+            json!({
+                "id": "a2V5",
+                "rawId": "a2V5",
+                "type": "public-key",
+                "response": {
+                    "clientDataJSON": client_data(json!(null)),
+                    "authenticatorData": "AAAA=",
+                    "signature": "c2ln",
+                    "userHandle": user_handle,
+                },
+            })
+        };
+        let read = AuthenticationAssertionPayload::from_browser_json(&assertion(json!("dXNlcg")))
+            .ok_or("read")?;
+        assert_eq!(read.user_handle_b64.as_deref(), Some("dXNlcg"));
+        assert_eq!(read.authenticator_data_b64, "AAAA");
+        assert_eq!(read.signature_b64, "c2ln");
+        for none in [json!(null), json!(false), json!(0), json!("")] {
+            let read = AuthenticationAssertionPayload::from_browser_json(&assertion(none.clone()));
+            assert_eq!(read.map(|r| r.user_handle_b64), Some(None), "{none}");
+        }
+        for refused in [json!(true), json!(5), json!([]), json!({})] {
+            let read =
+                AuthenticationAssertionPayload::from_browser_json(&assertion(refused.clone()));
+            assert!(read.is_none(), "{refused}");
+        }
+        let good = assertion(json!(null));
+        for pointer in ["/response/authenticatorData", "/response/signature"] {
+            let read =
+                AuthenticationAssertionPayload::from_browser_json(&with(&good, pointer, json!(1)));
+            assert!(read.is_none(), "{pointer}");
+        }
+
+        // simplewebauthn's token binding statuses for an assertion.
+        for (status, is_read) in [("notSupported", true), ("not-supported", false)] {
+            let bound = with(
+                &good,
+                "/response/clientDataJSON",
+                json!(client_data(json!({ "status": status }))),
+            );
+            let read = AuthenticationAssertionPayload::from_browser_json(&bound);
+            assert_eq!(read.is_some(), is_read, "{status}");
+        }
+
+        // `parseBackupFlags`, on the data the assertion carries.
+        let mut backed_up = vec![0u8; 37];
+        backed_up[32] = 0x01 | 0x10;
+        let backed_up = URL_SAFE_NO_PAD.encode(backed_up);
+        let read = AuthenticationAssertionPayload::from_browser_json(&with(
+            &good,
+            "/response/authenticatorData",
+            json!(backed_up),
+        ));
+        assert!(read.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn cbor_reads_text_and_lists_and_refuses_what_no_webauthn_item_is() {
+        let decodes = |bytes: &[u8]| decode_cbor(bytes, &mut 0).is_ok();
+        assert!(decodes(&[0x62, b'o', b'k']));
+        assert!(!decodes(&[0x62, 0xff, 0xfe])); // text that is not UTF-8
+        assert!(!decodes(&[0x62, b'o'])); // truncated text
+        assert!(!decodes(&[0x98, 65])); // a list of more than 64
+        assert!(!decodes(&[0x82, 0x01])); // a list missing an item
+        assert!(!decodes(&[0xf5])); // a simple value, no WebAuthn item's
+
+        // Nesting: eight lists deep is read, nine is refused.
+        assert!(decodes(&[vec![0x81; 8], vec![0x01]].concat()));
+        assert!(!decodes(&[vec![0x81; 9], vec![0x01]].concat()));
+        // A tower of maps as tall as a request body could make is refused,
+        // not followed down until the stack runs out.
+        let tower: Vec<u8> = std::iter::repeat_n([0xa1, 0x01], 1_000_000)
+            .flatten()
+            .collect();
+        assert!(!decodes(&tower));
     }
 }

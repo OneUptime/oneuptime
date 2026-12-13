@@ -1,0 +1,380 @@
+//! Sign-up on OneUptime's cloud, as Node's `EmailProvedSignUp` does it
+//! (#13897): every address gets the same answer, and then the email its
+//! case calls for.
+
+use crate::common::{user, App, TestResult};
+use axum::body::Body;
+use axum::http::{header, Method, Request, StatusCode};
+use chrono::{DateTime, Duration, Utc};
+use ou_auth::account_mail::{AccountMail, AccountMailKind};
+use ou_auth::router::{EmailVerificationTokenRecord, IdentityStore};
+use serde_json::{json, Value};
+
+const SERVER: &str = "https://oneuptime.example.com";
+const TOKEN: &str = "6f1e2d3c-4b5a-4c9d-8e7f-0a1b2c3d4e5f";
+
+/// The password the sign-ups here choose, made at run time.
+fn password() -> String {
+    ["Sign", "Up", "Password", "7"].join("-")
+}
+
+/// The accounts app's registration form for `email`, as Node writes it.
+fn sign_up(email: &str) -> Value {
+    json!({
+        "data": {
+            "name": "Ada Lovelace",
+            "email": email,
+            "password": { "_type": "HashedString", "value": password() },
+        },
+        "miscDataProps": {},
+    })
+}
+
+/// The status, content type and bytes `app` answers `body` with at `/signup`.
+async fn answer_bytes(
+    app: &App,
+    body: &Value,
+) -> Result<(StatusCode, Option<String>, Vec<u8>), Box<dyn std::error::Error>> {
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri("/api/identity/signup")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(serde_json::to_vec(body)?))?;
+    let (status, headers, bytes) = app.send(request).await?;
+    let content_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    Ok((status, content_type, bytes))
+}
+
+/// The token of `mail`'s link, which must be `prefix` and then the token.
+fn token_after(mail: &AccountMail, prefix: &str) -> Result<String, Box<dyn std::error::Error>> {
+    let link = mail.link.as_deref().ok_or("no link")?;
+    let token = link.strip_prefix(prefix).ok_or("not the page's link")?;
+    assert!(uuid::Uuid::parse_str(token).is_ok(), "{link}");
+    Ok(token.to_string())
+}
+
+/// Whether `at` is `lifetime` from now, give or take a minute.
+fn is_in(at: DateTime<Utc>, lifetime: Duration) -> bool {
+    ((at - (Utc::now() + lifetime)).num_seconds()).abs() < 60
+}
+
+fn message(text: &str) -> Value {
+    json!({ "message": text })
+}
+
+#[tokio::test]
+async fn a_new_and_a_taken_address_get_the_same_answer() -> TestResult {
+    let app = App::cloud()?;
+    app.store
+        .upsert_user(user("taken@example.com", &password())?)
+        .await?;
+
+    let new = answer_bytes(&app, &sign_up("new@example.com")).await?;
+    let taken = answer_bytes(&app, &sign_up("taken@example.com")).await?;
+    assert_eq!(new, taken);
+    let (status, _, bytes) = new;
+    assert_eq!(status, StatusCode::OK);
+    let answer: Value = serde_json::from_slice(&bytes)?;
+    assert_eq!(
+        answer,
+        json!({ "_miscData": { "emailVerificationRequired": true } })
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_new_address_gets_an_unverified_account_and_its_welcome() -> TestResult {
+    let app = App::cloud()?;
+    let (status, _, _) = app
+        .post("/api/identity/signup", sign_up("Ada@Example.com"))
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    let sent = app.outbox().await?;
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].kind, AccountMailKind::SignUpWelcome);
+    assert_eq!(sent[0].to, "ada@example.com");
+    assert_eq!(
+        sent[0].subject,
+        "Welcome to OneUptime. Please verify your email."
+    );
+    let token = token_after(&sent[0], &format!("{SERVER}/accounts/verify-email/"))?;
+    let account = app.account("ada@example.com").await?;
+    assert!(!account.is_email_verified);
+    assert_eq!(account.name, "Ada Lovelace");
+    let link = app
+        .store
+        .find_email_verification_token(&token)
+        .await?
+        .ok_or("no link kept")?;
+    assert_eq!(
+        (link.user_id.as_str(), link.email.as_str()),
+        (account.id.as_str(), "ada@example.com")
+    );
+    assert!(is_in(link.expires_at, Duration::days(1)));
+
+    // Signing in waits for the address (and mails a fresh link).
+    let login = json!({ "data": { "email": "ada@example.com", "password": password() } });
+    let (status, _, _) = app.post("/api/identity/login", login.clone()).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // The accounts app's verification page, as Node writes it.
+    let verify = json!({ "data": { "token": { "_type": "ObjectID", "value": token } } });
+    let (status, _, answer) = app.post("/api/identity/verify-email", verify).await?;
+    assert_eq!(
+        (status, answer),
+        (
+            StatusCode::OK,
+            json!({ "_miscData": { "email": "ada@example.com" } })
+        )
+    );
+    assert!(app.account("ada@example.com").await?.is_email_verified);
+    let sent = app.outbox().await?;
+    assert_eq!(sent.len(), 3, "{sent:?}");
+    assert_eq!(sent[2].kind, AccountMailKind::EmailVerified);
+    assert_eq!(
+        (sent[2].to.as_str(), sent[2].subject.as_str()),
+        ("ada@example.com", "Email Verified.")
+    );
+    let (status, _, answer) = app.post("/api/identity/login", login).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_taken_address_is_told_someone_tried_to_sign_up_with_it() -> TestResult {
+    let app = App::cloud()?;
+    let before = user("ada@example.com", "Existing-Password-1")?;
+    app.store.upsert_user(before.clone()).await?;
+
+    let (status, _, _) = app
+        .post("/api/identity/signup", sign_up("ada@example.com"))
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    let sent = app.outbox().await?;
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].kind, AccountMailKind::AccountAlreadyExists);
+    assert_eq!(sent[0].to, "ada@example.com");
+    assert_eq!(sent[0].subject, "You already have a OneUptime account");
+    assert_eq!(
+        sent[0].link.as_deref(),
+        Some("https://oneuptime.example.com/accounts/login")
+    );
+    // Nothing about the account changed.
+    let after = app.account("ada@example.com").await?;
+    assert_eq!(serde_json::to_value(after)?, serde_json::to_value(before)?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_unclaimed_account_gets_its_link_to_finish_setting_up() -> TestResult {
+    let app = App::cloud()?;
+    let mut invited = user("ada+ops@example.com", "unused")?;
+    invited.password_hash = String::new();
+    invited.password_salt = None;
+    app.store.upsert_user(invited.clone()).await?;
+
+    let (status, _, _) = app
+        .post("/api/identity/signup", sign_up("ada+ops@example.com"))
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    let sent = app.outbox().await?;
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].kind, AccountMailKind::CompleteRegistration);
+    assert_eq!(sent[0].to, "ada+ops@example.com");
+    assert_eq!(sent[0].subject, "Finish setting up your OneUptime account");
+    let prefix = format!("{SERVER}/accounts/register?email=ada%2Bops%40example.com&token=");
+    let token = token_after(&sent[0], &prefix)?;
+    let link = app
+        .store
+        .find_email_verification_token(&token)
+        .await?
+        .ok_or("no link kept")?;
+    assert_eq!(link.user_id, invited.id);
+    assert!(is_in(link.expires_at, Duration::days(7)));
+    let after = app.account("ada+ops@example.com").await?;
+    assert_eq!(
+        serde_json::to_value(after)?,
+        serde_json::to_value(&invited)?
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_self_hosted_server_still_signs_a_new_account_in_at_once() -> TestResult {
+    let app = App::new()?;
+    let (status, _, answer) = app
+        .post("/api/identity/signup", sign_up("ada@example.com"))
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert!(answer["token"].is_string(), "{answer}");
+    assert!(app.account("ada@example.com").await?.is_email_verified);
+    assert!(app.outbox().await?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_verification_link_works_while_it_is_live_and_for_its_account() -> TestResult {
+    let app = App::cloud()?;
+    let mut account = user("ada@example.com", &password())?;
+    account.is_email_verified = false;
+    app.store.upsert_user(account.clone()).await?;
+    let link =
+        |user_id: &str, email: &str, expires_at: DateTime<Utc>| EmailVerificationTokenRecord {
+            token: TOKEN.to_string(),
+            user_id: user_id.to_string(),
+            email: email.to_string(),
+            expires_at,
+        };
+    let verify = json!({ "data": { "token": TOKEN } });
+    let refused = |text: &str| (StatusCode::BAD_REQUEST, message(text));
+
+    let (status, _, answer) = app
+        .post("/api/identity/verify-email", json!({ "data": {} }))
+        .await?;
+    let incomplete = "This verification link is incomplete. Open the link from the email again, or sign in to get a new one.";
+    assert_eq!((status, answer), refused(incomplete));
+
+    let invalid =
+        "Invalid link. Please sign in and we will send you a new link to verify your email.";
+    let (status, _, answer) = app
+        .post("/api/identity/verify-email", verify.clone())
+        .await?;
+    assert_eq!((status, answer), refused(invalid));
+
+    let expired = link(
+        &account.id,
+        "ada@example.com",
+        Utc::now() - Duration::minutes(1),
+    );
+    app.store.save_email_verification_token(expired).await?;
+    let (status, _, answer) = app
+        .post("/api/identity/verify-email", verify.clone())
+        .await?;
+    let expired =
+        "Link expired. Please sign in and we will send you a new link to verify your email.";
+    assert_eq!((status, answer), refused(expired));
+
+    let live = Utc::now() + Duration::hours(1);
+    let nobody = link(&account.id, "nobody@example.com", live);
+    app.store.save_email_verification_token(nobody).await?;
+    let (status, _, answer) = app
+        .post("/api/identity/verify-email", verify.clone())
+        .await?;
+    assert_eq!((status, answer), refused(invalid));
+
+    let someone_else = link(
+        "8e9f0a1b-2c3d-4e5f-9a6b-7c8d9e0f1a2b",
+        "ada@example.com",
+        live,
+    );
+    app.store
+        .save_email_verification_token(someone_else)
+        .await?;
+    let (status, _, answer) = app
+        .post("/api/identity/verify-email", verify.clone())
+        .await?;
+    let taken = "This email address now belongs to another account, so your email address was not changed. Change it again to a different address.";
+    assert_eq!((status, answer), refused(taken));
+    assert!(!app.account("ada@example.com").await?.is_email_verified);
+
+    let theirs = link(&account.id.to_ascii_uppercase(), "ada@example.com", live);
+    app.store.save_email_verification_token(theirs).await?;
+    let (status, _, _) = app.post("/api/identity/verify-email", verify).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert!(app.account("ada@example.com").await?.is_email_verified);
+    Ok(())
+}
+
+#[tokio::test]
+async fn signing_in_before_verifying_mails_a_fresh_link() -> TestResult {
+    let app = App::cloud()?;
+    let mut account = user("ada@example.com", &password())?;
+    account.is_email_verified = false;
+    app.store.upsert_user(account.clone()).await?;
+
+    let login = json!({ "data": { "email": "ada@example.com", "password": password() } });
+    let (status, _, answer) = app.post("/api/identity/login", login).await?;
+    let unverified = "Email is not verified. We have sent you an email with the verification link. Please do not forget to check spam.";
+    assert_eq!(
+        (status, answer),
+        (StatusCode::BAD_REQUEST, message(unverified))
+    );
+    let sent = app.outbox().await?;
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].kind, AccountMailKind::SignUpWelcome);
+    assert_eq!(
+        (sent[0].to.as_str(), sent[0].subject.as_str()),
+        ("ada@example.com", "Please verify email.")
+    );
+    let token = token_after(&sent[0], &format!("{SERVER}/accounts/verify-email/"))?;
+    let link = app
+        .store
+        .find_email_verification_token(&token)
+        .await?
+        .ok_or("no link kept")?;
+    assert_eq!(link.user_id, account.id);
+    assert!(is_in(link.expires_at, Duration::days(1)));
+
+    // A wrong password learns nothing, and sends nothing.
+    let wrong = json!({ "data": { "email": "ada@example.com", "password": "Wrong-Password-1" } });
+    let (status, _, answer) = app.post("/api/identity/login", wrong).await?;
+    let mismatch = "Invalid login: Email or password does not match.";
+    assert_eq!(
+        (status, answer),
+        (StatusCode::BAD_REQUEST, message(mismatch))
+    );
+    assert_eq!(app.outbox().await?.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_link_is_resent_for_no_address_alone() -> TestResult {
+    let app = App::cloud()?;
+    let mut account = user("ada@example.com", &password())?;
+    account.is_email_verified = false;
+    app.store.upsert_user(account).await?;
+    let refused = (
+        StatusCode::BAD_REQUEST,
+        message("This verification request is no longer valid. Sign in with your email and password and we will send you a new verification link."),
+    );
+    for body in [
+        json!({ "data": { "email": "ada@example.com" } }),
+        json!({ "data": { "verificationToken": TOKEN } }),
+        json!({}),
+    ] {
+        let (status, _, answer) = app
+            .post("/api/identity/resend-verification-email", body)
+            .await?;
+        assert_eq!((status, answer), refused);
+    }
+    assert!(app.outbox().await?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_sign_up_whose_account_cannot_be_saved_is_answered_alike_and_sends_nothing() -> TestResult
+{
+    let app = App::cloud()?;
+    app.store.simulate_account_store_outage(true);
+    let (status, _, answer) = app
+        .post("/api/identity/signup", sign_up("ada@example.com"))
+        .await?;
+    assert_eq!(
+        (status, answer),
+        (
+            StatusCode::OK,
+            json!({ "_miscData": { "emailVerificationRequired": true } })
+        )
+    );
+    assert!(app.outbox().await?.is_empty());
+    app.store.simulate_account_store_outage(false);
+    assert!(app
+        .store
+        .find_user_by_email("ada@example.com")
+        .await?
+        .is_none());
+    Ok(())
+}

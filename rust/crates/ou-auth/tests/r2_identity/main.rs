@@ -3,6 +3,10 @@
 
 mod account_links;
 mod attempt_limits;
+mod client_bodies;
 mod common;
+mod oidc_checks;
+mod private_links;
 mod saml_issuer;
+mod sign_up;
 mod sso_confirmation;
