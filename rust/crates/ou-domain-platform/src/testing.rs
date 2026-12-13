@@ -8,6 +8,7 @@
 //! shows (its overview, incidents and the rest) is not read from Node's
 //! tables by this crate, so both runs keep it in memory.
 
+use crate::node_rows::{ContentRead, NodeRow};
 use crate::pg_store::{id_of, PgPlatformStore, SYSTEM_ACTOR};
 use crate::state::{
     AttachmentHolder, AttachmentOwner, CalendarFeedKind, CalendarFeedRecord, CalendarShiftEvent,
@@ -105,6 +106,58 @@ impl TwinStore {
     /// The run's database, on a PostgreSQL run.
     pub fn pool(&self) -> Option<&PgPool> {
         self.postgres.as_ref().map(PgPlatformStore::pool)
+    }
+
+    /// Keeps `row` in Node's table `table`, on PostgreSQL only: a status
+    /// page's contents are read from nowhere else (#14031). The columns it
+    /// names are written as PostgreSQL reads them from JSON; the table's
+    /// defaults fill in the rest, and a row of one of Node's models with no
+    /// `_id`, `version`, `createdByActorType` or `slug` is given one, as
+    /// Node's services give it. A join table's row is kept as it is.
+    pub async fn seed_row(&self, table: &str, row: serde_json::Value) -> SeedResult {
+        let pool = self
+            .pool()
+            .ok_or("a status page's contents are kept on PostgreSQL only")?;
+        let mut row = match row {
+            serde_json::Value::Object(row) => row,
+            other => return Err(format!("a row is a JSON object, not {other}").into()),
+        };
+        if let Some(model) = ou_db_pg::find_table(table) {
+            let has = |column: &str| ou_db_pg::find_column(model, column).is_some();
+            let id = row
+                .entry("_id")
+                .or_insert_with(|| serde_json::Value::String(Uuid::new_v4().to_string()))
+                .clone();
+            for (column, value) in [
+                ("version", serde_json::json!(1)),
+                ("createdByActorType", serde_json::json!(SYSTEM_ACTOR)),
+            ] {
+                if has(column) {
+                    row.entry(column).or_insert(value);
+                }
+            }
+            if has("slug") {
+                let id = id.as_str().unwrap_or_default().to_string();
+                row.entry("slug")
+                    .or_insert_with(|| serde_json::Value::String(slug_of(&id, table)));
+            }
+        }
+        if let Some(project) = row.get("projectId").and_then(serde_json::Value::as_str) {
+            ensure_project(pool, uuid(project)?).await?;
+        }
+        let columns = row
+            .keys()
+            .map(|column| format!("\"{}\"", column.replace('"', "\"\"")))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let table = format!("\"{}\"", table.replace('"', "\"\""));
+        sqlx::query(&format!(
+            "INSERT INTO {table} ({columns}) SELECT {columns} FROM jsonb_populate_record(NULL::{table}, $1)"
+        ))
+        .bind(sqlx::types::Json(serde_json::Value::Object(row)))
+        .execute(pool)
+        .await?;
+        Ok(())
     }
 
     /// Keeps a status page: on PostgreSQL its `StatusPage` row, its
@@ -653,6 +706,13 @@ impl PlatformStore for TwinStore {
         match &self.postgres {
             Some(store) => store.find_acme_challenge(token).await,
             None => self.memory.find_acme_challenge(token).await,
+        }
+    }
+
+    async fn read_content(&self, read: &ContentRead) -> StoreResult<Vec<NodeRow>> {
+        match &self.postgres {
+            Some(store) => store.read_content(read).await,
+            None => self.memory.read_content(read).await,
         }
     }
 

@@ -12,6 +12,7 @@
 //! overview, incidents and the rest), which Node computes from monitors and
 //! incidents this crate does not read.
 
+use crate::node_rows::{ContentRead, NodeRow};
 use crate::state::{
     AttachmentHolder, AttachmentOwner, CalendarFeedKind, CalendarFeedRecord, CalendarShiftEvent,
     DashboardRecord, DataSourceRecord, FormFollowUpRecord, FormRecord, HashedSecret,
@@ -601,6 +602,10 @@ impl PlatformStore for PgPlatformStore {
         .fetch_optional(&self.pool)
         .await
         .map_err(failed)
+    }
+
+    async fn read_content(&self, read: &ContentRead) -> StoreResult<Vec<NodeRow>> {
+        self.read_content_rows(read).await
     }
 
     async fn find_status_page_badge(

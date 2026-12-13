@@ -12,6 +12,7 @@ use crate::state::{
     StatusPageSubscriberRecord, StoredFile,
 };
 use crate::unserved::{refusing, Check, Model, Permissions, Unserved};
+use crate::status_page_content;
 use crate::{
     assert_authenticated_project_principal, assert_can_write, caller_reads_in_project,
     custom_domain_readiness, ip_allowlist_allows, limit_password_attempts, PlatformError,
@@ -281,11 +282,11 @@ pub fn api_routes() -> Router<Arc<PlatformDomainState>> {
         )
         .route(
             "/status-page/announcements/{statusPageIdOrDomain}",
-            get(status_page_announcements).post(status_page_announcements),
+            get(status_page_content::announcements).post(status_page_content::announcements),
         )
         .route(
             "/status-page/announcements/{statusPageIdOrDomain}/{announcementId}",
-            get(status_page_announcement_item).post(status_page_announcement_item),
+            get(status_page_content::announcement).post(status_page_content::announcement),
         )
         .route(
             "/status-page/resources/{statusPageId}",
@@ -599,7 +600,7 @@ fn has_valid_master_password_cookie(
 /// one that is there and not archived, and public, or private with its master
 /// password's cookie. A private page refuses everyone else: private users'
 /// sessions are not held here yet.
-async fn resolve_readable_status_page(
+pub(crate) async fn resolve_readable_status_page(
     state: &PlatformDomainState,
     headers: &HeaderMap,
     id_or_domain: &str,
@@ -1138,32 +1139,6 @@ async fn status_page_maintenance_item(
         .cloned()
         .ok_or_else(|| PlatformError::NotFound("Scheduled maintenance not found.".to_string()))?;
     Ok(Json(json!({ "scheduledMaintenance": item })))
-}
-
-async fn status_page_announcements(
-    State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
-    Path(id_or_domain): Path<String>,
-) -> Result<Json<Value>, PlatformError> {
-    let page = resolve_readable_status_page(&state, &headers, &id_or_domain).await?;
-    let content = state.store.status_page_content(&page.id).await?;
-    Ok(Json(json!({ "announcements": content.announcements })))
-}
-
-async fn status_page_announcement_item(
-    State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
-    Path((id_or_domain, announcement_id)): Path<(String, String)>,
-) -> Result<Json<Value>, PlatformError> {
-    let page = resolve_readable_status_page(&state, &headers, &id_or_domain).await?;
-    let content = state.store.status_page_content(&page.id).await?;
-    let item = content
-        .announcements
-        .iter()
-        .find(|a| a.get("id").and_then(Value::as_str) == Some(announcement_id.as_str()))
-        .cloned()
-        .ok_or_else(|| PlatformError::NotFound("Announcement not found.".to_string()))?;
-    Ok(Json(json!({ "announcement": item })))
 }
 
 async fn status_page_resources(

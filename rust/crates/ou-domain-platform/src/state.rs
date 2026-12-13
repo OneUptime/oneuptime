@@ -2,6 +2,7 @@
 //! complete in-memory reference implementations for `ou-domain-platform`.
 
 use crate::not_served::NotServed;
+use crate::node_rows::{ContentRead, NodeRow};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use ou_config::{ConfigWarning, EnvSource};
@@ -634,6 +635,11 @@ pub struct StatusPageContent {
     /// Public announcements shown on the status page.
     pub announcements: Vec<Value>,
 }
+
+/// What the in-memory store answers for a status page's contents, which
+/// are read from Node's tables (#14031).
+pub const CONTENTS_IN_POSTGRES_ONLY: &str =
+    "A status page's contents are read from PostgreSQL, and this server keeps its records in memory.";
 
 /// What files are attached to: the records the attachment routes serve.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1430,6 +1436,10 @@ pub trait PlatformStore: Send + Sync + fmt::Debug {
         &self,
         status_page_id: &str,
     ) -> StoreResult<Option<StatusPageBadgeRecord>>;
+    /// Rows of Node's tables a status page's contents are read from
+    /// (#14031), as Node's services read them as root. Only PostgreSQL
+    /// holds them.
+    async fn read_content(&self, read: &ContentRead) -> StoreResult<Vec<NodeRow>>;
     /// Looks up a subscriber by ID.
     async fn get_subscriber(
         &self,
@@ -1914,6 +1924,13 @@ impl PlatformStore for InMemoryPlatformStore {
                 project_id: page.project_id.clone(),
                 token: token.clone(),
             }))
+    }
+
+    async fn read_content(&self, _read: &ContentRead) -> StoreResult<Vec<NodeRow>> {
+        Err(crate::PlatformError::ServiceUnavailable {
+            message: CONTENTS_IN_POSTGRES_ONLY.to_string(),
+            retry_after_secs: None,
+        })
     }
 
     async fn get_subscriber(

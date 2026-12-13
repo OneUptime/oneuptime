@@ -22,12 +22,15 @@ pub mod data_observability;
 pub mod file_response;
 pub mod ical_shortlink_import_ops;
 pub mod not_served;
+pub mod node_rows;
+mod pg_content;
 pub mod pg_store;
 pub mod request_transport;
 pub mod security_data;
 pub mod security_data_hooks;
 pub mod slo;
 pub mod state;
+pub mod status_page_content;
 pub mod status_pages_forms;
 #[cfg(feature = "testing")]
 pub mod testing;

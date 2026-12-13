@@ -195,8 +195,6 @@ async fn status_page_data_assets_subscribers_legacy_unsubscribe_rss_and_llms_txt
         format!("/api/status-page/episodes/{page_id}/ep-1"),
         format!("/api/status-page/scheduled-maintenance-events/{page_id}"),
         format!("/api/status-page/scheduled-maintenance-events/{page_id}/sm-1"),
-        format!("/api/status-page/announcements/{page_id}"),
-        format!("/api/status-page/announcements/{page_id}/ann-1"),
     ] {
         let resp = send(&router, Method::GET, &uri, &[], None).await?;
         assert_eq!(resp.status, StatusCode::OK, "GET {uri} failed");
@@ -1149,18 +1147,6 @@ async fn status_page_maintenance_and_form_error_and_edge_branches() -> TestResul
         StatusCode::NOT_FOUND
     );
     assert_eq!(
-        send(
-            &router,
-            Method::GET,
-            &format!("/api/status-page/announcements/{noindex_id}/missing"),
-            &[],
-            None
-        )
-        .await?
-        .status,
-        StatusCode::NOT_FOUND
-    );
-    assert_eq!(
         send_json(
             &router,
             Method::POST,
@@ -1699,7 +1685,7 @@ async fn a_private_status_page_is_read_only_with_its_master_password() -> TestRe
             (Method::GET, format!("/api/status-page/scheduled-maintenance-events/{id}")),
             (Method::GET, format!("/api/status-page/scheduled-maintenance-events/{id}/sm-1")),
             (Method::GET, format!("/api/status-page/announcements/{id}")),
-            (Method::GET, format!("/api/status-page/announcements/{id}/ann-1")),
+            (Method::GET, format!("/api/status-page/announcements/{id}/{sm_id}")),
             (Method::POST, format!("/api/status-page/resources/{id}")),
             (Method::POST, format!("/api/status-page/uptime/{id}")),
             (
@@ -1794,9 +1780,21 @@ async fn a_private_status_page_is_read_only_with_its_master_password() -> TestRe
         .ok_or("a name and value")?
         .to_string();
 
+    // What the page shows is read from Node's tables, which only
+    // PostgreSQL holds (#14031).
+    let contents = if store.pool().is_some() {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
     for (method, uri) in reads(&guarded) {
         let read = send(&router, method, &uri, &[("cookie", cookie.as_str())], None).await?;
-        assert_eq!(read.status, StatusCode::OK, "{uri}");
+        let expected = if uri.contains("/announcements/") {
+            contents
+        } else {
+            StatusCode::OK
+        };
+        assert_eq!(read.status, expected, "{uri}");
     }
 
     // The cookie is this page's: another page's name, a token that was not
