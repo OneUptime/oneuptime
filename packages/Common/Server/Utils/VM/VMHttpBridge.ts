@@ -253,6 +253,18 @@ export default class VMHttpBridge {
       }
     }
 
+    /*
+     * axios calls a truthy validateStatus that is no function inside the
+     * response's listener, where the TypeError is never caught: one script
+     * stopped the whole server (#13960). VMRunner's shim refuses it first, as
+     * the TypeError V8 would throw; this is the refusal for a call that comes
+     * past the shim. A falsy one accepts every status, as axios reads it.
+     */
+    const validateStatus: unknown = config?.["validateStatus"];
+    if (validateStatus && typeof validateStatus !== "function") {
+      throw new TypeError("validateStatus is not a function");
+    }
+
     let suppliedHttpsAgentOptions: https.AgentOptions = {};
 
     const pickAgentOptions: (
