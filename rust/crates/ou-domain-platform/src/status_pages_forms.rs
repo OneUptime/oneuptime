@@ -426,30 +426,6 @@ pub fn api_routes() -> Router<Arc<PlatformDomainState>> {
             "/scheduled-maintenance-internal-note/attachment/{projectId}/{noteId}/{fileId}",
             get(maintenance_internal_note_attachment),
         )
-        .route(
-            "/scheduled-maintenance-public-note/{noteId}/approve",
-            refusing(MethodFilter::POST, &NOTE_DECISION),
-        )
-        .route(
-            "/scheduled-maintenance-public-note/{noteId}/reject",
-            refusing(MethodFilter::POST, &NOTE_DECISION),
-        )
-        .route(
-            "/scheduled-maintenance-public-note/{noteId}/resubmit",
-            refusing(MethodFilter::POST, &NOTE_OF_THE_PROJECT),
-        )
-        .route(
-            "/scheduled-maintenance-public-note/{noteId}/discard-edit",
-            refusing(MethodFilter::POST, &NOTE_OF_THE_PROJECT),
-        )
-        .route(
-            "/scheduled-maintenance-public-note/approval/notes",
-            refusing(MethodFilter::POST, &NOTE_OF_THE_PROJECT),
-        )
-        .route(
-            "/scheduled-maintenance-public-note/approval/policy",
-            refusing(MethodFilter::POST, &NOTE_APPROVAL_POLICY),
-        )
         // -- FormAPI (Share-Key Public Routes) --
         .route(
             "/form/public/{shareKey}/sign-in-state",
@@ -2470,39 +2446,4 @@ static GENERATE_NOTE_FROM_AI: Unserved = Unserved::thrown(
 static EXTERNAL_CALENDAR_READ_NOW: Unserved = Unserved::thrown(
     &[Check::Principal],
     "Reading an external calendar now is not served by this OneUptime server yet.",
-);
-
-/// What a public note's approval routes are refused with here.
-const NOTE_APPROVAL_NOT_SERVED: &str =
-    "Approving public notes is not served by this OneUptime server yet.";
-
-/// `PublicNoteApprovalRoutes`' `/approve` and `/reject`: approvers are people.
-static NOTE_DECISION: Unserved = Unserved::thrown(
-    &[
-        Check::Person(
-            "Only a signed-in person can approve or reject a public note: approvers are people.",
-        ),
-        Check::Member,
-    ],
-    NOTE_APPROVAL_NOT_SERVED,
-);
-
-/// `/resubmit`, `/discard-edit` and `/approval/notes`: a person of the
-/// project or its API key.
-static NOTE_OF_THE_PROJECT: Unserved =
-    Unserved::thrown(&[Check::Principal], NOTE_APPROVAL_NOT_SERVED);
-
-/// `/approval/policy`: told to those who read the notes they approve.
-static NOTE_APPROVAL_POLICY: Unserved = Unserved::thrown(
-    &[
-        Check::Principal,
-        Check::Permitted(
-            Permissions::Of(
-                Model::Table("ScheduledMaintenancePublicNote"),
-                DatabaseRequestType::Read,
-            ),
-            "Reading who approves public notes takes a role that can read them.",
-        ),
-    ],
-    NOTE_APPROVAL_NOT_SERVED,
 );

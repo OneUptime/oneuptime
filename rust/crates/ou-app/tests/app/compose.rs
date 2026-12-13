@@ -10,6 +10,7 @@ use ou_app::{AppError, AppFiles, BootPolicy, BootStep, ServerInputs};
 use ou_auth::crypto_tokens::{JsonWebToken, UserSessionClaims};
 use ou_auth::store::{IdentityStore, UserRecord};
 use ou_config::EnvSource;
+use ou_domain_platform::security_data::DATA_PRODUCT_BADGE_NOT_SERVED;
 use ou_frontend_host::spa::NOT_A_MASTER_ADMIN_MESSAGE;
 use ou_http_kit::cluster_key::{encode_cluster_key_header_value, CLUSTER_KEY_HEADER};
 use ou_ingest::probe_ingest::MISSING_PROBE_ID_OR_KEY_MESSAGE;
@@ -128,7 +129,7 @@ async fn the_all_role_mounts_what_has_real_stores() -> TestResult {
     assert!(mounted_names
         .iter()
         .any(|name| name.starts_with("ou_ai::build_router")));
-    assert!(names(&info, "notMounted")
+    assert!(mounted_names
         .iter()
         .any(|name| name.starts_with("ou_domain_platform")));
 
@@ -173,6 +174,27 @@ async fn the_all_role_mounts_what_has_real_stores() -> TestResult {
         "{}",
         retired.body
     );
+
+    // The platform's routes are Node's, under /api, on Node's tables: a form
+    // that is not there is not found, and a route this server does not
+    // serve yet refuses, saying so, as Node's badge answers what it cannot
+    // draw.
+    let share_key = "6f1c2d3e-4a5b-4c6d-8e7f-9a0b1c2d3e4f";
+    let form = get(
+        router,
+        &format!("/api/form/public/{share_key}/sign-in-state"),
+        &own,
+    )
+    .await?;
+    assert_eq!(form.status, 404, "{}", form.body);
+    let badge = get(
+        router,
+        &format!("/api/data-observability/data-products/{share_key}/badge?token=t"),
+        &own,
+    )
+    .await?;
+    assert_eq!(badge.status, 500, "{}", badge.body);
+    assert_eq!(badge.body, DATA_PRODUCT_BADGE_NOT_SERVED);
 
     // The workers' queue size is read at the path a probe posts its own to.
     let queue = get(router, "/metrics/queue-size", &own).await?;

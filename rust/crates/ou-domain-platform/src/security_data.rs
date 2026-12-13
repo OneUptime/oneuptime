@@ -11,7 +11,8 @@ use crate::state::{
     PlaybookStepTarget, SecurityBlocklistFeedRecord, SecurityPlaybookRunRecord,
 };
 use crate::unserved::{
-    refusing, refusing_actions, Check, Envelope, Holding, Model, Permissions, Unserved,
+    refusing, refusing_actions, refusing_each, Check, Envelope, Holding, Model, Permissions,
+    Unserved,
 };
 use crate::{
     assert_authenticated_project_member, assert_authenticated_project_principal, assert_can_write,
@@ -333,10 +334,11 @@ pub fn validate_narrowing_series_labels(
 pub fn routes() -> Router<Arc<PlatformDomainState>> {
     Router::new()
         // -- DetectionRuleAPI --
-        .route(
-            "/detection-rule/{action}",
-            refusing_actions(MethodFilter::POST, &DETECTION_RULE_ACTIONS),
-        )
+        .merge(refusing_each(
+            "/detection-rule",
+            MethodFilter::POST,
+            &DETECTION_RULE_ACTIONS,
+        ))
         // -- SecurityCaseAPI --
         .route("/security-case/overview", post(security_case_overview))
         .route(
@@ -456,10 +458,11 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
             post(playbook_run_block_campaign),
         )
         // -- SecurityWatchlistAPI --
-        .route(
-            "/security-watchlist/{action}",
-            refusing_actions(MethodFilter::POST, &SECURITY_WATCHLIST_ACTIONS),
-        )
+        .merge(refusing_each(
+            "/security-watchlist",
+            MethodFilter::POST,
+            &SECURITY_WATCHLIST_ACTIONS,
+        ))
         // -- SecurityAttackCampaignAPI --
         .route(
             "/security-event/attack-campaigns",
@@ -474,10 +477,11 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
             "/security-automatic-response-policy/overview",
             refusing(MethodFilter::POST, &AUTOMATIC_RESPONSE_OVERVIEW),
         )
-        .route(
-            "/security-block/{action}",
-            refusing_actions(MethodFilter::POST, &SECURITY_BLOCK_ACTIONS),
-        )
+        .merge(refusing_each(
+            "/security-block",
+            MethodFilter::POST,
+            &SECURITY_BLOCK_ACTIONS,
+        ))
         .route(
             "/security-block-cloud-waf/candidates",
             refusing(MethodFilter::POST, &CLOUD_WAF),

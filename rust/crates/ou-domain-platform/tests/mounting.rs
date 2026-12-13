@@ -1,14 +1,18 @@
 //! The platform's routes mount beside a runtime that answers the health and
-//! version probes itself, as `ou_runtime::build_runtime_router` does (#13962).
+//! version probes itself, as `ou_runtime::build_runtime_router` does, and
+//! beside frontends and models' routes of their own, as ou-app's are (#13962).
 
 mod common;
 
+use axum::extract::Request;
 use axum::http::{Method, StatusCode};
-use axum::routing::get;
+use axum::routing::{get, put};
 use axum::Router;
 use common::{send, TestResult};
 use ou_domain_platform::state::PlatformDomainState;
-use ou_domain_platform::{build_router, build_router_without_probes, PlatformAuth};
+use ou_domain_platform::{
+    build_api_router, build_router, build_router_without_probes, PlatformAuth,
+};
 use std::sync::Arc;
 
 /// The paths `ou_runtime::build_runtime_router` answers before any app's.
@@ -63,6 +67,52 @@ async fn the_routes_mount_beside_the_runtimes_probes() -> TestResult {
     ] {
         let answer = send(&alone, Method::GET, path, &[], None).await?;
         assert_ne!(answer.status, StatusCode::NOT_FOUND, "{path}");
+    }
+    Ok(())
+}
+
+/// Under a server whose frontends answer the status pages' and public
+/// dashboards' feeds, only the routes under `/api` mount, beside the models'
+/// own: a model's `PUT` and `DELETE /:id` take the segment some of the
+/// platform's actions are named in, and each finds its own route.
+#[tokio::test]
+async fn the_api_routes_mount_beside_the_frontends_and_the_models_routes() -> TestResult {
+    let models = ["/detection-rule", "/security-watchlist", "/security-block"];
+    let crud = models.iter().fold(Router::new(), |router, model| {
+        router.route(
+            &format!("/api{model}/{{id}}"),
+            put(|| async { "model" }).delete(|| async { "model" }),
+        )
+    });
+    let app = crud
+        .merge(build_api_router(
+            state("api"),
+            PlatformAuth::new(common::resolver()),
+        ))
+        .fallback(|request: Request| async move { format!("frontend {}", request.uri().path()) });
+
+    for path in [
+        "/rss",
+        "/llms.txt",
+        "/status-page/p1/rss",
+        "/status-page/p1/llms.txt",
+        "/public-dashboard/d1/llms.txt",
+    ] {
+        let answer = send(&app, Method::GET, path, &[], None).await?;
+        assert_eq!(answer.text()?, format!("frontend {path}"));
+    }
+    let page = send(&app, Method::GET, "/api/status-page/domain", &[], None).await?;
+    assert_ne!(page.status, StatusCode::NOT_FOUND);
+
+    for (model, action) in models.iter().zip(["retrohunt", "import", "check"]) {
+        for method in [Method::PUT, Method::DELETE] {
+            let record = send(&app, method, &format!("/api{model}/r1"), &[], None).await?;
+            assert_eq!(record.text()?, "model", "{model}");
+        }
+        // Refused for want of a credential, as Node refuses it first.
+        let uri = format!("/api{model}/{action}");
+        let refused = send(&app, Method::POST, &uri, &[], None).await?;
+        assert_eq!(refused.status, StatusCode::UNAUTHORIZED, "{uri}");
     }
     Ok(())
 }

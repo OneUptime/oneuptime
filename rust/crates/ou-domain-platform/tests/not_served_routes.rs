@@ -1220,9 +1220,8 @@ async fn the_security_and_data_routes_refuse_as_node_then_as_not_served() -> Tes
     Ok(())
 }
 
-/// `StatusPageAPI`'s, `ScheduledMaintenanceAPI`'s,
-/// `ScheduledMaintenanceExternalCalendarAPI`'s and the public note
-/// approvals' routes.
+/// `StatusPageAPI`'s, `ScheduledMaintenanceAPI`'s and
+/// `ScheduledMaintenanceExternalCalendarAPI`'s routes.
 #[tokio::test]
 async fn the_status_page_and_maintenance_routes_refuse_as_node_then_as_not_served() -> TestResult {
     let (state, _) = common::platform();
@@ -1232,7 +1231,6 @@ async fn the_status_page_and_maintenance_routes_refuse_as_node_then_as_not_serve
     let incident = Uuid::new_v4();
     let note = Uuid::new_v4();
     let file = Uuid::new_v4();
-    let approvals = "Approving public notes is not served by this OneUptime server yet.";
     let attachment = || not_served(INCIDENT_ATTACHMENTS_NOT_SERVED);
 
     let mut routes = vec![
@@ -1263,12 +1261,6 @@ async fn the_status_page_and_maintenance_routes_refuse_as_node_then_as_not_serve
             not_served("Reading an external calendar now is not served by this OneUptime server yet."),
             not_served("Reading an external calendar now is not served by this OneUptime server yet."),
         ),
-        Route::post("/api/scheduled-maintenance-public-note/approval/policy").answers(
-            not_served(approvals),
-            credentials_required(),
-            not_authorized("Reading who approves public notes takes a role that can read them."),
-            not_served(approvals),
-        ),
     ];
     for uri in [
         format!("/api/status-page/incident-public-note/attachment/{page}/{incident}/{note}/{file}"),
@@ -1277,43 +1269,9 @@ async fn the_status_page_and_maintenance_routes_refuse_as_node_then_as_not_serve
     ] {
         routes.push(Route::get(uri).answers(attachment(), attachment(), attachment(), attachment()));
     }
-    for decision in ["approve", "reject"] {
-        routes.push(
-            Route::post(format!("/api/scheduled-maintenance-public-note/{note}/{decision}")).answers(
-                not_served(approvals),
-                credentials_required(),
-                not_served(approvals),
-                not_authorized("Only a signed-in person can approve or reject a public note: approvers are people."),
-            ),
-        );
-    }
-    for uri in [
-        format!("/api/scheduled-maintenance-public-note/{note}/resubmit"),
-        format!("/api/scheduled-maintenance-public-note/{note}/discard-edit"),
-        "/api/scheduled-maintenance-public-note/approval/notes".to_string(),
-    ] {
-        routes.push(Route::post(uri).answers(
-            not_served(approvals),
-            credentials_required(),
-            not_served(approvals),
-            not_served(approvals),
-        ));
-    }
     assert_routes(&router, &who, &routes).await?;
 
     let project = leak(who.project.clone());
-    // An approver of the project is one of its members.
-    assert_eq!(
-        ask(
-            &router,
-            Method::POST,
-            &format!("/api/scheduled-maintenance-public-note/{note}/approve"),
-            &outsider_headers(leak(Uuid::new_v4().to_string()), project),
-            None
-        )
-        .await?,
-        not_authorized(NOT_AUTHORIZED_FOR_PROJECT)
-    );
     // Whoever may write a note may have one drafted; a master admin too.
     let note_writer = member_headers(
         leak(Uuid::new_v4().to_string()),

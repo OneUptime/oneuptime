@@ -2575,10 +2575,11 @@ impl PlatformDomainState {
     }
 
     /// The state a OneUptime server mounts the platform's routes on, with
-    /// [`crate::build_router_without_probes`] (the server answers its own
-    /// status checks): its records in `store`, its rate limits counted in
-    /// `rate_limits` with the windows and limits `env` sets, and what it has
-    /// no port of yet refused ([`NotServed`], set up from `env`).
+    /// [`crate::build_api_router`] or [`crate::build_router_without_probes`]
+    /// (the server answers its own status checks): its records in `store`,
+    /// its rate limits counted in `rate_limits` with the windows and limits
+    /// `env` sets, and what it has no port of yet refused ([`NotServed`],
+    /// set up from `env`).
     pub fn for_server(
         config: PlatformConfig,
         store: Arc<dyn PlatformStore>,

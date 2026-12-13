@@ -1913,6 +1913,7 @@ dependencies = [
  "ou-db-ch",
  "ou-db-pg",
  "ou-domain-incidents",
+ "ou-domain-platform",
  "ou-frontend-host",
  "ou-ingest",
  "ou-model-hooks",
