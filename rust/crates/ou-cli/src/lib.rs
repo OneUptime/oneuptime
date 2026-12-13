@@ -5,6 +5,7 @@
 //! output formats, and preserves exact exit codes (`0`/`1`/`2`/`3`).
 
 pub mod client;
+pub mod color;
 pub mod commands;
 pub mod config;
 pub mod dsym;

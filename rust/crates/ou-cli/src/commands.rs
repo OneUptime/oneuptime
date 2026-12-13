@@ -4,6 +4,7 @@
 //! subcommands (`#13728`).
 
 use crate::client::{AdminDoctorHealthResponse, ApiClient};
+use crate::color::color_enabled;
 use crate::config::{
     mask_api_key, validate_instance_url, CliContext, ConfigManager, CredentialFlags,
 };
@@ -488,6 +489,9 @@ pub enum CloudCostSubcommand {
 /// Executes a full CLI invocation and returns captured stdout, stderr, and exit code.
 pub async fn run_cli(args: &[String], runtime: &CliRuntime) -> CliOutput {
     let raw_json_err = is_json_requested(args);
+    // Read from the whole command line, as Node reads `process.argv`: it holds even when the
+    // command line itself could not be read.
+    let use_color = color_enabled(args, &runtime.env, runtime.stdout_is_tty);
     let parsed = match RootCli::try_parse_from(args) {
         Ok(cli) => cli,
         Err(e) => {
@@ -500,11 +504,6 @@ pub async fn run_cli(args: &[String], runtime: &CliRuntime) -> CliOutput {
                 };
             }
             let cli_err = CliError::new(e.to_string().trim().to_string());
-            // `isColorDisabled`: NO_COLOR, or --no-color anywhere on the command line, which
-            // holds even when the command line itself could not be read.
-            let use_color = runtime.stdout_is_tty
-                && runtime.env.get("NO_COLOR").is_none()
-                && !args.iter().any(|arg| arg == "--no-color");
             return CliOutput {
                 stdout: String::new(),
                 stderr: cli_err.format_stderr(raw_json_err, use_color),
@@ -517,9 +516,8 @@ pub async fn run_cli(args: &[String], runtime: &CliRuntime) -> CliOutput {
         parsed.output.as_deref(),
         parsed.json,
         parsed.quiet,
-        parsed.no_color,
+        use_color,
         runtime.stdout_is_tty,
-        &runtime.env,
     ) {
         Ok(d) => d,
         Err(msg) => {
@@ -1946,7 +1944,6 @@ fn extract_trailing_global_flags(
     };
     let mut json_flag = base_display.explicit_json;
     let mut quiet = base_display.quiet;
-    let mut no_color = !base_display.use_color && runtime.stdout_is_tty;
 
     let mut i = 0;
     while i < raw_tokens.len() {
@@ -1956,7 +1953,7 @@ fn extract_trailing_global_flags(
         } else if tok == "-q" || tok == "--quiet" {
             quiet = true;
         } else if tok == "--no-color" {
-            no_color = true;
+            // Already read with the whole command line, by `color_enabled`.
         } else if tok == "-o" || tok == "--output" {
             i += 1;
             output_flag = Some(
@@ -2010,9 +2007,8 @@ fn extract_trailing_global_flags(
         output_flag.as_deref(),
         json_flag,
         quiet,
-        no_color,
+        base_display.use_color,
         runtime.stdout_is_tty,
-        &runtime.env,
     )
     .map_err(CliError::new)?;
 
@@ -4898,10 +4894,11 @@ mod tests {
     async fn a_command_line_that_cannot_be_read_honours_no_color(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempdir()?;
-        let rt = CliRuntime {
+        let mut rt = CliRuntime {
             stdout_is_tty: true,
             ..env_runtime(dir.path(), UNREACHABLE_URL)?
         };
+        rt.env.set("TERM", "xterm-256color");
         let colored = run_cli(&args(&["oneuptime", "--definitely-unknown"]), &rt).await;
         assert_eq!(colored.exit_code, CliExitCode::GeneralError);
         assert!(
@@ -4918,6 +4915,49 @@ mod tests {
         assert_eq!(plain.exit_code, CliExitCode::GeneralError);
         assert!(plain.stderr.starts_with("Error: "), "{:?}", plain.stderr);
         assert!(!plain.stderr.contains('\x1b'), "{:?}", plain.stderr);
+        Ok(())
+    }
+
+    /// An error is painted as chalk paints it: only when supports-color finds a level above 0
+    /// for standard output, from `TERM`, `FORCE_COLOR` and the terminal, and nothing turns
+    /// colour off: `NO_COLOR`, or `--no-color`.
+    #[tokio::test]
+    async fn errors_are_painted_only_when_supports_color_would_paint_them(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempdir()?;
+        let painted = "\x1b[31mError: Context \"nope\" does not exist.\x1b[39m\n\x1b[33m`oneuptime context list` shows the saved contexts.\x1b[39m";
+        let plain = "Error: Context \"nope\" does not exist.\n`oneuptime context list` shows the saved contexts.";
+        type Case<'a> = (&'a [(&'a str, &'a str)], bool, &'a [&'a str], &'a str);
+        let cases: &[Case] = &[
+            // A terminal, but no TERM that says it paints: supports-color gives level 0.
+            (&[], true, &[], plain),
+            (&[("TERM", "xterm-256color")], true, &[], painted),
+            (&[("TERM", "dumb")], true, &[], plain),
+            // Not a terminal: painted only when forced.
+            (&[("TERM", "xterm-256color")], false, &[], plain),
+            (&[("FORCE_COLOR", "1")], false, &[], painted),
+            (&[("FORCE_COLOR", "0"), ("TERM", "xterm")], true, &[], plain),
+            // NO_COLOR, even empty, and --no-color win over everything else.
+            (&[("TERM", "xterm"), ("NO_COLOR", "")], true, &[], plain),
+            (&[("FORCE_COLOR", "3")], false, &["--no-color"], plain),
+        ];
+        for (pairs, is_tty, extra, expected) in cases {
+            let mut rt = CliRuntime {
+                stdout_is_tty: *is_tty,
+                ..env_runtime(dir.path(), UNREACHABLE_URL)?
+            };
+            for (name, value) in pairs.iter() {
+                rt.env.set(*name, *value);
+            }
+            let mut argv = vec!["oneuptime", "context", "use", "nope"];
+            argv.extend_from_slice(extra);
+            let out = run_cli(&args(&argv), &rt).await;
+            assert_eq!(
+                (out.exit_code, out.stderr.as_str()),
+                (CliExitCode::GeneralError, *expected),
+                "{pairs:?} tty={is_tty} {extra:?}"
+            );
+        }
         Ok(())
     }
 
