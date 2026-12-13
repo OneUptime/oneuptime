@@ -217,6 +217,21 @@ async fn the_all_role_mounts_what_has_real_stores() -> TestResult {
         json!({"message": "Blocklist Feed is not served by this OneUptime server yet."})
     );
 
+    // The analytics routes are under /api, where Node's BaseAPI mounts
+    // TelemetryAPI: one who says who they are not reads no log attributes.
+    let attributes = post_json(
+        router,
+        "/api/telemetry/logs/get-attributes",
+        &json!({}),
+        &own,
+    )
+    .await?;
+    assert_eq!(attributes.status, 401, "{}", attributes.body);
+    assert_eq!(
+        attributes.json()?["message"],
+        "Authentication required. Please sign in to access this resource."
+    );
+
     // The workers' queue size is read at the path a probe posts its own to.
     let queue = get(router, "/metrics/queue-size", &own).await?;
     assert_eq!(queue.status, 200, "{}", queue.body);

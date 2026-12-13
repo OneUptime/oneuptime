@@ -218,6 +218,16 @@ pub fn owner_headers() -> [(&'static str, &'static str); 3] {
     ]
 }
 
+/// A server admin (a master admin) working in the test project: reads every
+/// audit log entry as it was recorded, as Node's do.
+pub fn server_admin_headers() -> [(&'static str, &'static str); 3] {
+    [
+        ("tenantid", TEST_TENANT_ID),
+        ("x-ou-user-id", "22222222-2222-2222-2222-222222222222"),
+        ("x-ou-is-master-admin", "true"),
+    ]
+}
+
 pub fn ndjson(rows: &[Value]) -> String {
     let mut s = String::new();
     for r in rows {
@@ -344,4 +354,77 @@ fn parse_csv_header(headers: &HeaderMap, name: &str) -> Option<Vec<String>> {
         .map(ToString::to_string)
         .collect();
     Some(items)
+}
+
+/// The statement a request sent to ClickHouse as it reads with its values in
+/// place: each `{pN:Type}` placeholder replaced by the request's `param_pN`,
+/// a text value in quotes. A test can then read which column a statement
+/// compares, and with what.
+pub fn inlined_statement(raw: &str) -> String {
+    let (head, body) = raw.split_once("\r\n\r\n").unwrap_or((raw, ""));
+    let query = head
+        .lines()
+        .next()
+        .and_then(|request_line| request_line.split_whitespace().nth(1))
+        .and_then(|target| target.split_once('?'))
+        .map_or("", |(_, query)| query);
+    let params: std::collections::BTreeMap<&str, String> = query
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .filter_map(|(key, value)| Some((key.strip_prefix("param_")?, percent_decoded(value))))
+        .collect();
+
+    let mut statement = String::new();
+    let mut rest = body;
+    while let Some(open) = rest.find('{') {
+        statement.push_str(rest.get(..open).unwrap_or_default());
+        let tail = rest.get(open..).unwrap_or_default();
+        let placeholder = tail.find('}').and_then(|close| {
+            let (name, kind) = tail.get(1..close)?.split_once(':')?;
+            Some((close, params.get(name)?, kind))
+        });
+        match placeholder {
+            Some((close, value, kind)) => {
+                if kind.starts_with("String") {
+                    statement.push_str(&format!("'{value}'"));
+                } else {
+                    statement.push_str(value);
+                }
+                rest = tail.get(close + 1..).unwrap_or_default();
+            }
+            None => {
+                statement.push('{');
+                rest = tail.get(1..).unwrap_or_default();
+            }
+        }
+    }
+    statement.push_str(rest);
+    statement
+}
+
+/// A query-string value as it was before it was percent-encoded.
+fn percent_decoded(text: &str) -> String {
+    let mut bytes = Vec::with_capacity(text.len());
+    let mut at = 0;
+    while let Some(&byte) = text.as_bytes().get(at) {
+        let escaped = (byte == b'%')
+            .then(|| text.get(at + 1..at + 3))
+            .flatten()
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        match (escaped, byte) {
+            (Some(decoded), _) => {
+                bytes.push(decoded);
+                at += 3;
+            }
+            (None, b'+') => {
+                bytes.push(b' ');
+                at += 1;
+            }
+            (None, other) => {
+                bytes.push(other);
+                at += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
 }

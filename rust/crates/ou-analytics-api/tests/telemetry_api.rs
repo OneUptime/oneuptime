@@ -109,7 +109,7 @@ async fn telemetry_api_all_routes_succeed_with_parameterized_clickhouse_queries(
         "endTime": "2026-05-01T11:00:00Z"
     });
 
-    // 1. Attributes & Hashed Address Search (14 routes)
+    // 1. Attributes (11 routes)
     for path in [
         "/telemetry/logs/get-attributes",
         "/telemetry/metrics/get-attributes",
@@ -139,25 +139,6 @@ async fn telemetry_api_all_routes_succeed_with_parameterized_clickhouse_queries(
                 "endTime": "2026-05-01T11:00:00Z",
                 "attributeKey": "http.method",
                 "search": "G"
-            })),
-        )
-        .await?;
-        assert_eq!(st, StatusCode::OK, "{path} failed: {body}");
-    }
-    for path in [
-        "/telemetry/logs/hashed-address-search",
-        "/telemetry/traces/hashed-address-search",
-        "/telemetry/exceptions/hashed-address-search",
-    ] {
-        let (st, body) = send_json(
-            &router,
-            Method::POST,
-            path,
-            &hdrs,
-            Some(json!({
-                "startTime": "2026-05-01T10:00:00Z",
-                "endTime": "2026-05-01T11:00:00Z",
-                "address": "10.0.0.1"
             })),
         )
         .await?;
@@ -334,7 +315,7 @@ async fn telemetry_api_all_routes_succeed_with_parameterized_clickhouse_queries(
     .await?;
     assert_eq!(st_pprof_404, StatusCode::NOT_FOUND);
 
-    // 8. RUM Session Replay (12 routes)
+    // 8. RUM Session Replay (9 routes)
     for (path, payload) in [
         ("/telemetry/rum/session-replay/list", window.clone()),
         (
@@ -363,20 +344,8 @@ async fn telemetry_api_all_routes_succeed_with_parameterized_clickhouse_queries(
             json!({"sessionId": "sess-1"}),
         ),
         (
-            "/telemetry/rum/session-replay/views",
-            json!({"sessionId": "sess-1"}),
-        ),
-        (
-            "/telemetry/rum/session-replay/for-exception",
-            json!({"fingerprint": "fp-1", "startTime": "2026-05-01T10:00:00Z", "endTime": "2026-05-01T11:00:00Z"}),
-        ),
-        (
             "/telemetry/rum/session-replay/ingest-status",
             window.clone(),
-        ),
-        (
-            "/telemetry/rum/session-replay/target",
-            json!({"sessionId": "sess-1", "timestamp": "2026-05-01T10:05:00Z"}),
         ),
     ] {
         let (st, body) = send_json(&router, Method::POST, path, &hdrs, Some(payload)).await?;
@@ -422,22 +391,8 @@ async fn telemetry_api_all_routes_succeed_with_parameterized_clickhouse_queries(
         assert_eq!(st, StatusCode::OK, "{path} failed: {body}");
     }
 
-    // 10. Topology, Receiving Gaps & Network Traffic (7 routes)
+    // 10. Network Traffic (4 routes)
     for (path, payload) in [
-        (
-            "/telemetry/service-dependency-timeseries",
-            json!({
-                "callerServiceId": "svc-1",
-                "calleeServiceId": "svc-2",
-                "startTime": "2026-05-01T10:00:00Z",
-                "endTime": "2026-05-01T11:00:00Z"
-            }),
-        ),
-        ("/telemetry/service-operational-status", window.clone()),
-        (
-            "/receiving-gaps",
-            json!({"signal": "logs", "startTime": "2026-05-01T10:00:00Z", "endTime": "2026-05-02T10:00:00Z"}),
-        ),
         ("/network-traffic/summary", window.clone()),
         (
             "/network-traffic/find-address",
@@ -461,16 +416,6 @@ async fn telemetry_api_all_routes_succeed_with_parameterized_clickhouse_queries(
     .await?;
     assert_eq!(st_missing_key, StatusCode::BAD_REQUEST);
 
-    let (st_missing_addr, _) = send_json(
-        &router,
-        Method::POST,
-        "/telemetry/logs/hashed-address-search",
-        &hdrs,
-        Some(json!({})),
-    )
-    .await?;
-    assert_eq!(st_missing_addr, StatusCode::BAD_REQUEST);
-
     let (st_missing_conv, _) = send_json(
         &router,
         Method::POST,
@@ -491,16 +436,6 @@ async fn telemetry_api_all_routes_succeed_with_parameterized_clickhouse_queries(
     .await?;
     assert_eq!(st_missing_trace, StatusCode::BAD_REQUEST);
 
-    let (st_missing_caller, _) = send_json(
-        &router,
-        Method::POST,
-        "/telemetry/service-dependency-timeseries",
-        &hdrs,
-        Some(json!({})),
-    )
-    .await?;
-    assert_eq!(st_missing_caller, StatusCode::BAD_REQUEST);
-
     let (st_missing_sess, _) = send_json(
         &router,
         Method::POST,
@@ -511,39 +446,7 @@ async fn telemetry_api_all_routes_succeed_with_parameterized_clickhouse_queries(
     .await?;
     assert_eq!(st_missing_sess, StatusCode::BAD_REQUEST);
 
-    let (st_bad_gaps, _) = send_json(
-        &router,
-        Method::POST,
-        "/receiving-gaps",
-        &hdrs,
-        Some(json!({"startTime": "2024-01-01T00:00:00Z", "endTime": "2026-05-01T00:00:00Z"})),
-    )
-    .await?;
-    assert_eq!(st_bad_gaps, StatusCode::BAD_REQUEST);
-
-    // Out-of-scope service on /telemetry/service-dependency-timeseries returns 422 NotAuthorized
-    let scoped_hdrs = [
-        ("tenantid", common::TEST_TENANT_ID),
-        ("x-ou-user-id", "u-scoped"),
-        ("x-ou-permissions", "ProjectMember"),
-        ("x-ou-readable-ids", "svc-1"),
-    ];
-    let (st_dep_oob, _) = send_json(
-        &router,
-        Method::POST,
-        "/telemetry/service-dependency-timeseries",
-        &scoped_hdrs,
-        Some(json!({
-            "callerServiceId": "svc-1",
-            "calleeServiceId": "svc-secret",
-            "startTime": "2026-05-01T10:00:00Z",
-            "endTime": "2026-05-01T11:00:00Z"
-        })),
-    )
-    .await?;
-    assert_eq!(st_dep_oob, StatusCode::UNPROCESSABLE_ENTITY);
-
-    // Extra coverage: all analytics aggregations (avg/sum/min/max/p50/p95/p99), service-operational-status with serviceIds, receiving-gaps reversed window, rum-pa breakdown variants
+    // Extra coverage: all analytics aggregations (avg/sum/min/max/p50/p95/p99) and rum-pa breakdown variants
     for agg in ["avg", "sum", "min", "max", "p50", "p99"] {
         let (st, _) = send_json(
             &router,
@@ -560,33 +463,6 @@ async fn telemetry_api_all_routes_succeed_with_parameterized_clickhouse_queries(
         .await?;
         assert_eq!(st, StatusCode::OK);
     }
-    let (st_sos, _) = send_json(
-        &router,
-        Method::POST,
-        "/telemetry/service-operational-status",
-        &hdrs,
-        Some(json!({
-            "startTime": "2026-05-01T10:00:00Z",
-            "endTime": "2026-05-01T11:00:00Z",
-            "serviceIds": ["svc-1", "svc-2"]
-        })),
-    )
-    .await?;
-    assert_eq!(st_sos, StatusCode::OK);
-
-    let (st_gaps_rev, _) = send_json(
-        &router,
-        Method::POST,
-        "/receiving-gaps",
-        &hdrs,
-        Some(json!({
-            "startTime": "2026-05-02T10:00:00Z",
-            "endTime": "2026-05-01T10:00:00Z"
-        })),
-    )
-    .await?;
-    assert_eq!(st_gaps_rev, StatusCode::BAD_REQUEST);
-
     for by in ["os", "country", "device", "url", "referrer"] {
         let (st, _) = send_json(
             &router,
@@ -814,20 +690,6 @@ async fn telemetry_reads_take_what_their_bodies_and_rows_hold(
     )
     .await?;
     assert!(sent().contains("sourceIp ILIKE"), "{}", sent());
-    read(
-        &router,
-        "/telemetry/rum/session-replay/for-exception",
-        json!({}),
-    )
-    .await?;
-    assert!(!sent().contains("fingerprint ="), "{}", sent());
-    read(
-        &router,
-        "/telemetry/rum/session-replay/target",
-        json!({"traceId": "trace-9"}),
-    )
-    .await?;
-    assert!(sent().contains("trace-9"), "{}", sent());
     for (by, sql) in [
         ("osName", "SELECT osName AS key"),
         ("nope", "SELECT name AS key"),
@@ -892,11 +754,6 @@ async fn telemetry_reads_take_what_their_bodies_and_rows_hold(
             "/telemetry/rum/product-analytics/funnel",
             json!({"steps": []}),
             "steps is required for funnel query",
-        ),
-        (
-            "/telemetry/service-dependency-timeseries",
-            json!({"callerServiceId": "svc-a"}),
-            "calleeServiceId is required",
         ),
     ] {
         let (status, answer) = read(&router, path, body).await?;
@@ -988,4 +845,74 @@ async fn telemetry_reads_take_what_their_bodies_and_rows_hold(
 /// A request naming a project and nobody: a tenant header proves nothing.
 fn project_only() -> (&'static str, &'static str) {
     ("tenantid", TEST_TENANT_ID)
+}
+
+/// One crash, counted once: an exceptions chart, facet, session count and
+/// rule preview read the occurrences that repeat none, as Node's
+/// `ExceptionAggregationService` and `ExceptionInstanceService` read them.
+/// The attribute keys read every occurrence, as Node's do, and no other
+/// signal is read so.
+#[tokio::test]
+async fn exception_reads_count_one_crash_once_as_node_does(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mock = MockClickHouse::start(|_| {
+        (
+            200,
+            ndjson(&[json!({"count": "1", "sessionCount": "1", "value": "a"})]),
+        )
+    })
+    .await?;
+    let router = mock.router()?;
+    let sent = || mock.last_request().unwrap_or_default();
+
+    for path in [
+        "/telemetry/exceptions/histogram",
+        "/telemetry/exceptions/facets",
+        "/telemetry/exceptions/session-count",
+        "/telemetry/exceptions/monitor-preview",
+        "/telemetry/exceptions/monitor-preview/list",
+    ] {
+        let (status, answer) = read(&router, path, json!({})).await?;
+        assert_eq!(status, StatusCode::OK, "{path}: {answer}");
+        assert!(
+            sent().contains(" AND duplicateOf = ''"),
+            "{path}: {}",
+            sent()
+        );
+    }
+    for path in [
+        "/telemetry/exceptions/get-attributes",
+        "/telemetry/logs/histogram",
+        "/telemetry/traces/session-count",
+    ] {
+        let (status, answer) = read(&router, path, json!({})).await?;
+        assert_eq!(status, StatusCode::OK, "{path}: {answer}");
+        assert!(!sent().contains("duplicateOf"), "{path}: {}", sent());
+    }
+    Ok(())
+}
+
+/// Node answers these from data this server does not read yet: who watched
+/// a session's replay, the sessions an exception's application reaches, a
+/// replay's targeting, and the project's address hashing. They are not
+/// served, so nothing else is answered in their place.
+#[tokio::test]
+async fn session_replay_views_targets_and_hashed_address_searches_are_not_served_yet(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mock = MockClickHouse::start(|_| (200, ndjson(&[json!({"count": "1"})]))).await?;
+    let router = mock.router()?;
+
+    for path in [
+        "/telemetry/rum/session-replay/views",
+        "/telemetry/rum/session-replay/for-exception",
+        "/telemetry/rum/session-replay/target",
+        "/telemetry/logs/hashed-address-search",
+        "/telemetry/traces/hashed-address-search",
+        "/telemetry/exceptions/hashed-address-search",
+    ] {
+        let (status, answer) = read(&router, path, json!({"sessionId": "s-1"})).await?;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}: {answer}");
+    }
+    assert_eq!(mock.request_count(), 0);
+    Ok(())
 }
