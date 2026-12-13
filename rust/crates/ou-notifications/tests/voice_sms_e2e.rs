@@ -303,7 +303,7 @@ async fn twilio_client_sms_call_and_phone_number_lifecycle() -> TestResult {
             "en",
             None,
             Some("https://oneuptime.local/call/cb"),
-            true,
+            Some("https://oneuptime.local/call/amd"),
         )
         .await?;
     assert_eq!(call_sid, "CA999");

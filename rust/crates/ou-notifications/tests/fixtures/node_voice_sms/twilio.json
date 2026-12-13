@@ -1,0 +1,103 @@
+{
+  "accountSid": "{{ACCOUNT_SID}}",
+  "cases": [
+    {
+      "name": "call_without_callbacks",
+      "kind": "call",
+      "statusCallbackUrl": null,
+      "voicemailCallbackUrl": null,
+      "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Say>Hi</Say></Response>",
+      "request": {
+        "method": "post",
+        "uri": "https://api.twilio.com/2010-04-01/Accounts/{{ACCOUNT_SID}}/Calls.json",
+        "data": {
+          "To": "+15550002222",
+          "From": "+15550001111",
+          "Twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Say>Hi</Say></Response>"
+        },
+        "form": "To=%2B15550002222&From=%2B15550001111&Twiml=%3C%3Fxml%20version%3D%221.0%22%20encoding%3D%22UTF-8%22%3F%3E%3CResponse%3E%3CSay%3EHi%3C%2FSay%3E%3C%2FResponse%3E"
+      }
+    },
+    {
+      "name": "call_with_a_status_callback",
+      "kind": "call",
+      "statusCallbackUrl": "https://oneuptime.test/notification/call/status-callback/log-1/tok-1#rc=3&rp=ct,5xx",
+      "voicemailCallbackUrl": null,
+      "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Say>Hi</Say></Response>",
+      "request": {
+        "method": "post",
+        "uri": "https://api.twilio.com/2010-04-01/Accounts/{{ACCOUNT_SID}}/Calls.json",
+        "data": {
+          "To": "+15550002222",
+          "From": "+15550001111",
+          "StatusCallback": "https://oneuptime.test/notification/call/status-callback/log-1/tok-1#rc=3&rp=ct,5xx",
+          "StatusCallbackEvent": [
+            "completed"
+          ],
+          "StatusCallbackMethod": "POST",
+          "Twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Say>Hi</Say></Response>"
+        },
+        "form": "To=%2B15550002222&From=%2B15550001111&StatusCallback=https%3A%2F%2Foneuptime.test%2Fnotification%2Fcall%2Fstatus-callback%2Flog-1%2Ftok-1%23rc%3D3%26rp%3Dct%2C5xx&StatusCallbackEvent=completed&StatusCallbackMethod=POST&Twiml=%3C%3Fxml%20version%3D%221.0%22%20encoding%3D%22UTF-8%22%3F%3E%3CResponse%3E%3CSay%3EHi%3C%2FSay%3E%3C%2FResponse%3E"
+      }
+    },
+    {
+      "name": "call_with_voicemail_detection",
+      "kind": "call",
+      "statusCallbackUrl": "https://oneuptime.test/notification/call/status-callback/log-1/tok-1#rc=3&rp=ct,5xx",
+      "voicemailCallbackUrl": "https://oneuptime.test/notification/call/amd-callback/log-1/tok-1#rc=3&rp=ct,5xx",
+      "twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Say>Hi</Say></Response>",
+      "request": {
+        "method": "post",
+        "uri": "https://api.twilio.com/2010-04-01/Accounts/{{ACCOUNT_SID}}/Calls.json",
+        "data": {
+          "To": "+15550002222",
+          "From": "+15550001111",
+          "StatusCallback": "https://oneuptime.test/notification/call/status-callback/log-1/tok-1#rc=3&rp=ct,5xx",
+          "StatusCallbackEvent": [
+            "completed"
+          ],
+          "StatusCallbackMethod": "POST",
+          "MachineDetection": "DetectMessageEnd",
+          "AsyncAmd": "true",
+          "AsyncAmdStatusCallback": "https://oneuptime.test/notification/call/amd-callback/log-1/tok-1#rc=3&rp=ct,5xx",
+          "AsyncAmdStatusCallbackMethod": "POST",
+          "Twiml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Say>Hi</Say></Response>"
+        },
+        "form": "To=%2B15550002222&From=%2B15550001111&StatusCallback=https%3A%2F%2Foneuptime.test%2Fnotification%2Fcall%2Fstatus-callback%2Flog-1%2Ftok-1%23rc%3D3%26rp%3Dct%2C5xx&StatusCallbackEvent=completed&StatusCallbackMethod=POST&MachineDetection=DetectMessageEnd&AsyncAmd=true&AsyncAmdStatusCallback=https%3A%2F%2Foneuptime.test%2Fnotification%2Fcall%2Famd-callback%2Flog-1%2Ftok-1%23rc%3D3%26rp%3Dct%2C5xx&AsyncAmdStatusCallbackMethod=POST&Twiml=%3C%3Fxml%20version%3D%221.0%22%20encoding%3D%22UTF-8%22%3F%3E%3CResponse%3E%3CSay%3EHi%3C%2FSay%3E%3C%2FResponse%3E"
+      }
+    },
+    {
+      "name": "sms_without_a_callback",
+      "kind": "sms",
+      "statusCallbackUrl": null,
+      "body": "Incident #42 is down",
+      "request": {
+        "method": "post",
+        "uri": "https://api.twilio.com/2010-04-01/Accounts/{{ACCOUNT_SID}}/Messages.json",
+        "data": {
+          "To": "+15550002222",
+          "From": "+15550001111",
+          "Body": "Incident #42 is down"
+        },
+        "form": "To=%2B15550002222&From=%2B15550001111&Body=Incident%20%2342%20is%20down"
+      }
+    },
+    {
+      "name": "sms_with_a_status_callback",
+      "kind": "sms",
+      "statusCallbackUrl": "https://oneuptime.test/notification/sms/status-callback/log-1/tok-1#rc=3&rp=ct,5xx",
+      "body": "Incident #42 is down",
+      "request": {
+        "method": "post",
+        "uri": "https://api.twilio.com/2010-04-01/Accounts/{{ACCOUNT_SID}}/Messages.json",
+        "data": {
+          "To": "+15550002222",
+          "StatusCallback": "https://oneuptime.test/notification/sms/status-callback/log-1/tok-1#rc=3&rp=ct,5xx",
+          "From": "+15550001111",
+          "Body": "Incident #42 is down"
+        },
+        "form": "To=%2B15550002222&StatusCallback=https%3A%2F%2Foneuptime.test%2Fnotification%2Fsms%2Fstatus-callback%2Flog-1%2Ftok-1%23rc%3D3%26rp%3Dct%2C5xx&From=%2B15550001111&Body=Incident%20%2342%20is%20down"
+      }
+    }
+  ]
+}

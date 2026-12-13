@@ -721,19 +721,22 @@ impl TwilioClient {
     ) -> Result<String, TelephonyError> {
         let fitted = fit_text_to_length(body, MAX_SMS_LENGTH, TRUNCATED_TEXT_NOTE_PLAIN);
         let url = self.account_url("Messages.json");
-        let mut form = vec![
-            ("To", to.to_owned()),
-            ("From", self.from_number.clone()),
-            ("Body", fitted),
-        ];
+        // In the order twilio-node writes Node's `messages.create`.
+        let mut form = vec![("To", to.to_owned())];
         if let Some(cb) = status_callback_url {
             form.push(("StatusCallback", with_twilio_callback_retry_fragment(cb)));
         }
+        form.push(("From", self.from_number.clone()));
+        form.push(("Body", fitted));
         created_sid(self.send(&|| self.client.post(&url).form(&form)).await?).await
     }
 
-    /// Places a Twilio voice call with `DetectMessageEnd` AMD, fitted TwiML (`<= 4,000`),
-    /// and `#rc=3&rp=ct,5xx` retry fragment on status callback URL.
+    /// Places a Twilio voice call as Node's `CallService.makeCall` places it: its
+    /// fitted TwiML (`<= 4,000`); its status posted to `status_callback_url` when it
+    /// completes (`#rc=3&rp=ct,5xx` retry fragment added); and, given
+    /// `voicemail_callback_url`, answering-machine detection run alongside the call
+    /// (`DetectMessageEnd`, `AsyncAmd`), whose answer is posted there, so the person
+    /// who picks up hears the call at once.
     pub async fn make_call(
         &self,
         to: &str,
@@ -741,21 +744,27 @@ impl TwilioClient {
         language: &str,
         preferred_voice: Option<&str>,
         status_callback_url: Option<&str>,
-        enable_amd: bool,
+        voicemail_callback_url: Option<&str>,
     ) -> Result<String, TelephonyError> {
         let twiml = build_twiml_for_call(steps, language, preferred_voice);
         let url = self.account_url("Calls.json");
-        let mut form = vec![
-            ("To", to.to_owned()),
-            ("From", self.from_number.clone()),
-            ("Twiml", twiml),
-        ];
-        if enable_amd {
-            form.push(("MachineDetection", TWILIO_MACHINE_DETECTION_MODE.to_owned()));
-        }
+        // In the order twilio-node writes Node's `calls.create`.
+        let mut form = vec![("To", to.to_owned()), ("From", self.from_number.clone())];
         if let Some(cb) = status_callback_url {
             form.push(("StatusCallback", with_twilio_callback_retry_fragment(cb)));
+            form.push(("StatusCallbackEvent", "completed".to_owned()));
+            form.push(("StatusCallbackMethod", "POST".to_owned()));
         }
+        if let Some(cb) = voicemail_callback_url {
+            form.push(("MachineDetection", TWILIO_MACHINE_DETECTION_MODE.to_owned()));
+            form.push(("AsyncAmd", "true".to_owned()));
+            form.push((
+                "AsyncAmdStatusCallback",
+                with_twilio_callback_retry_fragment(cb),
+            ));
+            form.push(("AsyncAmdStatusCallbackMethod", "POST".to_owned()));
+        }
+        form.push(("Twiml", twiml));
         created_sid(self.send(&|| self.client.post(&url).form(&form)).await?).await
     }
 
@@ -1551,7 +1560,7 @@ impl AlternativeTelephonyDispatcher {
                     "en-US",
                     None,
                     None,
-                    true,
+                    None,
                 )
                 .await?
         } else {

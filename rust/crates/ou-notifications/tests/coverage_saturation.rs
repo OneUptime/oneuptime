@@ -24,8 +24,9 @@ use ou_notifications::email::{
 };
 use ou_notifications::messaging_push::{
     encrypt_rfc8291_aes128gcm, parse_unified_push_subscription, send_discord_webhook,
-    send_unified_push, send_web_push, ExpoPushClient, ExpoPushTarget, PushDeliveryLevel,
-    TelegramClient, UnifiedPushDeviceKeys, UnifiedPushSubscription, WhatsAppClient,
+    send_unified_push, send_web_push, ExpoPlatform, ExpoPushClient, ExpoPushTarget,
+    PushDeliveryLevel, TelegramClient, UnifiedPushDeviceKeys, UnifiedPushSubscription,
+    WhatsAppClient,
 };
 use ou_notifications::router::NotificationRouterState;
 use ou_notifications::rules::{
@@ -63,6 +64,7 @@ const TINY_PNG_B64: &str =
 fn base_email() -> EmailMessage {
     EmailMessage {
         to: "bob@example.com".to_owned(),
+        cc: Vec::new(),
         from_email: "alerts@oneuptime.local".to_owned(),
         from_name: Some("Alerts".to_owned()),
         reply_to: None,
@@ -258,20 +260,22 @@ async fn email_http_providers_error_retry_after_and_template_helpers() -> TestRe
         base_url: Some(base.clone()),
         api: api.clone(),
     };
-    assert_eq!(ses.provider_name(), "AmazonSES");
+    assert_eq!(ses.provider_name(), "Amazon SES");
     assert!(ses.send_mail(&msg).await.is_err());
 
     let graph = MicrosoftGraphTransport {
         access_token: "tok".to_owned(),
+        oauth: None,
         base_url: base.clone(),
         api: api.clone(),
     };
-    assert_eq!(graph.provider_name(), "MicrosoftGraph");
+    assert_eq!(graph.provider_name(), "Microsoft Graph");
     assert!(graph.send_mail(&msg).await.is_err());
 
     let mg = MailgunTransport {
         domain: "mg.example.com".to_owned(),
         api_key: "key".to_owned(),
+        region: ou_notifications::email::MailgunRegion::Us,
         base_url: base.clone(),
         api: api.clone(),
     };
@@ -297,6 +301,7 @@ async fn email_http_providers_error_retry_after_and_template_helpers() -> TestRe
     let sg = SendGridTransport {
         api_key: "SG.123".to_owned(),
         base_url: base,
+        is_project_config: false,
         api,
     };
     assert_eq!(sg.provider_name(), "SendGrid");
@@ -388,6 +393,9 @@ async fn messaging_push_error_and_validation_branches() -> TestResult {
         level: PushDeliveryLevel::Standard,
         sound_name: None,
         volume: None,
+        platform: ExpoPlatform::Android,
+        category_id: None,
+        data: BTreeMap::new(),
     };
     assert!(expo.send_batch(&[target]).await.is_err());
     assert!(expo.poll_receipts(&["r1".to_owned()]).await.is_err());
@@ -707,7 +715,14 @@ async fn slack_teams_voice_error_and_fallback_paths() -> TestResult {
     let tw_err = TwilioClient::new("AC1", "tok", "+15550001111", Some(sbase.clone()));
     assert!(tw_err.send_sms("+1555", "hi", None).await.is_err());
     assert!(tw_err
-        .make_call("+1555", &[TwimlStep::Hangup], "en-US", None, None, true)
+        .make_call(
+            "+1555",
+            &[TwimlStep::Hangup],
+            "en-US",
+            None,
+            None,
+            Some("https://cb.example/amd"),
+        )
         .await
         .is_err());
     assert!(tw_err.search_available_numbers("US", None).await.is_err());

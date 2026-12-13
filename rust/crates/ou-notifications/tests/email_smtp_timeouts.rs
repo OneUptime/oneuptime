@@ -8,8 +8,8 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use email_support::{accept_all, message, smtp_server, TestResult};
 use ou_notifications::email::{
-    EmailError, EmailFileAttachment, MailTransport, SmtpAuth, SmtpTimeouts, SmtpTlsMode,
-    SmtpTransport,
+    EmailError, EmailFileAttachment, MailTransport, SmtpAuth, SmtpRetries, SmtpTimeouts,
+    SmtpTlsMode, SmtpTransport,
 };
 use std::future::Future;
 use std::time::{Duration, Instant};
@@ -32,6 +32,11 @@ fn transport(port: u16, tls_mode: SmtpTlsMode, timeouts: SmtpTimeouts) -> SmtpTr
         ehlo_domain: "oneuptime.local".to_owned(),
         oauth_service: None,
         timeouts,
+        // One try: each test is about the limits of one session.
+        retries: SmtpRetries {
+            attempts: 1,
+            base_delay: Duration::ZERO,
+        },
     }
 }
 

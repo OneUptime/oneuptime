@@ -3,9 +3,12 @@
 
 mod email_support;
 
+use email_support::TINY_PNG_B64;
 use email_support::{html_with_image, message, TestResult};
+use ou_markdown::{EmailLogo, EMAIL_TRUNCATED_TEXT_NOTE_HTML, MAX_EMAIL_BYTES};
 use ou_notifications::email::{
-    send_even_without_images, EmailError, EmailMessage, InlineImageRefusal, MailTransport,
+    send_even_without_images, send_even_without_images_linking, EmailError, EmailMessage,
+    InlineImageRefusal, MailTransport,
 };
 use parking_lot::Mutex;
 use std::collections::VecDeque;
@@ -104,6 +107,59 @@ async fn a_refusal_of_an_email_with_images_sends_it_once_without_them() -> TestR
     assert!(sent[1].inline_images.is_empty());
     assert!(!sent[1].html.contains("data:image"));
     assert!(!sent[1].html.contains("cid:"));
+    Ok(())
+}
+
+/// HTML of more than `MAX_EMAIL_BYTES` of text under OneUptime's logo, which
+/// goes with the email however long it is, and with a screenshot.
+fn too_long_html_with_image() -> String {
+    format!(
+        "<header><img src=\"{}\" alt=\"OneUptime\"></header><p>{}</p><img src=\"data:image/png;base64,{TINY_PNG_B64}\" alt=\"Latency\">",
+        EmailLogo::data_url(),
+        "word ".repeat(MAX_EMAIL_BYTES / 4)
+    )
+}
+
+const RECORD_LINK: &str = "https://oneuptime.test/dashboard/incidents/42";
+
+// Node's `renderWithoutImages`: the email without its images is held to
+// MAX_EMAIL_BYTES as any email is, its note linking to the record.
+#[tokio::test]
+async fn the_email_without_images_is_cut_to_fit_with_a_linked_note() -> TestResult {
+    let transport = ScriptedTransport::failing_with(vec![image_refusal()]);
+    let email = message(&too_long_html_with_image());
+    let result =
+        send_even_without_images_linking(&transport, &email, &[], Some(RECORD_LINK)).await?;
+    assert!(result.sent_without_images);
+    let sent = transport.sent.lock();
+    assert_eq!(sent.len(), 2);
+    // The logo went with the email the provider refused.
+    assert_eq!(sent[0].inline_images.len(), 1);
+    let words = "see OneUptime for the full text";
+    let link = format!("<a href=\"{RECORD_LINK}\" style=\"color:#64748b;\">{words}</a>");
+    for sent in sent.iter() {
+        assert!(!sent.html.contains(EMAIL_TRUNCATED_TEXT_NOTE_HTML));
+        assert!(sent.html.contains(&link));
+        // Cut to fit before the note's words became a link, as Node cuts it.
+        let cut = sent.html.replace(&link, words);
+        assert!(cut.len() <= MAX_EMAIL_BYTES, "{}", cut.len());
+    }
+    assert!(!sent[1].html.contains("data:image"));
+    assert!(sent[1].inline_images.is_empty());
+    // The text goes with the HTML it was sent with.
+    assert_ne!(sent[1].text, sent[0].text);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_cut_email_without_a_record_link_keeps_its_plain_note() -> TestResult {
+    let transport = ScriptedTransport::failing_with(vec![image_refusal()]);
+    let email = message(&too_long_html_with_image());
+    let result = send_even_without_images(&transport, &email, &[]).await?;
+    assert!(result.sent_without_images);
+    let sent = transport.sent.lock();
+    assert!(sent[1].html.len() <= MAX_EMAIL_BYTES);
+    assert!(sent[1].html.contains(EMAIL_TRUNCATED_TEXT_NOTE_HTML));
     Ok(())
 }
 

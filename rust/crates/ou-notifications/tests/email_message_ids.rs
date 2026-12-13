@@ -7,8 +7,8 @@ use axum::Router;
 use email_support::{message, serve, smtp_server, SmtpAnswer, TestResult};
 use http::{HeaderMap, HeaderValue, StatusCode};
 use ou_notifications::email::{
-    HttpMailApi, MailTransport, PostmarkTransport, SendGridTransport, SmtpAuth, SmtpTimeouts,
-    SmtpTlsMode, SmtpTransport,
+    HttpMailApi, MailTransport, PostmarkTransport, SendGridTransport, SmtpAuth, SmtpRetries,
+    SmtpTimeouts, SmtpTlsMode, SmtpTransport,
 };
 use std::time::Duration;
 
@@ -49,6 +49,10 @@ async fn smtp_id(
         ehlo_domain: "oneuptime.local".to_owned(),
         oauth_service: None,
         timeouts: SmtpTimeouts::default(),
+        retries: SmtpRetries {
+            attempts: 1,
+            base_delay: std::time::Duration::ZERO,
+        },
     };
     let id = transport.send_mail(&message("<p>Hi</p>")).await?;
     let sent = lines
@@ -103,7 +107,8 @@ async fn an_smtp_answer_without_an_id_leaves_the_message_id_sent() -> TestResult
         let (id, sent) = smtp_id(answer).await?;
         let kept = sent.trim_start_matches('<').trim_end_matches('>');
         assert_eq!(id.as_deref(), Some(kept), "sent {sent}");
-        assert!(kept.ends_with("@oneuptime"));
+        // nodemailer names the sender's domain after the random id.
+        assert!(kept.ends_with("@oneuptime.local"), "{kept}");
     }
     Ok(())
 }
@@ -174,6 +179,7 @@ async fn a_sendgrid_message_id_header_is_kept_only_when_usable() -> TestResult {
         let sendgrid = SendGridTransport {
             api_key: "SG.key".to_owned(),
             base_url: answering(headers, "").await?,
+            is_project_config: false,
             api: one_attempt(),
         };
         assert_eq!(

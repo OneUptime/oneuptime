@@ -1,0 +1,627 @@
+{
+  "provider": "Postmark",
+  "cases": [
+    {
+      "name": "plain",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "OneUptime",
+        "to": "jane@acme.test",
+        "subject": "Incident #42 resolved",
+        "html": "<p>Hi Jane,</p><p>The incident is resolved.</p>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.postmarkapp.com/email",
+          "headers": {
+            "accept": "application/json",
+            "content-type": "application/json",
+            "x-postmark-server-token": "fixture-postmark-token",
+            "user-agent": "node"
+          },
+          "body": "{\"From\":\"OneUptime <notifications@oneuptime.test>\",\"To\":\"jane@acme.test\",\"Subject\":\"Incident #42 resolved\",\"HtmlBody\":\"<p>Hi Jane,</p><p>The incident is resolved.</p>\",\"TextBody\":\"Hi Jane,\\n\\nThe incident is resolved.\"}"
+        }
+      ],
+      "messageId": "b7bc2f4a-e38e-4336-af7d-e6c392c2f817"
+    },
+    {
+      "name": "unicode",
+      "input": {
+        "fromEmail": "alerts@oneuptime.test",
+        "fromName": "Équipe d'astreinte",
+        "to": "jane@acme.test",
+        "subject": "Störung behoben ✅ – Zahlungen",
+        "html": "<h1>Grüße</h1><p>Die Störung ist behoben. 🎉</p>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.postmarkapp.com/email",
+          "headers": {
+            "accept": "application/json",
+            "content-type": "application/json",
+            "x-postmark-server-token": "fixture-postmark-token",
+            "user-agent": "node"
+          },
+          "body": "{\"From\":\"Équipe d'astreinte <alerts@oneuptime.test>\",\"To\":\"jane@acme.test\",\"Subject\":\"Störung behoben ✅ – Zahlungen\",\"HtmlBody\":\"<h1>Grüße</h1><p>Die Störung ist behoben. 🎉</p>\",\"TextBody\":\"Grüße\\n\\nDie Störung ist behoben. 🎉\"}"
+        }
+      ],
+      "messageId": "b7bc2f4a-e38e-4336-af7d-e6c392c2f817"
+    },
+    {
+      "name": "mostly_non_latin",
+      "input": {
+        "fromEmail": "alerts@oneuptime.test",
+        "fromName": "Служба поддержки",
+        "to": "ivan@acme.test",
+        "subject": "Инцидент решён",
+        "html": "<p>Инцидент решён.</p>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.postmarkapp.com/email",
+          "headers": {
+            "accept": "application/json",
+            "content-type": "application/json",
+            "x-postmark-server-token": "fixture-postmark-token",
+            "user-agent": "node"
+          },
+          "body": "{\"From\":\"Служба поддержки <alerts@oneuptime.test>\",\"To\":\"ivan@acme.test\",\"Subject\":\"Инцидент решён\",\"HtmlBody\":\"<p>Инцидент решён.</p>\",\"TextBody\":\"Инцидент решён.\"}"
+        }
+      ],
+      "messageId": "b7bc2f4a-e38e-4336-af7d-e6c392c2f817"
+    },
+    {
+      "name": "cc_and_reply_to",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "OneUptime",
+        "to": "support@oneuptime.test",
+        "cc": [
+          "Jane@Acme.test",
+          "support@oneuptime.test",
+          "ops@acme.test",
+          "jane@acme.test"
+        ],
+        "replyTo": "Jane@Acme.test",
+        "subject": "Feedback (Something's broken): The SLO page shows no budget",
+        "html": "<p>The SLO page shows no budget.</p>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.postmarkapp.com/email",
+          "headers": {
+            "accept": "application/json",
+            "content-type": "application/json",
+            "x-postmark-server-token": "fixture-postmark-token",
+            "user-agent": "node"
+          },
+          "body": "{\"From\":\"OneUptime <notifications@oneuptime.test>\",\"To\":\"support@oneuptime.test\",\"Cc\":\"jane@acme.test,ops@acme.test\",\"ReplyTo\":\"jane@acme.test\",\"Subject\":\"Feedback (Something's broken): The SLO page shows no budget\",\"HtmlBody\":\"<p>The SLO page shows no budget.</p>\",\"TextBody\":\"The SLO page shows no budget.\"}"
+        }
+      ],
+      "messageId": "b7bc2f4a-e38e-4336-af7d-e6c392c2f817"
+    },
+    {
+      "name": "quoted_name",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "Acme, \"Ops\" <Team>",
+        "to": "jane@acme.test",
+        "subject": "Say \"hello\"",
+        "html": "<p>Hello</p>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.postmarkapp.com/email",
+          "headers": {
+            "accept": "application/json",
+            "content-type": "application/json",
+            "x-postmark-server-token": "fixture-postmark-token",
+            "user-agent": "node"
+          },
+          "body": "{\"From\":\"\\\"Acme, \\\\\\\"Ops\\\\\\\" <Team>\\\" <notifications@oneuptime.test>\",\"To\":\"jane@acme.test\",\"Subject\":\"Say \\\"hello\\\"\",\"HtmlBody\":\"<p>Hello</p>\",\"TextBody\":\"Hello\"}"
+        }
+      ],
+      "messageId": "b7bc2f4a-e38e-4336-af7d-e6c392c2f817"
+    },
+    {
+      "name": "long_lines",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "OneUptime",
+        "to": "jane@acme.test",
+        "subject": "A subject long enough that nodemailer has to fold its header line across more than one line of the message",
+        "html": "<p>The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; </p>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.postmarkapp.com/email",
+          "headers": {
+            "accept": "application/json",
+            "content-type": "application/json",
+            "x-postmark-server-token": "fixture-postmark-token",
+            "user-agent": "node"
+          },
+          "body": "{\"From\":\"OneUptime <notifications@oneuptime.test>\",\"To\":\"jane@acme.test\",\"Subject\":\"A subject long enough that nodemailer has to fold its header line across more than one line of the message\",\"HtmlBody\":\"<p>The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; </p>\",\"TextBody\":\"The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region; The checkout API answered slowly for every region;\"}"
+        }
+      ],
+      "messageId": "b7bc2f4a-e38e-4336-af7d-e6c392c2f817"
+    },
+    {
+      "name": "inline_image",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "OneUptime",
+        "to": "jane@acme.test",
+        "subject": "Latency graph",
+        "html": "<p>Graph</p><img src=\"cid:image-1@oneuptime\" alt=\"Latency\">",
+        "inlineImages": [
+          {
+            "contentId": "image-1@oneuptime",
+            "fileName": "image-1.png",
+            "mimeType": "image/png",
+            "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+          }
+        ]
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.postmarkapp.com/email",
+          "headers": {
+            "accept": "application/json",
+            "content-type": "application/json",
+            "x-postmark-server-token": "fixture-postmark-token",
+            "user-agent": "node"
+          },
+          "body": "{\"From\":\"OneUptime <notifications@oneuptime.test>\",\"To\":\"jane@acme.test\",\"Subject\":\"Latency graph\",\"HtmlBody\":\"<p>Graph</p><img src=\\\"cid:image-1@oneuptime\\\" alt=\\\"Latency\\\">\",\"TextBody\":\"Graph\\n\\nLatency\",\"Attachments\":[{\"Name\":\"image-1.png\",\"Content\":\"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=\",\"ContentType\":\"image/png\",\"ContentID\":\"cid:image-1@oneuptime\"}]}"
+        }
+      ],
+      "messageId": "b7bc2f4a-e38e-4336-af7d-e6c392c2f817"
+    },
+    {
+      "name": "files",
+      "input": {
+        "fromEmail": "reports@oneuptime.test",
+        "fromName": "OneUptime Reports",
+        "to": "finance@acme.test",
+        "subject": "Cloud cost report",
+        "html": "<p>Your report is attached.</p>",
+        "attachments": [
+          {
+            "fileName": "cost report (Dec).csv",
+            "mimeType": "text/csv",
+            "contentBase64": "c2VydmljZSxjb3N0CmFwaSwxMi41MAo="
+          },
+          {
+            "fileName": "Übersicht-2026.csv",
+            "mimeType": "text/csv",
+            "contentBase64": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH"
+          }
+        ]
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.postmarkapp.com/email",
+          "headers": {
+            "accept": "application/json",
+            "content-type": "application/json",
+            "x-postmark-server-token": "fixture-postmark-token",
+            "user-agent": "node"
+          },
+          "body": "{\"From\":\"OneUptime Reports <reports@oneuptime.test>\",\"To\":\"finance@acme.test\",\"Subject\":\"Cloud cost report\",\"HtmlBody\":\"<p>Your report is attached.</p>\",\"TextBody\":\"Your report is attached.\",\"Attachments\":[{\"Name\":\"cost report (Dec).csv\",\"Content\":\"c2VydmljZSxjb3N0CmFwaSwxMi41MAo=\",\"ContentType\":\"text/csv\"},{\"Name\":\"Übersicht-2026.csv\",\"Content\":\"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\",\"ContentType\":\"text/csv\"}]}"
+        }
+      ],
+      "messageId": "b7bc2f4a-e38e-4336-af7d-e6c392c2f817"
+    },
+    {
+      "name": "image_and_files",
+      "input": {
+        "fromEmail": "reports@oneuptime.test",
+        "fromName": "OneUptime",
+        "to": "finance@acme.test",
+        "subject": "Report with chart",
+        "html": "<p>Chart</p><img src=\"cid:chart@oneuptime\">",
+        "inlineImages": [
+          {
+            "contentId": "chart@oneuptime",
+            "fileName": "chart.png",
+            "mimeType": "image/png",
+            "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+          }
+        ],
+        "attachments": [
+          {
+            "fileName": "data.csv",
+            "mimeType": "text/csv",
+            "contentBase64": "YSxiCjEsMgo="
+          }
+        ]
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.postmarkapp.com/email",
+          "headers": {
+            "accept": "application/json",
+            "content-type": "application/json",
+            "x-postmark-server-token": "fixture-postmark-token",
+            "user-agent": "node"
+          },
+          "body": "{\"From\":\"OneUptime <reports@oneuptime.test>\",\"To\":\"finance@acme.test\",\"Subject\":\"Report with chart\",\"HtmlBody\":\"<p>Chart</p><img src=\\\"cid:chart@oneuptime\\\">\",\"TextBody\":\"Chart\",\"Attachments\":[{\"Name\":\"chart.png\",\"Content\":\"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=\",\"ContentType\":\"image/png\",\"ContentID\":\"cid:chart@oneuptime\"},{\"Name\":\"data.csv\",\"Content\":\"YSxiCjEsMgo=\",\"ContentType\":\"text/csv\"}]}"
+        }
+      ],
+      "messageId": "b7bc2f4a-e38e-4336-af7d-e6c392c2f817"
+    },
+    {
+      "name": "no_words",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "OneUptime",
+        "to": "jane@acme.test",
+        "subject": "Image only",
+        "html": "<img src=\"cid:only@oneuptime\">",
+        "inlineImages": [
+          {
+            "contentId": "only@oneuptime",
+            "fileName": "only.png",
+            "mimeType": "image/png",
+            "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+          }
+        ]
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.postmarkapp.com/email",
+          "headers": {
+            "accept": "application/json",
+            "content-type": "application/json",
+            "x-postmark-server-token": "fixture-postmark-token",
+            "user-agent": "node"
+          },
+          "body": "{\"From\":\"OneUptime <notifications@oneuptime.test>\",\"To\":\"jane@acme.test\",\"Subject\":\"Image only\",\"HtmlBody\":\"<img src=\\\"cid:only@oneuptime\\\">\",\"Attachments\":[{\"Name\":\"only.png\",\"Content\":\"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=\",\"ContentType\":\"image/png\",\"ContentID\":\"cid:only@oneuptime\"}]}"
+        }
+      ],
+      "messageId": "b7bc2f4a-e38e-4336-af7d-e6c392c2f817"
+    },
+    {
+      "name": "multiline_subject_and_name",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "One\r\nUptime",
+        "to": "jane@acme.test",
+        "subject": "Line one\nline two",
+        "html": "<p>x</p>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.postmarkapp.com/email",
+          "headers": {
+            "accept": "application/json",
+            "content-type": "application/json",
+            "x-postmark-server-token": "fixture-postmark-token",
+            "user-agent": "node"
+          },
+          "body": "{\"From\":\"One  Uptime <notifications@oneuptime.test>\",\"To\":\"jane@acme.test\",\"Subject\":\"Line one line two\",\"HtmlBody\":\"<p>x</p>\",\"TextBody\":\"x\"}"
+        }
+      ],
+      "messageId": "b7bc2f4a-e38e-4336-af7d-e6c392c2f817"
+    },
+    {
+      "name": "empty_subject",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "",
+        "to": "jane@acme.test",
+        "subject": "",
+        "html": "<p>No subject</p>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.postmarkapp.com/email",
+          "headers": {
+            "accept": "application/json",
+            "content-type": "application/json",
+            "x-postmark-server-token": "fixture-postmark-token",
+            "user-agent": "node"
+          },
+          "body": "{\"From\":\"notifications@oneuptime.test\",\"To\":\"jane@acme.test\",\"Subject\":\"\",\"HtmlBody\":\"<p>No subject</p>\",\"TextBody\":\"No subject\"}"
+        }
+      ],
+      "messageId": "b7bc2f4a-e38e-4336-af7d-e6c392c2f817"
+    },
+    {
+      "name": "specials_in_names",
+      "input": {
+        "fromEmail": "ops@oneuptime.test",
+        "fromName": "Acme, Inc. \"Ops\" \\ Team",
+        "to": "jane@acme.test",
+        "subject": "Say \"hello\" to the (new) dashboard: a=b; c<d>",
+        "html": "<p>Quotes</p>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.postmarkapp.com/email",
+          "headers": {
+            "accept": "application/json",
+            "content-type": "application/json",
+            "x-postmark-server-token": "fixture-postmark-token",
+            "user-agent": "node"
+          },
+          "body": "{\"From\":\"\\\"Acme, Inc. \\\\\\\"Ops\\\\\\\" \\\\\\\\ Team\\\" <ops@oneuptime.test>\",\"To\":\"jane@acme.test\",\"Subject\":\"Say \\\"hello\\\" to the (new) dashboard: a=b; c<d>\",\"HtmlBody\":\"<p>Quotes</p>\",\"TextBody\":\"Quotes\"}"
+        }
+      ],
+      "messageId": "b7bc2f4a-e38e-4336-af7d-e6c392c2f817"
+    },
+    {
+      "name": "long_ascii_subject",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "OneUptime Notifications for the Production Environment of Acme",
+        "to": "jane@acme.test",
+        "subject": "Monitor checkout-api-eu-west-1 checkout-api-eu-west-1 checkout-api-eu-west-1 checkout-api-eu-west-1 checkout-api-eu-west-1 checkout-api-eu-west-1 checkout-api-eu-west-1 checkout-api-eu-west-1 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx is degraded",
+        "html": "<p>Long subject</p>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.postmarkapp.com/email",
+          "headers": {
+            "accept": "application/json",
+            "content-type": "application/json",
+            "x-postmark-server-token": "fixture-postmark-token",
+            "user-agent": "node"
+          },
+          "body": "{\"From\":\"OneUptime Notifications for the Production Environment of Acme <notifications@oneuptime.test>\",\"To\":\"jane@acme.test\",\"Subject\":\"Monitor checkout-api-eu-west-1 checkout-api-eu-west-1 checkout-api-eu-west-1 checkout-api-eu-west-1 checkout-api-eu-west-1 checkout-api-eu-west-1 checkout-api-eu-west-1 checkout-api-eu-west-1 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx is degraded\",\"HtmlBody\":\"<p>Long subject</p>\",\"TextBody\":\"Long subject\"}"
+        }
+      ],
+      "messageId": "b7bc2f4a-e38e-4336-af7d-e6c392c2f817"
+    },
+    {
+      "name": "controls",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "Ops\tTeam",
+        "to": "jane@acme.test",
+        "subject": "Alert\u0001 now\tplease",
+        "html": "<p>Controls</p>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.postmarkapp.com/email",
+          "headers": {
+            "accept": "application/json",
+            "content-type": "application/json",
+            "x-postmark-server-token": "fixture-postmark-token",
+            "user-agent": "node"
+          },
+          "body": "{\"From\":\"\\\"Ops\\tTeam\\\" <notifications@oneuptime.test>\",\"To\":\"jane@acme.test\",\"Subject\":\"Alert\\u0001 now\\tplease\",\"HtmlBody\":\"<p>Controls</p>\",\"TextBody\":\"Controls\"}"
+        }
+      ],
+      "messageId": "b7bc2f4a-e38e-4336-af7d-e6c392c2f817"
+    },
+    {
+      "name": "quoted_and_literal_addresses",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "OneUptime",
+        "to": "\"jane@doe\"@acme.test",
+        "cc": [
+          "ops@[127.0.0.1]",
+          "OPS@[127.0.0.1]",
+          "\"x\\\"y\"@acme.test"
+        ],
+        "replyTo": "\"help@desk\"@acme.test",
+        "subject": "Addresses",
+        "html": "<p>Addresses</p>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.postmarkapp.com/email",
+          "headers": {
+            "accept": "application/json",
+            "content-type": "application/json",
+            "x-postmark-server-token": "fixture-postmark-token",
+            "user-agent": "node"
+          },
+          "body": "{\"From\":\"OneUptime <notifications@oneuptime.test>\",\"To\":\"\\\"jane@doe\\\"@acme.test\",\"Cc\":\"ops@[127.0.0.1],\\\"x\\\\\\\"y\\\"@acme.test\",\"ReplyTo\":\"\\\"help@desk\\\"@acme.test\",\"Subject\":\"Addresses\",\"HtmlBody\":\"<p>Addresses</p>\",\"TextBody\":\"Addresses\"}"
+        }
+      ],
+      "messageId": "b7bc2f4a-e38e-4336-af7d-e6c392c2f817"
+    },
+    {
+      "name": "long_unicode",
+      "input": {
+        "fromEmail": "alerts@oneuptime.test",
+        "fromName": "Служба поддержки клиентов и мониторинга инцидентов компании",
+        "to": "ivan@acme.test",
+        "subject": "Инцидент решён: платёжный шлюз платёжный шлюз платёжный шлюз платёжный шлюз платёжный шлюз платёжный шлюз 🎉🎉🎉 ✅",
+        "html": "<p>Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. </p>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.postmarkapp.com/email",
+          "headers": {
+            "accept": "application/json",
+            "content-type": "application/json",
+            "x-postmark-server-token": "fixture-postmark-token",
+            "user-agent": "node"
+          },
+          "body": "{\"From\":\"Служба поддержки клиентов и мониторинга инцидентов компании <alerts@oneuptime.test>\",\"To\":\"ivan@acme.test\",\"Subject\":\"Инцидент решён: платёжный шлюз платёжный шлюз платёжный шлюз платёжный шлюз платёжный шлюз платёжный шлюз 🎉🎉🎉 ✅\",\"HtmlBody\":\"<p>Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. </p>\",\"TextBody\":\"Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён. Инцидент решён.\"}"
+        }
+      ],
+      "messageId": "b7bc2f4a-e38e-4336-af7d-e6c392c2f817"
+    },
+    {
+      "name": "emoji",
+      "input": {
+        "fromEmail": "alerts@oneuptime.test",
+        "fromName": "🚨🚨 On-call 🚨🚨",
+        "to": "jane@acme.test",
+        "subject": "🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥",
+        "html": "<p>🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥</p>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.postmarkapp.com/email",
+          "headers": {
+            "accept": "application/json",
+            "content-type": "application/json",
+            "x-postmark-server-token": "fixture-postmark-token",
+            "user-agent": "node"
+          },
+          "body": "{\"From\":\"🚨🚨 On-call 🚨🚨 <alerts@oneuptime.test>\",\"To\":\"jane@acme.test\",\"Subject\":\"🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥\",\"HtmlBody\":\"<p>🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥</p>\",\"TextBody\":\"🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥\"}"
+        }
+      ],
+      "messageId": "b7bc2f4a-e38e-4336-af7d-e6c392c2f817"
+    },
+    {
+      "name": "html_edges",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "OneUptime",
+        "to": "jane@acme.test",
+        "subject": "Edges",
+        "html": "<p>.leading dot</p>\n.\n<p>trailing space </p>\r\n<p>lone\rcr</p>\t<p>a=b c=d café</p>\n<p>yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy</p>\n<p>zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz </p>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.postmarkapp.com/email",
+          "headers": {
+            "accept": "application/json",
+            "content-type": "application/json",
+            "x-postmark-server-token": "fixture-postmark-token",
+            "user-agent": "node"
+          },
+          "body": "{\"From\":\"OneUptime <notifications@oneuptime.test>\",\"To\":\"jane@acme.test\",\"Subject\":\"Edges\",\"HtmlBody\":\"<p>.leading dot</p>\\n.\\n<p>trailing space </p>\\r\\n<p>lone\\rcr</p>\\t<p>a=b c=d café</p>\\n<p>yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy</p>\\n<p>zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz </p>\",\"TextBody\":\".leading dot\\n\\n.\\n\\ntrailing space\\n\\nlone cr\\n\\na=b c=d café\\n\\nyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\\n\\nzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\"}"
+        }
+      ],
+      "messageId": "b7bc2f4a-e38e-4336-af7d-e6c392c2f817"
+    },
+    {
+      "name": "file_names",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "OneUptime",
+        "to": "finance@acme.test",
+        "subject": "Files",
+        "html": "<p>Files</p>",
+        "attachments": [
+          {
+            "fileName": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.pdf",
+            "mimeType": "application/pdf",
+            "contentBase64": "MQ=="
+          },
+          {
+            "fileName": "Bericht für die Geschäftsführung über den Monat Dezember 2026.pdf",
+            "mimeType": "application/pdf",
+            "contentBase64": "Mg=="
+          },
+          {
+            "fileName": "say \"hi\".txt",
+            "mimeType": "text/plain",
+            "contentBase64": "aGkK"
+          },
+          {
+            "fileName": "semi;colon.json",
+            "mimeType": "application/json; charset=utf-8",
+            "contentBase64": "e30="
+          },
+          {
+            "fileName": "-dash.png",
+            "mimeType": "IMAGE/PNG",
+            "contentBase64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+          },
+          {
+            "fileName": "'quoted'",
+            "mimeType": "application/octet-stream",
+            "contentBase64": "cQ=="
+          },
+          {
+            "fileName": "Отчёт.txt",
+            "mimeType": "text/plain",
+            "contentBase64": "0L7RgtGH0ZHRgg=="
+          },
+          {
+            "fileName": "big.bin",
+            "mimeType": "application/octet-stream",
+            "contentBase64": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH"
+          }
+        ]
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.postmarkapp.com/email",
+          "headers": {
+            "accept": "application/json",
+            "content-type": "application/json",
+            "x-postmark-server-token": "fixture-postmark-token",
+            "user-agent": "node"
+          },
+          "body": "{\"From\":\"OneUptime <notifications@oneuptime.test>\",\"To\":\"finance@acme.test\",\"Subject\":\"Files\",\"HtmlBody\":\"<p>Files</p>\",\"TextBody\":\"Files\",\"Attachments\":[{\"Name\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.pdf\",\"Content\":\"MQ==\",\"ContentType\":\"application/pdf\"},{\"Name\":\"Bericht für die Geschäftsführung über den Monat Dezember 2026.pdf\",\"Content\":\"Mg==\",\"ContentType\":\"application/pdf\"},{\"Name\":\"say \\\"hi\\\".txt\",\"Content\":\"aGkK\",\"ContentType\":\"text/plain\"},{\"Name\":\"semi;colon.json\",\"Content\":\"e30=\",\"ContentType\":\"application/json; charset=utf-8\"},{\"Name\":\"-dash.png\",\"Content\":\"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=\",\"ContentType\":\"IMAGE/PNG\"},{\"Name\":\"'quoted'\",\"Content\":\"cQ==\",\"ContentType\":\"application/octet-stream\"},{\"Name\":\"Отчёт.txt\",\"Content\":\"0L7RgtGH0ZHRgg==\",\"ContentType\":\"text/plain\"},{\"Name\":\"big.bin\",\"Content\":\"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\",\"ContentType\":\"application/octet-stream\"}]}"
+        }
+      ],
+      "messageId": "b7bc2f4a-e38e-4336-af7d-e6c392c2f817"
+    },
+    {
+      "name": "many_images",
+      "input": {
+        "fromEmail": "notifications@oneuptime.test",
+        "fromName": "OneUptime",
+        "to": "jane@acme.test",
+        "subject": "Images",
+        "html": "<p>One</p><img src=\"cid:img+1@oneuptime\"><p>Two</p><img src=\"cid:chart.2@oneuptime\"><img src=\"cid:three@oneuptime\">",
+        "inlineImages": [
+          {
+            "contentId": "img+1@oneuptime",
+            "fileName": "image 1.png",
+            "mimeType": "image/png",
+            "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+          },
+          {
+            "contentId": "chart.2@oneuptime",
+            "fileName": "Diagramm ü.gif",
+            "mimeType": "image/gif",
+            "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+          },
+          {
+            "contentId": "three@oneuptime",
+            "fileName": "three.jpeg",
+            "mimeType": "image/jpeg",
+            "base64": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH"
+          }
+        ]
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "url": "https://api.postmarkapp.com/email",
+          "headers": {
+            "accept": "application/json",
+            "content-type": "application/json",
+            "x-postmark-server-token": "fixture-postmark-token",
+            "user-agent": "node"
+          },
+          "body": "{\"From\":\"OneUptime <notifications@oneuptime.test>\",\"To\":\"jane@acme.test\",\"Subject\":\"Images\",\"HtmlBody\":\"<p>One</p><img src=\\\"cid:img+1@oneuptime\\\"><p>Two</p><img src=\\\"cid:chart.2@oneuptime\\\"><img src=\\\"cid:three@oneuptime\\\">\",\"TextBody\":\"One\\n\\nTwo\",\"Attachments\":[{\"Name\":\"image 1.png\",\"Content\":\"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=\",\"ContentType\":\"image/png\",\"ContentID\":\"cid:img+1@oneuptime\"},{\"Name\":\"Diagramm ü.gif\",\"Content\":\"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=\",\"ContentType\":\"image/gif\",\"ContentID\":\"cid:chart.2@oneuptime\"},{\"Name\":\"three.jpeg\",\"Content\":\"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\",\"ContentType\":\"image/jpeg\",\"ContentID\":\"cid:three@oneuptime\"}]}"
+        }
+      ],
+      "messageId": "b7bc2f4a-e38e-4336-af7d-e6c392c2f817"
+    }
+  ]
+}

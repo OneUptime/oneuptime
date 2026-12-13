@@ -21,7 +21,7 @@ use ou_notifications::email::{
     AmazonSesTransport, EmailError, EmailFileAttachment, EmailMessage, EmailTemplateEngine,
     HttpMailApi, InlineImageRefusal, MailTransport, MailgunTransport, MicrosoftGraphTransport,
     PostmarkTransport, ResendTransport, SendGridTransport, SmtpAuth, SmtpOAuthConfig,
-    SmtpOAuthGrant, SmtpOAuthService, SmtpTimeouts, SmtpTlsMode, SmtpTransport,
+    SmtpOAuthGrant, SmtpOAuthService, SmtpRetries, SmtpTimeouts, SmtpTlsMode, SmtpTransport,
 };
 use serde_json::{json, Value};
 use sha2::Sha256;
@@ -40,6 +40,7 @@ const TINY_PNG_B64: &str =
 fn sample_message(html: &str) -> EmailMessage {
     EmailMessage {
         to: "alice@example.com".to_owned(),
+        cc: Vec::new(),
         from_email: "alerts@oneuptime.local".to_owned(),
         from_name: Some("OneUptime Alerts".to_owned()),
         reply_to: Some("support@oneuptime.local".to_owned()),
@@ -472,7 +473,8 @@ async fn http_mail_api_retries_and_secret_scrubbing() -> TestResult {
             HeaderMap::new(),
             b"{}".to_vec(),
             &["re_secret_123"],
-            |status, _hdrs, body| {
+            |answer| {
+                let (status, body) = (answer.status, answer.body);
                 if status.is_success() {
                     Ok(body.to_owned())
                 } else {
@@ -505,7 +507,8 @@ async fn all_six_http_mail_transports_against_local_mock_servers() -> TestResult
                     .and_then(|v| v.to_str().ok())
                     .is_some_and(|s| s.starts_with("AWS4-HMAC-SHA256 "));
                 let parsed: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-                if has_sig && parsed.get("Content").and_then(|c| c.get("Raw")).is_some() {
+                // Node sends SES v2 the Simple content, its parts as JSON.
+                if has_sig && parsed.get("Content").and_then(|c| c.get("Simple")).is_some() {
                     (StatusCode::OK, Json(json!({ "MessageId": "ses-msg-1" })))
                 } else {
                     (StatusCode::BAD_REQUEST, Json(json!({ "message": "bad sig" })))
@@ -662,6 +665,7 @@ async fn all_six_http_mail_transports_against_local_mock_servers() -> TestResult
     // 2. Microsoft Graph
     let graph = MicrosoftGraphTransport {
         access_token: "graph-tok".to_owned(),
+        oauth: None,
         base_url: base.clone(),
         api: HttpMailApi::new(Duration::from_secs(5)),
     };
@@ -672,6 +676,7 @@ async fn all_six_http_mail_transports_against_local_mock_servers() -> TestResult
     let mg = MailgunTransport {
         api_key: "mg-secret".to_owned(),
         domain: "mg.example.com".to_owned(),
+        region: ou_notifications::email::MailgunRegion::Us,
         base_url: base.clone(),
         api: HttpMailApi::new(Duration::from_secs(5)),
     };
@@ -715,6 +720,7 @@ async fn all_six_http_mail_transports_against_local_mock_servers() -> TestResult
     let sg = SendGridTransport {
         api_key: "sg-key".to_owned(),
         base_url: base.clone(),
+        is_project_config: false,
         api: HttpMailApi::new(Duration::from_secs(5)),
     };
     let r_sg = sg.send_mail(&msg).await?;
@@ -723,6 +729,7 @@ async fn all_six_http_mail_transports_against_local_mock_servers() -> TestResult
     let sg_bad = SendGridTransport {
         api_key: "wrong-key".to_owned(),
         base_url: base,
+        is_project_config: false,
         api: HttpMailApi::new(Duration::from_secs(5)),
     };
     let err_sg = sg_bad.send_mail(&msg).await;
@@ -879,6 +886,10 @@ async fn smtp_transport_plain_xoauth2_and_image_refusal_fallback() -> TestResult
         ehlo_domain: "oneuptime.local".to_owned(),
         oauth_service: None,
         timeouts: SmtpTimeouts::default(),
+        retries: SmtpRetries {
+            attempts: 1,
+            base_delay: Duration::ZERO,
+        },
     };
     let img_html = format!("<p>Hi</p><img src=\"data:image/png;base64,{TINY_PNG_B64}\">");
     let res = send_even_without_images(&smtp_plain, &sample_message(&img_html), &[]).await?;
@@ -897,6 +908,10 @@ async fn smtp_transport_plain_xoauth2_and_image_refusal_fallback() -> TestResult
         ehlo_domain: "oneuptime.local".to_owned(),
         oauth_service: Some(oauth_svc),
         timeouts: SmtpTimeouts::default(),
+        retries: SmtpRetries {
+            attempts: 1,
+            base_delay: Duration::ZERO,
+        },
     };
     let _res2 = smtp_oauth
         .send_mail(&sample_message("<p>OAuth</p>"))

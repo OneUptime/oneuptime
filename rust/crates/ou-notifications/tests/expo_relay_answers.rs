@@ -6,9 +6,11 @@
 mod support;
 
 use ou_notifications::{
-    ExpoPushClient, ExpoPushTarget, ExpoRelayOutcome, MessagingError, PushDeliveryLevel,
+    ExpoPlatform, ExpoPushClient, ExpoPushTarget, ExpoRelayOutcome, MessagingError,
+    PushDeliveryLevel,
 };
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use support::{Answer, FakeServer};
 
 async fn relay_answering(
@@ -32,6 +34,9 @@ async fn relay_answering_with(
             level: PushDeliveryLevel::Critical,
             sound_name: None,
             volume: None,
+            platform: ExpoPlatform::Android,
+            category_id: None,
+            data: BTreeMap::new(),
         }])
         .await)
 }

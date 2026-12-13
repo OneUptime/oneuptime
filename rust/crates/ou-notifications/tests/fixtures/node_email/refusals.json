@@ -1,0 +1,2206 @@
+{
+  "amazon_ses": [
+    {
+      "answer": {
+        "status": 403,
+        "statusText": "Forbidden",
+        "headers": {},
+        "body": "{\"__type\":\"com.amazon.coral#UnrecognizedClientException\",\"message\":\"The security token included in the request is invalid.\"}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "Amazon SES does not recognize the access key (HTTP 403 UnrecognizedClientException). Check the Access Key ID, and that the key is active in IAM. Amazon SES said: UnrecognizedClientException: The security token included in the request is invalid.",
+        "statusCode": 403,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 403,
+        "statusText": "Forbidden",
+        "headers": {
+          "x-amzn-errortype": "SignatureDoesNotMatch:http://internal.amazon.com/coral/"
+        },
+        "body": "{\"message\":\"Signature mismatch fixture-secret-access-key\"}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "Amazon SES did not accept the request's signature (HTTP 403 SignatureDoesNotMatch). Check that the Secret Access Key belongs to the Access Key ID, and that this server's clock is right. Amazon SES said: SignatureDoesNotMatch: Signature mismatch [redacted]",
+        "statusCode": 403,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 403,
+        "statusText": "Forbidden",
+        "headers": {},
+        "body": "{\"code\":\"AccessDeniedException\",\"Message\":\"User is not authorized to perform ses:SendEmail\"}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "The access key may not send with Amazon SES (HTTP 403 AccessDeniedException). Allow ses:SendEmail on the sender's identity in the IAM user's or role's policy. Amazon SES said: AccessDeniedException: User is not authorized to perform ses:SendEmail",
+        "statusCode": 403,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 400,
+        "statusText": "Bad Request",
+        "headers": {},
+        "body": "{\"Code\":\"ExpiredTokenException\",\"message\":\"The security token included in the request is expired\"}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "The access key has expired (HTTP 400 ExpiredTokenException). Use a long-lived IAM access key. Amazon SES said: ExpiredTokenException: The security token included in the request is expired",
+        "statusCode": 400,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 400,
+        "statusText": "Bad Request",
+        "headers": {
+          "x-amzn-errortype": "MessageRejected"
+        },
+        "body": "{\"message\":\"Email address is not verified. The following identities failed the check in region EU-WEST-1: Jane@Acme.test\"}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "Amazon SES has not verified the recipient jane@acme.test in eu-west-1 (HTTP 400 MessageRejected). While the account is in the SES sandbox, it sends only to verified addresses: verify this one, or request production access. Amazon SES said: MessageRejected: Email address is not verified. The following identities failed the check in region EU-WEST-1: Jane@Acme.test",
+        "statusCode": 400,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 400,
+        "statusText": "Bad Request",
+        "headers": {
+          "x-amzn-errortype": "MessageRejected"
+        },
+        "body": "{\"message\":\"Email address is not verified. The following identities failed the check in region EU-WEST-1: notifications@oneuptime.test, jane@acme.test\"}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "Amazon SES needs a verified identity in eu-west-1 for notifications@oneuptime.test (HTTP 400 MessageRejected). Verify the address or its domain in that Region; while the account is in the SES sandbox, verify each recipient too, or request production access. Amazon SES said: MessageRejected: Email address is not verified. The following identities failed the check in region EU-WEST-1: notifications@oneuptime.test, jane@acme.test",
+        "statusCode": 400,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 400,
+        "statusText": "Bad Request",
+        "headers": {},
+        "body": "{\"__type\":\"MailFromDomainNotVerifiedException\",\"message\":\"mail from\"}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "The custom MAIL FROM domain of notifications@oneuptime.test is not verified in Amazon SES (HTTP 400 MailFromDomainNotVerifiedException). Amazon SES said: MailFromDomainNotVerifiedException: mail from",
+        "statusCode": 400,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 400,
+        "statusText": "Bad Request",
+        "headers": {},
+        "body": "{\"__type\":\"AccountSuspendedException\",\"message\":\"suspended\"}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "Amazon SES has suspended sending for this AWS account (HTTP 400 AccountSuspendedException). Amazon SES said: AccountSuspendedException: suspended",
+        "statusCode": 400,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 400,
+        "statusText": "Bad Request",
+        "headers": {},
+        "body": "{\"__type\":\"SendingPausedException\",\"message\":\"paused\"}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "Sending is paused for this AWS account or its configuration set in Amazon SES (HTTP 400 SendingPausedException). Amazon SES said: SendingPausedException: paused",
+        "statusCode": 400,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 400,
+        "statusText": "Bad Request",
+        "headers": {},
+        "body": "{\"__type\":\"LimitExceededException\",\"message\":\"Daily message quota exceeded.\"}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "This AWS account has sent all the email its Amazon SES quota allows today (HTTP 400 LimitExceededException). Amazon SES said: LimitExceededException: Daily message quota exceeded.",
+        "statusCode": 400,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 429,
+        "statusText": "Too Many Requests",
+        "headers": {
+          "retry-after": "2"
+        },
+        "body": "{\"__type\":\"TooManyRequestsException\",\"message\":\"Maximum sending rate exceeded.\"}"
+      },
+      "withImage": false,
+      "attempts": 4,
+      "error": {
+        "message": "Amazon SES is limiting how fast this AWS account sends (HTTP 429 TooManyRequestsException). Amazon SES said: TooManyRequestsException: Maximum sending rate exceeded.",
+        "statusCode": 429,
+        "isRetryable": true,
+        "retryAfterSeconds": 2,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 400,
+        "statusText": "Bad Request",
+        "headers": {},
+        "body": "{\"__type\":\"ThrottlingException\",\"errorMessage\":\"Rate exceeded\"}"
+      },
+      "withImage": false,
+      "attempts": 4,
+      "error": {
+        "message": "Amazon SES is limiting how fast this AWS account sends (HTTP 400 ThrottlingException). Amazon SES said: ThrottlingException: Rate exceeded",
+        "statusCode": 400,
+        "isRetryable": true,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 413,
+        "statusText": "Payload Too Large",
+        "headers": {},
+        "body": ""
+      },
+      "withImage": true,
+      "attempts": 1,
+      "error": {
+        "message": "Amazon SES would not take an email this large (HTTP 413).",
+        "statusCode": 413,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": true
+      }
+    },
+    {
+      "answer": {
+        "status": 400,
+        "statusText": "Bad Request",
+        "headers": {
+          "x-amzn-errortype": "MessageRejected:x"
+        },
+        "body": "{\"message\":\"Message length exceeds 10485760 bytes\"}"
+      },
+      "withImage": true,
+      "attempts": 1,
+      "error": {
+        "message": "Amazon SES rejected the email (HTTP 400 MessageRejected). Amazon SES said: MessageRejected: Message length exceeds 10485760 bytes",
+        "statusCode": 400,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": true
+      }
+    },
+    {
+      "answer": {
+        "status": 400,
+        "statusText": "Bad Request",
+        "headers": {},
+        "body": "{\"__type\":\"RequestEntityTooLargeException\"}"
+      },
+      "withImage": true,
+      "attempts": 1,
+      "error": {
+        "message": "Amazon SES would not take an email this large (HTTP 400 RequestEntityTooLargeException). Amazon SES said: RequestEntityTooLargeException",
+        "statusCode": 400,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": true
+      }
+    },
+    {
+      "answer": {
+        "status": 500,
+        "statusText": "Internal Server Error",
+        "headers": {},
+        "body": "Internal Server Error"
+      },
+      "withImage": false,
+      "attempts": 4,
+      "error": {
+        "message": "Amazon SES did not send the email (HTTP 500). Amazon SES said: Internal Server Error",
+        "statusCode": 500,
+        "isRetryable": true,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 400,
+        "statusText": "Bad Request",
+        "headers": {},
+        "body": "{}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "Amazon SES did not send the email (HTTP 400).",
+        "statusCode": 400,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 400,
+        "statusText": "Bad Request",
+        "headers": {},
+        "body": "{\"message\":\"   \"}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "Amazon SES did not send the email (HTTP 400).",
+        "statusCode": 400,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 404,
+        "statusText": "Not Found",
+        "headers": {},
+        "body": "<html>not found</html>"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "Amazon SES did not send the email (HTTP 404). Amazon SES said: <html>not found</html>",
+        "statusCode": 404,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 400,
+        "statusText": "Bad Request",
+        "headers": {},
+        "body": "0"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "Amazon SES did not send the email (HTTP 400). Amazon SES said: 0",
+        "statusCode": 400,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 400,
+        "statusText": "Bad Request",
+        "headers": {},
+        "body": "7"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "Amazon SES did not send the email (HTTP 400).",
+        "statusCode": 400,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 400,
+        "statusText": "Bad Request",
+        "headers": {},
+        "body": "\"\""
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "Amazon SES did not send the email (HTTP 400). Amazon SES said: \"\"",
+        "statusCode": 400,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 400,
+        "statusText": "Bad Request",
+        "headers": {},
+        "body": "\"words\""
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "Amazon SES did not send the email (HTTP 400).",
+        "statusCode": 400,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 400,
+        "statusText": "Bad Request",
+        "headers": {},
+        "body": "[]"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "Amazon SES did not send the email (HTTP 400).",
+        "statusCode": 400,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 400,
+        "statusText": "Bad Request",
+        "headers": {},
+        "body": "true"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "Amazon SES did not send the email (HTTP 400).",
+        "statusCode": 400,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 400,
+        "statusText": "Bad Request",
+        "headers": {},
+        "body": "null"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "Amazon SES did not send the email (HTTP 400). Amazon SES said: null",
+        "statusCode": 400,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 400,
+        "statusText": "Bad Request",
+        "headers": {},
+        "body": "{\"message\":null,\"Message\":\"second key\"}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "Amazon SES did not send the email (HTTP 400). Amazon SES said: second key",
+        "statusCode": 400,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 400,
+        "statusText": "Bad Request",
+        "headers": {
+          "x-amzn-errortype": "MessageRejected"
+        },
+        "body": "{\"message\":\"Email address is not verified. The following identities failed the check in regionEU: jane@acme.test\"}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "Amazon SES needs a verified identity in eu-west-1 for notifications@oneuptime.test (HTTP 400 MessageRejected). Verify the address or its domain in that Region; while the account is in the SES sandbox, verify each recipient too, or request production access. Amazon SES said: MessageRejected: Email address is not verified. The following identities failed the check in regionEU: jane@acme.test",
+        "statusCode": 400,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 400,
+        "statusText": "Bad Request",
+        "headers": {
+          "x-amzn-errortype": "MessageRejected"
+        },
+        "body": "{\"message\":\"Email address is not verified. The following identities failed the check in region EU-WEST-1 jane@acme.test\"}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "Amazon SES needs a verified identity in eu-west-1 for notifications@oneuptime.test (HTTP 400 MessageRejected). Verify the address or its domain in that Region; while the account is in the SES sandbox, verify each recipient too, or request production access. Amazon SES said: MessageRejected: Email address is not verified. The following identities failed the check in region EU-WEST-1 jane@acme.test",
+        "statusCode": 400,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 400,
+        "statusText": "Bad Request",
+        "headers": {
+          "x-amzn-errortype": "MessageRejected"
+        },
+        "body": "{\"message\":\"Email address is not verified. The following identities failed the check in region EU-WEST-1: <JANE@acme.test>, (ops@acme.test.), @x, y@, a@b\\nnext@acme.test\"}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "Amazon SES has not verified the recipient jane@acme.test, ops@acme.test, a@b in eu-west-1 (HTTP 400 MessageRejected). While the account is in the SES sandbox, it sends only to verified addresses: verify this one, or request production access. Amazon SES said: MessageRejected: Email address is not verified. The following identities failed the check in region EU-WEST-1: <JANE@acme.test>, (ops@acme.test.), @x, y@, a@b next@acme.test",
+        "statusCode": 400,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    }
+  ],
+  "microsoft_graph": [
+    {
+      "answer": {
+        "status": 401,
+        "statusText": "Unauthorized",
+        "headers": {},
+        "body": "{\"error\":{\"code\":\"InvalidAuthenticationToken\",\"message\":\"Access token is empty.\"}}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "Microsoft Graph rejected the OAuth token (401 Unauthorized). Verify the Tenant ID in the Token URL, Client ID, and Client Secret. Graph said: InvalidAuthenticationToken Access token is empty.",
+        "statusCode": null,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 403,
+        "statusText": "Forbidden",
+        "headers": {},
+        "body": "{\"error\":{\"code\":\"ErrorAccessDenied\",\"message\":\"Access is denied.\"}}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "Microsoft Graph denied the send (403 Forbidden). Most common cause: the Azure AD app does not have the Mail.Send Application permission, or admin consent has not been granted. Graph said: ErrorAccessDenied Access is denied.",
+        "statusCode": null,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 404,
+        "statusText": "Not Found",
+        "headers": {},
+        "body": "{\"error\":{\"code\":\"ErrorInvalidUser\",\"message\":\"The requested user is invalid.\"}}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "Microsoft Graph could not find the sender mailbox (404). Verify From Email is a licensed Exchange Online mailbox in your tenant. Graph said: ErrorInvalidUser The requested user is invalid.",
+        "statusCode": null,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 400,
+        "statusText": "Bad Request",
+        "headers": {},
+        "body": "{\"error\":{\"code\":\"ErrorInvalidRecipients\",\"message\":\"At least one recipient is not valid.\"}}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "Microsoft Graph sendMail failed with HTTP 400. ErrorInvalidRecipients At least one recipient is not valid.",
+        "statusCode": null,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 413,
+        "statusText": "Payload Too Large",
+        "headers": {},
+        "body": ""
+      },
+      "withImage": true,
+      "attempts": 1,
+      "error": {
+        "message": "Microsoft Graph sendMail failed with HTTP 413. ",
+        "statusCode": null,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": true
+      }
+    },
+    {
+      "answer": {
+        "status": 400,
+        "statusText": "Bad Request",
+        "headers": {},
+        "body": "{\"error\":{\"code\":\"ErrorMessageSizeExceeded\",\"message\":\"too big\"}}"
+      },
+      "withImage": true,
+      "attempts": 1,
+      "error": {
+        "message": "Microsoft Graph sendMail failed with HTTP 400. ErrorMessageSizeExceeded too big",
+        "statusCode": null,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": true
+      }
+    },
+    {
+      "answer": {
+        "status": 400,
+        "statusText": "Bad Request",
+        "headers": {},
+        "body": "{\"error\":{\"code\":\"ErrorInvalidRecipients\",\"message\":\"bad\"}}"
+      },
+      "withImage": true,
+      "attempts": 1,
+      "error": {
+        "message": "Microsoft Graph sendMail failed with HTTP 400. ErrorInvalidRecipients bad",
+        "statusCode": null,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 429,
+        "statusText": "Too Many Requests",
+        "headers": {
+          "retry-after": "1"
+        },
+        "body": "{\"error\":{\"code\":\"ApplicationThrottled\",\"message\":\"Too many requests\"}}"
+      },
+      "withImage": false,
+      "attempts": 4,
+      "error": {
+        "message": "Microsoft Graph rate-limited the request (429). OneUptime limits concurrent sends per mailbox and retries with the Retry-After delay, but Graph is still throttling this mailbox. Reduce send volume or contact Microsoft to raise quota. Graph said: ApplicationThrottled Too many requests",
+        "statusCode": null,
+        "isRetryable": true,
+        "retryAfterSeconds": 1,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 503,
+        "statusText": "Service Unavailable",
+        "headers": {},
+        "body": "Service Unavailable"
+      },
+      "withImage": false,
+      "attempts": 4,
+      "error": {
+        "message": "Microsoft Graph sendMail failed with HTTP 503. Service Unavailable",
+        "statusCode": null,
+        "isRetryable": true,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 400,
+        "statusText": "Bad Request",
+        "headers": {},
+        "body": "not json"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "Microsoft Graph sendMail failed with HTTP 400. not json",
+        "statusCode": null,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 400,
+        "statusText": "Bad Request",
+        "headers": {},
+        "body": "{\"error\":{}}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "Microsoft Graph sendMail failed with HTTP 400. {\"error\":{}}",
+        "statusCode": null,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 400,
+        "statusText": "Bad Request",
+        "headers": {},
+        "body": "{\"error\":{\"message\":\"only a message\"}}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "Microsoft Graph sendMail failed with HTTP 400. only a message",
+        "statusCode": null,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    }
+  ],
+  "mailgun": [
+    {
+      "answer": {
+        "status": 401,
+        "statusText": "Unauthorized",
+        "headers": {},
+        "body": "Forbidden"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "Mailgun did not accept the API key (HTTP 401). Check the Mailgun API Key; a sending key works only for its own domain. Mailgun said: Forbidden",
+        "statusCode": 401,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 400,
+        "statusText": "Bad Request",
+        "headers": {},
+        "body": "{\"message\":\"'from' parameter is not a valid address. please check documentation\"}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "Mailgun refused the email (HTTP 400). Mailgun said: 'from' parameter is not a valid address. please check documentation",
+        "statusCode": 400,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 404,
+        "statusText": "Not Found",
+        "headers": {},
+        "body": "{\"message\":\"Domain not found: mg.acme.test\"}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "Mailgun has no domain mg.acme.test in its EU region (HTTP 404). Check the Mailgun Domain, and set the Mailgun Region to US if the domain was made there. Mailgun said: Domain not found: mg.acme.test",
+        "statusCode": 404,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 403,
+        "statusText": "Forbidden",
+        "headers": {},
+        "body": "{\"message\":\"Domain mg.acme.test is not allowed to send: Free accounts are for test purposes only.\"}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "Mailgun would not let this key send from mg.acme.test (HTTP 403). Use the account's API key, or a sending key made for this domain. Mailgun said: Domain mg.acme.test is not allowed to send: Free accounts are for test purposes only.",
+        "statusCode": 403,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 413,
+        "statusText": "Payload Too Large",
+        "headers": {},
+        "body": ""
+      },
+      "withImage": true,
+      "attempts": 1,
+      "error": {
+        "message": "Mailgun would not take an email this large (HTTP 413).",
+        "statusCode": 413,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": true
+      }
+    },
+    {
+      "answer": {
+        "status": 400,
+        "statusText": "Bad Request",
+        "headers": {},
+        "body": "{\"message\":\"Message too large: size exceeds the limit\"}"
+      },
+      "withImage": true,
+      "attempts": 1,
+      "error": {
+        "message": "Mailgun refused the email (HTTP 400). Mailgun said: Message too large: size exceeds the limit",
+        "statusCode": 400,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": true
+      }
+    },
+    {
+      "answer": {
+        "status": 400,
+        "statusText": "Bad Request",
+        "headers": {},
+        "body": "{\"message\":\"to parameter is missing\"}"
+      },
+      "withImage": true,
+      "attempts": 1,
+      "error": {
+        "message": "Mailgun refused the email (HTTP 400). Mailgun said: to parameter is missing",
+        "statusCode": 400,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 429,
+        "statusText": "Too Many Requests",
+        "headers": {
+          "x-ratelimit-reset": "1765620247000"
+        },
+        "body": "{\"message\":\"rate limited\"}"
+      },
+      "withImage": false,
+      "attempts": 4,
+      "error": {
+        "message": "Mailgun is limiting how fast this account sends (HTTP 429). Mailgun said: rate limited",
+        "statusCode": 429,
+        "isRetryable": true,
+        "retryAfterSeconds": 0,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 429,
+        "statusText": "Too Many Requests",
+        "headers": {
+          "retry-after": "3"
+        },
+        "body": "{\"message\":\"slow down\"}"
+      },
+      "withImage": false,
+      "attempts": 4,
+      "error": {
+        "message": "Mailgun is limiting how fast this account sends (HTTP 429). Mailgun said: slow down",
+        "statusCode": 429,
+        "isRetryable": true,
+        "retryAfterSeconds": 3,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 500,
+        "statusText": "Internal Server Error",
+        "headers": {},
+        "body": "Internal error"
+      },
+      "withImage": false,
+      "attempts": 4,
+      "error": {
+        "message": "Mailgun did not send the email (HTTP 500). Mailgun said: Internal error",
+        "statusCode": 500,
+        "isRetryable": true,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 400,
+        "statusText": "Bad Request",
+        "headers": {},
+        "body": "{}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "Mailgun refused the email (HTTP 400). Mailgun said: {}",
+        "statusCode": 400,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 400,
+        "statusText": "Bad Request",
+        "headers": {},
+        "body": "{\"message\":\"Sandbox subdomains are for test purposes only. Please add your own domain or add the address to authorized recipients in Account Settings.\"}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "mg.acme.test is a Mailgun sandbox domain, which sends only to its authorized recipients (HTTP 400). Add the recipient under the domain's authorized recipients, or send from a domain of your own. Mailgun said: Sandbox subdomains are for test purposes only. Please add your own domain or add the address to authorized recipients in Account Settings.",
+        "statusCode": 400,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 429,
+        "statusText": "Too Many Requests",
+        "headers": {
+          "x-ratelimit-reset": "0"
+        },
+        "body": "{\"message\":\"zero\"}"
+      },
+      "withImage": false,
+      "attempts": 4,
+      "error": {
+        "message": "Mailgun is limiting how fast this account sends (HTTP 429). Mailgun said: zero",
+        "statusCode": 429,
+        "isRetryable": true,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 429,
+        "statusText": "Too Many Requests",
+        "headers": {
+          "x-ratelimit-reset": "-5"
+        },
+        "body": "{\"message\":\"negative\"}"
+      },
+      "withImage": false,
+      "attempts": 4,
+      "error": {
+        "message": "Mailgun is limiting how fast this account sends (HTTP 429). Mailgun said: negative",
+        "statusCode": 429,
+        "isRetryable": true,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 429,
+        "statusText": "Too Many Requests",
+        "headers": {
+          "x-ratelimit-reset": "soon"
+        },
+        "body": "{\"message\":\"words\"}"
+      },
+      "withImage": false,
+      "attempts": 4,
+      "error": {
+        "message": "Mailgun is limiting how fast this account sends (HTTP 429). Mailgun said: words",
+        "statusCode": 429,
+        "isRetryable": true,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 429,
+        "statusText": "Too Many Requests",
+        "headers": {
+          "x-ratelimit-reset": "1765620247"
+        },
+        "body": "{\"message\":\"seconds\"}"
+      },
+      "withImage": false,
+      "attempts": 4,
+      "error": {
+        "message": "Mailgun is limiting how fast this account sends (HTTP 429). Mailgun said: seconds",
+        "statusCode": 429,
+        "isRetryable": true,
+        "retryAfterSeconds": 0,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 502,
+        "statusText": "Bad Gateway",
+        "headers": {},
+        "body": "  bad gateway  "
+      },
+      "withImage": false,
+      "attempts": 4,
+      "error": {
+        "message": "Mailgun did not send the email (HTTP 502). Mailgun said: bad gateway",
+        "statusCode": 502,
+        "isRetryable": true,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    }
+  ],
+  "postmark": [
+    {
+      "answer": {
+        "status": 401,
+        "statusText": "Unauthorized",
+        "headers": {},
+        "body": "{\"ErrorCode\":10,\"Message\":\"Bad or missing API token.\"}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "Postmark did not accept the server API token (HTTP 401, ErrorCode 10). Copy the token from the server's API Tokens tab in Postmark; an account token does not send. Postmark said: Bad or missing API token.",
+        "statusCode": 401,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 422,
+        "statusText": "Unprocessable Entity",
+        "headers": {},
+        "body": "{\"ErrorCode\":300,\"Message\":\"Invalid email request; attachment too large\"}"
+      },
+      "withImage": true,
+      "attempts": 1,
+      "error": {
+        "message": "Postmark refused the email (HTTP 422, ErrorCode 300). Postmark said: Invalid email request; attachment too large",
+        "statusCode": 422,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": true
+      }
+    },
+    {
+      "answer": {
+        "status": 422,
+        "statusText": "Unprocessable Entity",
+        "headers": {},
+        "body": "{\"ErrorCode\":300,\"Message\":\"Invalid email request\"}"
+      },
+      "withImage": true,
+      "attempts": 1,
+      "error": {
+        "message": "Postmark refused the email (HTTP 422, ErrorCode 300). Postmark said: Invalid email request",
+        "statusCode": 422,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 422,
+        "statusText": "Unprocessable Entity",
+        "headers": {},
+        "body": "{\"ErrorCode\":406,\"Message\":\"You tried to send to recipient(s) that have been marked as inactive.\"}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "Postmark will not send to jane@acme.test: it is marked inactive after a hard bounce or a spam complaint (HTTP 422, ErrorCode 406). Reactivate it in Postmark's Suppressions if it should get email again. Postmark said: You tried to send to recipient(s) that have been marked as inactive.",
+        "statusCode": 422,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 422,
+        "statusText": "Unprocessable Entity",
+        "headers": {},
+        "body": "{\"ErrorCode\":400,\"Message\":\"The 'From' address you supplied is not a Sender Signature on your account.\"}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "notifications@oneuptime.test is not a confirmed sender signature in Postmark (HTTP 422, ErrorCode 400). Add and confirm it under Sender Signatures, or verify its domain. Postmark said: The 'From' address you supplied is not a Sender Signature on your account.",
+        "statusCode": 422,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 422,
+        "statusText": "Unprocessable Entity",
+        "headers": {},
+        "body": "{\"ErrorCode\":412,\"Message\":\"Account is pending approval.\"}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "The Postmark account is waiting for approval, and until then sends only to addresses at the From Email's own domain (HTTP 422, ErrorCode 412). Postmark said: Account is pending approval.",
+        "statusCode": 422,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 422,
+        "statusText": "Unprocessable Entity",
+        "headers": {},
+        "body": "{\"ErrorCode\":411,\"Message\":\"Attachment limit\"}"
+      },
+      "withImage": true,
+      "attempts": 1,
+      "error": {
+        "message": "Postmark did not send the email (HTTP 422, ErrorCode 411). Postmark said: Attachment limit",
+        "statusCode": 422,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": true
+      }
+    },
+    {
+      "answer": {
+        "status": 413,
+        "statusText": "Payload Too Large",
+        "headers": {},
+        "body": ""
+      },
+      "withImage": true,
+      "attempts": 1,
+      "error": {
+        "message": "Postmark would not take an email this large (HTTP 413).",
+        "statusCode": 413,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": true
+      }
+    },
+    {
+      "answer": {
+        "status": 429,
+        "statusText": "Too Many Requests",
+        "headers": {
+          "retry-after": "1"
+        },
+        "body": "{\"ErrorCode\":429,\"Message\":\"Rate limit exceeded\"}"
+      },
+      "withImage": false,
+      "attempts": 4,
+      "error": {
+        "message": "Postmark is limiting how fast this server sends (HTTP 429, ErrorCode 429). Postmark said: Rate limit exceeded",
+        "statusCode": 429,
+        "isRetryable": true,
+        "retryAfterSeconds": 1,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 500,
+        "statusText": "Internal Server Error",
+        "headers": {},
+        "body": "oops"
+      },
+      "withImage": false,
+      "attempts": 4,
+      "error": {
+        "message": "Postmark did not send the email (HTTP 500). Postmark said: oops",
+        "statusCode": 500,
+        "isRetryable": true,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 200,
+        "statusText": "OK",
+        "headers": {},
+        "body": "{\"ErrorCode\":300,\"Message\":\"Invalid email request\"}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "Postmark refused the email (HTTP 200, ErrorCode 300). Postmark said: Invalid email request",
+        "statusCode": 200,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 422,
+        "statusText": "Unprocessable Entity",
+        "headers": {
+          "x-pm-errorcode": "405"
+        },
+        "body": "not json"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "Postmark did not send the email (HTTP 422). Postmark said: not json",
+        "statusCode": 422,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 422,
+        "statusText": "Unprocessable Entity",
+        "headers": {},
+        "body": "{\"ErrorCode\":\"x\",\"Message\":5}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "Postmark did not send the email (HTTP 422).",
+        "statusCode": 422,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 422,
+        "statusText": "Unprocessable Entity",
+        "headers": {
+          "x-pm-apierrorcode": "405"
+        },
+        "body": "not json"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "Postmark did not send the email (HTTP 422, ErrorCode 405). Postmark said: not json",
+        "statusCode": 422,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 422,
+        "statusText": "Unprocessable Entity",
+        "headers": {
+          "x-pm-apierrorcode": "  "
+        },
+        "body": "blank code"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "Postmark did not send the email (HTTP 422). Postmark said: blank code",
+        "statusCode": 422,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 422,
+        "statusText": "Unprocessable Entity",
+        "headers": {
+          "x-pm-apierrorcode": "abc"
+        },
+        "body": "word code"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "Postmark did not send the email (HTTP 422). Postmark said: word code",
+        "statusCode": 422,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 422,
+        "statusText": "Unprocessable Entity",
+        "headers": {
+          "x-pm-apierrorcode": "1e3"
+        },
+        "body": "exponent code"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "Postmark did not send the email (HTTP 422, ErrorCode 1000). Postmark said: exponent code",
+        "statusCode": 422,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 422,
+        "statusText": "Unprocessable Entity",
+        "headers": {
+          "x-pm-apierrorcode": "Infinity"
+        },
+        "body": "endless code"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "Postmark did not send the email (HTTP 422). Postmark said: endless code",
+        "statusCode": 422,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 422,
+        "statusText": "Unprocessable Entity",
+        "headers": {},
+        "body": "{\"ErrorCode\":300.5,\"Message\":\"half\"}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "Postmark did not send the email (HTTP 422, ErrorCode 300.5). Postmark said: half",
+        "statusCode": 422,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 422,
+        "statusText": "Unprocessable Entity",
+        "headers": {},
+        "body": "{\"ErrorCode\":1e+21,\"Message\":\"huge\"}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "Postmark did not send the email (HTTP 422, ErrorCode 1e+21). Postmark said: huge",
+        "statusCode": 422,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 422,
+        "statusText": "Unprocessable Entity",
+        "headers": {},
+        "body": "{\"ErrorCode\":1e-7,\"Message\":\"tiny\"}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "Postmark did not send the email (HTTP 422, ErrorCode 1e-7). Postmark said: tiny",
+        "statusCode": 422,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 422,
+        "statusText": "Unprocessable Entity",
+        "headers": {},
+        "body": "{\"ErrorCode\":0.001,\"Message\":\"small\"}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "Postmark did not send the email (HTTP 422, ErrorCode 0.001). Postmark said: small",
+        "statusCode": 422,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 422,
+        "statusText": "Unprocessable Entity",
+        "headers": {},
+        "body": "{\"ErrorCode\":1.5e-7,\"Message\":\"tinier\"}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "Postmark did not send the email (HTTP 422, ErrorCode 1.5e-7). Postmark said: tinier",
+        "statusCode": 422,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 422,
+        "statusText": "Unprocessable Entity",
+        "headers": {},
+        "body": "{\"ErrorCode\":1.23e+22,\"Message\":\"huger\"}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "Postmark did not send the email (HTTP 422, ErrorCode 1.23e+22). Postmark said: huger",
+        "statusCode": 422,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 422,
+        "statusText": "Unprocessable Entity",
+        "headers": {},
+        "body": "{\"ErrorCode\":-300,\"Message\":\"negative\"}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "Postmark did not send the email (HTTP 422, ErrorCode -300). Postmark said: negative",
+        "statusCode": 422,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 422,
+        "statusText": "Unprocessable Entity",
+        "headers": {},
+        "body": "{\"ErrorCode\":0.3333333333333333,\"Message\":\"third\"}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "Postmark did not send the email (HTTP 422, ErrorCode 0.3333333333333333). Postmark said: third",
+        "statusCode": 422,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 422,
+        "statusText": "Unprocessable Entity",
+        "headers": {},
+        "body": "{\"ErrorCode\":413,\"Message\":\"Not allowed to send\"}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "The Postmark account is not approved to send yet (HTTP 422, ErrorCode 413). Postmark said: Not allowed to send",
+        "statusCode": 422,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 422,
+        "statusText": "Unprocessable Entity",
+        "headers": {},
+        "body": "{\"ErrorCode\":1235,\"Message\":\"No stream\"}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "The Postmark server has no default transactional stream to send on (HTTP 422, ErrorCode 1235). Postmark said: No stream",
+        "statusCode": 422,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 422,
+        "statusText": "Unprocessable Entity",
+        "headers": {},
+        "body": "{\"ErrorCode\":10,\"Message\":\"token\"}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "Postmark did not accept the server API token (HTTP 422, ErrorCode 10). Copy the token from the server's API Tokens tab in Postmark; an account token does not send. Postmark said: token",
+        "statusCode": 422,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 422,
+        "statusText": "Unprocessable Entity",
+        "headers": {},
+        "body": "0"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "Postmark did not send the email (HTTP 422). Postmark said: 0",
+        "statusCode": 422,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 422,
+        "statusText": "Unprocessable Entity",
+        "headers": {},
+        "body": "7"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "Postmark did not send the email (HTTP 422).",
+        "statusCode": 422,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    }
+  ],
+  "resend": [
+    {
+      "answer": {
+        "status": 401,
+        "statusText": "Unauthorized",
+        "headers": {},
+        "body": "{\"name\":\"missing_api_key\",\"message\":\"Missing API key in the authorization header.\"}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "Resend did not accept the API key (HTTP 401 missing_api_key). Check the Resend API Key. Resend said: missing_api_key: Missing API key in the authorization header.",
+        "statusCode": 401,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 403,
+        "statusText": "Forbidden",
+        "headers": {},
+        "body": "{\"name\":\"invalid_api_key\",\"message\":\"API key is invalid\"}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "Resend did not accept the API key (HTTP 403 invalid_api_key). Check the Resend API Key. Resend said: invalid_api_key: API key is invalid",
+        "statusCode": 403,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 403,
+        "statusText": "Forbidden",
+        "headers": {},
+        "body": "{\"name\":\"validation_error\",\"message\":\"The oneuptime.test domain is not verified.\"}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "oneuptime.test is not a verified domain in Resend (HTTP 403 validation_error). Add and verify it under Domains, then send from an address at it. Resend said: validation_error: The oneuptime.test domain is not verified.",
+        "statusCode": 403,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 422,
+        "statusText": "Unprocessable Entity",
+        "headers": {},
+        "body": "{\"name\":\"validation_error\",\"message\":\"Invalid `to` field.\"}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "Resend refused the email (HTTP 422 validation_error). Resend said: validation_error: Invalid `to` field.",
+        "statusCode": 422,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 422,
+        "statusText": "Unprocessable Entity",
+        "headers": {},
+        "body": "{\"name\":\"invalid_attachment\",\"message\":\"Attachment is invalid\"}"
+      },
+      "withImage": true,
+      "attempts": 1,
+      "error": {
+        "message": "Resend refused the email (HTTP 422 invalid_attachment). Resend said: invalid_attachment: Attachment is invalid",
+        "statusCode": 422,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": true
+      }
+    },
+    {
+      "answer": {
+        "status": 422,
+        "statusText": "Unprocessable Entity",
+        "headers": {},
+        "body": "{\"name\":\"validation_error\",\"message\":\"Attachment size exceeds\"}"
+      },
+      "withImage": true,
+      "attempts": 1,
+      "error": {
+        "message": "Resend refused the email (HTTP 422 validation_error). Resend said: validation_error: Attachment size exceeds",
+        "statusCode": 422,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": true
+      }
+    },
+    {
+      "answer": {
+        "status": 429,
+        "statusText": "Too Many Requests",
+        "headers": {
+          "retry-after": "1"
+        },
+        "body": "{\"name\":\"rate_limit_exceeded\",\"message\":\"Too many requests.\"}"
+      },
+      "withImage": false,
+      "attempts": 4,
+      "error": {
+        "message": "Resend is limiting how fast this account sends (HTTP 429 rate_limit_exceeded). Resend said: rate_limit_exceeded: Too many requests.",
+        "statusCode": 429,
+        "isRetryable": true,
+        "retryAfterSeconds": 1,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 429,
+        "statusText": "Too Many Requests",
+        "headers": {},
+        "body": "{\"name\":\"daily_quota_exceeded\",\"message\":\"You have reached your daily email sending quota.\"}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "The Resend account has sent all the email its plan allows for now (HTTP 429 daily_quota_exceeded). Resend said: daily_quota_exceeded: You have reached your daily email sending quota.",
+        "statusCode": 429,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 429,
+        "statusText": "Too Many Requests",
+        "headers": {},
+        "body": "{\"name\":\"monthly_quota_exceeded\",\"message\":\"monthly\"}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "The Resend account has sent all the email its plan allows for now (HTTP 429 monthly_quota_exceeded). Resend said: monthly_quota_exceeded: monthly",
+        "statusCode": 429,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 409,
+        "statusText": "Conflict",
+        "headers": {},
+        "body": "{\"name\":\"concurrent_idempotent_requests\",\"message\":\"Same idempotency key used concurrently.\"}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "Resend did not send the email (HTTP 409 concurrent_idempotent_requests). Resend said: concurrent_idempotent_requests: Same idempotency key used concurrently.",
+        "statusCode": 409,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 409,
+        "statusText": "Conflict",
+        "headers": {},
+        "body": "{\"name\":\"invalid_idempotent_request\",\"message\":\"Same idempotency key, different payload.\"}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "Resend did not send the email (HTTP 409 invalid_idempotent_request). Resend said: invalid_idempotent_request: Same idempotency key, different payload.",
+        "statusCode": 409,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 413,
+        "statusText": "Payload Too Large",
+        "headers": {},
+        "body": ""
+      },
+      "withImage": true,
+      "attempts": 1,
+      "error": {
+        "message": "Resend would not take an email this large (HTTP 413).",
+        "statusCode": 413,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": true
+      }
+    },
+    {
+      "answer": {
+        "status": 500,
+        "statusText": "Internal Server Error",
+        "headers": {},
+        "body": "{\"name\":\"application_error\",\"message\":\"An unexpected error occurred.\"}"
+      },
+      "withImage": false,
+      "attempts": 4,
+      "error": {
+        "message": "Resend did not send the email (HTTP 500 application_error). Resend said: application_error: An unexpected error occurred.",
+        "statusCode": 500,
+        "isRetryable": true,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 400,
+        "statusText": "Bad Request",
+        "headers": {},
+        "body": "not json"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "Resend refused the email (HTTP 400). Resend said: not json",
+        "statusCode": 400,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 403,
+        "statusText": "Forbidden",
+        "headers": {},
+        "body": "{\"name\":\"validation_error\",\"message\":\"You can only send testing emails to your own email address (jane@acme.test).\"}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "Resend's test domain sends only to the account's own address (HTTP 403 validation_error). Verify a domain of your own in Resend and send from an address at it. Resend said: validation_error: You can only send testing emails to your own email address (jane@acme.test).",
+        "statusCode": 403,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 401,
+        "statusText": "Unauthorized",
+        "headers": {},
+        "body": "{\"name\":\"restricted_api_key\",\"message\":\"This API key is restricted to only send emails\"}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "Resend did not accept the API key (HTTP 401 restricted_api_key). Check the Resend API Key. Resend said: restricted_api_key: This API key is restricted to only send emails",
+        "statusCode": 401,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 403,
+        "statusText": "Forbidden",
+        "headers": {},
+        "body": "{\"name\":\"suspended_api_key\",\"message\":\"suspended\"}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "The Resend API key may not send email (HTTP 403 suspended_api_key). Use a key with sending access. Resend said: suspended_api_key: suspended",
+        "statusCode": 403,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 403,
+        "statusText": "Forbidden",
+        "headers": {},
+        "body": "{\"message\":\"This api key cannot send\"}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "The Resend API key may not send email (HTTP 403). Use a key with sending access. Resend said: This api key cannot send",
+        "statusCode": 403,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 422,
+        "statusText": "Unprocessable Entity",
+        "headers": {},
+        "body": "{\"name\":\"  \",\"message\":\"  \"}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "Resend refused the email (HTTP 422).",
+        "statusCode": 422,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 422,
+        "statusText": "Unprocessable Entity",
+        "headers": {},
+        "body": "0"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "Resend refused the email (HTTP 422). Resend said: 0",
+        "statusCode": 422,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    }
+  ],
+  "sendgrid": [
+    {
+      "answer": {
+        "status": 401,
+        "statusText": "Unauthorized",
+        "headers": {},
+        "body": "{\"errors\":[{\"message\":\"The provided authorization grant is invalid, expired, or revoked\",\"field\":null,\"help\":null}]}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "SendGrid did not accept the API key (HTTP 401 Unauthorized). Check the SendGrid API Key in this project's SMTP config, under Project Settings > Notifications > Notification Channels. SendGrid said: The provided authorization grant is invalid, expired, or revoked",
+        "statusCode": 401,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 403,
+        "statusText": "Forbidden",
+        "headers": {},
+        "body": "{\"errors\":[{\"message\":\"The from address does not match a verified Sender Identity.\",\"field\":\"from\",\"help\":null}]}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "SendGrid would not send this email (HTTP 403 Forbidden). The API key needs the Mail Send permission, and the From Email must be a sender verified in SendGrid. SendGrid said: The from address does not match a verified Sender Identity. (from)",
+        "statusCode": 403,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 400,
+        "statusText": "Bad Request",
+        "headers": {},
+        "body": "{\"errors\":[{\"message\":\"Does not contain a valid address.\",\"field\":\"personalizations.0.to\",\"help\":null},{\"message\":\"Does not contain a valid address.\",\"field\":\"personalizations.1.to\",\"help\":null},{\"message\":\"Does not contain a valid address.\",\"field\":\"personalizations.2.to\",\"help\":null},{\"message\":\"Does not contain a valid address.\",\"field\":\"personalizations.3.to\",\"help\":null},{\"message\":\"Does not contain a valid address.\",\"field\":\"personalizations.4.to\",\"help\":null},{\"message\":\"Does not contain a valid address.\",\"field\":\"personalizations.5.to\",\"help\":null},{\"message\":\"Does not contain a valid address.\",\"field\":\"personalizations.6.to\",\"help\":null},{\"message\":\"Does not contain a valid address.\",\"field\":\"personalizations.7.to\",\"help\":null},{\"message\":\"Does not contain a valid address.\",\"field\":\"personalizations.8.to\",\"help\":null},{\"message\":\"Does not contain a valid address.\",\"field\":\"personalizations.9.to\",\"help\":null},{\"message\":\"Does not contain a valid address.\",\"field\":\"personalizations.10.to\",\"help\":null},{\"message\":\"Does not contain a valid address.\",\"field\":\"personalizations.11.to\",\"help\":null},{\"message\":\"Does not contain a valid address.\",\"field\":\"personalizations.12.to\",\"help\":null},{\"message\":\"Does not contain a valid address.\",\"field\":\"personalizations.13.to\",\"help\":null},{\"message\":\"Does not contain a valid address.\",\"field\":\"personalizations.14.to\",\"help\":null},{\"message\":\"Does not contain a valid address.\",\"field\":\"personalizations.15.to\",\"help\":null},{\"message\":\"Does not contain a valid address.\",\"field\":\"personalizations.16.to\",\"help\":null},{\"message\":\"Does not contain a valid address.\",\"field\":\"personalizations.17.to\",\"help\":null},{\"message\":\"Does not contain a valid address.\",\"field\":\"personalizations.18.to\",\"help\":null},{\"message\":\"Does not contain a valid address.\",\"field\":\"personalizations.19.to\",\"help\":null},{\"message\":\"The attachment content is too large.\",\"field\":\"attachments.0.content\",\"help\":null}]}"
+      },
+      "withImage": true,
+      "attempts": 1,
+      "error": {
+        "message": "SendGrid did not accept the email (HTTP 400 Bad Request). SendGrid said: Does not contain a valid address. (personalizations.0.to, personalizations.1.to, personalizations.2.to and 17 more) The attachment content is too large. (attachments.0.content)",
+        "statusCode": 400,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": true
+      }
+    },
+    {
+      "answer": {
+        "status": 400,
+        "statusText": "Bad Request",
+        "headers": {},
+        "body": "{\"errors\":[{\"message\":\"Invalid type.\",\"field\":\"content.0.value\"},{\"message\":\"Invalid type.\",\"field\":\"content.1.value\"}]}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "SendGrid did not accept the email (HTTP 400 Bad Request). SendGrid said: Invalid type. (content.0.value, content.1.value)",
+        "statusCode": 400,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 413,
+        "statusText": "Payload Too Large",
+        "headers": {},
+        "body": ""
+      },
+      "withImage": true,
+      "attempts": 1,
+      "error": {
+        "message": "SendGrid did not accept the email (HTTP 413 Payload Too Large).",
+        "statusCode": 413,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": true
+      }
+    },
+    {
+      "answer": {
+        "status": 429,
+        "statusText": "Too Many Requests",
+        "headers": {
+          "retry-after": "1"
+        },
+        "body": "{\"errors\":[{\"message\":\"too many requests\"}]}"
+      },
+      "withImage": false,
+      "attempts": 4,
+      "error": {
+        "message": "SendGrid is limiting how many emails this account sends (HTTP 429 Too Many Requests). SendGrid said: too many requests",
+        "statusCode": 429,
+        "isRetryable": true,
+        "retryAfterSeconds": 1,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 500,
+        "statusText": "Internal Server Error",
+        "headers": {},
+        "body": "oops"
+      },
+      "withImage": false,
+      "attempts": 4,
+      "error": {
+        "message": "SendGrid did not accept the email (HTTP 500 Internal Server Error).",
+        "statusCode": 500,
+        "isRetryable": true,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 400,
+        "statusText": "Bad Request",
+        "headers": {},
+        "body": "not json"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "SendGrid did not accept the email (HTTP 400 Bad Request).",
+        "statusCode": 400,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 401,
+        "statusText": "Unauthorized",
+        "headers": {},
+        "body": "{\"errors\":[]}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "SendGrid did not accept the API key (HTTP 401 Unauthorized). Check the SendGrid API Key in this project's SMTP config, under Project Settings > Notifications > Notification Channels.",
+        "statusCode": 401,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 413,
+        "statusText": "Request Entity Too Large",
+        "headers": {},
+        "body": ""
+      },
+      "withImage": true,
+      "attempts": 1,
+      "error": {
+        "message": "SendGrid did not accept the email (HTTP 413 Request Entity Too Large).",
+        "statusCode": 413,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": true
+      }
+    },
+    {
+      "answer": {
+        "status": 500,
+        "statusText": "",
+        "headers": {},
+        "body": ""
+      },
+      "withImage": false,
+      "attempts": 4,
+      "error": {
+        "message": "SendGrid did not accept the email (HTTP 500).",
+        "statusCode": 500,
+        "isRetryable": true,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 599,
+        "statusText": "unknown",
+        "headers": {},
+        "body": ""
+      },
+      "withImage": false,
+      "attempts": 4,
+      "error": {
+        "message": "SendGrid did not accept the email (HTTP 599 unknown).",
+        "statusCode": 599,
+        "isRetryable": true,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 400,
+        "statusText": "Bad Request",
+        "headers": {},
+        "body": "{\"errors\":[{\"field\":\"from\"},{\"message\":\"  \",\"field\":\"to\"},{\"message\":\"Bad.\",\"field\":\"  \"},{\"message\":\"Bad.\",\"field\":\"subject\"},{\"message\":\"Bad.\",\"field\":\"subject\"},{\"message\":5}]}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "SendGrid did not accept the email (HTTP 400 Bad Request). SendGrid said: Bad. (subject)",
+        "statusCode": 400,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    }
+  ],
+  "sendgrid_server": [
+    {
+      "answer": {
+        "status": 401,
+        "statusText": "Unauthorized",
+        "headers": {},
+        "body": "{\"errors\":[{\"message\":\"bad key\",\"field\":null}]}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "SendGrid did not accept the API key (HTTP 401 Unauthorized). Check the SendGrid API Key in the Admin Dashboard, under Settings > Emails. SendGrid said: bad key",
+        "statusCode": 401,
+        "isRetryable": false,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 429,
+        "statusText": "Too Many Requests",
+        "headers": {},
+        "body": "{\"errors\":[{\"message\":\"too many requests\"}]}"
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "SendGrid is limiting how many emails this account sends (HTTP 429 Too Many Requests). SendGrid said: too many requests",
+        "statusCode": 429,
+        "isRetryable": true,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    },
+    {
+      "answer": {
+        "status": 500,
+        "statusText": "Internal Server Error",
+        "headers": {},
+        "body": ""
+      },
+      "withImage": false,
+      "attempts": 1,
+      "error": {
+        "message": "SendGrid did not accept the email (HTTP 500 Internal Server Error).",
+        "statusCode": 500,
+        "isRetryable": true,
+        "retryAfterSeconds": null,
+        "refusedInlineImages": false
+      }
+    }
+  ]
+}

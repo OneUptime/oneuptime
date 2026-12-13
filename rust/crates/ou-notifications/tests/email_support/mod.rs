@@ -22,6 +22,7 @@ pub const TINY_PNG_B64: &str =
 pub fn message(html: &str) -> EmailMessage {
     EmailMessage {
         to: "bob@example.com".to_owned(),
+        cc: Vec::new(),
         from_email: "alerts@oneuptime.local".to_owned(),
         from_name: Some("Alerts".to_owned()),
         reply_to: None,
@@ -38,6 +39,22 @@ pub fn message(html: &str) -> EmailMessage {
 /// HTML carrying one inline `data:` image, which the sender attaches by CID.
 pub fn html_with_image() -> String {
     format!("<p>Graph</p><img src=\"data:image/png;base64,{TINY_PNG_B64}\" alt=\"Latency\">")
+}
+
+/// An email as a provider is handed it once its inline image is attached: the
+/// HTML names the image by CID, and the image goes with it.
+pub fn message_with_inline_image() -> EmailMessage {
+    let mut email = message("<p>Graph</p><img src=\"cid:image-1@oneuptime\" alt=\"Latency\">");
+    email
+        .inline_images
+        .push(ou_markdown::email::EmailInlineImage {
+            content_id: "image-1@oneuptime".to_owned(),
+            file_name: "image-1.png".to_owned(),
+            mime_type: "image/png".to_owned(),
+            base64: TINY_PNG_B64.to_owned(),
+            byte_length: 68,
+        });
+    email
 }
 
 /// A DER length.

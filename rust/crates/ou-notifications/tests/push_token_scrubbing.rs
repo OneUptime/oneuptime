@@ -5,9 +5,11 @@
 mod support;
 
 use ou_notifications::{
-    scrub_expo_push_tokens, ExpoPushClient, ExpoPushTarget, ExpoRelayOutcome, PushDeliveryLevel,
+    scrub_expo_push_tokens, ExpoPlatform, ExpoPushClient, ExpoPushTarget, ExpoRelayOutcome,
+    PushDeliveryLevel,
 };
 use serde_json::json;
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 use support::{Answer, FakeServer};
 
@@ -91,6 +93,9 @@ async fn expos_words_name_no_token_and_its_receipt_ids_are_kept(
         level: PushDeliveryLevel::Standard,
         sound_name: None,
         volume: None,
+        platform: ExpoPlatform::Android,
+        category_id: None,
+        data: BTreeMap::new(),
     };
     let ExpoRelayOutcome::Tickets(tickets) = client.send_batch(&[target.clone(), target]).await?
     else {

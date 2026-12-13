@@ -1632,85 +1632,140 @@ pub(crate) fn js_number(text: &str) -> Option<f64> {
     trimmed.parse().ok()
 }
 
-/// Evaluate a single condition matching OneUptime's `doesConditionMatch` semantics.
+/// A record's value or a condition's, as Node's `doesConditionMatch` takes it: one
+/// text (a title, a severity's id) or a list of them (label ids). A value that is
+/// missing is `None` where one is asked for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ConditionValue {
+    /// One text.
+    Text(String),
+    /// A list of texts.
+    List(Vec<String>),
+}
+
+impl ConditionValue {
+    /// An empty list, or an empty text.
+    fn is_empty(&self) -> bool {
+        match self {
+            Self::Text(text) => text.is_empty(),
+            Self::List(list) => list.is_empty(),
+        }
+    }
+
+    fn texts(&self) -> &[String] {
+        match self {
+            Self::Text(text) => std::slice::from_ref(text),
+            Self::List(list) => list,
+        }
+    }
+}
+
+/// Whether a condition holds, as Node's `doesConditionMatch`
+/// (`NotificationRuleConditionMatch.ts`) decides: nothing holds of a missing
+/// value or against a missing condition value; two numbers compare as numbers
+/// and anything else as text; a comparison must hold for every value against
+/// every condition value (so it holds of no values at all); `Contains`,
+/// `StartsWith` and `EndsWith` for some pair; `NotEqualTo` of two lists when
+/// some value is not among the condition's, and otherwise when the two differ
+/// (a list never equals a text); `IsEmpty` of an empty list or text; `True` and
+/// `False` only of the text `true` or `false`; `ContainsAll` when each condition
+/// value is in some value.
+pub fn does_condition_value_match(
+    value: Option<&ConditionValue>,
+    condition: ConditionType,
+    filter_value: Option<&ConditionValue>,
+) -> bool {
+    let (Some(value), Some(filter_value)) = (value, filter_value) else {
+        return false;
+    };
+    let (values, filters) = (value.texts(), filter_value.texts());
+    let compare =
+        |a: &str, b: &str, by_num: fn(f64, f64) -> bool, by_text: fn(&str, &str) -> bool| match (
+            js_number(a),
+            js_number(b),
+        ) {
+            (Some(a), Some(b)) => by_num(a, b),
+            _ => by_text(a, b),
+        };
+    let every_pair = |by_num: fn(f64, f64) -> bool, by_text: fn(&str, &str) -> bool| {
+        values
+            .iter()
+            .all(|v| filters.iter().all(|f| compare(v, f, by_num, by_text)))
+    };
+    let some_pair =
+        |test: fn(&str, &str) -> bool| values.iter().any(|v| filters.iter().any(|f| test(v, f)));
+    match condition {
+        ConditionType::EqualTo => every_pair(|a, b| a == b, |a, b| a == b),
+        ConditionType::NotEqualTo => match (value, filter_value) {
+            (ConditionValue::List(list), ConditionValue::List(of)) => {
+                !list.iter().all(|v| of.contains(v))
+            }
+            (ConditionValue::Text(a), ConditionValue::Text(b)) => a != b,
+            _ => true,
+        },
+        ConditionType::GreaterThan => every_pair(|a, b| a > b, |a, b| a > b),
+        ConditionType::LessThan => every_pair(|a, b| a < b, |a, b| a < b),
+        ConditionType::GreaterThanOrEqualTo => every_pair(|a, b| a >= b, |a, b| a >= b),
+        ConditionType::LessThanOrEqualTo => every_pair(|a, b| a <= b, |a, b| a <= b),
+        ConditionType::Contains | ConditionType::ContainsAny => some_pair(|v, f| v.contains(f)),
+        ConditionType::NotContains => !some_pair(|v, f| v.contains(f)),
+        ConditionType::StartsWith => some_pair(|v, f| v.starts_with(f)),
+        ConditionType::EndsWith => some_pair(|v, f| v.ends_with(f)),
+        ConditionType::IsEmpty => value.is_empty(),
+        ConditionType::IsNotEmpty => !value.is_empty(),
+        ConditionType::True => *value == ConditionValue::Text("true".to_owned()),
+        ConditionType::False => *value == ConditionValue::Text("false".to_owned()),
+        ConditionType::ContainsAll => filters
+            .iter()
+            .all(|f| values.iter().any(|v| v.contains(f.as_str()))),
+    }
+}
+
+/// [`does_condition_value_match`] of a list of values against a list of condition
+/// values.
 pub fn does_condition_match(
     record_values: &[String],
     condition: ConditionType,
     filter_values: &[String],
 ) -> bool {
-    // Two numbers compare as numbers; anything else as text.
-    let compare_pair = |val: &str,
-                        fval: &str,
-                        by_num: fn(f64, f64) -> bool,
-                        by_str: fn(&str, &str) -> bool|
-     -> bool {
-        if let (Some(a), Some(b)) = (js_number(val), js_number(fval)) {
-            by_num(a, b)
-        } else {
-            by_str(val, fval)
-        }
-    };
+    does_condition_value_match(
+        Some(&ConditionValue::List(record_values.to_vec())),
+        condition,
+        Some(&ConditionValue::List(filter_values.to_vec())),
+    )
+}
 
-    let every_pair = |by_num: fn(f64, f64) -> bool, by_str: fn(&str, &str) -> bool| -> bool {
-        if record_values.is_empty() || filter_values.is_empty() {
-            return false;
+/// A record's value for `field` as Node's rules read it: a text field one text, a
+/// severity or state its id (missing when it has none), ids a list, and whether
+/// it is private `true` or `false`.
+fn extract_field_value(
+    ctx: &WorkspaceEventContext,
+    field: ConditionField,
+) -> Option<ConditionValue> {
+    let text = |value: &str| Some(ConditionValue::Text(value.to_owned()));
+    match field {
+        ConditionField::Title => text(&ctx.title),
+        ConditionField::Description => text(&ctx.description),
+        ConditionField::SeverityId => ctx.severity_id.as_deref().and_then(text),
+        ConditionField::StateId => ctx.state_id.as_deref().and_then(text),
+        ConditionField::LabelIds => Some(ConditionValue::List(ctx.label_ids.clone())),
+        ConditionField::MonitorIds => Some(ConditionValue::List(ctx.monitor_ids.clone())),
+        ConditionField::OnCallPolicyIds => {
+            Some(ConditionValue::List(ctx.on_call_policy_ids.clone()))
         }
-        record_values.iter().all(|v| {
-            filter_values
-                .iter()
-                .all(|fv| compare_pair(v, fv, by_num, by_str))
-        })
-    };
-
-    let some_pair = |pred: fn(&str, &str) -> bool| -> bool {
-        record_values
-            .iter()
-            .any(|v| filter_values.iter().any(|fv| pred(v, fv)))
-    };
-
-    match condition {
-        ConditionType::EqualTo => every_pair(|a, b| a == b, |a, b| a == b),
-        ConditionType::NotEqualTo => {
-            if record_values.is_empty() {
-                return true;
-            }
-            !record_values
-                .iter()
-                .all(|v| filter_values.iter().any(|fv| fv == v))
-        }
-        ConditionType::GreaterThan => every_pair(|a, b| a > b, |a, b| a > b),
-        ConditionType::LessThan => every_pair(|a, b| a < b, |a, b| a < b),
-        ConditionType::GreaterThanOrEqualTo => every_pair(|a, b| a >= b, |a, b| a >= b),
-        ConditionType::LessThanOrEqualTo => every_pair(|a, b| a <= b, |a, b| a <= b),
-        ConditionType::Contains | ConditionType::ContainsAny => some_pair(|v, fv| v.contains(fv)),
-        ConditionType::NotContains => !some_pair(|v, fv| v.contains(fv)),
-        ConditionType::ContainsAll => {
-            !filter_values.is_empty()
-                && filter_values
-                    .iter()
-                    .all(|fv| record_values.iter().any(|v| v.contains(fv)))
-        }
-        ConditionType::StartsWith => some_pair(|v, fv| v.starts_with(fv)),
-        ConditionType::EndsWith => some_pair(|v, fv| v.ends_with(fv)),
-        ConditionType::IsEmpty => {
-            record_values.is_empty() || record_values.iter().all(|v| v.is_empty())
-        }
-        ConditionType::IsNotEmpty => record_values.iter().any(|v| !v.is_empty()),
-        ConditionType::True => record_values.iter().any(|v| v == "true"),
-        ConditionType::False => record_values.iter().any(|v| v == "false"),
+        ConditionField::IsPrivate => text(if ctx.is_private { "true" } else { "false" }),
     }
 }
 
-fn extract_field_values(ctx: &WorkspaceEventContext, field: ConditionField) -> Vec<String> {
-    match field {
-        ConditionField::Title => vec![ctx.title.clone()],
-        ConditionField::Description => vec![ctx.description.clone()],
-        ConditionField::SeverityId => ctx.severity_id.iter().cloned().collect(),
-        ConditionField::StateId => ctx.state_id.iter().cloned().collect(),
-        ConditionField::LabelIds => ctx.label_ids.clone(),
-        ConditionField::MonitorIds => ctx.monitor_ids.clone(),
-        ConditionField::OnCallPolicyIds => ctx.on_call_policy_ids.clone(),
-        ConditionField::IsPrivate => vec![if ctx.is_private { "true" } else { "false" }.to_owned()],
+/// A condition's value as Node's rule editor keeps it: one text for a title or a
+/// description, a list of ids otherwise.
+fn condition_filter_value(condition: &RuleCondition) -> ConditionValue {
+    match (condition.field, condition.values.as_slice()) {
+        (ConditionField::Title | ConditionField::Description, [one]) => {
+            ConditionValue::Text(one.clone())
+        }
+        _ => ConditionValue::List(condition.values.clone()),
     }
 }
 
@@ -1742,8 +1797,11 @@ impl WorkspaceNotificationRuleEngine {
         }
 
         let eval = |cond: &RuleCondition| -> bool {
-            let actual = extract_field_values(ctx, cond.field);
-            does_condition_match(&actual, cond.condition, &cond.values)
+            does_condition_value_match(
+                extract_field_value(ctx, cond.field).as_ref(),
+                cond.condition,
+                Some(&condition_filter_value(cond)),
+            )
         };
 
         let matched = match rule.match_mode {

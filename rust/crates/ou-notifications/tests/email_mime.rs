@@ -7,7 +7,11 @@ use base64::Engine as _;
 use email_support::{message, TestResult, TINY_PNG_B64};
 use ou_markdown::email::EmailInlineImage;
 use ou_notifications::email::{build_mime_message, EmailFileAttachment};
+use ou_notifications::email_mime::{compose_mime, MimeIds, MimeMail};
 
+// Node's MailService sends no custom headers. nodemailer would write a nameless
+// one as a broken `: orphan` line; it is left out instead, and the named ones come
+// first, ahead of From, as nodemailer writes them.
 #[test]
 fn a_custom_header_without_a_name_is_left_out() {
     let mut email = message("<p>Hi</p>");
@@ -16,7 +20,7 @@ fn a_custom_header_without_a_name_is_left_out() {
         .insert(" \r\n ".to_owned(), "orphan".to_owned());
     email.headers.insert("X-Kept".to_owned(), "1".to_owned());
     let mime = build_mime_message(&email);
-    assert!(mime.contains("\r\nX-Kept: 1\r\n"));
+    assert!(mime.starts_with("X-Kept: 1\r\nFrom: "));
     assert!(!mime.contains("orphan"));
 }
 
@@ -510,13 +514,14 @@ fn an_ascii_file_name_a_receiver_could_misread_is_encoded() -> TestResult {
     Ok(())
 }
 
+// nodemailer names a part that has no file name after its place and type.
 #[test]
-fn a_part_without_a_file_name_has_no_name_parameters() -> TestResult {
+fn a_part_without_a_file_name_is_named_as_nodemailer_names_it() -> TestResult {
     assert_eq!(
         attachment_headers("")?,
         (
-            "Content-Type: application/pdf".to_owned(),
-            "Content-Disposition: attachment".to_owned()
+            "Content-Type: application/pdf; name=attachment-1.pdf".to_owned(),
+            "Content-Disposition: attachment; filename=attachment-1.pdf".to_owned()
         )
     );
     Ok(())
@@ -593,4 +598,60 @@ fn an_inline_image_is_named_as_an_attachment_is() -> TestResult {
         Some("Content-Disposition: inline;\r\n filename*0*=utf-8''Bericht%20%C3%BCber%20St%C3%B6rungen.png")
     );
     Ok(())
+}
+
+// What nodemailer 10 writes for a recipient's domain beyond ASCII: its punycode
+// (the WHATWG URL parser's, `ß` kept), or for an address that needs SMTPUTF8
+// anyway, its U-labels. Run against MailComposer for these exact addresses.
+#[test]
+fn a_domain_beyond_ascii_goes_as_nodemailer_writes_it() {
+    let cc = vec!["ops@Straße.test".to_owned()];
+    let headers = std::collections::BTreeMap::new();
+    for (to, to_header, envelope_to) in [
+        (
+            "jane@Bücher.TEST",
+            "To: jane@xn--bcher-kva.test",
+            "jane@xn--bcher-kva.test",
+        ),
+        (
+            "jürgen@bücher.test",
+            "To: jürgen@bücher.test",
+            "jürgen@bücher.test",
+        ),
+        (
+            "jane@xn--bcher-kva.test",
+            "To: jane@xn--bcher-kva.test",
+            "jane@xn--bcher-kva.test",
+        ),
+    ] {
+        let composed = compose_mime(
+            &MimeMail {
+                from_name: "Alerts",
+                from_address: "alerts@oneuptime.test",
+                to,
+                cc: &cc,
+                reply_to: None,
+                subject: "s",
+                text: "Hi",
+                html: "",
+                inline_images: &[],
+                attachments: &[],
+                headers: &headers,
+            },
+            chrono::Utc::now(),
+            &MimeIds::random(),
+        );
+        let (head, _) = composed.message.split_once("\r\n\r\n").unwrap_or_default();
+        let lines: Vec<&str> = head
+            .split("\r\n")
+            .filter(|l| l.starts_with("To:") || l.starts_with("Cc:"))
+            .collect();
+        assert_eq!(lines, [to_header, "Cc: ops@xn--strae-oqa.test"], "{to}");
+        assert_eq!(composed.envelope_from, "alerts@oneuptime.test");
+        assert_eq!(
+            composed.envelope_to,
+            [envelope_to, "ops@xn--strae-oqa.test"],
+            "{to}"
+        );
+    }
 }

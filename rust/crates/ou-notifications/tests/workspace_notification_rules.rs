@@ -3,8 +3,9 @@
 
 use chrono::{DateTime, Utc};
 use ou_notifications::rules::{
-    does_condition_match, ConditionField, ConditionType, FilterMatchMode, RestrictionTimesJson,
-    RuleCondition, RuleError, WorkspaceEventContext, WorkspaceEventKind, WorkspaceNotificationRule,
+    does_condition_match, does_condition_value_match, ConditionField, ConditionType,
+    ConditionValue, FilterMatchMode, RestrictionTimesJson, RuleCondition, RuleError,
+    WorkspaceEventContext, WorkspaceEventKind, WorkspaceNotificationRule,
     WorkspaceNotificationRuleEngine, WorkspacePlatform, WorkspaceResourceType,
 };
 use serde_json::json;
@@ -95,36 +96,69 @@ fn a_blank_value_equals_a_blank_condition_and_no_word() {
     assert!(!matches(&[""], ConditionType::EqualTo, &["a"]));
 }
 
+/// One text, as Node's rules hold a title or a severity's id.
+fn text(value: &str) -> Option<ConditionValue> {
+    Some(ConditionValue::Text(value.to_owned()))
+}
+
+/// A list of texts, as Node's rules hold label ids.
+fn list(values: &[&str]) -> Option<ConditionValue> {
+    Some(ConditionValue::List(strings(values)))
+}
+
+fn holds(
+    value: Option<ConditionValue>,
+    condition: ConditionType,
+    filter: Option<ConditionValue>,
+) -> bool {
+    does_condition_value_match(value.as_ref(), condition, filter.as_ref())
+}
+
 #[test]
-fn a_record_without_a_severity_meets_no_comparison() {
-    assert!(!matches(&[], ConditionType::EqualTo, &["sev-critical"]));
-    assert!(!matches(&[], ConditionType::GreaterThan, &["1"]));
+fn a_record_without_a_severity_meets_no_condition() {
+    // Node's doesConditionMatch holds nothing of a missing value.
+    for condition in [
+        ConditionType::EqualTo,
+        ConditionType::GreaterThan,
+        ConditionType::NotEqualTo,
+        ConditionType::IsEmpty,
+        ConditionType::IsNotEmpty,
+    ] {
+        assert!(
+            !holds(None, condition, list(&["sev-critical"])),
+            "{condition:?}"
+        );
+    }
 }
 
 #[test]
 fn not_equal_to_holds_unless_every_value_is_one_of_the_conditions() {
-    assert!(!matches(
-        &["sev-critical"],
+    assert!(!holds(
+        text("sev-critical"),
         ConditionType::NotEqualTo,
-        &["sev-critical"]
+        text("sev-critical")
     ));
-    assert!(matches(
-        &["sev-minor"],
+    assert!(holds(
+        text("sev-minor"),
         ConditionType::NotEqualTo,
-        &["sev-critical"]
+        text("sev-critical")
     ));
-    assert!(!matches(
-        &["label-a", "label-b"],
+    assert!(!holds(
+        list(&["label-a", "label-b"]),
         ConditionType::NotEqualTo,
-        &["label-a", "label-b", "label-c"]
+        list(&["label-a", "label-b", "label-c"])
     ));
-    assert!(matches(
-        &["label-a", "label-z"],
+    assert!(holds(
+        list(&["label-a", "label-z"]),
         ConditionType::NotEqualTo,
-        &["label-a", "label-b"]
+        list(&["label-a", "label-b"])
     ));
-    // A record with no severity is not equal to any severity.
-    assert!(matches(&[], ConditionType::NotEqualTo, &["sev-critical"]));
+    // A text is never equal to a list.
+    assert!(holds(
+        text("label-a"),
+        ConditionType::NotEqualTo,
+        list(&["label-a"])
+    ));
 }
 
 #[test]
@@ -243,11 +277,14 @@ fn not_contains_holds_when_no_value_holds_a_condition_value() {
 }
 
 #[test]
-fn a_value_is_empty_when_blank_or_missing() {
-    assert!(matches(&[""], ConditionType::IsEmpty, &[]));
-    assert!(matches(&[], ConditionType::IsEmpty, &[]));
-    assert!(!matches(&["Disk full"], ConditionType::IsEmpty, &[]));
-    assert!(!matches(&[""], ConditionType::IsNotEmpty, &[]));
+fn a_value_is_empty_when_blank_and_a_missing_one_is_neither() {
+    assert!(holds(text(""), ConditionType::IsEmpty, list(&[])));
+    assert!(holds(list(&[]), ConditionType::IsEmpty, list(&[])));
+    assert!(!holds(list(&[""]), ConditionType::IsEmpty, list(&[])));
+    assert!(!holds(text("Disk full"), ConditionType::IsEmpty, list(&[])));
+    assert!(!holds(text(""), ConditionType::IsNotEmpty, list(&[])));
+    assert!(!holds(None, ConditionType::IsEmpty, list(&[])));
+    assert!(!holds(None, ConditionType::IsNotEmpty, list(&[])));
 }
 
 #[test]
