@@ -1054,10 +1054,20 @@ export class Service extends ProjectReferencesService<Model> {
             logAttributes,
           );
 
-          pagingLeftHere = didOnCallRulesRun
+          const pagingLeft: JSONObject = didOnCallRulesRun
             ? PagingLeftToJob.toJSON(onCallRulesPaging)
             : PagingLeftToJob.withOnCallRulesToRun();
-          followUp.leaveToJob(EpisodeCreatedStep.Paging, pagingLeftHere);
+
+          /*
+           * Run again here, without a job, only when the on-call rules had
+           * run: otherwise the episode was never read back under its
+           * membership lock, which the job does before it works them out.
+           */
+          if (didOnCallRulesRun) {
+            pagingLeftHere = pagingLeft;
+          }
+
+          followUp.leaveToJob(EpisodeCreatedStep.Paging, pagingLeft);
         }
       })
       .then(async () => {
