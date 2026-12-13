@@ -25,7 +25,8 @@ pub use ssrf::{
     PinnedDnsResolver, SsrfError, SsrfPolicy, WEBHOOK_PRIVATE_NETWORK_HINT,
 };
 pub use tls::{
-    node_tls_config, node_tls_config_trusting, CertificateCheck, CertificateProblem, NameMismatch,
+    node_tls_config, node_tls_config_trusting, node_tls_config_with, CertificateCheck,
+    CertificateProblem, NameMismatch, TrustRoots,
 };
 pub use webhook::{
     sign_oneuptime_webhook, sign_timestamped_v1, verify_sha256_signature, verify_slack_signature,

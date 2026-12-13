@@ -363,3 +363,19 @@ async fn the_runner_follows_a_redirect_only_on_its_own_server() -> TestResult {
     assert!(client("loop")?.disconnect().await.is_err());
     Ok(())
 }
+
+#[tokio::test]
+async fn the_sign_off_waits_for_its_answer_as_nodes_does() -> TestResult {
+    // Node's sign-off waits as long as its every request does (30 s): an
+    // answer 6 s late is still taken.
+    let app = Router::new().fallback(|| async {
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        Json(json!({"status": "ok"}))
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}", listener.local_addr()?);
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    let client = RunnerIngestClient::new(&base, Uuid::new_v4(), "key")?;
+    tokio::time::timeout(Duration::from_secs(20), client.disconnect()).await??;
+    Ok(())
+}
