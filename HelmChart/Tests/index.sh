@@ -234,9 +234,18 @@ oneuptime_post() {
     echo "$status"
 }
 
+# A new install's first account becomes its admin, and only a sign-up that
+# carries the server's setup token creates it (#12837): the token the chart
+# keeps in its Secret, which helm install's notes say how to read.
+SETUP_TOKEN=$(kubectl get secret oneuptime-secrets -o jsonpath='{.data.setup-token}' | base64 -d)
+if [ -z "$SETUP_TOKEN" ]; then
+    echo "The chart's Secret oneuptime-secrets holds no setup-token."
+    exit 1
+fi
+
 echo "Signing up an account before the uninstall..."
 signup_status=$(oneuptime_post /api/identity/signup \
-    "{\"data\":{${REINSTALL_ACCOUNT},\"name\":{\"_type\":\"Name\",\"value\":\"Reinstall Check\"},\"companyName\":\"Reinstall Check\",\"companyPhoneNumber\":{\"_type\":\"Phone\",\"value\":\"+15551234567\"}}}")
+    "{\"data\":{${REINSTALL_ACCOUNT},\"name\":{\"_type\":\"Name\",\"value\":\"Reinstall Check\"},\"companyName\":\"Reinstall Check\",\"companyPhoneNumber\":{\"_type\":\"Phone\",\"value\":\"+15551234567\"}},\"miscDataProps\":{\"setupToken\":\"${SETUP_TOKEN}\"}}")
 if [ "$signup_status" != "200" ]; then
     echo "Signing up answered ${signup_status}, not 200."
     exit 1
