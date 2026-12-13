@@ -56,6 +56,25 @@ const BASE64URL: RegExp = /^[A-Za-z0-9_-]+$/;
 const ENVIRONMENT_PAIR: VapidKeyPair = VapidKeys.generateKeyPair();
 const INSTALLATION_PAIR: VapidKeyPair = VapidKeys.generateKeyPair();
 
+/*
+ * A pair whose public key has a character that base64url and standard base64
+ * write differently (- or _), so writing it in standard base64 changes it.
+ * About one generated pair in 60 has neither, in either key.
+ */
+const pairWithUrlSafeCharacters: () => VapidKeyPair = (): VapidKeyPair => {
+  for (let attempt: number = 0; attempt < 1000; attempt++) {
+    const pair: VapidKeyPair = VapidKeys.generateKeyPair();
+
+    if (/[-_]/.test(pair.publicKey)) {
+      return pair;
+    }
+  }
+
+  throw new Error("No generated public key had a - or _ in 1000 tries.");
+};
+
+const URL_SAFE_PAIR: VapidKeyPair = pairWithUrlSafeCharacters();
+
 beforeEach(() => {
   mockEnv.publicKey = undefined;
   mockEnv.privateKey = undefined;
@@ -146,10 +165,10 @@ describe("a pair VapidKeys refuses", () => {
     [
       "a key in standard base64",
       {
-        publicKey: ENVIRONMENT_PAIR.publicKey
+        publicKey: URL_SAFE_PAIR.publicKey
           .replace(/-/g, "+")
           .replace(/_/g, "/"),
-        privateKey: ENVIRONMENT_PAIR.privateKey
+        privateKey: URL_SAFE_PAIR.privateKey
           .replace(/-/g, "+")
           .replace(/_/g, "/"),
       },
