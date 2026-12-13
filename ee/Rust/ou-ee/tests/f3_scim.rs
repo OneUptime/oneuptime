@@ -17,14 +17,16 @@ use ou_ee::license::{
     InMemoryLicenseInputsLoader, LicenseInputs, LicenseProvider, TrustedLicenseKeyRing,
 };
 use ou_ee::scim::{
-    build_scim_api_router, build_scim_identity_router, evaluate_below_plan_scim, parse_scim_filter,
-    read_scim_access_token, scim_client_secret_fingerprint, sign_scim_access_token,
-    BelowPlanDecision, ScimAccessTokenClaims, ScimApiState, ScimConnectionConfig,
-    ScimConnectionType,
+    build_scim_api_router, build_scim_identity_router, evaluate_below_plan_scim,
+    member_ids_from_member_filter, parse_scim_filter, plan_scim_group_patch,
+    read_scim_access_token, scim_client_secret_fingerprint, scim_group_patch_below_plan,
+    sign_scim_access_token, BelowPlanDecision, ScimAccessTokenClaims, ScimApiState,
+    ScimConnectionConfig, ScimConnectionType, ScimGroupPatchAction, ScimUpdateBelowPlan,
+    SCIM_BULK_MAX_OPERATIONS,
 };
 use parking_lot::RwLock;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -79,6 +81,7 @@ fn state_with(
     Arc::new(ScimApiState {
         license,
         token_signing_key: signing_key(),
+        public_url: "https://oneuptime.example".to_string(),
         project_connections: RwLock::new(projects.into_iter().map(|c| (c.id, c)).collect()),
         status_page_connections: RwLock::new(status_pages.into_iter().map(|c| (c.id, c)).collect()),
         users: RwLock::new(HashMap::new()),
@@ -2005,11 +2008,13 @@ async fn scim_routes_refuse_strangers_and_answer_owners() -> TestResult {
             "{method} {uri}"
         );
     }
-    let (status, _, emptied) = send(
+    // A removal alongside an addition of someone the group lacks is refused
+    // whole (RFC 7644: a PATCH is all or nothing): no one leaves.
+    let (status, _, refused) = send(
         &identity,
         ask(
             Method::PATCH,
-            group_uri,
+            group_uri.clone(),
             json!({ "Operations": [
                 { "op": "add", "path": "members", "value": [{ "value": "u" }] },
                 { "op": "remove", "path": "members", "value": [{ "value": user["id"] }] },
@@ -2018,19 +2023,70 @@ async fn scim_routes_refuse_strangers_and_answer_owners() -> TestResult {
     )
     .await?;
     assert_eq!(
-        (status, member_ids(&emptied)),
-        (StatusCode::OK, Vec::<String>::new())
+        (status, &refused["detail"]),
+        (
+            StatusCode::PAYMENT_REQUIRED,
+            &json!("Upgrade your plan to modify SCIM groups")
+        )
+    );
+    let (_, _, kept) = send(&identity, ask(Method::GET, group_uri.clone(), json!({}))?).await?;
+    assert_eq!(member_ids(&kept), member_ids(&group));
+    // Microsoft Entra ID resends a member the group has alongside the removal
+    // of a leaver: the removal goes through, and the rename is not made.
+    let (status, _, emptied) = send(
+        &identity,
+        ask(
+            Method::PATCH,
+            group_uri,
+            json!({ "Operations": [
+                { "op": "Add", "path": "members", "value": [{ "value": user["id"] }] },
+                { "op": "Remove", "path": "members", "value": [{ "value": user["id"] }] },
+                { "op": "Replace", "path": "displayName", "value": "Renamed" },
+            ] }),
+        )?,
+    )
+    .await?;
+    assert_eq!(
+        (status, member_ids(&emptied), &emptied["displayName"]),
+        (StatusCode::OK, Vec::<String>::new(), &json!("Ops"))
     );
     let (status, _, bulk) = send(
         &identity,
         ask(
             Method::POST,
             format!("{base}/Bulk"),
-            json!({ "Operations": [{ "method": "DELETE", "path": "/Users/x" }] }),
+            json!({
+                "schemas": ["urn:ietf:params:scim:api:messages:2.0:BulkRequest"],
+                "Operations": [{ "method": " delete ", "path": "/Users/x" }],
+            }),
         )?,
     )
     .await?;
-    assert_eq!((status, &bulk["Operations"]), (StatusCode::OK, &json!([])));
+    assert_eq!(
+        (status, &bulk["detail"]),
+        (
+            StatusCode::BAD_REQUEST,
+            &json!(
+                "Operation 1: invalid method ' delete '. Must be one of: POST, PUT, PATCH, DELETE"
+            )
+        )
+    );
+    let (status, _, bulk) = send(
+        &identity,
+        ask(
+            Method::POST,
+            format!("{base}/Bulk"),
+            json!({
+                "schemas": ["urn:ietf:params:scim:api:messages:2.0:BulkRequest"],
+                "Operations": [{ "method": "DELETE", "path": "/Users/x" }],
+            }),
+        )?,
+    )
+    .await?;
+    assert_eq!(
+        (status, &bulk["Operations"][0]["status"]),
+        (StatusCode::OK, &json!("404"))
+    );
     Ok(())
 }
 
@@ -2198,5 +2254,1034 @@ async fn what_the_connection_does_not_hold_is_not_found() -> TestResult {
         .await?;
         assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
     }
+    Ok(())
+}
+
+const MEMBER_A: &str = "a0000000-0000-4000-8000-00000000000a";
+const MEMBER_B: &str = "b0000000-0000-4000-8000-00000000000b";
+const MEMBER_C: &str = "c0000000-0000-4000-8000-00000000000c";
+const PATCH_OP_SCHEMA: &str = "urn:ietf:params:scim:api:messages:2.0:PatchOp";
+const BULK_REQUEST_SCHEMA: &str = "urn:ietf:params:scim:api:messages:2.0:BulkRequest";
+
+fn ids(members: &[&str]) -> Vec<String> {
+    members.iter().map(ToString::to_string).collect()
+}
+
+/// What Node's `planScimGroupPatch` reads a group PATCH's operations as
+/// (pinned with ts-node; the first ones are Node's own tests): Microsoft
+/// Entra ID's and Okta's removals, additions, replaces and renames, with a
+/// path or with the attributes in the value, ops and paths in any case and
+/// JavaScript's white space, and everything else left alone.
+#[test]
+fn group_patch_operations_are_read_as_node_plans_them() {
+    use ScimGroupPatchAction::{AddMembers, Ignored, RemoveMembers, Rename, ReplaceMembers};
+    let (a, b, c) = (MEMBER_A, MEMBER_B, MEMBER_C);
+    let rename = |name: &str| Rename(name.to_string());
+    for (operations, expected) in [
+        (
+            json!([{ "op": "Remove", "path": "members", "value": [{ "value": a }, { "value": b }] }]),
+            vec![RemoveMembers(ids(&[a, b]))],
+        ),
+        (
+            json!([{ "op": "remove", "path": format!("members[value eq \"{a}\"]") }]),
+            vec![RemoveMembers(ids(&[a]))],
+        ),
+        (
+            json!([
+                { "op": "add", "path": "members", "value": [{ "value": a, "display": "a@acme.example" }] },
+                { "op": "Add", "path": "members", "value": [{ "value": b }] },
+            ]),
+            vec![AddMembers(ids(&[a])), AddMembers(ids(&[b]))],
+        ),
+        (
+            json!([
+                { "op": "replace", "path": "members", "value": [{ "value": c }] },
+                { "op": "Replace", "path": "displayName", "value": "Platform" },
+            ]),
+            vec![ReplaceMembers(ids(&[c])), rename("Platform")],
+        ),
+        (
+            json!([
+                { "op": "REMOVE", "path": " MEMBERS ", "value": [{ "value": a }] },
+                { "op": "replace", "path": "DisplayName", "value": "Platform" },
+            ]),
+            vec![RemoveMembers(ids(&[a])), rename("Platform")],
+        ),
+        (
+            json!([{ "op": "remove", "path": "members", "value": { "value": a } }]),
+            vec![RemoveMembers(ids(&[a]))],
+        ),
+        (
+            json!([{ "op": "remove", "path": "members", "value": [{ "display": "no id" }, { "value": "" }, { "value": format!(" {a} ") }, 7, null, [a]] }]),
+            vec![RemoveMembers(ids(&[a]))],
+        ),
+        (
+            json!([{ "op": "remove", "path": "members" }]),
+            vec![RemoveMembers(vec![])],
+        ),
+        (
+            json!([{ "op": "replace", "value": { "id": "x", "displayName": "Okta rename" } }]),
+            vec![rename("Okta rename")],
+        ),
+        (
+            json!([
+                { "op": "replace", "value": { "members": [{ "value": a }] } },
+                { "op": "add", "value": { "members": [{ "value": b }] } },
+            ]),
+            vec![ReplaceMembers(ids(&[a])), AddMembers(ids(&[b]))],
+        ),
+        (
+            json!([{ "op": "Replace", "value": { "DisplayName": "Platform", "members": [{ "value": a }] } }]),
+            vec![rename("Platform"), ReplaceMembers(ids(&[a]))],
+        ),
+        (
+            json!([{ "op": "replace", "path": null, "value": { "displayName": "From a null path" } }]),
+            vec![rename("From a null path")],
+        ),
+        (
+            json!([{ "op": "replace", "path": 7, "value": { "displayName": "Path not text" } }]),
+            vec![rename("Path not text")],
+        ),
+        (
+            json!([{ "op": "remove", "path": "\u{feff}members\u{feff}", "value": [{ "value": a }] }]),
+            vec![RemoveMembers(ids(&[a]))],
+        ),
+        (
+            json!([{ "op": "remove", "path": "members", "value": [{ "value": format!("\u{feff}{a}\u{85}") }] }]),
+            vec![RemoveMembers(vec![format!("{a}\u{85}")])],
+        ),
+    ] {
+        assert_eq!(
+            plan_scim_group_patch(Some(&operations)),
+            expected,
+            "{operations}"
+        );
+    }
+    for operation in [
+        json!({ "op": "add", "path": "", "value": { "members": { "value": a } } }),
+        json!({ "op": "replace", "value": { "id": "x" } }),
+        json!({ "op": "replace", "value": { "displayName": "" } }),
+        json!({ "op": "remove", "value": { "displayName": "Okta rename" } }),
+        json!({ "op": "replace", "path": "externalId", "value": "x" }),
+        json!({ "op": "move", "path": "members", "value": [] }),
+        json!({ "op": "replace", "path": "displayName", "value": "" }),
+        json!({ "op": "replace", "path": "displayName", "value": 7 }),
+        json!({ "op": "add", "path": format!("members[value eq \"{a}\"]") }),
+        json!({ "op": "remove", "path": "members[display eq \"alice\"]" }),
+        json!({ "path": "members", "value": [{ "value": a }] }),
+        json!(null),
+        json!("remove"),
+        json!({ "op": 7, "path": "members", "value": [{ "value": a }] }),
+        json!({ "op": "replace", "value": [{ "displayName": "In a list" }] }),
+        json!({ "op": "remove", "path": "\u{85}members", "value": [{ "value": a }] }),
+    ] {
+        assert_eq!(
+            plan_scim_group_patch(Some(&json!([operation]))),
+            vec![Ignored],
+            "{operation}"
+        );
+    }
+    for operations in [
+        None,
+        Some(json!(null)),
+        Some(json!({})),
+        Some(json!("Operations")),
+    ] {
+        assert_eq!(plan_scim_group_patch(operations.as_ref()), vec![]);
+    }
+}
+
+/// The members a filtered members path names, as Node's
+/// `getMemberIdsFromMemberFilter` reads it (pinned with ts-node): `or`
+/// between conditions only with white space on both sides, JavaScript's
+/// white space (U+FEFF, not U+0085), and no line break inside the brackets.
+#[test]
+fn member_filters_name_members_as_node_reads_them() {
+    let (a, b, c) = (MEMBER_A, MEMBER_B, MEMBER_C);
+    for (path, expected) in [
+        (format!("members[value eq \"{a}\"]"), Some(ids(&[a]))),
+        (format!("members[ value eq \"{a}\" ]"), Some(ids(&[a]))),
+        (format!("Members[Value EQ \"{a}\"]"), Some(ids(&[a]))),
+        (format!("  members[value eq \"{a}\"]  "), Some(ids(&[a]))),
+        (format!("members [value eq \"{a}\"]"), Some(ids(&[a]))),
+        (
+            format!("members[value eq \"{a}\" or value eq \"{b}\"]"),
+            Some(ids(&[a, b])),
+        ),
+        (
+            format!("members[value eq \"{a}\" OR value eq \"{b}\"]"),
+            Some(ids(&[a, b])),
+        ),
+        (
+            format!("members[value eq \"{a}\"\tor\u{a0}value eq \"{b}\"]"),
+            Some(ids(&[a, b])),
+        ),
+        (
+            format!("members[value eq \"{a}\" or value eq \"{b}\" or value eq \"{c}\"]"),
+            Some(ids(&[a, b, c])),
+        ),
+        (format!("members[value eq \" {a} \"]"), Some(ids(&[a]))),
+        ("members[value eq \"  \"]".to_string(), Some(ids(&[""]))),
+        (
+            format!("members\u{2029}[value eq \"{a}\"]"),
+            Some(ids(&[a])),
+        ),
+        (format!("members[value\u{feff}eq \"{a}\"]"), Some(ids(&[a]))),
+        (
+            format!("members[value eq \"{a}\"  or  or value eq \"{b}\"]"),
+            None,
+        ),
+        ("members[value eq \"a or b\"]".to_string(), None),
+        (format!("members[value eq \"{a}\"\n]"), None),
+        (format!("members[value eq \"{a}\"\u{2028}]"), None),
+        (format!("members[value\u{85}eq \"{a}\"]"), None),
+        (format!("members[value eq \"{a}\"]x]"), None),
+        (format!("members[value eq \"{a}\"]]"), None),
+        (format!("members[value eq \"{a}\" or]"), None),
+        (
+            format!("members[value eq \"{a}\"or value eq \"{b}\"]"),
+            None,
+        ),
+        (
+            format!("members[value eq \"{a}\" order value eq \"{b}\"]"),
+            None,
+        ),
+        (format!("membersx[value eq \"{a}\"]"), None),
+        (format!("m\u{e9}mbers[value eq \"{a}\"]"), None),
+        ("members".to_string(), None),
+        ("displayName".to_string(), None),
+        (
+            "members[display eq \"alice@acme.example\"]".to_string(),
+            None,
+        ),
+        (format!("members[value ne \"{a}\"]"), None),
+        (format!("members[value eq {a}]"), None),
+        (
+            format!("members[value eq \"{a}\" and value eq \"{b}\"]"),
+            None,
+        ),
+        (
+            format!("members[value eq \"{a}\" or display eq \"bob\"]"),
+            None,
+        ),
+        ("members[]".to_string(), None),
+        ("members[value eq \"\"]".to_string(), None),
+        (format!("emails[value eq \"{a}\"]"), None),
+        (format!("members[value eq \"{a}\"].display"), None),
+        (format!("members[valueeq \"{a}\"]"), None),
+        (format!("members[value eq\"{a}\"]"), None),
+        (format!("members[value eq \"{a}"), None),
+    ] {
+        assert_eq!(member_ids_from_member_filter(&path), expected, "{path:?}");
+    }
+}
+
+/// A group PATCH below the plan, judged as Node's `getScimGroupPatchBelowPlan`
+/// judges it (Node's own cases, pinned with ts-node) against a group with
+/// members A and B, called Engineering.
+#[test]
+fn group_patches_below_the_plan_are_judged_as_node_judges_them() {
+    use ScimGroupPatchAction::{AddMembers, Ignored, RemoveMembers, ReplaceMembers};
+    use ScimUpdateBelowPlan::{NoChange, Refused, Removal};
+    let (a, b, c) = (MEMBER_A, MEMBER_B, MEMBER_C);
+    let upper_a = a.to_uppercase();
+    let remove_a = json!({ "op": "remove", "path": format!("members[value eq \"{a}\"]") });
+    let remove_c = json!({ "op": "remove", "path": format!("members[value eq \"{c}\"]") });
+    let add = |id: &str| json!({ "op": "add", "path": "members", "value": [{ "value": id }] });
+    let replace = |members: &[&str]| {
+        let members: Vec<Value> = members.iter().map(|id| json!({ "value": id })).collect();
+        json!({ "op": "replace", "path": "members", "value": members })
+    };
+    let rename = |name: &str| json!({ "op": "replace", "path": "displayName", "value": name });
+    for (operations, verdict, kept) in [
+        (
+            vec![
+                remove_a.clone(),
+                json!({ "op": "Remove", "path": "members", "value": [{ "value": b }] }),
+            ],
+            Removal,
+            vec![RemoveMembers(ids(&[a])), RemoveMembers(ids(&[b]))],
+        ),
+        (
+            vec![remove_c.clone()],
+            NoChange,
+            vec![RemoveMembers(ids(&[c]))],
+        ),
+        (vec![add(c)], Refused, vec![]),
+        (vec![add(a)], NoChange, vec![AddMembers(ids(&[a]))]),
+        (
+            vec![
+                json!({ "op": "Add", "path": "members", "value": [{ "value": a }] }),
+                json!({ "op": "Remove", "path": "members", "value": [{ "value": b }] }),
+            ],
+            Removal,
+            vec![AddMembers(ids(&[a])), RemoveMembers(ids(&[b]))],
+        ),
+        (vec![remove_a.clone(), add(a)], Refused, vec![]),
+        (
+            vec![
+                json!({ "op": "add", "path": "members", "value": [] }),
+                json!({ "op": "add", "path": "members", "value": [{ "display": "no id" }] }),
+            ],
+            NoChange,
+            vec![AddMembers(vec![]), AddMembers(vec![])],
+        ),
+        (
+            vec![replace(&[a]), replace(&[a])],
+            Removal,
+            vec![ReplaceMembers(ids(&[a])), ReplaceMembers(ids(&[a]))],
+        ),
+        (
+            vec![replace(&[b, a])],
+            NoChange,
+            vec![ReplaceMembers(ids(&[b, a]))],
+        ),
+        (vec![replace(&[])], Removal, vec![ReplaceMembers(vec![])]),
+        (vec![replace(&[a, c])], Refused, vec![]),
+        (
+            vec![replace(&[&upper_a])],
+            Removal,
+            vec![ReplaceMembers(vec![upper_a.clone()])],
+        ),
+        (vec![remove_a.clone(), replace(&[a, b])], Refused, vec![]),
+        (vec![replace(&[a]), replace(&[b])], Refused, vec![]),
+        (vec![remove_a.clone(), add(c)], Refused, vec![]),
+        (vec![rename("Engineering")], NoChange, vec![]),
+        (vec![rename("Platform")], Refused, vec![]),
+        (
+            vec![rename("Platform"), remove_a.clone()],
+            Removal,
+            vec![RemoveMembers(ids(&[a]))],
+        ),
+        (vec![remove_c, rename("Platform")], Refused, vec![]),
+        (
+            vec![replace(&[b]), rename("Platform")],
+            Removal,
+            vec![ReplaceMembers(ids(&[b]))],
+        ),
+        (
+            vec![
+                json!({ "op": "remove", "path": "members", "value": [] }),
+                rename("Platform"),
+            ],
+            Refused,
+            vec![],
+        ),
+        (vec![replace(&[a, b]), rename("Platform")], Refused, vec![]),
+        (vec![remove_a, rename("Platform"), add(c)], Refused, vec![]),
+        (
+            vec![
+                json!({ "op": "replace", "path": "externalId", "value": "x" }),
+                json!({ "op": "replace", "value": { "id": "x" } }),
+            ],
+            NoChange,
+            vec![Ignored, Ignored],
+        ),
+        (
+            vec![json!({ "op": "replace", "value": { "id": "x", "displayName": "Okta rename" } })],
+            Refused,
+            vec![],
+        ),
+        (vec![], NoChange, vec![]),
+        (
+            vec![
+                json!({ "op": "remove", "path": "members", "value": [{ "value": format!(" {upper_a} ") }] }),
+            ],
+            Removal,
+            vec![RemoveMembers(vec![upper_a.clone()])],
+        ),
+    ] {
+        let operations = Value::Array(operations);
+        let actions = plan_scim_group_patch(Some(&operations));
+        let current = BTreeSet::from([a.to_string(), b.to_string()]);
+        assert_eq!(
+            scim_group_patch_below_plan(&actions, "Engineering", &current),
+            (verdict, kept),
+            "{operations}"
+        );
+    }
+}
+
+/// Provisions `user_name` on the connection at `base`, answering its id.
+async fn provision(
+    identity: &Router,
+    base: &str,
+    bearer: &str,
+    user_name: &str,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let (status, _, user) = send(
+        identity,
+        scim_send(
+            Method::POST,
+            &format!("{base}/Users"),
+            bearer,
+            &json!({ "userName": user_name }),
+        )?,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::CREATED);
+    Ok(user["id"].as_str().ok_or("user id")?.to_string())
+}
+
+fn sorted(members: &[&String]) -> Vec<String> {
+    let mut members: Vec<String> = members.iter().map(ToString::to_string).collect();
+    members.sort();
+    members
+}
+
+/// Okta's and Microsoft Entra ID's group PATCHes, as Node's tests send them
+/// (`SCIMBelowPlanRequests`, `SCIMBelowPlan`), change the group as Node's
+/// handler does (`applyGroupPatchActions`): members added, removed and
+/// replaced, ids compared in any case, and the group renamed. Only the
+/// connection's own users are added: an id that is not a UUID, or that is
+/// another connection's user, adds no one.
+#[tokio::test]
+async fn okta_and_entra_group_patches_change_the_group() -> TestResult {
+    let conn = connection("project-a", "bearer-a", "secret-a");
+    let other = connection("project-b", "bearer-b", "secret-b");
+    let (id, other_id) = (conn.id, other.id);
+    let identity =
+        build_scim_identity_router(state_with(trial_license(), vec![conn, other], vec![]));
+    let base = format!("/scim/v2/{id}");
+    let alice = provision(&identity, &base, "bearer-a", "alice@acme.example").await?;
+    let bob = provision(&identity, &base, "bearer-a", "bob@acme.example").await?;
+    let carol = provision(&identity, &base, "bearer-a", "carol@acme.example").await?;
+    let stranger = provision(
+        &identity,
+        &format!("/scim/v2/{other_id}"),
+        "bearer-b",
+        "stranger@other.example",
+    )
+    .await?;
+    let (status, _, group) = send(
+        &identity,
+        scim_send(
+            Method::POST,
+            &format!("{base}/Groups"),
+            "bearer-a",
+            &json!({
+                "schemas": ["urn:ietf:params:scim:schemas:core:2.0:Group"],
+                "displayName": "Engineering",
+                "members": [{ "value": alice }, { "value": stranger }],
+            }),
+        )?,
+    )
+    .await?;
+    assert_eq!(
+        (status, member_ids(&group)),
+        (StatusCode::CREATED, sorted(&[&alice]))
+    );
+    let group_id = group["id"].as_str().ok_or("group id")?.to_string();
+    let group_uri = format!("{base}/Groups/{group_id}");
+    // A group has a name, and members sent as null are none.
+    for (body, status, detail) in [
+        (
+            json!({ "members": [{ "value": alice }] }),
+            StatusCode::BAD_REQUEST,
+            json!("displayName is required"),
+        ),
+        (
+            json!({ "displayName": "", "members": null }),
+            StatusCode::BAD_REQUEST,
+            json!("displayName is required"),
+        ),
+        (
+            json!({ "displayName": "Nobody yet", "members": null }),
+            StatusCode::CREATED,
+            Value::Null,
+        ),
+    ] {
+        let (got, _, answer) = send(
+            &identity,
+            scim_send(Method::POST, &format!("{base}/Groups"), "bearer-a", &body)?,
+        )
+        .await?;
+        assert_eq!(
+            (got, &answer["detail"], member_ids(&answer)),
+            (status, &detail, Vec::<String>::new()),
+            "{body}"
+        );
+    }
+    let patch =
+        |operation: &Value| json!({ "schemas": [PATCH_OP_SCHEMA], "Operations": [operation] });
+    for (operation, members, name) in [
+        // Okta's add on members.
+        (
+            json!({ "op": "add", "path": "members", "value": [{ "value": bob, "display": "bob@acme.example" }] }),
+            sorted(&[&alice, &bob]),
+            "Engineering",
+        ),
+        // Entra ID's Add, an id in upper case; what is no user of this
+        // connection adds no one.
+        (
+            json!({ "op": "Add", "path": "members", "value": [
+                { "value": carol.to_uppercase() },
+                { "value": stranger },
+                { "value": "not-a-uuid" },
+                { "value": Uuid::new_v4().to_string() },
+            ] }),
+            sorted(&[&alice, &bob, &carol]),
+            "Engineering",
+        ),
+        // Entra ID's Remove, with the members as its value.
+        (
+            json!({ "op": "Remove", "path": "members", "value": [{ "value": bob }] }),
+            sorted(&[&alice, &carol]),
+            "Engineering",
+        ),
+        // Okta's remove on members[value eq ...], in another case.
+        (
+            json!({ "op": "remove", "path": format!("members[value eq \"{}\"]", carol.to_uppercase()) }),
+            sorted(&[&alice]),
+            "Engineering",
+        ),
+        // A replace of the members: the ones it lists, once each.
+        (
+            json!({ "op": "replace", "path": "members", "value": [
+                { "value": bob },
+                { "value": carol.to_uppercase() },
+                { "value": bob },
+            ] }),
+            sorted(&[&bob, &carol]),
+            "Engineering",
+        ),
+        // Okta's rename: a replace with no path, the name in its value.
+        (
+            json!({ "op": "replace", "value": { "id": group_id, "displayName": "Platform" } }),
+            sorted(&[&bob, &carol]),
+            "Platform",
+        ),
+        // Entra ID's Replace on displayName.
+        (
+            json!({ "op": "Replace", "path": "displayName", "value": "SRE" }),
+            sorted(&[&bob, &carol]),
+            "SRE",
+        ),
+        // One operation with no path renames and replaces the members.
+        (
+            json!({ "op": "Replace", "value": { "DisplayName": "Ops", "members": [{ "value": alice }] } }),
+            sorted(&[&alice]),
+            "Ops",
+        ),
+        // What the handlers leave alone changes nothing.
+        (
+            json!({ "op": "replace", "path": "externalId", "value": "x" }),
+            sorted(&[&alice]),
+            "Ops",
+        ),
+    ] {
+        let (status, _, patched) = send(
+            &identity,
+            scim_send(Method::PATCH, &group_uri, "bearer-a", &patch(&operation))?,
+        )
+        .await?;
+        assert_eq!(
+            (status, member_ids(&patched), &patched["displayName"]),
+            (StatusCode::OK, members, &json!(name)),
+            "{operation}"
+        );
+    }
+    // Another connection's group is no group of this one.
+    let (status, _, answer) = send(
+        &identity,
+        scim_send(
+            Method::PATCH,
+            &format!("/scim/v2/{other_id}/Groups/{group_id}"),
+            "bearer-b",
+            &patch(&json!({ "op": "add", "path": "members", "value": [{ "value": stranger }] })),
+        )?,
+    )
+    .await?;
+    assert_eq!(
+        (status, &answer["detail"]),
+        (
+            StatusCode::NOT_FOUND,
+            &json!("Group not found or not part of this project")
+        )
+    );
+    Ok(())
+}
+
+/// Below the plan a group PATCH that takes access away goes through, its
+/// renames left out; one that adds anyone, or only renames, is refused
+/// whole with `402`.
+#[tokio::test]
+async fn below_the_plan_group_patches_only_take_access_away() -> TestResult {
+    let conn = connection("project-a", "bearer-a", "secret-a");
+    let id = conn.id;
+    let state = state_with(trial_license(), vec![conn], vec![]);
+    let identity = build_scim_identity_router(state.clone());
+    let base = format!("/scim/v2/{id}");
+    let alice = provision(&identity, &base, "bearer-a", "alice@acme.example").await?;
+    let bob = provision(&identity, &base, "bearer-a", "bob@acme.example").await?;
+    let (_, _, group) = send(
+        &identity,
+        scim_send(
+            Method::POST,
+            &format!("{base}/Groups"),
+            "bearer-a",
+            &json!({ "displayName": "Engineering", "members": [{ "value": alice }, { "value": bob }] }),
+        )?,
+    )
+    .await?;
+    let group_uri = format!("{base}/Groups/{}", group["id"].as_str().ok_or("group id")?);
+    if let Some(c) = state.project_connections.write().get_mut(&id) {
+        c.below_plan = true;
+    }
+    let refusal = (
+        StatusCode::PAYMENT_REQUIRED,
+        json!("Upgrade your plan to modify SCIM groups"),
+        sorted(&[&alice, &bob]),
+    );
+    for (operations, (status, detail, members)) in [
+        (
+            json!([{ "op": "add", "path": "members", "value": [{ "value": Uuid::new_v4().to_string() }] }]),
+            refusal.clone(),
+        ),
+        (
+            json!([{ "op": "replace", "path": "displayName", "value": "Platform" }]),
+            refusal.clone(),
+        ),
+        (
+            json!([{ "op": "replace", "path": "members", "value": [{ "value": alice }, { "value": Uuid::new_v4().to_string() }] }]),
+            refusal,
+        ),
+        // A replace with some of its members removes the others.
+        (
+            json!([
+                { "op": "replace", "path": "members", "value": [{ "value": alice.to_uppercase() }] },
+                { "op": "replace", "path": "displayName", "value": "Platform" },
+            ]),
+            (StatusCode::OK, Value::Null, sorted(&[&alice])),
+        ),
+    ] {
+        let (got, _, answer) = send(
+            &identity,
+            scim_send(
+                Method::PATCH,
+                &group_uri,
+                "bearer-a",
+                &json!({ "schemas": [PATCH_OP_SCHEMA], "Operations": operations }),
+            )?,
+        )
+        .await?;
+        let (_, _, now) = send(
+            &identity,
+            scim_send(Method::GET, &group_uri, "bearer-a", &json!({}))?,
+        )
+        .await?;
+        assert_eq!(
+            (
+                got,
+                &answer["detail"],
+                member_ids(&now),
+                &now["displayName"]
+            ),
+            (status, &detail, members, &json!("Engineering")),
+            "{operations}"
+        );
+    }
+    Ok(())
+}
+
+/// A Bulk request Node refuses whole (`validateBulkRequest`, pinned with
+/// ts-node) is a `400` SCIM error in Node's words, with nothing of it run.
+/// Where Node fails with a `500` (an operation that is not an object, a
+/// method or path that is not text, schemas that are neither text nor a
+/// list), the request is refused here as one with no method, path or schema.
+#[tokio::test]
+async fn bulk_requests_node_refuses_are_refused_in_its_words() -> TestResult {
+    let conn = connection("project-a", "bearer-a", "secret-a");
+    let id = conn.id;
+    let identity = build_scim_identity_router(state_with(trial_license(), vec![conn], vec![]));
+    let alice = provision(
+        &identity,
+        &format!("/scim/v2/{id}"),
+        "bearer-a",
+        "alice@acme.example",
+    )
+    .await?;
+    let schema_missing =
+        "Invalid or missing schema. Expected urn:ietf:params:scim:api:messages:2.0:BulkRequest";
+    let bulk =
+        |operations: Value| json!({ "schemas": [BULK_REQUEST_SCHEMA], "Operations": operations });
+    let delete_alice = json!({ "method": "DELETE", "path": format!("/Users/{alice}") });
+    let too_many: Vec<Value> = (0..=SCIM_BULK_MAX_OPERATIONS)
+        .map(|_| json!({ "method": "DELETE", "path": "/Users/x" }))
+        .collect();
+    for (body, detail) in [
+        (json!({}), schema_missing.to_string()),
+        (
+            json!({ "schemas": ["urn:ietf:params:scim:api:messages:2.0:bulkrequest"] }),
+            schema_missing.to_string(),
+        ),
+        (json!({ "schemas": [] }), schema_missing.to_string()),
+        (json!({ "schemas": 7 }), schema_missing.to_string()),
+        (json!({ "schemas": {} }), schema_missing.to_string()),
+        (
+            json!({ "schemas": BULK_REQUEST_SCHEMA }),
+            "Operations array is required".to_string(),
+        ),
+        (
+            json!({ "schemas": format!("see {BULK_REQUEST_SCHEMA} here"), "Operations": [] }),
+            "At least one operation is required".to_string(),
+        ),
+        (
+            json!({ "schemas": [BULK_REQUEST_SCHEMA] }),
+            "Operations array is required".to_string(),
+        ),
+        (
+            json!({ "schemas": [BULK_REQUEST_SCHEMA], "Operations": {} }),
+            "Operations array is required".to_string(),
+        ),
+        (
+            bulk(json!([])),
+            "At least one operation is required".to_string(),
+        ),
+        (
+            bulk(Value::Array(too_many)),
+            "Too many operations. Maximum allowed is 1000".to_string(),
+        ),
+        (
+            bulk(json!([{}])),
+            "Operation 1: method is required".to_string(),
+        ),
+        (
+            bulk(json!([null])),
+            "Operation 1: method is required".to_string(),
+        ),
+        (
+            bulk(json!([{ "method": "" }])),
+            "Operation 1: method is required".to_string(),
+        ),
+        (
+            bulk(json!([{ "method": null }])),
+            "Operation 1: method is required".to_string(),
+        ),
+        (
+            bulk(json!([{ "method": "PUT", "path": "/Users/1", "data": null }])),
+            "Operation 1: data is required for PUT operations".to_string(),
+        ),
+        (
+            bulk(json!([{ "method": "GET", "path": "/Users" }])),
+            "Operation 1: invalid method 'GET'. Must be one of: POST, PUT, PATCH, DELETE"
+                .to_string(),
+        ),
+        (
+            bulk(json!([{ "method": 7, "path": "/Users" }])),
+            "Operation 1: invalid method '7'. Must be one of: POST, PUT, PATCH, DELETE".to_string(),
+        ),
+        (
+            bulk(json!([{ "method": "post" }])),
+            "Operation 1: path is required".to_string(),
+        ),
+        (
+            bulk(json!([{ "method": "post", "path": "" }])),
+            "Operation 1: path is required".to_string(),
+        ),
+        (
+            bulk(json!([{ "method": "DELETE", "path": 7 }])),
+            "Operation 1: path is required".to_string(),
+        ),
+        (
+            bulk(json!([{ "method": "post", "path": "/Users" }])),
+            "Operation 1: data is required for POST operations".to_string(),
+        ),
+        (
+            bulk(json!([{ "method": "Put", "path": "/Users/1", "data": 0 }])),
+            "Operation 1: data is required for PUT operations".to_string(),
+        ),
+        (
+            bulk(json!([{ "method": "patch", "path": "/Users/1", "data": "" }])),
+            "Operation 1: data is required for PATCH operations".to_string(),
+        ),
+        (
+            bulk(json!([{ "method": "patch", "path": "/Users/", "data": {} }])),
+            "Operation 1: resource ID is required in path for patch operations".to_string(),
+        ),
+        (
+            bulk(json!([{ "method": "delete", "path": "/Users" }])),
+            "Operation 1: resource ID is required in path for delete operations".to_string(),
+        ),
+        (
+            bulk(json!([{ "method": "delete", "path": "Users//x" }])),
+            "Operation 1: resource ID is required in path for delete operations".to_string(),
+        ),
+        (
+            bulk(
+                json!([delete_alice.clone(), { "method": "POST", "path": "/Groups", "data": false }]),
+            ),
+            "Operation 2: data is required for POST operations".to_string(),
+        ),
+    ] {
+        let (status, _, answer) = send(
+            &identity,
+            scim_send(
+                Method::POST,
+                &format!("/scim/v2/{id}/Bulk"),
+                "bearer-a",
+                &body,
+            )?,
+        )
+        .await?;
+        assert_eq!(
+            (status, answer),
+            (
+                StatusCode::BAD_REQUEST,
+                json!({
+                    "schemas": ["urn:ietf:params:scim:api:messages:2.0:Error"],
+                    "status": "400",
+                    "scimType": "invalidValue",
+                    "detail": detail,
+                })
+            ),
+            "{body}"
+        );
+    }
+    // Nothing of a refused request ran: Alice is still there.
+    let (status, _, _) = send(
+        &identity,
+        scim_send(
+            Method::GET,
+            &format!("/scim/v2/{id}/Users/{alice}"),
+            "bearer-a",
+            &json!({}),
+        )?,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    Ok(())
+}
+
+/// Each Bulk operation runs as the route it stands for, and answers as Node
+/// does (`generateBulkResponse`): its method in upper case, its bulkId as
+/// sent, its status as text, a location and the resource, or the SCIM error
+/// it failed with. The ServiceProviderConfig says how many it takes.
+#[tokio::test]
+async fn bulk_operations_run_as_their_routes_run() -> TestResult {
+    let conn = connection("project-a", "bearer-a", "secret-a");
+    let id = conn.id;
+    let identity = build_scim_identity_router(state_with(trial_license(), vec![conn], vec![]));
+    let base = format!("/scim/v2/{id}");
+    let users = format!("https://oneuptime.example/identity/scim/v2/{id}/Users");
+    let alice = provision(&identity, &base, "bearer-a", "alice@acme.example").await?;
+    let bob = provision(&identity, &base, "bearer-a", "bob@acme.example").await?;
+    let mut groups = Vec::new();
+    for name in ["Engineering", "Support", "Sales"] {
+        let (_, _, group) = send(
+            &identity,
+            scim_send(
+                Method::POST,
+                &format!("{base}/Groups"),
+                "bearer-a",
+                &json!({ "displayName": name, "members": [{ "value": alice }] }),
+            )?,
+        )
+        .await?;
+        groups.push(group["id"].as_str().ok_or("group id")?.to_string());
+    }
+    let (engineering, support, sales) = (&groups[0], &groups[1], &groups[2]);
+    let nobody = Uuid::new_v4().to_string();
+    let (status, _, answer) = send(
+        &identity,
+        scim_send(
+            Method::POST,
+            &format!("{base}/Bulk"),
+            "bearer-a",
+            &json!({
+                "schemas": [BULK_REQUEST_SCHEMA],
+                "Operations": [
+                    { "method": "post", "path": "/Users", "bulkId": "carol", "data": { "userName": "carol@acme.example" } },
+                    { "method": "PATCH", "path": format!("/Users/{alice}"), "bulkId": 7, "data": { "Operations": [{ "op": "replace", "path": "active", "value": false }] } },
+                    { "method": "PUT", "path": format!("/Users/{bob}"), "bulkId": null, "data": { "userName": "bob@acme.example", "displayName": "Bob B" } },
+                    { "method": "POST", "path": "/Groups", "data": { "displayName": "SRE", "members": [{ "value": bob }] } },
+                    { "method": "PATCH", "path": format!("/Groups/{engineering}/members"), "data": { "Operations": [{ "op": "add", "path": "members", "value": [{ "value": bob }] }] } },
+                    { "method": "PUT", "path": format!("Groups/{support}"), "data": { "displayName": "Customer Support", "members": [{ "value": bob }] } },
+                    { "method": "PUT", "path": format!("/Groups/{sales}"), "data": { "schemas": ["urn:ietf:params:scim:schemas:core:2.0:Group"] } },
+                    { "method": "DELETE", "path": format!("/Users/{alice}") },
+                    { "method": "DELETE", "path": format!("/Groups/{engineering}") },
+                    { "method": "DELETE", "path": format!("/Groups/{engineering}") },
+                    { "method": "POST", "path": "/Teams", "data": { "displayName": "x" } },
+                    { "method": "POST", "path": "/Users", "data": { "displayName": "No userName" } },
+                    { "method": "POST", "path": "/Groups", "data": { "members": [] } },
+                    { "method": "PUT", "path": format!("/Groups/{nobody}"), "data": { "displayName": "x" } },
+                    { "method": "PATCH", "path": format!("/Users/{nobody}"), "data": { "active": false } },
+                    { "method": "PUT", "path": format!("/Groups/{support}"), "data": { "members": { "value": alice } } },
+                    { "method": "POST", "path": "/Groups", "data": { "displayName": "Bad members", "members": "x" } },
+                ],
+            }),
+        )?,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        answer["schemas"],
+        json!(["urn:ietf:params:scim:api:messages:2.0:BulkResponse"])
+    );
+    let results = answer["Operations"].as_array().ok_or("results")?;
+    let carol = results[0]["response"]["id"].as_str().ok_or("carol")?;
+    let sre = results[3]["response"]["id"].as_str().ok_or("sre")?;
+    let error = |status: &str, scim_type: Option<&str>, detail: &str| {
+        let mut body = json!({
+            "schemas": ["urn:ietf:params:scim:api:messages:2.0:Error"],
+            "status": status,
+            "detail": detail,
+        });
+        if let Some(scim_type) = scim_type {
+            body["scimType"] = json!(scim_type);
+        }
+        body
+    };
+    let members_not_a_list =
+        "members must be a list of members, as in [{\"value\": \"<user id>\"}]";
+    let shown: Vec<Value> = results
+        .iter()
+        .map(|result| {
+            let mut shown = result.clone();
+            if let Some(response) = shown.get_mut("response") {
+                if response.get("schemas")
+                    != Some(&json!(["urn:ietf:params:scim:api:messages:2.0:Error"]))
+                {
+                    *response = json!({
+                        "id": response["id"],
+                        "name": response.get("userName").or_else(|| response.get("displayName")),
+                        "active": response.get("active"),
+                        "members": member_ids(response),
+                    });
+                }
+            }
+            shown
+        })
+        .collect();
+    let user = |id: &str, name: &str, active: bool| json!({ "id": id, "name": name, "active": active, "members": [] });
+    let group = |id: &str, name: &str, members: &[&String]| json!({ "id": id, "name": name, "active": null, "members": sorted(members) });
+    let carol_id = carol.to_string();
+    let expected = vec![
+        json!({ "method": "POST", "bulkId": "carol", "status": "201", "location": format!("{users}/{carol}"), "response": user(carol, "carol@acme.example", true) }),
+        json!({ "method": "PATCH", "bulkId": 7, "status": "200", "location": format!("{users}/{alice}"), "response": user(&alice, "alice@acme.example", false) }),
+        json!({ "method": "PUT", "bulkId": null, "status": "200", "location": format!("{users}/{bob}"), "response": user(&bob, "bob@acme.example", true) }),
+        json!({ "method": "POST", "status": "201", "location": format!("/scim/v2/{id}/Groups/{sre}"), "response": group(sre, "SRE", &[&bob]) }),
+        json!({ "method": "PATCH", "status": "200", "location": format!("/scim/v2/{id}/Groups/{engineering}"), "response": group(engineering, "Engineering", &[&alice, &bob]) }),
+        json!({ "method": "PUT", "status": "200", "location": format!("/scim/v2/{id}/Groups/{support}"), "response": group(support, "Customer Support", &[&bob]) }),
+        json!({ "method": "PUT", "status": "200", "location": format!("/scim/v2/{id}/Groups/{sales}"), "response": group(sales, "Sales", &[]) }),
+        json!({ "method": "DELETE", "status": "204", "location": format!("{users}/{alice}") }),
+        json!({ "method": "DELETE", "status": "204", "location": format!("/scim/v2/{id}/Groups/{engineering}") }),
+        json!({ "method": "DELETE", "status": "404", "response": error("404", None, "Group not found or not part of this project") }),
+        json!({ "method": "POST", "status": "400", "response": error("400", Some("invalidValue"), "Unknown resource type: Teams") }),
+        json!({ "method": "POST", "status": "400", "response": error("400", Some("invalidValue"), "userName is required") }),
+        json!({ "method": "POST", "status": "400", "response": error("400", Some("invalidValue"), "displayName is required") }),
+        json!({ "method": "PUT", "status": "404", "response": error("404", None, "Group not found or not part of this project") }),
+        json!({ "method": "PATCH", "status": "404", "response": error("404", None, "User not found or not part of this project") }),
+        json!({ "method": "PUT", "status": "400", "response": error("400", Some("invalidValue"), members_not_a_list) }),
+        json!({ "method": "POST", "status": "400", "response": error("400", Some("invalidValue"), members_not_a_list) }),
+    ];
+    assert_eq!(shown, expected);
+    // The PUT's display name stuck; the bad replace changed nothing.
+    let (_, _, bob_now) = send(
+        &identity,
+        scim_send(
+            Method::GET,
+            &format!("{base}/Users/{bob}"),
+            "bearer-a",
+            &json!({}),
+        )?,
+    )
+    .await?;
+    let (_, _, support_now) = send(
+        &identity,
+        scim_send(
+            Method::GET,
+            &format!("{base}/Groups/{support}"),
+            "bearer-a",
+            &json!({}),
+        )?,
+    )
+    .await?;
+    assert_eq!(
+        (
+            &bob_now["displayName"],
+            member_ids(&support_now),
+            carol_id.len()
+        ),
+        (&json!("Bob B"), sorted(&[&bob]), 36)
+    );
+    let (_, _, config) = send(
+        &identity,
+        scim_send(
+            Method::GET,
+            &format!("{base}/ServiceProviderConfig"),
+            "bearer-a",
+            &json!({}),
+        )?,
+    )
+    .await?;
+    assert_eq!(
+        config["bulk"],
+        json!({ "supported": true, "maxOperations": 1000, "maxPayloadSize": 1048576 })
+    );
+    Ok(())
+}
+
+/// `failOnErrors` (RFC 7644 §3.7.3) stops a Bulk request once that many of
+/// its operations have failed, the one that reached it answered; none, `0`,
+/// or anything but a number never stops it. Node takes 1000 operations.
+#[tokio::test]
+async fn bulk_requests_stop_after_fail_on_errors_failures() -> TestResult {
+    let conn = connection("project-a", "bearer-a", "secret-a");
+    let id = conn.id;
+    let identity = build_scim_identity_router(state_with(trial_license(), vec![conn], vec![]));
+    let uri = format!("/scim/v2/{id}/Bulk");
+    let fails = json!({ "method": "DELETE", "path": "/Users/nobody" });
+    let creates = |n: usize| json!({ "method": "POST", "path": "/Groups", "data": { "displayName": format!("Group {n}") } });
+    let operations = json!([creates(1), fails, creates(2), fails, creates(3)]);
+    for (fail_on_errors, answered) in [
+        (None, 5),
+        (Some(json!(0)), 5),
+        (Some(json!(2)), 4),
+        (Some(json!(1.5)), 4),
+        (Some(json!(1)), 2),
+        (Some(json!(-1)), 5),
+        (Some(json!("1")), 5),
+    ] {
+        let mut body = json!({ "schemas": [BULK_REQUEST_SCHEMA], "Operations": operations });
+        if let Some(limit) = &fail_on_errors {
+            body["failOnErrors"] = limit.clone();
+        }
+        let (status, _, answer) =
+            send(&identity, scim_send(Method::POST, &uri, "bearer-a", &body)?).await?;
+        let statuses: Vec<&Value> = answer["Operations"]
+            .as_array()
+            .ok_or("results")?
+            .iter()
+            .map(|result| &result["status"])
+            .collect();
+        let expected: Vec<Value> = ["201", "404", "201", "404", "201"]
+            .iter()
+            .take(answered)
+            .map(|status| json!(status))
+            .collect();
+        assert_eq!(
+            (status, statuses),
+            (StatusCode::OK, expected.iter().collect::<Vec<_>>()),
+            "{fail_on_errors:?}"
+        );
+    }
+    let most: Vec<Value> = (0..SCIM_BULK_MAX_OPERATIONS)
+        .map(|_| fails.clone())
+        .collect();
+    let (status, _, answer) = send(
+        &identity,
+        scim_send(
+            Method::POST,
+            &uri,
+            "bearer-a",
+            &json!({ "schemas": [BULK_REQUEST_SCHEMA], "Operations": most }),
+        )?,
+    )
+    .await?;
+    assert_eq!(
+        (status, answer["Operations"].as_array().map(Vec::len)),
+        (StatusCode::OK, Some(SCIM_BULK_MAX_OPERATIONS))
+    );
     Ok(())
 }

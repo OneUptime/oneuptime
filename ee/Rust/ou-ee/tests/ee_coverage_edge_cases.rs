@@ -224,6 +224,7 @@ async fn scim_full_groups_bulk_status_page_and_license_gate_order() -> TestResul
     let gated_state = Arc::new(ScimApiState {
         license: expired_lic,
         token_signing_key: TokenSigningKey::from_encryption_secret(Some("secret-for-tests")),
+        public_url: "https://oneuptime.example".to_string(),
         project_connections: RwLock::new(HashMap::from([(scim_id, conn.clone())])),
         status_page_connections: RwLock::new(HashMap::from([(sp_scim_id, sp_conn.clone())])),
         users: RwLock::new(HashMap::new()),
@@ -258,6 +259,7 @@ async fn scim_full_groups_bulk_status_page_and_license_gate_order() -> TestResul
     let state = Arc::new(ScimApiState {
         license: active_lic,
         token_signing_key: TokenSigningKey::from_encryption_secret(Some("secret-for-tests")),
+        public_url: "https://oneuptime.example".to_string(),
         project_connections: RwLock::new(HashMap::from([(scim_id, conn)])),
         status_page_connections: RwLock::new(HashMap::from([(sp_scim_id, sp_conn)])),
         users: RwLock::new(HashMap::new()),
@@ -485,7 +487,7 @@ async fn scim_full_groups_bulk_status_page_and_license_gate_order() -> TestResul
             )
             .await?
             .status(),
-        StatusCode::OK
+        StatusCode::BAD_REQUEST
     );
 
     // StatusPage SCIM create/delete user + status-page secret rotate/revoke
@@ -1039,6 +1041,7 @@ async fn marketplace_billing_governance_and_module_edge_branches() -> TestResult
     let scim_api = Arc::new(ScimApiState {
         license: trial_lic,
         token_signing_key: TokenSigningKey::from_encryption_secret(Some("k")),
+        public_url: "https://oneuptime.example".to_string(),
         project_connections: RwLock::new(HashMap::new()),
         status_page_connections: RwLock::new(HashMap::new()),
         users: RwLock::new(HashMap::new()),

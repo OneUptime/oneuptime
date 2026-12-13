@@ -92,6 +92,7 @@ fn cloud_module() -> Result<DefaultEnterpriseServerModule, Box<dyn std::error::E
     let scim_api = Arc::new(ScimApiState {
         license: Arc::clone(&license),
         token_signing_key: TokenSigningKey::from_encryption_secret(Some("scim-key")),
+        public_url: "https://oneuptime.example".to_string(),
         project_connections: RwLock::new(HashMap::new()),
         status_page_connections: RwLock::new(HashMap::new()),
         users: RwLock::new(HashMap::new()),

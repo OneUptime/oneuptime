@@ -41,9 +41,10 @@ use ou_ee::marketplace::{
     AWS_SELF_HOSTED_PRODUCT_CODES, MARKETPLACE_CLAIM_COOKIE, MARKETPLACE_LICENSE_RENEWAL_HOURS,
 };
 use ou_ee::scim::{
-    build_scim_api_router, build_scim_identity_router, compute_group_member_diff,
-    evaluate_below_plan_scim, parse_scim_filter, should_be_in_unassigned_team, BelowPlanDecision,
-    ScimApiState, ScimConnectionConfig, MAX_SCIM_FILTER_LENGTH, SCIM_CONTENT_TYPE,
+    build_scim_api_router, build_scim_identity_router, evaluate_below_plan_scim, parse_scim_filter,
+    plan_scim_group_patch, scim_group_patch_below_plan, should_be_in_unassigned_team,
+    BelowPlanDecision, ScimApiState, ScimConnectionConfig, ScimGroupPatchAction,
+    ScimUpdateBelowPlan, MAX_SCIM_FILTER_LENGTH, SCIM_CONTENT_TYPE,
 };
 use ou_ee::{
     DefaultEnterpriseServerModule, EnterpriseAreaHook, EnterpriseAreaRunner,
@@ -694,21 +695,7 @@ async fn scim_filter_oauth_rotation_below_plan_402_and_cross_tenant_isolation() 
         assert!(!err.to_string().contains("secret@acme.com"));
     }
 
-    // 2. Diff-only membership sync + cross-tenant guard + Unassigned team check
-    let current = BTreeSet::from(["u1".to_string(), "u2".to_string()]);
-    let allowed = BTreeSet::from(["u1".to_string(), "u2".to_string(), "u3".to_string()]);
-    let diff = compute_group_member_diff(
-        &current,
-        &[
-            "u2".to_string(),
-            "u3".to_string(),
-            "foreign-tenant-user".to_string(),
-        ],
-        &allowed,
-    );
-    assert_eq!(diff.to_remove, vec!["u1".to_string()]);
-    assert_eq!(diff.to_keep, vec!["u2".to_string()]); // Unchanged member NEVER wiped!
-    assert_eq!(diff.to_add, vec!["u3".to_string()]); // Foreign user silently skipped!
+    // 2. Unassigned team check
     assert!(should_be_in_unassigned_team(&BTreeSet::new()));
     assert!(!should_be_in_unassigned_team(&BTreeSet::from([
         "g1".to_string()
@@ -728,17 +715,31 @@ async fn scim_filter_oauth_rotation_below_plan_402_and_cross_tenant_isolation() 
         ),
         BelowPlanDecision::AllowDeprovisionOnly(json!({"active": false}))
     );
-    assert!(matches!(
-        evaluate_below_plan_scim(
-            true,
-            &Method::PATCH,
-            "Groups",
-            Some(
-                &json!({"Operations": [{"op": "remove", "path": "members", "value": [{"value": "u1"}]}, {"op": "add", "path": "members", "value": [{"value": "u2"}]}]})
-            )
+    // A group PATCH is judged against the group: a removal alongside an
+    // addition of someone it lacks is refused whole (a PATCH is all or
+    // nothing), and goes through when the addition adds no one.
+    let patch = plan_scim_group_patch(Some(&json!([
+        {"op": "remove", "path": "members", "value": [{"value": "u1"}]},
+        {"op": "add", "path": "members", "value": [{"value": "u2"}]}
+    ])));
+    assert_eq!(
+        scim_group_patch_below_plan(&patch, "Ops", &BTreeSet::from(["u1".to_string()])),
+        (ScimUpdateBelowPlan::Refused, vec![])
+    );
+    assert_eq!(
+        scim_group_patch_below_plan(
+            &patch,
+            "Ops",
+            &BTreeSet::from(["u1".to_string(), "u2".to_string()])
         ),
-        BelowPlanDecision::AllowDeprovisionOnly(_)
-    ));
+        (
+            ScimUpdateBelowPlan::Removal,
+            vec![
+                ScimGroupPatchAction::RemoveMembers(vec!["u1".to_string()]),
+                ScimGroupPatchAction::AddMembers(vec!["u2".to_string()]),
+            ]
+        )
+    );
     assert_eq!(
         evaluate_below_plan_scim(
             true,
@@ -775,6 +776,7 @@ async fn scim_filter_oauth_rotation_below_plan_402_and_cross_tenant_isolation() 
     let scim_state = Arc::new(ScimApiState {
         license: lic_provider,
         token_signing_key: TokenSigningKey::from_encryption_secret(Some("scim-signing-key")),
+        public_url: "https://oneuptime.example".to_string(),
         project_connections: RwLock::new(HashMap::from([(scim_id, conn)])),
         status_page_connections: RwLock::new(HashMap::new()),
         users: RwLock::new(HashMap::new()),
@@ -1545,6 +1547,7 @@ async fn governance_stealth_branding_audit_export_compliance_and_16_area_assembl
     let scim_api = Arc::new(ScimApiState {
         license: ok_lic,
         token_signing_key: TokenSigningKey::from_encryption_secret(Some("key")),
+        public_url: "https://oneuptime.example".to_string(),
         project_connections: RwLock::new(HashMap::new()),
         status_page_connections: RwLock::new(HashMap::new()),
         users: RwLock::new(HashMap::new()),
