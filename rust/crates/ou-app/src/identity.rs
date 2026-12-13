@@ -16,7 +16,7 @@ use ou_auth::oidc::{GoogleSignInConfig, MicrosoftSignInConfig, SsrfGuardedOidcHt
 use ou_auth::passkeys::CacheChallengeStore;
 use ou_auth::pg_store::PgIdentityStore;
 use ou_auth::router::{build_identity_router, IdentityAppState};
-use ou_auth::{AuthConfig, HttpProtocol};
+use ou_auth::{exposes_verification_code_for_e2e, AuthConfig, HttpProtocol};
 use ou_cache::ValkeyCacheBackend;
 use ou_config::{AppConfig, EnvSource};
 use ou_security::{
@@ -55,6 +55,7 @@ pub fn auth_config(
     auth.previous_encryption_secret = env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS");
     let mut warnings = Vec::new();
     auth.is_billing_enabled = env.parse_switch("BILLING_ENABLED", false, false, &mut warnings);
+    auth.exposes_verification_code_for_e2e = exposes_verification_code_for_e2e(env, &mut warnings);
     let server_address = auth.server_address();
     let callback = |provider: &str| format!("{server_address}/identity/{provider}/callback");
     let credentials = |prefix: &str| {

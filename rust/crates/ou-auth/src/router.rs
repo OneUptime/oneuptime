@@ -1292,6 +1292,10 @@ async fn handle_login_with_magic_link(
 /// that does not prove addresses signs a new account in at once, and so
 /// cannot avoid refusing a taken address as taken.
 ///
+/// With the test-only seam on ([`AuthConfig::exposes_verification_code_for_e2e`]),
+/// the address is acted on before the answer, and a new address's answer
+/// carries its welcome's token (`emailVerificationToken`).
+///
 /// A self-hosted server's first account becomes its admin, and only with
 /// the server's setup token in `miscDataProps.setupToken` (#12837): with it,
 /// even while sign-up is turned off (`isFirstAdminSignUp`).
@@ -1329,12 +1333,24 @@ async fn handle_signup(
 
     if state.config.is_billing_enabled {
         assert_fits_an_account(data, ColumnRefusal::BeforeAnswer)?;
-        let after_answer = state.after_answer.clone();
-        after_answer.run(async move {
-            let acted = act_on_address(&state, &account).await;
-            acted.unwrap_or_else(|error| tracing::error!(%error, "A sign-up was not acted on."));
-        });
-        let answer = json!({ "_miscData": { "emailVerificationRequired": true } });
+        let existing = state.store.find_user_by_email(&account.email).await?;
+        let welcome_token = Uuid::new_v4().to_string();
+        let mut answer = json!({ "emailVerificationRequired": true });
+        // The test-only seam: the address is acted on before the answer, so
+        // the token is kept before the end-to-end stack follows it.
+        if state.config.exposes_verification_code_for_e2e {
+            let is_new = existing.is_none();
+            act_on_address(&state, &account, existing, &welcome_token).await;
+            if is_new {
+                answer["emailVerificationToken"] = Value::String(welcome_token);
+            }
+        } else {
+            let after_answer = state.after_answer.clone();
+            after_answer.run(async move {
+                act_on_address(&state, &account, existing, &welcome_token).await;
+            });
+        }
+        let answer = json!({ "_miscData": answer });
         return Ok((StatusCode::OK, Json(answer)).into_response());
     }
 
@@ -1458,20 +1474,40 @@ async fn create_account(
 }
 
 /// What a sign-up does with its address once every address has had the same
-/// answer (`EmailProvedSignUp.actOnAddress`):
+/// answer (`EmailProvedSignUp.actOnAddress`), `existing` being the account
+/// the sign-up found for it:
 ///
 /// - no account: one is made, its address unverified, and its welcome asks
-///   it to verify the address - signing in waits for that;
+///   it to verify the address with `welcome_token` - signing in waits for
+///   that;
 /// - an account that has signed up: nothing is made or changed, and its
 ///   owner is told someone tried to sign up with their address;
 /// - an account nobody has signed up to yet (an invitation's): its link to
 ///   finish setting up.
-async fn act_on_address(state: &IdentityAppState, account: &NewAccount) -> Result<(), AuthError> {
+///
+/// Whoever signed up has had their answer, so a failure is logged.
+async fn act_on_address(
+    state: &IdentityAppState,
+    account: &NewAccount,
+    existing: Option<UserRecord>,
+    welcome_token: &str,
+) {
+    let acted = email_the_address(state, account, existing, welcome_token).await;
+    acted.unwrap_or_else(|error| tracing::error!(%error, "A sign-up was not acted on."));
+}
+
+async fn email_the_address(
+    state: &IdentityAppState,
+    account: &NewAccount,
+    existing: Option<UserRecord>,
+    welcome_token: &str,
+) -> Result<(), AuthError> {
     let server = state.config.server_address();
-    let mail = match state.store.find_user_by_email(&account.email).await? {
+    let mail = match existing {
         None => {
             let user = create_account(state, account, false).await?;
-            let token = mint_email_link(state, &user, VERIFY_EMAIL_LINK_EXPIRY_DAYS).await?;
+            let token =
+                keep_email_link(state, &user, welcome_token, VERIFY_EMAIL_LINK_EXPIRY_DAYS).await?;
             AccountMail {
                 kind: AccountMailKind::SignUpWelcome,
                 to: user.email,
@@ -1509,16 +1545,25 @@ async fn mint_email_link(
     user: &UserRecord,
     days: i64,
 ) -> Result<String, AuthError> {
-    let token = Uuid::new_v4().to_string();
+    keep_email_link(state, user, &Uuid::new_v4().to_string(), days).await
+}
+
+/// `token`, kept as a link emailed to `user`'s address that works for `days`.
+async fn keep_email_link(
+    state: &IdentityAppState,
+    user: &UserRecord,
+    token: &str,
+    days: i64,
+) -> Result<String, AuthError> {
     let record = EmailVerificationTokenRecord {
-        token: token.clone(),
+        token: token.to_string(),
         user_id: user.id.clone(),
         email: user.email.clone(),
         expires_at: Utc::now() + ChronoDuration::days(days),
         created_at: Utc::now(),
     };
     state.store.save_email_verification_token(record).await?;
-    Ok(token)
+    Ok(token.to_string())
 }
 
 /// Node's `/first-account`: whether the server awaits its first account

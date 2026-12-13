@@ -19,6 +19,7 @@ fn sign_in_is_configured_from_node_s_environment() -> TestResult {
         ("HTTP_PROTOCOL", "https"),
         ("ENCRYPTION_SECRET_PREVIOUS", previous),
         ("BILLING_ENABLED", "true"),
+        ("EXPOSE_VERIFICATION_CODE_IN_API_RESPONSE_FOR_E2E", "true"),
         ("GOOGLE_SIGN_IN_CLIENT_ID", "google-id"),
         ("GOOGLE_SIGN_IN_CLIENT_SECRET", "google-value"),
         ("MICROSOFT_SIGN_IN_CLIENT_ID", "microsoft-id"),
@@ -30,6 +31,7 @@ fn sign_in_is_configured_from_node_s_environment() -> TestResult {
     assert_eq!(auth.encryption_secret, "secret");
     assert_eq!(auth.previous_encryption_secret.as_deref(), Some(previous));
     assert!(auth.is_billing_enabled);
+    assert!(auth.exposes_verification_code_for_e2e);
     assert_eq!(auth.token_signing_key.active_key(), key.active_key());
     let google = auth.google_sign_in.ok_or("Google sign-in is configured")?;
     assert_eq!(
@@ -47,6 +49,7 @@ fn sign_in_is_configured_from_node_s_environment() -> TestResult {
     let plain = EnvSource::from_pairs([("HOST", "localhost"), ("GOOGLE_SIGN_IN_CLIENT_ID", "id")]);
     let auth = auth_config(&config(&plain)?, &plain, &key);
     assert_eq!(auth.protocol, HttpProtocol::Http);
+    assert!(!auth.exposes_verification_code_for_e2e);
     assert!(auth.google_sign_in.is_none());
     assert!(auth.microsoft_sign_in.is_none());
     Ok(())
