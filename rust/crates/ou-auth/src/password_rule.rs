@@ -1,9 +1,13 @@
-//! OneUptime's password rule, as the Node release checks a password before
-//! it makes an account with it (`Types/Password.ts`): 15 to 100
-//! characters, and not predictable.
+//! OneUptime's rule for a new password, as the Node release checks one
+//! (`Common/Types/Password.ts`): 15 to 100 characters, and not
+//! predictable. A sign-up asks it of its form once it knows sign-up is
+//! open (`Authentication.ts`); the setup asks it of the first admin's
+//! configured password.
 
-use crate::{regex, Pattern, JS_SPACE};
 use ou_config::js;
+use regex_automata::meta::Regex;
+use serde_json::Value;
+use std::sync::OnceLock;
 
 /// The shortest password (`MINIMUM_PASSWORD_LENGTH`).
 pub const MINIMUM_PASSWORD_LENGTH: usize = 15;
@@ -33,12 +37,19 @@ const SEQUENCES: [&str; 3] = [
 /// (`REPEATED_PASSWORD_PATTERN`, `^(.{1,14})\1+$`).
 const LONGEST_REPEATED_RUN: usize = 14;
 
-static SEPARATORS: Pattern = Pattern::new();
+/// What the rule does not compare: JavaScript's white space, punctuation,
+/// and currency, math and modifier symbols (`[\s\p{P}\p{Sc}\p{Sm}\p{Sk}]`).
+const SEPARATORS: &str = r"[\t\n\x0B\x0C\r \x{A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF}\p{P}\p{Sc}\p{Sm}\p{Sk}]";
+
+/// The type a client's model form wraps a password in (`ObjectType.HashedString`).
+const HASHED_STRING: &str = "HashedString";
 
 /// Why a password breaks the rule (`PASSWORD_RULE_MESSAGES`).
 pub mod messages {
     /// `required`.
     pub const REQUIRED: &str = "Password is required.";
+    /// `notText`.
+    pub const NOT_TEXT: &str = "Password must be a string.";
     /// `blank`.
     pub const BLANK: &str = "Password cannot be blank.";
     /// `tooShort`.
@@ -49,17 +60,35 @@ pub mod messages {
     pub const PREDICTABLE: &str = "Choose a less predictable password. Try a few unrelated words.";
 }
 
-/// `text` without white space, punctuation and symbols, in lower case:
-/// what the rule compares (`isPredictablePassword`).
+/// `SEPARATORS`, compiled the first time it is used.
+fn separators() -> Option<&'static Regex> {
+    static COMPILED: OnceLock<Option<Regex>> = OnceLock::new();
+    COMPILED
+        .get_or_init(|| Regex::new(SEPARATORS).ok())
+        .as_ref()
+}
+
+/// `text` without what `pattern` matches (`text.replace(pattern, "")`).
+fn remove_matches(text: &str, pattern: &Regex) -> String {
+    let mut kept = String::with_capacity(text.len());
+    let mut last = 0;
+    for found in pattern.find_iter(text) {
+        kept.push_str(&text[last..found.start()]);
+        last = found.end();
+    }
+    kept.push_str(&text[last..]);
+    kept
+}
+
+/// `password` without white space, punctuation and symbols, in lower case:
+/// what the rule compares (`isPredictablePassword`). A password of nothing
+/// else is compared without its white space alone.
 fn comparable(password: &str) -> String {
     let lower = password.to_lowercase();
-    let stripped = regex(
-        &SEPARATORS,
-        &format!(r"[{JS_SPACE}\p{{P}}\p{{Sc}}\p{{Sm}}\p{{Sk}}]"),
-    )
-    .map_or(lower.clone(), |pattern| {
-        crate::remove_matches(&lower, pattern)
-    });
+    // `SEPARATORS` always compiles.
+    let stripped = separators()
+        .map(|pattern| remove_matches(&lower, pattern))
+        .unwrap_or_default();
     if stripped.is_empty() {
         lower.chars().filter(|ch| !js::is_whitespace(*ch)).collect()
     } else {
@@ -104,6 +133,8 @@ pub fn is_predictable_password(password: &str) -> bool {
 }
 
 /// Why `password` breaks the rule, or none (`getPasswordValidationError`).
+/// Its characters are counted as a person counts them, an emoji once, and
+/// it is never trimmed: a password is kept exactly as it was typed.
 pub fn password_validation_error(password: &str) -> Option<&'static str> {
     if password.is_empty() {
         return Some(messages::REQUIRED);
@@ -121,9 +152,30 @@ pub fn password_validation_error(password: &str) -> Option<&'static str> {
     is_predictable_password(password).then_some(messages::PREDICTABLE)
 }
 
+/// Why the password a form's field holds breaks the rule, or none, read as
+/// Node's sign-up reads it: a `HashedString`'s value, else the field
+/// itself. No value is "required"; a value that is not text, a number or a
+/// list say, is "must be a string".
+pub fn supplied_password_error(field: &Value) -> Option<&'static str> {
+    let password = match field {
+        Value::Object(envelope)
+            if envelope.get("_type").and_then(Value::as_str) == Some(HASHED_STRING) =>
+        {
+            envelope.get("value").unwrap_or(&Value::Null)
+        }
+        other => other,
+    };
+    match password {
+        Value::Null => Some(messages::REQUIRED),
+        Value::String(text) => password_validation_error(text),
+        _ => Some(messages::NOT_TEXT),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn passwords_are_checked_as_the_node_release_checks_them() {
@@ -172,6 +224,7 @@ mod tests {
         assert_eq!(comparable("Pass-Word 1!"), "password1");
         // Nothing but symbols: the symbols, without white space.
         assert_eq!(comparable("$ + $"), "$+$");
+        assert_eq!(password_validation_error("$ + $ + $ + $ + $ + $"), None);
         assert!(is_predictable_password("   "));
         assert!(is_repeated_run("abab"));
         assert!(!is_repeated_run("abcab"));
@@ -181,5 +234,35 @@ mod tests {
             "y".repeat(14),
             "y".repeat(14)
         )));
+    }
+
+    /// What Node's `getPasswordValidationError` gives each field, as its
+    /// sign-up hands it over.
+    #[test]
+    fn a_fields_password_is_read_as_node_s_sign_up_reads_it() {
+        let hashed = |value: Value| json!({ "_type": HASHED_STRING, "value": value });
+        for (field, refusal) in [
+            (Value::Null, Some(messages::REQUIRED)),
+            (json!(""), Some(messages::REQUIRED)),
+            (json!({ "_type": HASHED_STRING }), Some(messages::REQUIRED)),
+            (hashed(Value::Null), Some(messages::REQUIRED)),
+            (hashed(json!("sample")), Some(messages::TOO_SHORT)),
+            (
+                hashed(json!(123_456_789_012_345_u64)),
+                Some(messages::NOT_TEXT),
+            ),
+            (json!(123_456_789_012_345_u64), Some(messages::NOT_TEXT)),
+            (json!(true), Some(messages::NOT_TEXT)),
+            (json!(["violet river lantern"]), Some(messages::NOT_TEXT)),
+            (
+                json!({ "_type": "Email", "value": "violet river lantern" }),
+                Some(messages::NOT_TEXT),
+            ),
+            (json!("PasswordPassword"), Some(messages::PREDICTABLE)),
+            (json!(" violet river lantern "), None),
+            (hashed(json!("violet river lantern")), None),
+        ] {
+            assert_eq!(supplied_password_error(&field), refusal, "{field}");
+        }
     }
 }

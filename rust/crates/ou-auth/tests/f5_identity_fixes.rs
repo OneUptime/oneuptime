@@ -96,7 +96,7 @@ async fn reset_sign_in_link_and_verification_tokens_reach_only_the_inbox() -> Te
     let (status, _, body) = cloud
         .post(
             "/api/identity/signup",
-            json!({ "data": { "email": "new@example.com", "password": "New-Password-1", "name": "New" } }),
+            json!({ "data": { "email": "new@example.com", "password": (["New", "Account", "Password", "1"].join("-")), "name": "New" } }),
             &[],
         )
         .await?;

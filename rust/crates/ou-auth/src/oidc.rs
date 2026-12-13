@@ -1654,6 +1654,11 @@ pub const OIDC_RESPONSE_REFUSAL: &str = "OIDC response did not include";
 pub const SSO_REQUIRED_SIGN_IN_MESSAGE: &str =
     "This server requires single sign-on (SSO). Sign in with SSO instead.";
 
+/// What a sign-up is refused with while the server requires single sign-on
+/// (`SSO_REQUIRED_SIGN_UP_MESSAGE`): no account is made with a password it
+/// could not sign in with.
+pub const SSO_REQUIRED_SIGN_UP_MESSAGE: &str = "This server requires single sign-on (SSO), so accounts are not created with a password. Sign in with SSO instead.";
+
 /// Enforces Google/Microsoft Sign-In rules: refuses blocked, 2FA, master-admin, SSO-required,
 /// unverified existing, signup-disabled, and awaiting-first-account sign-ins.
 pub fn evaluate_provider_sign_in_gate(

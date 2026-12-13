@@ -36,6 +36,7 @@ parking_lot.workspace = true
 percent-encoding.workspace = true
 quick-xml.workspace = true
 rand.workspace = true
+regex-automata.workspace = true
 reqwest.workspace = true
 scrypt.workspace = true
 serde.workspace = true

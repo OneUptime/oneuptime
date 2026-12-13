@@ -7,7 +7,7 @@ use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use chrono::{DateTime, Duration, Utc};
 use ou_auth::account_mail::{AccountMail, AccountMailKind};
-use ou_auth::router::{EmailVerificationTokenRecord, IdentityStore};
+use ou_auth::router::{EmailVerificationTokenRecord, GlobalAuthSettings, IdentityStore};
 use ou_auth::{
     exposes_verification_code_for_e2e, AuthConfig, HttpProtocol, EXPOSE_VERIFICATION_CODE_SETTING,
 };
@@ -635,7 +635,84 @@ fn the_test_seam_is_on_only_for_true_written_exactly() {
     }
 }
 
+/// Node's rule for a new password (`getPasswordValidationError`), asked of
+/// a sign-up's form once sign-up is known to be open: a password it refuses
+/// makes no account and sends no email, on the hosted service and a
+/// self-hosted server alike. Node throws the refusal, so it is in `error`. Each word is
+/// what Node's rule gives the field, as Node's sign-up hands it over.
+async fn a_password_the_rule_refuses_makes_no_account() -> TestResult {
+    let short = "Password must be at least 15 characters.";
+    let predictable = "Choose a less predictable password. Try a few unrelated words.";
+    let hashed = |value: Value| json!({ "_type": "HashedString", "value": value });
+    let refused = [
+        (json!("sample"), short),
+        (json!("PasswordPassword"), predictable),
+        (json!("123456789012345"), predictable),
+        (hashed(json!("sample")), short),
+        (
+            hashed(json!(123_456_789_012_345_u64)),
+            "Password must be a string.",
+        ),
+        (Value::Null, "Password is required."),
+        (json!(" \u{a0}\u{feff} "), "Password cannot be blank."),
+    ];
+    for app in [App::cloud()?, App::new()?] {
+        for (password, refusal) in &refused {
+            let mut body = sign_up("ada@example.com");
+            body["data"]["password"] = password.clone();
+            let (status, _, answer) = app.post("/api/identity/signup", body).await?;
+            let expected = (StatusCode::BAD_REQUEST, json!({ "error": refusal }));
+            assert_eq!((status, answer), expected, "{password}");
+        }
+        let account = app.store.find_user_by_email("ada@example.com").await?;
+        assert!(account.is_none());
+        assert!(app.mailer.sent().is_empty());
+    }
+
+    // Sign-up turned off is said first, in `message`, as Node sends it.
+    let app = App::cloud()?;
+    app.store.set_global_settings(GlobalAuthSettings {
+        disable_signup: true,
+        ..GlobalAuthSettings::default()
+    });
+    let mut weak = sign_up("ada@example.com");
+    weak["data"]["password"] = json!("sample");
+    let (status, _, answer) = app.post("/api/identity/signup", weak).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let turned_off = answer["message"].as_str().unwrap_or_default();
+    assert!(turned_off.starts_with("Sign up is turned off"), "{answer}");
+    Ok(())
+}
+
+/// While the server requires single sign-on, no account is made with a
+/// password (`SsoRequiredSignIn.assertSignUpAllowed`): the sign-up is
+/// refused before anything else of its form is asked, its password
+/// included. Node throws the refusal, so it is in `error`.
+async fn while_sso_is_required_no_account_is_made_with_a_password() -> TestResult {
+    let sso = "This server requires single sign-on (SSO), so accounts are not created with a password. Sign in with SSO instead.";
+    let refused = (StatusCode::BAD_REQUEST, json!({ "error": sso }));
+    for app in [App::cloud()?, App::new()?] {
+        app.store.set_global_settings(GlobalAuthSettings {
+            is_sso_required: true,
+            ..GlobalAuthSettings::default()
+        });
+        let ada = sign_up("ada@example.com");
+        let (status, _, answer) = app.post("/api/identity/signup", ada).await?;
+        assert_eq!((status, answer), refused);
+        let mut weak = sign_up("ada@example.com");
+        weak["data"]["password"] = json!("sample");
+        let (status, _, answer) = app.post("/api/identity/signup", weak).await?;
+        assert_eq!((status, answer), refused);
+        let account = app.store.find_user_by_email("ada@example.com").await?;
+        assert!(account.is_none());
+        assert!(app.mailer.sent().is_empty());
+    }
+    Ok(())
+}
+
 ou_auth::twin_tests!(
+    while_sso_is_required_no_account_is_made_with_a_password,
+    a_password_the_rule_refuses_makes_no_account,
     with_the_test_seam_on_a_new_address_is_handed_its_kept_welcome_token,
     with_the_test_seam_on_an_address_with_an_account_is_handed_nothing,
     with_the_test_seam_off_no_token_leaves_in_the_answer,
