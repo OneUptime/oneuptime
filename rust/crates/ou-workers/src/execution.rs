@@ -44,6 +44,16 @@ pub const UNKNOWN_JOB_FIRST_DELAY_MS: u64 = 5 * 1000;
 /// Maximum per-hop delay when handing back an unknown one-off data job (60 seconds).
 pub const UNKNOWN_JOB_MAX_DELAY_MS: u64 = 60 * 1000;
 
+/// How often, at most, a process warns that it handed one job back
+/// (`UnknownQueueJob.WARN_EVERY_MS`, 15 minutes): a job a worker of another
+/// release is to run comes back every few seconds to a minute until one
+/// takes it, and each time would say the same.
+pub const UNKNOWN_JOB_WARN_EVERY_MS: i64 = 15 * 60 * 1000;
+
+/// How many jobs' warnings a process remembers (`UnknownQueueJob.MAX_WARNED_KEYS`):
+/// past that, the job first warned of is forgotten.
+const UNKNOWN_JOB_MAX_WARNED_KEYS: usize = 5_000;
+
 /// Schedule claim TTL across rolling upgrades (10 minutes).
 pub const SCHEDULE_CLAIM_TTL_MS: u64 = 10 * 60 * 1000;
 
@@ -1446,10 +1456,58 @@ pub async fn handle_unknown_worker_job(
     }
 
     let delay = unknown_job_hand_back_delay(Duration::from_millis(waited_u64));
-    tracing::warn!(
-        "Handed a job named \"{job_name}\" back to the {queue} queue for a worker that can run it. This worker runs {release} and has nothing to run it with, so a server running another release of OneUptime queued it. Run the same release of OneUptime on every server (app and worker): until then such jobs wait for a worker of that release, and fail after {minutes} minutes if none takes them."
-    );
+    let what = format!("a job named \"{job_name}\"");
+    if HAND_BACK_WARNED_AT
+        .lock()
+        .says(&format!("{queue}:{what}"), now)
+    {
+        tracing::warn!(
+            "Handed {what} back to the {queue} queue for a worker that can run it. This worker runs {release} and has nothing to run it with, so a server running another release of OneUptime queued it. Run the same release of OneUptime on every server (app and worker): until then such jobs wait for a worker of that release, and fail after {minutes} minutes if none takes them."
+        );
+    }
     UnknownJobAction::DelayedForOtherReplica { delay }
+}
+
+/// When this process last warned of each job it handed back.
+static HAND_BACK_WARNED_AT: Mutex<WarnedAt> = Mutex::new(WarnedAt {
+    said: BTreeMap::new(),
+    places: BTreeMap::new(),
+    next_place: 0,
+});
+
+/// When a warning was last said for each key (`UnknownQueueJob.lastWarnedAt`),
+/// for at most [`UNKNOWN_JOB_MAX_WARNED_KEYS`] keys, the first said forgotten
+/// first.
+struct WarnedAt {
+    /// Each key's place among the keys, and when it was last said.
+    said: BTreeMap<String, (u64, DateTime<Utc>)>,
+    /// The keys, by their place: the first said first.
+    places: BTreeMap<u64, String>,
+    next_place: u64,
+}
+
+impl WarnedAt {
+    /// Whether the warning keyed `key` is said at `now` (`UnknownQueueJob.warn`):
+    /// not when it was said less than [`UNKNOWN_JOB_WARN_EVERY_MS`] before.
+    /// A key said again keeps its place, as a JavaScript `Map` keeps it.
+    fn says(&mut self, key: &str, now: DateTime<Utc>) -> bool {
+        let every = ChronoDuration::milliseconds(UNKNOWN_JOB_WARN_EVERY_MS);
+        if let Some((_, said_at)) = self.said.get_mut(key) {
+            if now - *said_at < every {
+                return false;
+            }
+            *said_at = now;
+            return true;
+        }
+        if self.said.len() >= UNKNOWN_JOB_MAX_WARNED_KEYS {
+            let first = self.places.pop_first().map(|(_, first)| first);
+            self.said.remove(&first.unwrap_or_default());
+        }
+        self.said.insert(key.to_string(), (self.next_place, now));
+        self.places.insert(self.next_place, key.to_string());
+        self.next_place += 1;
+        true
+    }
 }
 
 /// "OneUptime 14.0.99", or what to say when the release is not known

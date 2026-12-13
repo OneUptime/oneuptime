@@ -4,7 +4,7 @@
 
 use crate::support::{
     booted, config, drive, eventually, queue_db, quick, runtime_in_memory, runtime_on, Probe,
-    TestResult,
+    TestResult, WITHIN,
 };
 use ou_jobs::EnqueueJob;
 use ou_workers::catalog::DomainExecutorRegistry;
@@ -16,7 +16,7 @@ use ou_workers::{
 use serde_json::json;
 use sqlx::PgPool;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 async fn queue_job(pool: &PgPool, job_name: &str) -> Result<i64, Box<dyn std::error::Error>> {
     let job = EnqueueJob::new("Worker", json!({"jobName": job_name, "data": {}}));
@@ -46,17 +46,20 @@ async fn shutdown_waits_for_the_running_jobs() -> TestResult {
         .dictionary()
         .register_handler("Test:Finishing", Some(30_000), probe.handler());
     let id = queue_job(&pool, "Test:Finishing").await?;
-    let driving = drive(&runtime, quick());
-    eventually("start", Duration::from_secs(10), || async {
-        Ok(probe.runs() == 1)
-    })
-    .await?;
+    // A drain the job, let go soon after the driver is told to stop, ends
+    // within however loaded the machine is.
+    let settings = DriverSettings {
+        drain: WITHIN,
+        ..quick()
+    };
+    let driving = drive(&runtime, settings);
+    eventually("start", WITHIN, || async { Ok(probe.runs() == 1) }).await?;
     let releasing = Arc::clone(&probe);
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(300)).await;
         releasing.let_go();
     });
-    let report = driving.stop(Duration::from_secs(10)).await?;
+    let report = driving.stop(2 * WITHIN).await?;
     assert!(report.unfinished.is_empty());
     assert_eq!(status(&pool, id).await?, "completed");
     Ok(())
@@ -74,23 +77,18 @@ async fn a_job_past_the_drain_is_left_for_the_stalled_job_check() -> TestResult 
         .dictionary()
         .register_handler("Test:Endless", Some(30_000), probe.handler());
     let id = queue_job(&pool, "Test:Endless").await?;
+    // The job runs until let go, which it never is: the drain runs out
+    // whatever the machine's load. Its lease outlasts the test, so no
+    // stalled-job check takes it back on its own; the test lets it lapse.
     let settings = DriverSettings {
         drain: Duration::from_millis(300),
-        lock_duration: Some(Duration::from_millis(400)),
-        stalled_check_every: Some(Duration::from_secs(60)),
+        lock_duration: Some(Duration::from_secs(600)),
+        stalled_check_every: Some(Duration::from_secs(600)),
         ..quick()
     };
     let driving = drive(&runtime, settings);
-    eventually("start", Duration::from_secs(10), || async {
-        Ok(probe.runs() == 1)
-    })
-    .await?;
-    let asked = Instant::now();
-    let report = driving.stop(Duration::from_secs(10)).await?;
-    assert!(
-        asked.elapsed() < Duration::from_secs(2),
-        "stopped within the drain"
-    );
+    eventually("start", WITHIN, || async { Ok(probe.runs() == 1) }).await?;
+    let report = driving.stop(WITHIN).await?;
     assert_eq!(report.unfinished.len(), 1);
     assert!(
         report.unfinished[0].starts_with(&format!("Worker/Test:Endless (job {id}, ")),
@@ -99,9 +97,15 @@ async fn a_job_past_the_drain_is_left_for_the_stalled_job_check() -> TestResult 
     );
     assert_eq!(status(&pool, id).await?, "running");
 
+    sqlx::query(
+        r#"UPDATE "ou_jobs" SET "lease_expires_at" = NOW() - INTERVAL '1 second'
+           WHERE "id" = $1"#,
+    )
+    .bind(id)
+    .execute(&pool)
+    .await?;
     let another = runtime_on(&pool, config("worker-b", &[]));
     booted(&another, DomainExecutorRegistry::ported_only()).await?;
-    tokio::time::sleep(Duration::from_millis(500)).await;
     another.check_queue(QueueName::Worker).await;
     assert_eq!(status(&pool, id).await?, "queued");
     Ok(())

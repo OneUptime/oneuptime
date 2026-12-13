@@ -398,6 +398,54 @@ fn is_strict_integer(raw: &str) -> bool {
     !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
 }
 
+/// Node's overall shutdown deadline when `GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS`
+/// is not set (`DEFAULT_GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS`): within the 60
+/// seconds Kubernetes gives a pod to stop by default.
+const DEFAULT_SHUTDOWN_OVERALL_TIMEOUT_MS: u64 = 45_000;
+
+/// The shortest overall shutdown deadline Node takes; a shorter one is raised to it.
+const MIN_SHUTDOWN_OVERALL_TIMEOUT_MS: u64 = 5_000;
+
+/// The longest overall shutdown deadline Node takes; a longer one is lowered to it.
+const MAX_SHUTDOWN_OVERALL_TIMEOUT_MS: u64 = 300_000;
+
+/// The largest integer a JavaScript number holds exactly (`Number.MAX_SAFE_INTEGER`).
+const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
+
+/// A shutdown deadline in milliseconds, read as Node's `GracefulShutdown`
+/// reads one (`parseClampedShutdownTimeoutMs`): unset or blank is `default`;
+/// a value that is not digits alone once trimmed, or is more than a
+/// JavaScript number holds exactly, is `default`, with Node's warning; any
+/// other is clamped to `[min, max]`, without one.
+fn shutdown_timeout_ms(
+    env: &EnvSource,
+    key: &str,
+    default: u64,
+    (min, max): (u64, u64),
+    warnings: &mut Vec<ConfigWarning>,
+) -> u64 {
+    let raw = env.get(key).unwrap_or_default();
+    let trimmed = js::trim(raw);
+    if trimmed.is_empty() {
+        return default;
+    }
+    let invalid = if trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        match trimmed.parse::<u64>() {
+            Ok(ms) if ms <= MAX_SAFE_INTEGER => return ms.clamp(min, max),
+            _ => format!("GracefulShutdown: invalid {key}=\"{raw}\". Using default {default}ms."),
+        }
+    } else {
+        format!(
+            "GracefulShutdown: invalid {key}=\"{raw}\" (expected integer milliseconds). Using default {default}ms."
+        )
+    };
+    warnings.push(ConfigWarning {
+        key: key.to_string(),
+        message: invalid,
+    });
+    default
+}
+
 /// Supported `oneuptime` process roles (`APP_ROLE` / `--role`), matching
 /// `packages/App/Utils/AppRole.ts` plus Rust multi-role binary extensions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -625,7 +673,9 @@ pub struct AppConfig {
     pub run_database_migrations_on_boot: bool,
     /// Whether queue workers are disabled (`DISABLE_QUEUE_WORKERS`, default `false`).
     pub disable_queue_workers: bool,
-    /// Overall graceful shutdown timeout in milliseconds (default `25_000`).
+    /// Overall graceful shutdown deadline in milliseconds
+    /// (`GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS`), as Node reads it: default
+    /// `45_000`, clamped to `5_000..=300_000`.
     pub graceful_shutdown_timeout_ms: u64,
     /// Structured JSON log output (`LOG_FORMAT=json`).
     pub json_logs: bool,
@@ -745,14 +795,16 @@ impl AppConfig {
         let disable_queue_workers =
             env.parse_bool("DISABLE_QUEUE_WORKERS", false, true, &mut warnings);
 
-        let shutdown_ms = env.parse_int(
+        let graceful_shutdown_timeout_ms = shutdown_timeout_ms(
+            env,
             "GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS",
-            25_000,
-            Some(1_000),
-            Some(600_000),
+            DEFAULT_SHUTDOWN_OVERALL_TIMEOUT_MS,
+            (
+                MIN_SHUTDOWN_OVERALL_TIMEOUT_MS,
+                MAX_SHUTDOWN_OVERALL_TIMEOUT_MS,
+            ),
             &mut warnings,
         );
-        let graceful_shutdown_timeout_ms = u64::try_from(shutdown_ms).unwrap_or(25_000);
 
         let log_format = env.parse_enum("LOG_FORMAT", &["text", "json"], "text", &mut warnings);
         let json_logs = log_format == "json";
@@ -822,6 +874,56 @@ fn lossy(text: &OsStr) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The overall shutdown deadline, and its warning, for `raw`.
+    fn shutdown_deadline(raw: Option<&str>) -> Result<(u64, Vec<String>), ConfigError> {
+        let pairs = raw.map(|raw| ("GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS", raw));
+        let config = AppConfig::from_env(&EnvSource::from_pairs(pairs), None, None)?;
+        let warnings = config.warnings.into_iter().map(|w| w.message).collect();
+        Ok((config.graceful_shutdown_timeout_ms, warnings))
+    }
+
+    /// `GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS` reads as Node's
+    /// `GracefulShutdown.resolveTimeoutsFromEnv` reads it: the cases of
+    /// Node's tests, then its reader's edges.
+    #[test]
+    fn the_shutdown_deadline_is_read_as_node_reads_it() -> Result<(), ConfigError> {
+        let none: Vec<String> = Vec::new();
+        // Node's tests: the default, an override, and both clamps.
+        assert_eq!(shutdown_deadline(None)?, (45_000, none.clone()));
+        assert_eq!(shutdown_deadline(Some("55000"))?, (55_000, none.clone()));
+        assert_eq!(shutdown_deadline(Some("10000"))?, (10_000, none.clone()));
+        assert_eq!(shutdown_deadline(Some("1000"))?, (5_000, none.clone()));
+        assert_eq!(shutdown_deadline(Some("9999999"))?, (300_000, none.clone()));
+        let (abc, said) = shutdown_deadline(Some("abc"))?;
+        assert_eq!(abc, 45_000);
+        assert_eq!(said, ["GracefulShutdown: invalid GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS=\"abc\" (expected integer milliseconds). Using default 45000ms."]);
+
+        // Blank is unset, silently; white space is trimmed as JavaScript trims it.
+        assert_eq!(shutdown_deadline(Some(" \t "))?, (45_000, none.clone()));
+        assert_eq!(
+            shutdown_deadline(Some("\u{a0}60000\u{feff}"))?,
+            (60_000, none.clone())
+        );
+        assert_eq!(shutdown_deadline(Some("007000"))?, (7_000, none.clone()));
+        assert_eq!(shutdown_deadline(Some("0"))?, (5_000, none.clone()));
+        // Digits alone: no sign, unit, fraction or exponent.
+        for raw in ["30s", "-6000", "+6000", "6000.0", "6e4", "6_000"] {
+            let (ms, said) = shutdown_deadline(Some(raw))?;
+            assert_eq!(ms, 45_000, "{raw}");
+            assert_eq!(said, [format!("GracefulShutdown: invalid GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS=\"{raw}\" (expected integer milliseconds). Using default 45000ms.")]);
+        }
+        // Up to the largest integer a JavaScript number holds exactly, then
+        // the default, the untrimmed value in the warning.
+        let safe = "9007199254740991";
+        assert_eq!(shutdown_deadline(Some(safe))?, (300_000, none));
+        for raw in [" 9007199254740992", "99999999999999999999999"] {
+            let (ms, said) = shutdown_deadline(Some(raw))?;
+            assert_eq!(ms, 45_000, "{raw}");
+            assert_eq!(said, [format!("GracefulShutdown: invalid GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS=\"{raw}\". Using default 45000ms.")]);
+        }
+        Ok(())
+    }
 
     #[test]
     fn switches_are_read_as_parse_boolean_env_var_reads_them() {

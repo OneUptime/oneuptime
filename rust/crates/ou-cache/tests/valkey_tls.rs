@@ -9,7 +9,7 @@
 //! unless `OU_TEST_REQUIRE_SERVICES=1`, which makes it fail instead. A test that connects
 //! touches only one key, under a prefix unique to the run, and removes it.
 
-use fred::prelude::Config;
+use fred::prelude::{Config, Expiration, KeysInterface};
 use ou_cache::{CacheBackend, CacheError, CacheMode, ValkeyCacheBackend};
 use ou_config::EnvSource;
 use rcgen::{
@@ -281,6 +281,44 @@ async fn a_configured_ca_is_trusted_for_the_server_certificate() -> TestResult {
     valkey_settings.extend(settings("127.0.0.1", port, &[("VALKEY_TLS_CA", ca.pem())]));
     let valkey = connect(valkey_settings).await??;
     assert_round_trip(&valkey, test).await
+}
+
+/// The cache's client is the cache's own connection, TLS and all: what one
+/// writes the other reads, through the one TLS server.
+#[tokio::test]
+async fn the_caches_client_is_its_tls_connection() -> TestResult {
+    let test = "the_caches_client_is_its_tls_connection";
+    let Some(url) = valkey_url(test)? else {
+        return Ok(());
+    };
+    let (valkey, mut valkey_settings) = upstream(&url)?;
+    let ca = TestCa::new("ou-cache test CA")?;
+    let server = Issued::server(&ca, &["127.0.0.1"])?;
+    let port = start_tls_server("127.0.0.1:0", server_config(&server, None)?, Some(valkey)).await?;
+    valkey_settings.extend(settings("127.0.0.1", port, &[("VALKEY_TLS_CA", ca.pem())]));
+    let cache = connect(valkey_settings).await??;
+    let client = cache.client().clone();
+
+    let key = format!("ou-cache-test:{}:{test}:key", Uuid::new_v4());
+    cache
+        .set(&key, "from-the-cache".to_string(), Duration::from_secs(30))
+        .await?;
+    let read: Option<String> = client.get(&key).await?;
+    assert_eq!(read.as_deref(), Some("from-the-cache"));
+    let (): () = client
+        .set(
+            &key,
+            "from-the-client",
+            Some(Expiration::EX(30)),
+            None,
+            false,
+        )
+        .await?;
+    assert_eq!(cache.get(&key).await?.as_deref(), Some("from-the-client"));
+    let removed: i64 = client.del(&key).await?;
+    assert_eq!(removed, 1);
+    assert_eq!(cache.get(&key).await?, None);
+    Ok(())
 }
 
 #[tokio::test]

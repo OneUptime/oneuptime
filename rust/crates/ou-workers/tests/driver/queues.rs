@@ -4,7 +4,7 @@
 
 use crate::support::{
     backend_on, booted, config, drive, eventually, queue_db, quick, runtime_in_memory, runtime_on,
-    schedule, Probe, TestResult,
+    schedule, Probe, TestResult, WITHIN,
 };
 use ou_jobs::EnqueueJob;
 use ou_workers::catalog::DomainExecutorRegistry;
@@ -262,17 +262,31 @@ async fn a_job_whose_row_went_away_says_so() -> TestResult {
     runtime
         .dictionary()
         .register_handler("Test:Gone", Some(30_000), probe.handler());
-    let id = queue_job(&pool, "Test:Gone", 2).await?;
+    // The job's lease is short, so that its renewals soon find its row gone;
+    // on a loaded machine one can come late and the lease lapse. The
+    // stalled-job check would then take the job back and run it again, so
+    // the job is queued only once the driver's first check is done (it
+    // trims the one finished job more than the queue keeps), and the next
+    // check is an hour away.
+    sqlx::query(
+        r#"INSERT INTO "ou_jobs" ("queue", "payload", "status")
+           SELECT 'Worker', '{}'::jsonb, 'completed' FROM generate_series(1, 501)"#,
+    )
+    .execute(&pool)
+    .await?;
     let settings = DriverSettings {
         lock_duration: Some(Duration::from_millis(200)),
-        stalled_check_every: Some(Duration::from_secs(60)),
+        stalled_check_every: Some(Duration::from_secs(3600)),
         ..quick()
     };
     let driving = drive(&runtime, settings);
-    eventually("start", Duration::from_secs(10), || async {
-        Ok(probe.runs() == 1)
+    eventually("the first check done", WITHIN, || async {
+        let finished = r#"SELECT COUNT(*) FROM "ou_jobs" WHERE "status" = 'completed'"#;
+        Ok(count(&pool, finished).await? == 500)
     })
     .await?;
+    let id = queue_job(&pool, "Test:Gone", 2).await?;
+    eventually("start", WITHIN, || async { Ok(probe.runs() == 1) }).await?;
     tokio::time::sleep(Duration::from_millis(250)).await;
     sqlx::query(r#"DELETE FROM "ou_jobs" WHERE "id" = $1"#)
         .bind(id)
@@ -281,7 +295,7 @@ async fn a_job_whose_row_went_away_says_so() -> TestResult {
     tokio::time::sleep(Duration::from_millis(250)).await;
     probe.let_go();
     tokio::time::sleep(Duration::from_millis(100)).await;
-    let report = driving.stop(Duration::from_secs(10)).await?;
+    let report = driving.stop(WITHIN).await?;
     assert_eq!(report.jobs_taken, 1);
     assert!(report.unfinished.is_empty());
     Ok(())

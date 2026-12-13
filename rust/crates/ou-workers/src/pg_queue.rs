@@ -51,19 +51,21 @@ pub(crate) async fn renew_lease(
     Ok(renewed.rows_affected() == 1)
 }
 
+/// When queue `$1`'s first queued job falls due. It reads `ou-jobs`'
+/// `idx_ou_jobs_ready`: the queue's queued jobs alone.
+const NEXT_DUE_AT_SQL: &str = r#"SELECT MIN("available_at") AS "due"
+   FROM "ou_jobs"
+   WHERE "queue" = $1 AND "status" = 'queued'"#;
+
 pub(crate) async fn next_due_at(
     pool: &PgPool,
     queue: QueueName,
 ) -> Result<Option<DateTime<Utc>>, WorkerError> {
-    let row = sqlx::query(
-        r#"SELECT MIN("available_at") AS "due"
-           FROM "ou_jobs"
-           WHERE "queue" = $1 AND "status" = 'queued'"#,
-    )
-    .bind(queue.as_str())
-    .fetch_one(pool)
-    .await
-    .map_err(queue_error)?;
+    let row = sqlx::query(NEXT_DUE_AT_SQL)
+        .bind(queue.as_str())
+        .fetch_one(pool)
+        .await
+        .map_err(queue_error)?;
     row.try_get("due").map_err(queue_error)
 }
 
@@ -103,6 +105,46 @@ pub(crate) async fn enqueue_due_run(
     Ok(queued)
 }
 
+/// Takes back queue `$1`'s running jobs whose lease lapsed: each counts a
+/// stall and goes back to the queue, or past `$2` stalls fails with `$3`.
+/// It reads `ou-jobs`' `idx_ou_jobs_running`: the queue's running jobs alone,
+/// by when their lease lapses.
+const RECLAIM_STALLED_SQL: &str = r#"WITH "lapsed" AS (
+       SELECT "id",
+              COALESCE(("payload"->>'stalledCounter')::int, 0) + 1 AS "stalls"
+       FROM "ou_jobs"
+       WHERE "queue" = $1 AND "status" = 'running' AND "lease_expires_at" < NOW()
+       FOR UPDATE SKIP LOCKED
+   ),
+   "moved" AS (
+       UPDATE "ou_jobs" j
+       SET "status" = CASE WHEN l."stalls" > $2 THEN 'dead_letter' ELSE 'queued' END,
+           "attempts" = CASE WHEN l."stalls" > $2 THEN j."attempts"
+                             ELSE GREATEST(j."attempts" - 1, 0) END,
+           "payload" = CASE WHEN jsonb_typeof(j."payload") = 'object'
+                            THEN jsonb_set(j."payload", '{stalledCounter}', to_jsonb(l."stalls"))
+                            ELSE j."payload" END,
+           "available_at" = CASE WHEN l."stalls" > $2 THEN j."available_at" ELSE NOW() END,
+           "last_error" = CASE WHEN l."stalls" > $2 THEN $3 ELSE j."last_error" END,
+           "locked_by" = NULL,
+           "lease_expires_at" = NULL,
+           "updated_at" = NOW()
+       FROM "lapsed" l
+       WHERE j."id" = l."id"
+       RETURNING j."id", j."queue", j."payload", j."attempts", j."status", j."last_error"
+   ),
+   "failed" AS (
+       INSERT INTO "ou_job_dead_letters" ("original_job_id", "queue", "payload", "attempts", "last_error")
+       SELECT "id", "queue", "payload", "attempts", "last_error"
+       FROM "moved"
+       WHERE "status" = 'dead_letter'
+   )
+   SELECT "id",
+          COALESCE("payload"->>'jobName', 'unknown') AS "job_name",
+          "status" = 'dead_letter' AS "failed"
+   FROM "moved"
+   ORDER BY "id""#;
+
 /// BullMQ's stalled-job check on `ou_jobs`: each running job whose lease
 /// lapsed counts a stall (`stalledCounter`, kept in its payload) and goes
 /// back to the queue, the attempt it stalled in given back; past
@@ -112,49 +154,13 @@ pub(crate) async fn reclaim_stalled(
     queue: QueueName,
     max_stalled_count: u32,
 ) -> Result<Vec<StalledJob>, WorkerError> {
-    let rows = sqlx::query(
-        r#"WITH "lapsed" AS (
-               SELECT "id",
-                      COALESCE(("payload"->>'stalledCounter')::int, 0) + 1 AS "stalls"
-               FROM "ou_jobs"
-               WHERE "queue" = $1 AND "status" = 'running' AND "lease_expires_at" < NOW()
-               FOR UPDATE SKIP LOCKED
-           ),
-           "moved" AS (
-               UPDATE "ou_jobs" j
-               SET "status" = CASE WHEN l."stalls" > $2 THEN 'dead_letter' ELSE 'queued' END,
-                   "attempts" = CASE WHEN l."stalls" > $2 THEN j."attempts"
-                                     ELSE GREATEST(j."attempts" - 1, 0) END,
-                   "payload" = CASE WHEN jsonb_typeof(j."payload") = 'object'
-                                    THEN jsonb_set(j."payload", '{stalledCounter}', to_jsonb(l."stalls"))
-                                    ELSE j."payload" END,
-                   "available_at" = CASE WHEN l."stalls" > $2 THEN j."available_at" ELSE NOW() END,
-                   "last_error" = CASE WHEN l."stalls" > $2 THEN $3 ELSE j."last_error" END,
-                   "locked_by" = NULL,
-                   "lease_expires_at" = NULL,
-                   "updated_at" = NOW()
-               FROM "lapsed" l
-               WHERE j."id" = l."id"
-               RETURNING j."id", j."queue", j."payload", j."attempts", j."status", j."last_error"
-           ),
-           "failed" AS (
-               INSERT INTO "ou_job_dead_letters" ("original_job_id", "queue", "payload", "attempts", "last_error")
-               SELECT "id", "queue", "payload", "attempts", "last_error"
-               FROM "moved"
-               WHERE "status" = 'dead_letter'
-           )
-           SELECT "id",
-                  COALESCE("payload"->>'jobName', 'unknown') AS "job_name",
-                  "status" = 'dead_letter' AS "failed"
-           FROM "moved"
-           ORDER BY "id""#,
-    )
-    .bind(queue.as_str())
-    .bind(i64::from(max_stalled_count))
-    .bind(STALLED_TOO_OFTEN)
-    .fetch_all(pool)
-    .await
-    .map_err(queue_error)?;
+    let rows = sqlx::query(RECLAIM_STALLED_SQL)
+        .bind(queue.as_str())
+        .bind(i64::from(max_stalled_count))
+        .bind(STALLED_TOO_OFTEN)
+        .fetch_all(pool)
+        .await
+        .map_err(queue_error)?;
     rows.iter().map(stalled_job).collect()
 }
 
@@ -248,4 +254,54 @@ async fn hand_on_notifications(mut listener: PgListener, heard: mpsc::Sender<Str
 async fn listen_again_later(err: &sqlx::Error) {
     tracing::warn!("Queue workers could not hear about queued jobs, and look for them every few seconds until they can again: {err}");
     tokio::time::sleep(LISTEN_AGAIN_AFTER).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The stalled-job check reads its queue's running jobs from
+    /// `idx_ou_jobs_running`, and the next due time its queue's queued jobs
+    /// from `idx_ou_jobs_ready`: never the whole table, however many
+    /// finished jobs it keeps.
+    #[tokio::test]
+    async fn the_stalled_check_and_the_next_due_time_read_their_own_indexes(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let db = ou_testkit::or_skip!(ou_testkit::TestPgDatabase::create_empty().await?);
+        let pool = db.connect().await?;
+        PgJobQueue::new(pool.clone()).ensure_schema().await?;
+        for fill in [
+            r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "attempts")
+               SELECT 'q', '{}', 'completed', 1 FROM generate_series(1, 20000)"#,
+            r#"INSERT INTO "ou_jobs" ("queue", "payload")
+               SELECT 'other', '{}' FROM generate_series(1, 2000)"#,
+            r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "attempts", "locked_by", "lease_expires_at")
+               SELECT CASE WHEN n <= 2 THEN 'q' ELSE 'other' END, '{}', 'running', 1, 'w',
+                      NOW() + INTERVAL '1 minute'
+               FROM generate_series(1, 500) AS n"#,
+            r#"INSERT INTO "ou_jobs" ("queue", "payload") SELECT 'q', '{}' FROM generate_series(1, 3)"#,
+            r#"ANALYZE "ou_jobs""#,
+        ] {
+            sqlx::query(fill).execute(&pool).await?;
+        }
+
+        let stalled: Vec<String> = sqlx::query_scalar(&format!("EXPLAIN {RECLAIM_STALLED_SQL}"))
+            .bind("q")
+            .bind(1_i64)
+            .bind(STALLED_TOO_OFTEN)
+            .fetch_all(&pool)
+            .await?;
+        let stalled = stalled.join("\n");
+        assert!(stalled.contains("idx_ou_jobs_running"), "{stalled}");
+        assert!(!stalled.contains("Seq Scan on ou_jobs"), "{stalled}");
+
+        let due: Vec<String> = sqlx::query_scalar(&format!("EXPLAIN {NEXT_DUE_AT_SQL}"))
+            .bind("q")
+            .fetch_all(&pool)
+            .await?;
+        let due = due.join("\n");
+        assert!(due.contains("idx_ou_jobs_ready"), "{due}");
+        assert!(!due.contains("Seq Scan"), "{due}");
+        Ok(())
+    }
 }

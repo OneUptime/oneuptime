@@ -512,6 +512,15 @@ impl InMemoryQueueBackend {
         }
     }
 
+    /// Makes a queued job due now, as its time coming would (for tests of
+    /// runs queued ahead of their time, which then need not wait for it).
+    pub fn make_due_now(&self, job_id: i64) {
+        self.jobs
+            .lock()
+            .entry(job_id)
+            .and_modify(|row| row.available_at = Utc::now());
+    }
+
     /// Returns a snapshot of a job by ID.
     pub fn get_job(&self, job_id: i64) -> Option<InMemoryJobRow> {
         self.jobs.lock().get(&job_id).cloned()

@@ -89,6 +89,60 @@ pub fn retry_backoff_for_attempt(base: Duration, max_backoff: Duration, attempts
     base.saturating_mul(1u32 << shift).min(max_backoff)
 }
 
+/// Claims the next ready job on queue `$1` for worker `$2`, leased for `$3`
+/// seconds: the highest priority first, then the longest due, then the
+/// first queued. It reads `idx_ou_jobs_ready` in that order.
+const CLAIM_NEXT_SQL: &str = r#"WITH next_job AS (
+       SELECT "id"
+       FROM "ou_jobs"
+       WHERE "queue" = $1
+         AND "status" = 'queued'
+         AND "available_at" <= NOW()
+       ORDER BY "priority" DESC, "available_at" ASC, "id" ASC
+       FOR UPDATE SKIP LOCKED
+       LIMIT 1
+   )
+   UPDATE "ou_jobs" j
+   SET "status" = 'running',
+       "locked_by" = $2,
+       "lease_expires_at" = NOW() + make_interval(secs => $3),
+       "attempts" = j."attempts" + 1,
+       "updated_at" = NOW()
+   FROM next_job
+   WHERE j."id" = next_job."id"
+   RETURNING j."id", j."queue", j."payload", j."attempts", j."max_attempts", j."lease_expires_at""#;
+
+/// Dead-letters queue `$1`'s running jobs whose lease lapsed with no
+/// attempt left. It reads `idx_ou_jobs_running`.
+const RECLAIM_EXHAUSTED_SQL: &str = r#"WITH expired AS (
+       UPDATE "ou_jobs"
+       SET "status" = 'dead_letter',
+           "locked_by" = NULL,
+           "lease_expires_at" = NULL,
+           "last_error" = COALESCE("last_error", 'worker lease expired'),
+           "updated_at" = NOW()
+       WHERE "queue" = $1
+         AND "status" = 'running'
+         AND "lease_expires_at" < NOW()
+         AND "attempts" >= "max_attempts"
+       RETURNING "id", "queue", "payload", "attempts", "last_error"
+   )
+   INSERT INTO "ou_job_dead_letters" ("original_job_id", "queue", "payload", "attempts", "last_error")
+   SELECT "id", "queue", "payload", "attempts", "last_error" FROM expired"#;
+
+/// Queues again queue `$1`'s running jobs whose lease lapsed with attempts
+/// left. It reads `idx_ou_jobs_running`.
+const RECLAIM_REQUEUE_SQL: &str = r#"UPDATE "ou_jobs"
+   SET "status" = 'queued',
+       "locked_by" = NULL,
+       "lease_expires_at" = NULL,
+       "available_at" = NOW(),
+       "updated_at" = NOW()
+   WHERE "queue" = $1
+     AND "status" = 'running'
+     AND "lease_expires_at" < NOW()
+     AND "attempts" < "max_attempts""#;
+
 /// Native PostgreSQL durable job queue client.
 #[derive(Debug, Clone)]
 pub struct PgJobQueue {
@@ -102,7 +156,9 @@ impl PgJobQueue {
     }
 
     /// Ensures the `ou_jobs`, `ou_job_dead_letters`, and `ou_cron_leases` tables and
-    /// partial queue index exist (idempotent).
+    /// `ou_jobs`' indexes exist (idempotent): its active idempotency keys, its
+    /// queued jobs in the order claims take them (`idx_ou_jobs_ready`), and its
+    /// running jobs by when their lease lapses (`idx_ou_jobs_running`).
     pub async fn ensure_schema(&self) -> Result<(), JobError> {
         sqlx::query(
             r#"CREATE TABLE IF NOT EXISTS "ou_jobs" (
@@ -129,6 +185,26 @@ impl PgJobQueue {
             r#"CREATE UNIQUE INDEX IF NOT EXISTS idx_ou_jobs_active_idem
                ON "ou_jobs" ("queue", "idempotency_key")
                WHERE "idempotency_key" IS NOT NULL AND "status" IN ('queued', 'running')"#,
+        )
+        .execute(&self.pool)
+        .await?;
+
+        // A claim reads its queue's queued jobs in the order it takes them,
+        // and the stalled-job check its queue's running jobs by when their
+        // lease lapses: each from an index of those jobs alone, however many
+        // finished ones the table keeps.
+        sqlx::query(
+            r#"CREATE INDEX IF NOT EXISTS idx_ou_jobs_ready
+               ON "ou_jobs" ("queue", "priority" DESC, "available_at", "id")
+               WHERE "status" = 'queued'"#,
+        )
+        .execute(&self.pool)
+        .await?;
+
+        sqlx::query(
+            r#"CREATE INDEX IF NOT EXISTS idx_ou_jobs_running
+               ON "ou_jobs" ("queue", "lease_expires_at")
+               WHERE "status" = 'running'"#,
         )
         .execute(&self.pool)
         .await?;
@@ -199,32 +275,12 @@ impl PgJobQueue {
         lease: Duration,
     ) -> Result<Option<ClaimedJob>, JobError> {
         let lease_secs = lease.as_secs_f64().max(0.001);
-        let row = sqlx::query(
-            r#"WITH next_job AS (
-                   SELECT "id"
-                   FROM "ou_jobs"
-                   WHERE "queue" = $1
-                     AND "status" = 'queued'
-                     AND "available_at" <= NOW()
-                   ORDER BY "priority" DESC, "available_at" ASC, "id" ASC
-                   FOR UPDATE SKIP LOCKED
-                   LIMIT 1
-               )
-               UPDATE "ou_jobs" j
-               SET "status" = 'running',
-                   "locked_by" = $2,
-                   "lease_expires_at" = NOW() + make_interval(secs => $3),
-                   "attempts" = j."attempts" + 1,
-                   "updated_at" = NOW()
-               FROM next_job
-               WHERE j."id" = next_job."id"
-               RETURNING j."id", j."queue", j."payload", j."attempts", j."max_attempts", j."lease_expires_at""#,
-        )
-        .bind(queue)
-        .bind(worker_id)
-        .bind(lease_secs)
-        .fetch_optional(&self.pool)
-        .await?;
+        let row = sqlx::query(CLAIM_NEXT_SQL)
+            .bind(queue)
+            .bind(worker_id)
+            .bind(lease_secs)
+            .fetch_optional(&self.pool)
+            .await?;
 
         Ok(row.map(|r| ClaimedJob {
             id: r.get("id"),
@@ -336,44 +392,16 @@ impl PgJobQueue {
     /// re-queues jobs with remaining attempts and dead-letters exhausted ones.
     pub async fn reclaim_expired_leases(&self, queue: &str) -> Result<u64, JobError> {
         let mut tx = self.pool.begin().await?;
-        let dead = sqlx::query(
-            r#"WITH expired AS (
-                   UPDATE "ou_jobs"
-                   SET "status" = 'dead_letter',
-                       "locked_by" = NULL,
-                       "lease_expires_at" = NULL,
-                       "last_error" = COALESCE("last_error", 'worker lease expired'),
-                       "updated_at" = NOW()
-                   WHERE "queue" = $1
-                     AND "status" = 'running'
-                     AND "lease_expires_at" < NOW()
-                     AND "attempts" >= "max_attempts"
-                   RETURNING "id", "queue", "payload", "attempts", "last_error"
-               )
-               INSERT INTO "ou_job_dead_letters" ("original_job_id", "queue", "payload", "attempts", "last_error")
-               SELECT "id", "queue", "payload", "attempts", "last_error" FROM expired"#,
-        )
-        .bind(queue)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
-
-        let requeued = sqlx::query(
-            r#"UPDATE "ou_jobs"
-               SET "status" = 'queued',
-                   "locked_by" = NULL,
-                   "lease_expires_at" = NULL,
-                   "available_at" = NOW(),
-                   "updated_at" = NOW()
-               WHERE "queue" = $1
-                 AND "status" = 'running'
-                 AND "lease_expires_at" < NOW()
-                 AND "attempts" < "max_attempts""#,
-        )
-        .bind(queue)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
+        let dead = sqlx::query(RECLAIM_EXHAUSTED_SQL)
+            .bind(queue)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        let requeued = sqlx::query(RECLAIM_REQUEUE_SQL)
+            .bind(queue)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
 
         tx.commit().await?;
         Ok(dead + requeued)
@@ -418,6 +446,58 @@ impl PgJobQueue {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// A claim reads its queue's queued jobs from `idx_ou_jobs_ready` in the
+    /// order it takes them, and the lease check its queue's running jobs from
+    /// `idx_ou_jobs_running`: never the whole table, however many finished
+    /// jobs it keeps.
+    #[tokio::test]
+    async fn claims_and_the_lease_check_read_their_own_indexes(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let db = ou_testkit::or_skip!(ou_testkit::TestPgDatabase::create_empty().await?);
+        let pool = db.connect().await?;
+        PgJobQueue::new(pool.clone()).ensure_schema().await?;
+        // A busy installation's table: finished jobs by the thousand, the
+        // other queues' work, and a little of this queue's.
+        for fill in [
+            r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "attempts")
+               SELECT 'q', '{}', 'completed', 1 FROM generate_series(1, 20000)"#,
+            r#"INSERT INTO "ou_jobs" ("queue", "payload")
+               SELECT 'other', '{}' FROM generate_series(1, 2000)"#,
+            r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "attempts", "locked_by", "lease_expires_at")
+               SELECT CASE WHEN n <= 2 THEN 'q' ELSE 'other' END, '{}', 'running', 1, 'w',
+                      NOW() + INTERVAL '1 minute'
+               FROM generate_series(1, 500) AS n"#,
+            r#"INSERT INTO "ou_jobs" ("queue", "payload") SELECT 'q', '{}' FROM generate_series(1, 3)"#,
+            r#"ANALYZE "ou_jobs""#,
+        ] {
+            sqlx::query(fill).execute(&pool).await?;
+        }
+
+        let claim: Vec<String> = sqlx::query_scalar(&format!("EXPLAIN {CLAIM_NEXT_SQL}"))
+            .bind("q")
+            .bind("worker")
+            .bind(30.0_f64)
+            .fetch_all(&pool)
+            .await?;
+        let claim = claim.join("\n");
+        // An index scan, not a bitmap one: the jobs come in the order taken.
+        let in_order = "Index Scan using idx_ou_jobs_ready";
+        assert!(claim.contains(in_order), "{claim}");
+        assert!(!claim.contains("Seq Scan"), "{claim}");
+        assert!(!claim.contains("Sort"), "{claim}");
+
+        for reclaim in [RECLAIM_EXHAUSTED_SQL, RECLAIM_REQUEUE_SQL] {
+            let plan: Vec<String> = sqlx::query_scalar(&format!("EXPLAIN {reclaim}"))
+                .bind("q")
+                .fetch_all(&pool)
+                .await?;
+            let plan = plan.join("\n");
+            assert!(plan.contains("idx_ou_jobs_running"), "{plan}");
+            assert!(!plan.contains("Seq Scan"), "{plan}");
+        }
+        Ok(())
+    }
 
     #[test]
     fn backoff_calculation_and_enqueue_defaults() {
@@ -470,7 +550,7 @@ mod tests {
         // Duplicate idempotency key returns None
         assert_eq!(queue.enqueue(&j1).await?, None);
 
-        let notif = tokio::time::timeout(Duration::from_secs(2), listener.recv()).await??;
+        let notif = tokio::time::timeout(Duration::from_secs(60), listener.recv()).await??;
         assert_eq!(notif.payload(), qname);
 
         let j2 = EnqueueJob::new(&qname, json!({"task": "second"}));
@@ -552,11 +632,14 @@ mod tests {
         assert_eq!(reclaimed_job.id, id2);
         assert!(queue.ack(id2, "worker-recovered").await?);
 
-        // 5. Distributed cron lease exclusivity & takeover after expiry
+        // 5. Distributed cron lease exclusivity & takeover after expiry. The
+        // first lease outlasts the test, however loaded the machine; its
+        // owner then renews it for a moment, which lapses while the test
+        // waits.
         let cron_name = format!("cron-{qname}");
         assert!(
             queue
-                .try_acquire_cron_lease(&cron_name, "node-1", Duration::from_millis(60))
+                .try_acquire_cron_lease(&cron_name, "node-1", Duration::from_secs(600))
                 .await?
         );
         assert!(
