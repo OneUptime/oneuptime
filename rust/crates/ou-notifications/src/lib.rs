@@ -8,6 +8,7 @@ pub mod email_templates;
 pub mod email_words;
 pub mod handlebars;
 pub mod messaging_push;
+pub mod model_hooks;
 pub mod router;
 pub mod rules;
 pub mod slack;

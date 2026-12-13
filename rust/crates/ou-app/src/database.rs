@@ -49,6 +49,7 @@ pub fn register_model_hooks(
     }
     ou_domain_incidents::hooks::register_model_hooks(registry, &incidents)?;
     ou_ai::hooks::register_model_hooks(registry)?;
+    ou_notifications::model_hooks::register_model_hooks(registry)?;
     Ok(())
 }
 
