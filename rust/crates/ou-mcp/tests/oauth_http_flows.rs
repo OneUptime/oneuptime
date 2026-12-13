@@ -13,6 +13,7 @@ use ou_mcp::*;
 use ou_security::{InMemoryRateLimitStore, ManualClock, McpOAuthRateLimitConfig};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
+use std::io::Write as _;
 use std::sync::Arc;
 use tower::ServiceExt as _;
 
@@ -167,160 +168,6 @@ fn with_session(token: &str) -> Vec<(&'static str, String)> {
     ]
 }
 
-/// Registers a public client and opens an authorization request for it, returning
-/// `(client_id, verifier, request_id)`.
-async fn open_request(
-    h: &Harness,
-    scope: &str,
-) -> Result<(String, String, String), Box<dyn std::error::Error>> {
-    let client_id = register_public(&h.app).await?;
-    let verifier = "v".repeat(50);
-    let pending = h
-        .state
-        .oauth
-        .start_authorization(
-            AuthorizeParams {
-                response_type: "code".to_string(),
-                client_id: client_id.clone(),
-                redirect_uri: REDIRECT_URI.to_string(),
-                code_challenge: Pkce::compute_challenge(&verifier),
-                code_challenge_method: "S256".to_string(),
-                scope: Some(scope.to_string()),
-                state: Some("st".to_string()),
-                resource: None,
-            },
-            Utc::now(),
-        )
-        .await?;
-    Ok((client_id, verifier, pending.request_id))
-}
-
-#[tokio::test]
-async fn consent_is_given_only_by_the_signed_in_member_never_by_the_request_body() -> TestResult {
-    let h = harness();
-    let (client_id, verifier, request_id) = open_request(&h, "mcp:read mcp:write").await?;
-
-    // Nobody signed in: the consent screen's calls are refused, and nothing is approved
-    // on anybody's behalf (ConsentEndpoint.requireSession / UserMiddleware).
-    for path in ["details", "approve", "deny"] {
-        let (status, headers, body) = send(
-            &h.app,
-            Method::POST,
-            &format!("/mcp/oauth/consent/{path}"),
-            &json_headers(),
-            Some(
-                json!({"requestId": request_id, "userId": "user-2", "projectId": "proj-1"})
-                    .to_string(),
-            ),
-        )
-        .await?;
-        assert_eq!(status, StatusCode::UNAUTHORIZED, "consent/{path}");
-        assert_eq!(body["error"], json!("access_denied"));
-        assert_eq!(
-            headers
-                .get(header::CACHE_CONTROL)
-                .and_then(|v| v.to_str().ok()),
-            Some("no-store")
-        );
-    }
-
-    // A session that does not verify is nobody.
-    let (status, _, _) = send(
-        &h.app,
-        Method::POST,
-        "/mcp/oauth/consent/approve",
-        &with_session("not-a-session-token"),
-        Some(json!({"requestId": request_id, "projectId": "proj-1"}).to_string()),
-    )
-    .await?;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-
-    // A blocked member's session is refused too.
-    let blocked = session_token(&h, "user-blocked")?;
-    h.sessions.block_user("user-blocked");
-    let (status, _, _) = send(
-        &h.app,
-        Method::POST,
-        "/mcp/oauth/consent/details",
-        &with_session(&blocked),
-        Some(json!({"requestId": request_id}).to_string()),
-    )
-    .await?;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-
-    // Signed in as user-1: the grant is user-1's, whatever userId the body names.
-    let token = session_token(&h, "user-1")?;
-    let (status, _, details) = send(
-        &h.app,
-        Method::POST,
-        "/mcp/oauth/consent/details",
-        &with_session(&token),
-        Some(json!({"requestId": request_id}).to_string()),
-    )
-    .await?;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        details["authorizationRequest"]["clientName"],
-        json!("Public")
-    );
-
-    let (status, _, approved) = send(
-        &h.app,
-        Method::POST,
-        "/mcp/oauth/consent/approve",
-        &with_session(&token),
-        Some(
-            json!({"requestId": request_id, "userId": "user-2", "projectId": "proj-1"}).to_string(),
-        ),
-    )
-    .await?;
-    assert_eq!(status, StatusCode::OK);
-    let code = approved["code"].as_str().ok_or("code")?.to_string();
-
-    let tokens = h
-        .state
-        .oauth
-        .exchange_token(
-            serde_json::from_value(json!({
-                "grant_type": "authorization_code",
-                "code": code,
-                "redirect_uri": REDIRECT_URI,
-                "code_verifier": verifier,
-                "client_id": client_id,
-            }))?,
-            None,
-            Utc::now(),
-        )
-        .await?;
-    let principal = h
-        .state
-        .oauth
-        .authenticate_access_token(&tokens.access_token, Utc::now())
-        .await
-        .map_err(|c| format!("{c:?}"))?;
-    assert_eq!(principal.user_id, "user-1");
-
-    // The Bearer form of the session (UserMiddleware's fallback) is a session as well.
-    let (_, _, second_request) = open_request(&h, "mcp:read").await?;
-    let (status, _, denied) = send(
-        &h.app,
-        Method::POST,
-        "/mcp/oauth/consent/deny",
-        &[
-            ("content-type", "application/json".to_string()),
-            ("authorization", format!("Bearer {token}")),
-        ],
-        Some(json!({"requestId": second_request}).to_string()),
-    )
-    .await?;
-    assert_eq!(status, StatusCode::OK);
-    assert!(denied["redirectUri"]
-        .as_str()
-        .is_some_and(|u| u.contains("error=access_denied") && u.contains("state=st")));
-    let _ = &h.live;
-    Ok(())
-}
-
 #[tokio::test]
 async fn a_server_built_without_a_session_verifier_refuses_every_consent() -> TestResult {
     let state = Arc::new(McpState::new(
@@ -336,11 +183,16 @@ async fn a_server_built_without_a_session_verifier_refuses_every_consent() -> Te
             ("content-type", "application/json".to_string()),
             ("cookie", "user-token=anything".to_string()),
         ],
-        Some(json!({"requestId": "r", "userId": "u", "projectId": "p"}).to_string()),
+        Some(json!({"request": "r"}).to_string()),
     )
     .await?;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert_eq!(body["error"], json!("access_denied"));
+    assert_eq!(
+        (status, body),
+        (
+            StatusCode::UNAUTHORIZED,
+            json!({"message": "Sign in to OneUptime to continue connecting your MCP client."})
+        )
+    );
     Ok(())
 }
 
@@ -605,28 +457,26 @@ async fn issue_code(
     scope: &str,
 ) -> Result<(String, String), Box<dyn std::error::Error>> {
     let verifier = format!("verifier-{}", "x".repeat(48));
-    let pending = h
+    let request = h
         .state
         .oauth
-        .start_authorization(
-            AuthorizeParams {
-                response_type: "code".to_string(),
-                client_id: client_id.to_string(),
-                redirect_uri: REDIRECT_URI.to_string(),
-                code_challenge: Pkce::compute_challenge(&verifier),
-                code_challenge_method: "S256".to_string(),
-                scope: Some(scope.to_string()),
-                state: None,
-                resource: None,
-            },
-            Utc::now(),
-        )
-        .await?;
-    let (code, _) = h
+        .check_authorization(AuthorizeParams {
+            response_type: "code".to_string(),
+            client_id: client_id.to_string(),
+            redirect_uri: REDIRECT_URI.to_string(),
+            code_challenge: Pkce::compute_challenge(&verifier),
+            code_challenge_method: "S256".to_string(),
+            scope: ParamValue::Text(scope.to_string()),
+            state: ParamValue::Absent,
+            resource: None,
+        })
+        .await
+        .map_err(|refusal| format!("{refusal:?}"))?;
+    let scopes = request.scopes.clone();
+    let code = h
         .state
         .oauth
-        .approve_consent(&pending.request_id, "user-1", "proj-1", None, Utc::now())
-        .await?;
+        .grant_consent(&request, "user-1", "proj-1", scopes, Utc::now());
     Ok((code, verifier))
 }
 
@@ -1124,12 +974,12 @@ async fn an_authorization_code_is_spent_once_and_only_by_its_own_client() -> Tes
         .state
         .oauth
         .exchange_token(
-            serde_json::from_value(json!({
+            TokenEndpointParams::from_parameters(&OAuthParameters::from_value(json!({
                 "grant_type": "authorization_code",
                 "code": code,
                 "code_verifier": verifier,
                 "client_id": mine,
-            }))?,
+            }))),
             None,
             Utc::now() + chrono::Duration::seconds(AUTH_CODE_TTL_SECS + 1),
         )
@@ -1171,7 +1021,7 @@ impl LiveAccessChecker for ScriptedLiveAccess {
         let server = self.server.get().and_then(std::sync::Weak::upgrade);
         if let (Some(params), Some(server)) = (replay, server) {
             let params: TokenEndpointParams =
-                serde_json::from_value(params).map_err(|e| e.to_string())?;
+                TokenEndpointParams::from_parameters(&OAuthParameters::from_value(params));
             let replayed = server.exchange_token(params, None, Utc::now()).await;
             assert!(replayed.is_err(), "the replay itself is refused");
         }
@@ -1218,7 +1068,7 @@ async fn a_member_who_lost_access_before_the_exchange_gets_no_tokens() -> TestRe
     let exchange = |params: Value| {
         let oauth = Arc::clone(&h.state.oauth);
         async move {
-            let params: TokenEndpointParams = serde_json::from_value(params)?;
+            let params = TokenEndpointParams::from_parameters(&OAuthParameters::from_value(params));
             Ok::<_, Box<dyn std::error::Error>>(
                 oauth.exchange_token(params, None, Utc::now()).await,
             )
@@ -1296,7 +1146,7 @@ async fn a_refresh_inside_the_grace_period_gets_its_own_pair_and_a_late_replay_e
     let at = |params: Value, when: chrono::DateTime<Utc>| {
         let oauth = Arc::clone(&h.state.oauth);
         async move {
-            let params: TokenEndpointParams = serde_json::from_value(params)?;
+            let params = TokenEndpointParams::from_parameters(&OAuthParameters::from_value(params));
             Ok::<_, Box<dyn std::error::Error>>(oauth.exchange_token(params, None, when).await)
         }
     };
@@ -1400,6 +1250,20 @@ async fn a_refresh_never_widens_the_grant_and_a_refusal_does_not_spend_the_token
             "scope must be a space-delimited list of scope names.",
         );
     }
+    // A scope sent twice is no one list (`assertScopeNotWidened` reads it as it came).
+    let twice = [
+        ("grant_type", "refresh_token"),
+        ("refresh_token", rt.as_str()),
+        ("client_id", client.as_str()),
+        ("scope", "mcp:read"),
+        ("scope", "mcp:read"),
+    ];
+    assert_oauth_error(
+        &token(&h.app, &twice).await?,
+        StatusCode::BAD_REQUEST,
+        "invalid_scope",
+        "scope must be a space-delimited list of scope names.",
+    );
     // Another client's request is refused without spending it.
     assert_oauth_error(
         &refresh(None, &other).await?,
@@ -1448,7 +1312,9 @@ async fn a_refresh_never_widens_the_grant_and_a_refusal_does_not_spend_the_token
         .state
         .oauth
         .exchange_token(
-            serde_json::from_value(code_params(&code, &verifier, &client))?,
+            TokenEndpointParams::from_parameters(&OAuthParameters::from_value(code_params(
+                &code, &verifier, &client,
+            ))),
             None,
             Utc::now(),
         )
@@ -1458,7 +1324,9 @@ async fn a_refresh_never_widens_the_grant_and_a_refusal_does_not_spend_the_token
     h.state
         .oauth
         .exchange_token(
-            serde_json::from_value(refresh_params(&rt1, &client))?,
+            TokenEndpointParams::from_parameters(&OAuthParameters::from_value(refresh_params(
+                &rt1, &client,
+            ))),
             None,
             rotated_at,
         )
@@ -1468,7 +1336,9 @@ async fn a_refresh_never_widens_the_grant_and_a_refusal_does_not_spend_the_token
         .state
         .oauth
         .exchange_token(
-            serde_json::from_value(refresh_params(&rt1, &client))?,
+            TokenEndpointParams::from_parameters(&OAuthParameters::from_value(refresh_params(
+                &rt1, &client,
+            ))),
             None,
             rotated_at + chrono::Duration::seconds(10),
         )
@@ -1481,21 +1351,25 @@ async fn a_refresh_never_widens_the_grant_and_a_refusal_does_not_spend_the_token
         .state
         .oauth
         .exchange_token(
-            serde_json::from_value(code_params(&code, &verifier, &client))?,
+            TokenEndpointParams::from_parameters(&OAuthParameters::from_value(code_params(
+                &code, &verifier, &client,
+            ))),
             None,
             Utc::now(),
         )
         .await?;
     for days_later in [31, 32, 33] {
-        let expired = h
-            .state
-            .oauth
-            .exchange_token(
-                serde_json::from_value(refresh_params(&json!(fresh.refresh_token), &client))?,
-                None,
-                Utc::now() + chrono::Duration::days(days_later),
-            )
-            .await;
+        let expired =
+            h.state
+                .oauth
+                .exchange_token(
+                    TokenEndpointParams::from_parameters(&OAuthParameters::from_value(
+                        refresh_params(&json!(fresh.refresh_token), &client),
+                    )),
+                    None,
+                    Utc::now() + chrono::Duration::days(days_later),
+                )
+                .await;
         assert_eq!(
             expired.err().map(|e| e.description),
             Some(INVALID_REFRESH_TOKEN_DESCRIPTION.to_string())
@@ -1976,6 +1850,79 @@ async fn a_metadata_document_is_read_as_node_reads_it() -> TestResult {
     Ok(())
 }
 
+/// A client named by its metadata document is verified by reading it (`ClientResolver`): a
+/// document that cannot be read right now, or is not valid, is shown to the person in its own
+/// words; a good one goes on to the consent page, which leads with the host it is served from.
+#[tokio::test]
+async fn an_authorization_request_from_a_metadata_document_client_reads_the_document() -> TestResult
+{
+    let (base, _) = fake_cimd_server().await?;
+    let live = Arc::new(InMemoryLiveAccessChecker::new());
+    let h = build_harness(live.clone(), live, test_cimd());
+    let challenge = Pkce::compute_challenge(&"v".repeat(50));
+    let authorize = |client_id: &str| {
+        format!(
+            "/mcp/oauth/authorize?response_type=code&client_id={}&redirect_uri={}&code_challenge={challenge}&code_challenge_method=S256",
+            urlencoding(client_id),
+            urlencoding("https://client.example/cb"),
+        )
+    };
+    for (document, shown) in [
+        ("missing.json", "client_metadata_unavailable"),
+        ("secret.json", "client_metadata_invalid"),
+    ] {
+        let uri = authorize(&format!("{base}/{document}"));
+        let (status, headers, _) = send(&h.app, Method::GET, &uri, &[], None).await?;
+        assert_eq!(
+            (status, location_of(&headers)),
+            (
+                StatusCode::FOUND,
+                Some(format!("{CONSENT_PAGE}?error={shown}"))
+            ),
+            "{document}"
+        );
+    }
+
+    let uri = authorize(&format!("{base}/chatgpt.json"));
+    let (status, headers, _) = send(&h.app, Method::GET, &uri, &[], None).await?;
+    assert_eq!(status, StatusCode::FOUND);
+    let ticket = location_query(&headers, "request").ok_or("ticket")?;
+    let request =
+        McpOAuthAuthorizationRequest::from_ticket(&ticket, "test-signing-key", Utc::now())
+            .ok_or("request")?;
+    assert_eq!(
+        (request.client_kind, request.client_name.as_str()),
+        (McpOAuthClientKind::MetadataDocument, "ChatGPT")
+    );
+    let session = session_token(&h, "user-1")?;
+    let (status, _, details) = send(
+        &h.app,
+        Method::POST,
+        "/mcp/oauth/consent/details",
+        &with_session(&session),
+        Some(json!({ "request": ticket }).to_string()),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{details}");
+    assert_eq!(
+        details,
+        json!({
+            "client": {
+                "name": "ChatGPT",
+                "verifiedHost": base.strip_prefix("http://").ok_or("base")?,
+                "uri": null,
+                "redirectTarget": "client.example",
+                "isLoopbackRedirect": false,
+            },
+            "requestedAccess": "read",
+            // A session whose token carries no address or name, of a member of no project.
+            "user": {"email": "", "name": ""},
+            "projects": [],
+        })
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn the_token_endpoint_keeps_a_documents_own_failure() -> TestResult {
     let (base, _) = fake_cimd_server().await?;
@@ -2035,11 +1982,39 @@ fn authorize_params(
         redirect_uri: redirect_uri.to_string(),
         code_challenge: Pkce::compute_challenge(&"v".repeat(50)),
         code_challenge_method: "S256".to_string(),
-        scope: Some("mcp:read".to_string()),
-        state: None,
+        scope: ParamValue::Text("mcp:read".to_string()),
+        state: ParamValue::Absent,
         resource: resource.map(str::to_string),
     }
 }
+
+/// What a refused authorization request tells the client at its redirect URI, when it is the
+/// client that is told.
+fn told_the_client(refusal: &AuthorizationRefusal) -> Option<(&'static str, &str)> {
+    match refusal {
+        AuthorizationRefusal::Client { error, .. } => {
+            Some((error.code, error.description.as_str()))
+        }
+        AuthorizationRefusal::Display(_) => None,
+    }
+}
+
+/// Where a redirect sends the browser.
+fn location_of(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get(header::LOCATION)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string)
+}
+
+/// The value of `name` in the query of the address a redirect sends the browser to.
+fn location_query(headers: &HeaderMap, name: &str) -> Option<String> {
+    let location = url::Url::parse(&location_of(headers)?).ok()?;
+    let value = location.query_pairs().find(|(key, _)| key == name)?.1;
+    Some(value.into_owned())
+}
+
+const CONSENT_PAGE: &str = "https://mcp.oneuptime.test/accounts/mcp-authorize";
 
 #[tokio::test]
 async fn the_resource_indicator_is_compared_as_a_url() -> TestResult {
@@ -2048,7 +2023,7 @@ async fn the_resource_indicator_is_compared_as_a_url() -> TestResult {
     let authorize = |resource: &str| {
         let oauth = Arc::clone(&h.state.oauth);
         let params = authorize_params(&client, REDIRECT_URI, Some(resource));
-        async move { oauth.start_authorization(params, Utc::now()).await }
+        async move { oauth.check_authorization(params).await }
     };
     // Spellings of this server that point where it points (McpOAuthConfig.isThisResource).
     for same in [
@@ -2071,13 +2046,13 @@ async fn the_resource_indicator_is_compared_as_a_url() -> TestResult {
         "https://evil.example/mcp",
         "mcp",
     ] {
-        let err = authorize(other).await.err().ok_or(other)?;
+        let refusal = authorize(other).await.err().ok_or(other)?;
         assert_eq!(
-            (err.code, err.description.as_str()),
-            (
+            told_the_client(&refusal),
+            Some((
                 "invalid_target",
                 "The resource must be https://mcp.oneuptime.test/mcp."
-            ),
+            )),
             "{other}"
         );
     }
@@ -2121,7 +2096,7 @@ async fn a_loopback_redirect_uri_matches_on_any_port_and_nothing_else_is_relaxed
     let authorize = |redirect_uri: &str| {
         let oauth = Arc::clone(&h.state.oauth);
         let params = authorize_params(&client, redirect_uri, None);
-        async move { oauth.start_authorization(params, Utc::now()).await }
+        async move { oauth.check_authorization(params).await }
     };
 
     // A native client learns its port when it starts listening (RFC 8252 section 7.3).
@@ -2133,9 +2108,11 @@ async fn a_loopback_redirect_uri_matches_on_any_port_and_nothing_else_is_relaxed
         "https://client.example:8443/cb",
         "cursor://anysphere/callback",
     ] {
-        let pending = authorize(accepted).await?;
+        let request = authorize(accepted)
+            .await
+            .map_err(|refusal| format!("{refusal:?}"))?;
         // The code goes where the request said, port and all.
-        assert_eq!(pending.redirect_uri, accepted);
+        assert_eq!(request.redirect_uri, accepted);
     }
     // Only the port is relaxed, and only for loopback.
     for refused in [
@@ -2151,8 +2128,14 @@ async fn a_loopback_redirect_uri_matches_on_any_port_and_nothing_else_is_relaxed
         "cursor://anysphere/other",
         "127.0.0.1/callback",
     ] {
-        let err = authorize(refused).await.err().ok_or(refused)?;
-        assert_eq!(err.code, "invalid_redirect_uri", "{refused}");
+        // Shown to the person: the client is not told, at an address it did not register.
+        assert_eq!(
+            authorize(refused).await,
+            Err(AuthorizationRefusal::Display(
+                AuthorizationDisplayErrorCode::RedirectUriMismatch
+            )),
+            "{refused}"
+        );
     }
     Ok(())
 }
@@ -2218,12 +2201,6 @@ async fn a_rate_limited_request_is_refused_in_its_endpoints_own_words() -> TestR
         ("/mcp/oauth/register", "application/json", ""),
         ("/mcp/oauth/token", "application/x-www-form-urlencoded", ""),
         ("/mcp/oauth/revoke", "application/x-www-form-urlencoded", ""),
-        // The consent endpoints answer the OAuth format too, until Node's consent API is ported.
-        (
-            "/mcp/oauth/consent/details",
-            "application/json",
-            r#"{"requestId":"r"}"#,
-        ),
     ] {
         let (status, headers, body) = send(
             &h.app,
@@ -2244,6 +2221,26 @@ async fn a_rate_limited_request_is_refused_in_its_endpoints_own_words() -> TestR
         );
         assert_eq!(headers.get(header::CACHE_CONTROL).ok_or(uri)?, "no-store");
     }
+
+    // A consent call is answered in the API's envelope (rejectAsApiError), before the endpoint
+    // that says no-store.
+    let (status, headers, body) = send(
+        &h.app,
+        Method::POST,
+        "/mcp/oauth/consent/details",
+        &json_headers(),
+        Some(r#"{"request":"r"}"#.to_string()),
+    )
+    .await?;
+    assert_eq!(
+        (status, body),
+        (
+            StatusCode::TOO_MANY_REQUESTS,
+            json!({"message": "Too many requests. Please try again later."})
+        )
+    );
+    assert!(retry_after(&headers).is_some_and(|s| (1..=900).contains(&s)));
+    assert!(headers.get(header::CACHE_CONTROL).is_none());
 
     // An authorization request is a browser navigation: a short plain-text page.
     let (status, headers, body) = send(
@@ -2888,90 +2885,299 @@ async fn the_discovery_documents_are_nodes() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
-async fn cross_origin_callers_get_nodes_cors_headers() -> TestResult {
-    let h = harness();
-    let header_of = |headers: &HeaderMap, name: header::HeaderName| {
-        headers
-            .get_all(name)
+/// The App's `CORS_EXPOSED_HEADERS`, as the `cors` package joins them.
+const APP_EXPOSED_HEADERS: &str = "x-oneuptime-replay-directive,x-oneuptime-replay-config-epoch,x-oneuptime-replay-reason,Retry-After,x-oneuptime-fields-left-out,x-oneuptime-write-warning,x-request-id";
+
+/// The same, as `setDefaultHeaders` joins them when it answers in `cors`'s place.
+const APP_EXPOSED_HEADERS_SPACED: &str = "x-oneuptime-replay-directive, x-oneuptime-replay-config-epoch, x-oneuptime-replay-reason, Retry-After, x-oneuptime-fields-left-out, x-oneuptime-write-warning, x-request-id";
+
+const MCP_ALLOWED: &str = "Content-Type, Accept, Authorization, mcp-protocol-version, x-api-key";
+const EVENTS_ALLOWED: &str =
+    "Content-Type, Accept, Authorization, mcp-protocol-version, x-api-key, Last-Event-ID";
+const OAUTH_ALLOWED: &str = "Content-Type, Accept, Authorization, mcp-protocol-version";
+const APP_ALLOWED: &str = "X-Requested-With, X-HTTP-Method-Override, Content-Type, Accept, Authorization, DNT, X-CustomHeader, Keep-Alive, User-Agent, If-Modified-Since, Cache-Control, x-oneuptime-token, x-oneuptime-app-identifier";
+
+/// An answer's CORS headers (and `Vary` and `Content-Length`, which a preflight sets), sorted.
+fn cors_headers_of(headers: &HeaderMap) -> Vec<(String, String)> {
+    let mut named: Vec<(String, String)> = headers
+        .iter()
+        .filter(|(name, _)| {
+            name.as_str().starts_with("access-control-")
+                || *name == header::VARY
+                || *name == header::CONTENT_LENGTH
+        })
+        .map(|(name, value)| {
+            (
+                name.to_string(),
+                String::from_utf8_lossy(value.as_bytes()).into_owned(),
+            )
+        })
+        .collect();
+    named.sort();
+    named
+}
+
+fn sorted_pairs(expected: &[(&str, &str)]) -> Vec<(String, String)> {
+    let mut pairs: Vec<(String, String)> = expected
+        .iter()
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .collect();
+    pairs.sort();
+    pairs
+}
+
+/// An answer's CORS headers, leaving out its `Content-Length`, which only a preflight's is
+/// about CORS.
+fn cors_headers_of_answer(headers: &HeaderMap) -> Vec<(String, String)> {
+    cors_headers_of(headers)
+        .into_iter()
+        .filter(|(name, _)| name != "content-length")
+        .collect()
+}
+
+/// A browser's preflight: from another origin, naming the method and the headers it will send.
+async fn preflight(
+    app: &Router,
+    path: &str,
+    requested: &[&str],
+) -> Result<(StatusCode, HeaderMap, Value), Box<dyn std::error::Error>> {
+    let mut headers = vec![
+        ("origin", "https://client.example".to_string()),
+        ("access-control-request-method", "POST".to_string()),
+    ];
+    headers.extend(
+        requested
             .iter()
-            .filter_map(|v| v.to_str().ok().map(str::to_string))
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    // Discovery and the back channel: open to any origin (OAuthHttp.setCorsHeaders), with a
-    // 204 preflight.
+            .map(|value| ("access-control-request-headers", value.to_string())),
+    );
+    send(app, Method::OPTIONS, path, &headers, None).await
+}
+
+/// The `cors` package's answer to a preflight, with the App's `CorsOptions`.
+fn app_preflight_answer(allowed: Option<&str>) -> Vec<(String, String)> {
+    let mut expected = vec![
+        ("access-control-allow-origin", "*"),
+        (
+            "access-control-allow-methods",
+            "GET,HEAD,PUT,PATCH,POST,DELETE",
+        ),
+        ("vary", "Access-Control-Request-Headers"),
+        ("access-control-max-age", "86400"),
+        ("access-control-expose-headers", APP_EXPOSED_HEADERS),
+        ("content-length", "0"),
+    ];
+    expected.extend(allowed.map(|allowed| ("access-control-allow-headers", allowed)));
+    sorted_pairs(&expected)
+}
+
+/// A CloudEvents validation request: an `OPTIONS` naming its sender, which no preflight is.
+fn cloud_events_validation() -> Vec<(&'static str, String)> {
+    vec![("webhook-request-origin", "eventgrid.azure.net".to_string())]
+}
+
+#[tokio::test]
+async fn every_route_answers_a_preflight_as_nodes_app_does() -> TestResult {
+    let h = harness();
+    // The App's cors answers every preflight itself, before any route sees it - the back
+    // channel's and the discovery documents' too - and allows the headers asked for, all of
+    // them, or none when none were.
     for path in [
+        "/mcp",
+        "/mcp/events",
+        "/mcp/webhooks",
+        "/mcp/webhooks/w-1",
+        "/mcp/tools",
+        "/mcp/health",
         "/.well-known/oauth-protected-resource",
         "/mcp/.well-known/oauth-authorization-server",
         "/mcp/oauth/token",
         "/mcp/oauth/register",
         "/mcp/oauth/revoke",
+        "/mcp/oauth/authorize",
+        "/mcp/oauth/consent/approve",
     ] {
-        let (status, headers, _) = send(&h.app, Method::OPTIONS, path, &[], None).await?;
+        let (status, headers, _) = preflight(&h.app, path, &["content-type,last-event-id"]).await?;
         assert_eq!(status, StatusCode::NO_CONTENT, "{path}");
         assert_eq!(
-            header_of(&headers, header::ACCESS_CONTROL_ALLOW_ORIGIN),
-            "*"
-        );
-        assert_eq!(
-            header_of(&headers, header::ACCESS_CONTROL_ALLOW_METHODS),
-            "GET, POST, OPTIONS"
-        );
-        assert_eq!(
-            header_of(&headers, header::ACCESS_CONTROL_ALLOW_HEADERS),
-            "Content-Type, Accept, Authorization, mcp-protocol-version"
+            cors_headers_of(&headers),
+            app_preflight_answer(Some("content-type,last-event-id")),
+            "{path}"
         );
     }
-    let (_, headers, _) = send(
-        &h.app,
-        Method::POST,
-        "/mcp/oauth/token",
-        &form_headers(&[]),
-        form(&[]),
-    )
-    .await?;
+    let (_, headers, _) =
+        preflight(&h.app, "/mcp", &["authorization", "mcp-protocol-version"]).await?;
     assert_eq!(
-        header_of(&headers, header::ACCESS_CONTROL_ALLOW_ORIGIN),
-        "*"
+        cors_headers_of(&headers),
+        app_preflight_answer(Some("authorization, mcp-protocol-version"))
     );
+    let (_, headers, _) = preflight(&h.app, "/mcp/oauth/token", &[]).await?;
+    assert_eq!(cors_headers_of(&headers), app_preflight_answer(None));
+    let (_, headers, _) = send(&h.app, Method::OPTIONS, "/mcp", &[], None).await?;
+    assert_eq!(cors_headers_of(&headers), app_preflight_answer(None));
+    Ok(())
+}
 
-    // The MCP and events routes (mcpCorsMiddleware): a 200 preflight, the headers a client
-    // sends, and the challenge header exposed.
-    for path in ["/mcp", "/mcp/events", "/mcp/webhooks", "/mcp/webhooks/w-1"] {
-        let (status, headers, _) = send(&h.app, Method::OPTIONS, path, &[], None).await?;
-        assert_eq!(status, StatusCode::OK, "{path}");
+#[tokio::test]
+async fn every_answer_is_open_to_any_origin_with_its_routes_own_headers() -> TestResult {
+    let h = harness();
+    let exposed_with_challenge = format!("{APP_EXPOSED_HEADERS}, WWW-Authenticate");
+
+    // The MCP route (CorsMiddleware, then mcpCorsMiddleware) - a refusal too, whose challenge a
+    // browser-based client must read.
+    for method in [Method::POST, Method::GET, Method::DELETE] {
+        let (_, headers, _) = send(
+            &h.app,
+            method.clone(),
+            "/mcp",
+            &json_headers(),
+            Some(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#.to_string()),
+        )
+        .await?;
         assert_eq!(
-            header_of(&headers, header::ACCESS_CONTROL_ALLOW_HEADERS),
-            "Content-Type, Accept, Authorization, mcp-protocol-version, x-api-key"
+            cors_headers_of_answer(&headers),
+            sorted_pairs(&[
+                ("access-control-allow-origin", "*"),
+                ("access-control-allow-headers", MCP_ALLOWED),
+                ("access-control-expose-headers", &exposed_with_challenge),
+            ]),
+            "{method}"
         );
+    }
+    // The events routes (eventsCorsMiddleware): the id of the last event read is allowed too.
+    for (method, path) in [
+        (Method::GET, "/mcp/events"),
+        (Method::GET, "/mcp/webhooks"),
+        (Method::POST, "/mcp/webhooks"),
+        (Method::DELETE, "/mcp/webhooks/w-1"),
+    ] {
+        let (_, headers, _) = send(&h.app, method, path, &json_headers(), None).await?;
         assert_eq!(
-            header_of(&headers, header::ACCESS_CONTROL_EXPOSE_HEADERS),
-            "WWW-Authenticate"
+            cors_headers_of_answer(&headers),
+            sorted_pairs(&[
+                ("access-control-allow-origin", "*"),
+                ("access-control-allow-headers", EVENTS_ALLOWED),
+                ("access-control-expose-headers", &exposed_with_challenge),
+            ]),
+            "{path}"
+        );
+    }
+    // The discovery documents and the back channel (OAuthHttp.setCorsHeaders).
+    for (method, path) in [
+        (Method::GET, "/.well-known/oauth-protected-resource"),
+        (Method::GET, "/.well-known/oauth-authorization-server/mcp"),
+        (Method::POST, "/mcp/oauth/token"),
+        (Method::POST, "/mcp/oauth/register"),
+        (Method::POST, "/mcp/oauth/revoke"),
+    ] {
+        let (_, headers, _) = send(&h.app, method, path, &form_headers(&[]), form(&[])).await?;
+        assert_eq!(
+            cors_headers_of_answer(&headers),
+            sorted_pairs(&[
+                ("access-control-allow-origin", "*"),
+                ("access-control-allow-methods", "GET, POST, OPTIONS"),
+                ("access-control-allow-headers", OAUTH_ALLOWED),
+                ("access-control-expose-headers", APP_EXPOSED_HEADERS),
+            ]),
+            "{path}"
+        );
+    }
+    // The routes with nothing of their own: the App's alone. The consent calls ride on the
+    // member's session, which no browser sends to another origin under `*`.
+    for (method, path) in [
+        (Method::GET, "/mcp/tools"),
+        (Method::GET, "/mcp/health"),
+        (Method::GET, "/mcp/oauth/authorize"),
+        (Method::POST, "/mcp/oauth/consent/deny"),
+    ] {
+        let (_, headers, _) = send(
+            &h.app,
+            method,
+            path,
+            &json_headers(),
+            Some("{}".to_string()),
+        )
+        .await?;
+        assert_eq!(
+            cors_headers_of_answer(&headers),
+            sorted_pairs(&[
+                ("access-control-allow-origin", "*"),
+                ("access-control-expose-headers", APP_EXPOSED_HEADERS),
+            ]),
+            "{path}"
         );
     }
 
-    // The consent screen's calls are same-origin only.
-    let (_, headers, _) = send(
-        &h.app,
-        Method::POST,
-        "/mcp/oauth/consent/deny",
-        &json_headers(),
-        Some("{}".to_string()),
-    )
-    .await?;
-    assert!(headers.get(header::ACCESS_CONTROL_ALLOW_ORIGIN).is_none());
-
-    // With OAuth off, the OAuth routes step aside and nothing is exposed.
+    // With OAuth off there is no challenge to read, and it is not exposed; the authorization
+    // server's routes are not this router's, and the host answers them.
     let mut cfg = McpOAuthConfig::new("https", "mcp.oneuptime.test", "k");
     cfg.disabled = true;
     let off = build_router(Arc::new(McpState::new(cfg, WritePolicy::default())));
-    let (status, headers, _) = send(&off, Method::OPTIONS, "/mcp/oauth/token", &[], None).await?;
+    for path in ["/mcp", "/mcp/events"] {
+        let (_, headers, _) = send(&off, Method::GET, path, &[], None).await?;
+        assert_eq!(
+            headers
+                .get(header::ACCESS_CONTROL_EXPOSE_HEADERS)
+                .map(|v| v.as_bytes()),
+            Some(APP_EXPOSED_HEADERS.as_bytes()),
+            "{path}"
+        );
+    }
+    let (status, headers, _) = preflight(&off, "/mcp/oauth/token", &[]).await?;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(headers.get(header::ACCESS_CONTROL_ALLOW_ORIGIN).is_none());
-    let (_, headers, _) = send(&off, Method::OPTIONS, "/mcp", &[], None).await?;
-    assert!(headers.get(header::ACCESS_CONTROL_EXPOSE_HEADERS).is_none());
-    assert!(headers.get(header::ACCESS_CONTROL_ALLOW_HEADERS).is_some());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_cloud_events_validation_reaches_the_routes_own_answer() -> TestResult {
+    let h = harness();
+    // Not a preflight: the App lets it through to the route's own answer, with the CORS
+    // headers setDefaultHeaders sends in cors's place, and the route's own over them.
+    let validation = cloud_events_validation();
+    let app_fallback = |allowed: &'static str, methods: &'static str| {
+        vec![
+            ("access-control-allow-origin", "*"),
+            ("access-control-allow-methods", methods),
+            ("access-control-max-age", "86400"),
+            ("access-control-allow-headers", allowed),
+        ]
+    };
+    let spaced_with_challenge = format!("{APP_EXPOSED_HEADERS_SPACED}, WWW-Authenticate");
+    for (path, allowed) in [("/mcp", MCP_ALLOWED), ("/mcp/events", EVENTS_ALLOWED)] {
+        let (status, headers, _) = send(&h.app, Method::OPTIONS, path, &validation, None).await?;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        let mut expected = app_fallback(allowed, "GET,PUT,POST,DELETE,OPTIONS");
+        expected.push(("access-control-expose-headers", &spaced_with_challenge));
+        assert_eq!(
+            cors_headers_of_answer(&headers),
+            sorted_pairs(&expected),
+            "{path}"
+        );
+    }
+    let (status, headers, _) = send(
+        &h.app,
+        Method::OPTIONS,
+        "/mcp/oauth/token",
+        &validation,
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let mut expected = app_fallback(OAUTH_ALLOWED, "GET, POST, OPTIONS");
+    expected.push(("access-control-expose-headers", APP_EXPOSED_HEADERS_SPACED));
+    assert_eq!(cors_headers_of_answer(&headers), sorted_pairs(&expected));
+    // A route with no answer of its own to one keeps setDefaultHeaders' (Node's App then
+    // answers its 404, this router its 405).
+    let (_, headers, _) = send(&h.app, Method::OPTIONS, "/mcp/tools", &validation, None).await?;
+    let mut expected = app_fallback(APP_ALLOWED, "GET,PUT,POST,DELETE,OPTIONS");
+    expected.push(("access-control-expose-headers", APP_EXPOSED_HEADERS_SPACED));
+    assert_eq!(cors_headers_of_answer(&headers), sorted_pairs(&expected));
+    // A preflight naming the same sender is still a preflight.
+    let mut both = cloud_events_validation();
+    both.push(("access-control-request-method", "POST".to_string()));
+    let (status, headers, _) = send(&h.app, Method::OPTIONS, "/mcp", &both, None).await?;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(cors_headers_of(&headers), app_preflight_answer(None));
     Ok(())
 }
 
@@ -2983,21 +3189,26 @@ async fn an_authorization_request_is_read_in_nodes_order_and_words() -> TestResu
         let mut params = authorize_params(&client, REDIRECT_URI, None);
         edit(&mut params);
         let oauth = Arc::clone(&h.state.oauth);
-        async move { oauth.start_authorization(params, Utc::now()).await }
+        async move { oauth.check_authorization(params).await }
     };
-    let refusal = |result: Result<PendingAuthRequest, OAuthError>| {
-        result
-            .err()
-            .map(|e| (e.code.to_string(), e.description))
-            .unwrap_or_default()
+    let refusal = |result: Result<McpOAuthAuthorizationRequest, AuthorizationRefusal>| match result
+    {
+        Err(AuthorizationRefusal::Client { error, .. }) => {
+            (error.code.to_string(), error.description)
+        }
+        Err(AuthorizationRefusal::Display(code)) => {
+            ("shown".to_string(), code.as_str().to_string())
+        }
+        Ok(_) => Default::default(),
     };
     let says = |code: &str, description: &str| (code.to_string(), description.to_string());
+    let shown = |code: &str| says("shown", code);
 
-    // Who the client is and where its answer goes come first (resolveClientAndRedirectUri):
-    // a request wrong in every way is refused for its client.
+    // Who the client is and where its answer goes come first (resolveClientAndRedirectUri), and
+    // are shown to the person: a request wrong in every way is refused for its client.
     assert_eq!(
         refusal(start(&|p| p.client_id = String::new()).await),
-        says("invalid_request", "client_id is required.")
+        shown("missing_client_id")
     );
     assert_eq!(
         refusal(
@@ -3006,21 +3217,20 @@ async fn an_authorization_request_is_read_in_nodes_order_and_words() -> TestResu
                 p.response_type = "token".to_string();
             })
             .await
-        )
-        .0,
-        "invalid_client"
+        ),
+        shown("unknown_client")
     );
     assert_eq!(
         refusal(start(&|p| p.redirect_uri = String::new()).await),
-        says("invalid_request", "redirect_uri is required.")
+        shown("missing_redirect_uri")
     );
 
-    // Then the rest, in AuthorizationRequest.parse's order and words.
+    // Then the rest, in AuthorizationRequest.parse's order and words, told to the client.
     let long_state = "\u{1F600}".repeat(513); // 1026 UTF-16 units
     assert_eq!(
         refusal(
             start(&|p| {
-                p.state = Some(long_state.clone());
+                p.state = ParamValue::Text(long_state.clone());
                 p.response_type = String::new();
             })
             .await
@@ -3030,9 +3240,11 @@ async fn an_authorization_request_is_read_in_nodes_order_and_words() -> TestResu
             "state must be a single value of at most 1024 characters."
         )
     );
-    assert!(start(&|p| p.state = Some("\u{e9}".repeat(1024)))
-        .await
-        .is_ok());
+    assert!(
+        start(&|p| p.state = ParamValue::Text("\u{e9}".repeat(1024)))
+            .await
+            .is_ok()
+    );
     assert_eq!(
         refusal(start(&|p| p.response_type = String::new()).await),
         says("invalid_request", "response_type must be \"code\".")
@@ -3086,8 +3298,12 @@ async fn an_authorization_request_is_read_in_nodes_order_and_words() -> TestResu
         ),
         (Some("email"), vec![McpOAuthScope::Read]),
     ] {
-        let pending = start(&|p| p.scope = asked.map(str::to_string)).await?;
-        assert_eq!(pending.scopes, granted, "{asked:?}");
+        let request = start(&|p| {
+            p.scope = asked.map_or(ParamValue::Absent, |a| ParamValue::Text(a.to_string()))
+        })
+        .await
+        .map_err(|refusal| format!("{refusal:?}"))?;
+        assert_eq!(request.scopes, granted, "{asked:?}");
     }
     for malformed in [
         "mcp:read  mcp:write",
@@ -3096,7 +3312,7 @@ async fn an_authorization_request_is_read_in_nodes_order_and_words() -> TestResu
         "caf\u{e9}",
     ] {
         assert_eq!(
-            refusal(start(&|p| p.scope = Some(malformed.to_string())).await),
+            refusal(start(&|p| p.scope = ParamValue::Text(malformed.to_string())).await),
             says(
                 "invalid_scope",
                 "scope must be a space-delimited list of scope names."
@@ -3106,7 +3322,7 @@ async fn an_authorization_request_is_read_in_nodes_order_and_words() -> TestResu
     }
 
     // Over HTTP, a parameter left out is named rather than failing to deserialize.
-    let (status, _, body) = send(
+    let (status, headers, _) = send(
         &h.app,
         Method::GET,
         &format!("/mcp/oauth/authorize?client_id={client}"),
@@ -3114,39 +3330,12 @@ async fn an_authorization_request_is_read_in_nodes_order_and_words() -> TestResu
         None,
     )
     .await?;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(body["error_description"], "redirect_uri is required.");
-    Ok(())
-}
-
-#[tokio::test]
-async fn a_consent_that_fails_inside_the_server_says_only_that_it_failed() -> TestResult {
-    let (h, scripted) = scripted_harness();
-    let (_client, _verifier, request_id) = open_request(&h, "mcp:read").await?;
-    scripted
-        .fail
-        .store(true, std::sync::atomic::Ordering::SeqCst);
-    let token = session_token(&h, "user-1")?;
-    let (status, headers, body) = send(
-        &h.app,
-        Method::POST,
-        "/mcp/oauth/consent/approve",
-        &with_session(&token),
-        Some(json!({"requestId": request_id, "projectId": "proj-1"}).to_string()),
-    )
-    .await?;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-    // Not "the database could not be reached": that describes the inside of the server.
     assert_eq!(
-        body,
-        json!({
-            "error": "server_error",
-            "error_description": "Something went wrong on our side. Please try again in a few minutes."
-        })
-    );
-    assert_eq!(
-        headers.get(header::CACHE_CONTROL).ok_or("cache-control")?,
-        "no-store"
+        (status, location_of(&headers)),
+        (
+            StatusCode::FOUND,
+            Some(format!("{CONSENT_PAGE}?error=missing_redirect_uri"))
+        )
     );
     Ok(())
 }
@@ -3314,27 +3503,26 @@ async fn an_oversized_or_unreadable_body_is_refused_before_it_is_used() -> TestR
     let h = harness();
     // Refused as Node's StartServer refuses a body on any route, before the endpoint runs.
     let too_large = "What was sent is larger than the 64\u{a0}KB OneUptime takes in one request to this address, so this did not finish. Try again with less at once.";
-    let big = "x".repeat(OAUTH_MAX_BODY_BYTES + 1);
     let paths = [
         "/mcp/oauth/register",
         "/mcp/oauth/authorize",
         "/mcp/oauth/token",
         "/mcp/oauth/revoke",
+        "/mcp/oauth/consent/details",
+        "/mcp/oauth/consent/approve",
+        "/mcp/oauth/consent/deny",
     ];
     for path in paths {
-        let (status, _, body) = send(
-            &h.app,
-            Method::POST,
-            path,
-            &json_headers(),
-            Some(big.clone()),
-        )
-        .await?;
-        assert_eq!(
-            (status, body["error"].clone()),
-            (StatusCode::PAYLOAD_TOO_LARGE, json!(too_large)),
-            "{path}"
-        );
+        // However large it is: axum's own limit, 2 MiB, used to answer it in its own words.
+        for big in ["x".repeat(OAUTH_MAX_BODY_BYTES + 1), "x".repeat(3 << 20)] {
+            let (status, _, body) =
+                send(&h.app, Method::POST, path, &json_headers(), Some(big)).await?;
+            assert_eq!(
+                (status, body["error"].clone()),
+                (StatusCode::PAYLOAD_TOO_LARGE, json!(too_large)),
+                "{path}"
+            );
+        }
         for not_json in ["{not json", "\"a string\"", "1"] {
             let (status, _, body) = send(
                 &h.app,
@@ -3354,25 +3542,20 @@ async fn an_oversized_or_unreadable_body_is_refused_before_it_is_used() -> TestR
             );
         }
     }
-    // A gzipped body is read as the same body sent as it is.
-    let mut gzipped = json_headers();
-    gzipped.push(("content-encoding", "gzip".to_string()));
-    let registration =
-        json!({"redirect_uris": [REDIRECT_URI], "token_endpoint_auth_method": "none"});
-    let (status, _, body) = send_bytes(
-        &h.app,
-        "/mcp/oauth/register",
-        &gzipped,
-        gzip(registration.to_string().as_bytes())?,
-    )
-    .await?;
-    assert_eq!(status, StatusCode::CREATED, "{body}");
-    // Values that are no strings are refused as an invalid request (Node reads most of them as
-    // missing, which it refuses as invalid_request too; the description is the port's own).
-    for (path, body) in [
-        ("/mcp/oauth/authorize", json!({"client_id": 5})),
-        ("/mcp/oauth/token", json!({"grant_type": 5})),
-        ("/mcp/oauth/revoke", json!({"token": ["a", "b"]})),
+    // A value that is no string is not sent (`OAuthHttp.getString`), and refused as Node refuses
+    // a parameter that is missing.
+    let client = register_public(&h.app).await?;
+    for (path, body, description) in [
+        (
+            "/mcp/oauth/token",
+            json!({"grant_type": 5}),
+            "grant_type is required.",
+        ),
+        (
+            "/mcp/oauth/revoke",
+            json!({"token": ["a", "b"], "client_id": client}),
+            "token is required.",
+        ),
     ] {
         let (status, _, reply) = send(
             &h.app,
@@ -3383,11 +3566,30 @@ async fn an_oversized_or_unreadable_body_is_refused_before_it_is_used() -> TestR
         )
         .await?;
         assert_eq!(
-            (status, reply["error"].clone()),
-            (StatusCode::BAD_REQUEST, json!("invalid_request")),
+            (status, reply),
+            (
+                StatusCode::BAD_REQUEST,
+                json!({"error": "invalid_request", "error_description": description})
+            ),
             "{path}"
         );
     }
+    // ...and an authorization request without one is shown to the person as missing it.
+    let (status, headers, _) = send(
+        &h.app,
+        Method::POST,
+        "/mcp/oauth/authorize",
+        &json_headers(),
+        Some(json!({"client_id": 5}).to_string()),
+    )
+    .await?;
+    assert_eq!(
+        (status, location_of(&headers)),
+        (
+            StatusCode::FOUND,
+            Some(format!("{CONSENT_PAGE}?error=missing_client_id"))
+        )
+    );
     // An empty body is no parameters at all, as body-parser reads it.
     let (status, _, body) = send(
         &h.app,
@@ -3402,7 +3604,6 @@ async fn an_oversized_or_unreadable_body_is_refused_before_it_is_used() -> TestR
         (StatusCode::BAD_REQUEST, json!("invalid_request"))
     );
     // An authorization request may be POSTed as a form (RFC 6749 section 3.1), and is counted.
-    let client = register_public(&h.app).await?;
     let challenge = Pkce::compute_challenge(&"v".repeat(50));
     let body = form(&[
         ("response_type", "code"),
@@ -3411,7 +3612,7 @@ async fn an_oversized_or_unreadable_body_is_refused_before_it_is_used() -> TestR
         ("code_challenge", &challenge),
         ("code_challenge_method", "S256"),
     ]);
-    let (status, _, reply) = send(
+    let (status, headers, _) = send(
         &h.app,
         Method::POST,
         "/mcp/oauth/authorize",
@@ -3419,7 +3620,8 @@ async fn an_oversized_or_unreadable_body_is_refused_before_it_is_used() -> TestR
         body.clone(),
     )
     .await?;
-    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(status, StatusCode::FOUND);
+    assert!(location_query(&headers, "request").is_some());
     h.state
         .oauth
         .rate_limiter
@@ -3436,101 +3638,7 @@ async fn an_oversized_or_unreadable_body_is_refused_before_it_is_used() -> TestR
     Ok(())
 }
 
-#[tokio::test]
-async fn a_consent_request_is_settled_once_by_a_member_allowed_to_settle_it() -> TestResult {
-    let (h, scripted) = scripted_harness();
-    let session = session_token(&h, "user-1")?;
-    let consent = |path: &'static str, body: Value| {
-        let app = h.app.clone();
-        let headers = with_session(&session);
-        async move { send(&app, Method::POST, path, &headers, Some(body.to_string())).await }
-    };
-
-    // Requests nobody opened.
-    for path in [
-        "/mcp/oauth/consent/details",
-        "/mcp/oauth/consent/approve",
-        "/mcp/oauth/consent/deny",
-    ] {
-        let (status, _, _) =
-            consent(path, json!({"requestId": "nope", "projectId": "proj-1"})).await?;
-        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
-    }
-
-    // A member gone from the project, or without the permission, cannot approve.
-    let (client, verifier, request_id) = open_request(&h, "mcp:read mcp:write").await?;
-    let approve = json!({"requestId": request_id, "projectId": "proj-1"});
-    scripted
-        .gone
-        .store(true, std::sync::atomic::Ordering::SeqCst);
-    let (status, _, body) = consent("/mcp/oauth/consent/approve", approve.clone()).await?;
-    assert_eq!(
-        (status, body["error"].clone()),
-        (StatusCode::FORBIDDEN, json!("access_denied"))
-    );
-    scripted
-        .gone
-        .store(false, std::sync::atomic::Ordering::SeqCst);
-    let mut lapsed = member("user-1");
-    lapsed.sso_fresh = false;
-    h.live.upsert("proj-1", lapsed);
-    let (status, _, _) = consent("/mcp/oauth/consent/approve", approve.clone()).await?;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    h.live.upsert("proj-1", member("user-1"));
-
-    // The member may grant less than was asked - read only - but never more.
-    let narrowed = json!({"requestId": request_id, "projectId": "proj-1", "scopes": ["mcp:read"]});
-    let (status, _, body) = consent("/mcp/oauth/consent/approve", narrowed).await?;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let code = body["code"].as_str().ok_or("code")?.to_string();
-    let (status, tokens) = token(
-        &h.app,
-        &[
-            ("grant_type", "authorization_code"),
-            ("code", &code),
-            ("code_verifier", &verifier),
-            ("client_id", &client),
-        ],
-    )
-    .await?;
-    assert_eq!(
-        (status, tokens["scope"].clone()),
-        (StatusCode::OK, json!("mcp:read"))
-    );
-
-    // Once settled, it is settled.
-    for path in [
-        "/mcp/oauth/consent/details",
-        "/mcp/oauth/consent/approve",
-        "/mcp/oauth/consent/deny",
-    ] {
-        let (status, _, _) = consent(path, approve.clone()).await?;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}");
-    }
-
-    // A refusal goes back to the client as access_denied, with its state.
-    let (_, _, request_id) = open_request(&h, "mcp:read").await?;
-    let (status, _, body) =
-        consent("/mcp/oauth/consent/deny", json!({"requestId": request_id})).await?;
-    assert_eq!(status, StatusCode::OK);
-    assert!(body["redirectUri"]
-        .as_str()
-        .is_some_and(|u| u.contains("error=access_denied")));
-
-    // Counted like every consent call.
-    h.state
-        .oauth
-        .rate_limiter
-        .set_limit_override(McpRateLimitBucket::Consent, 0);
-    for path in ["/mcp/oauth/consent/approve", "/mcp/oauth/consent/deny"] {
-        let (status, _, _) = consent(path, approve.clone()).await?;
-        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{path}");
-    }
-    Ok(())
-}
-
 fn gzip(bytes: &[u8]) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
-    use std::io::Write as _;
     let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
     encoder.write_all(bytes)?;
     Ok(encoder.finish()?)
@@ -3555,4 +3663,298 @@ async fn send_bytes(
         headers,
         serde_json::from_slice(&bytes).unwrap_or(Value::Null),
     ))
+}
+
+/// The parameters each endpoint reads are those Node's endpoints find in `req.body` and
+/// `req.query` (`OAuthHttp.getParameters`, `getString`, `AuthorizationRequest`), as Node's App
+/// parsed them: a form as qs reads one, JSON only when it is labelled JSON, and nothing from a
+/// body the App hands on as bytes.
+#[tokio::test]
+async fn parameters_are_read_as_nodes_endpoints_read_them() -> TestResult {
+    let h = harness();
+    let token_refusal = |reply: (StatusCode, HeaderMap, Value)| (reply.0, reply.2);
+    let grant_type_missing = (
+        StatusCode::BAD_REQUEST,
+        json!({"error": "invalid_request", "error_description": "grant_type is required."}),
+    );
+
+    // A form parameter sent twice, or with brackets, is an array or an object: not sent.
+    for body in [
+        "grant_type=refresh_token&grant_type=refresh_token",
+        "grant_type[]=refresh_token",
+        "grant_type[x]=refresh_token",
+        "grant_type=&grant_type=refresh_token",
+    ] {
+        let reply = send(
+            &h.app,
+            Method::POST,
+            "/mcp/oauth/token",
+            &form_headers(&[]),
+            Some(body.to_string()),
+        )
+        .await?;
+        assert_eq!(token_refusal(reply), grant_type_missing, "{body}");
+    }
+    // ...and one qs reads as a single string is read, however it was spelled: the request goes
+    // on to who is asking.
+    for body in [
+        "[grant_type]=refresh_token",
+        "grant_type=refresh_token&[grant_type]=",
+    ] {
+        let (_, _, reply) = send(
+            &h.app,
+            Method::POST,
+            "/mcp/oauth/token",
+            &form_headers(&[]),
+            Some(body.to_string()),
+        )
+        .await?;
+        assert_eq!(
+            reply["error_description"],
+            json!("client_id is required."),
+            "{body}"
+        );
+    }
+
+    // A body no parser reads is `{}`, unread: JSON labelled as text is not JSON, and a text
+    // body larger than the limit is not refused for it.
+    for body in [
+        json!({"grant_type": "refresh_token"}).to_string(),
+        "x".repeat(3 << 20),
+    ] {
+        let reply = send(
+            &h.app,
+            Method::POST,
+            "/mcp/oauth/token",
+            &[("content-type", "text/plain".to_string())],
+            Some(body),
+        )
+        .await?;
+        assert_eq!(token_refusal(reply), grant_type_missing);
+    }
+    // A JSON array is a body, but no parameters.
+    let reply = send(
+        &h.app,
+        Method::POST,
+        "/mcp/oauth/token",
+        &json_headers(),
+        Some("[1]".to_string()),
+    )
+    .await?;
+    assert_eq!(token_refusal(reply), grant_type_missing);
+
+    // A body gzipped as the App reads gzip reaches the endpoint as its bytes, which hold no
+    // parameters: the request reads as an empty one, in Node as here. Spelled otherwise, the
+    // encoding is body-parser's, which inflates and parses it.
+    let registration =
+        json!({"redirect_uris": [REDIRECT_URI], "token_endpoint_auth_method": "none"});
+    for (encoding, status) in [
+        ("gzip", StatusCode::BAD_REQUEST),
+        ("x-gzip", StatusCode::BAD_REQUEST),
+        ("GZIP", StatusCode::CREATED),
+    ] {
+        let mut gzipped = json_headers();
+        gzipped.push(("content-encoding", encoding.to_string()));
+        let (got, _, body) = send_bytes(
+            &h.app,
+            "/mcp/oauth/register",
+            &gzipped,
+            gzip(registration.to_string().as_bytes())?,
+        )
+        .await?;
+        assert_eq!(got, status, "{encoding}: {body}");
+    }
+    let mut gzipped = json_headers();
+    gzipped.push(("content-encoding", "gzip".to_string()));
+    let reply = send_bytes(
+        &h.app,
+        "/mcp/oauth/token",
+        &gzipped,
+        gzip(
+            json!({"grant_type": "refresh_token"})
+                .to_string()
+                .as_bytes(),
+        )?,
+    )
+    .await?;
+    assert_eq!(token_refusal(reply), grant_type_missing);
+
+    // A registration is its body, whatever it is: a form's arrays are arrays, and anything but
+    // an object is no metadata.
+    let (status, _, body) = send(
+        &h.app,
+        Method::POST,
+        "/mcp/oauth/register",
+        &form_headers(&[]),
+        Some(format!(
+            "redirect_uris[]={}&token_endpoint_auth_method=none&client_name=Form",
+            urlencoding(REDIRECT_URI)
+        )),
+    )
+    .await?;
+    assert_eq!(
+        (status, body["client_name"].clone()),
+        (StatusCode::CREATED, json!("Form"))
+    );
+    let (status, _, body) = send(
+        &h.app,
+        Method::POST,
+        "/mcp/oauth/register",
+        &json_headers(),
+        Some("[]".to_string()),
+    )
+    .await?;
+    assert_eq!(
+        (status, body),
+        (
+            StatusCode::BAD_REQUEST,
+            json!({"error": "invalid_client_metadata", "error_description": "Client metadata must be a JSON object."})
+        )
+    );
+
+    // Bodies body-parser refuses, in the App's words.
+    let refused = |reply: (StatusCode, HeaderMap, Value)| (reply.0, reply.2["error"].clone());
+    for (content_type, body, refusal) in [
+        (
+            "application/x-www-form-urlencoded",
+            vec!["a=1"; 1001].join("&"),
+            BodyRefusal::TooManyFields,
+        ),
+        (
+            "application/x-www-form-urlencoded",
+            format!("a{}=1", "[b]".repeat(33)),
+            BodyRefusal::TooDeep,
+        ),
+        (
+            "application/x-www-form-urlencoded; charset=utf8",
+            "a=1".to_string(),
+            BodyRefusal::CharsetUnsupported,
+        ),
+        (
+            "application/json; charset=latin1",
+            "{}".to_string(),
+            BodyRefusal::CharsetUnsupported,
+        ),
+        (
+            "application/json; charset=utf-16",
+            "{}".to_string(),
+            BodyRefusal::CharsetUnsupported,
+        ),
+    ] {
+        let reply = send(
+            &h.app,
+            Method::POST,
+            "/mcp/oauth/token",
+            &[("content-type", content_type.to_string())],
+            Some(body),
+        )
+        .await?;
+        assert_eq!(
+            refused(reply),
+            (refusal.status(), json!(refusal.message())),
+            "{content_type}"
+        );
+    }
+    // UTF-8, however it is written, is read, and the request goes on to who is asking.
+    for content_type in [
+        "application/json; charset=\"UTF-8\"",
+        "application/x-www-form-urlencoded; Charset=utf-8",
+    ] {
+        let body = if content_type.contains("json") {
+            json!({"grant_type": "refresh_token"}).to_string()
+        } else {
+            "grant_type=refresh_token".to_string()
+        };
+        let (_, _, reply) = send(
+            &h.app,
+            Method::POST,
+            "/mcp/oauth/token",
+            &[("content-type", content_type.to_string())],
+            Some(body),
+        )
+        .await?;
+        assert_eq!(
+            reply["error_description"],
+            json!("client_id is required."),
+            "{content_type}"
+        );
+    }
+
+    // `state` and `scope` are read as they came: anything but one string is refused, in
+    // AuthorizationRequest's order, after who the client is and where its answer goes - so the
+    // client is told, without a state it could not use. An empty state is kept, and an empty
+    // resource is not sent.
+    let client = register_public(&h.app).await?;
+    let challenge = Pkce::compute_challenge(&"v".repeat(50));
+    let authorize = |extra: &str| {
+        format!(
+            "/mcp/oauth/authorize?response_type=code&client_id={}&redirect_uri={}&code_challenge={challenge}&code_challenge_method=S256{extra}",
+            urlencoding(&client),
+            urlencoding(REDIRECT_URI),
+        )
+    };
+    let told = |error: &str, description: &str| {
+        Some(format!(
+            "{REDIRECT_URI}?error={error}&error_description={}&iss={}",
+            urlencoding(description),
+            urlencoding("https://mcp.oneuptime.test/mcp")
+        ))
+    };
+    let state_refusal = told(
+        "invalid_request",
+        "state must be a single value of at most 1024 characters.",
+    );
+    let scope_refusal = told(
+        "invalid_scope",
+        "scope must be a space-delimited list of scope names.",
+    );
+    for (extra, refusal) in [
+        ("&state=a&state=b", &state_refusal),
+        ("&state[x]=a", &state_refusal),
+        ("&scope=mcp:read&scope=mcp:write", &scope_refusal),
+        ("&scope[]=mcp:read", &scope_refusal),
+    ] {
+        let (status, headers, _) = send(&h.app, Method::GET, &authorize(extra), &[], None).await?;
+        assert_eq!(
+            (status, &location_of(&headers)),
+            (StatusCode::FOUND, refusal),
+            "{extra}"
+        );
+    }
+    let (status, headers, _) = send(
+        &h.app,
+        Method::GET,
+        &authorize("&state=&resource=&scope="),
+        &[],
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::FOUND);
+    let ticket = location_query(&headers, "request").ok_or("ticket")?;
+    let request =
+        McpOAuthAuthorizationRequest::from_ticket(&ticket, "test-signing-key", Utc::now())
+            .ok_or("request")?;
+    assert_eq!(
+        (request.state.as_deref(), request.scopes),
+        (Some(""), vec![McpOAuthScope::Read])
+    );
+    // Who the client is comes first: a request without one is refused for that alone.
+    let (_, headers, _) = send(
+        &h.app,
+        Method::GET,
+        "/mcp/oauth/authorize?state=a&state=b",
+        &[],
+        None,
+    )
+    .await?;
+    assert_eq!(
+        location_of(&headers),
+        Some(format!("{CONSENT_PAGE}?error=missing_client_id"))
+    );
+    Ok(())
+}
+
+/// A value as a form or query carries it.
+fn urlencoding(value: &str) -> String {
+    url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
 }

@@ -8,6 +8,10 @@
 //!   post-grace replay family revocation
 //! - Uncached live access enforcement & 60s signed `McpDelegationToken` (never forwarding raw OAuth tokens)
 
+use crate::authorization::{
+    AuthorizationDisplayErrorCode, AuthorizationRefusal, McpOAuthAuthorizationRequest,
+    McpOAuthClientKind,
+};
 use async_trait::async_trait;
 use base64::alphabet;
 use base64::engine::general_purpose::{GeneralPurpose, GeneralPurposeConfig, URL_SAFE_NO_PAD};
@@ -201,6 +205,12 @@ impl McpOAuthConfig {
     /// Token revocation endpoint URL.
     pub fn revocation_endpoint(&self) -> String {
         format!("{}/oauth/revoke", self.issuer())
+    }
+
+    /// The consent page the authorization endpoint sends the browser to
+    /// (`McpOAuthConfig.getConsentPageUrl`).
+    pub fn consent_page_url(&self) -> String {
+        format!("{}://{}/accounts/mcp-authorize", self.protocol, self.host)
     }
 
     /// Builds RFC 9728 Protected Resource Metadata document.
@@ -721,15 +731,23 @@ pub fn redirect_uri_problem(value: &str) -> Option<String> {
         if !parsed.username().is_empty() || parsed.password().is_some() {
             return Some("A redirect URI must not contain credentials.".to_string());
         }
-        if scheme == "http" && !is_loopback_host(&parsed) {
+        if scheme == "http" && !is_loopback_url(&parsed) {
             return Some("A redirect URI must use https, unless it points at this machine (localhost, 127.0.0.1 or [::1]).".to_string());
         }
     }
     None
 }
 
-fn is_loopback_host(url: &Url) -> bool {
-    LOOPBACK_HOSTNAMES.contains(&url.host_str().unwrap_or_default())
+/// An http(s) URL pointing at the machine the browser runs on (`RedirectUri.isLoopbackUrl`).
+fn is_loopback_url(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https")
+        && LOOPBACK_HOSTNAMES.contains(&url.host_str().unwrap_or_default())
+}
+
+/// Whether a redirect URI points back at the machine the browser is running on
+/// (`RedirectUri.isLoopback`).
+pub fn is_loopback_redirect_uri(value: &str) -> bool {
+    Url::parse(value).is_ok_and(|url| is_loopback_url(&url))
 }
 
 /// Whether the redirect URI on a request is one the client registered (`RedirectUri.matches`).
@@ -748,10 +766,9 @@ pub fn redirect_uri_matches(requested: &str, registered: &str) -> bool {
     let (Ok(requested), Ok(registered)) = (Url::parse(requested), Url::parse(registered)) else {
         return false;
     };
-    let is_loopback = |url: &Url| matches!(url.scheme(), "http" | "https") && is_loopback_host(url);
     let search = |url: &Url| url.query().filter(|q| !q.is_empty()).map(str::to_string);
-    is_loopback(&requested)
-        && is_loopback(&registered)
+    is_loopback_url(&requested)
+        && is_loopback_url(&registered)
         && requested.scheme() == registered.scheme()
         && requested.host_str() == registered.host_str()
         && requested.path() == registered.path()
@@ -1603,32 +1620,6 @@ pub struct AuthenticatedOAuthPrincipal {
 // 8. Core OAuth 2.1 Server Engine (DCR, Authorize, Consent, Token, Revoke)
 // ============================================================================
 
-/// Pending authorization request awaiting user consent (`10m` TTL).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PendingAuthRequest {
-    /// Authorization request UUID.
-    pub request_id: String,
-    /// Client ID.
-    pub client_id: String,
-    /// Resolved client name.
-    pub client_name: String,
-    /// Validated redirect URI.
-    pub redirect_uri: String,
-    /// Requested scopes.
-    pub scopes: Vec<McpOAuthScope>,
-    /// PKCE S256 challenge.
-    pub code_challenge: String,
-    /// Optional client opaque `state`.
-    pub state: Option<String>,
-    /// Resource URI (canonical issuer).
-    pub resource: String,
-    /// Expiration timestamp.
-    pub expires_at: DateTime<Utc>,
-    /// True once approved or denied.
-    pub settled: bool,
-}
-
 #[derive(Debug, Clone)]
 struct OAuthGrant {
     grant_id: String,
@@ -1682,10 +1673,59 @@ pub struct RegisterClientResponse {
     pub client_secret_expires_at: Option<i64>,
 }
 
+/// A request's parameters as Node's OAuth endpoints read them (`OAuthHttp.getParameters`): the
+/// members of a JSON or form body, or of a query. A body that is no object - a JSON array, or
+/// one no parser read - has none.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct OAuthParameters(Map<String, Value>);
+
+impl OAuthParameters {
+    /// The parameters in a body or query as Node holds it (`req.body`, `req.query`).
+    pub fn from_value(value: Value) -> Self {
+        match value {
+            Value::Object(members) => Self(members),
+            _ => Self::default(),
+        }
+    }
+
+    /// `OAuthHttp.getString` and `AuthorizationRequest.single`: a parameter sent once, as a
+    /// string that is not empty. One sent twice - which a form makes an array - or as anything
+    /// else is not sent, so "which of the two was used" is never a question.
+    pub fn string(&self, name: &str) -> Option<String> {
+        self.0
+            .get(name)
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    }
+
+    /// A parameter as it was sent, for those whose other shapes are refused, not ignored.
+    pub fn value(&self, name: &str) -> ParamValue {
+        match self.0.get(name) {
+            None => ParamValue::Absent,
+            Some(Value::String(text)) => ParamValue::Text(text.clone()),
+            Some(_) => ParamValue::NotText,
+        }
+    }
+}
+
+/// A parameter Node reads as it came rather than as one string or none (`readState`,
+/// `readScopes`, `assertScopeNotWidened`): a value that is no string is refused.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum ParamValue {
+    /// Not sent.
+    #[default]
+    Absent,
+    /// Sent once, as a string, which may be empty.
+    Text(String),
+    /// Sent as something else: twice or with brackets in a form, or as a JSON number, array,
+    /// object or `null`.
+    NotText,
+}
+
 /// Parameters for `GET|POST /mcp/oauth/authorize`. A parameter that is absent reads as empty,
 /// and an empty one counts as not sent (`AuthorizationRequest.single`).
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Clone, Default)]
 pub struct AuthorizeParams {
     /// Must be `"code"`.
     pub response_type: String,
@@ -1698,62 +1738,92 @@ pub struct AuthorizeParams {
     /// Mandatory `"S256"` (`"plain"` rejected).
     pub code_challenge_method: String,
     /// Requested space-delimited scopes (default `"mcp:read"`).
-    #[serde(default)]
-    pub scope: Option<String>,
-    /// Optional client CSRF `state`.
-    #[serde(default)]
-    pub state: Option<String>,
+    pub scope: ParamValue,
+    /// Optional client CSRF `state`, kept even when empty.
+    pub state: ParamValue,
     /// Optional RFC 8707 `resource` (must match canonical issuer when provided).
-    #[serde(default)]
     pub resource: Option<String>,
+}
+
+impl AuthorizeParams {
+    /// The authorization request in a query or form, read as `AuthorizationRequest` reads it.
+    pub fn from_parameters(parameters: &OAuthParameters) -> Self {
+        let single = |name: &str| parameters.string(name).unwrap_or_default();
+        Self {
+            response_type: single("response_type"),
+            client_id: single("client_id"),
+            redirect_uri: single("redirect_uri"),
+            code_challenge: single("code_challenge"),
+            code_challenge_method: single("code_challenge_method"),
+            scope: parameters.value("scope"),
+            state: parameters.value("state"),
+            resource: parameters.string("resource"),
+        }
+    }
 }
 
 /// Parameters for `POST /mcp/oauth/token`. A parameter sent empty counts as not sent
 /// (`OAuthHttp.getString`).
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default)]
 pub struct TokenEndpointParams {
     /// `"authorization_code"` or `"refresh_token"`.
-    #[serde(default)]
     pub grant_type: String,
     /// Authorization code (`oumcp_ac_*`).
-    #[serde(default)]
     pub code: Option<String>,
     /// Optional (OAuth 2.1); when sent, must be the `redirect_uri` the code was delivered to.
-    #[serde(default)]
     pub redirect_uri: Option<String>,
     /// PKCE code verifier.
-    #[serde(default)]
     pub code_verifier: Option<String>,
     /// Refresh token (`oumcp_rt_*`).
-    #[serde(default)]
     pub refresh_token: Option<String>,
     /// Client ID (may also arrive via HTTP Basic auth).
-    #[serde(default)]
     pub client_id: Option<String>,
     /// Client secret (may also arrive via HTTP Basic auth).
-    #[serde(default)]
     pub client_secret: Option<String>,
     /// Optional RFC 8707 resource check.
-    #[serde(default)]
     pub resource: Option<String>,
     /// Refresh only: the scopes wanted, which may narrow but never widen the grant's.
-    #[serde(default)]
-    pub scope: Option<String>,
+    pub scope: ParamValue,
+}
+
+impl TokenEndpointParams {
+    /// A token request's parameters, read as `TokenEndpoint` and `ClientAuthentication` read them.
+    pub fn from_parameters(parameters: &OAuthParameters) -> Self {
+        Self {
+            grant_type: parameters.string("grant_type").unwrap_or_default(),
+            code: parameters.string("code"),
+            redirect_uri: parameters.string("redirect_uri"),
+            code_verifier: parameters.string("code_verifier"),
+            refresh_token: parameters.string("refresh_token"),
+            client_id: parameters.string("client_id"),
+            client_secret: parameters.string("client_secret"),
+            resource: parameters.string("resource"),
+            scope: parameters.value("scope"),
+        }
+    }
 }
 
 /// Parameters for `POST /mcp/oauth/revoke` (RFC 7009). `token_type_hint` is only a hint, and
 /// both kinds of token are simply tried, so it is not read.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default)]
 pub struct RevocationParams {
     /// The access or refresh token to revoke.
-    #[serde(default)]
     pub token: Option<String>,
     /// Client ID (may also arrive via HTTP Basic auth).
-    #[serde(default)]
     pub client_id: Option<String>,
     /// Client secret (may also arrive via HTTP Basic auth).
-    #[serde(default)]
     pub client_secret: Option<String>,
+}
+
+impl RevocationParams {
+    /// A revocation's parameters, read as `RevocationEndpoint` reads them.
+    pub fn from_parameters(parameters: &OAuthParameters) -> Self {
+        Self {
+            token: parameters.string("token"),
+            client_id: parameters.string("client_id"),
+            client_secret: parameters.string("client_secret"),
+        }
+    }
 }
 
 /// Response returned by `POST /mcp/oauth/token`.
@@ -1774,7 +1844,6 @@ pub struct TokenEndpointResponse {
 #[derive(Debug, Default)]
 struct OAuthStore {
     clients: HashMap<String, RegisteredOAuthClient>,
-    auth_requests: HashMap<String, PendingAuthRequest>,
     grants: HashMap<String, OAuthGrant>,
     /// Keyed strictly by unkeyed SHA-256 hex digest of the token.
     tokens_by_hash: HashMap<String, StoredToken>,
@@ -1869,20 +1938,6 @@ impl McpOAuthServer {
         })
     }
 
-    /// Resolves a client from local DCR store or via SSRF-guarded CIMD fetch.
-    pub async fn resolve_client(
-        &self,
-        client_id: &str,
-    ) -> Result<RegisteredOAuthClient, OAuthError> {
-        self.find_client(client_id).await?.ok_or_else(|| {
-            OAuthError::new(
-                StatusCode::BAD_REQUEST,
-                "invalid_client",
-                "Unknown client_id",
-            )
-        })
-    }
-
     /// The client `client_id` names, or `None` when there is no such client
     /// (`ClientResolver.resolve`). Errs only for a metadata document that could not be read or
     /// is not valid: that fix is the client's, not the member's.
@@ -1968,49 +2023,67 @@ impl McpOAuthServer {
         Ok(client)
     }
 
-    /// Starts an OAuth 2.1 PKCE S256 authorization request (creates a 10-minute consent record).
-    pub async fn start_authorization(
+    /// Checks an authorization request in the two stages the protocol requires
+    /// (`AuthorizationRequest.resolveClientAndRedirectUri`, then `readState` and `parse`): who is
+    /// asking and where a code would go, which a person is shown when they fail; then everything
+    /// else, which the now-verified client is told.
+    ///
+    /// `redirect_uri` is required even when the client registered only one: it is the one value
+    /// that decides where a code is delivered, and every MCP client sends it.
+    pub async fn check_authorization(
         &self,
         params: AuthorizeParams,
-        now: DateTime<Utc>,
-    ) -> Result<PendingAuthRequest, OAuthError> {
-        self.ensure_enabled()?;
-        let required = |value: &str, description: &str| {
-            if value.is_empty() {
-                Err(invalid_request(description))
-            } else {
-                Ok(())
+    ) -> Result<McpOAuthAuthorizationRequest, AuthorizationRefusal> {
+        use AuthorizationDisplayErrorCode as Display;
+        let refuse = |code| Err(AuthorizationRefusal::Display(code));
+        if self.config.disabled {
+            return refuse(Display::OAuthDisabled);
+        }
+        if params.client_id.is_empty() {
+            return refuse(Display::MissingClientId);
+        }
+        // Only what the lookup said about the client is the client's problem; a document that
+        // cannot be read right now is told apart from one that is not valid.
+        let client = match self.find_client(&params.client_id).await {
+            Ok(Some(client)) => client,
+            Ok(None) => return refuse(Display::UnknownClient),
+            Err(err) if err.code == "temporarily_unavailable" => {
+                return refuse(Display::ClientMetadataUnavailable)
             }
+            Err(_) => return refuse(Display::ClientMetadataInvalid),
         };
-
-        // Stage one (resolveClientAndRedirectUri): who the client is and where its answer goes.
-        // Node shows these on a page of its own, which is not ported; they are answered as JSON.
-        required(&params.client_id, "client_id is required.")?;
-        let client = self.resolve_client(&params.client_id).await?;
-        required(&params.redirect_uri, "redirect_uri is required.")?;
+        if params.redirect_uri.is_empty() {
+            return refuse(Display::MissingRedirectUri);
+        }
         if !client
             .redirect_uris
             .iter()
             .any(|registered| redirect_uri_matches(&params.redirect_uri, registered))
         {
-            return Err(OAuthError::new(
-                StatusCode::BAD_REQUEST,
-                "invalid_redirect_uri",
-                "redirect_uri is not registered for this client",
-            ));
+            return refuse(Display::RedirectUriMismatch);
         }
 
-        // Stage two (AuthorizationRequest.parse), in Node's order and words. Node sends these to
-        // the now-verified redirect URI; the Rust front channel answers them as JSON.
-        if params
-            .state
-            .as_deref()
-            .is_some_and(|state| js_length(state) > MAX_STATE_LENGTH)
-        {
-            return Err(invalid_request(format!(
-                "state must be a single value of at most {MAX_STATE_LENGTH} characters."
-            )));
-        }
+        // From here a problem is the client's to hear about. `state` is read first and on its
+        // own, so it can be echoed even when the rest of the request is refused; a state that is
+        // itself unusable is simply not echoed.
+        let redirect_uri = params.redirect_uri.clone();
+        let state = read_state(&params.state).ok().flatten();
+        self.parse_authorization(params, client)
+            .map_err(|error| AuthorizationRefusal::Client {
+                redirect_uri,
+                state,
+                error,
+            })
+    }
+
+    /// Stage two of an authorization request (`AuthorizationRequest.parse`), in Node's order
+    /// and words.
+    fn parse_authorization(
+        &self,
+        params: AuthorizeParams,
+        client: RegisteredOAuthClient,
+    ) -> Result<McpOAuthAuthorizationRequest, OAuthError> {
+        let state = read_state(&params.state)?;
         if params.response_type != "code" {
             let code = if params.response_type.is_empty() {
                 "invalid_request"
@@ -2023,10 +2096,11 @@ impl McpOAuthServer {
                 "response_type must be \"code\".",
             ));
         }
-        required(
-            &params.code_challenge,
-            "code_challenge is required: this server requires PKCE.",
-        )?;
+        if params.code_challenge.is_empty() {
+            return Err(invalid_request(
+                "code_challenge is required: this server requires PKCE.",
+            ));
+        }
         // RFC 7636 defaults a missing method to "plain", which is not offered: refused, not
         // defaulted.
         if params.code_challenge_method != Pkce::METHOD_S256 {
@@ -2037,189 +2111,70 @@ impl McpOAuthServer {
                 "code_challenge is not a valid S256 challenge (43 base64url characters).",
             ));
         }
-        let canonical_resource = self.config.resource();
-        if let Some(resource) = params.resource.as_deref() {
-            if !self.config.is_this_resource(resource) {
-                return Err(invalid_target(&canonical_resource));
+        let resource = self.config.resource();
+        if let Some(requested) = params.resource.as_deref() {
+            if !self.config.is_this_resource(requested) {
+                return Err(invalid_target(&resource));
             }
         }
-        let scopes = read_requested_scopes(params.scope.as_deref())?;
-
-        let req = PendingAuthRequest {
-            request_id: Uuid::new_v4().to_string(),
-            client_id: client.client_id,
-            client_name: client.client_name,
-            redirect_uri: params.redirect_uri,
-            scopes,
-            code_challenge: params.code_challenge,
-            state: params.state,
-            resource: canonical_resource,
-            expires_at: now + ChronoDuration::seconds(AUTH_REQUEST_TTL_SECS),
-            settled: false,
+        let client_kind = if client.is_cimd {
+            McpOAuthClientKind::MetadataDocument
+        } else {
+            McpOAuthClientKind::Registered
         };
-        self.store
-            .write()
-            .auth_requests
-            .insert(req.request_id.clone(), req.clone());
-        Ok(req)
+        Ok(McpOAuthAuthorizationRequest {
+            client_id: client.client_id,
+            client_kind,
+            client_name: client.client_name,
+            client_uri: client.client_uri.filter(|uri| !uri.is_empty()),
+            redirect_uri: params.redirect_uri,
+            code_challenge: params.code_challenge,
+            state,
+            scopes: read_requested_scopes(&params.scope)?,
+            resource,
+        })
     }
 
-    // The consent calls below are this port's own, keyed by the pending request's id. Node's
-    // ConsentEndpoint takes a signed request ticket, lists the member's projects with why each
-    // can or cannot be chosen, takes an access level rather than scopes and answers in the
-    // API's `{ message }` envelope; that contract is not ported yet.
-
-    /// Reads pending consent request details (`POST /mcp/oauth/consent/details`).
-    pub fn consent_details(
+    /// Records a member's approval of `request` in `project_id` with `scopes`, and issues the
+    /// 5-minute single-use code its client collects the tokens with
+    /// (`McpOAuthGrantService.createPendingGrant`, `McpOAuthTokenService.issueAuthorizationCode`).
+    pub fn grant_consent(
         &self,
-        request_id: &str,
-        now: DateTime<Utc>,
-    ) -> Result<PendingAuthRequest, OAuthError> {
-        self.ensure_enabled()?;
-        let guard = self.store.read();
-        let req = guard.auth_requests.get(request_id).ok_or_else(|| {
-            OAuthError::new(
-                StatusCode::NOT_FOUND,
-                "invalid_request",
-                "Authorization request not found",
-            )
-        })?;
-        if req.settled || now >= req.expires_at {
-            return Err(OAuthError::new(
-                StatusCode::BAD_REQUEST,
-                "invalid_request",
-                "Authorization request has expired or was already handled",
-            ));
-        }
-        Ok(req.clone())
-    }
-
-    /// Approves consent (`POST /mcp/oauth/consent/approve`), minting a 5-minute single-use `oumcp_ac_*` code.
-    pub async fn approve_consent(
-        &self,
-        request_id: &str,
+        request: &McpOAuthAuthorizationRequest,
         user_id: &str,
         project_id: &str,
-        approved_scopes: Option<Vec<McpOAuthScope>>,
+        scopes: Vec<McpOAuthScope>,
         now: DateTime<Utc>,
-    ) -> Result<(String, String), OAuthError> {
-        self.ensure_enabled()?;
-        // Verify live user/project/AuthorizeMcpClient standing before granting consent
-        let access = self
-            .live_access
-            .check_live_access(user_id, project_id)
-            .await
-            .map_err(|_| consent_failed())?
-            .ok_or_else(|| {
-                OAuthError::new(
-                    StatusCode::FORBIDDEN,
-                    "access_denied",
-                    "User does not have access to this project",
-                )
-            })?;
-        if !access.allows_mcp() {
-            return Err(OAuthError::new(
-                StatusCode::FORBIDDEN,
-                "access_denied",
-                "User is not authorized to approve MCP clients for this project",
-            ));
-        }
-
-        let mut guard = self.store.write();
-        let req = guard.auth_requests.get_mut(request_id).ok_or_else(|| {
-            OAuthError::new(
-                StatusCode::NOT_FOUND,
-                "invalid_request",
-                "Authorization request not found",
-            )
-        })?;
-        if req.settled || now >= req.expires_at {
-            return Err(OAuthError::new(
-                StatusCode::BAD_REQUEST,
-                "invalid_request",
-                "Authorization request expired or already settled",
-            ));
-        }
-        req.settled = true;
-
-        // Narrow scopes if user deselected write on the consent screen
-        let final_scopes = match approved_scopes {
-            Some(chosen) if !chosen.is_empty() => chosen
-                .into_iter()
-                .filter(|s| req.scopes.contains(s) || *s == McpOAuthScope::Read)
-                .collect(),
-            _ => req.scopes.clone(),
-        };
-
+    ) -> String {
         let grant_id = Uuid::new_v4().to_string();
-        let grant = OAuthGrant {
-            grant_id: grant_id.clone(),
-            client_id: req.client_id.clone(),
-            client_name: req.client_name.clone(),
-            user_id: user_id.to_string(),
-            project_id: project_id.to_string(),
-            scopes: final_scopes,
-            resource: req.resource.clone(),
-            revoked: false,
-        };
-        let redirect_uri = req.redirect_uri.clone();
-        let state_param = req.state.clone();
-        let challenge = req.code_challenge.clone();
-
         let code = McpOAuthSecret::mint(McpOAuthTokenType::AuthorizationCode);
-        let code_hash = McpOAuthSecret::hash(&code);
-        guard.grants.insert(grant_id.clone(), grant);
-        guard.tokens_by_hash.insert(
-            code_hash,
+        let mut store = self.store.write();
+        store.grants.insert(
+            grant_id.clone(),
+            OAuthGrant {
+                grant_id: grant_id.clone(),
+                client_id: request.client_id.clone(),
+                client_name: request.client_name.clone(),
+                user_id: user_id.to_string(),
+                project_id: project_id.to_string(),
+                scopes,
+                resource: request.resource.clone(),
+                revoked: false,
+            },
+        );
+        store.tokens_by_hash.insert(
+            McpOAuthSecret::hash(&code),
             StoredToken {
                 token_type: McpOAuthTokenType::AuthorizationCode,
                 grant_id,
-                redirect_uri: Some(redirect_uri.clone()),
-                code_challenge: Some(challenge),
+                redirect_uri: Some(request.redirect_uri.clone()),
+                code_challenge: Some(request.code_challenge.clone()),
                 expires_at: now + ChronoDuration::seconds(AUTH_CODE_TTL_SECS),
                 consumed_at: None,
                 revoked: false,
             },
         );
-
-        let redirect_url = build_oauth_redirect(
-            &redirect_uri,
-            &[
-                ("code", code.as_str()),
-                ("iss", self.config.issuer().as_str()),
-            ],
-            state_param.as_deref(),
-        );
-        Ok((code, redirect_url))
-    }
-
-    /// Denies consent (`POST /mcp/oauth/consent/deny`), returning the `access_denied` redirect URL.
-    pub fn deny_consent(&self, request_id: &str, now: DateTime<Utc>) -> Result<String, OAuthError> {
-        self.ensure_enabled()?;
-        let mut guard = self.store.write();
-        let req = guard.auth_requests.get_mut(request_id).ok_or_else(|| {
-            OAuthError::new(
-                StatusCode::NOT_FOUND,
-                "invalid_request",
-                "Authorization request not found",
-            )
-        })?;
-        if req.settled || now >= req.expires_at {
-            return Err(OAuthError::new(
-                StatusCode::BAD_REQUEST,
-                "invalid_request",
-                "Authorization request expired or already settled",
-            ));
-        }
-        req.settled = true;
-        Ok(build_oauth_redirect(
-            &req.redirect_uri,
-            &[
-                ("error", "access_denied"),
-                ("iss", self.config.issuer().as_str()),
-            ],
-            req.state.as_deref(),
-        ))
+        code
     }
 
     /// Token Endpoint (`POST /mcp/oauth/token`): exchanges `authorization_code` or rotates `refresh_token`.
@@ -2371,7 +2326,7 @@ impl McpOAuthServer {
                 }
                 return Err(invalid());
             }
-            assert_scope_not_widened(params.scope.as_deref(), &grant.scopes)?;
+            assert_scope_not_widened(&params.scope, &grant.scopes)?;
             // Rotated out a while ago and presented again: somebody holds a copy, so the grant
             // goes and both holders are signed out. Inside the grace period it is a retry of a
             // refresh whose answer was lost, or a second worker of the same client, and it gets
@@ -2653,19 +2608,15 @@ fn find_live_token(
 /// A refresh may narrow the access it was issued with or keep it, never widen it
 /// (RFC 6749 section 6); asking for more goes through the consent screen again.
 fn assert_scope_not_widened(
-    scope: Option<&str>,
+    scope: &ParamValue,
     granted: &[McpOAuthScope],
 ) -> Result<(), OAuthError> {
-    let Some(scope) = present(scope) else {
-        return Ok(());
+    let scope = match scope {
+        ParamValue::Absent => return Ok(()),
+        ParamValue::Text(scope) if scope.is_empty() => return Ok(()),
+        ParamValue::Text(scope) if McpOAuthScope::is_well_formed(scope) => scope,
+        _ => return Err(malformed_scope()),
     };
-    if !McpOAuthScope::is_well_formed(scope) {
-        return Err(OAuthError::new(
-            StatusCode::BAD_REQUEST,
-            "invalid_scope",
-            "scope must be a space-delimited list of scope names.",
-        ));
-    }
     let (requested, _unknown) = McpOAuthScope::parse_list(scope);
     if !McpOAuthScope::satisfies(granted, &requested) {
         return Err(OAuthError::new(
@@ -2794,23 +2745,31 @@ fn invalid_target(resource: &str) -> OAuthError {
     )
 }
 
+/// The request's `state` (`AuthorizationRequest.readState`): kept even when empty, and anything
+/// but one string of at most `MAX_STATE_LENGTH` UTF-16 units is refused - it rides in the ticket,
+/// which has to fit in a URL and a cookie.
+fn read_state(state: &ParamValue) -> Result<Option<String>, OAuthError> {
+    match state {
+        ParamValue::Absent => Ok(None),
+        ParamValue::Text(state) if js_length(state) <= MAX_STATE_LENGTH => Ok(Some(state.clone())),
+        _ => Err(invalid_request(format!(
+            "state must be a single value of at most {MAX_STATE_LENGTH} characters."
+        ))),
+    }
+}
+
 /// The access an authorization request asks for (`AuthorizationRequest.readScopes`).
 ///
 /// Scopes this server does not issue are ignored, as RFC 6749 section 3.3 allows - clients
 /// habitually append `openid`, `profile` or `email`. A request naming no access scope gets the
 /// least there is, read-only, and write is spelled out as read and write.
-fn read_requested_scopes(scope: Option<&str>) -> Result<Vec<McpOAuthScope>, OAuthError> {
-    let scope = scope.unwrap_or_default();
-    if scope.is_empty() {
-        return Ok(vec![McpOAuthScope::Read]);
-    }
-    if !McpOAuthScope::is_well_formed(scope) {
-        return Err(OAuthError::new(
-            StatusCode::BAD_REQUEST,
-            "invalid_scope",
-            "scope must be a space-delimited list of scope names.",
-        ));
-    }
+fn read_requested_scopes(scope: &ParamValue) -> Result<Vec<McpOAuthScope>, OAuthError> {
+    let scope = match scope {
+        ParamValue::Absent => return Ok(vec![McpOAuthScope::Read]),
+        ParamValue::Text(scope) if scope.is_empty() => return Ok(vec![McpOAuthScope::Read]),
+        ParamValue::Text(scope) if McpOAuthScope::is_well_formed(scope) => scope,
+        _ => return Err(malformed_scope()),
+    };
     let (mut scopes, _ignored) = McpOAuthScope::parse_list(scope);
     if !scopes.contains(&McpOAuthScope::Read) {
         scopes.insert(0, McpOAuthScope::Read);
@@ -2818,14 +2777,12 @@ fn read_requested_scopes(scope: Option<&str>) -> Result<Vec<McpOAuthScope>, OAut
     Ok(scopes)
 }
 
-/// A consent call that failed for a reason nobody chose the words of - a lookup that could not
-/// be made - says only that it failed: its message can describe the inside of the server
-/// (`ConsentEndpoint.respond`).
-fn consent_failed() -> OAuthError {
+/// A `scope` that is not one space-delimited list of scope names - or not one string at all.
+fn malformed_scope() -> OAuthError {
     OAuthError::new(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "server_error",
-        "Something went wrong on our side. Please try again in a few minutes.",
+        StatusCode::BAD_REQUEST,
+        "invalid_scope",
+        "scope must be a space-delimited list of scope names.",
     )
 }
 
@@ -2834,7 +2791,7 @@ fn invalid_grant(description: &str) -> OAuthError {
 }
 
 /// A fault of ours; the cause goes to the log, never into the response.
-fn server_error() -> OAuthError {
+pub(crate) fn server_error() -> OAuthError {
     OAuthError::new(
         StatusCode::INTERNAL_SERVER_ERROR,
         "server_error",
@@ -2849,18 +2806,4 @@ fn invalid_client(description: impl Into<String>, used_basic: bool) -> OAuthErro
     } else {
         err
     }
-}
-
-/// `base` with the response parameters (and `state`, when the request had one) appended. Every
-/// redirect URI reaching here was parsed when it was registered or matched; one that somehow
-/// does not parse is returned as it is.
-fn build_oauth_redirect(base: &str, params: &[(&str, &str)], state: Option<&str>) -> String {
-    let append = |mut url: Url| {
-        let state = state.map(|st| ("state", st));
-        url.query_pairs_mut()
-            .extend_pairs(params.iter().copied().chain(state));
-        url.to_string()
-    };
-    let unparsed = base.to_string();
-    Url::parse(base).map_or(unparsed, append)
 }

@@ -320,6 +320,193 @@ async fn a_request_body_is_refused_as_nodes_body_parser_refuses_it() -> TestResu
     Ok(())
 }
 
+/// JSON-RPC holding `count` values: an array of `count - 1` zeros.
+fn json_values(count: usize) -> String {
+    let zeros = vec!["0"; count - 1];
+    format!("[{}]", zeros.join(","))
+}
+
+fn refusal_of(reply: &Reply) -> (StatusCode, String) {
+    (
+        reply.status,
+        reply.json()["error"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string(),
+    )
+}
+
+#[tokio::test]
+async fn a_request_body_is_held_to_the_apps_ordinary_limit() -> TestResult {
+    let (_, app) = app();
+    let too_many = (
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "The request body holds more than 100,000 JSON values (objects, arrays, strings and numbers), the most OneUptime reads in one request to this address, so this did not finish. Send less in each request.".to_string(),
+    );
+    // 100,000 values are read (and are too many messages for one batch); one more is refused
+    // before it is parsed - sent as it is, gzipped, or labelled as text (counted whatever its
+    // label).
+    let reply = post_rpc(&app, json_values(100_000)).await?;
+    assert_eq!(
+        (reply.status, reply.json()["error"]["code"].clone()),
+        (StatusCode::BAD_REQUEST, json!(-32600))
+    );
+    let over = json_values(100_001);
+    assert_eq!(refusal_of(&post_rpc(&app, over.clone()).await?), too_many);
+    let mut gzipped = JSON.to_vec();
+    gzipped.push(("content-encoding", "gzip"));
+    let reply = call(&app, Method::POST, "/mcp", &gzipped, gzip(over.as_bytes())?).await?;
+    assert_eq!(refusal_of(&reply), too_many);
+    let reply = call(
+        &app,
+        Method::POST,
+        "/mcp",
+        &[("content-type", "text/plain")],
+        over.clone(),
+    )
+    .await?;
+    assert_eq!(refusal_of(&reply), too_many);
+
+    // A body past the limit is refused in Node's words however large it is (axum's own limit,
+    // 2 MiB, used to answer it in its own).
+    let too_large = (
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "What was sent is larger than the 1\u{a0}MB OneUptime takes in one request to this address, so this did not finish. Try again with less at once.".to_string(),
+    );
+    let reply = post_rpc(&app, vec![b' '; 3 * MAX_MCP_BODY_BYTES]).await?;
+    assert_eq!(refusal_of(&reply), too_large);
+
+    // A body whose client stops sending part-way.
+    let cut_off = Body::from_stream(futures::stream::iter([
+        Ok(bytes::Bytes::from_static(b"{\"jsonrpc\":")),
+        Err(std::io::Error::other("the client went away")),
+    ]));
+    let reply = post_rpc(&app, cut_off).await?;
+    assert_eq!(
+        refusal_of(&reply),
+        (
+            StatusCode::BAD_REQUEST,
+            "The request body did not arrive in full, so this did not finish. Send the request again.".to_string()
+        )
+    );
+
+    // Gzip is what Node's isGzip says it is - `gzip` anywhere in the header, in that case - or
+    // what body-parser reads in any case; nothing else is.
+    let ping = rpc("ping", json!({}));
+    for encoding in ["x-gzip", "gzip, identity", "GZIP"] {
+        let mut headers = JSON.to_vec();
+        headers.push(("content-encoding", encoding));
+        let reply = call(&app, Method::POST, "/mcp", &headers, gzip(ping.as_bytes())?).await?;
+        assert_eq!(reply.json()["result"], json!({}), "{encoding}");
+    }
+    let mut headers = JSON.to_vec();
+    headers.push(("content-encoding", "deflate, identity"));
+    let reply = call(&app, Method::POST, "/mcp", &headers, ping.clone()).await?;
+    assert_eq!(reply.status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_body_is_read_by_its_encoding_and_held_to_its_size() -> TestResult {
+    // Bodies are read whole before they are decoded; one longer than the limit is refused
+    // without being read further.
+    let headers = HeaderMap::new();
+    let limit = ou_security::RequestBodyLimit {
+        bytes: 4,
+        values: 10,
+        objects_arrays_and_strings: 10,
+    };
+    assert_eq!(
+        decode_bounded_body(&headers, b"12345", limit, false),
+        Err(BodyRefusal::TooLarge { limit: 4 })
+    );
+    // A deflate body that does not inflate.
+    let (_, app) = app();
+    let mut deflated = JSON.to_vec();
+    deflated.push(("content-encoding", "deflate"));
+    let reply = call(&app, Method::POST, "/mcp", &deflated, "not deflate").await?;
+    assert_eq!(
+        refusal_of(&reply),
+        (StatusCode::BAD_REQUEST, BodyRefusal::NotInflated.message())
+    );
+    Ok(())
+}
+
+#[derive(Debug)]
+struct AnswersWithAList;
+
+#[async_trait::async_trait]
+impl McpToolBackend for AnswersWithAList {
+    async fn execute_tool(
+        &self,
+        _: &McpCatalog,
+        _: &McpToolDescriptor,
+        _: &serde_json::Map<String, Value>,
+        _: &ToolExecutionContext,
+    ) -> Result<Value, String> {
+        Ok(json!(["a", 1]))
+    }
+}
+
+/// A result that is no object is text alone (`textToToolResult`): only an object is also
+/// `structuredContent`.
+#[tokio::test]
+async fn a_result_that_is_no_object_is_text_alone() -> TestResult {
+    let (state, _) = app();
+    let listing = McpState::with_components(
+        Arc::clone(&state.catalog),
+        Arc::clone(&state.oauth),
+        WritePolicy::default(),
+        Arc::new(AnswersWithAList),
+        Arc::new(InMemoryApiKeyVerifier::new()),
+    );
+    let reply = post_rpc(
+        &build_router(Arc::new(listing)),
+        rpc("tools/call", json!({"name": "oneuptime_help"})),
+    )
+    .await?;
+    assert_eq!(
+        reply.json()["result"],
+        json!({"content": [{"type": "text", "text": "[\"a\",1]"}]})
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_ordinary_limit_is_the_servers_to_set() -> TestResult {
+    let (state, _) = app();
+    let limited = McpState::with_components(
+        Arc::clone(&state.catalog),
+        Arc::clone(&state.oauth),
+        WritePolicy::default(),
+        Arc::new(InMemoryMcpBackend::new()),
+        Arc::new(InMemoryApiKeyVerifier::new()),
+    )
+    .with_request_body_limit(ou_security::RequestBodyLimit {
+        bytes: 2048,
+        values: 5,
+        objects_arrays_and_strings: 5,
+    });
+    let app = build_router(Arc::new(limited));
+    let reply = post_rpc(&app, json_values(6)).await?;
+    assert_eq!(
+        refusal_of(&reply),
+        (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "The request body holds more than 5 JSON values (objects, arrays, strings and numbers), the most OneUptime reads in one request to this address, so this did not finish. Send less in each request.".to_string()
+        )
+    );
+    let reply = post_rpc(&app, vec![b' '; 2049]).await?;
+    assert_eq!(
+        refusal_of(&reply),
+        (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "What was sent is larger than the 2\u{a0}KB OneUptime takes in one request to this address, so this did not finish. Try again with less at once.".to_string()
+        )
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn answers_go_out_as_the_stateless_sdk_transport_sends_them() -> TestResult {
     let (_, app) = app();
@@ -558,46 +745,299 @@ async fn json_rpc_messages_are_read_and_refused_as_the_sdk_transport_reads_them(
     Ok(())
 }
 
-/// Resources, prompts and the params each method reads are this port's own (see
-/// `dispatch_jsonrpc_request`): Node's server offers tools only.
+/// Node's server offers tools alone (`createMCPServerInstance`): every other method is one the
+/// SDK's `Protocol` has no handler for.
 #[tokio::test]
-async fn the_ports_own_methods_answer_or_refuse_by_their_params() -> TestResult {
-    let (_, app) = app();
-    for (method, params) in [
-        ("tools/call", json!({})),
-        ("resources/read", json!({})),
-        ("resources/read", json!({"uri": "oneuptime://nope"})),
-        ("prompts/get", json!({})),
-        ("prompts/get", json!({"name": "no-such-prompt"})),
+async fn only_tools_are_offered_as_nodes_server_offers_them() -> TestResult {
+    let (state, app) = app();
+    let initialize = json!({
+        "protocolVersion": "2025-06-18",
+        "capabilities": {},
+        "clientInfo": {"name": "client", "version": "1"}
+    });
+    let reply = post_rpc(&app, rpc("initialize", initialize.clone())).await?;
+    assert_eq!(
+        reply.json()["result"],
+        json!({
+            "protocolVersion": "2025-06-18",
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "oneuptime-mcp", "version": "1.0.0"}
+        })
+    );
+    // The release's version, when it has one (`MCP_SERVER_VERSION`).
+    assert_eq!(mcp_server_version(Some("18.8.0")), "18.8.0");
+    assert_eq!(mcp_server_version(Some("unknown")), "1.0.0");
+    assert_eq!(mcp_server_version(Some("")), "1.0.0");
+    let versioned = McpState::with_components(
+        Arc::clone(&state.catalog),
+        Arc::clone(&state.oauth),
+        WritePolicy::default(),
+        Arc::new(InMemoryMcpBackend::new()),
+        Arc::new(InMemoryApiKeyVerifier::new()),
+    )
+    .with_app_version(Some("18.8.0"));
+    let reply = post_rpc(
+        &build_router(Arc::new(versioned)),
+        rpc("initialize", initialize),
+    )
+    .await?;
+    assert_eq!(
+        reply.json()["result"]["serverInfo"],
+        json!({"name": MCP_SERVER_NAME, "version": "18.8.0"})
+    );
+
+    for method in [
+        "resources/list",
+        "resources/read",
+        "resources/templates/list",
+        "prompts/list",
+        "prompts/get",
+        "completion/complete",
+        "logging/setLevel",
+        "tasks/list",
     ] {
-        let reply = post_rpc(&app, rpc(method, params.clone())).await?;
+        let reply = post_rpc(&app, rpc(method, json!({}))).await?;
         assert_eq!(
-            reply.json()["error"]["code"].as_i64(),
-            Some(JSONRPC_INVALID_PARAMS),
-            "{method} {params}"
+            reply.json()["error"],
+            json!({"code": JSONRPC_METHOD_NOT_FOUND, "message": "Method not found"}),
+            "{method}"
         );
     }
-    let reply = post_rpc(&app, rpc("resources/list", json!({}))).await?;
-    let uri = reply.json()["result"]["resources"][0]["uri"]
-        .as_str()
-        .unwrap_or_default()
-        .to_string();
-    let reply = post_rpc(&app, rpc("resources/read", json!({"uri": uri}))).await?;
-    assert_eq!(reply.json()["result"]["contents"][0]["uri"], json!(uri));
-    let reply = post_rpc(&app, rpc("prompts/list", json!({}))).await?;
-    let prompts = reply.json()["result"]["prompts"].clone();
-    let needs_nothing = |prompt: &&Value| {
-        prompt["arguments"]
-            .as_array()
-            .is_none_or(|args| args.iter().all(|a| a["required"] != json!(true)))
+    Ok(())
+}
+
+/// One zod issue as `JSON.stringify(issues, null, 2)` writes it in a list.
+fn zod_type_issue(expected: &str, path: &[&str], received: &str) -> String {
+    let path: Vec<String> = path
+        .iter()
+        .map(|segment| match segment.parse::<usize>() {
+            Ok(index) => format!("\n      {index}"),
+            Err(_) => format!("\n      \"{segment}\""),
+        })
+        .collect();
+    format!(
+        "\n  {{\n    \"expected\": \"{expected}\",\n    \"code\": \"invalid_type\",\n    \"path\": [{}\n    ],\n    \"message\": \"Invalid input: expected {expected}, received {received}\"\n  }}",
+        path.join(",")
+    )
+}
+
+/// Params that do not fit the SDK's schema for their method are refused as the SDK refuses them:
+/// `-32603` with zod's issue list, every issue in the schema's order. What is pinned here is what
+/// the SDK (1.32.1, zod 4) answers to the same requests.
+#[tokio::test]
+async fn params_are_read_by_the_sdks_schemas_and_refused_in_zods_words() -> TestResult {
+    let (_, app) = app();
+    let client = json!({"name": "c", "version": "1"});
+    let refused = |params: Value, method: &'static str| {
+        let app = app.clone();
+        async move {
+            let reply = post_rpc(&app, rpc(method, params)).await?;
+            let error = reply.json()["error"].clone();
+            assert_eq!(error["code"], json!(-32603), "{}", reply.text);
+            Ok::<String, Box<dyn std::error::Error>>(
+                error["message"].as_str().unwrap_or_default().to_string(),
+            )
+        }
     };
-    let name = prompts
-        .as_array()
-        .and_then(|p| p.iter().find(needs_nothing))
-        .and_then(|p| p["name"].as_str())
-        .ok_or("a prompt without required arguments")?;
-    let reply = post_rpc(&app, rpc("prompts/get", json!({"name": name}))).await?;
-    assert!(reply.json()["result"].is_object(), "{}", reply.text);
+    let list = |issues: &[String]| format!("[{}\n]", issues.join(","));
+
+    // An initialize with no params, and one with every member missing.
+    let reply = post_rpc(
+        &app,
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize"}).to_string(),
+    )
+    .await?;
+    assert_eq!(
+        reply.json()["error"]["message"],
+        json!(list(&[zod_type_issue("object", &["params"], "undefined")]))
+    );
+    assert_eq!(
+        refused(json!({}), "initialize").await?,
+        list(&[
+            zod_type_issue("string", &["params", "protocolVersion"], "undefined"),
+            zod_type_issue("object", &["params", "capabilities"], "undefined"),
+            zod_type_issue("object", &["params", "clientInfo"], "undefined"),
+        ])
+    );
+    assert_eq!(
+        refused(
+            json!({"protocolVersion": "v", "capabilities": null, "clientInfo": []}),
+            "initialize"
+        )
+        .await?,
+        list(&[
+            zod_type_issue("object", &["params", "capabilities"], "null"),
+            zod_type_issue("object", &["params", "clientInfo"], "array"),
+        ])
+    );
+    // Capabilities, each read by its own schema: an intersection says both sides' issues, an
+    // object capability is any object (or array), an icon's theme is one of two.
+    let capabilities = json!({
+        "experimental": 5,
+        "extensions": {"a": 5, "b": []},
+        "elicitation": {"form": [], "url": 5},
+        "roots": {"listChanged": "yes"},
+        "tasks": {"requests": {"sampling": {"createMessage": 5}}},
+    });
+    let custom = |path: &[&str]| {
+        let path: Vec<String> = path.iter().map(|p| format!("\n      \"{p}\"")).collect();
+        format!(
+            "\n  {{\n    \"code\": \"custom\",\n    \"path\": [{}\n    ],\n    \"message\": \"Invalid input\"\n  }}",
+            path.join(",")
+        )
+    };
+    let theme = "\n  {\n    \"code\": \"invalid_value\",\n    \"values\": [\n      \"light\",\n      \"dark\"\n    ],\n    \"path\": [\n      \"params\",\n      \"clientInfo\",\n      \"icons\",\n      0,\n      \"theme\"\n    ],\n    \"message\": \"Invalid option: expected one of \\\"light\\\"|\\\"dark\\\"\"\n  }".to_string();
+    let message = refused(
+        json!({
+            "protocolVersion": "v",
+            "capabilities": capabilities,
+            "clientInfo": {"name": "c", "version": "1", "icons": [{"src": 5, "sizes": [1], "theme": "x"}]},
+        }),
+        "initialize",
+    )
+    .await?;
+    assert_eq!(
+        message,
+        list(&[
+            zod_type_issue(
+                "record",
+                &["params", "capabilities", "experimental"],
+                "number"
+            ),
+            zod_type_issue(
+                "object",
+                &["params", "capabilities", "elicitation", "form"],
+                "array"
+            ),
+            zod_type_issue(
+                "record",
+                &["params", "capabilities", "elicitation", "form"],
+                "array"
+            ),
+            custom(&["params", "capabilities", "elicitation", "url"]),
+            zod_type_issue(
+                "boolean",
+                &["params", "capabilities", "roots", "listChanged"],
+                "string"
+            ),
+            custom(&[
+                "params",
+                "capabilities",
+                "tasks",
+                "requests",
+                "sampling",
+                "createMessage"
+            ]),
+            custom(&["params", "capabilities", "extensions", "a"]),
+            zod_type_issue(
+                "string",
+                &["params", "clientInfo", "icons", "0", "src"],
+                "number"
+            ),
+            zod_type_issue(
+                "string",
+                &["params", "clientInfo", "icons", "0", "sizes", "0"],
+                "number"
+            ),
+            theme,
+        ])
+    );
+    let reply = post_rpc(
+        &app,
+        rpc(
+            "initialize",
+            json!({"protocolVersion": "v", "capabilities": {"elicitation": 5}, "clientInfo": client}),
+        ),
+    )
+    .await?;
+    assert_eq!(
+        reply.json()["error"]["message"],
+        json!(list(&[
+            zod_type_issue(
+                "object",
+                &["params", "capabilities", "elicitation"],
+                "number"
+            ),
+            zod_type_issue(
+                "record",
+                &["params", "capabilities", "elicitation"],
+                "number"
+            ),
+        ]))
+    );
+
+    // A tool call's name and arguments, and a list's cursor.
+    let reply = post_rpc(
+        &app,
+        json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call"}).to_string(),
+    )
+    .await?;
+    assert_eq!(
+        reply.json()["error"]["message"],
+        json!(list(&[zod_type_issue("object", &["params"], "undefined")]))
+    );
+    assert_eq!(
+        refused(
+            json!({"name": 5, "arguments": [1], "task": {"ttl": "x"}}),
+            "tools/call"
+        )
+        .await?,
+        list(&[
+            zod_type_issue("number", &["params", "task", "ttl"], "string"),
+            zod_type_issue("string", &["params", "name"], "number"),
+            zod_type_issue("record", &["params", "arguments"], "array"),
+        ])
+    );
+    assert_eq!(
+        refused(json!({"cursor": null}), "tools/list").await?,
+        list(&[zod_type_issue("string", &["params", "cursor"], "null")])
+    );
+
+    // The other types zod names, an icon list that is none, and an icon theme that is one.
+    assert_eq!(
+        refused(
+            json!({"protocolVersion": true, "capabilities": {}, "clientInfo": {"name": {}, "version": "1", "icons": 5}}),
+            "initialize"
+        )
+        .await?,
+        list(&[
+            zod_type_issue("string", &["params", "protocolVersion"], "boolean"),
+            zod_type_issue("string", &["params", "clientInfo", "name"], "object"),
+            zod_type_issue("array", &["params", "clientInfo", "icons"], "number"),
+        ])
+    );
+    let reply = post_rpc(
+        &app,
+        rpc(
+            "initialize",
+            json!({"protocolVersion": "v", "capabilities": {"experimental": {"x": []}}, "clientInfo": {"name": "c", "version": "1", "icons": [{"src": "s", "theme": "light"}]}}),
+        ),
+    )
+    .await?;
+    assert_eq!(
+        reply.json()["result"]["protocolVersion"],
+        json!(LATEST_PROTOCOL_VERSION)
+    );
+
+    // A request asking for a task, which the server does not offer, before its params are read.
+    for (method, params) in [
+        ("tools/call", json!({"task": {}})),
+        ("ping", json!({"task": {"ttl": 5}})),
+    ] {
+        let reply = post_rpc(&app, rpc(method, params)).await?;
+        assert_eq!(
+            reply.json()["error"],
+            json!({
+                "code": -32603,
+                "message": format!("Server does not support task creation (required for {method})")
+            })
+        );
+    }
+    // A task that is not one is no request for one: read with the rest of the params.
+    let reply = post_rpc(&app, rpc("ping", json!({"task": 5}))).await?;
+    assert_eq!(reply.json()["result"], json!({}));
+    let reply = post_rpc(&app, rpc("tools/list", json!({"cursor": "c"}))).await?;
+    assert!(reply.json()["result"]["tools"].is_array());
     Ok(())
 }
 
@@ -626,8 +1066,8 @@ async fn an_sse_client_gets_its_answer_as_one_event() -> TestResult {
 #[tokio::test]
 async fn tools_are_gated_listed_and_called_with_the_credential_given() -> TestResult {
     let (state, app) = app();
-    // Write tools need an identity like read tools do; an unknown tool needs none (and is
-    // refused by name when called).
+    // Write tools need an identity like read tools do; a tool the request may not call needs
+    // none, and is refused by name when called (getToolAccess).
     let reply = post_rpc(
         &app,
         rpc(
@@ -641,18 +1081,20 @@ async fn tools_are_gated_listed_and_called_with_the_credential_given() -> TestRe
         reply.json()["error_description"],
         "Authentication is required for this tool. Sign in with OneUptime, or send a OneUptime API key in the x-api-key header."
     );
-    let reply = post_rpc(
-        &app,
-        rpc(
-            "tools/call",
-            json!({"name": "no_such_tool", "arguments": {}}),
-        ),
-    )
-    .await?;
-    assert_eq!(reply.status, StatusCode::OK);
-    assert_eq!(reply.json()["result"]["isError"], json!(true));
+    for (uri, name) in [
+        ("/mcp", "no_such_tool"),
+        ("/mcp?toolsets=incidents", "list_monitors"),
+    ] {
+        let body = rpc("tools/call", json!({"name": name, "arguments": {}}));
+        let reply = call(&app, Method::POST, uri, JSON, body).await?;
+        assert_eq!(reply.status, StatusCode::OK);
+        assert_eq!(
+            reply.json()["error"]["code"],
+            json!(JSONRPC_METHOD_NOT_FOUND)
+        );
+    }
 
-    // A read-only key lists no write tools; a read-write key lists them.
+    // Who asks does not change the list (handleListTools).
     let names = |reply: &Reply| -> BTreeSet<String> {
         reply.json()["result"]["tools"]
             .as_array()
@@ -667,10 +1109,16 @@ async fn tools_are_gated_listed_and_called_with_the_credential_given() -> TestRe
         names(&post_rpc_as(&app, ("x-api-key", "ro-key"), rpc("tools/list", json!({}))).await?);
     let rw =
         names(&post_rpc_as(&app, ("x-api-key", "rw-key"), rpc("tools/list", json!({}))).await?);
-    assert!(rw.contains("create_incident") && !ro.contains("create_incident"));
-    assert!(ro.contains("list_incidents"));
+    assert_eq!(ro, rw);
+    assert!(rw.contains("create_incident") && rw.contains("list_incidents"));
+    // Each tool is listed with its title beside its annotations' (getListedToolAnnotations).
+    let reply = post_rpc(&app, rpc("tools/list", json!({}))).await?;
+    let listed = reply.json()["result"]["tools"][0].clone();
+    assert_eq!(listed["title"], listed["annotations"]["title"]);
+    assert!(listed["title"].as_str().is_some_and(|t| !t.is_empty()));
 
     // A verified key calls a tool in its project, and the call is audited under the key's name.
+    // The result is its JSON as text and as structuredContent, and says nothing of an error.
     let reply = post_rpc_as(
         &app,
         ("x-api-key", "rw-key"),
@@ -680,11 +1128,12 @@ async fn tools_are_gated_listed_and_called_with_the_credential_given() -> TestRe
         ),
     )
     .await?;
+    let result = reply.json()["result"].clone();
+    assert!(result.get("isError").is_none(), "{}", reply.text);
+    let text = result["content"][0]["text"].as_str().unwrap_or_default();
     assert_eq!(
-        reply.json()["result"]["isError"],
-        json!(false),
-        "{}",
-        reply.text
+        serde_json::from_str::<Value>(text)?,
+        result["structuredContent"]
     );
     let audit = state.audit_entries();
     let entry = audit.last().ok_or("audited")?;
@@ -696,34 +1145,262 @@ async fn tools_are_gated_listed_and_called_with_the_credential_given() -> TestRe
         ),
         ("list_incidents", Some("proj-1"), Some("RW Key"))
     );
-    assert!(!McpCredential::None.can_write());
+    Ok(())
+}
+
+/// A tool call that fails is answered in-band, as Node's `buildErrorResult` answers it, so the
+/// agent can read why; a call naming a tool the request may not call is a protocol error.
+#[tokio::test]
+async fn a_tool_call_is_refused_in_nodes_words_and_shapes() -> TestResult {
+    let (_, open) = app_with(true, WritePolicy::default());
+    let error_result = |reply: &Reply| {
+        let result = reply.json()["result"].clone();
+        let text = result["content"][0]["text"].as_str().unwrap_or_default();
+        let parsed = serde_json::from_str::<Value>(text).unwrap_or(Value::Null);
+        assert_eq!(parsed, result["structuredContent"], "{}", reply.text);
+        assert_eq!(result["isError"], json!(true), "{}", reply.text);
+        result["structuredContent"].clone()
+    };
+    let check_schema =
+        "Check the tool's input schema for required parameters. Use 'oneuptime_help' for guidance.";
+
+    // With OAuth off nobody is challenged: a call with no credential is told it needs one.
+    let reply = post_rpc(&open, rpc("tools/call", json!({"name": "list_incidents"}))).await?;
+    assert_eq!(
+        error_result(&reply),
+        json!({
+            "success": false,
+            "tool": "list_incidents",
+            "error": "API key is required. Please provide the x-api-key header in your MCP server configuration. Use 'oneuptime_help' to learn more.",
+            "suggestion": check_schema,
+        })
+    );
+    let reply = post_rpc(
+        &open,
+        rpc("tools/call", json!({"name": "oneuptime_whoami"})),
+    )
+    .await?;
+    assert_eq!(
+        error_result(&reply)["error"],
+        "API key is required. Please provide the x-api-key header in your MCP server configuration."
+    );
+
+    // What the tool itself refuses, with the default suggestion - or, for a write OneUptime
+    // asks a person about, the suggestion never to retry it.
+    let reply = post_rpc_as(
+        &open,
+        ("x-api-key", "rw-key"),
+        rpc(
+            "tools/call",
+            json!({"name": "get_incident", "arguments": {}}),
+        ),
+    )
+    .await?;
+    assert_eq!(
+        error_result(&reply),
+        json!({"success": false, "tool": "get_incident", "error": "id is required", "suggestion": check_schema})
+    );
+    let reply = post_rpc_as(
+        &open,
+        ("x-api-key", "rw-key"),
+        rpc(
+            "tools/call",
+            json!({"name": "create_residency_rule", "arguments": {"data": {}}}),
+        ),
+    )
+    .await?;
+    let refused = error_result(&reply);
+    assert!(refused["error"]
+        .as_str()
+        .is_some_and(|e| e.starts_with(ASKS_IN_EVERY_MODE_REFUSAL_PREFIX)));
+    assert_eq!(refused["suggestion"], ASKS_IN_EVERY_MODE_SUGGESTION);
+
+    // A tool the server's write policy took off, in its words.
+    for (policy, tool, words) in [
+        (
+            WritePolicy { read_only: true, allow_destructive: true },
+            "create_incident",
+            "This OneUptime server's MCP tools only read (its operator set MCP_READ_ONLY), and this tool makes changes, so it is turned off here. Make the change in OneUptime itself, or ask whoever runs this server.",
+        ),
+        (
+            WritePolicy { read_only: false, allow_destructive: false },
+            "delete_incident",
+            "This OneUptime server's MCP tools do not delete anything (its operator set MCP_ALLOW_DESTRUCTIVE to false), and this tool deletes, so it is turned off here. Make the change in OneUptime itself, or ask whoever runs this server.",
+        ),
+    ] {
+        let (_, app) = app_with(false, policy);
+        let reply = post_rpc_as(
+            &app,
+            ("x-api-key", "rw-key"),
+            rpc("tools/call", json!({"name": tool, "arguments": {}})),
+        )
+        .await?;
+        assert_eq!(
+            error_result(&reply),
+            json!({
+                "success": false,
+                "tool": tool,
+                "error": words,
+                "suggestion": "Do not retry this tool: it is turned off on this server. The tools it lists still work.",
+            })
+        );
+    }
+
+    // A name that is no tool, with the closest the request may call; and one outside the
+    // toolsets the request named.
+    let reply = post_rpc(&open, rpc("tools/call", json!({"name": "list_incident"}))).await?;
+    assert_eq!(
+        reply.json()["error"],
+        json!({
+            "code": JSONRPC_METHOD_NOT_FOUND,
+            "message": "Unknown tool: list_incident. Did you mean: list_incidents, list_incident_alerts, list_incident_states, list_incident_severities, list_incident_public_notes? Use 'oneuptime_list_resources' or 'oneuptime_help' to see available tools."
+        })
+    );
+    let reply = post_rpc(&open, rpc("tools/call", json!({"name": "zzzz"}))).await?;
+    assert_eq!(
+        reply.json()["error"]["message"],
+        "Unknown tool: zzzz. Use 'oneuptime_list_resources' or 'oneuptime_help' to see available tools."
+    );
+    for (tool, words) in [
+        ("get_alert", "Connect with ?toolsets=alerts (or use ?toolsets=all) to enable it."),
+        ("list_status_pages", "Connect with ?toolsets=status-pages (available in: status-pages, core, or use ?toolsets=all) to enable it."),
+        ("list_required_tags", "Connect with ?toolsets=all to enable every tool."),
+    ] {
+        let reply = call(
+            &open,
+            Method::POST,
+            "/mcp?toolsets=monitors",
+            JSON,
+            rpc("tools/call", json!({"name": tool})),
+        )
+        .await?;
+        assert_eq!(
+            reply.json()["error"]["message"],
+            format!("Tool '{tool}' is not enabled in the requested toolsets. {words}")
+        );
+    }
     Ok(())
 }
 
 #[tokio::test]
 async fn an_unknown_toolset_is_refused_naming_it() -> TestResult {
     let (_, app) = app();
-    // Node answers a JSON-RPC -32602 naming every unknown toolset; the wording here is the
-    // catalog's (follow-up, with the catalog rewrite), so only the status and names are pinned.
-    for (method, uri, body) in [
-        (Method::POST, "/mcp?toolsets=nope", rpc("ping", json!({}))),
-        (Method::GET, "/mcp/tools?toolsets=nope", String::new()),
-    ] {
-        let reply = call(&app, method, uri, JSON, body).await?;
-        assert_eq!(reply.status, StatusCode::BAD_REQUEST);
-        assert!(reply.text.contains("nope"), "{}", reply.text);
-    }
+    let available = json!(AVAILABLE_TOOLSETS);
+    let message = format!(
+        "Unknown MCP toolset(s): nope, other. Valid toolsets are: {}.",
+        AVAILABLE_TOOLSETS.join(", ")
+    );
+    // Every unknown name, lowercased, once; read from each value the parameter is given.
+    let query = "toolsets=NOPE,%20incidents&toolsets=other,nope";
+    let reply = call(
+        &app,
+        Method::POST,
+        &format!("/mcp?{query}"),
+        JSON,
+        rpc("ping", json!({})),
+    )
+    .await?;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        reply.json(),
+        json!({
+            "jsonrpc": "2.0",
+            "error": {
+                "code": -32602,
+                "message": message,
+                "data": {"invalidToolsets": ["nope", "other"], "availableToolsets": available}
+            },
+            "id": null
+        })
+    );
     let reply = call(
         &app,
         Method::GET,
-        "/mcp/tools?toolsets=core",
+        &format!("/mcp/tools?{query}"),
         &[],
         Body::empty(),
     )
     .await?;
-    assert!(reply.json()["count"].as_u64().is_some_and(|n| n > 0));
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        reply.json(),
+        json!({"error": message, "invalidToolsets": ["nope", "other"], "availableToolsets": available})
+    );
+
+    // The tools a request is offered, and the toolsets that chose them.
+    let reply = call(
+        &app,
+        Method::GET,
+        "/mcp/tools?toolsets[]=AI&toolsets=intelligence",
+        &[],
+        Body::empty(),
+    )
+    .await?;
+    let body = reply.json();
+    assert_eq!(body["activeToolsets"], json!(["closed-loop", "sre"]));
+    assert_eq!(body["availableToolsets"], available);
+    let tools = body["tools"].as_array().ok_or("tools")?;
+    assert_eq!(body["count"], json!(tools.len()));
+    assert!(tools
+        .iter()
+        .all(|t| t.as_object().is_some_and(|t| t.len() == 2) && t["name"].is_string()));
+    let reply = call(&app, Method::GET, "/mcp/tools", &[], Body::empty()).await?;
+    assert_eq!(reply.json()["activeToolsets"], json!(["core"]));
+    // The query is read as Express reads it (qs): indices make an array, whose strings are
+    // read and whose objects are not; an object is no toolsets at all.
+    for (query, active) in [
+        (
+            "toolsets[1]=monitors&toolsets[0]=alerts",
+            json!(["alerts", "monitors"]),
+        ),
+        (
+            "toolsets[0][x]=alerts&toolsets[1]=monitors",
+            json!(["monitors"]),
+        ),
+        ("toolsets[x]=alerts", json!(["core"])),
+    ] {
+        let reply = call(
+            &app,
+            Method::GET,
+            &format!("/mcp/tools?{query}"),
+            &[],
+            Body::empty(),
+        )
+        .await?;
+        assert_eq!(reply.json()["activeToolsets"], active, "{query}");
+    }
+
     let reply = call(&app, Method::GET, "/mcp/health", &[], Body::empty()).await?;
-    assert_eq!(reply.json()["status"], "ok");
+    let health = reply.json();
+    assert!(health["tools"].as_u64().is_some_and(|n| n > 200));
+    assert_eq!(
+        health,
+        json!({
+            "status": "healthy",
+            "service": "oneuptime-mcp",
+            "mode": "stateless",
+            "tools": health["tools"],
+            "activeSessions": 0,
+            "protocolVersions": SUPPORTED_PROTOCOL_VERSIONS,
+            "latestProtocolVersion": LATEST_PROTOCOL_VERSION,
+            "oauth": {
+                "protectedResourceMetadata": "https://mcp.oneuptime.test/mcp/.well-known/oauth-protected-resource"
+            }
+        })
+    );
+    let (_, closed) = app_with(true, WritePolicy::default());
+    let reply = call(&closed, Method::GET, "/mcp/health", &[], Body::empty()).await?;
+    assert!(reply.json().get("oauth").is_none());
+    // A policy that turns tools off counts fewer.
+    let (_, read_only) = app_with(
+        false,
+        WritePolicy {
+            read_only: true,
+            allow_destructive: true,
+        },
+    );
+    let reply = call(&read_only, Method::GET, "/mcp/health", &[], Body::empty()).await?;
+    assert!(reply.json()["tools"].as_u64() < health["tools"].as_u64());
     Ok(())
 }
 

@@ -32,16 +32,16 @@ pub fn mcp_tools_document(catalog: &McpCatalog) -> Value {
     let mut toolsets = Map::new();
     toolsets.insert(
         "default".to_string(),
-        tool_names(&catalog.list_tools(None, policy, true)),
+        tool_names(&catalog.list_tools(None, policy)),
     );
     for toolset in AVAILABLE_TOOLSETS {
         toolsets.insert(
             (*toolset).to_string(),
-            tool_names(&catalog.list_tools(Some(&[*toolset]), policy, true)),
+            tool_names(&catalog.list_tools(Some(&[*toolset]), policy)),
         );
     }
     let tools: Vec<Value> = catalog
-        .list_tools(Some(&["all"]), policy, true)
+        .list_tools(Some(&["all"]), policy)
         .into_iter()
         .map(McpToolDescriptor::to_mcp_wire_json)
         .collect();
@@ -79,7 +79,7 @@ mod tests {
         let tools = document["tools"].as_array().ok_or("tools")?;
         assert_eq!(tools.len(), catalog.total_tool_count());
         let served: Vec<Value> = catalog
-            .list_tools(Some(&["all"]), WritePolicy::default(), true)
+            .list_tools(Some(&["all"]), WritePolicy::default())
             .into_iter()
             .map(McpToolDescriptor::to_mcp_wire_json)
             .collect();

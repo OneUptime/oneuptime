@@ -4,8 +4,9 @@
 //!   per-endpoint 400 `RequestAdaptation` cache, and DNS-pinned SSRF egress guard.
 //! - `governance`: `Project.enableAi` kill switch, atomic billing & locked auto-recharge with 1h
 //!   backoff, stable `LlmLog` feature ledger, UTC-midnight `AiDailyUsageCounter`,
-//!   `AIAgentRunLimits`, `ToolOutputPager`, `AgentLoopDetector` (cyrb53), `UntrustedText`,
-//!   `ToolResultSerializer::redact`, and `AIRunPrivacyFilter`/`ReadAudience`.
+//!   `AIAgentRunLimits`, `ToolOutputPager`, `AgentLoopDetector` (cyrb53), `UntrustedText`, and
+//!   `AIRunPrivacyFilter`/`ReadAudience`.
+//! - `redaction`: `ToolResultSerializer::redact`, Node's redaction rules in Node's order.
 //! - `agentic`: Reusable `AgenticStepRunner` with bounded 22-tool read-only observability toolbox,
 //!   external read-only MCP tool dispatch, and JSON Schema structured output extraction + repair.
 //! - `pipelines`: Complete Axum HTTP router and domain services for Ask AI Chat, SRE
@@ -16,6 +17,7 @@ pub mod agentic;
 pub mod governance;
 pub mod llm;
 pub mod pipelines;
+pub mod redaction;
 
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -26,28 +28,32 @@ use std::sync::Arc;
 use thiserror::Error;
 
 pub use agentic::{
-    build_observability_toolbox_definitions, build_structured_output_instructions,
-    build_structured_output_repair_prompt, extract_json_from_text, format_schema_validation_errors,
-    parse_and_validate_structured_output, parse_output_json_schema,
-    strip_json_comments_and_trailing_commas, validate_against_json_schema, AgenticStepRunRequest,
-    AgenticStepRunResult, AgenticStepRunner, AgenticStepToolExecutionSummary, AgenticToolSource,
+    build_observability_toolbox_definitions, build_observability_toolbox_instructions,
+    build_structured_output_instructions, build_structured_output_repair_prompt,
+    extract_json_from_text, format_schema_validation_errors, join_answer_continuation,
+    join_answer_parts, parse_and_validate_structured_output, parse_output_json_schema,
+    redact_structured_output_secrets, strip_json_comments_and_trailing_commas,
+    validate_against_json_schema, AgenticStepRunRequest, AgenticStepRunResult, AgenticStepRunner,
+    AgenticStepToolExecutionSummary, AgenticToolSource, AnswerPart, CancellationProbe,
     ExternalMcpToolExecutor, ExternalReadOnlyMcpTool, ExtractedJson, InMemoryObservabilityExecutor,
     JsonExtractionMethod, JsonSchemaValidationError, LlmCompletionBackend,
-    ObservabilityToolExecutor, StructuredOutputFailure, StructuredOutputMatch,
-    ToolExecutionOutcome, AGENTIC_OBSERVABILITY_TOOL_NAMES, DEFAULT_AGENTIC_MAX_STEPS,
+    ObservabilityToolExecutor, ResolvedTools, StructuredOutputFailure, StructuredOutputMatch,
+    ToolCallInterruption, ToolExecutionOutcome, AGENTIC_OBSERVABILITY_TOOL_NAMES,
+    CALL_MCP_TOOL_WITH_APPROVAL_TOOL_NAME, CONTINUE_ANSWER_INSTRUCTION, DEFAULT_AGENTIC_MAX_STEPS,
     DEFAULT_AGENTIC_MAX_TOOL_CALLS, DEFAULT_SCHEMA_REPAIR_ATTEMPTS, MAX_AGENTIC_MAX_STEPS,
-    MAX_OUTPUT_SCHEMA_BYTES, MAX_PATTERN_LENGTH, MAX_SCHEMA_DEPTH, MAX_SCHEMA_REPAIR_ATTEMPTS,
-    MAX_VALIDATION_DEPTH, MAX_VALIDATION_ERRORS, MIN_AGENTIC_MAX_STEPS,
+    MAX_ANSWER_CONTINUATIONS, MAX_OUTPUT_SCHEMA_BYTES, MAX_PATTERN_LENGTH, MAX_SCHEMA_DEPTH,
+    MAX_SCHEMA_REPAIR_ATTEMPTS, MAX_TOOL_RESULT_CHARS, MAX_VALIDATION_DEPTH, MAX_VALIDATION_ERRORS,
+    MIN_AGENTIC_MAX_STEPS,
 };
 pub use governance::{
     agent_loop_result_key, canonical_arguments, escape_untrusted_context, fingerprint_text,
     frame_memory_reference, frame_untrusted_tool_result, get_daily_usage_lanes,
     has_agent_truncation_marker, is_autonomous_ai_feature, quoted_untrusted_line, untrusted_line,
-    AIAgentRunLimits, AIBillingService, AIRunPrivacyFilter, AIRunStopReason, AgentLoopDetector,
-    AgentLoopToolCall, AgentLoopVerdict, AiDailyUsageCounter, AiDailyUsageLane, AiDayUsageSnapshot,
-    AlwaysSucceedCharger, AutoRechargeCharger, DailyUsageLimits, GovernanceError, LlmLogEntry,
-    LlmLogStatus, LlmLogStore, PagedToolOutput, ProjectBillingState, ReadAudience,
-    RedactionOptions, RedactionResult, ToolOutputPage, ToolOutputPager, ToolResultSerializer,
+    AIAgentRunLimits, AIAgentRunUsage, AIBillingService, AIRunPrivacyFilter, AIRunStopDecision,
+    AIRunStopReason, AIRunTimeLimitSource, AgentLoopDetector, AgentLoopToolCall, AgentLoopVerdict,
+    AiDailyUsageCounter, AiDailyUsageLane, AiDayUsageSnapshot, AlwaysSucceedCharger,
+    AutoRechargeCharger, DailyUsageLimits, GovernanceError, LlmLogEntry, LlmLogStatus, LlmLogStore,
+    PagedToolOutput, ProjectBillingState, ReadAudience, ToolOutputPage, ToolOutputPager,
     AI_ALERT_INVESTIGATION_FEATURE, AI_AUTO_RECHARGE_FAILED_MESSAGE,
     AI_BALANCE_INSUFFICIENT_MESSAGE, AI_CODE_FIX_FEATURE, AI_CONFIDENCE_CLASSIFICATION_FEATURE,
     AI_DATA_SECURITY_DATA_TYPE_DRAFT_FEATURE, AI_DATA_SECURITY_EXPOSURE_ASSESSMENT_FEATURE,
@@ -58,24 +64,29 @@ pub use governance::{
     AI_DETECTION_RULE_DRAFT_FEATURE, AI_DISABLED_MESSAGE, AI_INCIDENT_CALL_SUMMARY_FEATURE,
     AI_INCIDENT_INVESTIGATION_FEATURE, AI_INSIGHT_TRIAGE_FEATURE, AI_INVESTIGATION_GRADING_FEATURE,
     AI_INVESTIGATION_TLDR_FEATURE, AI_PRODUCTION_REVIEW_FEATURE, AI_REMEDIATION_EXECUTION_FEATURE,
-    AI_REMEDIATION_PLANNING_FEATURE, AI_SECURITY_CASE_TRIAGE_FEATURE, AUTONOMOUS_AI_FEATURES,
-    AUTO_RECHARGE_FAILURE_BACKOFF_SECS, DEFAULT_RUN_WALL_CLOCK_MS, LEGACY_AUTONOMOUS_AI_FEATURES,
-    MAX_STORED_TOOL_OUTPUT_CHARS, MAX_TOOL_OUTPUT_READ_CHARS, NO_PROGRESS_ROUNDS_BEFORE_NUDGE,
-    NO_PROGRESS_ROUNDS_BEFORE_STOP, READ_TOOL_OUTPUT_TOOL_NAME, REPEATED_FAILURE_LIMIT,
+    AI_REMEDIATION_PLANNING_FEATURE, AI_SECURITY_CASE_TRIAGE_FEATURE,
+    ALERT_AI_INVESTIGATION_LIMITS_LOCATION, AUTONOMOUS_AI_FEATURES,
+    AUTO_RECHARGE_FAILURE_BACKOFF_SECS, CHAT_APP_ANSWER_TIME_LIMIT_IN_MINUTES,
+    DEFAULT_AI_RUN_TIME_LIMIT_IN_MINUTES, INCIDENT_AI_INVESTIGATION_LIMITS_LOCATION,
+    LEGACY_AUTONOMOUS_AI_FEATURES, MAX_STORED_TOOL_OUTPUT_CHARS, MAX_TOOL_OUTPUT_READ_CHARS,
+    NO_PROGRESS_ROUNDS_BEFORE_NUDGE, NO_PROGRESS_ROUNDS_BEFORE_STOP,
+    PROJECT_AI_RUN_LIMITS_LOCATION, READ_TOOL_OUTPUT_TOOL_NAME, REPEATED_FAILURE_LIMIT,
     RUNBOOK_AI_STEP_FEATURE, TOOL_OUTPUT_PAGE_CHARS, WORKFLOW_AI_FEATURE,
-    WORKSPACE_CHAT_RUN_WALL_CLOCK_MS,
 };
 pub use llm::{
     build_llm_ssrf_policy, build_provider_request_body, describe_provider_http_error,
-    parse_provider_response, parse_tool_arguments, scrub_internal_addresses, AnthropicPromptCache,
-    DnsLookup, LLMClient, LLMCompletionRequest, LLMCompletionResponse, LLMMessage,
-    LLMProviderConfig, LLMReplyReasoning, LLMStreamedAnswer, LLMStreamedAnswerReading, LLMToolCall,
-    LLMToolDefinition, LLMUsage, LlmError, LlmType, MessageRole, ModelReasoning,
-    ModelReasoningReading, RequestAdaptation, RequestAdaptationCache, StaticDnsLookup, StopReason,
-    SystemDnsLookup, TokenLimitParam, INTERACTIVE_AI_GENERATION_TIMEOUT_MS,
-    LLM_PROVIDER_DEFAULT_TIMEOUT_SECS, LLM_PROVIDER_MAX_ANSWER_BYTES,
-    MAX_ANTHROPIC_CACHE_BREAKPOINTS, MAX_PROVIDER_TIMEOUT_SECS, MAX_STREAMED_TOOL_CALLS,
-    MIN_PROVIDER_TIMEOUT_SECS, OLLAMA_DEFAULT_TIMEOUT_SECS, THINKING_ROOM_TOKENS,
+    is_retryable_status, parse_provider_response, parse_tool_arguments, retry_deadline,
+    retry_delay, scrub_internal_addresses, AnthropicPromptCache, DnsLookup, LLMClient,
+    LLMCompletionRequest, LLMCompletionResponse, LLMMessage, LLMProviderConfig, LLMReplyReasoning,
+    LLMStreamedAnswer, LLMStreamedAnswerReading, LLMToolCall, LLMToolDefinition, LLMUsage,
+    LlmError, LlmType, MessageRole, ModelReasoning, ModelReasoningReading, RequestAdaptation,
+    RequestAdaptationCache, RetryClock, StaticDnsLookup, StopReason, SystemDnsLookup,
+    SystemRetryClock, TokenLimitParam, ADAPTATION_CACHE_TTL, DEFAULT_REQUEST_ATTEMPTS,
+    DEFAULT_RETRY_DEADLINE, INTERACTIVE_AI_GENERATION_TIMEOUT_MS,
+    LLM_PROVIDER_DEFAULT_TIMEOUT_SECS, LLM_PROVIDER_MAX_ANSWER_BYTES, MAX_ADAPTATION_CACHE_ENTRIES,
+    MAX_ANTHROPIC_CACHE_BREAKPOINTS, MAX_PROVIDER_TIMEOUT_SECS, MAX_RETRY_BACKOFF,
+    MAX_STREAMED_TOOL_CALLS, MIN_PROVIDER_TIMEOUT_SECS, OLLAMA_DEFAULT_TIMEOUT_SECS,
+    THINKING_ROOM_TOKENS,
 };
 pub use pipelines::{
     AiState, AutoMergeDecision, AutoMergeEligibilityGate, CodeFixTaskRecord, CommandPolicyVerdict,
@@ -84,6 +95,7 @@ pub use pipelines::{
     InvestigationTldr, OpenPullRequestCap, PostmortemMemoryExtractor, RemediationHandoff,
     RemediationHandoffState, SecurityCaseAiRecord,
 };
+pub use redaction::{RedactionOptions, RedactionResult, ToolResultSerializer};
 
 /// Wire-compliant HTTP error type for `ou-ai` routes.
 #[derive(Debug, Error)]

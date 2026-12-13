@@ -651,7 +651,7 @@ async fn an_agentic_step_asks_its_provider_through_llm_client() -> TestResult {
         provider,
     );
     step.output_schema = Some(json!({"type": "object", "required": ["ok"]}));
-    let result = runner.run(&step).await;
+    let result = runner.run(&step).await?;
     assert!(result.success, "{:?}", result.error_message);
     assert_eq!(result.structured_output, Some(json!({"ok": true})));
     // The schema went to the provider as Node's system turn.

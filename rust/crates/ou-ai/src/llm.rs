@@ -3,15 +3,18 @@
 
 use async_trait::async_trait;
 use bytes::Bytes;
+use chrono::{DateTime, Datelike, NaiveDate, NaiveTime, TimeDelta, Utc};
 use http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
-use ou_http_kit::{send_pinned_request, AllowlistEntry, HttpClientError, RetryConfig, SsrfPolicy};
+use ou_http_kit::{
+    send_pinned_request, AllowlistEntry, BoundedResponse, HttpClientError, RetryConfig, SsrfPolicy,
+};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::net::IpAddr;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use thiserror::Error;
 use url::Url;
 
@@ -589,7 +592,8 @@ pub(crate) fn is_js_white_space(ch: char) -> bool {
     ch == '\u{feff}' || (ch != '\u{85}' && ch.is_whitespace())
 }
 
-fn skip_whitespace(text: &str, mut pos: usize) -> usize {
+/// The position after the JavaScript white space (`\s`) from `pos` on.
+pub(crate) fn skip_whitespace(text: &str, mut pos: usize) -> usize {
     for (rel, ch) in text[pos..].char_indices() {
         if !is_js_white_space(ch) {
             return pos + rel;
@@ -1132,25 +1136,38 @@ pub struct RequestAdaptation {
 }
 
 impl RequestAdaptation {
-    /// Seeds initial compatibility heuristics from model name (e.g., OpenAI o1/o3/o4/gpt-5 reasoning families).
+    /// What is first sent to `model` on `llm_type`'s wire, before any endpoint has said
+    /// otherwise (`LLMService.getInitialRequestAdaptation`): an OpenAI-wire reasoning model
+    /// (o-series, gpt-5, codex-mini; never on Ollama's wire) is sent `max_completion_tokens` and
+    /// room to think; a Claude model that chooses its own sampling is sent no `temperature`,
+    /// `top_p` or `top_k`, on any wire; a Claude model that thinks by default is given room to.
+    /// Each saves a first request that would be refused.
     pub fn for_model(llm_type: LlmType, model: &str) -> Self {
-        let lower = model.to_ascii_lowercase();
-        let mut adaptation = Self::default();
-        if matches!(
-            llm_type,
-            LlmType::OpenAI | LlmType::AzureOpenAI | LlmType::OpenAICompatible
-        ) && is_openai_reasoning_model(&lower)
-        {
-            adaptation.token_limit_param = TokenLimitParam::MaxCompletionTokens;
-            adaptation
-                .unsupported_params
-                .insert("temperature".to_string());
-            adaptation.unsupported_params.insert("top_p".to_string());
+        let is_anthropic_wire = llm_type == LlmType::Anthropic;
+        let is_openai_wire_reasoning_model =
+            !is_anthropic_wire && llm_type != LlmType::Ollama && is_reasoning_model_name(model);
+        let unsupported_params = if rejects_sampling_parameters(model) {
+            ANTHROPIC_SAMPLING_PARAMETERS
+                .iter()
+                .map(|param| (*param).to_string())
+                .collect()
+        } else {
+            BTreeSet::new()
+        };
+        Self {
+            token_limit_param: if is_openai_wire_reasoning_model {
+                TokenLimitParam::MaxCompletionTokens
+            } else {
+                TokenLimitParam::Default
+            },
+            unsupported_params,
+            reserves_thinking_room: if is_anthropic_wire {
+                thinks_by_default(model)
+            } else {
+                is_openai_wire_reasoning_model
+            },
+            anthropic_prompt_cache: AnthropicPromptCache::Conversation,
         }
-        if llm_type == LlmType::Anthropic && lower.contains("thinking") {
-            adaptation.reserves_thinking_room = true;
-        }
-        adaptation
     }
 
     /// Inspects an HTTP 400 error body and mutates `self` if a known compatibility rule applies.
@@ -1218,19 +1235,134 @@ impl RequestAdaptation {
     }
 }
 
-fn is_openai_reasoning_model(lower: &str) -> bool {
-    lower.starts_with("o1")
-        || lower.starts_with("o3")
-        || lower.starts_with("o4")
-        || lower.contains("/o1")
-        || lower.contains("/o3")
-        || lower.contains("/o4")
+/// The sampling parameters a current Claude model refuses (`ANTHROPIC_SAMPLING_PARAMETERS`).
+const ANTHROPIC_SAMPLING_PARAMETERS: [&str; 3] = ["temperature", "top_p", "top_k"];
+
+/// Whether `model` names a reasoning model, which takes `max_completion_tokens` and refuses
+/// `max_tokens` (`REASONING_MODEL_NAME_REGEX`, `/^(?:o\d+(?:[-_.]|$)|gpt-?5|codex-mini)/i`).
+fn is_reasoning_model_name(model: &str) -> bool {
+    let lower = model.to_ascii_lowercase();
+    if let Some(rest) = lower.strip_prefix('o') {
+        let after_digits = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+        if after_digits.len() < rest.len()
+            && (after_digits.is_empty() || after_digits.starts_with(['-', '_', '.']))
+        {
+            return true;
+        }
+    }
+    ["gpt5", "gpt-5", "codex-mini"]
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
 }
 
-/// Thread-safe cache of learned `RequestAdaptation` profiles keyed by `(LlmType, endpoint, model)`.
+/// A Claude model's family and version, as `ClaudeModelId.parse` reads them from a model name
+/// (`claude-opus-4-7`, `us.anthropic.claude-sonnet-5-5-v1:0`, `claude-haiku-5`): the first
+/// `claude-<family>` not inside a longer word, with an optional major version and a minor
+/// version of one or two digits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ClaudeModelVersion {
+    family: &'static str,
+    major: Option<u32>,
+    minor: u32,
+}
+
+const CLAUDE_MODEL_FAMILIES: [&str; 5] = ["opus", "sonnet", "haiku", "fable", "mythos"];
+
+/// `/(?:^|[^a-z0-9])claude-(opus|sonnet|haiku|fable|mythos)(?:-(\d+)(?:[-.](\d{1,2})(?!\d))?)?(?![a-z])/i`.
+fn claude_model_version(model: &str) -> Option<ClaudeModelVersion> {
+    let lower = model.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    lower.match_indices("claude-").find_map(|(at, _)| {
+        let starts_word = at == 0 || !bytes[at - 1].is_ascii_alphanumeric();
+        let rest = &lower[at + "claude-".len()..];
+        let family = CLAUDE_MODEL_FAMILIES
+            .into_iter()
+            .find(|family| starts_word && rest.starts_with(family))?;
+        let (major, minor) = claude_version_of(&rest[family.len()..])?;
+        Some(ClaudeModelVersion {
+            family,
+            major,
+            minor,
+        })
+    })
+}
+
+/// The version after a Claude family name, as the pattern's backtracking settles it: of the
+/// `-<major>[-.<minor>]` readings, longest first, the first not followed by a letter (nor, for a
+/// minor, a digit); else no version, when no letter follows the family; else no match.
+fn claude_version_of(text: &str) -> Option<(Option<u32>, u32)> {
+    let not_letter = |rest: &str| !rest.starts_with(|c: char| c.is_ascii_alphabetic());
+    let leading_digits =
+        |part: &str| part.len() - part.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let version = text.strip_prefix('-').unwrap_or_default();
+    for major_len in (1..=leading_digits(version)).rev() {
+        let (major, after_major) = version.split_at(major_len);
+        // Digits too many for a number are a version past every other.
+        let major = major.parse::<u32>().unwrap_or(u32::MAX);
+        let minor_part = after_major.strip_prefix(['-', '.']).unwrap_or_default();
+        for minor_len in (1..=leading_digits(minor_part).min(2)).rev() {
+            let (minor, after_minor) = minor_part.split_at(minor_len);
+            if leading_digits(after_minor) == 0 && not_letter(after_minor) {
+                return Some((Some(major), minor.parse().unwrap_or_default()));
+            }
+        }
+        if not_letter(after_major) {
+            return Some((Some(major), 0));
+        }
+    }
+    not_letter(text).then_some((None, 0))
+}
+
+/// Whether `version` is at least `major.minor`; a versionless id names no model that can be
+/// placed (`ClaudeModels.isAtLeast`).
+fn claude_is_at_least(version: ClaudeModelVersion, major: u32, minor: u32) -> bool {
+    version
+        .major
+        .is_some_and(|got| (got, version.minor) >= (major, minor))
+}
+
+/// Whether `model` is a Claude model that chooses its own sampling and refuses `temperature`,
+/// `top_p` and `top_k` (`ClaudeModels.rejectsSamplingParameters`): Fable and Mythos, Opus from
+/// 4.7, Sonnet and Haiku from 5.
+fn rejects_sampling_parameters(model: &str) -> bool {
+    claude_model_version(model).is_some_and(|version| match version.family {
+        "opus" => claude_is_at_least(version, 4, 7),
+        "sonnet" | "haiku" => claude_is_at_least(version, 5, 0),
+        _ => true,
+    })
+}
+
+/// Whether `model` is a Claude model that thinks unless told not to
+/// (`ClaudeModels.thinksByDefault`): Fable and Mythos, and Opus, Sonnet and Haiku from 5.
+fn thinks_by_default(model: &str) -> bool {
+    claude_model_version(model).is_some_and(|version| match version.family {
+        "opus" | "sonnet" | "haiku" => claude_is_at_least(version, 5, 0),
+        _ => true,
+    })
+}
+
+/// How long what an endpoint accepted is remembered (`ADAPTATION_CACHE_TTL_IN_MS`): what a
+/// deployment accepts changes when its operator repoints or upgrades it.
+pub const ADAPTATION_CACHE_TTL: Duration = Duration::from_secs(60 * 60);
+
+/// How many endpoints' adaptations are remembered at most (`MAX_ADAPTATION_CACHE_ENTRIES`); the
+/// oldest is let go first.
+pub const MAX_ADAPTATION_CACHE_ENTRIES: usize = 500;
+
+/// What each provider endpoint and model was learned to accept, so only the first completion
+/// pays for the discovery (`LLMService.requestAdaptationCache`): keyed by provider type, Base
+/// URL as configured, and model name as written, for an hour, and at most
+/// [`MAX_ADAPTATION_CACHE_ENTRIES`] of them, the oldest let go first.
 #[derive(Debug, Default)]
 pub struct RequestAdaptationCache {
-    entries: RwLock<HashMap<String, RequestAdaptation>>,
+    entries: RwLock<AdaptationEntries>,
+}
+
+#[derive(Debug, Default)]
+struct AdaptationEntries {
+    learned: HashMap<String, (RequestAdaptation, Instant)>,
+    /// The keys in the order they were first remembered.
+    order: VecDeque<String>,
 }
 
 impl RequestAdaptationCache {
@@ -1239,29 +1371,77 @@ impl RequestAdaptationCache {
         Self::default()
     }
 
-    fn key(llm_type: LlmType, endpoint: &str, model: &str) -> String {
-        format!("{llm_type:?}|{endpoint}|{}", model.to_ascii_lowercase())
+    fn key(llm_type: LlmType, base_url: &str, model: &str) -> String {
+        format!("{llm_type:?}|{base_url}|{model}")
     }
 
-    /// Returns the cached adaptation for `(llm_type, endpoint, model)` or initializes one from heuristics.
-    pub fn get_or_init(&self, llm_type: LlmType, endpoint: &str, model: &str) -> RequestAdaptation {
-        let k = Self::key(llm_type, endpoint, model);
-        if let Some(existing) = self.entries.read().get(&k) {
-            return existing.clone();
+    /// What to send `model` at `base_url` first: what was learned within the hour, or what
+    /// [`RequestAdaptation::for_model`] expects.
+    pub fn get_or_init(&self, llm_type: LlmType, base_url: &str, model: &str) -> RequestAdaptation {
+        self.get_or_init_at(llm_type, base_url, model, Instant::now())
+    }
+
+    /// [`get_or_init`](Self::get_or_init) at `now`.
+    pub fn get_or_init_at(
+        &self,
+        llm_type: LlmType,
+        base_url: &str,
+        model: &str,
+        now: Instant,
+    ) -> RequestAdaptation {
+        let key = Self::key(llm_type, base_url, model);
+        let mut entries = self.entries.write();
+        if let Some((adaptation, learned_at)) = entries.learned.get(&key) {
+            if now.saturating_duration_since(*learned_at) < ADAPTATION_CACHE_TTL {
+                return adaptation.clone();
+            }
+            entries.learned.remove(&key);
+            entries.order.retain(|kept| *kept != key);
         }
         RequestAdaptation::for_model(llm_type, model)
     }
 
-    /// Persists an updated adaptation for `(llm_type, endpoint, model)`.
+    /// Remembers what `model` at `base_url` was learned to accept.
     pub fn store(
         &self,
         llm_type: LlmType,
-        endpoint: &str,
+        base_url: &str,
         model: &str,
         adaptation: RequestAdaptation,
     ) {
-        let k = Self::key(llm_type, endpoint, model);
-        self.entries.write().insert(k, adaptation);
+        self.store_at(llm_type, base_url, model, adaptation, Instant::now());
+    }
+
+    /// [`store`](Self::store) at `now`.
+    pub fn store_at(
+        &self,
+        llm_type: LlmType,
+        base_url: &str,
+        model: &str,
+        adaptation: RequestAdaptation,
+        now: Instant,
+    ) {
+        let key = Self::key(llm_type, base_url, model);
+        let mut entries = self.entries.write();
+        if !entries.learned.contains_key(&key) {
+            if entries.learned.len() >= MAX_ADAPTATION_CACHE_ENTRIES {
+                // The order holds every key remembered, the oldest first.
+                let oldest = entries.order.pop_front().unwrap_or_default();
+                entries.learned.remove(&oldest);
+            }
+            entries.order.push_back(key.clone());
+        }
+        entries.learned.insert(key, (adaptation, now));
+    }
+
+    /// How many endpoints' adaptations are remembered.
+    pub fn len(&self) -> usize {
+        self.entries.read().learned.len()
+    }
+
+    /// Whether nothing is remembered.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 }
 
@@ -1377,6 +1557,221 @@ impl DnsLookup for StaticDnsLookup {
 }
 
 // ============================================================================
+// 4b. Retry Policy (LLMService.buildRequestPolicy, API's retries, RetryAfter)
+// ============================================================================
+
+/// How many times a completion is tried when its request names no number of retries
+/// (`LLMService.DEFAULT_REQUEST_ATTEMPTS`): enough to ride out a provider's blip - a rate
+/// limit that lapses, an overloaded backend, a dropped connection - rather than end a chat turn
+/// on it.
+pub const DEFAULT_REQUEST_ATTEMPTS: u32 = 10;
+
+/// The longest wait between two tries (`LLMService.MAX_BACKOFF_IN_MS`): the waits go 2, 4, 8,
+/// 8, ... seconds, about a minute in all before jitter.
+pub const MAX_RETRY_BACKOFF: Duration = Duration::from_secs(8);
+
+/// The wall clock a completion's tries may take together (`DEFAULT_RETRY_DEADLINE_IN_MS`):
+/// ten tries that each time out would otherwise take twenty minutes.
+pub const DEFAULT_RETRY_DEADLINE: Duration = Duration::from_secs(5 * 60);
+
+/// How many full timeouts the deadline always leaves room for
+/// (`MIN_FULL_TIMEOUT_ATTEMPTS_WITHIN_DEADLINE`), so a slow provider loses no try it had
+/// before the deadline existed.
+const MIN_FULL_TIMEOUT_ATTEMPTS_WITHIN_DEADLINE: u32 = 3;
+
+/// The least a `Retry-After` that is read waits (`DEFAULT_RETRY_AFTER_MIN_MS`): `0`, or a date
+/// gone by, would spend every try at once.
+const MIN_RETRY_AFTER_MS: i64 = 1_000;
+
+/// The clock and the dice a completion's retries are timed with: the system's, or a test's.
+#[async_trait]
+pub trait RetryClock: Send + Sync + std::fmt::Debug {
+    /// Now, as the retry deadline counts it.
+    fn now(&self) -> Instant;
+    /// A number in `[0, 1)` (`Math.random`), which spreads the waits.
+    fn random(&self) -> f64;
+    /// Waits `delay` before the next try.
+    async fn sleep(&self, delay: Duration);
+}
+
+/// The system's clock, Tokio's timer and `rand`'s thread generator.
+#[derive(Debug, Default)]
+pub struct SystemRetryClock;
+
+#[async_trait]
+impl RetryClock for SystemRetryClock {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+
+    fn random(&self) -> f64 {
+        rand::random::<f64>()
+    }
+
+    async fn sleep(&self, delay: Duration) {
+        tokio::time::sleep(delay).await;
+    }
+}
+
+/// The wall clock a completion's tries get together when each may take `timeout`
+/// (`LLMService.getRetryDeadlineInMs`): five minutes, or three full timeouts when that is more.
+///
+/// Node's request may name a deadline of its own (`requestRetryDeadlineInMs`); no caller does,
+/// so `LLMCompletionRequest` carries none.
+pub fn retry_deadline(timeout: Duration) -> Duration {
+    DEFAULT_RETRY_DEADLINE.max(timeout.saturating_mul(MIN_FULL_TIMEOUT_ATTEMPTS_WITHIN_DEADLINE))
+}
+
+/// Whether a provider's answer is a failure that asking again could fix (`API.isRetryableError`
+/// for an answer): the server broke (`5xx`), or it asks to be asked again later (`408`, `425`,
+/// `429`). Everything else fails the same way every time.
+pub fn is_retryable_status(status: StatusCode) -> bool {
+    status.is_server_error() || matches!(status.as_u16(), 408 | 425 | 429)
+}
+
+/// How long to wait before the try after try `attempt` (counted from 0)
+/// (`API.getRetryDelayInMs`): what the failure's `Retry-After` asks, held between a second and
+/// [`MAX_RETRY_BACKOFF`]; else `2^(attempt + 1)` seconds up to [`MAX_RETRY_BACKOFF`], half of
+/// it fixed and half spread by `random` (in `[0, 1)`), so everything that failed together does
+/// not come back at the same moment.
+pub fn retry_delay(
+    attempt: u32,
+    retry_after: Option<&str>,
+    now: DateTime<Utc>,
+    random: f64,
+) -> Duration {
+    let ceiling_ms = MAX_RETRY_BACKOFF.as_secs_f64() * 1000.0;
+    if let Some(wait_ms) = retry_after.and_then(|value| retry_after_ms(value, now)) {
+        return Duration::from_millis(wait_ms);
+    }
+    let doublings = i32::try_from(attempt.saturating_add(1)).unwrap_or(i32::MAX);
+    let backoff_ms = (2f64.powi(doublings) * 1000.0).min(ceiling_ms);
+    Duration::from_millis((backoff_ms / 2.0 + random * (backoff_ms / 2.0)).round() as u64)
+}
+
+/// A `Retry-After` value as `RetryAfter.parseMs` reads it, in milliseconds held between a
+/// second and [`MAX_RETRY_BACKOFF`]: delay-seconds (ASCII digits and nothing else) or an
+/// HTTP-date in one of RFC 9110's three shapes, spaces and tabs around it left out. `None` for
+/// anything else - a fraction, a sign, words, another date shape - so the backoff applies.
+fn retry_after_ms(value: &str, now: DateTime<Utc>) -> Option<u64> {
+    let text = value.trim_matches([' ', '\t']);
+    let wait_ms = if !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()) {
+        // Digits too many for a number ask for the longest wait.
+        text.parse::<i64>()
+            .ok()
+            .and_then(|seconds| seconds.checked_mul(1000))
+            .unwrap_or(i64::MAX)
+    } else {
+        parse_http_date(text, now)?.timestamp_millis() - now.timestamp_millis()
+    };
+    let ceiling_ms = i64::try_from(MAX_RETRY_BACKOFF.as_millis()).unwrap_or(i64::MAX);
+    u64::try_from(wait_ms.max(MIN_RETRY_AFTER_MS).min(ceiling_ms)).ok()
+}
+
+const HTTP_DAY_NAMES: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+const HTTP_LONG_DAY_NAMES: [&str; 7] = [
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+    "Sunday",
+];
+
+const HTTP_MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+/// An HTTP-date in one of RFC 9110's three shapes (section 5.6.7), case and spaces exactly as
+/// written, as `RetryAfter.parseHttpDate` reads it: IMF-fixdate `Sun, 06 Nov 1994 08:49:37
+/// GMT`, RFC 850 `Sunday, 06-Nov-94 08:49:37 GMT` (a two-digit year more than 50 years ahead
+/// of `now` is the century before) or asctime `Sun Nov  6 08:49:37 1994`. (ou-cli carries the
+/// same port, for the telemetry it sends.)
+fn parse_http_date(text: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    if let Some((day, rest)) = text.split_once(", ") {
+        let (date, time) = rest.strip_suffix(" GMT")?.rsplit_once(' ')?;
+        if HTTP_DAY_NAMES.contains(&day) {
+            // IMF-fixdate: "06 Nov 1994" "08:49:37".
+            let (dd, month_year) = date.split_once(' ')?;
+            let (month, yyyy) = month_year.split_once(' ')?;
+            return http_utc_date(
+                i32::try_from(digits(yyyy, 4)?).ok()?,
+                month,
+                digits(dd, 2)?,
+                time,
+            );
+        }
+        // RFC 850: "06-Nov-94" "08:49:37".
+        if !HTTP_LONG_DAY_NAMES.contains(&day) {
+            return None;
+        }
+        let (dd, month_yy) = date.split_once('-')?;
+        let (month, yy) = month_yy.split_once('-')?;
+        let (day, yy) = (digits(dd, 2)?, i32::try_from(digits(yy, 2)?).ok()?);
+        let this_century = now.year() - now.year() % 100;
+        let at = http_utc_date(this_century + yy, month, day, time)?;
+        // Not past the same moment fifty years on (a 29 February then is 1 March).
+        let lookahead_end = NaiveDate::from_ymd_opt(now.year() + 50, now.month(), now.day())
+            .or(NaiveDate::from_ymd_opt(now.year() + 50, 3, 1))?
+            .and_time(now.time())
+            .and_utc();
+        if at <= lookahead_end {
+            return Some(at);
+        }
+        return http_utc_date(this_century - 100 + yy, month, day, time);
+    }
+    // asctime: "Sun Nov  6 08:49:37 1994", its day of the month two digits or a space and one.
+    let (day, rest) = text.split_once(' ')?;
+    let (month, rest) = rest.split_once(' ')?;
+    let dd = rest.get(..2)?;
+    let dd = match dd.strip_prefix(' ') {
+        Some(d) => digits(d, 1)?,
+        None => digits(dd, 2)?,
+    };
+    let (time, yyyy) = rest.get(2..)?.strip_prefix(' ')?.split_once(' ')?;
+    if !HTTP_DAY_NAMES.contains(&day) {
+        return None;
+    }
+    http_utc_date(i32::try_from(digits(yyyy, 4)?).ok()?, month, dd, time)
+}
+
+/// `text` as a number when it is exactly `count` ASCII digits.
+fn digits(text: &str, count: usize) -> Option<u32> {
+    if text.len() != count || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
+}
+
+/// A UTC date from its fields as written: `None` for a day the month does not have (never
+/// the date it would roll over to) or a time past `23:59:60` (a leap second, which reads as
+/// the next minute's first).
+fn http_utc_date(year: i32, month: &str, day: u32, time: &str) -> Option<DateTime<Utc>> {
+    let month = HTTP_MONTHS.iter().position(|m| *m == month)?;
+    let date = NaiveDate::from_ymd_opt(year, u32::try_from(month).ok()? + 1, day)?;
+    let (hh, rest) = time.split_once(':')?;
+    let (mm, ss) = rest.split_once(':')?;
+    let (hour, minute, second) = (digits(hh, 2)?, digits(mm, 2)?, digits(ss, 2)?);
+    if hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+    let seconds = i64::from(hour * 3600 + minute * 60 + second);
+    Some(date.and_time(NaiveTime::MIN).and_utc() + TimeDelta::seconds(seconds))
+}
+
+/// One request, and where it goes, as every try of it is sent.
+struct ProviderCall<'a> {
+    policy: &'a SsrfPolicy,
+    attempt: &'a RetryConfig,
+    endpoint: &'a str,
+    resolved_ips: &'a [IpAddr],
+    headers: &'a HeaderMap,
+    body: Bytes,
+}
+
+// ============================================================================
 // 5. Unified 7-Provider LLM Client
 // ============================================================================
 
@@ -1387,6 +1782,7 @@ pub struct LLMClient {
     dns: Arc<dyn DnsLookup>,
     extra_allowlist: Vec<AllowlistEntry>,
     max_answer_bytes: usize,
+    retry_clock: Arc<dyn RetryClock>,
 }
 
 impl Default for LLMClient {
@@ -1403,7 +1799,14 @@ impl LLMClient {
             dns: Arc::new(SystemDnsLookup),
             extra_allowlist: Vec::new(),
             max_answer_bytes: LLM_PROVIDER_MAX_ANSWER_BYTES,
+            retry_clock: Arc::new(SystemRetryClock),
         }
+    }
+
+    /// Times retries with `clock` (a test's, which need not wait).
+    pub fn with_retry_clock(mut self, clock: Arc<dyn RetryClock>) -> Self {
+        self.retry_clock = clock;
+        self
     }
 
     /// Replaces the DNS lookup implementation (e.g. `StaticDnsLookup` for deterministic tests).
@@ -1492,45 +1895,50 @@ impl LLMClient {
         let resolved_ips = self.dns.resolve(&host, port).await?;
 
         let timeout = cfg.effective_timeout(request.request_timeout_in_ms);
-        let retries = request.request_retries.unwrap_or(1);
-        let retry_cfg = RetryConfig {
-            max_attempts: retries.saturating_add(1),
-            base_delay: Duration::from_millis(100),
-            max_delay: Duration::from_secs(5),
+        let retries = request
+            .request_retries
+            .unwrap_or(DEFAULT_REQUEST_ATTEMPTS - 1);
+        // One try per call: the retries are this client's own (`send_with_retries`). The
+        // timeout holds for the whole of a try, body and all (`abortAttemptOnTimeout`).
+        let attempt_cfg = RetryConfig {
+            max_attempts: 1,
+            base_delay: Duration::ZERO,
+            max_delay: Duration::ZERO,
             request_timeout: timeout,
             max_response_bytes: self.max_answer_bytes,
         };
 
-        let mut adaptation = self
-            .adaptations
-            .get_or_init(cfg.llm_type, &endpoint, &model);
+        let base_url = cfg.base_url.as_deref().unwrap_or_default();
+        let mut adaptation = self.adaptations.get_or_init(cfg.llm_type, base_url, &model);
 
         // Up to 4 adaptation rounds on HTTP 400 (token param, sampling params,
         // cache_control tiers, thinking room); a 400 after them is the answer.
         let mut adaptations_left = 4u8;
         loop {
-            let body_bytes =
-                Bytes::from(build_provider_request_body(request, &model, &adaptation).to_string());
-
-            let response = send_pinned_request(
-                &policy,
-                &retry_cfg,
-                Method::POST,
-                &endpoint,
-                resolved_ips.clone(),
-                headers.clone(),
-                Some(body_bytes),
-            )
-            .await
-            .map_err(|err| match err {
-                HttpClientError::Ssrf(e) => {
-                    LlmError::SsrfBlocked(scrub_internal_addresses(&e.to_string()))
-                }
-                HttpClientError::ResponseTooLarge { max_bytes } => {
-                    LlmError::AnswerTooLarge { max_bytes }
-                }
-                HttpClientError::Transport(e) => LlmError::Transport(scrub_internal_addresses(&e)),
-            })?;
+            let call = ProviderCall {
+                policy: &policy,
+                attempt: &attempt_cfg,
+                endpoint: &endpoint,
+                resolved_ips: &resolved_ips,
+                headers: &headers,
+                body: Bytes::from(
+                    build_provider_request_body(request, &model, &adaptation).to_string(),
+                ),
+            };
+            let response = self
+                .send_with_retries(&call, retries, retry_deadline(timeout))
+                .await
+                .map_err(|err| match err {
+                    HttpClientError::Ssrf(e) => {
+                        LlmError::SsrfBlocked(scrub_internal_addresses(&e.to_string()))
+                    }
+                    HttpClientError::ResponseTooLarge { max_bytes } => {
+                        LlmError::AnswerTooLarge { max_bytes }
+                    }
+                    HttpClientError::Transport(e) => {
+                        LlmError::Transport(scrub_internal_addresses(&e))
+                    }
+                })?;
 
             if response.status.is_redirection() {
                 return Err(LlmError::RedirectRefused(response.status.as_u16()));
@@ -1542,7 +1950,7 @@ impl LLMClient {
             {
                 adaptations_left -= 1;
                 self.adaptations
-                    .store(cfg.llm_type, &endpoint, &model, adaptation.clone());
+                    .store(cfg.llm_type, base_url, &model, adaptation.clone());
                 continue;
             }
 
@@ -1563,6 +1971,58 @@ impl LLMClient {
                 &response.body,
                 request.include_provider_error_details,
             );
+        }
+    }
+
+    /// Sends `call` as Node's `API` sends a completion (`LLMService.buildRequestPolicy`): tried
+    /// again, up to `retries` more times, only after a failure that asking again could fix (no
+    /// answer at all, or a status [`is_retryable_status`] takes: `retryOnlyOnRetryableErrors`),
+    /// after the wait [`retry_delay`] gives, and only while the next try would start within
+    /// `deadline` of the first (`totalTimeoutInMs`): a wait that would end past it is not
+    /// waited. A refusal of the address or an answer too large is final, and the last failure
+    /// is the answer.
+    async fn send_with_retries(
+        &self,
+        call: &ProviderCall<'_>,
+        retries: u32,
+        deadline: Duration,
+    ) -> Result<BoundedResponse, HttpClientError> {
+        let started = self.retry_clock.now();
+        let mut attempt = 0u32;
+        loop {
+            let outcome = send_pinned_request(
+                call.policy,
+                call.attempt,
+                Method::POST,
+                call.endpoint,
+                call.resolved_ips.to_vec(),
+                call.headers.clone(),
+                Some(call.body.clone()),
+            )
+            .await;
+            let retry_after = match &outcome {
+                Ok(response) if is_retryable_status(response.status) => response
+                    .headers
+                    .get(http::header::RETRY_AFTER)
+                    .and_then(|value| value.to_str().ok())
+                    .map(str::to_string),
+                Err(HttpClientError::Transport(_)) => None,
+                _ => return outcome,
+            };
+            if attempt >= retries {
+                return outcome;
+            }
+            let delay = retry_delay(
+                attempt,
+                retry_after.as_deref(),
+                Utc::now(),
+                self.retry_clock.random(),
+            );
+            if self.retry_clock.now().saturating_duration_since(started) + delay >= deadline {
+                return outcome;
+            }
+            self.retry_clock.sleep(delay).await;
+            attempt += 1;
         }
     }
 }
@@ -2494,7 +2954,7 @@ fn parse_openai_response(
                     // The provider's words (scrubbed) only where its errors
                     // may be shown.
                     let words: String = if include_provider_error_details {
-                        scrub_internal_addresses(&err).chars().take(500).collect()
+                        js_substring(&scrub_internal_addresses(&err), 500)
                     } else {
                         String::new()
                     };
@@ -2894,4 +3354,11 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
         .nth(max_chars)
         .map_or(s.len(), |(idx, _)| idx);
     format!("{}...", &s[..end])
+}
+
+/// `text.substring(0, length)`: the first `length` UTF-16 code units, half a pair at the cut
+/// being U+FFFD, as it is once sent.
+fn js_substring(text: &str, length: usize) -> String {
+    let units: Vec<u16> = text.encode_utf16().take(length).collect();
+    String::from_utf16_lossy(&units)
 }

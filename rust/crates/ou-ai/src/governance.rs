@@ -1,20 +1,20 @@
 //! AI governance: kill switch, atomic billing & locked auto-recharge with 1h backoff,
 //! stable `LlmLog` feature ledger, UTC-midnight `AiDailyUsageCounter`, `AIAgentRunLimits`,
-//! `ToolOutputPager`, `AgentLoopDetector` (cyrb53), `UntrustedText`, `ToolResultSerializer::redact`,
+//! `ToolOutputPager`, `AgentLoopDetector` (cyrb53), `UntrustedText`,
 //! `AIRunPrivacyFilter`/`ReadAudience`, and fenced `<memory-reference>` framing.
 
 use async_trait::async_trait;
 use chrono::{DateTime, NaiveDate, Utc};
 use ou_cache::DistributedLock;
-use ou_http_kit::{classify_ip, AddressTier};
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
-use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 use thiserror::Error;
+
+use crate::redaction::ToolResultSerializer;
 
 // ============================================================================
 // 1. Canonical Messages & Stable Persisted LlmLog Feature Strings
@@ -700,105 +700,357 @@ impl AiDailyUsageCounter {
 }
 
 // ============================================================================
-// 4. AIAgentRunLimits
+// 4. AIAgentRunLimits (Common/Types/AI/AIAgentRunLimits.ts)
 // ============================================================================
 
-/// Default autonomous run wall-clock cap (`120 minutes`).
-pub const DEFAULT_RUN_WALL_CLOCK_MS: u64 = 120 * 60 * 1_000;
-/// Slack / Microsoft Teams workspace run wall-clock cap (`25 minutes`).
-pub const WORKSPACE_CHAT_RUN_WALL_CLOCK_MS: u64 = 25 * 60 * 1_000;
+/// Node's `DEFAULT_AI_RUN_TIME_LIMIT_IN_MINUTES`: a run's time limit when nothing sets one.
+pub const DEFAULT_AI_RUN_TIME_LIMIT_IN_MINUTES: u64 = 120;
+/// Node's `CHAT_APP_ANSWER_TIME_LIMIT_IN_MINUTES`: the longest a Slack or Microsoft Teams answer
+/// may take.
+pub const CHAT_APP_ANSWER_TIME_LIMIT_IN_MINUTES: u64 = 25;
+const MILLISECONDS_IN_A_MINUTE: u64 = 60_000;
+/// Where a project's limits per run are set.
+pub const PROJECT_AI_RUN_LIMITS_LOCATION: &str =
+    "Project Settings → AI → AI Features → More settings → Limits per run";
+/// Where an incident investigation's limits are set.
+pub const INCIDENT_AI_INVESTIGATION_LIMITS_LOCATION: &str =
+    "Incidents → AI → Settings → More settings → Investigation limits";
+/// Where an alert investigation's limits are set.
+pub const ALERT_AI_INVESTIGATION_LIMITS_LOCATION: &str =
+    "Alerts → AI → Settings → More settings → Investigation limits";
 
-/// Why an agentic run stopped before producing a natural final answer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum AIRunStopReason {
-    /// Exceeded configured wall-clock duration.
-    WallClockLimit,
-    /// Exceeded maximum number of LLM calls.
-    ModelCallLimit,
-    /// Exceeded maximum number of tool calls.
-    ToolCallLimit,
-    /// Exceeded maximum cumulative tokens.
-    TokenLimit,
-    /// `AgentLoopDetector` halted a stuck loop.
-    Loop,
-    /// Caller cancelled the run.
-    Cancelled,
+const ANSWER_NOW: &str = "Answer now with the findings so far, clearly stating what you could and could not verify and what you would check next. Do not request more tools.";
+
+/// What set a run's time limit, so the sentence that it stopped names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum AIRunTimeLimitSource {
+    /// `DEFAULT_AI_RUN_TIME_LIMIT_IN_MINUTES`: nothing else set one.
+    #[default]
+    Default,
+    /// The project's Time Limit per Run.
+    Project,
+    /// An incident investigation, held to the incident lane's time limit.
+    IncidentInvestigation,
+    /// An alert investigation, held to the alert lane's time limit.
+    AlertInvestigation,
+    /// A Slack or Microsoft Teams answer: `CHAT_APP_ANSWER_TIME_LIMIT_IN_MINUTES`.
+    ChatApp,
 }
 
-/// Execution budget caps for a single AI run.
+/// Why a run was asked to answer now - or, for tokens, stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AIRunStopReason {
+    /// The run reached its time limit.
+    TimeLimit,
+    /// The run reached its cap of model calls.
+    ModelCalls,
+    /// The run reached its cap of tool calls.
+    ToolCalls,
+    /// The run reached its cap of tokens.
+    Tokens,
+    /// `AgentLoopDetector`: the run kept repeating itself.
+    Loop,
+}
+
+/// A run's caps, and its time limit (Node's `AIAgentRunLimits`); a cap left out is no cap.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AIAgentRunLimits {
-    /// Maximum wall-clock duration in milliseconds (default 120m; 25m for Slack/Teams).
+    /// The most model (LLM) calls the run may make.
+    pub max_llm_calls: Option<u64>,
+    /// The most tool calls the run may make.
+    pub max_tool_calls: Option<u64>,
+    /// The most tokens the run may count.
+    pub max_tokens: Option<u64>,
+    /// Every run has a time limit.
     pub max_wall_clock_ms: u64,
-    /// Optional cap on LLM completion calls.
-    pub max_model_calls: Option<u32>,
-    /// Optional cap on tool calls.
-    pub max_tool_calls: Option<u32>,
-    /// Optional cap on total tokens.
-    pub max_total_tokens: Option<u64>,
+    /// What set the time limit.
+    pub time_limit_source: AIRunTimeLimitSource,
+}
+
+/// What a run has done so far, as its loop counts it (Node's `AIAgentRunUsage`, its clock
+/// aside: each question that reads the clock is handed it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct AIAgentRunUsage {
+    /// Model calls made.
+    pub llm_call_count: u64,
+    /// Tool calls made.
+    pub tool_call_count: u64,
+    /// Tokens counted (`AiTokenCount.count`).
+    pub token_count: u64,
+    /// Tokens counted for the last model call.
+    pub last_call_token_count: u64,
+}
+
+/// Why a run must stop asking for tools, and whether it may still answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AIRunStopDecision {
+    /// The limit reached.
+    pub reason: AIRunStopReason,
+    /// Whether one more model call may give the answer.
+    pub may_answer: bool,
 }
 
 impl Default for AIAgentRunLimits {
+    /// Node's `getDefault`: no caps, and the default time limit.
     fn default() -> Self {
         Self {
-            max_wall_clock_ms: DEFAULT_RUN_WALL_CLOCK_MS,
-            max_model_calls: None,
+            max_llm_calls: None,
             max_tool_calls: None,
-            max_total_tokens: None,
+            max_tokens: None,
+            max_wall_clock_ms: DEFAULT_AI_RUN_TIME_LIMIT_IN_MINUTES * MILLISECONDS_IN_A_MINUTE,
+            time_limit_source: AIRunTimeLimitSource::Default,
         }
     }
 }
 
+/// A count and its noun, as Node's `plural` writes them: "1 minute", "1,000 tokens".
+fn plural(count: u64, one: &str, other: &str) -> String {
+    let noun = if count == 1 { one } else { other };
+    format!(
+        "{} {noun}",
+        en_us_count(usize::try_from(count).unwrap_or(usize::MAX))
+    )
+}
+
+/// Milliseconds as epoch arithmetic reads them.
+fn signed_ms(ms: u64) -> i64 {
+    i64::try_from(ms).unwrap_or(i64::MAX)
+}
+
 impl AIAgentRunLimits {
-    /// Limits tailored for Slack / Microsoft Teams interactive runs (`25 minutes`).
+    /// The limits of a Slack or Microsoft Teams answer: no caps, and the chat app's time limit.
     pub fn for_workspace_chat() -> Self {
         Self {
-            max_wall_clock_ms: WORKSPACE_CHAT_RUN_WALL_CLOCK_MS,
+            max_wall_clock_ms: CHAT_APP_ANSWER_TIME_LIMIT_IN_MINUTES * MILLISECONDS_IN_A_MINUTE,
+            time_limit_source: AIRunTimeLimitSource::ChatApp,
             ..Self::default()
         }
     }
 
-    /// Merges two limit sets conservatively using `min` on every configured cap.
-    pub fn merge_min(&self, other: &Self) -> Self {
-        Self {
-            max_wall_clock_ms: self.max_wall_clock_ms.min(other.max_wall_clock_ms),
-            max_model_calls: min_opt(self.max_model_calls, other.max_model_calls),
-            max_tool_calls: min_opt(self.max_tool_calls, other.max_tool_calls),
-            max_total_tokens: min_opt(self.max_total_tokens, other.max_total_tokens),
-        }
+    /// The time limit in whole minutes, at least one (`getTimeLimitInMinutes`).
+    pub fn time_limit_in_minutes(&self) -> u64 {
+        // Math.round of a non-negative number: half a minute rounds up.
+        (self
+            .max_wall_clock_ms
+            .saturating_add(MILLISECONDS_IN_A_MINUTE / 2)
+            / MILLISECONDS_IN_A_MINUTE)
+            .max(1)
     }
 
-    /// Evaluates current run counters and returns `Some(AIRunStopReason)` if any cap is reached.
-    pub fn check(
+    /// When the run's time is up, in epoch milliseconds (`getDeadlineAtMs`).
+    pub fn deadline_at_ms(&self, started_at_ms: i64) -> i64 {
+        started_at_ms.saturating_add(signed_ms(self.max_wall_clock_ms))
+    }
+
+    /// Whether the run's time is up (`isTimeUp`).
+    pub fn is_time_up(&self, started_at_ms: i64, now_ms: i64) -> bool {
+        now_ms.saturating_sub(started_at_ms) >= signed_ms(self.max_wall_clock_ms)
+    }
+
+    /// Whether the run must stop asking for tools, and why (`getStopDecision`): its time
+    /// first, then its caps.
+    pub fn stop_decision(
         &self,
-        elapsed_ms: u64,
-        model_calls: u32,
-        tool_calls: u32,
-        total_tokens: u64,
-    ) -> Option<AIRunStopReason> {
-        if elapsed_ms >= self.max_wall_clock_ms {
-            return Some(AIRunStopReason::WallClockLimit);
+        usage: &AIAgentRunUsage,
+        started_at_ms: i64,
+        now_ms: i64,
+    ) -> Option<AIRunStopDecision> {
+        if self.is_time_up(started_at_ms, now_ms) {
+            return Some(AIRunStopDecision {
+                reason: AIRunStopReason::TimeLimit,
+                may_answer: true,
+            });
         }
-        if self.max_model_calls.is_some_and(|cap| model_calls >= cap) {
-            return Some(AIRunStopReason::ModelCallLimit);
+        self.cap_stop_decision(usage)
+    }
+
+    /// The caps' part of `stop_decision` (`getCapStopDecision`): a cap of model calls or
+    /// tokens one call away lets that call answer; a cap reached does not.
+    pub fn cap_stop_decision(&self, usage: &AIAgentRunUsage) -> Option<AIRunStopDecision> {
+        let decision = |reason, may_answer| Some(AIRunStopDecision { reason, may_answer });
+        if let Some(max) = self.max_llm_calls {
+            if usage.llm_call_count >= max {
+                return decision(AIRunStopReason::ModelCalls, false);
+            }
+            if usage.llm_call_count.saturating_add(1) >= max {
+                return decision(AIRunStopReason::ModelCalls, true);
+            }
         }
-        if self.max_tool_calls.is_some_and(|cap| tool_calls >= cap) {
-            return Some(AIRunStopReason::ToolCallLimit);
+        if let Some(max) = self.max_tokens {
+            if usage.token_count >= max {
+                return decision(AIRunStopReason::Tokens, false);
+            }
+            if usage
+                .token_count
+                .saturating_add(usage.last_call_token_count)
+                >= max
+            {
+                return decision(AIRunStopReason::Tokens, true);
+            }
         }
-        if self.max_total_tokens.is_some_and(|cap| total_tokens >= cap) {
-            return Some(AIRunStopReason::TokenLimit);
+        if self
+            .max_tool_calls
+            .is_some_and(|max| usage.tool_call_count >= max)
+        {
+            return decision(AIRunStopReason::ToolCalls, true);
         }
         None
     }
-}
 
-fn min_opt<T: Ord>(a: Option<T>, b: Option<T>) -> Option<T> {
-    match (a, b) {
-        (Some(x), Some(y)) => Some(x.min(y)),
-        (Some(x), None) => Some(x),
-        (None, Some(y)) => Some(y),
-        (None, None) => None,
+    /// The cap an answer's continuation may not pass (`getContinuationStopReason`): only one
+    /// that lets no model call answer.
+    pub fn continuation_stop_reason(&self, usage: &AIAgentRunUsage) -> Option<AIRunStopReason> {
+        self.cap_stop_decision(usage)
+            .filter(|decision| !decision.may_answer)
+            .map(|decision| decision.reason)
+    }
+
+    /// Why a tool call may no longer run (`getToolCallRefusal`).
+    pub fn tool_call_refusal(
+        &self,
+        tool_call_count: u64,
+        started_at_ms: i64,
+        now_ms: i64,
+    ) -> Option<AIRunStopReason> {
+        if self.is_time_up(started_at_ms, now_ms) {
+            return Some(AIRunStopReason::TimeLimit);
+        }
+        self.max_tool_calls
+            .is_some_and(|max| tool_call_count >= max)
+            .then_some(AIRunStopReason::ToolCalls)
+    }
+
+    /// What the run is told when it must answer now (`getWrapUpInstruction`).
+    pub fn wrap_up_instruction(&self, reason: AIRunStopReason) -> String {
+        format!("{} {ANSWER_NOW}", self.limit_reached_sentence(reason))
+    }
+
+    /// The limit reached, as the run is told it (`getLimitReachedSentence`).
+    pub fn limit_reached_sentence(&self, reason: AIRunStopReason) -> String {
+        match reason {
+            AIRunStopReason::TimeLimit => format!(
+                "This run has reached its time limit of {}.",
+                plural(self.time_limit_in_minutes(), "minute", "minutes")
+            ),
+            AIRunStopReason::ModelCalls => format!(
+                "This is the last model call this run may make: the project allows {} per run.",
+                plural(self.max_llm_calls.unwrap_or(0), "model call", "model calls")
+            ),
+            AIRunStopReason::ToolCalls => format!(
+                "This run has made {}, the most the project allows per run.",
+                plural(self.max_tool_calls.unwrap_or(0), "tool call", "tool calls")
+            ),
+            AIRunStopReason::Tokens => format!(
+                "This run is about to reach the project's limit of {} per run.",
+                plural(self.max_tokens.unwrap_or(0), "token", "tokens")
+            ),
+            AIRunStopReason::Loop => "Your recent tool calls keep returning what you have already seen, so this run is going in circles.".to_string(),
+        }
+    }
+
+    /// What a tool call the run may no longer make returns to the model
+    /// (`getSkippedToolCallText`).
+    pub fn skipped_tool_call_text(&self, reason: AIRunStopReason) -> String {
+        match reason {
+            AIRunStopReason::TimeLimit => format!(
+                "Skipped: this run has reached its time limit of {}. Answer with the data you already have.",
+                plural(self.time_limit_in_minutes(), "minute", "minutes")
+            ),
+            AIRunStopReason::ToolCalls => format!(
+                "Skipped: this run has made {}, the most the project allows per run. Answer with the data you already have.",
+                plural(self.max_tool_calls.unwrap_or(0), "tool call", "tool calls")
+            ),
+            AIRunStopReason::ModelCalls => format!(
+                "Skipped: this run has reached the project's limit of {} per run. Answer with the data you already have.",
+                plural(self.max_llm_calls.unwrap_or(0), "model call", "model calls")
+            ),
+            AIRunStopReason::Tokens => format!(
+                "Skipped: this run has reached the project's limit of {} per run. Answer with the data you already have.",
+                plural(self.max_tokens.unwrap_or(0), "token", "tokens")
+            ),
+            AIRunStopReason::Loop => {
+                "Skipped: this run is going in circles. Answer with the data you already have."
+                    .to_string()
+            }
+        }
+    }
+
+    /// Where the limit that stopped a run is set, if anywhere (`getSettingLocation`).
+    pub fn setting_location(&self, reason: AIRunStopReason) -> Option<&'static str> {
+        match (reason, self.time_limit_source) {
+            (AIRunStopReason::Loop, _)
+            | (AIRunStopReason::TimeLimit, AIRunTimeLimitSource::ChatApp) => None,
+            (AIRunStopReason::TimeLimit, AIRunTimeLimitSource::IncidentInvestigation) => {
+                Some(INCIDENT_AI_INVESTIGATION_LIMITS_LOCATION)
+            }
+            (AIRunStopReason::TimeLimit, AIRunTimeLimitSource::AlertInvestigation) => {
+                Some(ALERT_AI_INVESTIGATION_LIMITS_LOCATION)
+            }
+            _ => Some(PROJECT_AI_RUN_LIMITS_LOCATION),
+        }
+    }
+
+    /// The note a stopped run's answer ends with, in Markdown (`getStopNote`); the setting is a
+    /// link when its Dashboard page is given.
+    pub fn stop_note(&self, reason: AIRunStopReason, settings_url: Option<&str>) -> String {
+        let sentence = self.stop_sentence(reason);
+        match (self.setting_location(reason), settings_url) {
+            (None, _) => format!("_{sentence}_"),
+            (Some(location), Some(url)) if !url.is_empty() => {
+                format!("_{sentence} Change it in [{location}]({url})._")
+            }
+            (Some(location), _) => format!("_{sentence} Change it in {location}._"),
+        }
+    }
+
+    /// The stop note as plain text (`getStopNoteText`).
+    pub fn stop_note_text(&self, reason: AIRunStopReason) -> String {
+        let sentence = self.stop_sentence(reason);
+        match self.setting_location(reason) {
+            Some(location) => format!("{sentence} Change it in {location}."),
+            None => sentence,
+        }
+    }
+
+    /// The sentence that says why a run stopped (`getStopSentence`).
+    pub fn stop_sentence(&self, reason: AIRunStopReason) -> String {
+        let minutes = plural(self.time_limit_in_minutes(), "minute", "minutes");
+        match reason {
+            AIRunStopReason::ModelCalls => format!(
+                "This run stopped at this project's limit of {} per run.",
+                plural(self.max_llm_calls.unwrap_or(0), "model call", "model calls")
+            ),
+            AIRunStopReason::ToolCalls => format!(
+                "This run stopped at this project's limit of {} per run.",
+                plural(self.max_tool_calls.unwrap_or(0), "tool call", "tool calls")
+            ),
+            AIRunStopReason::Tokens => format!(
+                "This run stopped at this project's limit of {} per run.",
+                plural(self.max_tokens.unwrap_or(0), "token", "tokens")
+            ),
+            AIRunStopReason::Loop => {
+                "This run stopped early: it kept repeating calls that showed it nothing new."
+                    .to_string()
+            }
+            AIRunStopReason::TimeLimit => match self.time_limit_source {
+                AIRunTimeLimitSource::Default => {
+                    format!("This run stopped at the default time limit of {minutes} per run.")
+                }
+                AIRunTimeLimitSource::Project => {
+                    format!("This run stopped at this project's time limit of {minutes} per run.")
+                }
+                AIRunTimeLimitSource::IncidentInvestigation => format!(
+                    "This investigation stopped at the incident investigation time limit of {minutes}."
+                ),
+                AIRunTimeLimitSource::AlertInvestigation => format!(
+                    "This investigation stopped at the alert investigation time limit of {minutes}."
+                ),
+                AIRunTimeLimitSource::ChatApp => format!(
+                    "This answer stopped after {minutes}, the longest a chat answer may take. Ask AI in the Dashboard can take longer."
+                ),
+            },
+        }
     }
 }
 
@@ -854,10 +1106,11 @@ pub struct ToolOutputPage {
     pub label: String,
 }
 
+/// A stored output, as the UTF-16 code units JavaScript counts and slices a string in.
 #[derive(Debug, Clone)]
 struct StoredOutput {
     label: String,
-    chars: Vec<char>,
+    units: Vec<u16>,
 }
 
 /// In-memory run-scoped pager for oversized tool outputs (`40,000` chars per page).
@@ -951,8 +1204,10 @@ impl ToolOutputPager {
         text: &str,
         continuation_hint: Option<&str>,
     ) -> PagedToolOutput {
-        let chars: Vec<char> = text.chars().collect();
-        let total_chars = chars.len();
+        // Counted and cut as `ToolOutputPager` counts and slices: in UTF-16 code units. A cut
+        // through a pair leaves half a character, which is U+FFFD by the time it is sent.
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let total_chars = units.len();
         if total_chars <= self.page_chars {
             return PagedToolOutput {
                 text: text.to_string(),
@@ -964,8 +1219,8 @@ impl ToolOutputPager {
             };
         }
 
-        let first_page: String = chars[..self.page_chars].iter().collect();
-        let output_id = self.store(label.into(), chars);
+        let first_page = String::from_utf16_lossy(&units[..self.page_chars]);
+        let output_id = self.store(label.into(), units);
         let hint_suffix = continuation_hint
             .filter(|h| !h.is_empty())
             .map(|h| format!(" {h}"))
@@ -1000,7 +1255,7 @@ impl ToolOutputPager {
                 "No stored output is called \"{output_id}\" in this run (it may have been released to save memory). Re-run the command, narrowing it if you only need part of its output."
             ));
         };
-        let total = stored.chars.len();
+        let total = stored.units.len();
         let req_offset = offset.unwrap_or(0);
         let resolved_offset = if req_offset < 0 {
             let back = usize::try_from(req_offset.unsigned_abs()).unwrap_or(total);
@@ -1012,7 +1267,7 @@ impl ToolOutputPager {
             .unwrap_or(self.page_chars)
             .clamp(1, MAX_TOOL_OUTPUT_READ_CHARS);
         let end = resolved_offset.saturating_add(resolved_len).min(total);
-        let slice: String = stored.chars[resolved_offset..end].iter().collect();
+        let slice = String::from_utf16_lossy(&stored.units[resolved_offset..end]);
 
         Ok(ToolOutputPage {
             text: slice,
@@ -1061,15 +1316,15 @@ impl ToolOutputPager {
         ))
     }
 
-    fn store(&self, label: String, chars: Vec<char>) -> String {
+    fn store(&self, label: String, units: Vec<u16>) -> String {
         let mut guard = self.inner.lock();
         let id = format!("out-{}", guard.next_id);
         guard.next_id = guard.next_id.saturating_add(1);
-        let len = chars.len();
+        let len = units.len();
         guard.stored_chars = guard.stored_chars.saturating_add(len);
         guard
             .outputs
-            .insert(id.clone(), StoredOutput { label, chars });
+            .insert(id.clone(), StoredOutput { label, units });
         guard.order.push_back(id.clone());
 
         // Every id in the order has its output, so each pass releases one.
@@ -1078,7 +1333,7 @@ impl ToolOutputPager {
                 .order
                 .pop_front()
                 .and_then(|oldest_id| guard.outputs.remove(&oldest_id))
-                .map_or(0, |removed| removed.chars.len());
+                .map_or(0, |removed| removed.units.len());
             guard.stored_chars = guard.stored_chars.saturating_sub(released);
         }
         id
@@ -1276,482 +1531,8 @@ impl AgentLoopDetector {
 }
 
 // ============================================================================
-// 7. UntrustedText, ToolResultSerializer::redact & Fenced Memory References
+// 7. UntrustedText & Fenced Memory References
 // ============================================================================
-
-/// Options controlling what `ToolResultSerializer::redact` scrubs.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct RedactionOptions {
-    /// When `true`, preserves observable emails and public IPs (for security triage) while still redacting secrets/keys/cards/SSNs.
-    pub keep_security_observables: bool,
-}
-
-/// Outcome of redacting a string or payload.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RedactionResult {
-    /// Redacted text safe to place into prompts or logs.
-    pub text: String,
-    /// Total number of secret/PII/data-URI substitutions performed.
-    pub redaction_count: usize,
-}
-
-/// Redacts secrets, PII, public IPs, and embedded base64 images before tool outputs enter LLM prompts.
-#[derive(Debug, Default)]
-pub struct ToolResultSerializer;
-
-impl ToolResultSerializer {
-    /// Redacts secrets and sensitive observables from `text` using default options.
-    pub fn redact(text: &str) -> RedactionResult {
-        Self::redact_with_options(text, RedactionOptions::default())
-    }
-
-    /// Redacts secrets and sensitive observables from `text` with configurable observable retention.
-    pub fn redact_with_options(text: &str, opts: RedactionOptions) -> RedactionResult {
-        let mut count = 0usize;
-        let mut current = text.to_string();
-
-        // 1. Embedded base64 data URIs (e.g. synthetic monitor screenshots)
-        let (next, c) = omit_embedded_data_uris(&current);
-        current = next;
-        count += c;
-
-        // 2. PEM private key blocks
-        let (next, c) = redact_private_key_blocks(&current);
-        current = next;
-        count += c;
-
-        // 3. Bearer / Basic Authorization tokens
-        let (next, c) = redact_auth_headers(&current);
-        current = next;
-        count += c;
-
-        // 4. Known token prefixes (AWS AKIA, GitHub, Slack, OpenAI/Anthropic sk-, OneUptime oumcp_, JWT eyJ)
-        let (next, c) = redact_prefixed_tokens(&current);
-        current = next;
-        count += c;
-
-        // 5. Key-value secret assignments (password=, secret=, token=, api_key=, apikey=)
-        let (next, c) = redact_kv_secrets(&current);
-        current = next;
-        count += c;
-
-        // 6. US SSNs and Luhn-valid credit cards
-        let (next, c) = redact_ssn_and_cards(&current);
-        current = next;
-        count += c;
-
-        if !opts.keep_security_observables {
-            // 7. Email addresses
-            let (next, c) = redact_emails(&current);
-            current = next;
-            count += c;
-
-            // 8. Public IP addresses (preserving RFC1918 / loopback / link-local operational infra IPs)
-            let (next, c) = redact_public_ips(&current);
-            current = next;
-            count += c;
-        }
-
-        RedactionResult {
-            text: current,
-            redaction_count: count,
-        }
-    }
-
-    /// Recursively redacts all string values inside a `serde_json::Value`.
-    pub fn redact_json_value(value: &Value, opts: RedactionOptions) -> (Value, usize) {
-        match value {
-            Value::String(s) => {
-                let res = Self::redact_with_options(s, opts);
-                (Value::String(res.text), res.redaction_count)
-            }
-            Value::Array(arr) => {
-                let mut total = 0usize;
-                let mut out = Vec::with_capacity(arr.len());
-                for item in arr {
-                    let (v, c) = Self::redact_json_value(item, opts);
-                    total += c;
-                    out.push(v);
-                }
-                (Value::Array(out), total)
-            }
-            Value::Object(map) => {
-                let mut total = 0usize;
-                let mut out = Map::new();
-                for (k, v) in map {
-                    let (nv, c) = Self::redact_json_value(v, opts);
-                    total += c;
-                    out.insert(k.clone(), nv);
-                }
-                (Value::Object(out), total)
-            }
-            other => (other.clone(), 0),
-        }
-    }
-}
-
-fn omit_embedded_data_uris(text: &str) -> (String, usize) {
-    const PREFIX: &str = "data:image/";
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    let mut count = 0usize;
-    while let Some(pos) = rest.find(PREFIX) {
-        out.push_str(&rest[..pos]);
-        let after = &rest[pos + PREFIX.len()..];
-        let Some(b64_marker) = after.find(";base64,") else {
-            out.push_str(PREFIX);
-            rest = after;
-            continue;
-        };
-        let fmt = after[..b64_marker].to_ascii_uppercase();
-        let data_start = b64_marker + ";base64,".len();
-        let data_rest = &after[data_start..];
-        let data_len = data_rest
-            .bytes()
-            .take_while(|&b| {
-                b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'-' | b'_')
-            })
-            .count();
-        let approx_kb = (data_len * 3 / 4) / 1024;
-        out.push_str(&format!("[image omitted: {fmt}, {approx_kb} KB]"));
-        count += 1;
-        rest = &data_rest[data_len..];
-    }
-    out.push_str(rest);
-    (out, count)
-}
-
-fn redact_private_key_blocks(text: &str) -> (String, usize) {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    let mut count = 0usize;
-    while let Some(start) = rest.find("-----BEGIN ") {
-        let after_begin = &rest[start..];
-        let Some(line_end) = after_begin.find("PRIVATE KEY-----") else {
-            out.push_str(&rest[..start + "-----BEGIN ".len()]);
-            rest = &rest[start + "-----BEGIN ".len()..];
-            continue;
-        };
-        out.push_str(&rest[..start]);
-        let search_end = &after_begin[line_end..];
-        if let Some(end_pos) = search_end.find("-----END ") {
-            let tail = &search_end[end_pos..];
-            let close_len = tail
-                .find("-----")
-                .and_then(|first| {
-                    tail[first + 5..]
-                        .find("-----")
-                        .map(|second| first + 5 + second + 5)
-                })
-                .unwrap_or(tail.len());
-            out.push_str("[redacted-private-key]");
-            count += 1;
-            rest = &tail[close_len..];
-        } else {
-            out.push_str("[redacted-private-key]");
-            count += 1;
-            rest = "";
-        }
-    }
-    out.push_str(rest);
-    (out, count)
-}
-
-fn redact_auth_headers(text: &str) -> (String, usize) {
-    let mut out = String::with_capacity(text.len());
-    let bytes = text.as_bytes();
-    let mut i = 0usize;
-    let mut count = 0usize;
-    while i < bytes.len() {
-        let slice = &text[i..];
-        let lower_prefix = slice.get(..7).map(str::to_ascii_lowercase);
-        if matches!(lower_prefix.as_deref(), Some("bearer ")) {
-            out.push_str(&slice[..7]);
-            let mut j = i + 7;
-            while j < bytes.len() && bytes[j] == b' ' {
-                out.push(' ');
-                j += 1;
-            }
-            let tok_start = j;
-            while j < bytes.len()
-                && (bytes[j].is_ascii_alphanumeric()
-                    || matches!(bytes[j], b'.' | b'-' | b'_' | b'+' | b'/' | b'='))
-            {
-                j += 1;
-            }
-            if j.saturating_sub(tok_start) >= 8 {
-                out.push_str("[redacted-token]");
-                count += 1;
-                i = j;
-                continue;
-            } else {
-                out.push_str(&text[tok_start..j]);
-                i = j;
-                continue;
-            }
-        }
-        let ch = slice.chars().next().unwrap_or('\0');
-        out.push(ch);
-        i += ch.len_utf8();
-    }
-    (out, count)
-}
-
-fn redact_prefixed_tokens(text: &str) -> (String, usize) {
-    let mut out = String::with_capacity(text.len());
-    let mut count = 0usize;
-    let mut i = 0usize;
-    while i < text.len() {
-        let slice = &text[i..];
-        let matched = match_secret_prefix(slice);
-        if let Some((len, placeholder)) = matched {
-            out.push_str(placeholder);
-            count += 1;
-            i += len;
-        } else {
-            let ch = slice.chars().next().unwrap_or('\0');
-            out.push(ch);
-            i += ch.len_utf8();
-        }
-    }
-    (out, count)
-}
-
-fn match_secret_prefix(slice: &str) -> Option<(usize, &'static str)> {
-    const RULES: &[(&str, usize, &str)] = &[
-        ("AKIA", 20, "[redacted-aws-key]"),
-        ("ghp_", 20, "[redacted-github-token]"),
-        ("gho_", 20, "[redacted-github-token]"),
-        ("github_pat_", 24, "[redacted-github-token]"),
-        ("xoxb-", 20, "[redacted-slack-token]"),
-        ("xoxp-", 20, "[redacted-slack-token]"),
-        ("sk-", 20, "[redacted-api-key]"),
-        ("oumcp_ac_", 30, "[redacted-mcp-token]"),
-        ("oumcp_at_", 30, "[redacted-mcp-token]"),
-        ("oumcp_rt_", 30, "[redacted-mcp-token]"),
-        ("oumcp_cs_", 30, "[redacted-mcp-token]"),
-        ("eyJ", 30, "[redacted-jwt]"),
-    ];
-    for &(prefix, min_len, placeholder) in RULES {
-        if slice.starts_with(prefix) {
-            let tok_len = slice
-                .bytes()
-                .take_while(|&b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
-                .count();
-            if tok_len >= min_len {
-                if prefix == "eyJ" && slice[..tok_len].matches('.').count() < 2 {
-                    continue;
-                }
-                return Some((tok_len, placeholder));
-            }
-        }
-    }
-    None
-}
-
-fn redact_kv_secrets(text: &str) -> (String, usize) {
-    const KEYS: &[&str] = &[
-        "password=",
-        "passwd=",
-        "secret=",
-        "api_key=",
-        "apikey=",
-        "access_token=",
-        "client_secret=",
-    ];
-    let mut out = String::with_capacity(text.len());
-    let lower = text.to_ascii_lowercase();
-    let mut i = 0usize;
-    let mut count = 0usize;
-    while i < text.len() {
-        let mut hit = None;
-        for &key in KEYS {
-            if lower[i..].starts_with(key) {
-                let boundary_ok = i == 0 || !text.as_bytes()[i - 1].is_ascii_alphanumeric();
-                if boundary_ok {
-                    hit = Some(key.len());
-                    break;
-                }
-            }
-        }
-        if let Some(klen) = hit {
-            out.push_str(&text[i..i + klen]);
-            let val_start = i + klen;
-            let val_end = text[val_start..]
-                .find(|c: char| {
-                    c.is_whitespace() || matches!(c, '&' | ';' | ',' | '"' | '\'' | ')')
-                })
-                .map_or(text.len(), |r| val_start + r);
-            if val_end > val_start && !text[val_start..val_end].starts_with("[redacted") {
-                out.push_str("[redacted-secret]");
-                count += 1;
-            } else {
-                out.push_str(&text[val_start..val_end]);
-            }
-            i = val_end;
-        } else {
-            let ch = text[i..].chars().next().unwrap_or('\0');
-            out.push(ch);
-            i += ch.len_utf8();
-        }
-    }
-    (out, count)
-}
-
-fn redact_ssn_and_cards(text: &str) -> (String, usize) {
-    let mut out = String::with_capacity(text.len());
-    let bytes = text.as_bytes();
-    let mut i = 0usize;
-    let mut count = 0usize;
-    while i < bytes.len() {
-        let boundary_ok = i == 0 || !bytes[i - 1].is_ascii_digit();
-        if boundary_ok && i + 11 <= bytes.len() {
-            let s = &bytes[i..i + 11];
-            let next_ok = i + 11 == bytes.len() || !bytes[i + 11].is_ascii_digit();
-            if next_ok
-                && s[0].is_ascii_digit()
-                && s[1].is_ascii_digit()
-                && s[2].is_ascii_digit()
-                && s[3] == b'-'
-                && s[4].is_ascii_digit()
-                && s[5].is_ascii_digit()
-                && s[6] == b'-'
-                && s[7].is_ascii_digit()
-                && s[8].is_ascii_digit()
-                && s[9].is_ascii_digit()
-                && s[10].is_ascii_digit()
-            {
-                out.push_str("[redacted-ssn]");
-                count += 1;
-                i += 11;
-                continue;
-            }
-        }
-        if boundary_ok && bytes[i].is_ascii_digit() {
-            let mut j = i;
-            let mut digits = Vec::new();
-            while j < bytes.len()
-                && (bytes[j].is_ascii_digit() || bytes[j] == b'-' || bytes[j] == b' ')
-            {
-                if bytes[j].is_ascii_digit() {
-                    digits.push(bytes[j] - b'0');
-                }
-                j += 1;
-                if digits.len() > 19 {
-                    break;
-                }
-            }
-            while j > i && !bytes[j - 1].is_ascii_digit() {
-                j -= 1;
-            }
-            if (13..=19).contains(&digits.len()) && luhn_valid(&digits) {
-                out.push_str("[redacted-card]");
-                count += 1;
-                i = j;
-                continue;
-            }
-        }
-        let ch = text[i..].chars().next().unwrap_or('\0');
-        out.push(ch);
-        i += ch.len_utf8();
-    }
-    (out, count)
-}
-
-fn luhn_valid(digits: &[u8]) -> bool {
-    let mut sum = 0u32;
-    let mut double = false;
-    for &d in digits.iter().rev() {
-        let mut v = u32::from(d);
-        if double {
-            v *= 2;
-            if v > 9 {
-                v -= 9;
-            }
-        }
-        sum += v;
-        double = !double;
-    }
-    sum.is_multiple_of(10)
-}
-
-fn redact_emails(text: &str) -> (String, usize) {
-    let mut out = String::with_capacity(text.len());
-    let mut count = 0usize;
-    let mut i = 0usize;
-    let bytes = text.as_bytes();
-    while i < bytes.len() {
-        if bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'_' | b'%' | b'+') {
-            let start = i;
-            let mut j = i;
-            while j < bytes.len()
-                && j - start < 64
-                && (bytes[j].is_ascii_alphanumeric()
-                    || matches!(bytes[j], b'.' | b'_' | b'%' | b'+' | b'-'))
-            {
-                j += 1;
-            }
-            if j < bytes.len() && bytes[j] == b'@' {
-                let dom_start = j + 1;
-                let mut k = dom_start;
-                while k < bytes.len()
-                    && k - dom_start < 253
-                    && (bytes[k].is_ascii_alphanumeric() || matches!(bytes[k], b'.' | b'-'))
-                {
-                    k += 1;
-                }
-                while k > dom_start && bytes[k - 1] == b'.' {
-                    k -= 1;
-                }
-                let domain = &text[dom_start..k];
-                if let Some((_, tld)) = domain.rsplit_once('.') {
-                    if tld.len() >= 2 && tld.bytes().all(|b| b.is_ascii_alphabetic()) {
-                        out.push_str("[redacted-email]");
-                        count += 1;
-                        i = k;
-                        continue;
-                    }
-                }
-            }
-        }
-        let ch = text[i..].chars().next().unwrap_or('\0');
-        out.push(ch);
-        i += ch.len_utf8();
-    }
-    (out, count)
-}
-
-fn redact_public_ips(text: &str) -> (String, usize) {
-    let mut out = String::with_capacity(text.len());
-    let mut count = 0usize;
-    let bytes = text.as_bytes();
-    let mut i = 0usize;
-    while i < bytes.len() {
-        let boundary_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
-        if boundary_ok && bytes[i].is_ascii_digit() {
-            let mut j = i;
-            while j < bytes.len() && (bytes[j].is_ascii_digit() || bytes[j] == b'.') {
-                j += 1;
-            }
-            let cand = &text[i..j];
-            let next_ok = j == bytes.len() || !bytes[j].is_ascii_alphanumeric();
-            if next_ok && cand.matches('.').count() == 3 {
-                if let Ok(ip) = cand.parse::<std::net::Ipv4Addr>() {
-                    if classify_ip(IpAddr::V4(ip)) == AddressTier::Public {
-                        out.push_str("[redacted-ip]");
-                        count += 1;
-                        i = j;
-                        continue;
-                    }
-                }
-            }
-        }
-        let ch = text[i..].chars().next().unwrap_or('\0');
-        out.push(ch);
-        i += ch.len_utf8();
-    }
-    (out, count)
-}
 
 /// Sanitizes untrusted telemetry/user/webhook text onto a single redacted, length-bounded line.
 ///
@@ -1774,20 +1555,29 @@ fn fit_to_length(text: &str, max_length: usize) -> String {
     const NOTE_STARTS: [&str; 3] = ["[image omitted", "[file omitted", "[encoded data omitted"];
     const MAX_NOTE_LENGTH: usize = 64 + 48;
     const WORD_END_SEARCH_LENGTH: usize = 64;
-    let is_space = |c: char| matches!(c, ' ' | '\t' | '\n' | '\r');
-    let chars: Vec<char> = text.chars().collect();
-    if chars.len() <= max_length {
+    // Counted as JavaScript counts a string: in UTF-16 code units.
+    let is_space = |unit: u16| matches!(unit, 0x20 | 0x09 | 0x0a | 0x0d);
+    let units: Vec<u16> = text.encode_utf16().collect();
+    if units.len() <= max_length {
         return text.to_string();
     }
     let mut cut = max_length;
-    if let Some(note_start) = chars[..cut].iter().rposition(|&c| c == '[') {
-        let rest: String = chars[note_start..].iter().collect();
+    // A pair of UTF-16 code units is one character: never keep half of it.
+    if cut > 0 && (0xd800..0xdc00).contains(&units[cut - 1]) {
+        cut -= 1;
+    }
+    if let Some(note_start) = units[..cut].iter().rposition(|&unit| unit == 0x5b) {
+        let rest = &units[note_start..];
         let closes_after_cut = rest
-            .find(']')
-            .is_some_and(|close| note_start + rest[..close].chars().count() >= cut);
+            .iter()
+            .position(|&unit| unit == 0x5d)
+            .is_some_and(|close| note_start + close >= cut);
         if cut - note_start < MAX_NOTE_LENGTH
             && closes_after_cut
-            && NOTE_STARTS.iter().any(|start| rest.starts_with(start))
+            && NOTE_STARTS.iter().any(|start| {
+                let start: Vec<u16> = start.encode_utf16().collect();
+                rest.starts_with(&start)
+            })
         {
             cut = note_start;
         }
@@ -1795,16 +1585,16 @@ fn fit_to_length(text: &str, max_length: usize) -> String {
     if let Some(word_end) = (1..=cut)
         .rev()
         .take(WORD_END_SEARCH_LENGTH)
-        .find(|&index| is_space(chars[index]))
+        .find(|&index| is_space(units[index]))
     {
         cut = word_end;
     }
-    let kept = chars[..cut]
+    let kept = units[..cut]
         .iter()
-        .rposition(|&c| !is_space(c))
+        .rposition(|&unit| !is_space(unit))
         .map_or(0, |last| last + 1);
-    let omitted = chars.len() - kept;
-    let kept_text: String = chars[..kept].iter().collect();
+    let omitted = units.len() - kept;
+    let kept_text = String::from_utf16_lossy(&units[..kept]);
     format!(
         "{kept_text}… [{} more characters omitted]",
         en_us_count(omitted)

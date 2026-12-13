@@ -1,8 +1,8 @@
-//! AgenticStepRunner's paths: limits, provider errors, the loop detector,
-//! tool dispatch and the structured-output repair loop. The runner is a
-//! loose port of packages/Common/Server/Utils/AI/AgenticStepRunner.ts (its
-//! messages are its own), so these pin what each path decides: whether the
-//! step succeeds, what it counts, and which tool source answered.
+//! AgenticStepRunner's paths, as Node's AgenticStepRunner.run takes them
+//! (packages/Common/Server/Utils/AI/AgenticStepRunner.ts): the single call of
+//! a step without tools, the bounded tool loop and its wrap-up turn, answers
+//! continued past the output length limit, cancellation, tool dispatch and
+//! refusals in Node's words, redaction, and the structured-output repair loop.
 
 use async_trait::async_trait;
 use ou_ai::*;
@@ -36,10 +36,14 @@ impl LlmCompletionBackend for Script {
 }
 
 fn answer(content: &str) -> Result<LLMCompletionResponse, LlmError> {
+    stopped_at(content, StopReason::Stop)
+}
+
+fn stopped_at(content: &str, stop: StopReason) -> Result<LLMCompletionResponse, LlmError> {
     Ok(LLMCompletionResponse {
         content: content.to_string(),
         tool_calls: None,
-        stop_reason: Some(StopReason::Stop),
+        stop_reason: Some(stop),
         usage: Some(LLMUsage {
             prompt_tokens: 10,
             completion_tokens: 5,
@@ -57,17 +61,27 @@ fn calling(
     arguments: Value,
     parse_error: Option<&str>,
 ) -> Result<LLMCompletionResponse, LlmError> {
+    calling_all(&[(name, arguments, parse_error)])
+}
+
+fn calling_all(calls: &[(&str, Value, Option<&str>)]) -> Result<LLMCompletionResponse, LlmError> {
     Ok(LLMCompletionResponse {
         content: String::new(),
-        tool_calls: Some(vec![LLMToolCall {
-            id: "call-1".to_string(),
-            name: name.to_string(),
-            arguments: match arguments {
-                Value::Object(map) => map,
-                _ => Map::new(),
-            },
-            arguments_parse_error: parse_error.map(ToString::to_string),
-        }]),
+        tool_calls: Some(
+            calls
+                .iter()
+                .enumerate()
+                .map(|(index, (name, arguments, parse_error))| LLMToolCall {
+                    id: format!("call-{}", index + 1),
+                    name: name.to_string(),
+                    arguments: match arguments {
+                        Value::Object(map) => map.clone(),
+                        _ => Map::new(),
+                    },
+                    arguments_parse_error: parse_error.map(ToString::to_string),
+                })
+                .collect(),
+        ),
         stop_reason: Some(StopReason::ToolUse),
         usage: None,
         model_name: None,
@@ -110,300 +124,1073 @@ fn runner(
     (runner, script)
 }
 
-#[tokio::test]
-async fn a_step_without_a_schema_answers_or_stops() -> TestResult {
-    // A schema that is no object is refused before the model is asked.
-    let (run, script) = runner(vec![]);
-    let mut request = step();
-    request.output_schema = Some(json!("not a schema"));
-    let result = run.run(&request).await;
-    assert!(!result.success && result.error_message.is_some());
-    assert_eq!(result.llm_call_count, 0);
-    assert!(script.asked.lock().is_empty());
-    assert!(format!("{run:?}").contains("has_external_mcp: false"));
-
-    // A plain answer, within the caller's own run limits.
-    let (run, _) = runner(vec![answer("All quiet.")]);
-    let mut request = step();
-    request.run_limits = Some(AIAgentRunLimits {
-        max_wall_clock_ms: 60_000,
-        max_model_calls: Some(5),
-        max_tool_calls: Some(5),
-        max_total_tokens: None,
-    });
-    let result = run.run(&request).await;
-    assert!(result.success);
-    assert_eq!(
-        (result.content.as_str(), result.total_tokens),
-        ("All quiet.", 15)
-    );
-
-    // Out of model calls before an answer: stopped, not a success.
-    let (run, _) = runner(vec![
-        calling("search_logs", json!({}), None),
-        calling("search_logs", json!({"q": 2}), None),
-    ]);
-    let mut request = step();
-    request.enable_observability_toolbox = true;
-    request.max_steps = Some(1);
-    let result = run.run(&request).await;
-    assert!(!result.success);
-    assert_eq!(result.stop_reason, Some(AIRunStopReason::ModelCallLimit));
-    assert_eq!(
-        result.error_message.as_deref(),
-        Some("stopped due to ModelCallLimit")
-    );
-
-    // The provider failing ends the step with its error.
-    let (run, _) = runner(vec![Err(LlmError::Transport("reset".to_string()))]);
-    let result = run.run(&step()).await;
-    assert!(!result.success);
-    assert_eq!(
-        result.error_message.as_deref(),
-        Some("LLM provider transport error: reset")
-    );
-    Ok(())
+fn with_usage(
+    reply: Result<LLMCompletionResponse, LlmError>,
+    total_tokens: u64,
+) -> Result<LLMCompletionResponse, LlmError> {
+    reply.map(|response| LLMCompletionResponse {
+        usage: Some(LLMUsage {
+            prompt_tokens: total_tokens,
+            completion_tokens: 0,
+            total_tokens,
+            cached_input_tokens: None,
+            cache_creation_tokens: None,
+        }),
+        ..response
+    })
 }
 
-#[tokio::test]
-async fn the_loop_detector_nudges_then_stops_a_step_going_nowhere() -> TestResult {
-    let same = || calling("search_logs", json!({"q": "x"}), None);
-    let (run, script) = runner(vec![same(), same(), same(), same(), same(), same(), same()]);
-    let mut request = step();
-    request.enable_observability_toolbox = true;
-    request.max_steps = Some(20);
-    let result = run.run(&request).await;
-    assert_eq!(result.stop_reason, Some(AIRunStopReason::Loop));
-    assert!(result.content.contains("5 rounds"), "{}", result.content);
-    // The nudge went to the model after the third round without progress.
-    let asked = script.asked.lock();
-    let nudged = asked.iter().any(|req| {
-        req.messages
-            .iter()
-            .any(|m| m.role == MessageRole::User && m.content.contains("3 rounds"))
-    });
-    assert!(nudged);
-    Ok(())
+fn toolbox_step() -> AgenticStepRunRequest {
+    AgenticStepRunRequest {
+        enable_observability_toolbox: true,
+        allowed_toolbox_tool_names: Some(vec!["search_logs".to_string()]),
+        ..step()
+    }
 }
 
-#[tokio::test]
-async fn tools_are_dispatched_to_their_source_or_refused() -> TestResult {
-    let (run, _) = runner(vec![
-        calling(
-            "query_logs",
-            json!({}),
-            Some("Tool arguments were malformed JSON and could not be parsed."),
-        ),
-        calling(
-            READ_TOOL_OUTPUT_TOOL_NAME,
-            json!({"outputId": "out-9"}),
-            None,
-        ),
-        calling("ext_lookup", json!({}), None),
-        calling("delete_everything", json!({}), None),
-        answer("Done."),
-    ]);
-    let mut request = step();
-    request.redact_tool_outputs = false;
-    request.extra_tools = vec![ExternalReadOnlyMcpTool {
-        definition: LLMToolDefinition {
-            name: "ext_lookup".to_string(),
-            description: "Look up".to_string(),
-            input_schema: json!({"type": "object"}),
-        },
-        server_label: "cmdb".to_string(),
-        is_read_only: true,
-    }];
-    let result = run.run(&request).await;
-    assert!(result.success);
-    let sources: Vec<(AgenticToolSource, bool)> = result
-        .tool_executions
-        .iter()
-        .map(|e| (e.source, e.success))
-        .collect();
-    assert_eq!(
-        sources,
-        vec![
-            (AgenticToolSource::Blocked, false),
-            (AgenticToolSource::OutputPager, false),
-            // No external executor attached: the call fails, it is not run.
-            (AgenticToolSource::ExtraTool, false),
-            (AgenticToolSource::Blocked, false),
-        ]
-    );
-    assert_eq!(
-        result.tool_executions[2].error_message.as_deref(),
-        Some("External MCP executor is not configured.")
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn structured_output_is_repaired_or_refused() -> TestResult {
-    let schema = json!({"type": "object", "properties": {"severity": {"type": "string"}}, "required": ["severity"]});
-
-    // No JSON and no repairs allowed: refused.
-    let (run, _) = runner(vec![answer("no json here")]);
-    let mut request = step();
-    request.output_schema = Some(schema.clone());
-    request.max_schema_repair_attempts = Some(0);
-    let result = run.run(&request).await;
-    assert!(!result.success);
-    assert_eq!(
-        result.error_message.as_deref(),
-        Some("AI response did not contain valid JSON matching the output schema.")
-    );
-
-    // JSON that fails the schema, no repairs allowed: refused with errors.
-    let (run, _) = runner(vec![answer(r#"{"other": 1}"#)]);
-    let result = run.run(&request).await;
-    assert_eq!(
-        result.error_message.as_deref(),
-        Some("AI structured output failed JSON Schema validation: $.severity: required property is missing")
-    );
-    assert!(!result.validation_errors.is_empty());
-
-    // A repair that fails at the provider ends the step.
-    let (run, _) = runner(vec![
-        answer("no json"),
-        Err(LlmError::Transport("reset".to_string())),
-    ]);
-    request.max_schema_repair_attempts = Some(1);
-    let result = run.run(&request).await;
-    assert!(result
-        .error_message
-        .as_deref()
-        .is_some_and(|m| m.starts_with("schema repair call failed")));
-
-    // A repair that answers in shape succeeds.
-    let (run, _) = runner(vec![
-        answer(r#"{"other": 1}"#),
-        answer(r#"{"severity": "high"}"#),
-    ]);
-    let result = run.run(&request).await;
-    assert!(result.success);
-    assert_eq!(result.structured_output, Some(json!({"severity": "high"})));
-    assert_eq!(result.schema_repair_attempts, 1);
-    // The answer is the value, indented as JSON.stringify(value, null, 2).
-    assert_eq!(result.content, "{\n  \"severity\": \"high\"\n}");
-    assert_eq!(
-        result.structured_output_raw.as_deref(),
-        Some(result.content.as_str())
-    );
-
-    // A blank answer is not sent back to the model with the repair turn.
-    let (run, script) = runner(vec![answer(" "), answer(r#"{"severity": "low"}"#)]);
-    let result = run.run(&request).await;
-    assert!(result.success);
-    let repair_turns = script.asked.lock()[1].messages.clone();
-    assert!(!repair_turns
-        .iter()
-        .any(|m| m.role == MessageRole::Assistant));
-    assert!(repair_turns.iter().any(|m| m
-        .content
-        .starts_with("Your previous response could not be accepted as valid structured JSON: AI response was empty")));
-
-    // No repair once the run's tokens are spent.
-    let (run, script) = runner(vec![answer("no json"), answer(r#"{"severity": "low"}"#)]);
-    request.run_limits = Some(AIAgentRunLimits {
-        max_wall_clock_ms: 60_000,
-        max_model_calls: None,
-        max_tool_calls: None,
-        max_total_tokens: Some(15),
-    });
-    let result = run.run(&request).await;
-    assert!(!result.success);
-    assert_eq!(
-        (result.schema_repair_attempts, result.llm_call_count),
-        (0, 1)
-    );
-    assert_eq!(result.content, "no json");
-    assert_eq!(script.asked.lock().len(), 1);
-    Ok(())
-}
-
-/// An external read-only tool that answers.
+/// Cancelled once it has been asked `after` times; failing when `fails`.
 #[derive(Debug)]
-struct Cmdb;
+struct CancelAfter {
+    after: Mutex<u32>,
+    fails: bool,
+}
 
 #[async_trait]
-impl ExternalMcpToolExecutor for Cmdb {
+impl CancellationProbe for CancelAfter {
+    async fn is_cancelled(&self) -> Result<bool, String> {
+        if self.fails {
+            return Err("the store is down".to_string());
+        }
+        let mut after = self.after.lock();
+        if *after == 0 {
+            return Ok(true);
+        }
+        *after -= 1;
+        Ok(false)
+    }
+}
+
+fn cancel_after(after: u32) -> Option<Arc<dyn CancellationProbe>> {
+    Some(Arc::new(CancelAfter {
+        after: Mutex::new(after),
+        fails: false,
+    }))
+}
+
+/// A model that takes 400 ms to give the script's reply.
+#[derive(Debug)]
+struct Slow(Arc<Script>);
+
+#[async_trait]
+impl LlmCompletionBackend for Slow {
+    async fn complete(
+        &self,
+        request: &LLMCompletionRequest,
+    ) -> Result<LLMCompletionResponse, LlmError> {
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        self.0.complete(request).await
+    }
+}
+
+/// External tools that answer, throw, fail or are cancelled by their name.
+#[derive(Debug)]
+struct Externals;
+
+#[async_trait]
+impl ExternalMcpToolExecutor for Externals {
     async fn execute_external_tool(
         &self,
         tool: &ExternalReadOnlyMcpTool,
         _arguments: &Map<String, Value>,
-    ) -> ToolExecutionOutcome {
-        ToolExecutionOutcome {
-            success: true,
-            text: format!("{} owner: team-a", tool.definition.name),
-            row_count: Some(1),
-            error_message: None,
+        _run_deadline_at_ms: i64,
+    ) -> Result<ToolExecutionOutcome, ToolCallInterruption> {
+        let outcome = |success, text: &str, error_message: Option<&str>| ToolExecutionOutcome {
+            success,
+            text: text.to_string(),
+            row_count: Some(2),
+            error_message: error_message.map(ToString::to_string),
+        };
+        match tool.definition.name.as_str() {
+            "ext_throws" => Err(ToolCallInterruption::Failed(
+                "refused with password=hunter22".to_string(),
+            )),
+            "ext_cancelled" => Err(ToolCallInterruption::Cancelled),
+            "ext_fails" => Ok(outcome(false, "denied: password=hunter22", None)),
+            "ext_fails_saying" => Ok(outcome(false, "denied", Some("bad token=abcd1234efgh"))),
+            "ext_fails_blank" => Ok(outcome(false, "denied: password=hunter22", Some(""))),
+            _ => Ok(outcome(true, "ext ok password=hunter22", None)),
         }
     }
 }
 
-#[tokio::test]
-async fn long_tool_output_is_paged_and_read_back() -> TestResult {
-    let (run, script) = runner(vec![
-        calling("search_logs", json!({}), None),
-        calling(
-            READ_TOOL_OUTPUT_TOOL_NAME,
-            json!({"outputId": "out-1", "offset": 10}),
-            None,
-        ),
-        calling("ext_lookup", json!({}), None),
-        answer("Done."),
-    ]);
-    let run = run.with_external_mcp(Arc::new(Cmdb));
-    let mut request = step();
-    request.enable_observability_toolbox = true;
-    request.tool_output_page_chars = 10;
-    request.extra_tools = vec![ExternalReadOnlyMcpTool {
+/// A toolbox whose tools throw.
+#[derive(Debug)]
+struct Throwing;
+
+#[async_trait]
+impl ObservabilityToolExecutor for Throwing {
+    async fn execute_observability_tool(
+        &self,
+        _project_id: &str,
+        _tool_name: &str,
+        _arguments: &Map<String, Value>,
+    ) -> Result<ToolExecutionOutcome, String> {
+        Err("connection refused, password=hunter22".to_string())
+    }
+}
+
+fn extra(name: &str, is_read_only: bool) -> ExternalReadOnlyMcpTool {
+    ExternalReadOnlyMcpTool {
         definition: LLMToolDefinition {
-            name: "ext_lookup".to_string(),
-            description: "Look up".to_string(),
+            name: name.to_string(),
+            description: format!("{name} tool"),
             input_schema: json!({"type": "object"}),
         },
-        server_label: "cmdb".to_string(),
-        is_read_only: true,
-    }];
-    let result = run.run(&request).await;
+        is_read_only,
+        server_label: "ext".to_string(),
+    }
+}
+
+fn last_message(request: &LLMCompletionRequest) -> String {
+    request
+        .messages
+        .last()
+        .map(|message| message.content.clone())
+        .unwrap_or_default()
+}
+
+fn credentials_redacted(text: &str) -> String {
+    ToolResultSerializer::redact_with_options(
+        text,
+        RedactionOptions {
+            keep_security_observables: true,
+        },
+    )
+    .text
+}
+
+#[tokio::test]
+async fn a_step_without_tools_makes_one_call_and_redacts_its_answer() -> TestResult {
+    let said = "Restarted it; password=hunter22 came from 8.8.8.8.";
+    let (run, script) = runner(vec![answer(said)]);
+    let mut request = step();
+    request.request_timeout_in_ms = Some(5_000);
+    request.request_retries = Some(1);
+    let result = run.run(&request).await?;
     assert!(result.success);
-    let sources: Vec<(AgenticToolSource, bool)> = result
-        .tool_executions
-        .iter()
-        .map(|e| (e.source, e.success))
-        .collect();
-    assert_eq!(
-        sources,
-        vec![
-            (AgenticToolSource::ObservabilityToolbox, true),
-            (AgenticToolSource::OutputPager, true),
-            (AgenticToolSource::ExtraTool, true),
-        ]
-    );
-    // The pager's tool is offered once an output was stored, not before.
-    let asked = script.asked.lock();
-    let offers = |i: usize| {
-        asked[i]
-            .tools
-            .iter()
-            .flatten()
-            .any(|t| t.name == READ_TOOL_OUTPUT_TOOL_NAME)
-    };
-    assert!(!offers(0) && offers(1) && offers(2));
+    assert_eq!(result.content, credentials_redacted(said));
+    assert!(result.content.contains("8.8.8.8") && !result.content.contains("hunter22"));
+    assert_eq!(result.redaction_count, 1);
+    assert_eq!((result.llm_call_count, result.total_tokens), (1, 15));
+    let asked = script.asked.lock().clone();
+    assert_eq!(asked.len(), 1);
+    assert!(asked[0].tools.is_none());
+    assert_eq!(asked[0].request_timeout_in_ms, Some(5_000));
+    assert_eq!(asked[0].request_retries, Some(1));
+
+    // Kept as said when asked to; a timeout held within the step's own time limit.
+    let (run, script) = runner(vec![answer(said)]);
+    request.redact_output_secrets = false;
+    request.request_timeout_in_ms = None;
+    request.max_wall_clock_ms = Some(60_000);
+    let result = run.run(&request).await?;
+    assert_eq!((result.content.as_str(), result.redaction_count), (said, 0));
+    let timeout = script.asked.lock()[0].request_timeout_in_ms.unwrap_or(0);
+    assert!((58_000..=60_000).contains(&timeout), "{timeout}");
+
+    // A deadline already passed sends no timeout at all.
+    let (run, script) = runner(vec![answer("")]);
+    request.deadline_at_ms = Some(0);
+    let result = run.run(&request).await?;
+    assert!(result.success);
+    assert_eq!(script.asked.lock()[0].request_timeout_in_ms, None);
+
+    // A model call that fails is the step's error.
+    let (run, _) = runner(vec![Err(LlmError::Transport("down".to_string()))]);
+    assert!(run.run(&step()).await.is_err());
     Ok(())
 }
 
 #[tokio::test]
-async fn a_repair_without_usage_counts_no_tokens() -> TestResult {
-    let mut repaired = answer(r#"{"severity": "high"}"#)?;
-    repaired.usage = None;
-    let (run, _) = runner(vec![answer("no json"), Ok(repaired)]);
+async fn a_cancelled_step_stops_where_node_checks() -> TestResult {
+    // Before the single call, in the words asked for or Node's own.
+    let (run, script) = runner(vec![answer("never")]);
     let mut request = step();
-    request.output_schema = Some(json!({"type": "object", "required": ["severity"]}));
-    let result = run.run(&request).await;
+    request.is_cancelled = cancel_after(0);
+    let result = run.run(&request).await?;
+    assert!(result.cancelled && !result.success);
+    assert_eq!(
+        result.error_message.as_deref(),
+        Some("Execution was cancelled.")
+    );
+    assert!(script.asked.lock().is_empty());
+    request.cancelled_message = Some("The runbook was stopped.".to_string());
+    let result = run.run(&request).await?;
+    assert_eq!(
+        result.error_message.as_deref(),
+        Some("The runbook was stopped.")
+    );
+    request.cancelled_message = Some(String::new());
+    let result = run.run(&request).await?;
+    assert_eq!(
+        result.error_message.as_deref(),
+        Some("Execution was cancelled.")
+    );
+
+    // A probe that fails is no cancellation.
+    let (run, _) = runner(vec![answer("done")]);
+    request.is_cancelled = Some(Arc::new(CancelAfter {
+        after: Mutex::new(0),
+        fails: true,
+    }));
+    assert!(run.run(&request).await?.success);
+
+    // At the top of the loop, before a tool call, and before a repair.
+    let search = || calling("search_logs", json!({"q": "x"}), None);
+    for (after, calls) in [(0, 0), (1, 1)] {
+        let (run, script) = runner(vec![search(), answer("done")]);
+        let mut request = toolbox_step();
+        request.is_cancelled = cancel_after(after);
+        let result = run.run(&request).await?;
+        assert!(result.cancelled, "{after}");
+        assert_eq!(script.asked.lock().len(), calls);
+        assert_eq!(
+            (result.llm_call_count, result.tool_call_count),
+            (calls as u64, 0)
+        );
+    }
+    let (run, script) = runner(vec![answer("not json")]);
+    let mut request = step();
+    request.output_schema = Some(json!({"type": "object"}));
+    request.is_cancelled = cancel_after(1);
+    let result = run.run(&request).await?;
+    assert!(result.cancelled);
+    assert_eq!(script.asked.lock().len(), 1);
+
+    // An external tool cancelled while it ran.
+    let (run, _) = runner(vec![calling("ext_cancelled", json!({}), None)]);
+    let run = run.with_external_mcp(Arc::new(Externals));
+    let mut request = step();
+    request.extra_tools = vec![extra("ext_cancelled", true)];
+    let result = run.run(&request).await?;
+    assert!(result.cancelled);
+    assert_eq!(result.tool_call_count, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_step_near_a_limit_is_told_to_wrap_up_in_node_words() -> TestResult {
+    let search = || calling("search_logs", json!({"q": "x"}), None);
+
+    // The last model call it may make: no tools, and told so.
+    let (run, script) = runner(vec![search(), answer("found it")]);
+    let mut request = toolbox_step();
+    request.max_steps = Some(2);
+    let result = run.run(&request).await?;
     assert!(result.success);
-    assert_eq!((result.total_tokens, result.llm_call_count), (15, 2));
+    assert_eq!(result.content, "found it");
+    assert_eq!(result.stop_reason, Some(AIRunStopReason::ModelCalls));
+    let limits = AIAgentRunLimits {
+        max_llm_calls: Some(2),
+        ..AIAgentRunLimits::default()
+    };
+    assert_eq!(
+        result.stop_note.as_deref(),
+        Some(limits.stop_note(AIRunStopReason::ModelCalls, None).as_str())
+    );
+    assert_eq!(
+        result.stop_note_text,
+        Some(limits.stop_note_text(AIRunStopReason::ModelCalls))
+    );
+    {
+        let asked = script.asked.lock();
+        assert!(asked[0].tools.is_some() && asked[1].tools.is_none());
+        assert_eq!(
+            last_message(&asked[1]),
+            limits.wrap_up_instruction(AIRunStopReason::ModelCalls)
+        );
+    }
+
+    // A step of one call answers in it, told of no limit.
+    let (run, script) = runner(vec![answer("at once")]);
+    request.max_steps = Some(1);
+    let result = run.run(&request).await?;
+    assert_eq!(
+        (result.content.as_str(), result.stop_reason),
+        ("at once", None)
+    );
+    assert_eq!(last_message(&script.asked.lock()[0]), "Summarise.");
+    assert!(script.asked.lock()[0].tools.is_none());
+
+    // The project's own token limit, one call away: its note links its setting.
+    let (run, script) = runner(vec![with_usage(search(), 15), answer("tokens")]);
+    let mut request = toolbox_step();
+    request.run_limits = Some(AIAgentRunLimits {
+        max_tokens: Some(20),
+        ..AIAgentRunLimits::default()
+    });
+    request.limits_settings_url = Some("https://oneuptime.example/limits".to_string());
+    let result = run.run(&request).await?;
+    assert_eq!(result.stop_reason, Some(AIRunStopReason::Tokens));
+    assert!(result
+        .stop_note
+        .as_deref()
+        .is_some_and(|note| note.ends_with("(https://oneuptime.example/limits)._")));
+    assert_eq!(script.asked.lock().len(), 2);
+
+    // Reached: no call may answer, and an empty answer is the stop.
+    let (run, script) = runner(vec![with_usage(search(), 25), answer("never")]);
+    request.limits_settings_url = None;
+    let result = run.run(&request).await?;
+    assert!(!result.success);
+    assert_eq!(result.stop_reason, Some(AIRunStopReason::Tokens));
+    assert_eq!(result.error_message, result.stop_note_text);
+    assert_eq!(script.asked.lock().len(), 1);
+
+    // Tool calls past the cap are skipped in Node's words, then the run wraps up.
+    let two = || {
+        calling_all(&[
+            ("search_logs", json!({"q": "a"}), None),
+            ("search_logs", json!({"q": "b"}), None),
+        ])
+    };
+    let (run, script) = runner(vec![two(), answer("enough")]);
+    let mut request = toolbox_step();
+    request.max_tool_calls = Some(1);
+    let result = run.run(&request).await?;
+    assert_eq!(result.stop_reason, Some(AIRunStopReason::ToolCalls));
+    assert_eq!(result.tool_call_count, 1);
+    let limits = AIAgentRunLimits {
+        max_tool_calls: Some(1),
+        ..AIAgentRunLimits::default()
+    };
+    {
+        let asked = script.asked.lock();
+        let skipped = asked[1]
+            .messages
+            .iter()
+            .find(|message| message.tool_call_id.as_deref() == Some("call-2"))
+            .map(|message| message.content.clone());
+        assert_eq!(
+            skipped,
+            Some(limits.skipped_tool_call_text(AIRunStopReason::ToolCalls))
+        );
+        assert_eq!(
+            last_message(&asked[1]),
+            limits.wrap_up_instruction(AIRunStopReason::ToolCalls)
+        );
+    }
+
+    // Out of time before it began: no call, and the stop is the answer.
+    let (run, script) = runner(vec![answer("never")]);
+    let mut request = toolbox_step();
+    request.deadline_at_ms = Some(chrono::Utc::now().timestamp_millis() + 500);
+    let result = run.run(&request).await?;
+    assert_eq!(result.stop_reason, Some(AIRunStopReason::TimeLimit));
+    assert!(!result.success && script.asked.lock().is_empty());
+    assert_eq!(
+        result.error_message.as_deref(),
+        Some(
+            "This run stopped at the default time limit of 1 minute per run. Change it in Project Settings → AI → AI Features → More settings → Limits per run."
+        )
+    );
+    // The project's own time limit was the one reached.
+    request.deadline_at_ms = None;
+    request.run_limits = Some(AIAgentRunLimits {
+        max_wall_clock_ms: 500,
+        time_limit_source: AIRunTimeLimitSource::Project,
+        ..AIAgentRunLimits::default()
+    });
+    request.limits_settings_url = Some("https://oneuptime.example/limits".to_string());
+    request.max_wall_clock_ms = Some(60_000);
+    let result = run.run(&request).await?;
+    assert!(result
+        .stop_note
+        .as_deref()
+        .is_some_and(|note| note.contains("[Project Settings")));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_step_going_in_circles_is_nudged_then_wraps_up() -> TestResult {
+    let same = || calling("search_logs", json!({"q": "x"}), None);
+    let (run, script) = runner(vec![
+        same(),
+        same(),
+        same(),
+        same(),
+        same(),
+        same(),
+        answer("as far as I got"),
+    ]);
+    let mut request = toolbox_step();
+    request.max_steps = Some(20);
+    let result = run.run(&request).await?;
+    assert!(result.success);
+    assert_eq!(result.content, "as far as I got");
+    assert_eq!(result.stop_reason, Some(AIRunStopReason::Loop));
+    assert_eq!(
+        result.stop_note.as_deref(),
+        Some("_This run stopped early: it kept repeating calls that showed it nothing new._")
+    );
+    let asked = script.asked.lock();
+    assert_eq!(asked.len(), 7);
+    // Nudged after three rounds that showed it nothing new, told to wrap up after five.
+    assert!(last_message(&asked[4]).contains("3 rounds"));
+    assert_eq!(
+        last_message(&asked[6]),
+        AIAgentRunLimits::default().wrap_up_instruction(AIRunStopReason::Loop)
+    );
+    assert!(asked[5].tools.is_some() && asked[6].tools.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_answer_cut_off_at_the_length_limit_is_continued() -> TestResult {
+    let (run, script) = runner(vec![
+        stopped_at(
+            "The pool ran dry after the deploy at 10:42 UTC",
+            StopReason::Length,
+        ),
+        stopped_at(
+            "after the deploy at 10:42 UTC, so roll back.",
+            StopReason::Stop,
+        ),
+    ]);
+    let result = run.run(&toolbox_step()).await?;
+    assert_eq!(
+        result.content,
+        "The pool ran dry after the deploy at 10:42 UTC, so roll back."
+    );
+    {
+        let asked = script.asked.lock();
+        assert_eq!(last_message(&asked[1]), CONTINUE_ANSWER_INSTRUCTION);
+        assert!(asked[1].tools.is_none());
+    }
+
+    // A tool call cut off at the limit is an answer too; at most four continuations.
+    let cut_call = calling("search_logs", json!({}), None).map(|response| LLMCompletionResponse {
+        content: "a".to_string(),
+        stop_reason: Some(StopReason::Length),
+        ..response
+    });
+    let cut = || stopped_at("b", StopReason::Length);
+    let (run, script) = runner(vec![cut_call, cut(), cut(), cut(), cut(), cut()]);
+    let result = run.run(&toolbox_step()).await?;
+    assert_eq!(result.content, "abbbb");
+    assert_eq!(script.asked.lock().len(), 5);
+    assert_eq!(result.tool_call_count, 0);
+
+    // A continuation stops at a cap no call may pass, or when too little time is left.
+    let (run, _) = runner(vec![with_usage(cut(), 30), cut()]);
+    let mut request = toolbox_step();
+    request.max_total_tokens = Some(20);
+    let result = run.run(&request).await?;
+    assert_eq!(result.stop_reason, Some(AIRunStopReason::Tokens));
+    assert_eq!(result.content, "b");
+    let script = Arc::new(Script::default());
+    script.replies.lock().extend([cut(), cut()]);
+    let run = AgenticStepRunner::new(
+        Arc::new(Slow(Arc::clone(&script))) as Arc<dyn LlmCompletionBackend>,
+        Arc::new(InMemoryObservabilityExecutor::with_defaults()),
+    );
+    let mut request = toolbox_step();
+    request.request_timeout_in_ms = Some(30_000);
+    request.deadline_at_ms = Some(chrono::Utc::now().timestamp_millis() + 1_300);
+    let result = run.run(&request).await?;
+    assert_eq!(result.stop_reason, Some(AIRunStopReason::TimeLimit));
+    assert_eq!(script.asked.lock().len(), 1);
+    // Without a call timeout of its own, the continuation is made.
+    let (run, script) = runner(vec![cut(), answer("!")]);
+    request.request_timeout_in_ms = None;
+    request.deadline_at_ms = Some(chrono::Utc::now().timestamp_millis() + 1_500);
+    let result = run.run(&request).await?;
+    assert_eq!((result.content.as_str(), result.stop_reason), ("b!", None));
+    assert_eq!(script.asked.lock().len(), 2);
+
+    // A continuation that starts inside reasoning drops the parts before it without any.
+    let reasoning = |started_inside_reasoning| {
+        Some(LLMReplyReasoning {
+            started_inside_reasoning,
+            text: "thinking".to_string(),
+            ended_inside_reasoning: false,
+        })
+    };
+    let parts = [
+        AnswerPart {
+            content: "draft".to_string(),
+            reasoning: reasoning(false),
+        },
+        AnswerPart {
+            content: " leaked".to_string(),
+            reasoning: None,
+        },
+        AnswerPart {
+            content: " final".to_string(),
+            reasoning: reasoning(true),
+        },
+    ];
+    assert_eq!(join_answer_parts(&parts), "draft final");
+    assert_eq!(join_answer_continuation("", "x"), "x");
+    assert_eq!(join_answer_continuation("x", ""), "x");
+    // An overlap shorter than 12 code units is no restart.
+    assert_eq!(
+        join_answer_continuation("abc defghij", "defghij k"),
+        "abc defghijdefghij k"
+    );
+    assert_eq!(
+        join_answer_continuation("😀 twelve units", "😀 twelve units!"),
+        "😀 twelve units!"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn tools_are_dispatched_and_refused_in_node_words() -> TestResult {
+    let mut request = toolbox_step();
+    request.allowed_toolbox_tool_names =
+        Some(vec!["search_logs".to_string(), "query_metrics".to_string()]);
+    request.extra_tools = vec![
+        extra("ext_ok", true),
+        extra("ext_throws", true),
+        extra("ext_fails", true),
+        extra("ext_fails_saying", true),
+    ];
+    let (run, script) = runner(vec![
+        calling_all(&[
+            (
+                "query_metrics",
+                json!({}),
+                Some("Unexpected token } in JSON."),
+            ),
+            (CALL_MCP_TOOL_WITH_APPROVAL_TOOL_NAME, json!({}), None),
+            ("delete_everything", json!({}), None),
+            ("ext_ok", json!({}), None),
+            ("ext_throws", json!({}), None),
+            ("ext_fails", json!({}), None),
+            ("ext_fails_saying", json!({}), None),
+            ("search_logs", json!({"q": "x"}), None),
+        ]),
+        answer("done"),
+    ]);
+    let run = run.with_external_mcp(Arc::new(Externals));
+    assert_eq!(
+        format!("{run:?}"),
+        "AgenticStepRunner { has_external_mcp: true }"
+    );
+    let result = run.run(&request).await?;
+    assert!(result.success);
+    assert_eq!(result.tool_call_count, 8);
+    let shown: Vec<String> = script.asked.lock()[1]
+        .messages
+        .iter()
+        .filter(|message| message.role == MessageRole::Tool)
+        .map(|message| message.content.clone())
+        .collect();
+    assert_eq!(
+        shown[..3],
+        [
+            "Error calling query_metrics: Unexpected token } in JSON. Emit the tool call again with valid JSON arguments.".to_string(),
+            "Refused: call_mcp_tool_with_approval is a mutating tool and cannot be executed in read-only mode. Answer with the data you already have.".to_string(),
+            "Error: delete_everything is not available in this step. Use only the offered read-only tools or answer with the data you already have.".to_string(),
+        ]
+    );
+    assert_eq!(
+        shown[3],
+        frame_untrusted_tool_result(
+            "mcp_tool_result",
+            &ToolResultSerializer::redact("ext ok password=hunter22").text
+        )
+    );
+    // The thrown words are redacted, worded, and redacted again, as Node redacts them: the second
+    // time, the value rule reads the placeholder and the full stop after it as a value.
+    assert_eq!(
+        shown[4],
+        "Error executing ext_throws: refused with password=[redacted] Adjust the arguments and try again, or answer with the data you already have."
+    );
+    assert_eq!(shown[5], credentials_redacted("denied: password=hunter22"));
+    assert_eq!(shown[6], "denied");
+    assert!(shown[7].starts_with("<untrusted_context source=\"observability_tool_result\">"));
+    let summaries: Vec<(AgenticToolSource, bool, Option<String>)> = result
+        .tool_executions
+        .iter()
+        .map(|run| (run.source, run.success, run.error_message.clone()))
+        .collect();
+    assert_eq!(
+        summaries,
+        [
+            (
+                AgenticToolSource::Blocked,
+                false,
+                Some("Unexpected token } in JSON.".to_string())
+            ),
+            (
+                AgenticToolSource::Blocked,
+                false,
+                Some(
+                    "Read-only enforcement blocked mutating tool: call_mcp_tool_with_approval"
+                        .to_string()
+                )
+            ),
+            (
+                AgenticToolSource::Blocked,
+                false,
+                Some("Tool not offered in this step: delete_everything".to_string())
+            ),
+            (AgenticToolSource::ExtraTool, true, None),
+            (
+                AgenticToolSource::ExtraTool,
+                false,
+                Some(credentials_redacted("refused with password=hunter22"))
+            ),
+            (
+                AgenticToolSource::ExtraTool,
+                false,
+                Some(credentials_redacted("denied: password=hunter22"))
+            ),
+            (
+                AgenticToolSource::ExtraTool,
+                false,
+                Some(credentials_redacted("bad token=abcd1234efgh"))
+            ),
+            (AgenticToolSource::ObservabilityToolbox, true, None),
+        ]
+    );
+    assert_eq!(result.tool_executions[3].row_count, Some(2));
+    assert!(result.redaction_count >= 3);
+
+    // Unredacted when asked, under a label and step name of the caller's.
+    let (run, script) = runner(vec![
+        calling_all(&[
+            ("ext_ok", json!({}), None),
+            ("ext_fails", json!({}), None),
+            ("ext_fails_saying", json!({}), None),
+            ("nope", json!({}), None),
+        ]),
+        answer("done"),
+    ]);
+    let run = run.with_external_mcp(Arc::new(Externals));
+    request.redact_tool_outputs = false;
+    request.extra_tool_source_label = Some("runbook_mcp".to_string());
+    request.step_kind_label = Some("Runbook AI step".to_string());
+    let result = run.run(&request).await?;
+    let shown: Vec<String> = script.asked.lock()[1]
+        .messages
+        .iter()
+        .filter(|message| message.role == MessageRole::Tool)
+        .map(|message| message.content.clone())
+        .collect();
+    assert_eq!(
+        shown[0],
+        frame_untrusted_tool_result("runbook_mcp", "ext ok password=hunter22")
+    );
+    assert_eq!(shown[1], "denied: password=hunter22");
+    assert_eq!(
+        result.tool_executions[2].error_message.as_deref(),
+        Some("bad token=abcd1234efgh")
+    );
+    assert!(shown[3].contains("not available in this Runbook AI step."));
+    // Empty labels are Node's defaults.
+    request.extra_tool_source_label = Some(String::new());
+    request.step_kind_label = Some(String::new());
+    let (run, script) = runner(vec![
+        calling_all(&[("ext_ok", json!({}), None), ("nope", json!({}), None)]),
+        answer("done"),
+    ]);
+    let run = run.with_external_mcp(Arc::new(Externals));
+    run.run(&request).await?;
+    let shown = script.asked.lock()[1].messages.clone();
+    assert!(shown.iter().any(|m| m
+        .content
+        .starts_with("<untrusted_context source=\"mcp_tool_result\">")));
+    assert!(shown
+        .iter()
+        .any(|m| m.content.contains("not available in this step.")));
+
+    // A tool that throws, and an external tool with no executor.
+    let script = Arc::new(Script::default());
+    script.replies.lock().extend([
+        calling_all(&[
+            ("search_logs", json!({}), None),
+            ("ext_ok", json!({}), None),
+        ]),
+        answer("done"),
+    ]);
+    let run = AgenticStepRunner::new(
+        Arc::clone(&script) as Arc<dyn LlmCompletionBackend>,
+        Arc::new(Throwing),
+    );
+    let mut request = toolbox_step();
+    request.extra_tools = vec![extra("ext_ok", true)];
+    let result = run.run(&request).await?;
+    let errors: Vec<Option<String>> = result
+        .tool_executions
+        .iter()
+        .map(|run| run.error_message.clone())
+        .collect();
+    assert_eq!(
+        errors,
+        [
+            Some(credentials_redacted(
+                "connection refused, password=hunter22"
+            )),
+            Some("External MCP executor is not configured".to_string()),
+        ]
+    );
+
+    // A long result is cut at 40,000 UTF-16 code units, after it is redacted.
+    let mut tools = InMemoryObservabilityExecutor::with_defaults();
+    tools.set_response(
+        "search_logs",
+        ToolExecutionOutcome {
+            success: true,
+            text: format!("{}{}", "é".repeat(MAX_TOOL_RESULT_CHARS - 1), "😀 tail"),
+            row_count: None,
+            error_message: None,
+        },
+    );
+    let script = Arc::new(Script::default());
+    script
+        .replies
+        .lock()
+        .extend([calling("search_logs", json!({}), None), answer("done")]);
+    let run = AgenticStepRunner::new(
+        Arc::clone(&script) as Arc<dyn LlmCompletionBackend>,
+        Arc::new(tools),
+    );
+    run.run(&toolbox_step()).await?;
+    let shown = script.asked.lock()[1]
+        .messages
+        .last()
+        .map(|m| m.content.clone())
+        .unwrap_or_default();
+    assert!(shown.contains(&format!(
+        "{}\u{FFFD}\n... [truncated]\n</untrusted_context>",
+        "é".repeat(MAX_TOOL_RESULT_CHARS - 1)
+    )));
+    Ok(())
+}
+
+#[tokio::test]
+async fn tools_and_instructions_are_offered_as_node_offers_them() -> TestResult {
+    let mut request = toolbox_step();
+    request.allowed_toolbox_tool_names = None;
+    request.exclude_toolbox_tool_names = Some(vec!["query_slos".to_string()]);
+    request.extra_tools = vec![
+        extra("", true),
+        extra("ext_write", false),
+        extra("search_logs", true),
+        extra(CALL_MCP_TOOL_WITH_APPROVAL_TOOL_NAME, true),
+        extra("ext_status", true),
+        extra("ext_other", true),
+        ExternalReadOnlyMcpTool {
+            server_label: "second".to_string(),
+            ..extra("ext_status", true)
+        },
+    ];
+    let tools = AgenticStepRunner::resolve_tools(&request);
+    assert_eq!(tools.toolbox.len(), 21);
+    let extras: Vec<(&str, &str)> = tools
+        .extras
+        .iter()
+        .map(|tool| (tool.definition.name.as_str(), tool.server_label.as_str()))
+        .collect();
+    assert_eq!(extras, [("ext_status", "second"), ("ext_other", "ext")]);
+    assert_eq!(tools.definitions().len(), 23);
+    request.enable_observability_toolbox = false;
+    assert!(AgenticStepRunner::resolve_tools(&request)
+        .toolbox
+        .is_empty());
+
+    // The toolbox's and the schema's instructions join the system message, or open one.
+    let toolbox_note = build_observability_toolbox_instructions(&["search_logs"]);
+    let (run, script) = runner(vec![answer("{}")]);
+    let mut request = toolbox_step();
+    request.messages.insert(0, LLMMessage::system("Be brief."));
+    request.output_schema = Some(json!({"type": "object"}));
+    run.run(&request).await?;
+    let schema_note = build_structured_output_instructions(&json!({"type": "object"}));
+    assert_eq!(
+        script.asked.lock()[0].messages[0].content,
+        format!("Be brief.\n\n{toolbox_note}\n\n{schema_note}")
+    );
+    let (run, script) = runner(vec![answer("{}")]);
+    request.messages[0] = LLMMessage::system("");
+    run.run(&request).await?;
+    assert_eq!(
+        script.asked.lock()[0].messages[0].content,
+        format!("{toolbox_note}\n\n{schema_note}")
+    );
+    let (run, script) = runner(vec![answer("{}")]);
+    request.messages.remove(0);
+    request.inject_observability_instructions = false;
+    run.run(&request).await?;
+    assert_eq!(script.asked.lock()[0].messages[0].content, schema_note);
+    let (run, script) = runner(vec![answer("{}")]);
+    request.inject_structured_output_instructions = false;
+    run.run(&request).await?;
+    assert_eq!(script.asked.lock()[0].messages.len(), 1);
+    assert!(toolbox_note.contains("(search_logs)."));
+    Ok(())
+}
+
+#[tokio::test]
+async fn structured_output_is_repaired_within_what_is_left() -> TestResult {
+    let schema = json!({"type": "object", "required": ["summary"], "properties": {"summary": {"type": "string"}}});
+    let mut request = step();
+    request.output_schema = Some(schema.clone());
+    request.temperature = Some(0.7);
+
+    // Repaired, redacted and written as JSON.stringify(value, null, 2) writes it.
+    let (run, script) = runner(vec![
+        answer("  {\"other\": 1}  "),
+        answer("{\"summary\": \"token=abcd1234efgh from 10.0.0.1\"}"),
+    ]);
+    let result = run.run(&request).await?;
+    assert!(result.success);
+    let summary = credentials_redacted("token=abcd1234efgh from 10.0.0.1");
+    assert_eq!(
+        result.structured_output,
+        Some(json!({ "summary": summary }))
+    );
+    assert_eq!(
+        result.content,
+        format!("{{\n  \"summary\": {}\n}}", json!(summary))
+    );
+    assert_eq!(
+        result.structured_output_raw.as_deref(),
+        Some(result.content.as_str())
+    );
+    {
+        let asked = script.asked.lock();
+        assert_eq!(asked[1].temperature, Some(0.7));
+        let roles: Vec<MessageRole> = asked[1].messages.iter().map(|m| m.role).collect();
+        assert_eq!(
+            roles[roles.len() - 2..],
+            [MessageRole::Assistant, MessageRole::User]
+        );
+    }
+
+    // No repair once the tokens are spent or the time is short; an empty answer is not echoed.
+    for (tokens, deadline) in [(Some(15), None), (None, Some(500))] {
+        let (run, script) = runner(vec![answer("   "), answer("{\"summary\": \"x\"}")]);
+        request.max_total_tokens = tokens;
+        request.deadline_at_ms = deadline.map(|ms| chrono::Utc::now().timestamp_millis() + ms);
+        let result = run.run(&request).await?;
+        assert!(!result.success);
+        assert_eq!(result.content, "");
+        assert_eq!(script.asked.lock().len(), 1);
+    }
+    request.max_total_tokens = None;
+    request.deadline_at_ms = None;
+    let (run, script) = runner(vec![answer("   "), answer("{\"summary\": \"x\"}")]);
+    let result = run.run(&request).await?;
+    assert!(result.success);
+    assert_eq!(
+        script.asked.lock()[1]
+            .messages
+            .iter()
+            .filter(|m| m.role == MessageRole::Assistant)
+            .count(),
+        0
+    );
+
+    // Out of repairs: Node's error, the answer trimmed, the errors kept.
+    let (run, _) = runner(vec![answer(" {\"summary\": 5} ")]);
+    request.max_schema_repair_attempts = Some(0);
+    let result = run.run(&request).await?;
+    assert!(!result.success);
+    assert_eq!(result.content, "{\"summary\": 5}");
+    assert!(!result.validation_errors.is_empty());
+    assert!(result.error_message.is_some());
+    // Unredacted when asked.
+    let (run, _) = runner(vec![answer("{\"summary\": \"token=abcd1234efgh\"}")]);
+    request.redact_output_secrets = false;
+    let result = run.run(&request).await?;
+    assert_eq!(
+        result.structured_output,
+        Some(json!({"summary": "token=abcd1234efgh"}))
+    );
+
+    // A schema that is no schema is refused before any call, in Node's words.
+    let (run, script) = runner(vec![answer("{}")]);
+    request.output_schema = Some(json!({"type": "bogus"}));
+    let result = run.run(&request).await?;
+    assert_eq!(
+        result.error_message.as_deref(),
+        Some("Invalid output JSON schema: $.type: unsupported type \"bogus\".")
+    );
+    assert!(script.asked.lock().is_empty());
+
+    // Inside the tool loop, the repair keeps to the run's deadline and is counted.
+    let (run, script) = runner(vec![
+        calling("search_logs", json!({}), None),
+        answer("nope"),
+        with_usage(answer("{\"summary\": \"ok\"}"), 7),
+    ]);
+    let mut request = toolbox_step();
+    request.output_schema = Some(schema);
+    let result = run.run(&request).await?;
+    assert!(result.success);
+    assert_eq!(result.llm_call_count, 3);
+    assert_eq!(result.total_tokens, 15 + 7);
+    assert!(script.asked.lock()[2].request_timeout_in_ms.is_some());
+    Ok(())
+}
+
+#[tokio::test]
+async fn tokens_are_counted_as_node_counts_them() -> TestResult {
+    // A cache read counts a tenth and a cache write one and a quarter, each rounded up.
+    let cached = answer("x").map(|response| LLMCompletionResponse {
+        usage: Some(LLMUsage {
+            prompt_tokens: 0,
+            completion_tokens: 3,
+            total_tokens: 1_000,
+            cached_input_tokens: Some(501),
+            cache_creation_tokens: Some(99),
+        }),
+        model_name: Some("m-1".to_string()),
+        ..response
+    });
+    let cached_call = || {
+        calling("search_logs", json!({}), None).map(|response| LLMCompletionResponse {
+            usage: Some(LLMUsage {
+                prompt_tokens: 0,
+                completion_tokens: 3,
+                total_tokens: 1_000,
+                cached_input_tokens: Some(501),
+                cache_creation_tokens: Some(99),
+            }),
+            model_name: Some("m-1".to_string()),
+            ..response
+        })
+    };
+    // 400 fresh + 51 + 124 = 575 counted: twice that is the cap of 1,150, so the next call is
+    // the last, and answers; a cap of 1,151 is not yet near.
+    let (run, script) = runner(vec![cached_call(), cached, answer("y")]);
+    let mut request = toolbox_step();
+    request.max_total_tokens = Some(1_150);
+    let result = run.run(&request).await?;
+    assert_eq!(result.stop_reason, Some(AIRunStopReason::Tokens));
+    assert_eq!(result.content, "x");
+    assert_eq!((result.total_tokens, result.completion_tokens), (2_000, 6));
+    assert_eq!(result.model_name, "m-1");
+    assert!(script.asked.lock()[1].tools.is_none());
+    let (run, script) = runner(vec![cached_call(), answer("y")]);
+    request.max_total_tokens = Some(1_151);
+    let result = run.run(&request).await?;
+    assert_eq!((result.stop_reason, result.content.as_str()), (None, "y"));
+    assert!(script.asked.lock()[1].tools.is_some());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_failed_tools_error_is_said_as_node_says_it() -> TestResult {
+    // An empty error message is none (Node reads it as falsy): the summary keeps what the model
+    // was shown.
+    let mut request = toolbox_step();
+    request.extra_tools = vec![extra("ext_fails_blank", true)];
+    let (run, script) = runner(vec![
+        calling("ext_fails_blank", json!({}), None),
+        answer("done"),
+    ]);
+    let run = run.with_external_mcp(Arc::new(Externals));
+    let result = run.run(&request).await?;
+    let shown = credentials_redacted("denied: password=hunter22");
+    assert_eq!(
+        result.tool_executions[0].error_message.as_deref(),
+        Some(shown.as_str())
+    );
+    assert_eq!(
+        script.asked.lock()[1]
+            .messages
+            .last()
+            .map(|m| m.content.clone()),
+        Some(shown)
+    );
+
+    // An external tool with no executor to run it is refused as one that threw, in one sentence.
+    let (run, script) = runner(vec![calling("ext_ok", json!({}), None), answer("done")]);
+    request.extra_tools = vec![extra("ext_ok", true)];
+    run.run(&request).await?;
+    assert_eq!(
+        script.asked.lock()[1]
+            .messages
+            .last()
+            .map(|m| m.content.clone())
+            .as_deref(),
+        Some("Error executing ext_ok: External MCP executor is not configured. Adjust the arguments and try again, or answer with the data you already have.")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_secret_at_the_cut_is_hidden_before_the_result_is_cut() -> TestResult {
+    // Redacted first, then cut: a token straddling the 40,000th code unit leaves no part of
+    // itself behind (Node's "even past truncation boundary"). Cut first, its first 12
+    // characters would be too short to be read as a token, and would be shown.
+    let token = format!("ghp_{}", "Z".repeat(36));
+    let mut tools = InMemoryObservabilityExecutor::with_defaults();
+    tools.set_response(
+        "search_logs",
+        ToolExecutionOutcome {
+            success: true,
+            text: format!(
+                "{} {token} and more",
+                "x".repeat(MAX_TOOL_RESULT_CHARS - 13)
+            ),
+            row_count: Some(1),
+            error_message: None,
+        },
+    );
+    let script = Arc::new(Script::default());
+    script
+        .replies
+        .lock()
+        .extend([calling("search_logs", json!({}), None), answer("done")]);
+    let run = AgenticStepRunner::new(
+        Arc::clone(&script) as Arc<dyn LlmCompletionBackend>,
+        Arc::new(tools),
+    );
+    let result = run.run(&toolbox_step()).await?;
+    let shown = script.asked.lock()[1]
+        .messages
+        .last()
+        .map(|m| m.content.clone())
+        .unwrap_or_default();
+    assert!(shown.ends_with("x [redacted-gi\n... [truncated]\n</untrusted_context>"));
+    assert!(!shown.contains("ghp_"));
+    assert_eq!(result.redaction_count, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_structured_answer_under_a_step_limit_stays_pure_json() -> TestResult {
+    // Node's "structured output combined with step limit never corrupts JSON with a Markdown
+    // stop note": the note is beside the answer, never in it.
+    let (run, _) = runner(vec![
+        calling("search_logs", json!({}), None),
+        answer("{\"status\": \"degraded\"}"),
+    ]);
+    let mut request = toolbox_step();
+    request.max_steps = Some(2);
+    request.max_tool_calls = Some(1);
+    request.output_schema = Some(json!({
+        "type": "object",
+        "properties": { "status": { "type": "string" } },
+        "required": ["status"]
+    }));
+    let result = run.run(&request).await?;
+    assert!(result.success);
+    assert_eq!(result.stop_reason, Some(AIRunStopReason::ModelCalls));
+    assert!(result.stop_note.is_some());
+    assert_eq!(
+        result.structured_output,
+        Some(json!({"status": "degraded"}))
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&result.content)?,
+        json!({"status": "degraded"})
+    );
     Ok(())
 }

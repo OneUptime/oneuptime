@@ -11,8 +11,8 @@
 
 use async_trait::async_trait;
 use ou_schema_ir::{
-    ch_tables, find_pg_table, pg_tables, schema_summary, ChColumnDescriptor, ChTableDescriptor,
-    PgColumnDescriptor, PgTableDescriptor,
+    ch_tables, find_pg_table, pg_tables, ChColumnDescriptor, ChTableDescriptor, PgColumnDescriptor,
+    PgTableDescriptor,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -111,19 +111,18 @@ pub struct McpToolDescriptor {
 }
 
 impl McpToolDescriptor {
-    /// Serializes this tool into the compact wire format returned by `tools/list`.
+    /// The tool as `tools/list` lists it (`handleListTools`): its name, description and input
+    /// schema, and its title both beside them and in its annotations, where clients look for it
+    /// (`getListedToolAnnotations`). Node leaves the title out of a tool that has none; every
+    /// tool here has one.
     pub fn to_mcp_wire_json(&self) -> Value {
         json!({
             "name": self.name,
             "description": self.description,
             "inputSchema": self.input_schema,
+            "title": self.annotations.title,
             "annotations": self.annotations
         })
-    }
-
-    /// True if this tool is a destructive deletion operation.
-    pub const fn is_destructive(&self) -> bool {
-        matches!(self.operation, McpOperation::Delete) || self.annotations.destructive_hint
     }
 
     /// True if this tool mutates state.
@@ -151,18 +150,26 @@ impl Default for WritePolicy {
 }
 
 impl WritePolicy {
-    /// Returns `true` when `tool` is allowed under this server policy and caller's `can_write`.
-    pub const fn allows_tool(&self, tool: &McpToolDescriptor, credential_can_write: bool) -> bool {
-        if self.read_only && tool.is_mutating() {
-            return false;
+    /// Whether this server offers `tool` under its policy (`applyWritePolicy`): with
+    /// `MCP_READ_ONLY`, no tool that creates, updates or deletes, or says it is not read-only;
+    /// with `MCP_ALLOW_DESTRUCTIVE` false, no delete tool - and not every tool whose
+    /// `destructiveHint` is set, as Node keeps the create and update tools then.
+    pub const fn allows_tool(&self, tool: &McpToolDescriptor) -> bool {
+        let writes = matches!(
+            tool.operation,
+            McpOperation::Create | McpOperation::Update | McpOperation::Delete
+        ) || !tool.annotations.read_only_hint;
+        let deletes = matches!(tool.operation, McpOperation::Delete);
+        !(self.read_only && writes) && !(!self.allow_destructive && deletes)
+    }
+
+    /// What a caller is told of a tool this policy took off the server (`getWritePolicyRefusal`):
+    /// which switch did it, and where the change can still be made.
+    pub const fn refusal(&self) -> &'static str {
+        if self.read_only {
+            return "This OneUptime server's MCP tools only read (its operator set MCP_READ_ONLY), and this tool makes changes, so it is turned off here. Make the change in OneUptime itself, or ask whoever runs this server.";
         }
-        if !self.allow_destructive && tool.is_destructive() {
-            return false;
-        }
-        if !credential_can_write && tool.is_mutating() {
-            return false;
-        }
-        true
+        "This OneUptime server's MCP tools do not delete anything (its operator set MCP_ALLOW_DESTRUCTIVE to false), and this tool deletes, so it is turned off here. Make the change in OneUptime itself, or ask whoever runs this server."
     }
 }
 
@@ -202,33 +209,63 @@ pub fn normalize_toolset_name(raw: &str) -> Option<&'static str> {
     }
 }
 
-/// Parses a comma-separated `?toolsets=a,b` query parameter into normalized toolset names.
-pub fn parse_toolsets_param(raw: Option<&str>) -> Result<Option<Vec<&'static str>>, String> {
-    let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
-        return Ok(None);
-    };
-    let mut out = Vec::new();
-    let mut seen = HashSet::new();
-    for part in s.split(',') {
-        let trimmed = part.trim();
-        if trimmed.is_empty() {
+/// Reads `?toolsets=` as Node's `parseToolsetsQuery` reads it: each value the query gives it
+/// (one, or several when the parameter is repeated) split at commas, each name trimmed and
+/// lowercased; aliases resolved and repeats dropped. `Ok(None)` when it names no toolset (the
+/// default profile); otherwise every name it gives that is no toolset, refused together.
+pub fn parse_toolsets_param<'a>(
+    values: impl IntoIterator<Item = &'a str>,
+) -> Result<Option<Vec<&'static str>>, Vec<String>> {
+    parse_toolsets(&values.into_iter().collect::<Vec<_>>())
+}
+
+fn parse_toolsets(values: &[&str]) -> Result<Option<Vec<&'static str>>, Vec<String>> {
+    let mut toolsets = Vec::new();
+    let mut invalid: Vec<String> = Vec::new();
+    let mut named = false;
+    for name in values.iter().flat_map(|value| value.split(',')) {
+        let name = name.trim_matches(is_js_whitespace).to_lowercase();
+        if name.is_empty() {
             continue;
         }
-        let Some(norm) = normalize_toolset_name(trimmed) else {
-            return Err(format!(
-                "Unknown MCP toolset '{trimmed}'. Valid toolsets: {}",
-                AVAILABLE_TOOLSETS.join(", ")
-            ));
-        };
-        if seen.insert(norm) {
-            out.push(norm);
+        named = true;
+        match normalize_toolset_name(&name) {
+            Some(toolset) if !toolsets.contains(&toolset) => toolsets.push(toolset),
+            Some(_) => {}
+            None if !invalid.contains(&name) => invalid.push(name),
+            None => {}
         }
     }
-    if out.is_empty() {
-        Ok(None)
-    } else {
-        Ok(Some(out))
+    match (named, invalid.is_empty()) {
+        (_, false) => Err(invalid),
+        (false, true) => Ok(None),
+        (true, true) => Ok(Some(toolsets)),
     }
+}
+
+/// What Node says of toolsets it does not know (`handleStatelessRequest`, `GET /mcp/tools`).
+pub fn unknown_toolsets_message(invalid: &[String]) -> String {
+    format!(
+        "Unknown MCP toolset(s): {}. Valid toolsets are: {}.",
+        invalid.join(", "),
+        AVAILABLE_TOOLSETS.join(", ")
+    )
+}
+
+/// What JavaScript's `String.prototype.trim` takes off a string's ends: its white space and
+/// line terminators, which are not quite Rust's (`U+FEFF` is one, `U+0085` is not).
+const fn is_js_whitespace(c: char) -> bool {
+    matches!(
+        c,
+        '\u{9}' | '\u{A}' | '\u{B}' | '\u{C}' | '\u{D}' | ' ' | '\u{A0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200A}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202F}'
+                | '\u{205F}'
+                | '\u{3000}'
+                | '\u{FEFF}'
+    )
 }
 
 /// Curated `core` toolset (<= 60 tools, < 64 KiB serialized JSON).
@@ -313,17 +350,21 @@ const ALWAYS_INCLUDED_HELPER_TOOLS: &[&str] = &[
     "read_docs",
 ];
 
-/// Checks whether a tool belongs to a named domain toolset.
+/// Checks whether a tool belongs to a named toolset (`toolMatchesToolset`): every tool is in
+/// `all`, the curated ones in `core`, and the helpers in every domain toolset.
 fn tool_matches_toolset(tool: &McpToolDescriptor, toolset: &str) -> bool {
-    if toolset == "all" {
-        return true;
+    match toolset {
+        "all" => true,
+        "core" => CORE_TOOL_NAMES.contains(&tool.name.as_str()),
+        _ => {
+            ALWAYS_INCLUDED_HELPER_TOOLS.contains(&tool.name.as_str())
+                || in_domain_toolset(tool, toolset)
+        }
     }
-    if toolset == "core" {
-        return CORE_TOOL_NAMES.contains(&tool.name.as_str());
-    }
-    if ALWAYS_INCLUDED_HELPER_TOOLS.contains(&tool.name.as_str()) {
-        return true;
-    }
+}
+
+/// Whether a domain toolset's rule takes a tool, by its name or its table.
+fn in_domain_toolset(tool: &McpToolDescriptor, toolset: &str) -> bool {
     let table = tool.table_name.as_deref().unwrap_or("");
     let name = tool.name.as_str();
     match toolset {
@@ -414,7 +455,8 @@ fn tool_matches_toolset(tool: &McpToolDescriptor, toolset: &str) -> bool {
                 || table.starts_with("DataCheck")
         }
         "cloud-costs" => table.starts_with("CloudCost") || table.starts_with("CloudBudget"),
-        "setup" => matches!(
+        // `setup`: the toolsets above are every other domain toolset a request can name.
+        _ => matches!(
             name,
             "get_setup_health"
                 | "set_up_website_monitoring"
@@ -426,17 +468,201 @@ fn tool_matches_toolset(tool: &McpToolDescriptor, toolset: &str) -> bool {
                 | "publish_status_page"
                 | "add_monitors_to_status_page"
         ),
-        _ => false,
     }
+}
+
+/// The toolsets that hold a tool, as `getToolsetsForTool` names them to a caller that called it
+/// outside the toolsets it asked for: the domain toolsets, then `core`. Node names the
+/// toolsets whose rule names the tool before those that hold its table; these rules do not
+/// tell the two apart, so the domain toolsets come in their own order.
+fn toolsets_of(tool: &McpToolDescriptor) -> Vec<&'static str> {
+    let mut toolsets: Vec<&'static str> = AVAILABLE_TOOLSETS
+        .iter()
+        .copied()
+        .filter(|ts| !matches!(*ts, "core" | "all") && in_domain_toolset(tool, ts))
+        .collect();
+    if CORE_TOOL_NAMES.contains(&tool.name.as_str()) {
+        toolsets.push("core");
+    }
+    toolsets
+}
+
+/// Why a `tools/call` was not run, as Node's tool handler says it (`resolveUnavailableTool`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToolCallRefusal {
+    /// A tool the server's write policy took off: answered in-band, as an error result, so the
+    /// agent reads why.
+    TurnedOff(WritePolicy),
+    /// A tool in toolsets the request did not name: a JSON-RPC "Method not found".
+    NotInToolsets {
+        /// The tool asked for.
+        name: String,
+        /// The toolsets that hold it.
+        toolsets: Vec<&'static str>,
+    },
+    /// No tool of that name: a JSON-RPC "Method not found".
+    Unknown {
+        /// The name asked for.
+        name: String,
+        /// The closest names the request may call (`findClosestToolNames`).
+        suggestions: Vec<String>,
+    },
+}
+
+impl ToolCallRefusal {
+    /// What the caller is told.
+    pub fn message(&self) -> String {
+        match self {
+            Self::TurnedOff(policy) => policy.refusal().to_string(),
+            Self::NotInToolsets { name, toolsets } => match toolsets.split_first() {
+                None => format!("Tool '{name}' is not enabled in the requested toolsets. Connect with ?toolsets=all to enable every tool."),
+                Some((primary, rest)) => {
+                    let hint = match rest.is_empty() {
+                        true => " (or use ?toolsets=all)".to_string(),
+                        false => format!(" (available in: {}, or use ?toolsets=all)", toolsets.join(", ")),
+                    };
+                    format!("Tool '{name}' is not enabled in the requested toolsets. Connect with ?toolsets={primary}{hint} to enable it.")
+                }
+            },
+            Self::Unknown { name, suggestions } => {
+                let did_you_mean = match suggestions.is_empty() {
+                    true => String::new(),
+                    false => format!(" Did you mean: {}?", suggestions.join(", ")),
+                };
+                format!("Unknown tool: {name}.{did_you_mean} Use 'oneuptime_list_resources' or 'oneuptime_help' to see available tools.")
+            }
+        }
+    }
+}
+
+/// The edit distance between two strings, counted in UTF-16 units as JavaScript strings count
+/// (`levenshteinDistance`).
+fn levenshtein_distance(a: &[u16], b: &[u16]) -> usize {
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut curr = vec![0; b.len() + 1];
+    for (i, ca) in a.iter().enumerate() {
+        curr[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let cost = usize::from(ca != cb);
+            curr[j + 1] = (prev[j + 1] + 1).min(curr[j] + 1).min(prev[j] + cost);
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    prev[b.len()]
+}
+
+fn utf16(text: &str) -> Vec<u16> {
+    text.encode_utf16().collect()
+}
+
+/// A name's lowercase words, split at anything that is not a letter or digit.
+fn name_tokens(lower: &str) -> Vec<&str> {
+    lower
+        .split(|c: char| !c.is_ascii_lowercase() && !c.is_ascii_digit())
+        .filter(|token| !token.is_empty())
+        .collect()
+}
+
+/// Up to `max_results` tool names closest to `query`, as Node's `findClosestToolNames` scores
+/// them: edit distance and shared words, and a bonus when one name holds the other; the best
+/// first, ties in collation order.
+pub fn find_closest_tool_names(
+    query: &str,
+    candidates: &[&str],
+    max_results: usize,
+) -> Vec<String> {
+    let needle = query.trim_matches(is_js_whitespace).to_lowercase();
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    let needle_units = utf16(&needle);
+    let needle_tokens: Vec<&str> = name_tokens(&needle);
+    let mut needle_token_set: Vec<&str> = Vec::new();
+    for token in &needle_tokens {
+        if !needle_token_set.contains(token) {
+            needle_token_set.push(token);
+        }
+    }
+    let mut scored: Vec<(f64, &str)> = Vec::new();
+    for candidate in candidates {
+        let lower = candidate.to_lowercase();
+        let lower_units = utf16(&lower);
+        let max_len = needle_units.len().max(lower_units.len());
+        let distance = levenshtein_distance(&needle_units, &lower_units);
+        let edit_sim = 1.0 - distance as f64 / max_len as f64;
+        let candidate_tokens = name_tokens(&lower);
+        let mut matched = 0.0;
+        for token in &candidate_tokens {
+            if needle_token_set.contains(token) {
+                matched += 1.0;
+                continue;
+            }
+            let near = needle_token_set.iter().any(|nt| {
+                nt.encode_utf16().count() >= 3
+                    && (token.starts_with(nt)
+                        || nt.starts_with(token)
+                        || levenshtein_distance(&utf16(nt), &utf16(token)) <= 1)
+            });
+            if near {
+                matched += 0.7;
+            }
+        }
+        let mut union: Vec<&str> = needle_token_set.clone();
+        for token in &candidate_tokens {
+            if !union.contains(token) {
+                union.push(token);
+            }
+        }
+        let token_sim = matched / union.len().max(1) as f64;
+        let contains_bonus = match lower.contains(&needle) || needle.contains(&lower) {
+            true => 0.2,
+            false => 0.0,
+        };
+        let score = edit_sim * 0.55 + token_sim * 0.45 + contains_bonus;
+        if score >= 0.45 {
+            scored.push((score, candidate));
+        }
+    }
+    scored.sort_by(|a, b| {
+        b.0.total_cmp(&a.0)
+            .then_with(|| collation_key(a.1).cmp(&collation_key(b.1)))
+    });
+    scored
+        .into_iter()
+        .take(max_results)
+        .map(|(_, name)| name.to_string())
+        .collect()
+}
+
+/// A tool name's order as `localeCompare` sorts it: ICU's root collation puts `_` before the
+/// digits and the digits before the letters, where byte order puts the digits first.
+fn collation_key(name: &str) -> Vec<u32> {
+    name.chars()
+        .map(|c| match c {
+            '_' => 0,
+            '0'..='9' => 1 + (u32::from(c) - u32::from('0')),
+            'a'..='z' => 11 + (u32::from(c) - u32::from('a')),
+            other => 100 + u32::from(other),
+        })
+        .collect()
 }
 
 // ============================================================================
 // 2. AlwaysAskWrites Safety Guard (Data Security Human-Approval Refusal)
 // ============================================================================
 
-/// Refusal prefix matching `AlwaysAskWrites.ts` so agents know NOT to retry or work around it.
+/// How the refusal of a write OneUptime asks a person about, in every mode, begins
+/// (`ASKS_IN_EVERY_MODE_REFUSAL_PREFIX`): the tool handler reads it to tell the agent not to
+/// retry, nor to make the change another way.
+///
+/// Which writes those are is the port's own short list below; Node reads them from
+/// `AIAlwaysAskChanges`, with the page each is made on, which is not ported (follow-up), and
+/// the words after this opening are the port's own until it is.
 pub const ASKS_IN_EVERY_MODE_REFUSAL_PREFIX: &str =
-    "This change always requires human approval in the OneUptime UI";
+    "Not done: OneUptime asks a person before this, in every mode.";
+
+/// What the agent is told to do after that refusal (`ASKS_IN_EVERY_MODE_SUGGESTION`).
+pub const ASKS_IN_EVERY_MODE_SUGGESTION: &str = "Do not retry this tool, and do not make the same change another way. Tell the person it needs their approval in OneUptime, and give them the page the error names: its own button, or Ask AI there, shows them the change first.";
 
 /// Checks whether a record write violates `AlwaysAskWrites` (high-risk Data Security mutations).
 pub fn check_always_ask_writes(
@@ -456,7 +682,7 @@ pub fn check_always_ask_writes(
                     "accepted" | "riskaccepted" | "risk_accepted"
                 ) {
                     return Err(format!(
-                        "{ASKS_IN_EVERY_MODE_REFUSAL_PREFIX}: accepting a Data Security risk cannot be done over MCP. Open Data Security → Issues in OneUptime."
+                        "{ASKS_IN_EVERY_MODE_REFUSAL_PREFIX} Accepting a Data Security risk cannot be done over MCP. Open Data Security → Issues in OneUptime."
                     ));
                 }
             }
@@ -472,7 +698,7 @@ pub fn check_always_ask_writes(
                 .is_some_and(|s| s.eq_ignore_ascii_case("suppressed"));
             if suppressed_bool || suppressed_status {
                 return Err(format!(
-                    "{ASKS_IN_EVERY_MODE_REFUSAL_PREFIX}: suppressing a Data Security finding must be reviewed in the OneUptime UI."
+                    "{ASKS_IN_EVERY_MODE_REFUSAL_PREFIX} Suppressing a Data Security finding must be reviewed in the OneUptime UI."
                 ));
             }
         }
@@ -481,7 +707,7 @@ pub fn check_always_ask_writes(
             McpOperation::Create | McpOperation::Update | McpOperation::Delete,
         ) => {
             return Err(format!(
-                "{ASKS_IN_EVERY_MODE_REFUSAL_PREFIX}: changing Data Security compliance/residency policy ({table_name}) must be done by a person in OneUptime."
+                "{ASKS_IN_EVERY_MODE_REFUSAL_PREFIX} Changing Data Security compliance/residency policy ({table_name}) must be done by a person in OneUptime."
             ));
         }
         _ => {}
@@ -494,14 +720,18 @@ pub fn check_always_ask_writes(
 // ============================================================================
 
 /// Preserved `ModelApiName` singular mapping for renamed tables (matching `ModelApiName.ts`).
+const API_SINGULAR_NAMES: &[(&str, &str)] = &[
+    ("On-Call Schedule", "On-Call Policy Schedule"),
+    ("Maintenance Event", "Scheduled Maintenance Event"),
+    ("Ingestion Key", "Telemetry Ingestion Key"),
+    ("Docker Swarm Cluster", "DockerSwarm Cluster"),
+];
+
 fn api_singular_name(singular_name: &str) -> &str {
-    match singular_name {
-        "On-Call Schedule" => "On-Call Policy Schedule",
-        "Maintenance Event" => "Scheduled Maintenance Event",
-        "Ingestion Key" => "Telemetry Ingestion Key",
-        "Docker Swarm Cluster" => "DockerSwarm Cluster",
-        other => other,
-    }
+    API_SINGULAR_NAMES
+        .iter()
+        .find(|(name, _)| *name == singular_name)
+        .map_or(singular_name, |(_, api)| api)
 }
 
 /// Converts a display/table name into a canonical snake_case MCP tool suffix.
@@ -593,53 +823,14 @@ fn is_column_updatable(col: &PgColumnDescriptor) -> bool {
         && !col.update_permissions().is_empty()
 }
 
-/// MCP Resource descriptor exposed via `resources/list` and `resources/read`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct McpResourceDescriptor {
-    /// Resource URI (e.g. `oneuptime://schema/summary`).
-    pub uri: String,
-    /// Resource display name.
-    pub name: String,
-    /// Human-readable description.
-    pub description: String,
-    /// MIME type.
-    pub mime_type: String,
-}
-
-/// MCP Prompt template descriptor exposed via `prompts/list` and `prompts/get`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct McpPromptDescriptor {
-    /// Prompt identifier.
-    pub name: String,
-    /// Description of what the prompt accomplishes.
-    pub description: String,
-    /// Expected argument names.
-    pub arguments: Vec<McpPromptArgument>,
-}
-
-/// Argument definition for an MCP prompt template.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct McpPromptArgument {
-    /// Argument name.
-    pub name: String,
-    /// Description.
-    pub description: String,
-    /// Whether required.
-    pub required: bool,
-}
-
-/// Complete MCP tool, resource, and prompt registry compiled from `ou-schema-ir`.
+/// The MCP tool registry compiled from `ou-schema-ir`. Tools only: Node's MCP server offers no
+/// resources or prompts (`createMCPServerInstance` declares the tools capability alone).
 #[derive(Debug)]
 pub struct McpCatalog {
     tools: Vec<McpToolDescriptor>,
     by_name: HashMap<String, usize>,
     pg_mcp_table_count: usize,
     ch_mcp_table_count: usize,
-    resources: Vec<McpResourceDescriptor>,
-    prompts: Vec<McpPromptDescriptor>,
 }
 
 impl Default for McpCatalog {
@@ -654,12 +845,12 @@ impl McpCatalog {
     pub fn build_from_schema_ir() -> Self {
         let mut tools = Vec::new();
         let mut by_name: HashMap<String, usize> = HashMap::new();
+        // The first tool of a name is kept (`generateAllTools` skips a later one of the same).
         let mut push_unique = |tool: McpToolDescriptor| {
-            if !by_name.contains_key(&tool.name) {
-                let idx = tools.len();
-                by_name.insert(tool.name.clone(), idx);
+            by_name.entry(tool.name.clone()).or_insert_with(|| {
                 tools.push(tool);
-            }
+                tools.len() - 1
+            });
         };
 
         // 1. Curated static tool families first (canonical names & annotations)
@@ -691,75 +882,11 @@ impl McpCatalog {
             }
         }
 
-        let resources = vec![
-            McpResourceDescriptor {
-                uri: "oneuptime://schema/summary".to_string(),
-                name: "Schema Summary".to_string(),
-                description: "Compiled OneUptime Postgres and ClickHouse Schema-IR statistics."
-                    .to_string(),
-                mime_type: "application/json".to_string(),
-            },
-            McpResourceDescriptor {
-                uri: "oneuptime://schema/tables".to_string(),
-                name: "MCP-Enabled Tables".to_string(),
-                description: "List of all MCP-enabled Postgres and ClickHouse tables.".to_string(),
-                mime_type: "application/json".to_string(),
-            },
-            McpResourceDescriptor {
-                uri: "oneuptime://docs/getting-started".to_string(),
-                name: "OneUptime MCP Guide".to_string(),
-                description: "Quick reference for toolsets, filters, and read/write policies."
-                    .to_string(),
-                mime_type: "text/markdown".to_string(),
-            },
-        ];
-
-        let prompts = vec![
-            McpPromptDescriptor {
-                name: "investigate_incident".to_string(),
-                description: "Guided SRE incident root-cause investigation using logs, traces, metrics, and recent changes.".to_string(),
-                arguments: vec![McpPromptArgument {
-                    name: "incidentId".to_string(),
-                    description: "Incident UUID to investigate".to_string(),
-                    required: true,
-                }],
-            },
-            McpPromptDescriptor {
-                name: "triage_alert".to_string(),
-                description: "Triage a firing alert, inspect correlated telemetry, and propose next steps.".to_string(),
-                arguments: vec![McpPromptArgument {
-                    name: "alertId".to_string(),
-                    description: "Alert UUID to triage".to_string(),
-                    required: true,
-                }],
-            },
-            McpPromptDescriptor {
-                name: "postmortem_draft".to_string(),
-                description: "Draft a blameless postmortem summarizing timeline, root cause, and follow-up actions.".to_string(),
-                arguments: vec![McpPromptArgument {
-                    name: "incidentId".to_string(),
-                    description: "Resolved incident UUID".to_string(),
-                    required: true,
-                }],
-            },
-            McpPromptDescriptor {
-                name: "slo_burn_analysis".to_string(),
-                description: "Analyze SLO error budget burn rate and contributing failing monitors or spans.".to_string(),
-                arguments: vec![McpPromptArgument {
-                    name: "service".to_string(),
-                    description: "Optional service name".to_string(),
-                    required: false,
-                }],
-            },
-        ];
-
         Self {
             tools,
             by_name,
             pg_mcp_table_count,
             ch_mcp_table_count,
-            resources,
-            prompts,
         }
     }
 
@@ -783,67 +910,62 @@ impl McpCatalog {
         self.by_name.get(name).map(|&idx| &self.tools[idx])
     }
 
-    /// Lists tools for `tools/list` or `GET /mcp/tools`:
-    /// - When `explicit_toolsets` is `None`, defaults to the curated `core` profile (`<= 60` tools, `< 64 KiB`).
-    /// - Filters out tools forbidden by `policy` and `credential_can_write`.
+    /// The tools a request is offered in `tools/list` and `GET /mcp/tools`, as Node's
+    /// `resolveRequestTools` picks them from those the write policy leaves: the toolsets it
+    /// named, or the curated `core` profile when it named none. Who is asking does not change
+    /// the list; a call is refused when it is made.
+    ///
+    /// Node lists every tool when it has 60 or fewer altogether; a catalog built from the
+    /// schema has hundreds, so that branch is not carried here.
     pub fn list_tools(
         &self,
         explicit_toolsets: Option<&[&str]>,
         policy: WritePolicy,
-        credential_can_write: bool,
     ) -> Vec<&McpToolDescriptor> {
-        let effective: Vec<&str> = match explicit_toolsets {
-            Some(ts) => ts.to_vec(),
-            None => vec!["core"],
-        };
-        let mut matched: Vec<&McpToolDescriptor> = self
-            .tools
+        let toolsets = explicit_toolsets.unwrap_or(&["core"]);
+        self.tools
             .iter()
-            .filter(|t| policy.allows_tool(t, credential_can_write))
-            .filter(|t| effective.iter().any(|ts| tool_matches_toolset(t, ts)))
-            .collect();
-
-        if explicit_toolsets.is_none() && matched.len() > CORE_TOOLSET_MAX_TOOLS {
-            matched.truncate(CORE_TOOLSET_MAX_TOOLS);
-        }
-        matched
+            .filter(|t| policy.allows_tool(t))
+            .filter(|t| toolsets.iter().any(|ts| tool_matches_toolset(t, ts)))
+            .collect()
     }
 
-    /// Resolves a tool for `tools/call`:
-    /// - When `explicit_toolsets` is `None`, EVERY policy-allowed tool in the full catalog is callable by name!
-    /// - When `explicit_toolsets` is `Some(...)`, the tool MUST belong to one of those toolsets.
+    /// The tool a `tools/call` names, when the request may call it: one the write policy leaves
+    /// and - when the request named toolsets - in one of them. With no toolsets named, every
+    /// tool the policy leaves may be called by name, though only `core` is listed.
+    ///
+    /// Refused as Node's `resolveUnavailableTool` refuses one: a tool the policy took off is
+    /// said to be off, one in toolsets the request did not name says which, and a name that
+    /// is no tool suggests the closest of those it may call.
     pub fn resolve_callable_tool(
         &self,
         name: &str,
         explicit_toolsets: Option<&[&str]>,
         policy: WritePolicy,
-        credential_can_write: bool,
-    ) -> Result<&McpToolDescriptor, String> {
-        let tool = self
-            .find_tool(name)
-            .ok_or_else(|| format!("Unknown MCP tool '{name}'"))?;
-        if let Some(ts) = explicit_toolsets {
-            if !ts
-                .iter()
-                .any(|set_name| tool_matches_toolset(tool, set_name))
-            {
-                return Err(format!(
-                    "Tool '{name}' is not included in the requested toolsets ({}).",
-                    ts.join(", ")
-                ));
+    ) -> Result<&McpToolDescriptor, ToolCallRefusal> {
+        let in_toolsets = |tool: &McpToolDescriptor| {
+            explicit_toolsets.is_none_or(|ts| ts.iter().any(|set| tool_matches_toolset(tool, set)))
+        };
+        match self.find_tool(name) {
+            Some(tool) if !policy.allows_tool(tool) => Err(ToolCallRefusal::TurnedOff(policy)),
+            Some(tool) if in_toolsets(tool) => Ok(tool),
+            Some(tool) => Err(ToolCallRefusal::NotInToolsets {
+                name: name.to_string(),
+                toolsets: toolsets_of(tool),
+            }),
+            None => {
+                let callable: Vec<&str> = self
+                    .tools
+                    .iter()
+                    .filter(|t| policy.allows_tool(t) && in_toolsets(t))
+                    .map(|t| t.name.as_str())
+                    .collect();
+                Err(ToolCallRefusal::Unknown {
+                    name: name.to_string(),
+                    suggestions: find_closest_tool_names(name, &callable, 5),
+                })
             }
         }
-        if !policy.allows_tool(tool, credential_can_write) {
-            if !policy.allow_destructive && tool.is_destructive() {
-                return Err(format!(
-                    "Tool '{name}' is disabled because MCP_ALLOW_DESTRUCTIVE is false."
-                ));
-            }
-            return Err(format!(
-                "Tool '{name}' is disabled because this connection or server is read-only."
-            ));
-        }
-        Ok(tool)
     }
 
     /// Describes a Postgres or ClickHouse table's columns, permissions, and CRUD API path.
@@ -903,119 +1025,6 @@ impl McpCatalog {
         }
         None
     }
-
-    /// Lists MCP resources (`resources/list`).
-    pub fn list_resources(&self) -> &[McpResourceDescriptor] {
-        &self.resources
-    }
-
-    /// Reads an MCP resource by URI (`resources/read`).
-    pub fn read_resource(&self, uri: &str) -> Result<(String, String), String> {
-        match uri {
-            "oneuptime://schema/summary" => {
-                let s = schema_summary();
-                let txt = serde_json::to_string_pretty(&json!({
-                    "schemaSummary": s,
-                    "mcpPostgresTables": self.pg_mcp_table_count,
-                    "mcpClickhouseTables": self.ch_mcp_table_count,
-                    "totalMcpTools": self.tools.len()
-                }))
-                .unwrap_or_else(|_| "{}".to_string());
-                Ok(("application/json".to_string(), txt))
-            }
-            "oneuptime://schema/tables" => {
-                let pg_names: Vec<&str> = pg_tables()
-                    .iter()
-                    .filter(|t| t.enable_mcp)
-                    .map(|t| t.table_name)
-                    .collect();
-                let ch_names: Vec<&str> = ch_tables()
-                    .iter()
-                    .filter(|t| t.enable_mcp)
-                    .map(|t| t.table_name)
-                    .collect();
-                let txt = serde_json::to_string_pretty(&json!({
-                    "postgres": pg_names,
-                    "clickhouse": ch_names
-                }))
-                .unwrap_or_else(|_| "{}".to_string());
-                Ok(("application/json".to_string(), txt))
-            }
-            "oneuptime://docs/getting-started" => Ok((
-                "text/markdown".to_string(),
-                "# OneUptime MCP Server\n\nUse `?toolsets=core,incidents,telemetry` to scope tools, or `oneuptime_describe_resource` to inspect fields.".to_string(),
-            )),
-            other => {
-                if let Some(table) = other.strip_prefix("oneuptime://schema/table/") {
-                    if let Some(desc) = self.describe_resource(table) {
-                        let txt =
-                            serde_json::to_string_pretty(&desc).unwrap_or_else(|_| "{}".to_string());
-                        return Ok(("application/json".to_string(), txt));
-                    }
-                }
-                Err(format!("Unknown MCP resource URI '{other}'"))
-            }
-        }
-    }
-
-    /// Lists MCP prompts (`prompts/list`).
-    pub fn list_prompts(&self) -> &[McpPromptDescriptor] {
-        &self.prompts
-    }
-
-    /// Renders an MCP prompt (`prompts/get`).
-    pub fn get_prompt(&self, name: &str, arguments: &Map<String, Value>) -> Result<Value, String> {
-        let Some(prompt) = self.prompts.iter().find(|p| p.name == name) else {
-            return Err(format!("Unknown MCP prompt '{name}'"));
-        };
-        for arg in &prompt.arguments {
-            if arg.required
-                && arguments
-                    .get(&arg.name)
-                    .and_then(Value::as_str)
-                    .is_none_or(|s| s.trim().is_empty())
-            {
-                return Err(format!("Missing required prompt argument '{}'", arg.name));
-            }
-        }
-        let text = match name {
-            "investigate_incident" => {
-                let id = arguments
-                    .get("incidentId")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                format!("Investigate incident {id}: fetch incident details, recent change events, top exceptions, and correlated traces/logs.")
-            }
-            "triage_alert" => {
-                let id = arguments
-                    .get("alertId")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                format!("Triage alert {id}: check monitor status, recent anomalies, and determine if an incident should be declared.")
-            }
-            "postmortem_draft" => {
-                let id = arguments
-                    .get("incidentId")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                format!("Draft a blameless postmortem for incident {id} covering impact, timeline, root cause, and action items.")
-            }
-            _ => {
-                let svc = arguments
-                    .get("service")
-                    .and_then(Value::as_str)
-                    .unwrap_or("all services");
-                format!("Analyze SLO burn rate and error budget consumption for {svc}.")
-            }
-        };
-        Ok(json!({
-            "description": prompt.description,
-            "messages": [{
-                "role": "user",
-                "content": { "type": "text", "text": text }
-            }]
-        }))
-    }
 }
 
 fn generate_pg_model_tools(table: &PgTableDescriptor) -> Vec<McpToolDescriptor> {
@@ -1053,9 +1062,9 @@ fn generate_pg_model_tools(table: &PgTableDescriptor) -> Vec<McpToolDescriptor> 
         let mut data_schema = Map::new();
         data_schema.insert("type".to_string(), json!("object"));
         data_schema.insert("properties".to_string(), Value::Object(create_props));
-        if !create_required.is_empty() {
-            data_schema.insert("required".to_string(), Value::Array(create_required));
-        }
+        let required = (!create_required.is_empty())
+            .then(|| ("required".to_string(), Value::Array(create_required)));
+        data_schema.extend(required);
         tools.push(McpToolDescriptor {
             name: format!("create_{singular_slug}"),
             description: format!("Create a {}.", table.singular_name),
@@ -1085,98 +1094,96 @@ fn generate_pg_model_tools(table: &PgTableDescriptor) -> Vec<McpToolDescriptor> 
         });
     }
 
-    // 2. get_<singular>
-    if !table.read_permissions().is_empty() {
-        tools.push(McpToolDescriptor {
-            name: format!("get_{singular_slug}"),
-            description: format!("Get a {} by ID.", table.singular_name),
-            input_schema: json!({
-                "type": "object",
-                "properties": { "id": { "type": "string" } },
-                "required": ["id"]
-            }),
-            annotations: ToolAnnotations {
-                title: format!("Get {}", table.singular_name),
-                read_only_hint: true,
-                destructive_hint: false,
-                idempotent_hint: true,
-                open_world_hint: false,
-            },
-            access: McpToolAccess::Read,
-            operation: McpOperation::Read,
-            table_name: Some(table.table_name.to_string()),
-            crud_api_path: crud_path.clone(),
-            required_permissions: table
-                .read_permissions()
-                .iter()
-                .map(|s| (*s).to_string())
-                .collect(),
-            readable_columns: readable_cols.clone(),
-            is_analytics: false,
-        });
+    // 2. get_<singular>. The read tools (2-4) are generated for every table, as Node's are.
+    tools.push(McpToolDescriptor {
+        name: format!("get_{singular_slug}"),
+        description: format!("Get a {} by ID.", table.singular_name),
+        input_schema: json!({
+            "type": "object",
+            "properties": { "id": { "type": "string" } },
+            "required": ["id"]
+        }),
+        annotations: ToolAnnotations {
+            title: format!("Get {}", table.singular_name),
+            read_only_hint: true,
+            destructive_hint: false,
+            idempotent_hint: true,
+            open_world_hint: false,
+        },
+        access: McpToolAccess::Read,
+        operation: McpOperation::Read,
+        table_name: Some(table.table_name.to_string()),
+        crud_api_path: crud_path.clone(),
+        required_permissions: table
+            .read_permissions()
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect(),
+        readable_columns: readable_cols.clone(),
+        is_analytics: false,
+    });
 
-        // 3. list_<plural>
-        tools.push(McpToolDescriptor {
-            name: format!("list_{plural_slug}"),
-            description: format!("List {}.", table.plural_name),
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "query": { "type": "object", "additionalProperties": true },
-                    "limit": { "type": "integer", "minimum": 1, "maximum": LIST_MAX_LIMIT, "default": LIST_DEFAULT_LIMIT },
-                    "skip": { "type": "integer", "minimum": 0, "default": 0 }
-                }
-            }),
-            annotations: ToolAnnotations {
-                title: format!("List {}", table.plural_name),
-                read_only_hint: true,
-                destructive_hint: false,
-                idempotent_hint: true,
-                open_world_hint: false,
-            },
-            access: McpToolAccess::Read,
-            operation: McpOperation::List,
-            table_name: Some(table.table_name.to_string()),
-            crud_api_path: crud_path.clone(),
-            required_permissions: table
-                .read_permissions()
-                .iter()
-                .map(|s| (*s).to_string())
-                .collect(),
-            readable_columns: readable_cols.clone(),
-            is_analytics: false,
-        });
+    // 3. list_<plural>
+    tools.push(McpToolDescriptor {
+        name: format!("list_{plural_slug}"),
+        description: format!("List {}.", table.plural_name),
+        input_schema: json!({
+            "type": "object",
+            "properties": {
+                "query": { "type": "object", "additionalProperties": true },
+                "limit": { "type": "integer", "minimum": 1, "maximum": LIST_MAX_LIMIT, "default": LIST_DEFAULT_LIMIT },
+                "skip": { "type": "integer", "minimum": 0, "default": 0 }
+            }
+        }),
+        annotations: ToolAnnotations {
+            title: format!("List {}", table.plural_name),
+            read_only_hint: true,
+            destructive_hint: false,
+            idempotent_hint: true,
+            open_world_hint: false,
+        },
+        access: McpToolAccess::Read,
+        operation: McpOperation::List,
+        table_name: Some(table.table_name.to_string()),
+        crud_api_path: crud_path.clone(),
+        required_permissions: table
+            .read_permissions()
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect(),
+        readable_columns: readable_cols.clone(),
+        is_analytics: false,
+    });
 
-        // 4. count_<plural>
-        tools.push(McpToolDescriptor {
-            name: format!("count_{plural_slug}"),
-            description: format!("Count {}.", table.plural_name),
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "query": { "type": "object", "additionalProperties": true }
-                }
-            }),
-            annotations: ToolAnnotations {
-                title: format!("Count {}", table.plural_name),
-                read_only_hint: true,
-                destructive_hint: false,
-                idempotent_hint: true,
-                open_world_hint: false,
-            },
-            access: McpToolAccess::Read,
-            operation: McpOperation::Count,
-            table_name: Some(table.table_name.to_string()),
-            crud_api_path: crud_path.clone(),
-            required_permissions: table
-                .read_permissions()
-                .iter()
-                .map(|s| (*s).to_string())
-                .collect(),
-            readable_columns: readable_cols.clone(),
-            is_analytics: false,
-        });
-    }
+    // 4. count_<plural>
+    tools.push(McpToolDescriptor {
+        name: format!("count_{plural_slug}"),
+        description: format!("Count {}.", table.plural_name),
+        input_schema: json!({
+            "type": "object",
+            "properties": {
+                "query": { "type": "object", "additionalProperties": true }
+            }
+        }),
+        annotations: ToolAnnotations {
+            title: format!("Count {}", table.plural_name),
+            read_only_hint: true,
+            destructive_hint: false,
+            idempotent_hint: true,
+            open_world_hint: false,
+        },
+        access: McpToolAccess::Read,
+        operation: McpOperation::Count,
+        table_name: Some(table.table_name.to_string()),
+        crud_api_path: crud_path.clone(),
+        required_permissions: table
+            .read_permissions()
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect(),
+        readable_columns: readable_cols.clone(),
+        is_analytics: false,
+    });
 
     // 5. update_<singular> — OMITTED if model has 0 updatable columns!
     if !table.update_permissions().is_empty() && !update_props.is_empty() {

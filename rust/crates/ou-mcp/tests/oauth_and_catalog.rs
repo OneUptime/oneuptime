@@ -224,66 +224,67 @@ async fn oauth_pkce_dcr_cimd_refresh_replay_and_delegation_lifecycle(
     )?;
     let client_secret = reg.client_secret.clone().ok_or("expected client_secret")?;
 
-    // PKCE `plain` MUST be rejected!
-    let plain_err = oauth
-        .start_authorization(
-            AuthorizeParams {
-                response_type: "code".to_string(),
-                client_id: reg.client_id.clone(),
-                redirect_uri: "http://127.0.0.1:4567/callback".to_string(),
-                code_challenge: challenge.clone(),
-                code_challenge_method: "plain".to_string(),
-                scope: Some("mcp:read mcp:write".to_string()),
-                state: Some("st-1".to_string()),
-                resource: Some("https://oneuptime.example.com/mcp".to_string()),
-            },
-            t0,
-        )
-        .await;
-    assert!(plain_err.is_err());
+    let authorize = |method: &str, scope: &str, state: &str, resource: Option<&str>| {
+        let oauth = Arc::clone(&oauth);
+        let params = AuthorizeParams {
+            response_type: "code".to_string(),
+            client_id: reg.client_id.clone(),
+            redirect_uri: "http://127.0.0.1:4567/callback".to_string(),
+            code_challenge: challenge.clone(),
+            code_challenge_method: method.to_string(),
+            scope: ParamValue::Text(scope.to_string()),
+            state: ParamValue::Text(state.to_string()),
+            resource: resource.map(str::to_string),
+        };
+        async move { oauth.check_authorization(params).await }
+    };
 
-    // Valid S256 authorize -> consent details -> deny path
-    let deny_req = oauth
-        .start_authorization(
-            AuthorizeParams {
-                response_type: "code".to_string(),
-                client_id: reg.client_id.clone(),
-                redirect_uri: "http://127.0.0.1:4567/callback".to_string(),
-                code_challenge: challenge.clone(),
-                code_challenge_method: "S256".to_string(),
-                scope: Some("mcp:read".to_string()),
-                state: Some("st-deny".to_string()),
-                resource: None,
-            },
-            t0,
-        )
-        .await?;
-    assert_eq!(
-        oauth.consent_details(&deny_req.request_id, t0)?.client_name,
-        "Cursor IDE"
-    );
-    let deny_redir = oauth.deny_consent(&deny_req.request_id, t0)?;
+    // PKCE `plain` MUST be rejected - and the verified client is told so, with its state.
+    let plain_err = authorize(
+        "plain",
+        "mcp:read mcp:write",
+        "st-1",
+        Some("https://oneuptime.example.com/mcp"),
+    )
+    .await;
+    assert!(matches!(
+        plain_err,
+        Err(AuthorizationRefusal::Client { ref state, ref error, .. })
+            if state.as_deref() == Some("st-1") && error.code == "invalid_request"
+    ));
+
+    // Valid S256 authorize -> the ticket the consent page reads -> deny path
+    let deny_req = authorize("S256", "mcp:read", "st-deny", None)
+        .await
+        .map_err(|refusal| format!("{refusal:?}"))?;
+    let ticket = deny_req
+        .to_ticket(&oauth.config.token_signing_key, t0)
+        .ok_or("ticket")?;
+    let read_back =
+        McpOAuthAuthorizationRequest::from_ticket(&ticket, &oauth.config.token_signing_key, t0)
+            .ok_or("read back")?;
+    assert_eq!(read_back.client_name, "Cursor IDE");
+    let deny_redir = error_redirect(
+        &oauth.config,
+        &read_back.redirect_uri,
+        read_back.state.as_deref(),
+        "access_denied",
+        "The request was denied.",
+    )
+    .ok_or("deny redirect")?;
     assert!(deny_redir.contains("error=access_denied") && deny_redir.contains("iss="));
 
     // Valid S256 authorize -> approve -> token exchange
-    let auth_req = oauth
-        .start_authorization(
-            AuthorizeParams {
-                response_type: "code".to_string(),
-                client_id: reg.client_id.clone(),
-                redirect_uri: "http://127.0.0.1:4567/callback".to_string(),
-                code_challenge: challenge.clone(),
-                code_challenge_method: "S256".to_string(),
-                scope: Some("mcp:read mcp:write offline_access".to_string()),
-                state: Some("st-ok".to_string()),
-                resource: Some("https://oneuptime.example.com/mcp".to_string()),
-            },
-            t0,
-        )
-        .await?;
-    let (code, redir) = oauth
-        .approve_consent(&auth_req.request_id, "user-1", "proj-1", None, t0)
-        .await?;
+    let auth_req = authorize(
+        "S256",
+        "mcp:read mcp:write offline_access",
+        "st-ok",
+        Some("https://oneuptime.example.com/mcp"),
+    )
+    .await
+    .map_err(|refusal| format!("{refusal:?}"))?;
+    let code = oauth.grant_consent(&auth_req, "user-1", "proj-1", auth_req.scopes.clone(), t0);
+    let redir = success_redirect(&oauth.config, &auth_req, &code).ok_or("redirect")?;
     assert!(redir.contains(&code) && redir.contains("iss="));
 
     let basic = format!(
@@ -316,24 +317,10 @@ async fn oauth_pkce_dcr_cimd_refresh_replay_and_delegation_lifecycle(
         )
         .await
         .is_err());
-    let auth_req = oauth
-        .start_authorization(
-            AuthorizeParams {
-                response_type: "code".to_string(),
-                client_id: reg.client_id.clone(),
-                redirect_uri: "http://127.0.0.1:4567/callback".to_string(),
-                code_challenge: challenge.clone(),
-                code_challenge_method: "S256".to_string(),
-                scope: Some("mcp:read mcp:write offline_access".to_string()),
-                state: Some("st-ok".to_string()),
-                resource: None,
-            },
-            t0,
-        )
-        .await?;
-    let (code, _) = oauth
-        .approve_consent(&auth_req.request_id, "user-1", "proj-1", None, t0)
-        .await?;
+    let auth_req = authorize("S256", "mcp:read mcp:write offline_access", "st-ok", None)
+        .await
+        .map_err(|refusal| format!("{refusal:?}"))?;
+    let code = oauth.grant_consent(&auth_req, "user-1", "proj-1", auth_req.scopes.clone(), t0);
 
     // Valid exchange
     let tok1 = oauth
@@ -347,7 +334,7 @@ async fn oauth_pkce_dcr_cimd_refresh_replay_and_delegation_lifecycle(
                 client_id: None,
                 client_secret: None,
                 resource: None,
-                scope: None,
+                scope: ParamValue::Absent,
             },
             Some(basic.as_str()),
             t0,
@@ -406,7 +393,7 @@ async fn oauth_pkce_dcr_cimd_refresh_replay_and_delegation_lifecycle(
                 client_id: None,
                 client_secret: None,
                 resource: None,
-                scope: None,
+                scope: ParamValue::Absent,
             },
             Some(basic.as_str()),
             t_rot,
@@ -427,7 +414,7 @@ async fn oauth_pkce_dcr_cimd_refresh_replay_and_delegation_lifecycle(
                 client_id: None,
                 client_secret: None,
                 resource: None,
-                scope: None,
+                scope: ParamValue::Absent,
             },
             Some(basic.as_str()),
             t_rot + ChronoDuration::seconds(30),
@@ -451,7 +438,7 @@ async fn oauth_pkce_dcr_cimd_refresh_replay_and_delegation_lifecycle(
                 client_id: None,
                 client_secret: None,
                 resource: None,
-                scope: None,
+                scope: ParamValue::Absent,
             },
             Some(basic.as_str()),
             t_rot + ChronoDuration::seconds(65),
@@ -542,12 +529,13 @@ async fn schema_ir_catalog_toolsets_core_budget_policies_and_column_retry(
     assert!(catalog.find_tool("create_log").is_none()); // ClickHouse analytics are strictly read-only!
 
     // Critical UX/Token Budget Invariant: default `core` profile <= 60 tools AND < 64 KiB serialized!
-    let core_tools = catalog.list_tools(None, WritePolicy::default(), true);
+    let core_tools = catalog.list_tools(None, WritePolicy::default());
     assert!(
         core_tools.len() <= CORE_TOOLSET_MAX_TOOLS,
         "core profile had {} tools (> 60)",
         core_tools.len()
     );
+    assert!(CORE_TOOL_NAMES.len() <= CORE_TOOLSET_MAX_TOOLS);
     let core_wire: Vec<Value> = core_tools.iter().map(|t| t.to_mcp_wire_json()).collect();
     let core_bytes = serde_json::to_vec(&json!({ "tools": core_wire }))?.len();
     assert!(
@@ -559,25 +547,33 @@ async fn schema_ir_catalog_toolsets_core_budget_policies_and_column_retry(
     assert_eq!(AVAILABLE_TOOLSETS.len(), 18);
     assert_eq!(normalize_toolset_name("intelligence"), Some("sre"));
     assert_eq!(normalize_toolset_name("ai"), Some("closed-loop"));
+
+    // `?toolsets=` read as parseToolsetsQuery reads it: split, trimmed as JavaScript trims
+    // (U+FEFF is white space to it, U+0085 is not), lowercased, aliases resolved, once each.
     assert_eq!(
-        parse_toolsets_param(Some("intelligence,ai"))?,
-        Some(vec!["sre", "closed-loop"])
+        parse_toolsets_param(["\u{FEFF}Incidents ,ai,AI", "closed-loop", ""]),
+        Ok(Some(vec!["incidents", "closed-loop"]))
     );
-    assert!(parse_toolsets_param(Some("unknown_set")).is_err());
+    assert_eq!(parse_toolsets_param([" , ", ""]), Ok(None));
+    assert_eq!(parse_toolsets_param(Vec::<&str>::new()), Ok(None));
+    assert_eq!(
+        parse_toolsets_param(["x\u{85}", "core", "X\u{85}"]),
+        Err(vec!["x\u{85}".to_string()])
+    );
 
     for &ts in AVAILABLE_TOOLSETS {
-        let matched = catalog.list_tools(Some(&[ts]), WritePolicy::default(), true);
+        let matched = catalog.list_tools(Some(&[ts]), WritePolicy::default());
         assert!(!matched.is_empty(), "toolset '{ts}' matched 0 tools");
     }
 
-    // Write policies: MCP_READ_ONLY, MCP_ALLOW_DESTRUCTIVE=false, read-only credential
+    // Write policies: MCP_READ_ONLY keeps no tool that writes, MCP_ALLOW_DESTRUCTIVE=false no
+    // delete tool (and keeps the creates and updates)
     let ro_tools = catalog.list_tools(
         Some(&["all"]),
         WritePolicy {
             read_only: true,
             allow_destructive: true,
         },
-        true,
     );
     assert!(ro_tools.iter().all(|t| !t.is_mutating()));
 
@@ -587,23 +583,9 @@ async fn schema_ir_catalog_toolsets_core_budget_policies_and_column_retry(
             read_only: false,
             allow_destructive: false,
         },
-        true,
     );
-    assert!(no_del.iter().all(|t| !t.is_destructive()));
-    assert!(catalog
-        .resolve_callable_tool(
-            "delete_incident",
-            None,
-            WritePolicy {
-                read_only: false,
-                allow_destructive: false,
-            },
-            true
-        )
-        .is_err());
-    assert!(catalog
-        .resolve_callable_tool("create_incident", None, WritePolicy::default(), false)
-        .is_err());
+    assert!(no_del.iter().all(|t| t.operation != McpOperation::Delete));
+    assert!(no_del.iter().any(|t| t.name == "create_incident"));
 
     // AlwaysAskWrites refusals
     let accept_data = Map::from_iter([("status".to_string(), json!("Accepted"))]);
@@ -666,30 +648,243 @@ async fn schema_ir_catalog_toolsets_core_budget_policies_and_column_retry(
     .await;
     assert!(too_many.is_err());
 
-    // Resources & prompts
-    assert!(catalog.read_resource("oneuptime://schema/summary").is_ok());
-    assert!(catalog.read_resource("oneuptime://schema/tables").is_ok());
-    assert!(catalog
-        .read_resource("oneuptime://schema/table/Incident")
-        .is_ok());
-    assert!(catalog
-        .read_resource("oneuptime://schema/table/LogItemV3")
-        .is_ok());
-    assert!(catalog
-        .read_resource("oneuptime://docs/getting-started")
-        .is_ok());
-    assert!(catalog.read_resource("oneuptime://missing").is_err());
+    Ok(())
+}
 
-    assert!(catalog
-        .get_prompt(
-            "investigate_incident",
-            &Map::from_iter([("incidentId".to_string(), json!("inc-1"))])
+fn context(project: Option<&str>, permissions: &[&str], can_write: bool) -> ToolExecutionContext {
+    ToolExecutionContext {
+        project_id: project.map(str::to_string),
+        user_id: None,
+        delegation_token: None,
+        mcp_client_id: None,
+        mcp_client_name: None,
+        permissions: permissions.iter().map(|p| (*p).to_string()).collect(),
+        can_write,
+        is_master_admin: false,
+    }
+}
+
+/// The catalog's own reading of names: tool suffixes, the default catalog, and the closest
+/// names, scored and ordered as Node's `findClosestToolNames` orders them.
+#[test]
+fn the_catalog_names_tools_as_node_does() -> Result<(), Box<dyn std::error::Error>> {
+    assert_eq!(
+        sanitize_tool_suffix("On-Call  Policy__Schedule!"),
+        "on_call_policy_schedule"
+    );
+    let catalog = McpCatalog::default();
+    assert_eq!(
+        catalog.total_tool_count(),
+        McpCatalog::build_from_schema_ir().total_tool_count()
+    );
+    // Every tool has a title, which `tools/list` gives beside its annotations.
+    let all = catalog.list_tools(Some(&["all"]), WritePolicy::default());
+    assert!(all.iter().all(|t| !t.annotations.title.is_empty()));
+    // Every table gets its read tools.
+    assert!(catalog.find_tool("get_on_call_policy_schedule").is_some());
+
+    // Nothing asked, nothing suggested; a word said twice counts once; ties in collation
+    // order, which puts digits before letters (and a capital after both, as `localeCompare`
+    // puts it after the small letters here).
+    assert!(find_closest_tool_names(" \u{FEFF}", &["list_incidents"], 5).is_empty());
+    assert_eq!(
+        find_closest_tool_names("list_list_incident", &["list_incidents"], 5),
+        vec!["list_incidents".to_string()]
+    );
+    assert_eq!(
+        find_closest_tool_names("abc", &["abcD", "abc2", "abc1", "zzz"], 2),
+        vec!["abc1".to_string(), "abc2".to_string()]
+    );
+    assert_eq!(
+        find_closest_tool_names("abc", &["abcD", "abc2"], 5),
+        vec!["abc2".to_string(), "abcD".to_string()]
+    );
+
+    // A write OneUptime asks a person about, and the same records' other writes.
+    let data = |pairs: &[(&str, Value)]| -> Map<String, Value> {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), v.clone()))
+            .collect()
+    };
+    let open = data(&[("status", json!("Open"))]);
+    assert!(
+        check_always_ask_writes("DataSecurityIssue", McpOperation::Update, Some(&open)).is_ok()
+    );
+    let suppressed = data(&[("status", json!("SUPPRESSED"))]);
+    let refusal = check_always_ask_writes(
+        "DataSecurityFinding",
+        McpOperation::Update,
+        Some(&suppressed),
+    )
+    .err()
+    .ok_or("a suppression asks a person")?;
+    assert!(refusal.starts_with("Not done: OneUptime asks a person before this, in every mode. "));
+    assert!(
+        check_always_ask_writes("DataSecurityFinding", McpOperation::Update, Some(&open)).is_ok()
+    );
+    Ok(())
+}
+
+/// One instance of the retry, run through every path it has.
+async fn read_with(
+    select: &[&str],
+    answers: Vec<Result<Value, BackendReadError>>,
+) -> Result<(Value, Vec<String>), String> {
+    let answers = std::sync::Mutex::new(answers.into_iter());
+    let select = select.iter().map(|c| (*c).to_string()).collect();
+    execute_read_with_column_retry(select, |_| {
+        let next = answers.lock().ok().and_then(|mut a| a.next());
+        async move { next.unwrap_or_else(|| Err(BackendReadError::Other("no answer".into()))) }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_read_strips_restricted_columns_until_it_is_answered(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let restricted = |c: &str| Err(BackendReadError::RestrictedColumn(c.to_string()));
+    assert_eq!(
+        read_with(&["a", "b"], vec![restricted("b"), Ok(json!({"a": 1}))]).await,
+        Ok((json!({"a": 1}), vec!["b".to_string()]))
+    );
+    assert_eq!(
+        read_with(&["a"], vec![restricted("z")]).await,
+        Err("Backend rejected column 'z' which was not in select list".to_string())
+    );
+    assert_eq!(
+        read_with(&["a"], vec![Err(BackendReadError::Other("down".into()))]).await,
+        Err("down".to_string())
+    );
+    let columns: Vec<String> = (0..12).map(|i| format!("c{i}")).collect();
+    let refs: Vec<&str> = columns.iter().map(String::as_str).collect();
+    let answers = columns.iter().map(|c| restricted(c)).collect();
+    assert_eq!(
+        read_with(&refs, answers).await,
+        Err("Read query failed after stripping 10 restricted columns".to_string())
+    );
+    Ok(())
+}
+
+/// The in-memory backend the server runs tools on until they reach OneUptime's API: each tool's
+/// refusals, and the reads and writes it makes of what it holds.
+#[tokio::test]
+async fn the_in_memory_backend_answers_and_refuses_each_tool(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let catalog = McpCatalog::build_from_schema_ir();
+    let backend = InMemoryMcpBackend::new();
+    let tool = |name: &str| catalog.find_tool(name).ok_or(format!("no tool {name}"));
+    let args = |v: Value| v.as_object().cloned().unwrap_or_default();
+    let owner = context(Some("proj-1"), &["ProjectOwner"], true);
+    let run = |name: &'static str, arguments: Value, ctx: ToolExecutionContext| {
+        let (catalog, backend) = (&catalog, &backend);
+        async move {
+            let tool = catalog.find_tool(name).ok_or("no tool")?;
+            let result = backend
+                .execute_tool(catalog, tool, &args(arguments), &ctx)
+                .await;
+            Ok::<_, Box<dyn std::error::Error>>(result)
+        }
+    };
+
+    // Who may run what.
+    let reader = context(Some("proj-1"), &["ProjectOwner"], false);
+    assert_eq!(
+        run("create_incident", json!({}), reader).await?,
+        Err("Read-only credentials cannot execute mutating tools.".to_string())
+    );
+    let member = context(Some("proj-1"), &["SomeOtherPermission"], true);
+    assert_eq!(
+        run("list_incidents", json!({}), member).await?,
+        Err("Insufficient RBAC permissions to invoke 'list_incidents'.".to_string())
+    );
+    let admin = context(Some("proj-1"), &["ProjectAdmin"], true);
+    assert!(run("list_incidents", json!({}), admin).await?.is_ok());
+    let mut master = context(None, &[], true);
+    master.is_master_admin = true;
+    assert_eq!(
+        run("list_incidents", json!({}), master).await?,
+        Err("projectId required".to_string())
+    );
+
+    // The helpers.
+    let listed = run("oneuptime_list_resources", json!({}), owner.clone()).await??;
+    assert!(listed["postgresTables"]
+        .as_array()
+        .is_some_and(|t| !t.is_empty()));
+    assert!(listed["clickhouseTables"]
+        .as_array()
+        .is_some_and(|t| !t.is_empty()));
+    assert_eq!(
+        run("oneuptime_describe_resource", json!({}), owner.clone()).await?,
+        Err("tableName is required".to_string())
+    );
+    assert_eq!(
+        run(
+            "oneuptime_describe_resource",
+            json!({"tableName": "Nope"}),
+            owner.clone()
         )
-        .is_ok());
-    assert!(catalog
-        .get_prompt("investigate_incident", &Map::new())
-        .is_err());
-    assert!(catalog.get_prompt("unknown_prompt", &Map::new()).is_err());
+        .await?,
+        Err("Unknown resource table 'Nope'".to_string())
+    );
+    for (table, kind) in [("Incident", "postgres"), ("LogItemV3", "clickhouse")] {
+        let described = run(
+            "oneuptime_describe_resource",
+            json!({ "tableName": table }),
+            owner.clone(),
+        )
+        .await??;
+        assert_eq!(described["kind"], json!(kind), "{table}");
+        assert!(described["columns"]
+            .as_array()
+            .is_some_and(|c| !c.is_empty()));
+    }
 
+    // Creates, reads, lists, updates and deletes, and what each needs.
+    assert_eq!(
+        run("create_incident", json!({}), owner.clone()).await?,
+        Err("data object is required".to_string())
+    );
+    assert_eq!(
+        run("get_incident", json!({"id": "missing"}), owner.clone()).await?,
+        Err("Incident 'missing' not found".to_string())
+    );
+    backend.seed_record("proj-1", "Incident", "plain", json!("not an object"));
+    assert_eq!(
+        run("get_incident", json!({"id": "plain"}), owner.clone()).await??["data"],
+        json!("not an object")
+    );
+    let page = run(
+        "list_incidents",
+        json!({"limit": 1, "skip": 0}),
+        owner.clone(),
+    )
+    .await??;
+    assert_eq!(
+        (page["count"].clone(), page["limit"].clone()),
+        (json!(1), json!(1))
+    );
+    for (name, arguments, refusal) in [
+        ("update_incident", json!({}), "id is required"),
+        (
+            "update_incident",
+            json!({"id": "plain"}),
+            "data object is required",
+        ),
+        (
+            "update_incident",
+            json!({"id": "gone", "data": {}}),
+            "Incident 'gone' not found",
+        ),
+        ("delete_incident", json!({}), "id is required"),
+    ] {
+        assert_eq!(
+            run(name, arguments, owner.clone()).await?,
+            Err(refusal.to_string()),
+            "{name}"
+        );
+    }
+    assert!(tool("count_incidents").is_ok());
     Ok(())
 }

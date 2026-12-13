@@ -2,21 +2,26 @@
 //! OAuth 2.1 HTTP route handlers, Audit Log emission, Live Closed-Loop SSE events (`/mcp/events`),
 //! and SSRF-guarded Agent Webhooks (`/mcp/webhooks`).
 
+use crate::authorization::authorization_location;
 use crate::catalog::{
-    parse_toolsets_param, InMemoryMcpBackend, McpCatalog, McpToolAccess, McpToolBackend,
-    McpToolDescriptor, ToolExecutionContext, WritePolicy,
+    parse_toolsets_param, unknown_toolsets_message, InMemoryMcpBackend, McpCatalog, McpToolAccess,
+    McpToolBackend, McpToolDescriptor, ToolCallRefusal, ToolExecutionContext, WritePolicy,
+    ASKS_IN_EVERY_MODE_REFUSAL_PREFIX, ASKS_IN_EVERY_MODE_SUGGESTION, AVAILABLE_TOOLSETS,
 };
+use crate::consent::{self, ConsentCall, InMemoryProjectDirectory, ProjectDirectory};
 use crate::oauth::{
     strip_auth_scheme, AccessTokenRefusal, AuthenticatedOAuthPrincipal, AuthorizeParams,
     BearerChallenge, CimdResolver, ClientMetadata, InMemoryLiveAccessChecker, LiveAccessChecker,
-    McpOAuthConfig, McpOAuthScope, McpOAuthSecret, McpOAuthServer, McpRateLimitBucket,
-    McpRateLimiter, OAuthError, RateLimitRefusal, RevocationParams, TokenEndpointParams,
+    McpOAuthConfig, McpOAuthSecret, McpOAuthServer, McpRateLimitBucket, McpRateLimiter, OAuthError,
+    OAuthParameters, RateLimitRefusal, RevocationParams, TokenEndpointParams,
     AUTHORIZATION_SERVER_WELL_KNOWN_SUFFIX, OAUTH_MAX_BODY_BYTES,
     PROTECTED_RESOURCE_WELL_KNOWN_SUFFIX, TOO_MANY_REQUESTS_DESCRIPTION,
 };
+use crate::qs::{self, FormRefusal};
+use crate::sdk_schema;
 use async_trait::async_trait;
-use axum::body::Bytes;
-use axum::extract::{ConnectInfo, Path, Query, RawQuery, State};
+use axum::body::{Body, Bytes};
+use axum::extract::{ConnectInfo, Path, RawQuery, State};
 use axum::http::{header, Extensions, HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::middleware;
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -24,11 +29,16 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
-use flate2::read::{GzDecoder, ZlibDecoder};
-use futures::stream;
-use ou_base_api::{extract_user_access_token, AuthResolver};
+use flate2::read::ZlibDecoder;
+use futures::{stream, StreamExt as _};
+use ou_base_api::AuthResolver;
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_http_kit::{sign_oneuptime_webhook, SsrfPolicy};
+use ou_security::{
+    is_json_body_content_type, CorsConfig, GzipBodyError, GzipRequestBody, JsonElementLimit,
+    JsonElementTally, RequestBodyLimit, CORS_EXPOSED_HEADERS, CORS_PREFLIGHT_MAX_AGE_SECONDS,
+    DEFAULT_REQUEST_BODY_BYTES,
+};
 use ou_wire::{
     build_error_response, is_valid_request_id, ErrorField, ExceptionCode, HEADER_REQUEST_ID,
 };
@@ -56,8 +66,11 @@ pub const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &[
 ];
 /// Latest protocol revision spoken by this server.
 pub const LATEST_PROTOCOL_VERSION: &str = "2025-11-25";
-/// Maximum JSON-RPC request body size (both raw and decompressed gzip) (`1 MiB`).
-pub const MAX_MCP_BODY_BYTES: usize = 1024 * 1024;
+/// The most a JSON-RPC request body may be by default, as sent and once inflated (`1 MiB`: the
+/// App's ordinary limit, `ORDINARY_REQUEST_BODY_LIMIT`, which also holds it to 100,000 JSON
+/// values; [`McpState::with_request_body_limit`] sets another, as `REQUEST_BODY_MAX_BYTES` and
+/// `REQUEST_BODY_MAX_JSON_VALUES` do in Node).
+pub const MAX_MCP_BODY_BYTES: usize = DEFAULT_REQUEST_BODY_BYTES;
 /// SSE heartbeat comment interval on `GET /mcp/events` (`25 seconds`).
 pub const MCP_EVENTS_HEARTBEAT_SECS: u64 = 25;
 /// SSE client reconnect delay hint on `GET /mcp/events` (`5000 ms`).
@@ -73,6 +86,17 @@ pub const HEADER_X_API_KEY: &str = "x-api-key";
 // Standard JSON-RPC 2.0 error codes
 /// Parse error (`-32700`).
 pub const JSONRPC_PARSE_ERROR: i64 = -32700;
+/// The name the server gives itself in `initialize` (`MCP_SERVER_NAME`).
+pub const MCP_SERVER_NAME: &str = "oneuptime-mcp";
+
+/// The version the server gives itself in `initialize` (`MCP_SERVER_VERSION`): the release's
+/// `APP_VERSION` (Node reads an empty one as `unknown`), or `1.0.0` when it has none.
+pub fn mcp_server_version(app_version: Option<&str>) -> String {
+    match app_version {
+        Some(version) if !version.is_empty() && version != "unknown" => version.to_string(),
+        _ => "1.0.0".to_string(),
+    }
+}
 /// The most messages one JSON-RPC batch may hold (the MCP SDK's `MAX_BATCH_SIZE`).
 pub const MAX_JSONRPC_BATCH_SIZE: usize = 100;
 /// The `_meta` member naming the task a request belongs to (the MCP SDK's `RELATED_TASK_META_KEY`).
@@ -208,6 +232,11 @@ pub fn reads_mcp_body_as_json(content_type: Option<&str>, has_body: bool) -> boo
 
 /// A request body refused before it is used, answered as Node's StartServer answers one on any
 /// route (`RequestBodyRefusal.ts`): with its status and `{"error": <what to do about it>}`.
+///
+/// What ou-security's body readers refuse - a body over its route's limit, JSON with more values
+/// than the route reads, a body that does not inflate - is said in their words (`GzipBodyError`).
+/// ou-security has no words for the rest, so those are this crate's, Node's
+/// (`REQUEST_BODY_REFUSAL_MESSAGES`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BodyRefusal {
     /// Larger than the route takes, as sent or once inflated (`entity.too.large`).
@@ -215,6 +244,16 @@ pub enum BodyRefusal {
         /// The route's limit, in bytes.
         limit: usize,
     },
+    /// JSON holding more values than the route reads, counted before it is parsed
+    /// (`entity.too.many.values`).
+    TooManyJsonValues {
+        /// Which of the route's two ceilings it passed.
+        passed: JsonElementLimit,
+        /// That ceiling.
+        limit: usize,
+    },
+    /// The client stopped sending before the body was in (`request.aborted`).
+    CutOff,
     /// A `Content-Encoding` other than gzip, deflate or identity (`encoding.unsupported`).
     EncodingUnsupported,
     /// Not the gzip or deflate data its `Content-Encoding` says it is (`INFLATE_FAILED_TYPE`).
@@ -222,29 +261,65 @@ pub enum BodyRefusal {
     /// Not JSON, or JSON whose top level is neither an object nor an array
     /// (`entity.parse.failed`: body-parser's strict mode).
     InvalidJson,
+    /// A form of more fields than body-parser reads (`parameters.too.many`).
+    TooManyFields,
+    /// A form whose keys nest deeper than body-parser reads (`querystring.parse.rangeError`).
+    TooDeep,
+    /// A JSON or form body in a character set other than UTF-8 (`charset.unsupported`).
+    CharsetUnsupported,
 }
 
 impl BodyRefusal {
     /// The status Node answers with.
     pub fn status(self) -> StatusCode {
         match self {
-            Self::TooLarge { .. } => StatusCode::PAYLOAD_TOO_LARGE,
-            Self::EncodingUnsupported => StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            Self::NotInflated | Self::InvalidJson => StatusCode::BAD_REQUEST,
+            Self::TooLarge { .. } | Self::TooManyJsonValues { .. } | Self::TooManyFields => {
+                StatusCode::PAYLOAD_TOO_LARGE
+            }
+            Self::EncodingUnsupported | Self::CharsetUnsupported => {
+                StatusCode::UNSUPPORTED_MEDIA_TYPE
+            }
+            Self::CutOff | Self::NotInflated | Self::InvalidJson | Self::TooDeep => {
+                StatusCode::BAD_REQUEST
+            }
         }
     }
 
-    /// What Node tells the client (`REQUEST_BODY_REFUSAL_MESSAGES`, and
-    /// `getTooLargeForRouteMessage` for a route's own limit).
+    /// What Node tells the client.
     pub fn message(self) -> String {
         match self {
-            Self::TooLarge { limit } => format!(
-                "What was sent is larger than the {} OneUptime takes in one request to this address, so this did not finish. Try again with less at once.",
-                describe_body_limit(limit)
-            ),
+            Self::TooLarge { limit } => GzipBodyError::TooLarge { limit }.to_string(),
+            Self::TooManyJsonValues { passed, limit } => {
+                GzipBodyError::TooManyJsonValues { passed, limit }.to_string()
+            }
+            Self::NotInflated => GzipBodyError::CorruptGzip.to_string(),
+            Self::CutOff => "The request body did not arrive in full, so this did not finish. Send the request again.".to_string(),
             Self::EncodingUnsupported => "The request body is compressed in a way OneUptime does not read, so this did not finish. Send it uncompressed, or with a Content-Encoding of gzip or deflate.".to_string(),
-            Self::NotInflated => "The request body is not the gzip or deflate data its Content-Encoding header says it is, so this did not finish. Compress the body as the header says, or send it uncompressed without the header.".to_string(),
             Self::InvalidJson => "The request body is not valid JSON, so this did not finish. Check the JSON, and that the Content-Type header names what the body is, then send the request again.".to_string(),
+            Self::TooManyFields => "The form sent has more fields than OneUptime reads in one request, so this did not finish. Send fewer fields at once, or send the body as JSON.".to_string(),
+            Self::TooDeep => "The form sent nests its fields deeper than OneUptime reads, so this did not finish. Send it with fewer levels of nesting.".to_string(),
+            Self::CharsetUnsupported => "The request body is in a character set OneUptime does not read, so this did not finish. Send it in UTF-8.".to_string(),
+        }
+    }
+}
+
+impl From<FormRefusal> for BodyRefusal {
+    fn from(refusal: FormRefusal) -> Self {
+        match refusal {
+            FormRefusal::TooManyFields => Self::TooManyFields,
+            FormRefusal::TooDeep => Self::TooDeep,
+        }
+    }
+}
+
+impl From<GzipBodyError> for BodyRefusal {
+    fn from(refusal: GzipBodyError) -> Self {
+        match refusal {
+            GzipBodyError::TooLarge { limit } => Self::TooLarge { limit },
+            GzipBodyError::TooManyJsonValues { passed, limit } => {
+                Self::TooManyJsonValues { passed, limit }
+            }
+            GzipBodyError::CorruptGzip => Self::NotInflated,
         }
     }
 }
@@ -255,50 +330,105 @@ impl IntoResponse for BodyRefusal {
     }
 }
 
-/// A body limit as Node's `describeBodyLimit` writes it: megabytes to a tenth from 1 MiB, else
-/// whole kilobytes, each with a no-break space before the unit.
-fn describe_body_limit(bytes: usize) -> String {
-    const KIB: usize = 1024;
-    const MIB: usize = 1024 * KIB;
-    if bytes < MIB {
-        return format!("{}\u{a0}KB", (bytes.saturating_add(KIB / 2) / KIB).max(1));
+/// What the OAuth endpoints' bodies are held to (`MCP_OAUTH_REQUEST_BODY_LIMIT`): 64 KB, and as
+/// many JSON values as that holds (`heldBySize`), so counting them refuses nothing its size
+/// lets through.
+pub const OAUTH_REQUEST_BODY_LIMIT: RequestBodyLimit = RequestBodyLimit {
+    bytes: OAUTH_MAX_BODY_BYTES,
+    values: OAUTH_MAX_BODY_BYTES.div_ceil(2),
+    objects_arrays_and_strings: OAUTH_MAX_BODY_BYTES.div_ceil(2),
+};
+
+/// Reads a request body as it comes, refusing it at the chunk that takes it past `limit` bytes -
+/// not a byte more is read - and refusing one whose client stops sending part-way, as Node's
+/// readers do (`RequestBodyParser`).
+pub async fn read_bounded_body(body: Body, limit: usize) -> Result<Bytes, BodyRefusal> {
+    let mut chunks = body.into_data_stream();
+    let mut read = Vec::new();
+    while let Some(chunk) = chunks.next().await {
+        let chunk = chunk.map_err(cut_off)?;
+        if read.len().saturating_add(chunk.len()) > limit {
+            return Err(BodyRefusal::TooLarge { limit });
+        }
+        read.extend_from_slice(&chunk);
     }
-    let tenths = bytes.saturating_mul(10).saturating_add(MIB / 2) / MIB;
-    match tenths % 10 {
-        0 => format!("{}\u{a0}MB", tenths / 10),
-        tenth => format!("{}.{tenth}\u{a0}MB", tenths / 10),
-    }
+    Ok(Bytes::from(read))
 }
 
-/// The bytes of a request body as sent, inflated when its `Content-Encoding` is gzip or deflate,
-/// and held to `max_bytes` both as sent and once inflated (a zip bomb inflates no further than
-/// one byte past it), as Node's StartServer and body-parser hold every route's body.
+fn cut_off(_: axum::Error) -> BodyRefusal {
+    BodyRefusal::CutOff
+}
+
+/// The bytes of a request body as sent, inflated when its `Content-Encoding` says gzip or
+/// deflate, and held to `limit` as Node's StartServer holds a route's body (`RequestBodyLimit`):
+/// its size as sent and once inflated - a zip bomb inflates no further than a byte past it -
+/// and, with `count_json_values`, how many JSON values it holds, counted before it is parsed.
+///
+/// A body is gzip as Node's `isGzip` reads its `Content-Encoding` (holding `gzip` anywhere, in
+/// that case) or as body-parser does (in any case), and is ou-security's to inflate and count
+/// (`GzipRequestBody`); deflate and identity are body-parser's, and any other encoding is one no
+/// reader takes.
 pub fn decode_bounded_body(
     headers: &HeaderMap,
     raw: &[u8],
-    max_bytes: usize,
+    limit: RequestBodyLimit,
+    count_json_values: bool,
 ) -> Result<Vec<u8>, BodyRefusal> {
-    let too_large = BodyRefusal::TooLarge { limit: max_bytes };
-    if raw.len() > max_bytes {
-        return Err(too_large);
+    if raw.len() > limit.bytes {
+        return Err(BodyRefusal::TooLarge { limit: limit.bytes });
     }
-    let encoding = headers.get(header::CONTENT_ENCODING).map(|v| {
-        String::from_utf8_lossy(v.as_bytes())
-            .trim()
-            .to_ascii_lowercase()
-    });
-    let limit = u64::try_from(max_bytes.saturating_add(1)).unwrap_or(u64::MAX);
-    let mut out = Vec::new();
-    let inflated = match encoding.as_deref() {
-        None | Some("identity") => return Ok(raw.to_vec()),
-        Some("gzip") => GzDecoder::new(raw).take(limit).read_to_end(&mut out),
-        Some("deflate") => ZlibDecoder::new(raw).take(limit).read_to_end(&mut out),
-        Some(_) => return Err(BodyRefusal::EncodingUnsupported),
+    // Node reads a repeated header as one value, joined with ", ".
+    let encoding = headers
+        .get_all(header::CONTENT_ENCODING)
+        .iter()
+        .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let lowercase = encoding.trim().to_ascii_lowercase();
+    if encoding.contains("gzip") || lowercase == "gzip" {
+        return GzipRequestBody::new(limit)
+            .inflate_bytes(raw, count_json_values)
+            .map_err(BodyRefusal::from);
+    }
+    let body = match lowercase.as_str() {
+        "" | "identity" => raw.to_vec(),
+        "deflate" => inflate_deflate(raw, limit.bytes)?,
+        _ => return Err(BodyRefusal::EncodingUnsupported),
     };
-    match inflated {
+    if count_json_values {
+        hold_json_values(&body, limit)?;
+    }
+    Ok(body)
+}
+
+fn inflate_deflate(raw: &[u8], limit: usize) -> Result<Vec<u8>, BodyRefusal> {
+    let most = u64::try_from(limit.saturating_add(1)).unwrap_or(u64::MAX);
+    let mut out = Vec::new();
+    match ZlibDecoder::new(raw).take(most).read_to_end(&mut out) {
         Err(_) => Err(BodyRefusal::NotInflated),
-        Ok(_) if out.len() > max_bytes => Err(too_large),
+        Ok(_) if out.len() > limit => Err(BodyRefusal::TooLarge { limit }),
         Ok(_) => Ok(out),
+    }
+}
+
+/// Refuses JSON with more values - or more objects, arrays and strings - than `limit` reads,
+/// counted over its bytes as ou-security counts them (`JsonElementTally`).
+fn hold_json_values(body: &[u8], limit: RequestBodyLimit) -> Result<(), BodyRefusal> {
+    let mut tally = JsonElementTally::new(limit);
+    tally.add(body);
+    match tally.count().passed {
+        None => Ok(()),
+        Some(passed) => Err(BodyRefusal::TooManyJsonValues {
+            passed,
+            limit: ceiling_of(limit, passed),
+        }),
+    }
+}
+
+fn ceiling_of(limit: RequestBodyLimit, passed: JsonElementLimit) -> usize {
+    match passed {
+        JsonElementLimit::Values => limit.values,
+        JsonElementLimit::ObjectsArraysAndStrings => limit.objects_arrays_and_strings,
     }
 }
 
@@ -392,15 +522,6 @@ pub enum McpCredential {
 }
 
 impl McpCredential {
-    /// Returns whether this credential is allowed to invoke write tools.
-    pub fn can_write(&self) -> bool {
-        match self {
-            Self::None => false,
-            Self::ApiKey { identity, .. } => identity.as_ref().is_some_and(|i| i.can_write),
-            Self::OAuth(p) => p.can_write,
-        }
-    }
-
     /// Builds `ToolExecutionContext` (forwarding ONLY the 60s `McpDelegationToken`, NEVER raw `oumcp_at_`).
     pub fn to_execution_context(&self) -> ToolExecutionContext {
         match self {
@@ -521,12 +642,18 @@ pub struct McpState {
     events: RwLock<(u64, VecDeque<McpClosedLoopEvent>)>,
     /// Registered project-scoped outbound agent webhooks.
     webhooks: RwLock<HashMap<String, McpWebhookSubscription>>,
-    /// Verifies the browser session of the member on the consent screen (`UserMiddleware` in
-    /// `ConsentEndpoint.ts`). `None` refuses every consent call: a grant can only ever come from
+    /// Resolves who is making a consent call, as `UserMiddleware` does before
+    /// `ConsentEndpoint.ts`. `None` refuses every consent call: a grant can only ever come from
     /// a signed-in member, so a server without a way to check sessions grants nothing.
-    consent_auth: Option<Arc<dyn AuthResolver>>,
+    pub(crate) consent_auth: Option<Arc<dyn AuthResolver>>,
+    /// The names of the projects the consent screen lists.
+    pub(crate) project_directory: Arc<dyn ProjectDirectory>,
     /// Reverse proxies we control in front of this server (`TRUSTED_PROXY_HOPS`).
     trusted_proxy_hops: usize,
+    /// What a JSON-RPC request body is held to (the App's ordinary limit).
+    request_body_limit: RequestBodyLimit,
+    /// The version `initialize` names (`MCP_SERVER_VERSION`).
+    server_version: String,
 }
 
 impl std::fmt::Debug for McpState {
@@ -578,8 +705,26 @@ impl McpState {
             events: RwLock::new((0, VecDeque::new())),
             webhooks: RwLock::new(HashMap::new()),
             consent_auth: None,
+            project_directory: Arc::new(InMemoryProjectDirectory::new()),
             trusted_proxy_hops: DEFAULT_TRUSTED_PROXY_HOPS,
+            request_body_limit: RequestBodyLimit::ordinary(),
+            server_version: mcp_server_version(None),
         }
+    }
+
+    /// Names this release in `initialize` as Node's `MCP_SERVER_VERSION` does: `APP_VERSION`,
+    /// when it is set and not `unknown`, else `1.0.0` ([`mcp_server_version`]).
+    pub fn with_app_version(mut self, app_version: Option<&str>) -> Self {
+        self.server_version = mcp_server_version(app_version);
+        self
+    }
+
+    /// Holds JSON-RPC request bodies to `limit` - the App's ordinary limit as
+    /// `REQUEST_BODY_MAX_BYTES` and `REQUEST_BODY_MAX_JSON_VALUES` set it
+    /// (`RequestBodyLimit::ordinary_from_env`) - instead of the default 1 MiB and 100,000 values.
+    pub fn with_request_body_limit(mut self, limit: RequestBodyLimit) -> Self {
+        self.request_body_limit = limit;
+        self
     }
 
     /// Sets how many reverse proxies we control append to `X-Forwarded-For` (`0` reads only
@@ -589,10 +734,17 @@ impl McpState {
         self
     }
 
-    /// Verifies consent-screen sessions with `resolver` (the `user-token` cookie, or an
-    /// `Authorization: Bearer` session token, exactly as `UserMiddleware` reads them).
+    /// Resolves who makes a consent call with `resolver`, as `UserMiddleware` does
+    /// ([`ou_base_api::authenticate_request`]): the `user-token` cookie or an
+    /// `Authorization: Bearer` session token, an API key, or an MCP delegation token.
     pub fn with_consent_auth(mut self, resolver: Arc<dyn AuthResolver>) -> Self {
         self.consent_auth = Some(resolver);
+        self
+    }
+
+    /// Names the projects the consent screen lists from `directory`.
+    pub fn with_project_directory(mut self, directory: Arc<dyn ProjectDirectory>) -> Self {
+        self.project_directory = directory;
         self
     }
 
@@ -640,9 +792,11 @@ impl McpState {
 
 /// Builds the complete `ou-mcp` Axum router.
 ///
-/// Cross-origin access follows Node: the discovery documents and the back channel are open to
-/// any origin (`OAuthHttp.setCorsHeaders`), and the MCP and events routes add the headers a
-/// browser-based client needs (`mcpCorsMiddleware`) to whatever the host's own CORS layer sends.
+/// Cross-origin access follows Node's App and routes together (`with_cors`): every route answers
+/// as the App's `cors` middleware does - a preflight before any route sees it, and every other
+/// answer open to any origin with the App's headers exposed - and adds what Node's route adds:
+/// the headers an MCP client sends on the MCP and events routes (`mcpCorsMiddleware`), and
+/// `OAuthHttp.setCorsHeaders` on the discovery documents and the back channel.
 ///
 /// With OAuth off the authorization server's routes - discovery, authorize, token, register,
 /// revoke and consent - are not mounted, as Node's step aside (`requireOAuthEnabled` calls
@@ -650,7 +804,8 @@ impl McpState {
 /// App's `404 {"message": "Page not found - <url>"}`. This router has no fallback of its own -
 /// two routers that both have one cannot be merged - so served alone it answers axum's `404`.
 pub fn build_mcp_router(state: Arc<McpState>) -> Router {
-    let mcp_routes = Router::new()
+    let exposes_challenge = !state.oauth.config.disabled;
+    let mcp_route = Router::new()
         // Core MCP Streamable HTTP & discovery endpoints
         .route(
             "/mcp",
@@ -659,6 +814,14 @@ pub fn build_mcp_router(state: Arc<McpState>) -> Router {
                 .delete(mcp_delete_handler)
                 .options(mcp_preflight),
         )
+        .route_layer(middleware::from_fn_with_state(
+            RouteCors::Mcp {
+                allowed_headers: MCP_ALLOWED_HEADERS,
+                exposes_challenge,
+            },
+            with_cors,
+        ));
+    let events_routes = Router::new()
         // Live closed-loop SSE events & signed agent webhooks
         .route(
             "/mcp/events",
@@ -674,15 +837,22 @@ pub fn build_mcp_router(state: Arc<McpState>) -> Router {
             "/mcp/webhooks/{id}",
             delete(mcp_webhook_delete).options(mcp_preflight),
         )
-        .layer(middleware::map_response_with_state(
-            Arc::clone(&state),
-            with_mcp_cors,
+        .route_layer(middleware::from_fn_with_state(
+            RouteCors::Mcp {
+                allowed_headers: MCP_EVENTS_ALLOWED_HEADERS,
+                exposes_challenge,
+            },
+            with_cors,
         ));
+    let app_routes = Router::new()
+        .route("/mcp/tools", get(mcp_tools_rest_handler))
+        .route("/mcp/health", get(mcp_health_handler))
+        .route_layer(middleware::from_fn_with_state(RouteCors::App, with_cors));
 
     let router = Router::new()
-        .merge(mcp_routes)
-        .route("/mcp/tools", get(mcp_tools_rest_handler))
-        .route("/mcp/health", get(mcp_health_handler));
+        .merge(mcp_route)
+        .merge(events_routes)
+        .merge(app_routes);
     if state.oauth.config.disabled {
         router.with_state(state)
     } else {
@@ -732,10 +902,12 @@ fn oauth_routes() -> Router<Arc<McpState>> {
             "/mcp/oauth/revoke",
             post(oauth_revoke_post).options(oauth_preflight),
         )
-        .layer(middleware::map_response(with_oauth_cors));
+        .route_layer(middleware::from_fn_with_state(RouteCors::OAuth, with_cors));
 
-    open_routes
-        // OAuth 2.1 front channel and the consent screen's calls (same origin only, no CORS)
+    // The front channel and the consent screen's calls: the App's CORS alone. The consent calls
+    // ride on the member's session, which a browser sends to another origin only when the
+    // answer names that origin and allows credentials - never with `*`.
+    let app_routes = Router::new()
         .route(
             "/mcp/oauth/authorize",
             get(oauth_authorize_get).post(oauth_authorize_post),
@@ -749,11 +921,125 @@ fn oauth_routes() -> Router<Arc<McpState>> {
             post(oauth_consent_approve_post),
         )
         .route("/mcp/oauth/consent/deny", post(oauth_consent_deny_post))
+        .route_layer(middleware::from_fn_with_state(RouteCors::App, with_cors));
+    open_routes.merge(app_routes)
 }
 
-/// `OAuthHttp.setCorsHeaders`: these endpoints take no ambient credential, so a page on another
-/// origin calling them can do nothing its own server could not.
-async fn with_oauth_cors(mut resp: Response) -> Response {
+/// The request headers an MCP client sends (`mcpCorsMiddleware`).
+const MCP_ALLOWED_HEADERS: &str =
+    "Content-Type, Accept, Authorization, mcp-protocol-version, x-api-key";
+
+/// The request headers an events client sends (`eventsCorsMiddleware`): an MCP client's, and
+/// the id of the last event it read.
+const MCP_EVENTS_ALLOWED_HEADERS: &str =
+    "Content-Type, Accept, Authorization, mcp-protocol-version, x-api-key, Last-Event-ID";
+
+/// What the App's `setDefaultHeaders` allows when it answers for CORS in `cors`'s place
+/// (`CORS_ALLOWED_HEADERS_HEADER` in `StartServer.ts`).
+const APP_ALLOWED_HEADERS: &str = "X-Requested-With, X-HTTP-Method-Override, Content-Type, Accept, Authorization, DNT, X-CustomHeader, Keep-Alive, User-Agent, If-Modified-Since, Cache-Control, x-oneuptime-token, x-oneuptime-app-identifier";
+
+/// What a route adds to the App's CORS headers.
+#[derive(Debug, Clone, Copy)]
+enum RouteCors {
+    /// `mcpCorsMiddleware` (and `eventsCorsMiddleware`, which wraps it): the request headers its
+    /// clients send, and - while OAuth is on - the challenge header exposed beside the App's, so
+    /// a browser-based client can read where to sign in.
+    Mcp {
+        allowed_headers: &'static str,
+        exposes_challenge: bool,
+    },
+    /// `OAuthHttp.setCorsHeaders`: these endpoints take no ambient credential, so a page on
+    /// another origin calling them can do nothing its own server could not.
+    OAuth,
+    /// Nothing of its own.
+    App,
+}
+
+/// Node's App-level CORS (`CorsMiddleware`: the `cors` package with `CorsOptions`), and then the
+/// route's own.
+///
+/// The App answers a preflight itself, before any route sees it (`cors_preflight`). It lets a
+/// CloudEvents validation request through to the route's own `OPTIONS` answer, with the CORS
+/// headers `setDefaultHeaders` sends when `cors` has stepped aside. Every other answer is open
+/// to any origin and exposes the App's headers.
+async fn with_cors(
+    State(route): State<RouteCors>,
+    request: axum::extract::Request,
+    next: middleware::Next,
+) -> Response {
+    let validation = CorsConfig::is_cloud_events_validation(request.method(), request.headers());
+    if request.method() == http::Method::OPTIONS && !validation {
+        return cors_preflight(request.headers());
+    }
+    let mut resp = next.run(request).await;
+    let headers = resp.headers_mut();
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_ORIGIN,
+        HeaderValue::from_static("*"),
+    );
+    // `cors` joins the App's list with ","; `setDefaultHeaders`, answering in its place, with ", ".
+    let mut exposed = CORS_EXPOSED_HEADERS.join(if validation { ", " } else { "," });
+    if validation {
+        headers.insert(
+            header::ACCESS_CONTROL_ALLOW_METHODS,
+            HeaderValue::from_static("GET,PUT,POST,DELETE,OPTIONS"),
+        );
+        headers.insert(
+            header::ACCESS_CONTROL_ALLOW_HEADERS,
+            HeaderValue::from_static(APP_ALLOWED_HEADERS),
+        );
+        headers.insert(
+            header::ACCESS_CONTROL_MAX_AGE,
+            HeaderValue::from(CORS_PREFLIGHT_MAX_AGE_SECONDS),
+        );
+    }
+    match route {
+        RouteCors::Mcp {
+            allowed_headers,
+            exposes_challenge,
+        } => {
+            headers.insert(
+                header::ACCESS_CONTROL_ALLOW_HEADERS,
+                HeaderValue::from_static(allowed_headers),
+            );
+            if exposes_challenge {
+                exposed.push_str(", WWW-Authenticate");
+            }
+        }
+        RouteCors::OAuth => {
+            headers.insert(
+                header::ACCESS_CONTROL_ALLOW_METHODS,
+                HeaderValue::from_static("GET, POST, OPTIONS"),
+            );
+            headers.insert(
+                header::ACCESS_CONTROL_ALLOW_HEADERS,
+                HeaderValue::from_static(
+                    "Content-Type, Accept, Authorization, mcp-protocol-version",
+                ),
+            );
+        }
+        RouteCors::App => {}
+    }
+    headers.extend(
+        HeaderValue::from_str(&exposed)
+            .ok()
+            .map(|value| (header::ACCESS_CONTROL_EXPOSE_HEADERS, value)),
+    );
+    resp
+}
+
+/// The `cors` package's answer to a preflight, with `CorsOptions`: `204`, any origin, its
+/// default methods, the requested headers (no list of allowed ones is configured, so the
+/// answer varies with them), a day's `Max-Age` and the App's exposed headers.
+fn cors_preflight(request: &HeaderMap) -> Response {
+    // Node reads a repeated header as one value, joined with ", ".
+    let requested = request
+        .get_all(header::ACCESS_CONTROL_REQUEST_HEADERS)
+        .iter()
+        .map(HeaderValue::as_bytes)
+        .collect::<Vec<_>>()
+        .join(&b", "[..]);
+    let mut resp = StatusCode::NO_CONTENT.into_response();
     let headers = resp.headers_mut();
     headers.insert(
         header::ACCESS_CONTROL_ALLOW_ORIGIN,
@@ -761,43 +1047,41 @@ async fn with_oauth_cors(mut resp: Response) -> Response {
     );
     headers.insert(
         header::ACCESS_CONTROL_ALLOW_METHODS,
-        HeaderValue::from_static("GET, POST, OPTIONS"),
+        HeaderValue::from_static("GET,HEAD,PUT,PATCH,POST,DELETE"),
     );
     headers.insert(
-        header::ACCESS_CONTROL_ALLOW_HEADERS,
-        HeaderValue::from_static("Content-Type, Accept, Authorization, mcp-protocol-version"),
+        header::VARY,
+        HeaderValue::from_static("Access-Control-Request-Headers"),
     );
+    headers.extend(
+        HeaderValue::from_bytes(&requested)
+            .ok()
+            .filter(|value| !value.is_empty())
+            .map(|value| (header::ACCESS_CONTROL_ALLOW_HEADERS, value)),
+    );
+    headers.insert(
+        header::ACCESS_CONTROL_MAX_AGE,
+        HeaderValue::from(CORS_PREFLIGHT_MAX_AGE_SECONDS),
+    );
+    headers.extend(
+        HeaderValue::from_str(&CORS_EXPOSED_HEADERS.join(","))
+            .ok()
+            .map(|value| (header::ACCESS_CONTROL_EXPOSE_HEADERS, value)),
+    );
+    // Some browsers wait for a body after a 204 that does not say it has none.
+    headers.insert(header::CONTENT_LENGTH, HeaderValue::from_static("0"));
     resp
 }
 
-/// A preflight for the discovery documents and the back channel: `204` with no body.
-async fn oauth_preflight() -> StatusCode {
-    StatusCode::NO_CONTENT
-}
-
-/// `mcpCorsMiddleware`: the request headers an MCP client sends, and - with OAuth on - the
-/// challenge header exposed beside whatever the host's CORS layer already exposes.
-async fn with_mcp_cors(State(state): State<Arc<McpState>>, mut resp: Response) -> Response {
-    let headers = resp.headers_mut();
-    headers.insert(
-        header::ACCESS_CONTROL_ALLOW_HEADERS,
-        HeaderValue::from_static(
-            "Content-Type, Accept, Authorization, mcp-protocol-version, x-api-key",
-        ),
-    );
-    if !state.oauth.config.disabled {
-        // Appended, never replacing what is exposed already: a list header may be repeated.
-        headers.append(
-            header::ACCESS_CONTROL_EXPOSE_HEADERS,
-            HeaderValue::from_static("WWW-Authenticate"),
-        );
-    }
-    resp
-}
-
-/// The MCP and events routes answer a preflight `200` with no body.
+/// The MCP and events routes' own answer to an `OPTIONS` request the App's CORS lets through -
+/// a CloudEvents validation request (`RouteHandler`): `200` with no body.
 async fn mcp_preflight() -> StatusCode {
     StatusCode::OK
+}
+
+/// The discovery documents' and the back channel's own answer to the same: `204` with no body.
+async fn oauth_preflight() -> StatusCode {
+    StatusCode::NO_CONTENT
 }
 
 // ============================================================================
@@ -904,6 +1188,7 @@ async fn api_key_credential(state: &McpState, raw_key: &str) -> McpCredential {
 fn check_lazy_request_gate(
     state: &McpState,
     body: &Value,
+    explicit_toolsets: Option<&[&str]>,
     cred: &McpCredential,
 ) -> Result<(), BearerChallenge> {
     // With OAuth off there is nowhere to send a client to sign in (RequestGate.getChallenge).
@@ -916,44 +1201,40 @@ fn check_lazy_request_gate(
     };
 
     for msg in msgs {
-        let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
-        if method != "tools/call" {
-            // initialize, notifications/initialized, ping, tools/list, resources/*, prompts/* pass through lazily!
+        if msg.get("method").and_then(Value::as_str) != Some("tools/call") {
             continue;
         }
-        let tool_name = msg
+        let Some(tool_name) = msg
             .get("params")
             .and_then(|p| p.get("name"))
             .and_then(Value::as_str)
-            .unwrap_or("");
-        let Some(tool) = state.catalog.find_tool(tool_name) else {
+        else {
             continue;
         };
-        match tool.access {
-            McpToolAccess::Public => {}
-            McpToolAccess::Read => {
-                if matches!(cred, McpCredential::None) {
-                    return Err(BearerChallenge::unauthorized(
-                        &state.oauth.config,
-                        "Authentication is required for this tool. Sign in with OneUptime, or send a OneUptime API key in the x-api-key header.",
-                    ));
-                }
+        // What a call needs is read from the tools the request may call (getToolAccess): one it
+        // may not call needs nothing, and is told why it cannot be called rather than to sign in.
+        let Ok(tool) =
+            state
+                .catalog
+                .resolve_callable_tool(tool_name, explicit_toolsets, state.write_policy)
+        else {
+            continue;
+        };
+        match (tool.access, cred) {
+            (McpToolAccess::Public, _) => {}
+            (_, McpCredential::None) => {
+                return Err(BearerChallenge::unauthorized(
+                    &state.oauth.config,
+                    "Authentication is required for this tool. Sign in with OneUptime, or send a OneUptime API key in the x-api-key header.",
+                ));
             }
-            McpToolAccess::Write => match cred {
-                McpCredential::None => {
-                    return Err(BearerChallenge::unauthorized(
-                        &state.oauth.config,
-                        "Authentication is required for this tool. Sign in with OneUptime, or send a OneUptime API key in the x-api-key header.",
-                    ));
-                }
-                McpCredential::OAuth(p) if !p.can_write => {
-                    return Err(BearerChallenge::insufficient_scope(
-                        &state.oauth.config,
-                        "This connection was authorized as read-only, and this tool makes changes. Authorize again and allow read and write access to use it.",
-                    ));
-                }
-                _ => {}
-            },
+            (McpToolAccess::Write, McpCredential::OAuth(p)) if !p.can_write => {
+                return Err(BearerChallenge::insufficient_scope(
+                    &state.oauth.config,
+                    "This connection was authorized as read-only, and this tool makes changes. Authorize again and allow read and write access to use it.",
+                ));
+            }
+            _ => {}
         }
     }
     Ok(())
@@ -1041,42 +1322,6 @@ fn authorization_header(headers: &HeaderMap) -> Option<String> {
     headers
         .get(header::AUTHORIZATION)
         .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned())
-}
-
-/// What a consent call without a signed-in member is answered with.
-const CONSENT_SIGN_IN_REQUIRED: &str = "Sign in to OneUptime to approve or deny MCP clients.";
-
-/// The member signed in to the browser session making a consent call, or the refusal to send.
-///
-/// Node mounts the consent endpoints behind `UserMiddleware` and takes the member from the
-/// session (`ConsentEndpoint.requireSession`), never from the request: anything else would let
-/// anybody approve a client on any member's behalf. A blocked member is nobody.
-async fn signed_in_member(state: &McpState, headers: &HeaderMap) -> Result<String, Response> {
-    let Some(resolver) = state.consent_auth.as_ref() else {
-        return Err(consent_sign_in_required());
-    };
-    let Some(token) = extract_user_access_token(headers) else {
-        return Err(consent_sign_in_required());
-    };
-    let Ok(session) = resolver.resolve_user_session(&token).await else {
-        return Err(consent_sign_in_required());
-    };
-    if resolver
-        .is_user_blocked(&session.user_id)
-        .await
-        .unwrap_or(true)
-    {
-        return Err(consent_sign_in_required());
-    }
-    Ok(session.user_id)
-}
-
-fn consent_sign_in_required() -> Response {
-    oauth_err_to_response(OAuthError::new(
-        StatusCode::UNAUTHORIZED,
-        "access_denied",
-        CONSENT_SIGN_IN_REQUIRED,
-    ))
 }
 
 /// How many reverse proxies we control sit in front of the server and append to
@@ -1237,11 +1482,7 @@ fn mcp_rate_limit_refusal(refusal: RateLimitRefusal) -> Response {
     with_retry_after((refusal.status(), Json(body)).into_response(), refusal)
 }
 
-/// A rate-limited back-channel (or consent) request, as an OAuth error (`rejectAsOAuthError`).
-///
-/// The consent endpoints use it too: Node answers them in the API's `{ message }` envelope, but
-/// the Rust consent endpoints answer every error in the OAuth format until Node's consent API
-/// (`ConsentEndpoint.ts`) is ported, and one refusal in another format would help no caller.
+/// A rate-limited back-channel request, as an OAuth error (`rejectAsOAuthError`).
 fn oauth_rate_limit_refusal(refusal: RateLimitRefusal) -> Response {
     with_retry_after(oauth_err_to_response(refusal.to_oauth_error()), refusal)
 }
@@ -1277,22 +1518,49 @@ fn set_no_store(headers: &mut HeaderMap) {
 // 5. MCP Streamable HTTP Endpoints (`/mcp`, `/mcp/tools`, `/mcp/health`)
 // ============================================================================
 
-#[derive(Debug, Deserialize, Default)]
-struct ToolsetsQuery {
-    toolsets: Option<String>,
+/// Every value a query gives `toolsets`, as Express's query parser (`qs`) gathers them: the
+/// parameter repeated, or written `toolsets[]`, makes an array of its values. qs's other forms
+/// (`toolsets[0]`, `toolsets[name]`) are not read, as no client writes them.
+fn toolsets_query_values(query: Option<&str>) -> Vec<String> {
+    // `parseToolsetsQuery(req.query.toolsets)`: a string, or the strings in an array.
+    match qs::parse_query(query.unwrap_or_default())
+        .get_mut("toolsets")
+        .map(Value::take)
+    {
+        Some(Value::String(toolsets)) => vec![toolsets],
+        Some(Value::Array(entries)) => entries
+            .into_iter()
+            .filter_map(|entry| match entry {
+                Value::String(toolsets) => Some(toolsets),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The toolsets a request asked for, or Node's refusal of those it does not know.
+fn requested_toolsets(query: Option<&str>) -> Result<Option<Vec<&'static str>>, Vec<String>> {
+    let values = toolsets_query_values(query);
+    parse_toolsets_param(values.iter().map(String::as_str))
 }
 
 async fn mcp_post_handler(
     State(state): State<Arc<McpState>>,
-    Query(query): Query<ToolsetsQuery>,
+    RawQuery(query): RawQuery,
     headers: HeaderMap,
     extensions: Extensions,
-    raw_body: Bytes,
+    body: Body,
 ) -> Response {
     // 0. Rate limits, before anything else is read (Node's mcpRateLimitMiddleware)
     if let Err(refusal) = check_mcp_request_rate_limits(&state, &headers, &extensions).await {
         return mcp_rate_limit_refusal(refusal);
     }
+    let limit = state.request_body_limit;
+    let raw_body = match read_bounded_body(body, limit.bytes).await {
+        Ok(raw) => raw,
+        Err(refusal) => return refusal.into_response(),
+    };
 
     // 1. The body, bounded, and read as JSON when it is labelled JSON or - with a body - labelled
     //    as plain text or bytes, or not at all (labelJsonRpcBodyAsJson). Under any other label
@@ -1301,12 +1569,12 @@ async fn mcp_post_handler(
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok());
     let read_as_json = reads_mcp_body_as_json(content_type, !raw_body.is_empty());
+    //    Its JSON values are counted whatever its label. Node's App counts those of a body
+    //    labelled JSON as it reads it, and the route then parses one it relabelled uncounted,
+    //    which would let any caller past the limit by labelling its body text/plain.
     let read = match read_as_json {
-        true => decode_bounded_body(&headers, &raw_body, MAX_MCP_BODY_BYTES)
+        true => decode_bounded_body(&headers, &raw_body, limit, true)
             .and_then(|decoded| parse_json_body(&decoded)),
-        false if raw_body.len() > MAX_MCP_BODY_BYTES => Err(BodyRefusal::TooLarge {
-            limit: MAX_MCP_BODY_BYTES,
-        }),
         false => Ok(Value::Null),
     };
     let parsed = match read {
@@ -1314,13 +1582,21 @@ async fn mcp_post_handler(
         Err(refusal) => return refusal.into_response(),
     };
 
-    // 2. Toolsets query validation. Node answers a JSON-RPC -32602 naming each unknown toolset,
-    //    with the valid ones as data; the words come from the catalog, which is being rewritten
-    //    elsewhere, so the port's own stand until then (follow-up).
-    let explicit_toolsets = match parse_toolsets_param(query.toolsets.as_deref()) {
-        Ok(ts) => ts,
-        Err(msg) => {
-            return (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response()
+    // 2. The toolsets asked for; any it does not know is refused, all of them named
+    let explicit_toolsets = match requested_toolsets(query.as_deref()) {
+        Ok(toolsets) => toolsets,
+        Err(invalid) => {
+            let data = json!({
+                "invalidToolsets": invalid,
+                "availableToolsets": AVAILABLE_TOOLSETS,
+            });
+            let message = unknown_toolsets_message(&invalid);
+            return transport_refusal_with(
+                StatusCode::BAD_REQUEST,
+                JSONRPC_INVALID_PARAMS,
+                &message,
+                data,
+            );
         }
     };
 
@@ -1331,7 +1607,8 @@ async fn mcp_post_handler(
     };
 
     // 4. Lazy RequestGate BEFORE JSON-RPC dispatch
-    if let Err(ch) = check_lazy_request_gate(&state, &parsed, &cred) {
+    let explicit = explicit_toolsets.as_deref();
+    if let Err(ch) = check_lazy_request_gate(&state, &parsed, explicit, &cred) {
         return challenge_to_response(ch);
     }
 
@@ -1568,178 +1845,164 @@ fn joined_header(headers: &HeaderMap, name: HeaderName) -> Option<String> {
     (!values.is_empty()).then(|| values.join(", "))
 }
 
-/// Answers one request. The transport around it reads and refuses messages as the MCP SDK's
-/// does; the methods are this port's own, and differ from Node's `McpServer` (follow-ups, with
-/// the catalog rewrite): Node's server offers tools only, so `resources/*` and `prompts/*`,
-/// answered here, are "Method not found" there; each method reads the params it uses, and one
-/// missing is `-32602` here where the SDK's schemas answer `-32603` with zod's issue list; and
-/// `initialize` names this port's server and capabilities.
+/// Answers one request as Node's `McpServer` does: it offers tools alone, so `initialize`,
+/// `ping`, `tools/list` and `tools/call` are answered and every other method is "Method not
+/// found" (the SDK's `Protocol`). A request asking for a task is refused before its params are
+/// read, as the server offers no tasks; params that do not fit the SDK's schema for the method
+/// are refused with zod's issue list (`sdk_schema`).
 async fn dispatch_jsonrpc_request(
     state: &McpState,
     request: &JsonRpcRequest<'_>,
     explicit_toolsets: Option<&[&str]>,
     cred: &McpCredential,
 ) -> Value {
-    let params = request.params.cloned().unwrap_or_default();
+    let params = request.params.cloned().map(Value::Object);
+    let params = params.as_ref();
     let (id, method) = (request.id.clone(), request.method);
+    let read: fn(Option<&Value>) -> Result<(), String> = match method {
+        "initialize" => sdk_schema::read_initialize_params,
+        "ping" => |_: Option<&Value>| Ok(()),
+        "tools/list" => sdk_schema::read_list_tools_params,
+        "tools/call" => sdk_schema::read_call_tool_params,
+        _ => return jsonrpc_error(id, JSONRPC_METHOD_NOT_FOUND, "Method not found"),
+    };
+    if sdk_schema::asks_for_task(params) {
+        let message = format!("Server does not support task creation (required for {method})");
+        return jsonrpc_error(id, JSONRPC_INTERNAL_ERROR, &message);
+    }
+    if let Err(issues) = read(params) {
+        return jsonrpc_error(id, JSONRPC_INTERNAL_ERROR, &issues);
+    }
+    let member = |name: &str| params.and_then(|p| p.get(name));
     match method {
         "initialize" => {
             // The version asked for when it is spoken, else the newest (the SDK's
             // `_oninitialize`); no session is opened, as none is in stateless mode.
-            let requested = params.get("protocolVersion").and_then(Value::as_str);
+            let requested = member("protocolVersion").and_then(Value::as_str);
             let agreed = requested
                 .filter(|v| SUPPORTED_PROTOCOL_VERSIONS.contains(v))
                 .unwrap_or(LATEST_PROTOCOL_VERSION);
-            jsonrpc_ok(
-                id,
-                json!({
-                    "protocolVersion": agreed,
-                    "capabilities": {
-                        "tools": { "listChanged": false },
-                        "resources": { "subscribe": false, "listChanged": false },
-                        "prompts": { "listChanged": false }
-                    },
-                    "serverInfo": {
-                        "name": "OneUptime MCP Server",
-                        "version": env!("CARGO_PKG_VERSION")
-                    }
-                }),
-            )
+            let result = json!({
+                "protocolVersion": agreed,
+                "capabilities": { "tools": {} },
+                "serverInfo": { "name": MCP_SERVER_NAME, "version": state.server_version },
+            });
+            jsonrpc_ok(id, result)
         }
-        "ping" => jsonrpc_ok(id, json!({})),
         "tools/list" => {
-            // Unauthenticated callers see full server-policy tools (lazy gating happens on call);
-            // authenticated read-only credentials see only read-only tools!
-            let allow_write_listing = match cred {
-                McpCredential::None => !state.write_policy.read_only,
-                _ => cred.can_write(),
-            };
             let list: Vec<Value> = state
                 .catalog
-                .list_tools(explicit_toolsets, state.write_policy, allow_write_listing)
+                .list_tools(explicit_toolsets, state.write_policy)
                 .into_iter()
                 .map(McpToolDescriptor::to_mcp_wire_json)
                 .collect();
             jsonrpc_ok(id, json!({ "tools": list }))
         }
         "tools/call" => {
-            let Some(tool_name) = params.get("name").and_then(Value::as_str) else {
-                return jsonrpc_error(
-                    id,
-                    JSONRPC_INVALID_PARAMS,
-                    "params.name is required for tools/call",
-                );
-            };
-            let arguments = params
-                .get("arguments")
+            let name = member("name").and_then(Value::as_str).unwrap_or_default();
+            let arguments = member("arguments")
                 .and_then(Value::as_object)
                 .cloned()
                 .unwrap_or_default();
-
-            let cred_can_write = match cred {
-                McpCredential::None => false,
-                _ => cred.can_write(),
-            };
-
-            let tool = match state.catalog.resolve_callable_tool(
-                tool_name,
-                explicit_toolsets,
-                state.write_policy,
-                cred_can_write,
-            ) {
-                Ok(t) => t,
-                Err(msg) => {
-                    return jsonrpc_ok(
-                        id,
-                        json!({
-                            "isError": true,
-                            "content": [{ "type": "text", "text": msg }]
-                        }),
-                    );
-                }
-            };
-
-            let ctx = cred.to_execution_context();
-            let result = state
-                .backend
-                .execute_tool(&state.catalog, tool, &arguments, &ctx)
-                .await;
-
-            state.record_audit(McpAuditEntry {
-                timestamp: Utc::now(),
-                tool_name: tool.name.clone(),
-                project_id: ctx.project_id.clone(),
-                user_id: ctx.user_id.clone(),
-                mcp_client_id: ctx.mcp_client_id.clone(),
-                mcp_client_name: ctx.mcp_client_name.clone(),
-                success: result.is_ok(),
-            });
-
-            match result {
-                Ok(val) => {
-                    let text = val.to_string();
-                    jsonrpc_ok(
-                        id,
-                        json!({
-                            "isError": false,
-                            "content": [{ "type": "text", "text": text }]
-                        }),
-                    )
-                }
-                Err(err_msg) => jsonrpc_ok(
-                    id,
-                    json!({
-                        "isError": true,
-                        "content": [{ "type": "text", "text": err_msg }]
-                    }),
-                ),
+            match call_tool(state, name, &arguments, explicit_toolsets, cred).await {
+                Ok(result) => jsonrpc_ok(id, result),
+                Err(message) => jsonrpc_error(id, JSONRPC_METHOD_NOT_FOUND, &message),
             }
         }
-        "resources/list" => jsonrpc_ok(id, json!({ "resources": state.catalog.list_resources() })),
-        "resources/read" => {
-            let Some(uri) = params.get("uri").and_then(Value::as_str) else {
-                return jsonrpc_error(
-                    id,
-                    JSONRPC_INVALID_PARAMS,
-                    "params.uri is required for resources/read",
-                );
-            };
-            match state.catalog.read_resource(uri) {
-                Ok((mime, text)) => jsonrpc_ok(
-                    id,
-                    json!({
-                        "contents": [{
-                            "uri": uri,
-                            "mimeType": mime,
-                            "text": text
-                        }]
-                    }),
-                ),
-                Err(err) => jsonrpc_error(id, JSONRPC_INVALID_PARAMS, &err),
-            }
-        }
-        "prompts/list" => jsonrpc_ok(id, json!({ "prompts": state.catalog.list_prompts() })),
-        "prompts/get" => {
-            let Some(name) = params.get("name").and_then(Value::as_str) else {
-                return jsonrpc_error(
-                    id,
-                    JSONRPC_INVALID_PARAMS,
-                    "params.name is required for prompts/get",
-                );
-            };
-            let args = params
-                .get("arguments")
-                .and_then(Value::as_object)
-                .cloned()
-                .unwrap_or_default();
-            match state.catalog.get_prompt(name, &args) {
-                Ok(rendered) => jsonrpc_ok(id, rendered),
-                Err(err) => jsonrpc_error(id, JSONRPC_INVALID_PARAMS, &err),
-            }
-        }
-        // As the SDK's Protocol answers a method it has no handler for.
-        _ => jsonrpc_error(id, JSONRPC_METHOD_NOT_FOUND, "Method not found"),
+        _ => jsonrpc_ok(id, json!({})),
     }
+}
+
+/// Runs a tool as Node's tool handler runs one (`executeCallTool`), answering with its result,
+/// or with an error result the agent can read; a tool the request may not call by that name is
+/// a protocol error (`Err`, "Method not found").
+///
+/// Node holds a read-only connection's call of a tool that writes a second time here; the gate
+/// before dispatch is the only way to a tool in this port and refuses it, so it is held once.
+async fn call_tool(
+    state: &McpState,
+    name: &str,
+    arguments: &Map<String, Value>,
+    explicit_toolsets: Option<&[&str]>,
+    cred: &McpCredential,
+) -> Result<Value, String> {
+    let tool = match state.catalog.resolve_callable_tool(
+        name,
+        explicit_toolsets,
+        state.write_policy,
+    ) {
+        Ok(tool) => tool,
+        Err(refusal @ ToolCallRefusal::TurnedOff(_)) => {
+            let suggestion = "Do not retry this tool: it is turned off on this server. The tools it lists still work.";
+            return Ok(tool_error_result(
+                name,
+                &refusal.message(),
+                Some(suggestion),
+            ));
+        }
+        Err(refusal) => return Err(refusal.message()),
+    };
+    if matches!(cred, McpCredential::None) && tool.access != McpToolAccess::Public {
+        // Node's generated tools say where to learn more; its workflow tools do not.
+        let message = match tool.table_name {
+            Some(_) => "API key is required. Please provide the x-api-key header in your MCP server configuration. Use 'oneuptime_help' to learn more.",
+            None => "API key is required. Please provide the x-api-key header in your MCP server configuration.",
+        };
+        return Ok(tool_error_result(name, message, None));
+    }
+
+    let ctx = cred.to_execution_context();
+    let result = state
+        .backend
+        .execute_tool(&state.catalog, tool, arguments, &ctx)
+        .await;
+    state.record_audit(McpAuditEntry {
+        timestamp: Utc::now(),
+        tool_name: tool.name.clone(),
+        project_id: ctx.project_id.clone(),
+        user_id: ctx.user_id.clone(),
+        mcp_client_id: ctx.mcp_client_id.clone(),
+        mcp_client_name: ctx.mcp_client_name.clone(),
+        success: result.is_ok(),
+    });
+    Ok(match result {
+        Ok(value) => tool_result(&value),
+        Err(message) => {
+            // A write OneUptime asks a person about is never retried (getAsksAPersonSuggestion).
+            let asks = message.starts_with(ASKS_IN_EVERY_MODE_REFUSAL_PREFIX);
+            let suggestion = asks.then_some(ASKS_IN_EVERY_MODE_SUGGESTION);
+            tool_error_result(name, &message, suggestion)
+        }
+    })
+}
+
+/// A tool's result as Node answers it (`toToolResult`, `textToToolResult`): its JSON as text for
+/// every client, and as `structuredContent` too when it is an object.
+fn tool_result(value: &Value) -> Value {
+    let mut result = json!({ "content": [{ "type": "text", "text": value.to_string() }] });
+    if value.is_object() {
+        result["structuredContent"] = value.clone();
+    }
+    result
+}
+
+/// A tool call that failed, as Node answers one so the agent can read why and correct itself
+/// (`buildErrorResult`): `isError`, with what failed and what to try next, as text and as
+/// `structuredContent`.
+fn tool_error_result(tool: &str, error: &str, suggestion: Option<&str>) -> Value {
+    let default =
+        "Check the tool's input schema for required parameters. Use 'oneuptime_help' for guidance.";
+    let payload = json!({
+        "success": false,
+        "tool": tool,
+        "error": error,
+        "suggestion": suggestion.unwrap_or(default),
+    });
+    json!({
+        "content": [{ "type": "text", "text": payload.to_string() }],
+        "structuredContent": payload,
+        "isError": true,
+    })
 }
 
 fn jsonrpc_ok(id: Value, result: Value) -> Value {
@@ -1805,44 +2068,69 @@ async fn mcp_delete_handler() -> StatusCode {
 
 async fn mcp_tools_rest_handler(
     State(state): State<Arc<McpState>>,
-    Query(query): Query<ToolsetsQuery>,
+    RawQuery(query): RawQuery,
 ) -> Response {
-    let explicit = match parse_toolsets_param(query.toolsets.as_deref()) {
-        Ok(ts) => ts,
-        Err(msg) => {
-            return (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response()
+    let explicit = match requested_toolsets(query.as_deref()) {
+        Ok(toolsets) => toolsets,
+        Err(invalid) => {
+            let body = json!({
+                "error": unknown_toolsets_message(&invalid),
+                "invalidToolsets": invalid,
+                "availableToolsets": AVAILABLE_TOOLSETS,
+            });
+            return (StatusCode::BAD_REQUEST, Json(body)).into_response();
         }
     };
     let tools: Vec<Value> = state
         .catalog
-        .list_tools(
-            explicit.as_deref(),
-            state.write_policy,
-            !state.write_policy.read_only,
-        )
+        .list_tools(explicit.as_deref(), state.write_policy)
         .into_iter()
-        .map(McpToolDescriptor::to_mcp_wire_json)
+        .map(|tool| json!({ "name": tool.name, "description": tool.description }))
         .collect();
-    Json(json!({ "count": tools.len(), "tools": tools })).into_response()
+    let active = explicit.unwrap_or_else(|| vec!["core"]);
+    Json(json!({
+        "tools": tools,
+        "count": tools.len(),
+        "activeToolsets": active,
+        "availableToolsets": AVAILABLE_TOOLSETS,
+    }))
+    .into_response()
 }
 
+/// `GET /mcp/health` (`setupHealthEndpoint`): what this server is, and how many tools it holds
+/// once its write policy is applied. It keeps no sessions, so it counts none.
 async fn mcp_health_handler(State(state): State<Arc<McpState>>) -> Json<Value> {
-    Json(json!({
-        "status": "ok",
+    let tools = state
+        .catalog
+        .list_tools(Some(&["all"]), state.write_policy)
+        .len();
+    let mut body = json!({
+        "status": "healthy",
         "service": "oneuptime-mcp",
-        "totalTools": state.catalog.total_tool_count(),
-        "pgMcpTables": state.catalog.pg_mcp_table_count(),
-        "chMcpTables": state.catalog.ch_mcp_table_count()
-    }))
+        "mode": "stateless",
+        "tools": tools,
+        "activeSessions": 0,
+        "protocolVersions": SUPPORTED_PROTOCOL_VERSIONS,
+        "latestProtocolVersion": LATEST_PROTOCOL_VERSION,
+    });
+    if !state.oauth.config.disabled {
+        body["oauth"] = json!({
+            "protectedResourceMetadata": state.oauth.config.protected_resource_metadata_url(),
+        });
+    }
+    Json(body)
 }
 
 // ============================================================================
 // 6. Live Closed-Loop SSE Events (`/mcp/events`) & Outbound Webhooks (`/mcp/webhooks`)
 // ============================================================================
 //
-// An in-memory stand-in for Node's `McpEventsRouteHandler`, not a port of it: Node keeps the
-// subscriptions in the database, filters events by type and resource, validates each field of a
-// subscription, and fans events out through its broadcaster, none of which is ported (follow-up).
+// An in-memory stand-in for Node's `McpEventsRouteHandler`, not a port of it: Node keeps a
+// project's subscriptions in Valkey (`GlobalCache`, namespace `mcp-agent-event-webhooks`; in
+// memory only without Valkey), fans events out to every instance over a Valkey channel, filters
+// them by type and resource, and validates each field of a subscription, none of which is ported
+// (follow-up); nor are the code-fix, CI-repair, deploy-regression and insight runners that
+// publish its events.
 // What the two share - who may stream, create, list or delete, and with what credential and
 // scope - follows Node; the request and response shapes are this port's own.
 
@@ -2063,9 +2351,9 @@ async fn oauth_register_post(
     State(state): State<Arc<McpState>>,
     headers: HeaderMap,
     extensions: Extensions,
-    raw: Bytes,
+    body: Body,
 ) -> Response {
-    let raw = match decode_bounded_body(&headers, &raw, OAUTH_MAX_BODY_BYTES) {
+    let body = match read_oauth_body(&headers, body).await {
         Ok(body) => body,
         Err(refusal) => return refusal.into_response(),
     };
@@ -2074,10 +2362,7 @@ async fn oauth_register_post(
     {
         return oauth_rate_limit_refusal(refusal);
     }
-    let body = match parse_json_body(&raw) {
-        Ok(body) => body,
-        Err(refusal) => return refusal.into_response(),
-    };
+    // `ClientMetadata.parseRegistrationRequest(req.body)`: the body itself, whatever it is.
     let registered = ClientMetadata::parse_registration_request(&body)
         .and_then(|metadata| state.oauth.register_client(metadata, Utc::now()));
     match registered {
@@ -2097,8 +2382,8 @@ async fn oauth_authorize_get(
     {
         return authorize_rate_limit_refusal(refusal);
     }
-    let params = parse_form(query.unwrap_or_default().as_bytes());
-    start_authorization(&state, params).await
+    let query = qs::parse_query(query.as_deref().unwrap_or_default());
+    start_authorization(&state, &OAuthParameters::from_value(query)).await
 }
 
 /// RFC 6749 section 3.1 lets a client POST the authorization parameters as a form.
@@ -2106,9 +2391,9 @@ async fn oauth_authorize_post(
     State(state): State<Arc<McpState>>,
     headers: HeaderMap,
     extensions: Extensions,
-    raw: Bytes,
+    body: Body,
 ) -> Response {
-    let raw = match decode_bounded_body(&headers, &raw, OAUTH_MAX_BODY_BYTES) {
+    let body = match read_oauth_body(&headers, body).await {
         Ok(body) => body,
         Err(refusal) => return refusal.into_response(),
     };
@@ -2117,128 +2402,124 @@ async fn oauth_authorize_post(
     {
         return authorize_rate_limit_refusal(refusal);
     }
-    let params = match parse_json_or_form(&headers, &raw) {
-        Ok(params) => params,
-        Err(refusal) => return refusal.into_response(),
-    };
-    start_authorization(&state, params).await
+    start_authorization(&state, &OAuthParameters::from_value(body)).await
 }
 
 /// Answers an authorization request whose parameters were read after it was counted, as Node
-/// counts it before its handler reads anything (`OAuthRoutes`).
-async fn start_authorization(
-    state: &McpState,
-    params: Result<AuthorizeParams, OAuthError>,
-) -> Response {
-    let started = match params {
-        Ok(params) => state.oauth.start_authorization(params, Utc::now()).await,
-        Err(err) => Err(err),
-    };
-    match started {
-        Ok(pending) => oauth_json(StatusCode::OK, json!({ "authorizationRequest": pending })),
+/// counts it before its handler reads anything (`OAuthRoutes`): always a redirect
+/// (`AuthorizationEndpoint.handle`), unless not even the consent page's address can be written.
+async fn start_authorization(state: &McpState, parameters: &OAuthParameters) -> Response {
+    let params = AuthorizeParams::from_parameters(parameters);
+    let checked = state.oauth.check_authorization(params).await;
+    match authorization_location(&state.oauth.config, checked, Utc::now()) {
+        Ok(location) => authorization_redirect(&location),
         Err(err) => oauth_err_to_response(err),
     }
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ConsentDetailsBody {
-    request_id: String,
+/// A `302` to `location`, never stored and sent on with no `Referer`: the address being left
+/// carries the client's `state` and challenge, which are nobody else's business
+/// (`AuthorizationEndpoint.redirect`).
+///
+/// `location` is a URL as WHATWG writes it, which Express's `encodeurl` leaves as it is. The
+/// short "Found. Redirecting to ..." body Express negotiates on `Accept` is left out: a browser
+/// follows the `Location`.
+fn authorization_redirect(location: &str) -> Response {
+    let mut resp = StatusCode::FOUND.into_response();
+    let headers = resp.headers_mut();
+    set_no_store(headers);
+    headers.insert(
+        HeaderName::from_static("referrer-policy"),
+        HeaderValue::from_static("no-referrer"),
+    );
+    headers.extend(
+        HeaderValue::from_str(location)
+            .ok()
+            .map(|value| (header::LOCATION, value)),
+    );
+    resp
 }
 
 async fn oauth_consent_details_post(
     State(state): State<Arc<McpState>>,
     headers: HeaderMap,
     extensions: Extensions,
-    Json(body): Json<ConsentDetailsBody>,
+    RawQuery(query): RawQuery,
+    body: Body,
 ) -> Response {
-    let now = Utc::now();
-    if let Err(refusal) =
-        rate_limit(&state, McpRateLimitBucket::Consent, &headers, &extensions).await
-    {
-        return oauth_rate_limit_refusal(refusal);
-    }
-    if let Err(refusal) = signed_in_member(&state, &headers).await {
-        return refusal;
-    }
-    match state.oauth.consent_details(&body.request_id, now) {
-        Ok(details) => oauth_json(StatusCode::OK, json!({ "authorizationRequest": details })),
-        Err(err) => oauth_err_to_response(err),
-    }
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ConsentApproveBody {
-    request_id: String,
-    project_id: String,
-    #[serde(default)]
-    scopes: Option<Vec<McpOAuthScope>>,
+    consent_call(
+        &state,
+        ConsentCall::Details,
+        headers,
+        extensions,
+        query,
+        body,
+    )
+    .await
 }
 
 async fn oauth_consent_approve_post(
     State(state): State<Arc<McpState>>,
     headers: HeaderMap,
     extensions: Extensions,
-    Json(body): Json<ConsentApproveBody>,
+    RawQuery(query): RawQuery,
+    body: Body,
 ) -> Response {
-    let now = Utc::now();
-    if let Err(refusal) =
-        rate_limit(&state, McpRateLimitBucket::Consent, &headers, &extensions).await
-    {
-        return oauth_rate_limit_refusal(refusal);
-    }
-    let user_id = match signed_in_member(&state, &headers).await {
-        Ok(user_id) => user_id,
-        Err(refusal) => return refusal,
-    };
-    match state
-        .oauth
-        .approve_consent(
-            &body.request_id,
-            &user_id,
-            &body.project_id,
-            body.scopes,
-            now,
-        )
-        .await
-    {
-        Ok((code, redirect_uri)) => oauth_json(
-            StatusCode::OK,
-            json!({ "code": code, "redirectUri": redirect_uri }),
-        ),
-        Err(err) => oauth_err_to_response(err),
-    }
+    consent_call(
+        &state,
+        ConsentCall::Approve,
+        headers,
+        extensions,
+        query,
+        body,
+    )
+    .await
 }
 
 async fn oauth_consent_deny_post(
     State(state): State<Arc<McpState>>,
     headers: HeaderMap,
     extensions: Extensions,
-    Json(body): Json<ConsentDetailsBody>,
+    RawQuery(query): RawQuery,
+    body: Body,
 ) -> Response {
-    let now = Utc::now();
+    consent_call(&state, ConsentCall::Deny, headers, extensions, query, body).await
+}
+
+/// A consent call through Node's chain (`OAuthRoutes`): the body read as the App reads it, the
+/// call counted and refused in the API's envelope (`rejectAsApiError`), then `UserMiddleware`
+/// and the endpoint (`ConsentEndpoint`).
+async fn consent_call(
+    state: &McpState,
+    call: ConsentCall,
+    headers: HeaderMap,
+    extensions: Extensions,
+    query: Option<String>,
+    body: Body,
+) -> Response {
+    let body = match read_oauth_body(&headers, body).await {
+        Ok(body) => body,
+        Err(refusal) => return refusal.into_response(),
+    };
+    let request_id = request_id_of(&headers);
     if let Err(refusal) =
-        rate_limit(&state, McpRateLimitBucket::Consent, &headers, &extensions).await
+        rate_limit(state, McpRateLimitBucket::Consent, &headers, &extensions).await
     {
-        return oauth_rate_limit_refusal(refusal);
+        return with_retry_after(consent::rate_limit_refusal(refusal, &request_id), refusal);
     }
-    if let Err(refusal) = signed_in_member(&state, &headers).await {
-        return refusal;
-    }
-    match state.oauth.deny_consent(&body.request_id, now) {
-        Ok(redirect_uri) => oauth_json(StatusCode::OK, json!({ "redirectUri": redirect_uri })),
-        Err(err) => oauth_err_to_response(err),
-    }
+    let query_params = url::form_urlencoded::parse(query.unwrap_or_default().as_bytes())
+        .into_owned()
+        .collect();
+    consent::answer(state, call, &headers, query_params, &body, &request_id).await
 }
 
 async fn oauth_token_post(
     State(state): State<Arc<McpState>>,
     headers: HeaderMap,
     extensions: Extensions,
-    raw: Bytes,
+    body: Body,
 ) -> Response {
-    let raw = match decode_bounded_body(&headers, &raw, OAUTH_MAX_BODY_BYTES) {
+    let body = match read_oauth_body(&headers, body).await {
         Ok(body) => body,
         Err(refusal) => return refusal.into_response(),
     };
@@ -2247,11 +2528,7 @@ async fn oauth_token_post(
     {
         return oauth_rate_limit_refusal(refusal);
     }
-    let params: TokenEndpointParams = match parse_json_or_form(&headers, &raw) {
-        Ok(Ok(p)) => p,
-        Ok(Err(err)) => return oauth_err_to_response(err),
-        Err(refusal) => return refusal.into_response(),
-    };
+    let params = TokenEndpointParams::from_parameters(&OAuthParameters::from_value(body));
     let authorization = authorization_header(&headers);
     match state
         .oauth
@@ -2267,9 +2544,9 @@ async fn oauth_revoke_post(
     State(state): State<Arc<McpState>>,
     headers: HeaderMap,
     extensions: Extensions,
-    raw: Bytes,
+    body: Body,
 ) -> Response {
-    let raw = match decode_bounded_body(&headers, &raw, OAUTH_MAX_BODY_BYTES) {
+    let body = match read_oauth_body(&headers, body).await {
         Ok(body) => body,
         Err(refusal) => return refusal.into_response(),
     };
@@ -2278,11 +2555,7 @@ async fn oauth_revoke_post(
     {
         return oauth_rate_limit_refusal(refusal);
     }
-    let params: RevocationParams = match parse_json_or_form(&headers, &raw) {
-        Ok(Ok(p)) => p,
-        Ok(Err(err)) => return oauth_err_to_response(err),
-        Err(refusal) => return refusal.into_response(),
-    };
+    let params = RevocationParams::from_parameters(&OAuthParameters::from_value(body));
     let authorization = authorization_header(&headers);
     match state
         .oauth
@@ -2294,45 +2567,73 @@ async fn oauth_revoke_post(
     }
 }
 
-/// An OAuth endpoint's parameters, from a form or - as Node's StartServer parses JSON before
-/// any route - a JSON body. A body that is no JSON is refused as any route refuses it. JSON whose
-/// values do not fit the parameters is an `invalid_request` in serde's words, where Node reads
-/// each value as it is typed (one that is no string is missing for most parameters, and refused
-/// in words of their own for `state` and `scope`); a repeated form key is read here as its last
-/// value, where Node's form parser makes it an array (follow-up: read the parameters untyped).
-fn parse_json_or_form<T: for<'de> Deserialize<'de>>(
-    headers: &HeaderMap,
-    raw: &[u8],
-) -> Result<Result<T, OAuthError>, BodyRefusal> {
-    let ct = headers
+/// What an OAuth endpoint finds in `req.body`, read and refused as Node's App reads a body before
+/// any route (`AppBodyParsers`), under `OAUTH_REQUEST_BODY_LIMIT`:
+///
+/// - `application/json`: parsed, its values counted, in UTF-8 only (`express.json` and its
+///   `verify`);
+/// - a form: parsed as body-parser's extended reader parses one (`qs`), in UTF-8 only;
+/// - a body whose `Content-Encoding` names gzip in lower case: inflated, a JSON one's values
+///   counted, and handed to the route as its bytes (`GzipRequestBody`), which hold no parameters
+///   when an endpoint reads them as an object - so a gzipped OAuth request reads as an empty one,
+///   as it does in Node;
+/// - anything else: not read, and `{}`.
+async fn read_oauth_body(headers: &HeaderMap, body: Body) -> Result<Value, BodyRefusal> {
+    let content_type = headers
         .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if ct.contains("application/x-www-form-urlencoded") {
-        return Ok(parse_form(raw));
+        .and_then(|v| v.to_str().ok());
+    let media_type = content_type.map(|value| {
+        let media = value.split(';').next().unwrap_or_default();
+        media.trim().to_ascii_lowercase()
+    });
+    let charset = content_type.and_then(charset_of);
+    let gzip = headers
+        .get_all(header::CONTENT_ENCODING)
+        .iter()
+        .any(|value| String::from_utf8_lossy(value.as_bytes()).contains("gzip"));
+    let is_json = media_type.as_deref() == Some("application/json");
+    let is_form = media_type.as_deref() == Some("application/x-www-form-urlencoded");
+    if !gzip && !is_json && !is_form {
+        return Ok(Value::Object(Map::new()));
     }
-    let json = parse_json_body(raw)?;
-    Ok(serde_json::from_value(json).map_err(|e| {
-        OAuthError::new(
-            StatusCode::BAD_REQUEST,
-            "invalid_request",
-            format!("Invalid JSON body: {e}"),
-        )
-    }))
+    // body-parser refuses a charset it cannot decode before it reads a byte: JSON in no
+    // `utf-*`, a form in anything but UTF-8. The App's JSON `verify` then refuses the other
+    // `utf-*`s, before it counts the values.
+    let utf8 = charset.as_deref().is_none_or(|charset| charset == "utf-8");
+    let unreadable = match charset.as_deref() {
+        Some(charset) if is_json => !charset.starts_with("utf-"),
+        _ => is_form && !utf8,
+    };
+    if !gzip && unreadable {
+        return Err(BodyRefusal::CharsetUnsupported);
+    }
+    let raw = read_bounded_body(body, OAUTH_REQUEST_BODY_LIMIT.bytes).await?;
+    let count_json_values = is_json_body_content_type(content_type) && (gzip || utf8);
+    let decoded = decode_bounded_body(headers, &raw, OAUTH_REQUEST_BODY_LIMIT, count_json_values)?;
+    if gzip {
+        return Ok(Value::Object(Map::new()));
+    }
+    if is_form {
+        return Ok(qs::parse_form(&String::from_utf8_lossy(&decoded))?);
+    }
+    if !utf8 {
+        return Err(BodyRefusal::CharsetUnsupported);
+    }
+    parse_json_body(&decoded)
 }
 
-/// Reads `application/x-www-form-urlencoded` parameters: a form body, or a query string.
-fn parse_form<T: for<'de> Deserialize<'de>>(raw: &[u8]) -> Result<T, OAuthError> {
-    let map: Map<String, Value> = url::form_urlencoded::parse(raw)
-        .map(|(k, v)| (k.into_owned(), Value::String(v.into_owned())))
-        .collect();
-    serde_json::from_value(Value::Object(map)).map_err(|e| {
-        OAuthError::new(
-            StatusCode::BAD_REQUEST,
-            "invalid_request",
-            format!("Invalid parameters: {e}"),
-        )
+/// The `charset` a `Content-Type` names, lowercased (body-parser's `getCharset`).
+fn charset_of(content_type: &str) -> Option<String> {
+    content_type.split(';').skip(1).find_map(|parameter| {
+        let (name, value) = parameter.split_once('=')?;
+        name.trim().eq_ignore_ascii_case("charset").then(|| {
+            let value = value.trim();
+            let unquoted = value
+                .strip_prefix('"')
+                .and_then(|v| v.strip_suffix('"'))
+                .unwrap_or(value);
+            unquoted.to_ascii_lowercase()
+        })
     })
 }
 
@@ -2340,28 +2641,34 @@ fn parse_form<T: for<'de> Deserialize<'de>>(raw: &[u8]) -> Result<T, OAuthError>
 mod tests {
     use super::*;
 
-    /// A form whose fields do not fit the target type is an OAuth `invalid_request`. No parameter
-    /// type the endpoints read can fail this way - every field is an optional string - so only a
-    /// stricter type shows it.
+    /// The refusal names the ceiling a body passed: the objects, arrays and strings it holds,
+    /// when a route reads fewer of those than values (none of this crate's routes does).
     #[test]
-    fn a_form_that_does_not_fit_is_an_invalid_request() {
-        let refused = parse_form::<u32>(b"count=many").err();
+    fn a_body_over_its_objects_ceiling_is_told_that_ceiling() {
+        let limit = RequestBodyLimit {
+            bytes: 1024,
+            values: 10,
+            objects_arrays_and_strings: 2,
+        };
+        assert_eq!(hold_json_values(br#"["a", 1]"#, limit), Ok(()));
         assert_eq!(
-            refused.map(|e| (e.status, e.code.to_string())),
-            Some((StatusCode::BAD_REQUEST, "invalid_request".to_string()))
+            hold_json_values(b"[1,2,3,4,5,6,7,8,9,10]", limit),
+            Err(BodyRefusal::TooManyJsonValues {
+                passed: JsonElementLimit::Values,
+                limit: 10,
+            })
         );
-    }
-
-    /// Node's `describeBodyLimit`: megabytes to a tenth from 1 MiB, else whole kilobytes.
-    #[test]
-    fn a_body_limit_is_described_as_node_describes_it() {
-        let described: Vec<String> = [100, 64 * 1024, 1024 * 1024, 1536 * 1024]
-            .into_iter()
-            .map(describe_body_limit)
-            .collect();
+        let refused = hold_json_values(br#"["a", "b", 1]"#, limit);
         assert_eq!(
-            described,
-            ["1\u{a0}KB", "64\u{a0}KB", "1\u{a0}MB", "1.5\u{a0}MB"]
+            refused,
+            Err(BodyRefusal::TooManyJsonValues {
+                passed: JsonElementLimit::ObjectsArraysAndStrings,
+                limit: 2,
+            })
+        );
+        assert_eq!(
+            refused.err().map(BodyRefusal::message),
+            Some("The request body holds more than 2 JSON objects, arrays and strings, the most OneUptime reads in one request to this address, so this did not finish. Send less in each request.".to_string())
         );
     }
 }

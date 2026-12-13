@@ -10,14 +10,15 @@ use crate::agentic::{
 use crate::governance::{
     frame_memory_reference, get_daily_usage_lanes, untrusted_line, AIBillingService,
     AIRunPrivacyFilter, AiDailyUsageCounter, AlwaysSucceedCharger, LlmLogEntry, LlmLogStatus,
-    LlmLogStore, ProjectBillingState, ReadAudience, ToolResultSerializer,
-    AI_ALERT_INVESTIGATION_FEATURE, AI_CODE_FIX_FEATURE, AI_DETECTION_RULE_DRAFT_FEATURE,
-    AI_INCIDENT_CALL_SUMMARY_FEATURE, AI_INCIDENT_INVESTIGATION_FEATURE, AI_INSIGHT_TRIAGE_FEATURE,
-    AI_REMEDIATION_EXECUTION_FEATURE, AI_SECURITY_CASE_TRIAGE_FEATURE,
+    LlmLogStore, ProjectBillingState, ReadAudience, AI_ALERT_INVESTIGATION_FEATURE,
+    AI_CODE_FIX_FEATURE, AI_DETECTION_RULE_DRAFT_FEATURE, AI_INCIDENT_CALL_SUMMARY_FEATURE,
+    AI_INCIDENT_INVESTIGATION_FEATURE, AI_INSIGHT_TRIAGE_FEATURE, AI_REMEDIATION_EXECUTION_FEATURE,
+    AI_SECURITY_CASE_TRIAGE_FEATURE,
 };
 use crate::llm::{
     build_llm_ssrf_policy, LLMClient, LLMCompletionRequest, LLMMessage, LLMProviderConfig, LlmType,
 };
+use crate::redaction::ToolResultSerializer;
 use crate::AiError;
 use axum::extract::{Path, State};
 use axum::routing::{get, post};
@@ -1837,7 +1838,7 @@ async fn code_fix_run_telemetry_tool(
             state.default_provider.clone(),
         )
     };
-    let (defs, _, _) = AgenticStepRunner::resolve_tools(&req);
+    let defs = AgenticStepRunner::resolve_tools(&req).definitions();
     if defs.is_empty() {
         return Err(AiError::Forbidden(format!(
             "Tool '{tool_name}' is not in the read-only observability toolbox."

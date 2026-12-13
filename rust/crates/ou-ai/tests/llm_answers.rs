@@ -434,6 +434,25 @@ fn a_provider_error_is_reported_in_node_words() -> TestResult {
             "x".repeat(500)
         )
     );
+    // 500 UTF-16 code units (`substring(0, 500)`): 250 emoji, or 249 and half of one.
+    let emoji = "\u{1f600}";
+    let wide = streamed(LlmType::OpenAI, &emoji.repeat(300), true).ok_or("no error")?;
+    assert_eq!(
+        wide,
+        format!(
+            "OpenAI sent an error in its streamed answer. {}",
+            emoji.repeat(250)
+        )
+    );
+    let odd =
+        streamed(LlmType::OpenAI, &format!("x{}", emoji.repeat(300)), true).ok_or("no error")?;
+    assert_eq!(
+        odd,
+        format!(
+            "OpenAI sent an error in its streamed answer. x{}\u{fffd}",
+            emoji.repeat(249)
+        )
+    );
 
     // An HTTP error: the provider's answer as compact JSON, its keys in
     // order, or a text body under "data"; withheld, a fixed sentence.

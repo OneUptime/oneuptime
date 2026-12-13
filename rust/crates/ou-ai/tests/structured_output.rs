@@ -133,6 +133,14 @@ fn a_schema_is_checked_as_validate_schema_node_checks_it() -> TestResult {
         (json!({"not": 5}), "$.not: schema must be a JSON object."),
         (json!({"pattern": 5}), "$.pattern: must be a string."),
         (json!({"pattern": "a".repeat(MAX_PATTERN_LENGTH + 1)}), "$.pattern: exceeds maximum length of 256 characters."),
+        (json!({"pattern": "(a+)+"}), "$.pattern: unsafe nested quantifier regex is not allowed."),
+        (json!({"pattern": "\\(a+)+"}), "$.pattern: unsafe nested quantifier regex is not allowed."),
+        (json!({"pattern": "(a\\)+)+"}), "$.pattern: unsafe nested quantifier regex is not allowed."),
+        (json!({"pattern": "x(a)(b+)?"}), "$.pattern: unsafe nested quantifier regex is not allowed."),
+        (json!({"pattern": "(a+\\"}), "$.pattern: invalid regular expression."),
+        (json!({"pattern": "("}), "$.pattern: invalid regular expression."),
+        (json!({"properties": {"a": {"pattern": "(a)\\1"}}}), "$.properties.a.pattern: refers back to what an earlier group matched (\\1 or \\k<name>). Patterns are run in time that grows only in line with the text they read, which a back-reference cannot do. Write the pattern without it."),
+        (json!({"pattern": "(?:a{1000}){1000}"}), "$.pattern: is too large to run. Shorten it, or repeat its parts fewer times."),
         (json!({"minLength": -1}), "$.minLength: must be a non-negative integer."),
         (json!({"maxItems": 1.5}), "$.maxItems: must be a non-negative integer."),
         (json!({"maxProperties": "3"}), "$.maxProperties: must be a non-negative integer."),
@@ -155,6 +163,13 @@ fn a_schema_is_checked_as_validate_schema_node_checks_it() -> TestResult {
     assert_eq!(
         refused(deep),
         format!("{path}: schema nesting exceeds maximum depth of 16.")
+    );
+
+    // A group whose quantifier is escaped along with a line end is no nested quantifier.
+    let escaped_line_end = json!({"pattern": "((a+))+|(a\\\n+)+"});
+    assert_eq!(
+        parse_output_json_schema(&escaped_line_end)?,
+        escaped_line_end
     );
 
     let rich = json!({
@@ -392,6 +407,93 @@ fn values_are_checked_as_validate_value_recursive_checks_them() -> TestResult {
     );
     assert!(errors(json!(1), json!({"not": {"type": "null"}})).is_empty());
     assert!(errors(json!(null), json!({"not": true})).is_empty());
+    Ok(())
+}
+
+#[test]
+fn strings_are_held_to_their_pattern_and_format_as_node_holds_them() -> TestResult {
+    let string = |value: &str, schema: serde_json::Value| errors(json!(value), schema);
+    assert!(string("abc", json!({"type": "string", "pattern": "^a"})).is_empty());
+    assert_eq!(
+        string("xbc", json!({"pattern": "^a"})),
+        one("$", "string does not match pattern /^a/")
+    );
+    // A pattern no check could have let through: one that does not compile, and one longer than
+    // the matcher reads.
+    for pattern in ["(".to_string(), "a".repeat(20_001)] {
+        assert_eq!(
+            string("a", json!({ "pattern": pattern })),
+            one("$", "invalid regex pattern in schema")
+        );
+    }
+
+    let formats = [
+        ("uuid", "123e4567-E89B-12d3-a456-426614174000", true),
+        ("uuid", "123e4567-e89b-12d3-a456-42661417400g", false),
+        ("uuid", "123e4567-e89b-12d3-a456_426614174000", false),
+        ("uuid", "123e4567", false),
+        ("email", "first.last+tag@mail.example-site.co", true),
+        ("email", "a@b", false),
+        ("email", "a@b..c", false),
+        ("email", "a b@c.d", false),
+        ("email", "no-at-sign", false),
+        ("date-time", "2024-01-01T00:00:00Z", true),
+        ("date-time", "2024-02-30t24:00:00.000+23:59", true),
+        ("date-time", "2024-01-01T00:00:00.5-05:30", true),
+        ("date-time", "2024-01-01T24:00:00.001Z", false),
+        ("date-time", "2024-01-01T24:00:01Z", false),
+        ("date-time", "2024-13-01T00:00:00Z", false),
+        ("date-time", "2024-01-00T00:00:00Z", false),
+        ("date-time", "2024-01-01T23:60:00Z", false),
+        ("date-time", "2024-01-01T23:59:60Z", false),
+        ("date-time", "2024-01-01T00:00:00+24:00", false),
+        ("date-time", "2024-01-01T00:00:00+23:60", false),
+        ("date-time", "2024-01-01T00:00:00+0a:00", false),
+        ("date-time", "2024-01-01T00:00:00.Z", false),
+        ("date-time", "2024-01-01T00:00:00", false),
+        ("date-time", "2024-01-01X00:00:00Z", false),
+        ("date-time", "2024-1-01T00:00:00Z", false),
+        ("date-time", "2024-01-01", false),
+        ("date-time", "2024-01-01T00:00:é0Z", false),
+        ("uri", "https://oneuptime.com/a?b=c", true),
+        ("uri", "not a uri", false),
+        ("hostname", "anything at all", true),
+    ];
+    for (format, value, holds) in formats {
+        let expected = if holds {
+            Vec::new()
+        } else {
+            one("$", &format!("string does not match format \"{format}\""))
+        };
+        assert_eq!(
+            string(value, json!({ "format": format })),
+            expected,
+            "{format} {value}"
+        );
+    }
+
+    // Each failing check is reported, in Node's order; neither keyword reads a value that is not text.
+    assert_eq!(
+        string(
+            "xbc",
+            json!({"pattern": "^a", "format": "email", "minLength": 9})
+        ),
+        vec![
+            (
+                "$".to_string(),
+                "string length 3 is less than minimum 9".to_string()
+            ),
+            (
+                "$".to_string(),
+                "string does not match pattern /^a/".to_string()
+            ),
+            (
+                "$".to_string(),
+                "string does not match format \"email\"".to_string()
+            ),
+        ]
+    );
+    assert!(errors(json!(5), json!({"pattern": "^a", "format": "email"})).is_empty());
     Ok(())
 }
 

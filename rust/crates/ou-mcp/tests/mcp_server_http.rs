@@ -4,7 +4,7 @@ use chrono::Utc;
 use flate2::write::GzEncoder;
 use flate2::Compression;
 use http_body_util::BodyExt as _;
-use ou_base_api::{InMemoryAuthResolver, UserSessionClaims};
+use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_mcp::*;
 use serde_json::{json, Value};
@@ -32,24 +32,21 @@ async fn mint_oauth_token(
     let challenge = Pkce::compute_challenge(&verifier);
     let req = state
         .oauth
-        .start_authorization(
-            AuthorizeParams {
-                response_type: "code".to_string(),
-                client_id: reg.client_id.clone(),
-                redirect_uri: "http://127.0.0.1:9000/cb".to_string(),
-                code_challenge: challenge,
-                code_challenge_method: "S256".to_string(),
-                scope: Some(scope.to_string()),
-                state: None,
-                resource: Some(state.oauth.config.resource()),
-            },
-            now,
-        )
-        .await?;
-    let (code, _) = state
+        .check_authorization(AuthorizeParams {
+            response_type: "code".to_string(),
+            client_id: reg.client_id.clone(),
+            redirect_uri: "http://127.0.0.1:9000/cb".to_string(),
+            code_challenge: challenge,
+            code_challenge_method: "S256".to_string(),
+            scope: ParamValue::Text(scope.to_string()),
+            state: ParamValue::Absent,
+            resource: Some(state.oauth.config.resource()),
+        })
+        .await
+        .map_err(|refusal| format!("{refusal:?}"))?;
+    let code = state
         .oauth
-        .approve_consent(&req.request_id, user_id, project_id, None, now)
-        .await?;
+        .grant_consent(&req, user_id, project_id, req.scopes.clone(), now);
     let tokens = state
         .oauth
         .exchange_token(
@@ -62,7 +59,7 @@ async fn mint_oauth_token(
                 client_id: Some(reg.client_id),
                 client_secret: None,
                 resource: None,
-                scope: None,
+                scope: ParamValue::Absent,
             },
             None,
             now,
@@ -72,6 +69,9 @@ async fn mint_oauth_token(
 }
 
 const CONSENT_SESSION_SECRET: &str = "consent-session-secret";
+
+/// The project user-1 connects a client to on the consent screen: a real one, by its UUID.
+const CONSENT_PROJECT: &str = "2b000000-0000-4000-8000-000000000001";
 
 fn build_test_mcp_state(
     policy: WritePolicy,
@@ -84,20 +84,27 @@ fn build_test_mcp_state(
     let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(1000));
     let rl = Arc::new(McpRateLimiter::new(cache));
     let live = Arc::new(InMemoryLiveAccessChecker::new());
-    live.upsert(
-        "proj-1",
-        LiveUserAccess {
-            user_id: "user-1".to_string(),
-            user_email: "alice@example.com".to_string(),
-            user_name: "Alice".to_string(),
-            user_active: true,
-            is_project_member: true,
-            project_active: true,
-            has_authorize_mcp_permission: true,
-            sso_fresh: true,
-            permissions: vec!["ProjectOwner".to_string()],
-        },
-    );
+    let alice = LiveUserAccess {
+        user_id: "user-1".to_string(),
+        user_email: "alice@example.com".to_string(),
+        user_name: "Alice".to_string(),
+        user_active: true,
+        is_project_member: true,
+        project_active: true,
+        has_authorize_mcp_permission: true,
+        sso_fresh: true,
+        permissions: vec!["ProjectOwner".to_string()],
+    };
+    live.upsert("proj-1", alice.clone());
+    live.upsert(CONSENT_PROJECT, alice);
+    let sessions = InMemoryAuthResolver::new(CONSENT_SESSION_SECRET);
+    sessions.add_project(ProjectAuthState {
+        project_id: CONSENT_PROJECT.to_string(),
+        is_blocked: false,
+        current_plan: None,
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
     let oauth = Arc::new(McpOAuthServer::new(
         cfg,
         Arc::new(CimdResolver::new()),
@@ -134,7 +141,7 @@ fn build_test_mcp_state(
             backend.clone(),
             api_keys.clone(),
         )
-        .with_consent_auth(Arc::new(InMemoryAuthResolver::new(CONSENT_SESSION_SECRET))),
+        .with_consent_auth(Arc::new(sessions)),
     );
     (state, backend, api_keys)
 }
@@ -235,7 +242,7 @@ async fn mcp_transport_negotiation_gzip_zip_bomb_and_stateless_http(
                 .header(HEADER_MCP_PROTOCOL_VERSION, "2020-01-01")
                 .header(header::ACCEPT, "text/event-stream")
                 .body(Body::from(
-                    r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2026-07-28"}}"#,
+                    r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2026-07-28","capabilities":{},"clientInfo":{"name":"probe","version":"1"}}}"#,
                 ))?,
         )
         .await?;
@@ -494,7 +501,8 @@ async fn mcp_request_gate_crud_audit_toolsets_events_webhooks_and_oauth_routes(
         .ok_or("got_text")?;
     assert!(got_text.contains("\"strippedColumns\":[\"customFields\"]"));
 
-    // Batch JSON-RPC: update_incident, count_incidents, delete_incident, resources/list, resources/read, prompts/list, prompts/get, unknown method
+    // Batch JSON-RPC: update_incident, count_incidents, delete_incident, and methods Node's
+    // server does not offer (it offers tools alone)
     let batch = json!([
         {"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"update_incident","arguments":{"id":inc_id,"data":{"title":"API Recovering"}}}},
         {"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"count_incidents","arguments":{}}},
@@ -522,10 +530,15 @@ async fn mcp_request_gate_crud_audit_toolsets_events_webhooks_and_oauth_routes(
     let batch_arr: Value =
         serde_json::from_slice(&batch_resp.into_body().collect().await?.to_bytes())?;
     assert_eq!(batch_arr.as_array().map(Vec::len), Some(8));
-    assert_eq!(
-        batch_arr[7]["error"]["code"],
-        json!(JSONRPC_METHOD_NOT_FOUND)
-    );
+    for answer in &batch_arr.as_array().ok_or("batch")?[..3] {
+        assert!(answer["result"]["isError"].is_null(), "{answer}");
+    }
+    for answer in &batch_arr.as_array().ok_or("batch")?[3..] {
+        assert_eq!(
+            answer["error"],
+            json!({"code": JSONRPC_METHOD_NOT_FOUND, "message": "Method not found"})
+        );
+    }
 
     // Verify audit log recorded client metadata
     let audits = state.audit_entries();
@@ -547,7 +560,13 @@ async fn mcp_request_gate_crud_audit_toolsets_events_webhooks_and_oauth_routes(
         .await?;
     let scoped_val: Value =
         serde_json::from_slice(&scoped_miss.into_body().collect().await?.to_bytes())?;
-    assert_eq!(scoped_val["result"]["isError"], json!(true));
+    assert_eq!(
+        scoped_val["error"],
+        json!({
+            "code": JSONRPC_METHOD_NOT_FOUND,
+            "message": "Tool 'list_monitors' is not enabled in the requested toolsets. Connect with ?toolsets=monitors (available in: monitors, infrastructure, core, or use ?toolsets=all) to enable it."
+        })
+    );
 
     // REST endpoints /mcp/tools & /mcp/health
     assert_eq!(
@@ -720,13 +739,20 @@ async fn mcp_request_gate_crud_audit_toolsets_events_webhooks_and_oauth_routes(
                 )))?,
         )
         .await?;
-    assert_eq!(auth_http.status(), StatusCode::OK);
-    let auth_json: Value =
-        serde_json::from_slice(&auth_http.into_body().collect().await?.to_bytes())?;
-    let req_id = auth_json["authorizationRequest"]["requestId"]
-        .as_str()
-        .ok_or("req_id")?
-        .to_string();
+    // On to the consent page, with the checked request as its ticket.
+    assert_eq!(auth_http.status(), StatusCode::FOUND);
+    let consent_page = url::Url::parse(
+        auth_http
+            .headers()
+            .get(header::LOCATION)
+            .ok_or("location")?
+            .to_str()?,
+    )?;
+    let ticket = consent_page
+        .query_pairs()
+        .find(|(name, _)| name == "request")
+        .map(|(_, ticket)| ticket.into_owned())
+        .ok_or("ticket")?;
 
     // The consent screen's calls ride on the member's session (ConsentEndpoint.ts).
     let session =
@@ -744,7 +770,7 @@ async fn mcp_request_gate_crud_audit_toolsets_events_webhooks_and_oauth_routes(
                     .uri("/mcp/oauth/consent/details")
                     .header(header::CONTENT_TYPE, "application/json")
                     .header(header::COOKIE, format!("user-token={session}"))
-                    .body(Body::from(json!({"requestId": req_id}).to_string()))?,
+                    .body(Body::from(json!({ "request": ticket }).to_string()))?,
             )
             .await?
             .status(),
@@ -759,14 +785,20 @@ async fn mcp_request_gate_crud_audit_toolsets_events_webhooks_and_oauth_routes(
                 .header(header::CONTENT_TYPE, "application/json")
                 .header(header::COOKIE, format!("user-token={session}"))
                 .body(Body::from(
-                    json!({"requestId": req_id, "projectId": "proj-1"}).to_string(),
+                    json!({"request": ticket, "projectId": CONSENT_PROJECT, "access": "read"})
+                        .to_string(),
                 ))?,
         )
         .await?;
     assert_eq!(approve_http.status(), StatusCode::OK);
     let approve_json: Value =
         serde_json::from_slice(&approve_http.into_body().collect().await?.to_bytes())?;
-    let code = approve_json["code"].as_str().ok_or("code")?.to_string();
+    let redirect_url = url::Url::parse(approve_json["redirectUrl"].as_str().ok_or("redirect")?)?;
+    let code = redirect_url
+        .query_pairs()
+        .find(|(name, _)| name == "code")
+        .map(|(_, code)| code.into_owned())
+        .ok_or("code")?;
 
     let token_http = app
         .clone()
