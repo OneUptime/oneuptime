@@ -6,13 +6,21 @@
 
 pub mod auth;
 mod js;
+pub mod pg_auth;
 pub mod router;
+pub mod session_length;
+pub mod session_token;
+pub mod signing_key;
 
 pub use auth::{
     authenticate_request, extract_cookie_value, extract_project_id_raw, extract_user_access_token,
     AuthRequestInput, AuthResolver, InMemoryAuthResolver, McpDelegationClaims, ProjectAuthState,
     ResolvedApiKey, SsoCheckStatus, UserSessionClaims, COOKIE_USER_TOKEN, HEADER_MCP_DELEGATION,
     HEADER_PROJECT_ID, MASTER_API_KEY_AUDIT_NAME,
+};
+pub use pg_auth::{
+    AuthClock, PgAuthResolver, PgAuthSettings, SubscriptionPlan, SystemClock,
+    ACCESS_CHANGES_CHANNEL,
 };
 pub use router::{
     render_rows_as_csv, BaseApiConfig, BaseApiRouter, BaseApiState, MarkdownFileEntry,

@@ -248,18 +248,29 @@ pub fn extract_project_id_raw(input: &AuthRequestInput) -> Option<String> {
 /// spaces and tabs around its value dropped, then one pair of double quotes around it, and its
 /// `%`-escapes decoded when they decode (`decodeURIComponent`; the raw value when they do not).
 pub fn extract_cookie_value(headers: &HeaderMap, cookie_name: &str) -> Option<String> {
+    request_cookies(headers)
+        .into_iter()
+        .find(|(name, _)| name == cookie_name)
+        .map(|(_, value)| value)
+}
+
+/// Every cookie of the request, in order, as Express's `cookie-parser` reads them: of two
+/// cookies of one name, the first is the one kept.
+pub(crate) fn request_cookies(headers: &HeaderMap) -> Vec<(String, String)> {
     let lines: Vec<String> = headers
         .get_all(http::header::COOKIE)
         .iter()
         .map(node_value)
         .collect();
     let joined = lines.join("; ");
+    let mut cookies: Vec<(String, String)> = Vec::new();
     for pair in joined.split(';') {
         // A pair without `=` is no cookie at all.
         let Some((name, value)) = pair.split_once('=') else {
             continue;
         };
-        if name.trim_matches([' ', '\t']) != cookie_name {
+        let name = name.trim_matches([' ', '\t']);
+        if cookies.iter().any(|(kept, _)| kept == name) {
             continue;
         }
         let mut value = value.trim_matches([' ', '\t']);
@@ -267,9 +278,10 @@ pub fn extract_cookie_value(headers: &HeaderMap, cookie_name: &str) -> Option<St
             // A lone `"` is both quotes, and leaves nothing.
             value = value.get(1..value.len() - 1).unwrap_or_default();
         }
-        return Some(decode_uri_component(value).unwrap_or_else(|| value.to_string()));
+        let value = decode_uri_component(value).unwrap_or_else(|| value.to_string());
+        cookies.push((name.to_string(), value));
     }
-    None
+    cookies
 }
 
 /// JavaScript's `decodeURIComponent`: `None` where it throws (a `%` not followed by two hex
@@ -316,7 +328,7 @@ fn node_value(value: &HeaderValue) -> String {
 
 /// `req.headers[name]` as Node reads it: the lines of a repeated header joined with `", "`. Two
 /// API keys, tenant IDs, request IDs or MCP tokens so make one value that is none of them.
-fn node_header(headers: &HeaderMap, name: &str) -> Option<String> {
+pub(crate) fn node_header(headers: &HeaderMap, name: &str) -> Option<String> {
     let lines: Vec<String> = headers.get_all(name).iter().map(node_value).collect();
     (!lines.is_empty()).then(|| lines.join(", "))
 }
@@ -514,8 +526,10 @@ async fn authenticate_api_key(
             if project.as_ref().is_some_and(|p| p.is_blocked) {
                 return Err(project_blocked());
             }
-            let mut props =
-                InteractionProps::for_api_key(&project_id, &api_key_id, Some(api_key_name));
+            // Node names the request after the key only when the key has a name
+            // (`if (apiKeyRow.name)`).
+            let name = Some(api_key_name).filter(|name| !name.is_empty());
+            let mut props = InteractionProps::for_api_key(&project_id, &api_key_id, name);
             props.is_multi_tenant_request = false;
             props.is_read_only_credential = is_read_only;
             props.user_global_access_permission = Some(UserGlobalAccessPermission {
