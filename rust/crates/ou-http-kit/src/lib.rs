@@ -8,8 +8,9 @@ pub mod ssrf;
 pub mod webhook;
 
 pub use client::{
-    backoff_delay, is_retryable_status, parse_retry_after, send_pinned_request, BoundedResponse,
-    HttpClientError, RetryConfig, WEBHOOK_MAX_RESPONSE_BYTES,
+    backoff_delay, is_retryable_status, parse_retry_after, send_pinned_request,
+    send_pinned_request_direct, BoundedResponse, HttpClientError, RetryConfig,
+    WEBHOOK_MAX_RESPONSE_BYTES,
 };
 pub use cluster_key::{
     encode_cluster_key_header_value, is_shipped_secret_value, post_internal_with_cluster_key,

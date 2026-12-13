@@ -105,6 +105,12 @@ fn map_http_transport(err: reqwest::Error) -> HttpClientError {
 
 /// Executes an SSRF-validated, DNS-pinned, non-redirecting HTTP request with
 /// retries, `Retry-After` support, and strict response size limits.
+///
+/// It goes out as Node's pinned agents (`DataSourceEgressGuard.createPinnedAgents`)
+/// do: through the outbound proxy the environment names (`HTTPS_PROXY`, `HTTP_PROXY`,
+/// `ALL_PROXY`, apart from the hosts in `NO_PROXY`), where the proxy looks the name
+/// up, and otherwise straight to the addresses the checks approved. A caller whose
+/// target must be the one dialled uses [`send_pinned_request_direct`].
 pub async fn send_pinned_request(
     policy: &SsrfPolicy,
     retry: &RetryConfig,
@@ -114,6 +120,70 @@ pub async fn send_pinned_request(
     headers: HeaderMap,
     body: Option<Bytes>,
 ) -> Result<BoundedResponse, HttpClientError> {
+    let request = PinnedRequest {
+        method,
+        raw_url,
+        resolved_ips,
+        headers,
+        body,
+    };
+    send_pinned(policy, retry, request, Route::OutboundProxy).await
+}
+
+/// [`send_pinned_request`], never through a proxy, whatever the environment names:
+/// only to the addresses the checks approved, as Node's VMHttpBridge and
+/// `PinnedAgentOptions.direct` send. Through a proxy, the proxy would look the name
+/// up again, so the checked addresses would no longer decide where it lands (#13957).
+pub async fn send_pinned_request_direct(
+    policy: &SsrfPolicy,
+    retry: &RetryConfig,
+    method: Method,
+    raw_url: &str,
+    resolved_ips: Vec<IpAddr>,
+    headers: HeaderMap,
+    body: Option<Bytes>,
+) -> Result<BoundedResponse, HttpClientError> {
+    let request = PinnedRequest {
+        method,
+        raw_url,
+        resolved_ips,
+        headers,
+        body,
+    };
+    send_pinned(policy, retry, request, Route::Direct).await
+}
+
+/// How a pinned request reaches its target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Route {
+    /// Through the outbound proxy the environment names, if any.
+    OutboundProxy,
+    /// Straight to the pinned addresses, never through a proxy.
+    Direct,
+}
+
+/// One pinned request: what is sent, and where its checks let it land.
+struct PinnedRequest<'a> {
+    method: Method,
+    raw_url: &'a str,
+    resolved_ips: Vec<IpAddr>,
+    headers: HeaderMap,
+    body: Option<Bytes>,
+}
+
+async fn send_pinned(
+    policy: &SsrfPolicy,
+    retry: &RetryConfig,
+    request: PinnedRequest<'_>,
+    route: Route,
+) -> Result<BoundedResponse, HttpClientError> {
+    let PinnedRequest {
+        method,
+        raw_url,
+        resolved_ips,
+        headers,
+        body,
+    } = request;
     let validated_url = policy.validate_url_and_ips(raw_url, &resolved_ips)?;
     let raw_host = validated_url.host_str().unwrap_or("");
     let host = raw_host
@@ -124,6 +194,9 @@ pub async fn send_pinned_request(
     let mut builder = Client::builder()
         .redirect(redirect::Policy::none())
         .timeout(retry.request_timeout);
+    if route == Route::Direct {
+        builder = builder.no_proxy();
+    }
     if !resolved_ips.is_empty() && host.parse::<IpAddr>().is_err() {
         builder = builder.dns_resolver(Arc::new(PinnedDnsResolver::new(host, resolved_ips)));
     }

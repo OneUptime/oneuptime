@@ -8,7 +8,8 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use ou_http_kit::{
-    classify_ip, is_forbidden_hostname, send_pinned_request, AddressTier, RetryConfig, SsrfPolicy,
+    classify_ip, is_forbidden_hostname, send_pinned_request_direct, AddressTier, RetryConfig,
+    SsrfPolicy,
 };
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -117,7 +118,7 @@ impl DnsLookup for TokioDnsLookup {
     }
 }
 
-/// Default production `HttpBridge` backed by `ou-http-kit::send_pinned_request`:
+/// Default production `HttpBridge` backed by `ou-http-kit::send_pinned_request_direct`:
 /// validates SSRF policy, pins resolved IPs, blocks redirects, and caps response bytes.
 #[derive(Debug, Clone)]
 pub struct PinnedHttpBridge {
@@ -268,7 +269,9 @@ impl HttpBridge for PinnedHttpBridge {
             max_response_bytes: request.max_response_bytes,
         };
 
-        let resp = send_pinned_request(
+        // Never through a proxy, as VMHttpBridge's own agents never are: a proxy
+        // would look the name up again, past the addresses checked above (#13957).
+        let resp = send_pinned_request_direct(
             &self.policy,
             &retry,
             method,
