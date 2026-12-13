@@ -360,18 +360,28 @@ fn owned_through_registry_rbac_scope_intersection_and_llm_privacy(
     let log_table = find_ch_table("LogItemV3").ok_or("LogItemV3 missing")?;
     assert!(!required_table_permissions(log_table, OperationKind::Read).is_empty());
 
-    // Anonymous -> 401
+    // Anonymous -> 401, in `ModelPermission.checkIfUserIsLoggedIn`'s words,
+    // naming what was asked and of which table. (An anonymous request's
+    // credential is no read-only one.)
     let mut dummy = Map::new();
-    assert!(matches!(
-        authorize_and_scope_query(
-            &CallerContext::default(),
-            log_table,
-            OperationKind::Read,
-            &mut dummy,
-            &[]
-        ),
-        Err(ScopeError::NotAuthenticated(_))
-    ));
+    let anonymous = CallerContext {
+        can_write: true,
+        ..CallerContext::default()
+    };
+    for (op, verb) in [
+        (OperationKind::Read, "read"),
+        (OperationKind::Create, "create"),
+        (OperationKind::Update, "update"),
+        (OperationKind::Delete, "delete"),
+    ] {
+        let refusal = authorize_and_scope_query(&anonymous, log_table, op, &mut dummy, &[]);
+        assert_eq!(
+            refusal.err().map(|err| err.to_string()),
+            Some(format!(
+                "Authenticated user or a valid API key is needed to {verb} record of Log."
+            ))
+        );
+    }
 
     // Multi-tenant write -> 400
     let mut mt_caller = CallerContext::root("t-1");
@@ -621,39 +631,56 @@ fn lib_error_conversions_and_scope_edge_cases() -> Result<(), Box<dyn std::error
     assert!(printed.starts_with("AnalyticsApiState {"), "{printed}");
     assert!(!printed.contains("callers"), "{printed}");
 
+    // A route's own refusals answer in "message" (`Response.sendErrorResponse`);
+    // a failure in "error", as `next(err)` reaches Node's error handler.
     let errs = [
         (
             AnalyticsApiError::from(ScopeError::BadData("b".into())),
             StatusCode::BAD_REQUEST,
+            "message",
         ),
         (
             AnalyticsApiError::from(ScopeError::NotAuthenticated("a".into())),
             StatusCode::UNAUTHORIZED,
+            "message",
         ),
         (
             AnalyticsApiError::from(ScopeError::NotAuthorized("z".into())),
             StatusCode::UNPROCESSABLE_ENTITY,
+            "message",
         ),
         (
             AnalyticsApiError::from(ClickHouseError::Timeout("t".into())),
             StatusCode::GATEWAY_TIMEOUT,
+            "error",
         ),
         (
             AnalyticsApiError::from(ClickHouseError::BadQuery("q".into())),
             StatusCode::BAD_REQUEST,
+            "message",
         ),
         (
             AnalyticsApiError::from(ClickHouseError::Http("h".into())),
             StatusCode::INTERNAL_SERVER_ERROR,
+            "error",
         ),
         (
             AnalyticsApiError::NotFound("nf".into()),
             StatusCode::NOT_FOUND,
+            "message",
         ),
     ];
-    for (err, expected_status) in errs {
+    let runtime = tokio::runtime::Builder::new_current_thread().build()?;
+    for (err, expected_status, field) in errs {
         let resp = err.into_response();
         assert_eq!(resp.status(), expected_status);
+        let bytes = runtime.block_on(http_body_util::BodyExt::collect(resp.into_body()))?;
+        let body: serde_json::Value = serde_json::from_slice(&bytes.to_bytes())?;
+        let other = if field == "error" { "message" } else { "error" };
+        assert!(
+            body.get(field).is_some() && body.get(other).is_none(),
+            "{expected_status}: {body}"
+        );
     }
 
     // apply_to_query with EqualTo, NotEqual, IncludesNone, EqualToOrNull, bare array

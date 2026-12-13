@@ -902,12 +902,15 @@ pub fn authorize_and_scope_query(
         return Ok(TelemetryReadScope::unrestricted());
     }
 
-    // Node's one refusal of the anonymous, guards and CRUD alike
-    // (`DatabaseCommonInteractionPropsUtil.AUTHENTICATION_REQUIRED_MESSAGE`).
+    // Who the caller is comes before the project and what it may do, in
+    // the analytics database's own words (`ModelPermission.checkIfUserIsLoggedIn`):
+    // no analytics table is public, and nothing before it asks for credentials.
     if caller.is_anonymous() {
-        return Err(ScopeError::NotAuthenticated(
-            "Authentication required. Please sign in to access this resource.".to_string(),
-        ));
+        return Err(ScopeError::NotAuthenticated(format!(
+            "Authenticated user or a valid API key is needed to {} record of {}.",
+            op.as_str(),
+            table.singular_name
+        )));
     }
 
     // Tenant scoping

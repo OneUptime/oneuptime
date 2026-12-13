@@ -2646,6 +2646,7 @@ dependencies = [
  "hmac",
  "http-body-util",
  "ou-blob",
+ "ou-cache",
  "ou-crypto",
  "ou-db-ch",
  "ou-db-pg",
@@ -3082,6 +3083,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "ou-cache",
+ "ou-crypto",
  "ou-db-ch",
  "ou-db-pg",
  "ou-testkit",
@@ -3097,6 +3099,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tower",
+ "tracing",
  "uuid",
 ]
 

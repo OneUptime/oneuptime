@@ -25,7 +25,7 @@ use crate::decompress::{
     decompress_payload_with_limit, parse_single_encoding, ContentEncoding, MAX_ZSTD_WINDOW_BYTES,
 };
 use crate::otlp_http::{
-    IngestProcessError, OtlpIngestService, SERVICE_UNAVAILABLE_RETRY_AFTER_SECS,
+    stamp_key_used, IngestProcessError, OtlpIngestService, SERVICE_UNAVAILABLE_RETRY_AFTER_SECS,
     SERVICE_UNRESOLVED_MESSAGE,
 };
 use crate::service_resolution::service_name_header;
@@ -147,6 +147,16 @@ pub fn map_auth_refusal_to_grpc(refusal: &AuthRefusal) -> (u32, String, Option<u
             GRPC_STATUS_RESOURCE_EXHAUSTED,
             budget.message.clone(),
             retry,
+        );
+    }
+
+    // A lookup that failed: Node's sanitized, retryable answer to anything
+    // unexpected while the key resolved.
+    if refusal.status == StatusCode::INTERNAL_SERVER_ERROR {
+        return (
+            GRPC_STATUS_UNAVAILABLE,
+            SERVICE_UNRESOLVED_MESSAGE.to_string(),
+            None,
         );
     }
 
@@ -351,7 +361,10 @@ pub async fn handle_grpc_request(
         )
         .await
     {
-        Ok(_) => grpc_ok_response(),
+        Ok(_) => {
+            stamp_key_used(&svc, &authorized.policy.ingestion_key_id);
+            grpc_ok_response()
+        }
         Err(IngestProcessError::Decode(err)) => {
             grpc_error_response(GRPC_STATUS_INVALID_ARGUMENT, &err.to_string(), None)
         }

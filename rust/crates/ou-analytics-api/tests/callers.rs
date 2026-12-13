@@ -162,7 +162,7 @@ async fn headers_that_claim_a_caller_are_not_believed() -> TestResult {
         // The analytics database refuses it, and Node's next(err) answers in "error".
         assert_eq!(
             body["error"],
-            json!("Authentication required. Please sign in to access this resource.")
+            json!("Authenticated user or a valid API key is needed to read record of Log.")
         );
     }
     assert_eq!(mock.request_count(), 0);

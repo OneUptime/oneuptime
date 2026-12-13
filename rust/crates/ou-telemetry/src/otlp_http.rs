@@ -551,14 +551,34 @@ pub fn build_otlp_http_router(service: Arc<OtlpIngestService>) -> Router {
         .with_state(service)
 }
 
+/// Records that the key was used, after its request was taken, without
+/// holding the answer for it (Node's `TelemetryIngestionKeyLastUsed.stamp`).
+pub(crate) fn stamp_key_used(svc: &Arc<OtlpIngestService>, ingestion_key_id: &str) {
+    let key_lookup = Arc::clone(&svc.key_lookup);
+    let ingestion_key_id = ingestion_key_id.to_string();
+    tokio::spawn(async move { key_lookup.mark_used(&ingestion_key_id).await });
+}
+
 async fn handle_validate(
     State(svc): State<Arc<OtlpIngestService>>,
     headers: HeaderMap,
 ) -> Response {
-    let (status, payload) =
-        evaluate_validate_endpoint(&headers, svc.key_lookup.as_ref(), Utc::now()).await;
-    let body = serde_json::to_vec(&payload).unwrap_or(b"{}".to_vec());
-    build_response(status, "application/json", Vec::new(), body)
+    match evaluate_validate_endpoint(&headers, svc.key_lookup.as_ref(), Utc::now()).await {
+        Ok((status, payload)) => {
+            let body = serde_json::to_vec(&payload).unwrap_or(b"{}".to_vec());
+            build_response(status, "application/json", Vec::new(), body)
+        }
+        Err(thrown) => {
+            let formatted =
+                format_refusal_response(&thrown, TelemetryIngestSurface::OtelTraces, &headers);
+            build_response(
+                formatted.status,
+                formatted.content_type,
+                formatted.headers,
+                formatted.body,
+            )
+        }
+    }
 }
 
 async fn handle_traces(
@@ -720,6 +740,7 @@ async fn handle_otlp_post(
         .await
     {
         Ok(_) => {
+            stamp_key_used(&svc, &authorized.policy.ingestion_key_id);
             if is_pb {
                 build_response(
                     StatusCode::OK,

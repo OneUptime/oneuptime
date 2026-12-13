@@ -661,10 +661,11 @@ async fn a_telemetry_read_that_names_no_project_is_refused_as_node_refuses_it(
     )
     .await?;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-    // A BaseAnalyticsAPI route's refusal goes through Node's next(err): "error".
+    // A BaseAnalyticsAPI route has no guard: the analytics database asks,
+    // in its own words, and Node's next(err) answers in "error".
     assert_eq!(
-        serde_json::from_str::<Value>(&body)?["error"],
-        "Authentication required. Please sign in to access this resource."
+        serde_json::from_str::<Value>(&body)?,
+        json!({ "error": "Authenticated user or a valid API key is needed to read record of Log." })
     );
     assert_eq!(mock.request_count(), 0);
     Ok(())

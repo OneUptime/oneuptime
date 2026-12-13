@@ -4,12 +4,13 @@
 //! matching `@jridgewell/trace-mapping` output byte-for-byte.
 
 use crate::auth::{
-    authenticate_telemetry_token, read_oneuptime_token, TelemetryIngestSurface, TelemetryKeyStore,
+    authenticate_telemetry_token, bearer_as_sent, read_token_or, stamp_key_use,
+    TelemetryIngestSurface, TelemetryKeyStore,
 };
 use crate::secondary::LARGE_BODY_LIMIT;
 use crate::wire::{
-    decode_http_body, extract_bearer_token, header_str, json_error, json_refusal,
-    parse_multipart_form, sha256_hex, WireCodecError, UNEXPLAINED_SERVER_ERROR_MESSAGE,
+    decode_http_body, header_str, json_refusal, parse_multipart_form, sha256_hex, WireCodecError,
+    UNEXPLAINED_SERVER_ERROR_MESSAGE,
 };
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, State};
@@ -851,11 +852,15 @@ impl SourceMapState {
 pub fn router(state: SourceMapState) -> Router {
     let prefixed = Router::new()
         .route("/source-maps/v1/upload", post(upload_source_maps))
-        .with_state(state);
+        .with_state(state.clone());
 
     Router::new()
         .nest("/telemetry", prefixed.clone())
         .merge(prefixed)
+        .layer(axum::middleware::from_fn_with_state(
+            state.key_store,
+            stamp_key_use,
+        ))
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
 }
 
@@ -864,7 +869,7 @@ async fn upload_source_maps(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let token = read_oneuptime_token(&headers).or_else(|| extract_bearer_token(&headers));
+    let token = read_token_or(&headers, bearer_as_sent(&headers));
     let policy = match authenticate_telemetry_token(
         state.key_store.as_ref(),
         &headers,
@@ -874,7 +879,7 @@ async fn upload_source_maps(
     .await
     {
         Ok(p) => p,
-        Err(refusal) => return json_error(refusal.status, refusal.message),
+        Err(refusal) => return refusal.into_response(),
     };
 
     let decoded = match decode_http_body(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)

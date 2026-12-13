@@ -3,10 +3,10 @@
 //! Offload with Transparent Legacy ClickHouse/Inline Base64 Fallback.
 
 use crate::auth::{
-    authenticate_telemetry_token, read_oneuptime_token, KeyType, TelemetryIngestSurface,
-    TelemetryKeyStore,
+    authenticate_telemetry_token, read_oneuptime_token, stamp_key_use, thrown_refusal, KeyType,
+    TelemetryIngestSurface, TelemetryKeyStore,
 };
-use crate::wire::{gunzip_bounded, header_str, json_error, write_ch_rows, WireCodecError};
+use crate::wire::{gunzip_bounded, header_str, write_ch_rows, WireCodecError};
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
@@ -751,11 +751,15 @@ pub fn router(state: SessionReplayState) -> Router {
             "/session-replay/latest/{filename}",
             get(session_replay_latest_asset),
         )
-        .with_state(state);
+        .with_state(state.clone());
 
     Router::new()
         .nest("/telemetry", prefixed.clone())
         .merge(prefixed)
+        .layer(axum::middleware::from_fn_with_state(
+            state.key_store,
+            stamp_key_use,
+        ))
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
 }
 
@@ -813,7 +817,7 @@ async fn session_replay_chunk(
     .await
     {
         Ok(p) => p,
-        Err(refusal) => return json_error(refusal.status, refusal.message),
+        Err(refusal) => return refusal.into_response(),
     };
 
     if body.len() > MAX_SESSION_REPLAY_CHUNK_BYTES {
@@ -977,7 +981,7 @@ async fn session_replay_config(
     .await
     {
         Ok(p) => p,
-        Err(refusal) => return json_error(refusal.status, refusal.message),
+        Err(refusal) => return refusal.into_response(),
     };
 
     let (app_id, _) = match read_replay_headers(&headers) {
@@ -1060,7 +1064,11 @@ async fn session_replay_validate(
             "message": "No ingestion token provided. Send it in the x-oneuptime-token header.",
         }));
     };
-    let Some(key) = state.key_store.find_key_by_secret(&token).await else {
+    let found = match state.key_store.find_key_by_secret(&token).await {
+        Ok(found) => found,
+        Err(err) => return thrown_refusal(&err),
+    };
+    let Some(key) = found else {
         return refused(json!({
             "tokenProvided": true,
             "valid": false,

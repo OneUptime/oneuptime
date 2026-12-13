@@ -2,25 +2,36 @@
 //! buffer abstractions for `ou-ingest`.
 
 use crate::dsym::DsymStore;
-use crate::wire::{ct_eq_bytes, header_str, json_error, sha256_hex};
+use crate::wire::{
+    ct_eq_bytes, header_str, json_error, json_refusal, sha256_hex, UNEXPLAINED_SERVER_ERROR_MESSAGE,
+};
 use async_trait::async_trait;
+use axum::extract::{Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_db_ch::{ClickHouseError, IngestBuffer, WalRecord};
 use ou_http_kit::is_shipped_secret_value;
 use ou_jobs::{EnqueueJob, JobError, PgJobQueue};
-pub use ou_telemetry::auth::TelemetryIngestSurface;
 use ou_telemetry::auth::{
     browser_key_origin_refusal, browser_key_surface_refusal_message, mobile_key_refusal_message,
     resolve_telemetry_client_origin, DISABLED_INGESTION_KEY_MESSAGE, EXPIRED_INGESTION_KEY_MESSAGE,
+    HEADER_ONEUPTIME_INGESTION_KEY, HEADER_ONEUPTIME_SERVICE_TOKEN, HEADER_ONEUPTIME_TOKEN,
     INVALID_INGESTION_TOKEN_MESSAGE, MISSING_INGESTION_TOKEN_MESSAGE,
+};
+pub use ou_telemetry::auth::{RefusalField, TelemetryIngestSurface};
+pub use ou_telemetry::ingestion_keys::IngestionKeyError;
+use ou_telemetry::ingestion_keys::{
+    secret_digest, secret_digests_match, PAY_AS_YOU_GO_PAYMENT_REQUIRED_MESSAGE,
+    PROJECT_BLOCKED_MESSAGE,
 };
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::PgPool;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -261,27 +272,100 @@ pub(crate) const REDACTED: &str = "[redacted]";
 /// Refusal returned when telemetry authentication fails.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthRefusal {
-    /// HTTP status code (`401`, `403`, or `422`).
+    /// HTTP status code (`401`, `402`, `403`, `422`, or `500`).
     pub status: StatusCode,
     /// Human-readable message.
     pub message: String,
+    /// The field the message is answered in.
+    pub field: RefusalField,
 }
 
-/// Pluggable lookup store for telemetry keys, IoT credentials, and cloud streams.
+impl AuthRefusal {
+    /// The key guard's own refusal, answered `{ message }` (`Response.sendErrorResponse`).
+    fn guard(status: StatusCode, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            message: message.into(),
+            field: RefusalField::Message,
+        }
+    }
+
+    /// The refusal answering what the key store threw.
+    pub fn thrown(err: &IngestionKeyError) -> Self {
+        let (status, message) = match err {
+            IngestionKeyError::ProjectBlocked(message) => (StatusCode::FORBIDDEN, message.as_str()),
+            IngestionKeyError::PaymentRequired(message) => {
+                (StatusCode::PAYMENT_REQUIRED, message.as_str())
+            }
+            IngestionKeyError::Unavailable(_) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                UNEXPLAINED_SERVER_ERROR_MESSAGE,
+            ),
+        };
+        Self {
+            status,
+            message: message.to_string(),
+            field: RefusalField::Error,
+        }
+    }
+
+    /// The answer Node gives: `{ message }` for the guard's own refusals,
+    /// `{ error }` for what the key lookup threw (Node's error handler).
+    pub fn into_response(self) -> Response {
+        match self.field {
+            RefusalField::Message => json_error(self.status, self.message),
+            RefusalField::Error => json_refusal(self.status, self.message),
+        }
+    }
+}
+
+/// The answer to what the key store threw, as Node's error handler gives it.
+pub fn thrown_refusal(err: &IngestionKeyError) -> Response {
+    AuthRefusal::thrown(err).into_response()
+}
+
+/// Pluggable lookup store for telemetry keys, IoT credentials, and cloud
+/// streams. What it throws is Node's: a usable key whose project is blocked
+/// or unpaid, and a datastore that cannot be read.
 #[async_trait]
 pub trait TelemetryKeyStore: Send + Sync + std::fmt::Debug {
-    /// Looks up a telemetry ingestion key by secret value.
-    async fn find_key_by_secret(&self, secret: &str) -> Option<TelemetryKeyPolicy>;
-    /// Looks up a telemetry ingestion key by its UUID.
-    async fn find_key_by_id(&self, id: &str) -> Option<TelemetryKeyPolicy>;
-    /// Looks up an IoT device credential by credential ID.
-    async fn find_iot_device(&self, credential_id: &str) -> Option<IoTDeviceCredential>;
-    /// Looks up a cloud stream connection by `(provider, sha256(access_key))`.
+    /// The key `secret` is, enabled or not (`getPolicyFromSecretKey`); a
+    /// usable key's project is held to the admission.
+    async fn find_key_by_secret(
+        &self,
+        secret: &str,
+    ) -> Result<Option<TelemetryKeyPolicy>, IngestionKeyError>;
+    /// The key with this id and its secret, read now (Fivetran's signature check).
+    async fn find_key_by_id(
+        &self,
+        id: &str,
+    ) -> Result<Option<TelemetryKeyPolicy>, IngestionKeyError>;
+    /// The key with this id as it stands, when its secret's digest is still
+    /// `secret_digest` (`getCurrentPolicyById`): for an MQTT session.
+    async fn current_key(
+        &self,
+        id: &str,
+        secret_digest: &str,
+    ) -> Result<Option<TelemetryKeyPolicy>, IngestionKeyError>;
+    /// The enabled IoT device credential with this id (`getCredentialContext`).
+    async fn find_iot_device(
+        &self,
+        credential_id: &str,
+    ) -> Result<Option<IoTDeviceCredential>, IngestionKeyError>;
+    /// The `provider` cloud stream connection `access_key` is a live key of.
     async fn find_cloud_stream(
         &self,
         provider: &str,
-        access_key_sha256: &str,
-    ) -> Option<CloudStreamConnection>;
+        access_key: &str,
+    ) -> Result<Option<CloudStreamConnection>, IngestionKeyError>;
+    /// Node's admission of a project that sends without a key (a device, a
+    /// cloud stream, each MQTT publish): blocked, then pay-as-you-go.
+    async fn admit_project(&self, project_id: &str) -> Result<(), IngestionKeyError>;
+    /// Records that a request with the key `key_id` was taken (`lastUsedAt`).
+    async fn mark_key_used(&self, key_id: &str);
+    /// Records that the device of credential `credential_id` connected
+    /// (`IoTDeviceCredentialService.markConnected`).
+    async fn mark_device_connected(&self, credential_id: &str);
     /// Verifies the internal cluster key header value.
     fn verify_cluster_key(&self, presented: &str) -> bool;
 }
@@ -293,6 +377,10 @@ pub struct InMemoryTelemetryKeyStore {
     iot_devices: RwLock<HashMap<String, IoTDeviceCredential>>,
     cloud_streams: RwLock<Vec<CloudStreamConnection>>,
     cluster_key: RwLock<Option<String>>,
+    blocked_projects: RwLock<HashSet<String>>,
+    unpaid_projects: RwLock<HashSet<String>>,
+    used_keys: Mutex<Vec<String>>,
+    connected_devices: Mutex<Vec<String>>,
 }
 
 /// The store holds every key's secret and the cluster key: only how many it holds is printed.
@@ -350,54 +438,135 @@ impl InMemoryTelemetryKeyStore {
     pub fn set_cluster_key(&self, key: impl Into<String>) {
         *self.cluster_key.write() = Some(key.into());
     }
+
+    /// Blocks a project, as a master admin does.
+    pub fn block_project(&self, project_id: &str) {
+        self.blocked_projects
+            .write()
+            .insert(project_id.to_ascii_lowercase());
+    }
+
+    /// Has pay-as-you-go billing refuse a project.
+    pub fn refuse_payment(&self, project_id: &str) {
+        self.unpaid_projects
+            .write()
+            .insert(project_id.to_ascii_lowercase());
+    }
+
+    /// The ids of the keys requests were taken with, in order.
+    pub fn used_keys(&self) -> Vec<String> {
+        self.used_keys.lock().clone()
+    }
+
+    /// The credentials devices connected with, in order.
+    pub fn connected_devices(&self) -> Vec<String> {
+        self.connected_devices.lock().clone()
+    }
+
+    fn admit(&self, project_id: &str) -> Result<(), IngestionKeyError> {
+        let project_id = project_id.to_ascii_lowercase();
+        if self.blocked_projects.read().contains(&project_id) {
+            return Err(IngestionKeyError::ProjectBlocked(
+                PROJECT_BLOCKED_MESSAGE.to_string(),
+            ));
+        }
+        if self.unpaid_projects.read().contains(&project_id) {
+            return Err(IngestionKeyError::PaymentRequired(
+                PAY_AS_YOU_GO_PAYMENT_REQUIRED_MESSAGE.to_string(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[async_trait]
 impl TelemetryKeyStore for InMemoryTelemetryKeyStore {
-    async fn find_key_by_secret(&self, secret: &str) -> Option<TelemetryKeyPolicy> {
-        let guard = self.keys.read();
-        let trimmed = secret.trim();
-        for key in guard.iter() {
-            if ct_eq_bytes(key.secret_key.as_bytes(), trimmed.as_bytes()) {
-                return Some(key.clone());
+    async fn find_key_by_secret(
+        &self,
+        secret: &str,
+    ) -> Result<Option<TelemetryKeyPolicy>, IngestionKeyError> {
+        let found = self
+            .keys
+            .read()
+            .iter()
+            .find(|key| ct_eq_bytes(key.secret_key.as_bytes(), secret.as_bytes()))
+            .cloned();
+        if let Some(key) = &found {
+            if key.enabled && !key.expired {
+                self.admit(&key.project_id)?;
             }
         }
-        None
+        Ok(found)
     }
 
-    async fn find_key_by_id(&self, id: &str) -> Option<TelemetryKeyPolicy> {
-        let guard = self.keys.read();
+    async fn find_key_by_id(
+        &self,
+        id: &str,
+    ) -> Result<Option<TelemetryKeyPolicy>, IngestionKeyError> {
         let lower = id.trim().to_ascii_lowercase();
-        guard
+        Ok(self
+            .keys
+            .read()
             .iter()
             .find(|k| k.id.to_ascii_lowercase() == lower)
-            .cloned()
+            .cloned())
     }
 
-    async fn find_iot_device(&self, credential_id: &str) -> Option<IoTDeviceCredential> {
-        self.iot_devices
+    async fn current_key(
+        &self,
+        id: &str,
+        digest: &str,
+    ) -> Result<Option<TelemetryKeyPolicy>, IngestionKeyError> {
+        Ok(self
+            .find_key_by_id(id)
+            .await?
+            .filter(|key| secret_digests_match(&secret_digest(&key.secret_key), digest)))
+    }
+
+    async fn find_iot_device(
+        &self,
+        credential_id: &str,
+    ) -> Result<Option<IoTDeviceCredential>, IngestionKeyError> {
+        Ok(self
+            .iot_devices
             .read()
             .get(&credential_id.trim().to_ascii_lowercase())
-            .cloned()
+            .filter(|cred| cred.enabled)
+            .cloned())
     }
 
     async fn find_cloud_stream(
         &self,
         provider: &str,
-        access_key_sha256: &str,
-    ) -> Option<CloudStreamConnection> {
-        let guard = self.cloud_streams.read();
-        for conn in guard.iter() {
-            if conn.provider.eq_ignore_ascii_case(provider)
-                && ct_eq_bytes(
-                    conn.access_key_sha256.as_bytes(),
-                    access_key_sha256.as_bytes(),
-                )
-            {
-                return Some(conn.clone());
-            }
-        }
-        None
+        access_key: &str,
+    ) -> Result<Option<CloudStreamConnection>, IngestionKeyError> {
+        let access_key_sha256 = sha256_hex(access_key.trim().as_bytes());
+        Ok(self
+            .cloud_streams
+            .read()
+            .iter()
+            .find(|conn| {
+                conn.provider.eq_ignore_ascii_case(provider)
+                    && ct_eq_bytes(
+                        conn.access_key_sha256.as_bytes(),
+                        access_key_sha256.as_bytes(),
+                    )
+            })
+            .cloned())
+    }
+
+    async fn admit_project(&self, project_id: &str) -> Result<(), IngestionKeyError> {
+        self.admit(project_id)
+    }
+
+    async fn mark_key_used(&self, key_id: &str) {
+        self.used_keys.lock().push(key_id.to_string());
+    }
+
+    async fn mark_device_connected(&self, credential_id: &str) {
+        self.connected_devices
+            .lock()
+            .push(credential_id.to_string());
     }
 
     fn verify_cluster_key(&self, presented: &str) -> bool {
@@ -418,25 +587,32 @@ impl TelemetryKeyStore for InMemoryTelemetryKeyStore {
 /// is 401; a disabled one 422, checked first, so switching a leaked key off
 /// stops it whatever else is true of it; an expired one 401; and a browser
 /// or mobile key where it may not write, or from where it may not send, 422.
+/// The key is looked up as `token` holds it, as Node looks it up: a header's
+/// value comes trimmed (HTTP's own spacing), a key a route hands on as the
+/// route read it.
 pub async fn authenticate_telemetry_token(
     store: &dyn TelemetryKeyStore,
     headers: &HeaderMap,
     token: Option<&str>,
     surface: TelemetryIngestSurface,
 ) -> Result<TelemetryKeyPolicy, AuthRefusal> {
-    let raw = token.map(str::trim).unwrap_or("");
+    let raw = token.unwrap_or("");
     if raw.is_empty() {
-        return Err(AuthRefusal {
-            status: StatusCode::UNAUTHORIZED,
-            message: MISSING_INGESTION_TOKEN_MESSAGE.to_string(),
-        });
+        return Err(AuthRefusal::guard(
+            StatusCode::UNAUTHORIZED,
+            MISSING_INGESTION_TOKEN_MESSAGE,
+        ));
     }
 
-    let Some(policy) = store.find_key_by_secret(raw).await else {
-        return Err(AuthRefusal {
-            status: StatusCode::UNAUTHORIZED,
-            message: INVALID_INGESTION_TOKEN_MESSAGE.to_string(),
-        });
+    let found = store
+        .find_key_by_secret(raw)
+        .await
+        .map_err(|err| AuthRefusal::thrown(&err))?;
+    let Some(policy) = found else {
+        return Err(AuthRefusal::guard(
+            StatusCode::UNAUTHORIZED,
+            INVALID_INGESTION_TOKEN_MESSAGE,
+        ));
     };
 
     if !policy.enabled {
@@ -444,10 +620,10 @@ pub async fn authenticate_telemetry_token(
     }
 
     if policy.expired {
-        return Err(AuthRefusal {
-            status: StatusCode::UNAUTHORIZED,
-            message: EXPIRED_INGESTION_KEY_MESSAGE.to_string(),
-        });
+        return Err(AuthRefusal::guard(
+            StatusCode::UNAUTHORIZED,
+            EXPIRED_INGESTION_KEY_MESSAGE,
+        ));
     }
 
     // A key published with a page or an app is held to where it may write
@@ -474,27 +650,62 @@ pub async fn authenticate_telemetry_token(
         }
     }
 
+    note_taken_key(&policy.id);
     Ok(policy)
 }
 
 /// Node's `NotAuthorizedException` refusal (422).
 fn not_authorized(message: String) -> AuthRefusal {
-    AuthRefusal {
-        status: StatusCode::UNPROCESSABLE_ENTITY,
-        message,
-    }
+    AuthRefusal::guard(StatusCode::UNPROCESSABLE_ENTITY, message)
 }
 
-/// Reads `x-oneuptime-token` header value.
-pub fn read_oneuptime_token(headers: &HeaderMap) -> Option<String> {
-    header_str(headers, "x-oneuptime-token")
+/// The value of header `name`, trimmed, when it holds one.
+fn header_token(headers: &HeaderMap, name: &str) -> Option<String> {
+    header_str(headers, name)
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToString::to_string)
 }
 
+/// The key a request carries in `x-oneuptime-token` alone: where a route
+/// hands on a key it read elsewhere only when that header holds none.
+pub fn read_token_header(headers: &HeaderMap) -> Option<String> {
+    header_token(headers, HEADER_ONEUPTIME_TOKEN)
+}
+
+/// The ingestion key a request carries, read as Node's `TelemetryIngest`
+/// reads it: `x-oneuptime-token`, then `x-oneuptime-service-token`, then
+/// `x-oneuptime-ingestion-key`.
+pub fn read_oneuptime_token(headers: &HeaderMap) -> Option<String> {
+    [
+        HEADER_ONEUPTIME_TOKEN,
+        HEADER_ONEUPTIME_SERVICE_TOKEN,
+        HEADER_ONEUPTIME_INGESTION_KEY,
+    ]
+    .into_iter()
+    .find_map(|name| header_token(headers, name))
+}
+
+/// The token of `Authorization: Bearer <token>`, the scheme written so and
+/// the token as sent: what Node's source map and dSYM routes hand on
+/// (`mapBearerTokenMiddleware`).
+pub fn bearer_as_sent(headers: &HeaderMap) -> Option<String> {
+    header_str(headers, "authorization")
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .map(ToString::to_string)
+}
+
+/// The key of a route that also takes it from elsewhere (`elsewhere`: a
+/// Bearer token, a path), read as Node's route hands it on: into
+/// `x-oneuptime-token` when that header holds none, so before the other two.
+pub fn read_token_or(headers: &HeaderMap, elsewhere: Option<String>) -> Option<String> {
+    read_token_header(headers)
+        .or(elsewhere.filter(|key| !key.trim().is_empty()))
+        .or_else(|| read_oneuptime_token(headers))
+}
+
 /// Authenticates a telemetry ingestion token for an HTTP handler, a refusal
-/// answered as Node's `Response.sendErrorResponse` answers it: `{ message }`.
+/// answered as Node answers it ([`AuthRefusal::into_response`]).
 pub async fn authenticate_http(
     store: &dyn TelemetryKeyStore,
     headers: &HeaderMap,
@@ -503,7 +714,38 @@ pub async fn authenticate_http(
 ) -> Result<TelemetryKeyPolicy, Response> {
     authenticate_telemetry_token(store, headers, token, surface)
         .await
-        .map_err(|refusal| json_error(refusal.status, refusal.message))
+        .map_err(AuthRefusal::into_response)
+}
+
+tokio::task_local! {
+    // The key the request being answered was taken with.
+    static TAKEN_KEY: RefCell<Option<String>>;
+}
+
+/// Notes the key the request being answered was taken with, for [`stamp_key_use`].
+fn note_taken_key(key_id: &str) {
+    let _ = TAKEN_KEY.try_with(|taken| *taken.borrow_mut() = Some(key_id.to_string()));
+}
+
+/// The layer that records a key's use once its request is answered 2xx, as
+/// Node's guard does (`TelemetryIngestionKeyLastUsed.stampWhenAccepted`),
+/// without holding the answer for it.
+pub async fn stamp_key_use(
+    State(store): State<Arc<dyn TelemetryKeyStore>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let (response, taken) = TAKEN_KEY
+        .scope(RefCell::new(None), async {
+            let response = next.run(request).await;
+            let taken = TAKEN_KEY.with(|taken| taken.borrow_mut().take());
+            (response, taken)
+        })
+        .await;
+    if let Some(key_id) = taken.filter(|_| response.status().is_success()) {
+        tokio::spawn(async move { store.mark_key_used(&key_id).await });
+    }
+    response
 }
 
 /// Node's refusal while OneUptime catches up with `signal`

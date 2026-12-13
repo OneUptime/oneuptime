@@ -373,11 +373,20 @@ async fn auth_store_shedding_dedup_job_queue_and_buffer() -> TestResult {
             MISSING_INGESTION_TOKEN_MESSAGE.to_string()
         ))
     );
+    // A key handed on as a route read it is looked up as it is, as Node
+    // looks it up: spaces are no key of anyone's (a header comes trimmed).
+    assert_eq!(
+        refusal(&none, Some(""), TelemetryIngestSurface::Fluent).await,
+        Some((
+            StatusCode::UNAUTHORIZED,
+            MISSING_INGESTION_TOKEN_MESSAGE.to_string()
+        ))
+    );
     assert_eq!(
         refusal(&none, Some("  "), TelemetryIngestSurface::Fluent).await,
         Some((
             StatusCode::UNAUTHORIZED,
-            MISSING_INGESTION_TOKEN_MESSAGE.to_string()
+            INVALID_INGESTION_TOKEN_MESSAGE.to_string()
         ))
     );
     assert_eq!(
@@ -470,7 +479,7 @@ async fn auth_store_shedding_dedup_job_queue_and_buffer() -> TestResult {
 
     let cred = IoTDeviceCredential::new("c1", "proj-1", "fleet-a", "dev-1", "dev-secret");
     store.upsert_iot_device(cred);
-    assert!(store.find_iot_device("C1").await.is_some());
+    assert!(store.find_iot_device("C1").await?.is_some());
 
     store.upsert_cloud_stream(CloudStreamConnection::aws("aws-1", "proj-1", "fh-key"));
     store.upsert_cloud_stream(CloudStreamConnection::gcp(
@@ -479,14 +488,8 @@ async fn auth_store_shedding_dedup_job_queue_and_buffer() -> TestResult {
         "gcp-aud",
         "sa@proj.iam.gserviceaccount.com",
     ));
-    assert!(store
-        .find_cloud_stream("aws", &sha256_hex(b"fh-key"))
-        .await
-        .is_some());
-    assert!(store
-        .find_cloud_stream("gcp", &sha256_hex(b"gcp-aud"))
-        .await
-        .is_some());
+    assert!(store.find_cloud_stream("aws", "fh-key").await?.is_some());
+    assert!(store.find_cloud_stream("gcp", "gcp-aud").await?.is_some());
 
     oidc.register_token(
         "valid-jwt",
