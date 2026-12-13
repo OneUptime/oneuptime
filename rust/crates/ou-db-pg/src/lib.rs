@@ -26,7 +26,7 @@ pub mod table_permission;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 
-pub use access_changes::{AccessChange, AccessChangeAnnouncer};
+pub use access_changes::{AccessChange, AccessChangeAnnouncer, AccessChangeRelay};
 pub use baseline::{
     Baseline, BaselineStep, DatabaseState, TypeOrmMigration, DATA_MIGRATIONS_NOT_YET_PORTED,
     DATA_MIGRATIONS_RUN_BY_THIS_RELEASE, DEFAULT_CHUNK_STATEMENTS,
