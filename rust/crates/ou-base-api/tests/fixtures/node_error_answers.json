@@ -1,0 +1,802 @@
+{
+  "answers": [
+    {
+      "name": "bad data",
+      "kind": "BadData",
+      "message": "Invalid UUID",
+      "requestId": "4f9c1a2b-7d3e-4c5f-8a6b-9e0d1c2b3a4f",
+      "route": {
+        "status": 400,
+        "headers": {},
+        "body": {
+          "error": "Invalid UUID"
+        }
+      },
+      "middleware": {
+        "status": 400,
+        "headers": {},
+        "body": {
+          "message": "Invalid UUID"
+        }
+      }
+    },
+    {
+      "name": "bad data",
+      "kind": "BadData",
+      "message": "Invalid UUID",
+      "requestId": null,
+      "route": {
+        "status": 400,
+        "headers": {},
+        "body": {
+          "error": "Invalid UUID"
+        }
+      },
+      "middleware": {
+        "status": 400,
+        "headers": {},
+        "body": {
+          "message": "Invalid UUID"
+        }
+      }
+    },
+    {
+      "name": "a name taken",
+      "kind": "NameTaken",
+      "message": "A monitor with this name already exists.",
+      "requestId": "4f9c1a2b-7d3e-4c5f-8a6b-9e0d1c2b3a4f",
+      "route": {
+        "status": 400,
+        "headers": {},
+        "body": {
+          "refusalCode": "name_taken",
+          "error": "A monitor with this name already exists."
+        }
+      },
+      "middleware": {
+        "status": 400,
+        "headers": {},
+        "body": {
+          "refusalCode": "name_taken",
+          "message": "A monitor with this name already exists."
+        }
+      }
+    },
+    {
+      "name": "a name taken",
+      "kind": "NameTaken",
+      "message": "A monitor with this name already exists.",
+      "requestId": null,
+      "route": {
+        "status": 400,
+        "headers": {},
+        "body": {
+          "refusalCode": "name_taken",
+          "error": "A monitor with this name already exists."
+        }
+      },
+      "middleware": {
+        "status": 400,
+        "headers": {},
+        "body": {
+          "refusalCode": "name_taken",
+          "message": "A monitor with this name already exists."
+        }
+      }
+    },
+    {
+      "name": "a field's value taken",
+      "kind": "ValueTaken",
+      "message": "This slug is already in use.",
+      "field": "slug",
+      "requestId": "4f9c1a2b-7d3e-4c5f-8a6b-9e0d1c2b3a4f",
+      "route": {
+        "status": 400,
+        "headers": {},
+        "body": {
+          "refusalCode": "value_taken",
+          "field": "slug",
+          "error": "This slug is already in use."
+        }
+      },
+      "middleware": {
+        "status": 400,
+        "headers": {},
+        "body": {
+          "refusalCode": "value_taken",
+          "field": "slug",
+          "message": "This slug is already in use."
+        }
+      }
+    },
+    {
+      "name": "a field's value taken",
+      "kind": "ValueTaken",
+      "message": "This slug is already in use.",
+      "field": "slug",
+      "requestId": null,
+      "route": {
+        "status": 400,
+        "headers": {},
+        "body": {
+          "refusalCode": "value_taken",
+          "field": "slug",
+          "error": "This slug is already in use."
+        }
+      },
+      "middleware": {
+        "status": 400,
+        "headers": {},
+        "body": {
+          "refusalCode": "value_taken",
+          "field": "slug",
+          "message": "This slug is already in use."
+        }
+      }
+    },
+    {
+      "name": "values taken together",
+      "kind": "ValueTaken",
+      "message": "These values are already in use.",
+      "requestId": "4f9c1a2b-7d3e-4c5f-8a6b-9e0d1c2b3a4f",
+      "route": {
+        "status": 400,
+        "headers": {},
+        "body": {
+          "refusalCode": "value_taken",
+          "error": "These values are already in use."
+        }
+      },
+      "middleware": {
+        "status": 400,
+        "headers": {},
+        "body": {
+          "refusalCode": "value_taken",
+          "message": "These values are already in use."
+        }
+      }
+    },
+    {
+      "name": "values taken together",
+      "kind": "ValueTaken",
+      "message": "These values are already in use.",
+      "requestId": null,
+      "route": {
+        "status": 400,
+        "headers": {},
+        "body": {
+          "refusalCode": "value_taken",
+          "error": "These values are already in use."
+        }
+      },
+      "middleware": {
+        "status": 400,
+        "headers": {},
+        "body": {
+          "refusalCode": "value_taken",
+          "message": "These values are already in use."
+        }
+      }
+    },
+    {
+      "name": "not signed in",
+      "kind": "NotAuthenticated",
+      "message": "AccessToken is invalid or expired. Please refresh your token.",
+      "requestId": "4f9c1a2b-7d3e-4c5f-8a6b-9e0d1c2b3a4f",
+      "route": {
+        "status": 401,
+        "headers": {},
+        "body": {
+          "error": "AccessToken is invalid or expired. Please refresh your token."
+        }
+      },
+      "middleware": {
+        "status": 401,
+        "headers": {},
+        "body": {
+          "message": "AccessToken is invalid or expired. Please refresh your token."
+        }
+      }
+    },
+    {
+      "name": "not signed in",
+      "kind": "NotAuthenticated",
+      "message": "AccessToken is invalid or expired. Please refresh your token.",
+      "requestId": null,
+      "route": {
+        "status": 401,
+        "headers": {},
+        "body": {
+          "error": "AccessToken is invalid or expired. Please refresh your token."
+        }
+      },
+      "middleware": {
+        "status": 401,
+        "headers": {},
+        "body": {
+          "message": "AccessToken is invalid or expired. Please refresh your token."
+        }
+      }
+    },
+    {
+      "name": "payment required",
+      "kind": "PaymentRequired",
+      "message": "Upgrade to the Growth plan to use API keys.",
+      "requestId": "4f9c1a2b-7d3e-4c5f-8a6b-9e0d1c2b3a4f",
+      "route": {
+        "status": 402,
+        "headers": {},
+        "body": {
+          "error": "Upgrade to the Growth plan to use API keys."
+        }
+      },
+      "middleware": {
+        "status": 402,
+        "headers": {},
+        "body": {
+          "message": "Upgrade to the Growth plan to use API keys."
+        }
+      }
+    },
+    {
+      "name": "payment required",
+      "kind": "PaymentRequired",
+      "message": "Upgrade to the Growth plan to use API keys.",
+      "requestId": null,
+      "route": {
+        "status": 402,
+        "headers": {},
+        "body": {
+          "error": "Upgrade to the Growth plan to use API keys."
+        }
+      },
+      "middleware": {
+        "status": 402,
+        "headers": {},
+        "body": {
+          "message": "Upgrade to the Growth plan to use API keys."
+        }
+      }
+    },
+    {
+      "name": "forbidden",
+      "kind": "Forbidden",
+      "message": "This project has been blocked.",
+      "requestId": "4f9c1a2b-7d3e-4c5f-8a6b-9e0d1c2b3a4f",
+      "route": {
+        "status": 403,
+        "headers": {},
+        "body": {
+          "error": "This project has been blocked."
+        }
+      },
+      "middleware": {
+        "status": 403,
+        "headers": {},
+        "body": {
+          "message": "This project has been blocked."
+        }
+      }
+    },
+    {
+      "name": "forbidden",
+      "kind": "Forbidden",
+      "message": "This project has been blocked.",
+      "requestId": null,
+      "route": {
+        "status": 403,
+        "headers": {},
+        "body": {
+          "error": "This project has been blocked."
+        }
+      },
+      "middleware": {
+        "status": 403,
+        "headers": {},
+        "body": {
+          "message": "This project has been blocked."
+        }
+      }
+    },
+    {
+      "name": "not found",
+      "kind": "NotFound",
+      "message": "Monitor not found.",
+      "requestId": "4f9c1a2b-7d3e-4c5f-8a6b-9e0d1c2b3a4f",
+      "route": {
+        "status": 404,
+        "headers": {},
+        "body": {
+          "error": "Monitor not found."
+        }
+      },
+      "middleware": {
+        "status": 404,
+        "headers": {},
+        "body": {
+          "message": "Monitor not found."
+        }
+      }
+    },
+    {
+      "name": "not found",
+      "kind": "NotFound",
+      "message": "Monitor not found.",
+      "requestId": null,
+      "route": {
+        "status": 404,
+        "headers": {},
+        "body": {
+          "error": "Monitor not found."
+        }
+      },
+      "middleware": {
+        "status": 404,
+        "headers": {},
+        "body": {
+          "message": "Monitor not found."
+        }
+      }
+    },
+    {
+      "name": "tenant not found",
+      "kind": "TenantNotFound",
+      "message": "Project not found.",
+      "requestId": "4f9c1a2b-7d3e-4c5f-8a6b-9e0d1c2b3a4f",
+      "route": {
+        "status": 405,
+        "headers": {},
+        "body": {
+          "error": "Project not found."
+        }
+      },
+      "middleware": {
+        "status": 405,
+        "headers": {},
+        "body": {
+          "message": "Project not found."
+        }
+      }
+    },
+    {
+      "name": "tenant not found",
+      "kind": "TenantNotFound",
+      "message": "Project not found.",
+      "requestId": null,
+      "route": {
+        "status": 405,
+        "headers": {},
+        "body": {
+          "error": "Project not found."
+        }
+      },
+      "middleware": {
+        "status": 405,
+        "headers": {},
+        "body": {
+          "message": "Project not found."
+        }
+      }
+    },
+    {
+      "name": "SSO required",
+      "kind": "SsoRequired",
+      "message": "SSO Authorization Required",
+      "requestId": "4f9c1a2b-7d3e-4c5f-8a6b-9e0d1c2b3a4f",
+      "route": {
+        "status": 406,
+        "headers": {},
+        "body": {
+          "error": "SSO Authorization Required"
+        }
+      },
+      "middleware": {
+        "status": 406,
+        "headers": {},
+        "body": {
+          "message": "SSO Authorization Required"
+        }
+      }
+    },
+    {
+      "name": "SSO required",
+      "kind": "SsoRequired",
+      "message": "SSO Authorization Required",
+      "requestId": null,
+      "route": {
+        "status": 406,
+        "headers": {},
+        "body": {
+          "error": "SSO Authorization Required"
+        }
+      },
+      "middleware": {
+        "status": 406,
+        "headers": {},
+        "body": {
+          "message": "SSO Authorization Required"
+        }
+      }
+    },
+    {
+      "name": "conflict",
+      "kind": "Conflict",
+      "message": "This record was changed by someone else.",
+      "requestId": "4f9c1a2b-7d3e-4c5f-8a6b-9e0d1c2b3a4f",
+      "route": {
+        "status": 409,
+        "headers": {},
+        "body": {
+          "error": "This record was changed by someone else."
+        }
+      },
+      "middleware": {
+        "status": 409,
+        "headers": {},
+        "body": {
+          "message": "This record was changed by someone else."
+        }
+      }
+    },
+    {
+      "name": "conflict",
+      "kind": "Conflict",
+      "message": "This record was changed by someone else.",
+      "requestId": null,
+      "route": {
+        "status": 409,
+        "headers": {},
+        "body": {
+          "error": "This record was changed by someone else."
+        }
+      },
+      "middleware": {
+        "status": 409,
+        "headers": {},
+        "body": {
+          "message": "This record was changed by someone else."
+        }
+      }
+    },
+    {
+      "name": "not authorized",
+      "kind": "NotAuthorized",
+      "message": "You do not have permission to read Monitor.",
+      "requestId": "4f9c1a2b-7d3e-4c5f-8a6b-9e0d1c2b3a4f",
+      "route": {
+        "status": 422,
+        "headers": {},
+        "body": {
+          "error": "You do not have permission to read Monitor."
+        }
+      },
+      "middleware": {
+        "status": 422,
+        "headers": {},
+        "body": {
+          "message": "You do not have permission to read Monitor."
+        }
+      }
+    },
+    {
+      "name": "not authorized",
+      "kind": "NotAuthorized",
+      "message": "You do not have permission to read Monitor.",
+      "requestId": null,
+      "route": {
+        "status": 422,
+        "headers": {},
+        "body": {
+          "error": "You do not have permission to read Monitor."
+        }
+      },
+      "middleware": {
+        "status": 422,
+        "headers": {},
+        "body": {
+          "message": "You do not have permission to read Monitor."
+        }
+      }
+    },
+    {
+      "name": "too many requests",
+      "kind": "TooManyRequests",
+      "message": "Too many requests. Try again in a minute.",
+      "requestId": "4f9c1a2b-7d3e-4c5f-8a6b-9e0d1c2b3a4f",
+      "route": {
+        "status": 429,
+        "headers": {},
+        "body": {
+          "error": "Too many requests. Try again in a minute."
+        }
+      },
+      "middleware": {
+        "status": 429,
+        "headers": {},
+        "body": {
+          "message": "Too many requests. Try again in a minute."
+        }
+      }
+    },
+    {
+      "name": "too many requests",
+      "kind": "TooManyRequests",
+      "message": "Too many requests. Try again in a minute.",
+      "requestId": null,
+      "route": {
+        "status": 429,
+        "headers": {},
+        "body": {
+          "error": "Too many requests. Try again in a minute."
+        }
+      },
+      "middleware": {
+        "status": 429,
+        "headers": {},
+        "body": {
+          "message": "Too many requests. Try again in a minute."
+        }
+      }
+    },
+    {
+      "name": "service unavailable",
+      "kind": "ServiceUnavailable",
+      "message": "The database is not answering. Try again in a moment.",
+      "requestId": "4f9c1a2b-7d3e-4c5f-8a6b-9e0d1c2b3a4f",
+      "route": {
+        "status": 503,
+        "headers": {
+          "retry-after": "5"
+        },
+        "body": {
+          "error": "The database is not answering. Try again in a moment.",
+          "reference": "4f9c1a2b"
+        }
+      },
+      "middleware": {
+        "status": 503,
+        "headers": {
+          "retry-after": "5"
+        },
+        "body": {
+          "message": "The database is not answering. Try again in a moment.",
+          "reference": "4f9c1a2b"
+        }
+      }
+    },
+    {
+      "name": "service unavailable",
+      "kind": "ServiceUnavailable",
+      "message": "The database is not answering. Try again in a moment.",
+      "requestId": null,
+      "route": {
+        "status": 503,
+        "headers": {
+          "retry-after": "5"
+        },
+        "body": {
+          "error": "The database is not answering. Try again in a moment."
+        }
+      },
+      "middleware": {
+        "status": 503,
+        "headers": {
+          "retry-after": "5"
+        },
+        "body": {
+          "message": "The database is not answering. Try again in a moment."
+        }
+      }
+    },
+    {
+      "name": "query timeout",
+      "kind": "QueryTimeout",
+      "message": "Database query timed out.",
+      "requestId": "4f9c1a2b-7d3e-4c5f-8a6b-9e0d1c2b3a4f",
+      "route": {
+        "status": 504,
+        "headers": {},
+        "body": {
+          "error": "Database query timed out.",
+          "reference": "4f9c1a2b"
+        }
+      },
+      "middleware": {
+        "status": 504,
+        "headers": {},
+        "body": {
+          "message": "Database query timed out.",
+          "reference": "4f9c1a2b"
+        }
+      }
+    },
+    {
+      "name": "query timeout",
+      "kind": "QueryTimeout",
+      "message": "Database query timed out.",
+      "requestId": null,
+      "route": {
+        "status": 504,
+        "headers": {},
+        "body": {
+          "error": "Database query timed out."
+        }
+      },
+      "middleware": {
+        "status": 504,
+        "headers": {},
+        "body": {
+          "message": "Database query timed out."
+        }
+      }
+    },
+    {
+      "name": "a database failure",
+      "kind": "Database",
+      "message": "connection terminated unexpectedly",
+      "requestId": "4f9c1a2b-7d3e-4c5f-8a6b-9e0d1c2b3a4f",
+      "route": {
+        "status": 500,
+        "headers": {},
+        "body": {
+          "error": "The server ran into a problem it could not explain, so this did not finish. Try again, and if it keeps failing, give this reference to your administrator or OneUptime support: 4f9c1a2b.",
+          "reference": "4f9c1a2b"
+        }
+      },
+      "middleware": {
+        "status": 500,
+        "headers": {},
+        "body": {
+          "message": "connection terminated unexpectedly",
+          "reference": "4f9c1a2b"
+        }
+      }
+    },
+    {
+      "name": "a database failure",
+      "kind": "Database",
+      "message": "connection terminated unexpectedly",
+      "requestId": null,
+      "route": {
+        "status": 500,
+        "headers": {},
+        "body": {
+          "error": "The server ran into a problem it could not explain, so this did not finish. Try again in a moment."
+        }
+      },
+      "middleware": {
+        "status": 500,
+        "headers": {},
+        "body": {
+          "message": "connection terminated unexpectedly"
+        }
+      }
+    },
+    {
+      "name": "a server error that says nothing",
+      "kind": "ServerError",
+      "message": "Server Error",
+      "requestId": "4f9c1a2b-7d3e-4c5f-8a6b-9e0d1c2b3a4f",
+      "route": {
+        "status": 500,
+        "headers": {},
+        "body": {
+          "error": "The server ran into a problem it could not explain, so this did not finish. Try again, and if it keeps failing, give this reference to your administrator or OneUptime support: 4f9c1a2b.",
+          "reference": "4f9c1a2b"
+        }
+      },
+      "middleware": {
+        "status": 500,
+        "headers": {},
+        "body": {
+          "message": "The server ran into a problem it could not explain, so this did not finish. Try again, and if it keeps failing, give this reference to your administrator or OneUptime support: 4f9c1a2b.",
+          "reference": "4f9c1a2b"
+        }
+      }
+    },
+    {
+      "name": "a server error that says nothing",
+      "kind": "ServerError",
+      "message": "Server Error",
+      "requestId": null,
+      "route": {
+        "status": 500,
+        "headers": {},
+        "body": {
+          "error": "The server ran into a problem it could not explain, so this did not finish. Try again in a moment."
+        }
+      },
+      "middleware": {
+        "status": 500,
+        "headers": {},
+        "body": {
+          "message": "The server ran into a problem it could not explain, so this did not finish. Try again in a moment."
+        }
+      }
+    },
+    {
+      "name": "bad data that says nothing",
+      "kind": "BadData",
+      "message": "",
+      "requestId": "4f9c1a2b-7d3e-4c5f-8a6b-9e0d1c2b3a4f",
+      "route": {
+        "status": 400,
+        "headers": {},
+        "body": {
+          "error": "The server ran into a problem it could not explain, so this did not finish. Try again, and if it keeps failing, give this reference to your administrator or OneUptime support: 4f9c1a2b.",
+          "reference": "4f9c1a2b"
+        }
+      },
+      "middleware": {
+        "status": 400,
+        "headers": {},
+        "body": {
+          "message": "The server ran into a problem it could not explain, so this did not finish. Try again, and if it keeps failing, give this reference to your administrator or OneUptime support: 4f9c1a2b.",
+          "reference": "4f9c1a2b"
+        }
+      }
+    },
+    {
+      "name": "bad data that says nothing",
+      "kind": "BadData",
+      "message": "",
+      "requestId": null,
+      "route": {
+        "status": 400,
+        "headers": {},
+        "body": {
+          "error": "The server ran into a problem it could not explain, so this did not finish. Try again in a moment."
+        }
+      },
+      "middleware": {
+        "status": 400,
+        "headers": {},
+        "body": {
+          "message": "The server ran into a problem it could not explain, so this did not finish. Try again in a moment."
+        }
+      }
+    },
+    {
+      "name": "not found that says only to try again",
+      "kind": "NotFound",
+      "message": "Please try again.",
+      "requestId": "4f9c1a2b-7d3e-4c5f-8a6b-9e0d1c2b3a4f",
+      "route": {
+        "status": 404,
+        "headers": {},
+        "body": {
+          "error": "The server ran into a problem it could not explain, so this did not finish. Try again, and if it keeps failing, give this reference to your administrator or OneUptime support: 4f9c1a2b.",
+          "reference": "4f9c1a2b"
+        }
+      },
+      "middleware": {
+        "status": 404,
+        "headers": {},
+        "body": {
+          "message": "The server ran into a problem it could not explain, so this did not finish. Try again, and if it keeps failing, give this reference to your administrator or OneUptime support: 4f9c1a2b.",
+          "reference": "4f9c1a2b"
+        }
+      }
+    },
+    {
+      "name": "not found that says only to try again",
+      "kind": "NotFound",
+      "message": "Please try again.",
+      "requestId": null,
+      "route": {
+        "status": 404,
+        "headers": {},
+        "body": {
+          "error": "The server ran into a problem it could not explain, so this did not finish. Try again in a moment."
+        }
+      },
+      "middleware": {
+        "status": 404,
+        "headers": {},
+        "body": {
+          "message": "The server ran into a problem it could not explain, so this did not finish. Try again in a moment."
+        }
+      }
+    }
+  ]
+}

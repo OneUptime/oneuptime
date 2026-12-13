@@ -1,7 +1,9 @@
 //! Generic `BaseApiRouter` factory mounting CRUD HTTP routes for all 659 CRUD-enabled
 //! models (out of 707 Postgres tables in `ou-schema-ir::pg_tables()`).
 
-use crate::auth::{authenticate_request, extract_request_id, AuthRequestInput, AuthResolver};
+use crate::auth::{
+    extract_request_id, resolve_caller, AuthRefusal, AuthRequestInput, AuthResolver, RefusedBy,
+};
 use crate::js::{is_safe_integer, js_number, js_number_to_string, js_parse_int, js_string};
 use async_trait::async_trait;
 use axum::body::Bytes;
@@ -18,8 +20,9 @@ use ou_db_pg::{
 };
 use ou_schema_ir::{pg_tables, PgTableDescriptor};
 use ou_wire::{
-    deserialize_value, format_fields_left_out, serialize_value, ErrorField, ListData,
-    PaginationQuery, DEFAULT_LIMIT, HEADER_FIELDS_LEFT_OUT, LIMIT_PER_PROJECT,
+    build_error_response, deserialize_value, format_fields_left_out, serialize_value, ErrorField,
+    ExceptionCode, ListData, PaginationQuery, WireErrorResponse, DEFAULT_LIMIT,
+    HEADER_FIELDS_LEFT_OUT, LIMIT_PER_PROJECT,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -436,8 +439,35 @@ fn csv_response(csv_text: String) -> Response {
     (StatusCode::OK, headers, csv_text).into_response()
 }
 
-fn error_response(err: &DbError, request_id: Option<&str>) -> Response {
-    let wire = err.to_wire_error(ErrorField::Message, request_id);
+/// What `StartServer.expressErrorHandler` answers an error a route hands to `next(err)` with:
+/// the reason in `error`, beside what the exception adds (`getErrorDetails`), at its status. A
+/// failure that is not one of OneUptime's exceptions (the database's own, which Node passes on
+/// as the driver threw it) is answered as unexplained (`sendUnexplainedError`): its detail is
+/// the server's, and is kept in the log.
+pub fn route_error_answer(err: &DbError, request_id: Option<&str>) -> WireErrorResponse {
+    match err {
+        DbError::Database(detail) => {
+            tracing::error!(error = %detail, "a request failed in the database");
+            build_error_response(
+                ExceptionCode::ServerException,
+                "",
+                ErrorField::Error,
+                None,
+                request_id,
+                None,
+            )
+        }
+        other => other.to_wire_error(ErrorField::Error, request_id),
+    }
+}
+
+/// What `Response.sendErrorResponse` answers a refusal of `UserMiddleware` or
+/// `McpDelegationAuthorization` with: the reason in `message`, beside what the exception adds.
+pub fn middleware_error_answer(err: &DbError, request_id: Option<&str>) -> WireErrorResponse {
+    err.to_wire_error(ErrorField::Message, request_id)
+}
+
+fn wire_response(wire: WireErrorResponse) -> Response {
     let status = StatusCode::from_u16(wire.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     // Whole seconds, so always a header value.
     let retry_after = wire
@@ -447,19 +477,49 @@ fn error_response(err: &DbError, request_id: Option<&str>) -> Response {
     json_response(status, wire.body, retry_after.into_iter().collect())
 }
 
+/// An error of the route's own, or of the service it asked: `next(err)`.
+fn error_response(err: &DbError, request_id: Option<&str>) -> Response {
+    wire_response(route_error_answer(err, request_id))
+}
+
+/// A refusal of the middleware the route runs behind, answered by whoever refused it.
+fn refusal_response(refusal: &AuthRefusal, request_id: Option<&str>) -> Response {
+    wire_response(match refusal.refused_by {
+        RefusedBy::Middleware => middleware_error_answer(&refusal.error, request_id),
+        RefusedBy::ErrorHandler => route_error_answer(&refusal.error, request_id),
+    })
+}
+
+/// `UserMiddleware.AUTHENTICATION_REQUIRED_MESSAGE` and
+/// `DatabaseCommonInteractionPropsUtil.AUTHENTICATION_REQUIRED_MESSAGE`: a request that needs
+/// someone signed in, made by no one.
+const AUTHENTICATION_REQUIRED_MESSAGE: &str =
+    "Authentication required. Please sign in to access this resource.";
+
+/// `UserMiddleware.requireUserAuthentication`, which a route that moves or reports on records
+/// runs behind: a request made by no one is refused before the route runs.
+fn require_user_authentication(props: &InteractionProps) -> Result<(), AuthRefusal> {
+    if props.is_anonymous() {
+        return Err(AuthRefusal::by_middleware(DbError::NotAuthenticated(
+            AUTHENTICATION_REQUIRED_MESSAGE.to_string(),
+        )));
+    }
+    Ok(())
+}
+
 async fn auth_for(
     state: &BaseApiState,
     headers: HeaderMap,
     query_params: HashMap<String, String>,
     body: Option<Map<String, Value>>,
-) -> Result<InteractionProps, DbError> {
+) -> Result<InteractionProps, AuthRefusal> {
     let input = AuthRequestInput {
         path_params: HashMap::new(),
         query_params,
         headers,
         body,
     };
-    authenticate_request(state.auth_resolver.as_ref(), &input).await
+    resolve_caller(state.auth_resolver.as_ref(), &input).await
 }
 
 /// A list's `skip` or `limit` as `BaseAPI.getList` reads it: the query string's when it is not
@@ -534,7 +594,7 @@ async fn handle_create(
     };
     let props = match auth_for(state, headers, qp, Some(body.clone())).await {
         Ok(p) => p,
-        Err(e) => return error_response(&e, req_id.as_deref()),
+        Err(e) => return refusal_response(&e, req_id.as_deref()),
     };
 
     let mut data = match body.get("data").and_then(Value::as_object) {
@@ -593,7 +653,7 @@ async fn handle_get_list(
     };
     let mut props = match auth_for(state, headers, qp.clone(), Some(body.clone())).await {
         Ok(p) => p,
-        Err(e) => return error_response(&e, req_id.as_deref()),
+        Err(e) => return refusal_response(&e, req_id.as_deref()),
     };
 
     // A limit of 0 is the default one; `new PositiveNumber(...)` refuses a negative skip or
@@ -723,7 +783,7 @@ async fn handle_count(
     };
     let mut props = match auth_for(state, headers, qp, Some(body.clone())).await {
         Ok(p) => p,
-        Err(e) => return error_response(&e, req_id.as_deref()),
+        Err(e) => return refusal_response(&e, req_id.as_deref()),
     };
     props.use_read_replica = true;
     let query = body
@@ -756,7 +816,7 @@ async fn handle_count_by_group(
     };
     let mut props = match auth_for(state, headers, qp, Some(body.clone())).await {
         Ok(p) => p,
-        Err(e) => return error_response(&e, req_id.as_deref()),
+        Err(e) => return refusal_response(&e, req_id.as_deref()),
     };
     props.use_read_replica = true;
     let query = body
@@ -813,7 +873,7 @@ async fn handle_get_item(
     };
     let mut props = match auth_for(state, headers, qp.clone(), Some(body.clone())).await {
         Ok(p) => p,
-        Err(e) => return error_response(&e, req_id.as_deref()),
+        Err(e) => return refusal_response(&e, req_id.as_deref()),
     };
     let mut select = body.get("select").and_then(Value::as_object).cloned();
     if parse_bool_param(&qp, &body, "readableColumnsOnly") {
@@ -861,7 +921,7 @@ async fn handle_update_item(
     };
     let props = match auth_for(state, headers, qp, Some(body.clone())).await {
         Ok(p) => p,
-        Err(e) => return error_response(&e, req_id.as_deref()),
+        Err(e) => return refusal_response(&e, req_id.as_deref()),
     };
 
     let data_ref = body.get("data").and_then(Value::as_object);
@@ -930,7 +990,7 @@ async fn handle_delete_item(
     };
     let props = match auth_for(state, headers, qp, Some(body)).await {
         Ok(p) => p,
-        Err(e) => return error_response(&e, req_id.as_deref()),
+        Err(e) => return refusal_response(&e, req_id.as_deref()),
     };
 
     match state
@@ -960,13 +1020,12 @@ async fn handle_markdown_files(
     let req_id = extract_request_id(&headers);
     let props = match auth_for(state, headers, qp, None).await {
         Ok(p) => p,
-        Err(e) => return error_response(&e, req_id.as_deref()),
+        Err(e) => return refusal_response(&e, req_id.as_deref()),
     };
+    // `CommonAPI.assertCredentialsPresent`, in the route.
     if props.is_anonymous() {
         return error_response(
-            &DbError::NotAuthenticated(
-                "Authentication is required to read markdown files.".to_string(),
-            ),
+            &DbError::NotAuthenticated(AUTHENTICATION_REQUIRED_MESSAGE.to_string()),
             req_id.as_deref(),
         );
     }
@@ -1046,8 +1105,11 @@ async fn handle_record_ownership(
     };
     let props = match auth_for(state, headers, qp, Some(body.clone())).await {
         Ok(p) => p,
-        Err(e) => return error_response(&e, req_id.as_deref()),
+        Err(e) => return refusal_response(&e, req_id.as_deref()),
     };
+    if let Err(refusal) = require_user_authentication(&props) {
+        return refusal_response(&refusal, req_id.as_deref());
+    }
     let Some(raw_ids) = body.get("ids").and_then(Value::as_array) else {
         return error_response(
             &DbError::BadData("Expected { \"ids\": [\"<uuid>\", ...] }.".to_string()),
@@ -1089,13 +1151,10 @@ async fn handle_move_item(
     };
     let props = match auth_for(state, headers, qp, Some(body.clone())).await {
         Ok(p) => p,
-        Err(e) => return error_response(&e, req_id.as_deref()),
+        Err(e) => return refusal_response(&e, req_id.as_deref()),
     };
-    if props.is_anonymous() {
-        return error_response(
-            &DbError::NotAuthenticated("Authentication is required to move a row.".to_string()),
-            req_id.as_deref(),
-        );
+    if let Err(refusal) = require_user_authentication(&props) {
+        return refusal_response(&refusal, req_id.as_deref());
     }
     if props.normalized_tenant_id().is_none() && !props.is_master_admin {
         return error_response(
@@ -1864,6 +1923,16 @@ mod tests {
         )
         .await?;
         assert_eq!(st, StatusCode::BAD_REQUEST);
+        // Asked by no one: requireUserAuthentication answers it.
+        let (st, _, _) = send_req(
+            &app,
+            Method::POST,
+            "/incident/record-ownership",
+            &[],
+            Some(json!({"ids": [fake_id]})),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
 
         // List pagination & countUpTo & countByGroup validation errors
         let (st, _, _) = send_req(
@@ -2166,7 +2235,7 @@ mod tests {
         ] {
             let (status, answer) = post_json(app, uri, &headers, body.clone()).await?;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{uri} {body}");
-            assert_eq!(answer["message"], json!(message), "{uri} {body}");
+            assert_eq!(answer["error"], json!(message), "{uri} {body}");
         }
         Ok(())
     }
@@ -2274,11 +2343,7 @@ mod tests {
         ] {
             let (status, answer) = post_json(app, uri, &headers, body.clone()).await?;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{uri} {body}");
-            assert_eq!(
-                answer["message"],
-                json!(COUNT_UP_TO_MESSAGE),
-                "{uri} {body}"
-            );
+            assert_eq!(answer["error"], json!(COUNT_UP_TO_MESSAGE), "{uri} {body}");
             assert!(COUNT_UP_TO_MESSAGE.ends_with("or leave it out to count every record."));
         }
         Ok(())
@@ -2456,7 +2521,7 @@ mod tests {
                 .await?;
             assert_eq!(answer.status(), StatusCode::BAD_REQUEST, "{method} {uri}");
             let raw = answer.into_body().collect().await?.to_bytes();
-            let message = serde_json::from_slice::<Value>(&raw)?["message"].clone();
+            let message = serde_json::from_slice::<Value>(&raw)?["error"].clone();
             assert!(
                 message
                     .as_str()
@@ -2475,7 +2540,7 @@ mod tests {
             .await?;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{method} {uri}");
             assert_eq!(
-                serde_json::from_slice::<Value>(&raw)?["message"],
+                serde_json::from_slice::<Value>(&raw)?["error"],
                 json!("Invalid API Key"),
                 "{method} {uri}"
             );
@@ -2492,7 +2557,7 @@ mod tests {
             .await?;
             assert_eq!(status, StatusCode::GATEWAY_TIMEOUT, "{method} {uri}");
             assert_eq!(
-                serde_json::from_slice::<Value>(&raw)?["message"],
+                serde_json::from_slice::<Value>(&raw)?["error"],
                 json!("Database query timed out."),
                 "{method} {uri}"
             );
@@ -2520,7 +2585,7 @@ mod tests {
         )
         .await?;
         assert_eq!(status, StatusCode::GATEWAY_TIMEOUT);
-        assert_eq!(answer["message"], json!("Database query timed out."));
+        assert_eq!(answer["error"], json!("Database query timed out."));
         Ok(())
     }
 
@@ -2551,7 +2616,7 @@ mod tests {
         .await?;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(
-            answer["message"],
+            answer["error"],
             json!("Invalid wire payload: invalid wire payload for Port: port 70000 out of range 0..=65535")
         );
 
@@ -2560,7 +2625,7 @@ mod tests {
             post_json(&test_app.app, "/api/incident/count", &user, json!([1])).await?;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(
-            answer["message"],
+            answer["error"],
             json!("Request body must be a JSON object.")
         );
         Ok(())
@@ -2602,7 +2667,7 @@ mod tests {
         .await?;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(
-            answer["message"],
+            answer["error"],
             json!(
                 "addToList lists the entries of each list by its field, such as { \"labels\": [\"<label id>\"] }. Send an object."
             )

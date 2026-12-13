@@ -14,9 +14,10 @@ pub mod signing_key;
 
 pub use auth::{
     authenticate_request, extract_cookie_value, extract_project_id_raw, extract_user_access_token,
-    AuthRequestInput, AuthResolver, InMemoryAuthResolver, McpDelegationClaims, ProjectAuthState,
-    ProjectPlan, ResolvedApiKey, SsoCheckStatus, UserSessionClaims, COOKIE_USER_TOKEN,
-    HEADER_MCP_DELEGATION, HEADER_PROJECT_ID, MASTER_API_KEY_AUDIT_NAME,
+    resolve_caller, AuthRefusal, AuthRequestInput, AuthResolver, InMemoryAuthResolver,
+    McpDelegationClaims, ProjectAuthState, ProjectPlan, RefusedBy, ResolvedApiKey, SsoCheckStatus,
+    UserSessionClaims, COOKIE_USER_TOKEN, HEADER_MCP_DELEGATION, HEADER_PROJECT_ID,
+    MASTER_API_KEY_AUDIT_NAME,
 };
 pub use pg_auth::{
     AccessChange, AccessChangeAnnouncer, AuthClock, PgAuthResolver, PgAuthSettings,
