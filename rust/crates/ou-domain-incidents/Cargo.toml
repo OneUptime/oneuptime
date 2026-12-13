@@ -26,6 +26,8 @@ ou-base-api.workspace = true
 ou-crypto.workspace = true
 ou-db-pg.workspace = true
 ou-i18n.workspace = true
+ou-model-hooks = { version = "18.7.0", path = "../ou-model-hooks" }
+ou-schema-ir.workspace = true
 ou-testkit = { workspace = true, optional = true }
 ou-wire.workspace = true
 parking_lot.workspace = true

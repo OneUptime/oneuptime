@@ -6,6 +6,7 @@ pub mod call_keypad;
 pub mod escalation;
 pub mod fire_drill;
 pub mod grouping;
+pub mod hooks;
 pub mod incidents_api;
 pub mod oncall_api;
 pub mod page_links;
