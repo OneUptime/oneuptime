@@ -32,6 +32,7 @@ ou-frontend-host = { version = "18.7.0", path = "../ou-frontend-host" }
 ou-ingest = { version = "18.7.0", path = "../ou-ingest" }
 ou-model-hooks = { version = "18.7.0", path = "../ou-model-hooks" }
 ou-monitor.workspace = true
+ou-notifications = { version = "18.7.0", path = "../ou-notifications" }
 ou-realtime.workspace = true
 ou-runtime.workspace = true
 ou-security.workspace = true

@@ -19,6 +19,7 @@ http.workspace = true
 hyper.workspace = true
 md-5.workspace = true
 ou-cache.workspace = true
+ou-db-pg.workspace = true
 ou-http-kit.workspace = true
 ou-i18n.workspace = true
 ou-markdown.workspace = true
@@ -47,5 +48,9 @@ webpki-roots.workspace = true
 [dev-dependencies]
 hmac.workspace = true
 http-body-util.workspace = true
+# The PostgreSQL tests use the fixtures, which only the feature builds.
+ou-db-pg = { workspace = true, features = ["testing"] }
+ou-schema-ir.workspace = true
 rcgen.workspace = true
+sqlx.workspace = true
 tower.workspace = true
