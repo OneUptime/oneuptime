@@ -5,15 +5,20 @@ use std::time::Duration;
 
 use axum::http::Method;
 use ou_app::features::{runtime_info, Routes};
+use ou_app::keys::token_signing_key;
 use ou_app::{AppError, AppFiles, BootPolicy, BootStep, ServerInputs};
+use ou_auth::crypto_tokens::{JsonWebToken, UserSessionClaims};
+use ou_auth::store::{IdentityStore, UserRecord};
 use ou_config::EnvSource;
+use ou_frontend_host::spa::NOT_A_MASTER_ADMIN_MESSAGE;
 use ou_http_kit::cluster_key::{encode_cluster_key_header_value, CLUSTER_KEY_HEADER};
+use ou_ingest::probe_ingest::MISSING_PROBE_ID_OR_KEY_MESSAGE;
 use ou_runtime::RuntimeState;
 use serde_json::{json, Value};
 
 use crate::support::{
-    compose, config, get, image, mounted, post_json, request, send, write, Services, TestResult,
-    LIMIT,
+    compose, config, get, identity_store, image, mounted, post_json, request, send, write,
+    Services, TestResult, LIMIT,
 };
 
 const CLUSTER: &str = concat!("compose-test-", "cluster-key");
@@ -99,6 +104,62 @@ async fn the_all_role_mounts_what_has_real_stores() -> TestResult {
     let own = [("host", "oneuptime.example.com")];
     let accounts = get(router, "/accounts/register", &own).await?;
     assert_eq!(accounts.status, 200);
+
+    // The workers' queue size is read at the path a probe posts its own to.
+    let queue = get(router, "/metrics/queue-size", &own).await?;
+    assert_eq!(queue.status, 200, "{}", queue.body);
+    let probe = post_json(router, "/metrics/queue-size", &json!({}), &own).await?;
+    assert_eq!(probe.status, 400, "{}", probe.body);
+    assert_eq!(probe.json()?["message"], MISSING_PROBE_ID_OR_KEY_MESSAGE);
+
+    // The Admin Dashboard's page is refused to a member who is signed in,
+    // their session read from the database with the installation's key.
+    let store = identity_store(pool.clone());
+    let member = "0d3c1e2f-4a5b-4c6d-8e7f-9a0b1c2d3e4f";
+    store
+        .upsert_user(UserRecord {
+            id: member.into(),
+            email: "member@example.com".into(),
+            name: "Member".into(),
+            timezone: None,
+            clock_format: None,
+            profile_pic_id: None,
+            password_hash: String::new(),
+            password_salt: None,
+            is_password_generated: false,
+            is_email_verified: true,
+            is_blocked: false,
+            is_master_admin: false,
+            enable_two_factor_auth: false,
+            reset_password_token: None,
+            reset_password_expires_at: None,
+            magic_link_token: None,
+            magic_link_expires_at: None,
+        })
+        .await?;
+    let session = store.create_session(member, true, None, None).await?.id;
+    let claims = UserSessionClaims {
+        user_id: member.into(),
+        email: "member@example.com".into(),
+        name: "Member".into(),
+        timezone: None,
+        is_master_admin: false,
+        is_global_login: true,
+        session_id: session,
+        signed_in_at: None,
+        last_active_at: None,
+    };
+    let key = token_signing_key(&pool, &env).await?;
+    let token = JsonWebToken::sign_user_login_token(&key, &claims, 900, None)?;
+    let cookie = format!("user-token={token}");
+    let signed_in = [own[0], ("cookie", cookie.as_str())];
+    let refused = get(router, "/admin/users", &signed_in).await?;
+    assert_eq!(refused.status, 422);
+    assert_eq!(
+        refused.json()?,
+        json!({ "message": NOT_A_MASTER_ADMIN_MESSAGE })
+    );
+    assert_eq!(get(router, "/admin/users", &own).await?.status, 200);
     assert_eq!(accounts.header("x-content-type-options"), "nosniff");
     let unknown = get(router, "/api/nothing-here", &own).await?;
     assert_eq!(unknown.status, 404);

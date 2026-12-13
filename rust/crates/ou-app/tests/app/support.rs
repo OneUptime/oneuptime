@@ -3,13 +3,18 @@
 
 use std::error::Error;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
+use ou_app::frontend::admin::AdminPageAccess;
 use ou_app::{AppFiles, AppServer, BootPolicy, BootStep, ServerInputs};
+use ou_auth::crypto_tokens::TokenSigningKey;
+use ou_auth::pg_store::PgIdentityStore;
+use ou_auth::{AuthConfig, HttpProtocol};
 use ou_config::{AppConfig, EnvSource};
 use ou_runtime::RuntimeState;
 use ou_testkit::{service_url, TestPgDatabase};
@@ -220,6 +225,22 @@ pub fn image() -> TestResult<TempDir> {
         "c",
     )?;
     Ok(dir)
+}
+
+/// The key the tests sign sessions with.
+pub fn signing_key() -> TokenSigningKey {
+    TokenSigningKey::from_encryption_secret(Some(concat!("admin-page-", "test-key")))
+}
+
+/// ou-auth's PostgreSQL identity store on `pool`.
+pub fn identity_store(pool: sqlx::PgPool) -> PgIdentityStore {
+    let auth = AuthConfig::new("oneuptime.example.com", HttpProtocol::Https, "secret");
+    PgIdentityStore::new(pool, &auth)
+}
+
+/// Who may load the Admin Dashboard's page, read on `pool` with [`signing_key`].
+pub fn admin_access(pool: sqlx::PgPool) -> AdminPageAccess {
+    AdminPageAccess::new(Arc::new(identity_store(pool)), signing_key())
 }
 
 /// The configuration `env` gives.

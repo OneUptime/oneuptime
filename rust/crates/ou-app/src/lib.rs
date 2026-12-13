@@ -27,6 +27,7 @@ pub mod http;
 pub mod identity;
 pub mod ingress;
 pub mod keys;
+pub mod probes;
 
 use std::path::PathBuf;
 use std::time::Duration;
