@@ -479,10 +479,15 @@ pub struct ComponentRunContext<'a> {
     pub project_id: &'a str,
     /// Running workflow ID.
     pub workflow_id: &'a str,
+    /// The running workflow's name, when it has one.
+    pub workflow_name: Option<&'a str>,
     /// Running `WorkflowLog` ID.
     pub workflow_log_id: &'a str,
     /// Current node instance ID.
     pub node_id: &'a str,
+    /// Whether the run resumed after waiting (Node's `isResume`): told to every
+    /// step of a resumed run, as Node tells it.
+    pub is_resume: bool,
     /// Optional user ID who started the workflow.
     pub started_by_user_id: Option<&'a str>,
     /// Remaining wall-clock milliseconds on the workflow budget.

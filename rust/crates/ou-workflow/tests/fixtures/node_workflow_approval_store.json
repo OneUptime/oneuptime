@@ -1,0 +1,212 @@
+{
+  "created": {
+    "json": {
+      "approvalId": "FFFFFFFF-ffff-4fff-8fff-ffffffffffff:approval-1",
+      "projectId": "DDDDDDDD-dddd-4ddd-8ddd-dddddddddddd",
+      "workflowId": "EEEEEEEE-eeee-4eee-8eee-eeeeeeeeeeee",
+      "workflowName": "Deploy",
+      "workflowLogId": "FFFFFFFF-ffff-4fff-8fff-ffffffffffff",
+      "nodeId": "approval-1",
+      "title": "Deploy",
+      "summary": "Roll out 1.5",
+      "riskLevel": "High",
+      "status": "Pending",
+      "requiredApprovals": 2,
+      "receivedApprovals": 0,
+      "approverUserIds": [],
+      "requestedByUserId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      "enforceSeparationOfDuties": true,
+      "planFingerprint": "f234cfcaec21f161",
+      "actionPreview": "kubectl apply -f deploy.yaml",
+      "deepLinkPath": "/dashboard/DDDDDDDD-dddd-4ddd-8ddd-dddddddddddd/workflows/EEEEEEEE-eeee-4eee-8eee-eeeeeeeeeeee/logs",
+      "createdAt": "2026-01-01T00:00:00.000Z",
+      "expiresAt": "2026-01-01T01:30:00.000Z",
+      "revision": 1
+    },
+    "ttlSeconds": 91800
+  },
+  "notified": {
+    "json": {
+      "approvalId": "FFFFFFFF-ffff-4fff-8fff-ffffffffffff:approval-1",
+      "projectId": "DDDDDDDD-dddd-4ddd-8ddd-dddddddddddd",
+      "workflowId": "EEEEEEEE-eeee-4eee-8eee-eeeeeeeeeeee",
+      "workflowName": "Deploy",
+      "workflowLogId": "FFFFFFFF-ffff-4fff-8fff-ffffffffffff",
+      "nodeId": "approval-1",
+      "title": "Deploy",
+      "summary": "Roll out 1.5",
+      "riskLevel": "High",
+      "status": "Pending",
+      "requiredApprovals": 2,
+      "receivedApprovals": 0,
+      "approverUserIds": [],
+      "requestedByUserId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      "enforceSeparationOfDuties": true,
+      "planFingerprint": "f234cfcaec21f161",
+      "actionPreview": "kubectl apply -f deploy.yaml",
+      "deepLinkPath": "/dashboard/DDDDDDDD-dddd-4ddd-8ddd-dddddddddddd/workflows/EEEEEEEE-eeee-4eee-8eee-eeeeeeeeeeee/logs",
+      "createdAt": "2026-01-01T00:00:00.000Z",
+      "expiresAt": "2026-01-01T01:30:00.000Z",
+      "revision": 2,
+      "notifiedChannels": [
+        "slack:#ops",
+        "email:ops@example.com"
+      ]
+    },
+    "ttlSeconds": 91800
+  },
+  "firstApproval": {
+    "json": {
+      "approvalId": "FFFFFFFF-ffff-4fff-8fff-ffffffffffff:approval-1",
+      "projectId": "DDDDDDDD-dddd-4ddd-8ddd-dddddddddddd",
+      "workflowId": "EEEEEEEE-eeee-4eee-8eee-eeeeeeeeeeee",
+      "workflowName": "Deploy",
+      "workflowLogId": "FFFFFFFF-ffff-4fff-8fff-ffffffffffff",
+      "nodeId": "approval-1",
+      "title": "Deploy",
+      "summary": "Roll out 1.5",
+      "riskLevel": "High",
+      "status": "AwaitingSecondApproval",
+      "requiredApprovals": 2,
+      "receivedApprovals": 1,
+      "approverUserIds": [
+        "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+      ],
+      "requestedByUserId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      "enforceSeparationOfDuties": true,
+      "planFingerprint": "f234cfcaec21f161",
+      "actionPreview": "kubectl apply -f deploy.yaml",
+      "deepLinkPath": "/dashboard/DDDDDDDD-dddd-4ddd-8ddd-dddddddddddd/workflows/EEEEEEEE-eeee-4eee-8eee-eeeeeeeeeeee/logs",
+      "createdAt": "2026-01-01T00:00:00.000Z",
+      "expiresAt": "2026-01-01T01:30:00.000Z",
+      "revision": 3,
+      "notifiedChannels": [
+        "slack:#ops",
+        "email:ops@example.com"
+      ],
+      "decisionReason": "LGTM"
+    },
+    "ttlSeconds": 91740
+  },
+  "secondCreated": {
+    "json": {
+      "approvalId": "FFFFFFFF-ffff-4fff-8fff-ffffffffffff:approval-2",
+      "projectId": "DDDDDDDD-dddd-4ddd-8ddd-dddddddddddd",
+      "workflowId": "EEEEEEEE-eeee-4eee-8eee-eeeeeeeeeeee",
+      "workflowName": "Deploy",
+      "workflowLogId": "FFFFFFFF-ffff-4fff-8fff-ffffffffffff",
+      "nodeId": "approval-2",
+      "title": "Restart",
+      "summary": "Restart the API",
+      "riskLevel": "Low",
+      "status": "Pending",
+      "requiredApprovals": 1,
+      "receivedApprovals": 0,
+      "approverUserIds": [],
+      "enforceSeparationOfDuties": false,
+      "planFingerprint": "fd9f5e733258d9c1",
+      "deepLinkPath": "/dashboard/DDDDDDDD-dddd-4ddd-8ddd-dddddddddddd/workflows/EEEEEEEE-eeee-4eee-8eee-eeeeeeeeeeee/logs",
+      "createdAt": "2026-01-01T00:01:00.000Z",
+      "expiresAt": "2026-01-01T00:02:00.000Z",
+      "revision": 1
+    },
+    "ttlSeconds": 86460
+  },
+  "indexWithBoth": [
+    "FFFFFFFF-ffff-4fff-8fff-ffffffffffff:approval-2",
+    "FFFFFFFF-ffff-4fff-8fff-ffffffffffff:approval-1"
+  ],
+  "approved": {
+    "json": {
+      "approvalId": "FFFFFFFF-ffff-4fff-8fff-ffffffffffff:approval-1",
+      "projectId": "DDDDDDDD-dddd-4ddd-8ddd-dddddddddddd",
+      "workflowId": "EEEEEEEE-eeee-4eee-8eee-eeeeeeeeeeee",
+      "workflowName": "Deploy",
+      "workflowLogId": "FFFFFFFF-ffff-4fff-8fff-ffffffffffff",
+      "nodeId": "approval-1",
+      "title": "Deploy",
+      "summary": "Roll out 1.5",
+      "riskLevel": "High",
+      "status": "Approved",
+      "requiredApprovals": 2,
+      "receivedApprovals": 2,
+      "approverUserIds": [
+        "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+      ],
+      "requestedByUserId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      "enforceSeparationOfDuties": true,
+      "planFingerprint": "f234cfcaec21f161",
+      "actionPreview": "kubectl apply -f deploy.yaml",
+      "deepLinkPath": "/dashboard/DDDDDDDD-dddd-4ddd-8ddd-dddddddddddd/workflows/EEEEEEEE-eeee-4eee-8eee-eeeeeeeeeeee/logs",
+      "createdAt": "2026-01-01T00:00:00.000Z",
+      "expiresAt": "2026-01-01T01:30:00.000Z",
+      "revision": 4,
+      "notifiedChannels": [
+        "slack:#ops",
+        "email:ops@example.com"
+      ],
+      "decisionReason": "LGTM",
+      "decidedAt": "2026-01-01T00:02:00.000Z",
+      "decidedByUserId": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+    },
+    "ttlSeconds": 91680
+  },
+  "indexAfterApproved": [
+    "FFFFFFFF-ffff-4fff-8fff-ffffffffffff:approval-2"
+  ],
+  "expired": {
+    "json": {
+      "approvalId": "FFFFFFFF-ffff-4fff-8fff-ffffffffffff:approval-2",
+      "projectId": "DDDDDDDD-dddd-4ddd-8ddd-dddddddddddd",
+      "workflowId": "EEEEEEEE-eeee-4eee-8eee-eeeeeeeeeeee",
+      "workflowName": "Deploy",
+      "workflowLogId": "FFFFFFFF-ffff-4fff-8fff-ffffffffffff",
+      "nodeId": "approval-2",
+      "title": "Restart",
+      "summary": "Restart the API",
+      "riskLevel": "Low",
+      "status": "Expired",
+      "requiredApprovals": 1,
+      "receivedApprovals": 0,
+      "approverUserIds": [],
+      "enforceSeparationOfDuties": false,
+      "planFingerprint": "fd9f5e733258d9c1",
+      "deepLinkPath": "/dashboard/DDDDDDDD-dddd-4ddd-8ddd-dddddddddddd/workflows/EEEEEEEE-eeee-4eee-8eee-eeeeeeeeeeee/logs",
+      "createdAt": "2026-01-01T00:01:00.000Z",
+      "expiresAt": "2026-01-01T00:02:00.000Z",
+      "revision": 2,
+      "decidedAt": "2026-01-01T00:02:01.000Z",
+      "decisionReason": "Approval request timed out before enough approvals were received."
+    },
+    "ttlSeconds": 86400
+  },
+  "indexAfterExpired": [],
+  "dismissed": {
+    "json": {
+      "approvalId": "FFFFFFFF-ffff-4fff-8fff-ffffffffffff:approval-3",
+      "projectId": "DDDDDDDD-dddd-4ddd-8ddd-dddddddddddd",
+      "workflowId": "EEEEEEEE-eeee-4eee-8eee-eeeeeeeeeeee",
+      "workflowName": "Deploy",
+      "workflowLogId": "FFFFFFFF-ffff-4fff-8fff-ffffffffffff",
+      "nodeId": "approval-3",
+      "title": "Drop table",
+      "summary": "Drop the old table",
+      "riskLevel": "Critical",
+      "status": "Dismissed",
+      "requiredApprovals": 1,
+      "receivedApprovals": 0,
+      "approverUserIds": [],
+      "enforceSeparationOfDuties": false,
+      "planFingerprint": "791c600dab31f2a1",
+      "deepLinkPath": "/dashboard/DDDDDDDD-dddd-4ddd-8ddd-dddddddddddd/workflows/EEEEEEEE-eeee-4eee-8eee-eeeeeeeeeeee/logs",
+      "createdAt": "2026-01-01T00:02:01.000Z",
+      "expiresAt": "2026-01-01T00:32:01.000Z",
+      "revision": 2,
+      "decidedAt": "2026-01-01T00:02:06.000Z",
+      "decidedByUserId": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      "decisionReason": "Not today"
+    },
+    "ttlSeconds": 88195
+  }
+}
