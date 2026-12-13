@@ -165,7 +165,13 @@ impl Composition {
                     self.datastores.postgres.clone(),
                     self.datastores.cache.clone(),
                 );
-                auth::resolver(settings, postgres, valkey, &signing_key, session_lengths).await
+                let resolver =
+                    auth::resolver(settings, postgres, valkey, &signing_key, session_lengths)
+                        .await?;
+                // The models' hooks announce the access changes they make
+                // through it, as Node's services announce theirs.
+                self.database.access_changes().relay_to(resolver.clone());
+                Ok::<_, String>(resolver)
             })
             .await?;
         let realtime = self

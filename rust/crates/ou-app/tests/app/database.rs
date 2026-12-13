@@ -2,23 +2,28 @@
 //! built from, with every crate's model hooks, and the service the stores
 //! share, on the app's own pool.
 
-use ou_app::database::{register_model_hooks, AppDatabase};
+use ou_app::database::{model_hook_deps, register_model_hooks, AppDatabase};
 use ou_app::datastores::Datastores;
+use ou_cache::CacheBackend;
 use ou_config::EnvSource;
-use ou_db_pg::{find_table, HookRegistryError, InteractionProps, PgHookRegistry};
+use ou_db_pg::{
+    find_table, AccessChange, AccessChangeAnnouncer, HookRegistryError, InteractionProps,
+    PgHookRegistry,
+};
+use ou_model_hooks::ModelHookDeps;
 use serde_json::{json, Map};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::Mutex;
 
-use crate::support::{Services, TestResult, LIMIT};
+use crate::support::{composition, Services, TestResult, LIMIT};
 
 #[test]
 fn the_registry_holds_every_crates_hooks_once() -> TestResult {
     let mut app = PgHookRegistry::new();
-    register_model_hooks(&mut app, false, None)?;
+    register_model_hooks(&mut app, &ModelHookDeps::new())?;
     let mut each_crates = PgHookRegistry::new();
-    ou_model_hooks::register_model_hooks(
-        &mut each_crates,
-        &ou_model_hooks::ModelHookDeps::default(),
-    )?;
+    ou_model_hooks::register_model_hooks(&mut each_crates, &ModelHookDeps::new())?;
     ou_domain_incidents::hooks::register_model_hooks(
         &mut each_crates,
         &ou_domain_incidents::hooks::IncidentsHookDeps::new(false),
@@ -52,7 +57,7 @@ fn the_registry_holds_every_crates_hooks_once() -> TestResult {
     // A model's hooks have one owner: registering a crate's again is refused
     // for every table it hooks.
     let mut again = app.clone();
-    match register_model_hooks(&mut again, true, None) {
+    match register_model_hooks(&mut again, &ModelHookDeps::new().with_billing_enabled(true)) {
         Ok(()) => assert!(app.is_empty()),
         Err(error) => assert!(matches!(error, HookRegistryError::AlreadyRegistered(_))),
     }
@@ -82,7 +87,7 @@ async fn every_service_is_built_from_one_config_on_the_apps_pool() -> TestResult
     // An install that does not bill its projects, as BILLING_ENABLED says.
     assert!(!config.rbac.is_billing_enabled);
     let mut hooks = PgHookRegistry::new();
-    register_model_hooks(&mut hooks, false, None)?;
+    register_model_hooks(&mut hooks, &ModelHookDeps::new())?;
     assert_eq!(config.hooks.table_names(), hooks.table_names());
 
     // The shared service runs the same hooks, on the app's database.
@@ -163,5 +168,111 @@ async fn an_incident_made_through_the_shared_service_is_numbered_on_the_apps_poo
         .record;
     assert_eq!(made.get("currentIncidentStateId"), Some(&json!(created)));
     assert_eq!(made.get("incidentNumber"), Some(&json!(1)));
+    Ok(())
+}
+
+/// The changes it was told, in order.
+#[derive(Debug, Default)]
+struct Told(Mutex<Vec<AccessChange>>);
+
+#[async_trait::async_trait]
+impl AccessChangeAnnouncer for Told {
+    async fn announce(&self, change: AccessChange) {
+        self.0.lock().await.push(change);
+    }
+}
+
+/// What the hooks need beside the service is read once from the
+/// environment, as Node reads it, with Node's defaults where nothing is set,
+/// on the app's own pool and Valkey.
+#[tokio::test]
+async fn the_hooks_deps_are_read_from_the_env_on_the_apps_datastores() -> TestResult {
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let env = services.env(&[]);
+    let datastores = Datastores::connect(&env, LIMIT).await?;
+    let deps = model_hook_deps(&env, &datastores);
+    assert!(!deps.billing_enabled);
+    assert!(deps.postgres.is_some());
+    assert_eq!(deps.dashboard_url.as_str(), "http://localhost/dashboard");
+    assert!(!deps.access_changes.is_filled());
+    // The cache is the app's Valkey: what a hook keeps there, the app reads.
+    let key = format!("ou-app-hook-deps-{}", std::process::id());
+    let cache = deps.cache.clone().ok_or("the app's Valkey")?;
+    cache
+        .set(&key, "kept".to_string(), Duration::from_secs(60))
+        .await?;
+    let valkey = datastores.cache.clone().ok_or("the test's Valkey")?;
+    assert_eq!(valkey.get(&key).await?, Some("kept".to_string()));
+    valkey.delete(&key).await?;
+
+    let env = services.env(&[
+        ("BILLING_ENABLED", "true"),
+        ("HTTP_PROTOCOL", "https"),
+        ("HOST", "oneuptime.example.com"),
+    ]);
+    let deps = model_hook_deps(&env, &datastores);
+    assert!(deps.billing_enabled);
+    assert_eq!(
+        deps.dashboard_url.as_str(),
+        "https://oneuptime.example.com/dashboard"
+    );
+
+    // Without Valkey, the hooks have no cache.
+    let without_valkey = EnvSource::from_pairs(
+        services
+            .pairs
+            .iter()
+            .filter(|(name, _)| !name.starts_with("VALKEY_"))
+            .cloned(),
+    );
+    let datastores = Datastores::connect(&without_valkey, LIMIT).await?;
+    assert!(model_hook_deps(&without_valkey, &datastores)
+        .cache
+        .is_none());
+    Ok(())
+}
+
+/// The hooks announce the access changes they make through the app's relay:
+/// before it is filled a change is said in the log and dropped; once it is,
+/// every clone hands each change on, and a second fill is refused.
+#[tokio::test]
+async fn the_hooks_announce_access_changes_through_the_apps_relay() -> TestResult {
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let env = services.env(&[]);
+    let datastores = Datastores::connect(&env, LIMIT).await?;
+    let database = AppDatabase::new(&env, &datastores)?;
+    let relay = database.access_changes();
+    assert!(!relay.is_filled());
+    relay.announce(AccessChange::SessionLengthsChanged).await;
+    let told = Arc::new(Told::default());
+    assert!(database.access_changes().relay_to(told.clone()));
+    assert!(!database
+        .access_changes()
+        .relay_to(Arc::new(Told::default())));
+    relay.announce(AccessChange::MasterApiKeyChanged).await;
+    assert_eq!(
+        *told.0.lock().await,
+        vec![AccessChange::MasterApiKeyChanged]
+    );
+    Ok(())
+}
+
+/// The composition fills the relay with its session checks' resolver when
+/// it mounts the routes.
+#[tokio::test]
+async fn mounting_the_routes_fills_the_relay_with_the_session_checks() -> TestResult {
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let composition = composition(&services, &[]).await?;
+    let relay = composition.database.access_changes();
+    assert!(!relay.is_filled());
+    let (_routes, _mounts) = tokio::time::timeout(LIMIT, composition.mount()).await??;
+    assert!(relay.is_filled());
+    composition.gate.begin_shutdown();
     Ok(())
 }

@@ -2840,6 +2840,8 @@ dependencies = [
  "async-trait",
  "chrono",
  "chrono-tz",
+ "ou-cache",
+ "ou-config",
  "ou-db-pg",
  "ou-schema-ir",
  "ou-testkit",

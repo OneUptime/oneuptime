@@ -6,7 +6,8 @@
 //! live updates' emitter on the realtime bus (`RealtimeModelEventEmitter`,
 //! the bus the `/realtime` socket listens to, through Valkey), and every
 //! crate's model hooks in one [`PgHookRegistry`], run where Node's
-//! `DatabaseService` runs them (#14041).
+//! `DatabaseService` runs them (#14041), with what they need beside the
+//! service in one [`ModelHookDeps`], read once as Node reads its settings.
 //!
 //! The audit log emitter is the Enterprise module's audit log recorder
 //! ([`crate::enterprise`]), as only Node's Enterprise Edition records the
@@ -20,31 +21,30 @@ use std::sync::Arc;
 
 use ou_config::EnvSource;
 use ou_db_pg::{
-    HookRegistryError, PgHookRegistry, PgService, PgServiceConfig, RbacEngine, ReadReplicaRouter,
-    RealtimeEventEmitter, SqlxPgExecutor,
+    AccessChangeRelay, HookRegistryError, PgHookRegistry, PgService, PgServiceConfig, RbacEngine,
+    ReadReplicaRouter, RealtimeEventEmitter, SqlxPgExecutor,
 };
+use ou_model_hooks::{DashboardUrl, ModelHookDeps};
 use ou_realtime::{RealtimeBus, RealtimeModelEventEmitter};
-use sqlx::PgPool;
 
 use crate::datastores::Datastores;
 use crate::enterprise::{self, EnterpriseModule};
 use crate::keys;
 
 /// Registers every crate's model hooks into `registry`, the one the app
-/// hands every `PgService`, for a server that bills its projects when
-/// `billing_enabled` (`BILLING_ENABLED`: only then do a plan's limits
-/// hold), on `postgres`, the pool the services' own statements run in: a
-/// new incident or alert takes its project's next number there, and without
-/// one is refused. A crate that ports its models' hooks adds its line here;
-/// a crate without any yet registers nothing.
+/// hands every `PgService`, with `deps`, what they need beside the service:
+/// whether the server bills its projects (only then do a plan's limits
+/// hold), and the pool the services' own statements run in (a new incident
+/// or alert takes its project's next number there, and without one is
+/// refused), among the rest. A crate that ports its models' hooks adds its
+/// line here; a crate without any yet registers nothing.
 pub fn register_model_hooks(
     registry: &mut PgHookRegistry,
-    billing_enabled: bool,
-    postgres: Option<&PgPool>,
+    deps: &ModelHookDeps,
 ) -> Result<(), HookRegistryError> {
-    ou_model_hooks::register_model_hooks(registry, &ou_model_hooks::ModelHookDeps::default())?;
-    let mut incidents = ou_domain_incidents::hooks::IncidentsHookDeps::new(billing_enabled);
-    if let Some(pool) = postgres {
+    ou_model_hooks::register_model_hooks(registry, deps)?;
+    let mut incidents = ou_domain_incidents::hooks::IncidentsHookDeps::new(deps.billing_enabled);
+    if let Some(pool) = &deps.postgres {
         incidents = incidents.with_postgres(pool.clone());
     }
     ou_domain_incidents::hooks::register_model_hooks(registry, &incidents)?;
@@ -54,6 +54,24 @@ pub fn register_model_hooks(
     Ok(())
 }
 
+/// What the model hooks need beside the service, read from `env` and taken
+/// from `datastores` once, as Node reads its settings when it starts:
+/// whether the server bills its projects (`BILLING_ENABLED`), the app's pool
+/// and its Valkey, where the dashboard is (`HTTP_PROTOCOL` and `HOST`), and
+/// the relay the hooks announce access changes through, which the
+/// composition fills with its session checks' resolver
+/// ([`AppDatabase::access_changes`]).
+pub fn model_hook_deps(env: &EnvSource, datastores: &Datastores) -> ModelHookDeps {
+    let deps = ModelHookDeps::new()
+        .with_billing_enabled(crate::billing_enabled(env))
+        .with_postgres(datastores.postgres.clone())
+        .with_dashboard_url(DashboardUrl::from_env(env));
+    match datastores.cache.clone() {
+        Some(valkey) => deps.with_cache(valkey),
+        None => deps,
+    }
+}
+
 /// The app's database layer: the config every `PgService` is built from,
 /// and the service the app's stores share.
 #[derive(Debug, Clone)]
@@ -61,6 +79,7 @@ pub struct AppDatabase {
     config: PgServiceConfig,
     service: Arc<PgService>,
     realtime_bus: Option<RealtimeBus>,
+    access_changes: AccessChangeRelay,
 }
 
 impl AppDatabase {
@@ -82,9 +101,10 @@ impl AppDatabase {
         datastores: &Datastores,
         module: Option<&Arc<dyn EnterpriseModule>>,
     ) -> Result<Self, HookRegistryError> {
-        let billing_enabled = crate::billing_enabled(env);
+        let deps = model_hook_deps(env, datastores);
+        let billing_enabled = deps.billing_enabled;
         let mut hooks = PgHookRegistry::new();
-        register_model_hooks(&mut hooks, billing_enabled, Some(&datastores.postgres))?;
+        register_model_hooks(&mut hooks, &deps)?;
         enterprise::register_model_hooks(module, &mut hooks)?;
         let realtime_bus = datastores
             .cache
@@ -110,6 +130,7 @@ impl AppDatabase {
             config,
             service,
             realtime_bus,
+            access_changes: deps.access_changes,
         })
     }
 
@@ -128,5 +149,13 @@ impl AppDatabase {
     /// `None` without a Valkey.
     pub fn realtime_bus(&self) -> Option<RealtimeBus> {
         self.realtime_bus.clone()
+    }
+
+    /// The relay the model hooks announce the access changes they make
+    /// through (Node's `RealtimeAccessChanges`): the composition fills it
+    /// with its session checks' resolver once that is built, which tells this
+    /// server and the others; an announcement before that is said in the log.
+    pub fn access_changes(&self) -> AccessChangeRelay {
+        self.access_changes.clone()
     }
 }
