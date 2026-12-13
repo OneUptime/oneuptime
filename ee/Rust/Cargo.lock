@@ -1729,6 +1729,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "ou-ai"
+version = "18.7.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "bytes",
+ "chrono",
+ "fred",
+ "hex",
+ "http",
+ "ou-base-api",
+ "ou-cache",
+ "ou-db-pg",
+ "ou-http-kit",
+ "ou-schema-ir",
+ "ou-telemetry",
+ "ou-wire",
+ "parking_lot",
+ "rand 0.8.8",
+ "regex-automata",
+ "serde",
+ "serde_json",
+ "sha1",
+ "sqlx",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "ou-analytics-api"
 version = "18.7.0"
 dependencies = [
@@ -1765,6 +1797,7 @@ dependencies = [
  "futures",
  "hex",
  "ou-admin",
+ "ou-ai",
  "ou-analytics-api",
  "ou-auth",
  "ou-base-api",

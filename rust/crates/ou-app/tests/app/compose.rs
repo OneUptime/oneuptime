@@ -125,6 +125,9 @@ async fn the_all_role_mounts_what_has_real_stores() -> TestResult {
     assert!(mounted_names
         .iter()
         .any(|name| name.starts_with("ou_domain_incidents::build_router")));
+    assert!(mounted_names
+        .iter()
+        .any(|name| name.starts_with("ou_ai::build_router")));
     assert!(names(&info, "notMounted")
         .iter()
         .any(|name| name.starts_with("ou_domain_platform")));
@@ -156,6 +159,20 @@ async fn the_all_role_mounts_what_has_real_stores() -> TestResult {
     let active = post_json(router, "/api/incident/active/count", &json!({}), &across).await?;
     assert_eq!(active.status, 401, "{}", active.body);
     assert!(!active.body.contains("count"), "{}", active.body);
+
+    // The AI routes are Node's, under /api: a project's AI usage is read by
+    // no one who says who they are not, and investigation rules' old route
+    // is gone, naming the AI rules that replaced them.
+    let usage = post_json(router, "/api/ai/daily-usage", &json!({}), &own).await?;
+    assert_eq!(usage.status, 401, "{}", usage.body);
+    assert!(!usage.body.contains("tokensUsed"), "{}", usage.body);
+    let retired = post_json(router, "/api/ai-investigation-rule", &json!({}), &own).await?;
+    assert_eq!(retired.status, 410, "{}", retired.body);
+    assert!(
+        retired.body.contains("/api/auto-remediation-rule"),
+        "{}",
+        retired.body
+    );
 
     // The workers' queue size is read at the path a probe posts its own to.
     let queue = get(router, "/metrics/queue-size", &own).await?;
@@ -343,6 +360,15 @@ async fn what_lacks_a_store_or_a_file_is_not_mounted() -> TestResult {
         .iter()
         .any(|lacks| lacks.starts_with("a Valkey (VALKEY_HOST): the live updates")));
     assert!(lacking.contains(&ou_app::ingest::COMPATIBLE_LACKS));
+    // The AI routes need no Valkey: each check sums the AI Logs. Charging
+    // for AI credits waits for a payment provider.
+    assert!(mounts
+        .mounted
+        .iter()
+        .any(|mount| mount.router.starts_with("ou_ai::build_router")));
+    assert!(lacking
+        .iter()
+        .any(|lacks| lacks.starts_with("an ou_ai::billing::AiCreditCharger")));
     // Without the background jobs, the queue sizes are read from the queue.
     let sizes = get(&server.router, "/metrics/queue-size", &[]).await?;
     assert_eq!(sizes.json()?, json!({"queueSize": 0}));

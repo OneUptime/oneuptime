@@ -699,6 +699,7 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
         crate::incidents::router(context, Arc::clone(&resolver)),
         "its token signing key, set once as the server starts",
     );
+    ai(context, builder, Arc::clone(&resolver));
     analytics(context, builder, resolver);
     for (router, lacks) in [
         (
@@ -725,13 +726,63 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
             "ou_domain_platform::build_router (status pages, dashboards, forms, workspaces)",
             "real DataSourceExecutor, OAuthProvider, HealthProbe and ImporterClient (only in-memory ones exist) and a shared store for its rate limits (PlatformDomainState keeps them in an InMemoryRateLimitStore); its PgPlatformStore (#14034) and PlatformAuth on the shared PgAuthResolver are there",
         ),
-        (
-            "ou_ai::build_router (AI agents, LLM providers and logs)",
-            "PostgreSQL stores for AI billing, daily usage and LLM logs (#13951)",
-        ),
     ] {
         builder.lacks(feature_set, router, lacks);
     }
+}
+
+/// The AI routes' name in the report.
+const AI_ROUTER: &str = "ou_ai::build_router (AI daily usage, AI credits, the global and chat LLM providers, investigation rules' retired route; under /api) on PgAiStore, its day's counters and recharge lock in Valkey, telling callers apart with the shared PgAuthResolver";
+
+/// What charging for AI credits lacks, in the report.
+const AI_CHARGES_LACK: &str = "an ou_ai::billing::AiCreditCharger: ou_billing::BillingProvider has no hasPaymentMethods or invoice charge yet";
+
+/// The AI routes on PostgreSQL, as Node's `AIService` and `AIBillingService`
+/// keep them: today's AI usage counted in Valkey under Node's keys, and AI
+/// credits recharged under Node's lock. Without a Valkey, every check sums
+/// the AI Logs, and Auto Recharge does not run (there is no lock).
+fn ai(context: &Context<'_>, builder: &mut Builder, resolver: Arc<dyn AuthResolver>) {
+    let feature_set = Some(FeatureSet::BaseApi);
+    let store = Arc::new(ou_ai::store::pg::PgAiStore::new(
+        context.datastores.postgres.clone(),
+        context.database.service(),
+    ));
+    let (counter, guard) = match context.datastores.cache.clone() {
+        Some(valkey) => (
+            ou_ai::daily_usage::AiDailyUsageCounter::on_valkey(valkey.client().clone()),
+            ou_ai::billing::RechargeGuard::new(valkey.clone(), valkey),
+        ),
+        None => (
+            ou_ai::daily_usage::AiDailyUsageCounter::without_valkey(),
+            ou_ai::billing::RechargeGuard::without_valkey(),
+        ),
+    };
+    let billing_enabled = crate::billing_enabled(context.env);
+    let usage = ou_ai::usage::AiUsage::new(
+        store.clone(),
+        store.clone(),
+        store.clone(),
+        counter,
+        billing_enabled,
+    );
+    // No payment provider yet: a recharge answers as Node's does without one.
+    let billing = ou_ai::billing::AiBilling::new(store.clone(), guard, billing_enabled, None);
+    let state = ou_ai::api::AiApiState::new(resolver, store.clone(), store, usage, billing);
+    builder.mount(
+        feature_set,
+        AI_ROUTER,
+        Router::new().nest("/api", ou_ai::build_router(Arc::new(state))),
+    );
+    builder.lacks(
+        feature_set,
+        "AI credits charged to a payment method (POST /api/ai/recharge, Auto Recharge)",
+        AI_CHARGES_LACK,
+    );
+    builder.lacks(
+        feature_set,
+        "the rest of the AI pipeline routes (Ask AI chat, investigations, insights, auto remediation, code fixes, the external MCP and LLM provider tests)",
+        "their PostgreSQL stores (#13951): ou_ai::pipelines keeps their records in memory",
+    );
 }
 
 /// The ClickHouse models' API, its aggregates cached in Valkey as Node

@@ -43,6 +43,7 @@ pub fn register_model_hooks(
         registry,
         &ou_domain_incidents::hooks::IncidentsHookDeps::new(billing_enabled),
     )?;
+    ou_ai::hooks::register_model_hooks(registry)?;
     Ok(())
 }
 
