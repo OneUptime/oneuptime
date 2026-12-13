@@ -19,10 +19,11 @@ use crate::passkeys::StoredWebAuthnCredential;
 use crate::pg_store::PgIdentityStore;
 use crate::saml::SsoTeamMembershipOutcome;
 use crate::store::{
-    EmailVerificationTokenRecord, GlobalAuthSettings, IdentityStore, InMemoryIdentityStore,
-    InvitationRecord, OidcProviderConfig, PrivateResourceConfig, PrivateResourceKind,
-    PrivateSessionRecord, PrivateUserRecord, ResellerRecord, SamlProviderConfig, SamlSessionSignIn,
-    SessionRenewal, SessionTimes, TotpAuthenticatorRecord, UserRecord, UserSessionRecord,
+    DiscoveredProtocol, DiscoveredProvider, EmailVerificationTokenRecord, GlobalAuthSettings,
+    IdentityStore, InMemoryIdentityStore, InvitationRecord, OidcProviderConfig,
+    PrivateResourceConfig, PrivateResourceKind, PrivateSessionRecord, PrivateUserRecord,
+    ProjectSignInRule, ResellerRecord, SamlProviderConfig, SamlSessionSignIn, SessionRenewal,
+    SessionTimes, SsoDomainRecord, TotpAuthenticatorRecord, UserRecord, UserSessionRecord,
     BACKUP_CODES_UNCOUNTED,
 };
 use crate::{AuthConfig, AuthError};
@@ -104,6 +105,10 @@ enum Seed {
     ManagesSso(String),
     Saml(SamlProviderConfig),
     Oidc(OidcProviderConfig),
+    KeptToAttachedProjects(String),
+    RequiredProvider(String, String),
+    SsoDomain(SsoDomainRecord),
+    ProjectName(String, String),
     Invitation(InvitationRecord),
     Reseller(String, String, String),
     PrivateResource(PrivateResourceConfig),
@@ -181,6 +186,37 @@ impl TwinStore {
             .lock()
             .insert(provider.id.clone(), provider.authorization_endpoint.clone());
         self.seed(Seed::Oidc(provider));
+    }
+
+    pub fn seed_sso_domain(&self, record: SsoDomainRecord) {
+        if self.postgres.is_none() {
+            return self.memory.seed_sso_domain(record);
+        }
+        self.seed(Seed::SsoDomain(record));
+    }
+
+    pub fn name_project(&self, project_id: &str, name: &str) {
+        if self.postgres.is_none() {
+            return self.memory.name_project(project_id, name);
+        }
+        self.seed(Seed::ProjectName(project_id.to_string(), name.to_string()));
+    }
+
+    pub fn keep_to_attached_projects(&self, provider_id: &str) {
+        if self.postgres.is_none() {
+            return self.memory.keep_to_attached_projects(provider_id);
+        }
+        self.seed(Seed::KeptToAttachedProjects(provider_id.to_string()));
+    }
+
+    pub fn require_provider(&self, project_id: &str, provider_id: &str) {
+        if self.postgres.is_none() {
+            return self.memory.require_provider(project_id, provider_id);
+        }
+        self.seed(Seed::RequiredProvider(
+            project_id.to_string(),
+            provider_id.to_string(),
+        ));
     }
 
     pub fn seed_invitation(&self, invitation: InvitationRecord) {
@@ -307,6 +343,14 @@ impl TwinStore {
                 }
                 Seed::Saml(provider) => postgres.seed_saml_provider(&provider).await,
                 Seed::Oidc(provider) => postgres.seed_oidc_provider(&provider).await,
+                Seed::KeptToAttachedProjects(provider) => {
+                    postgres.keep_to_attached_projects(&provider).await
+                }
+                Seed::RequiredProvider(project, provider) => {
+                    postgres.require_provider(&project, &provider).await
+                }
+                Seed::SsoDomain(record) => postgres.seed_sso_domain(&record).await,
+                Seed::ProjectName(project, name) => postgres.name_project(&project, &name).await,
                 Seed::Invitation(invitation) => postgres.seed_invitation(&invitation).await,
                 Seed::Reseller(id, username, password) => {
                     postgres.seed_reseller(&id, &username, &password).await
@@ -648,6 +692,47 @@ impl IdentityStore for TwinStore {
         self.ready()
             .await?
             .delete_email_verification_token(token)
+            .await
+    }
+
+    async fn discover_project_providers(
+        &self,
+        protocol: DiscoveredProtocol,
+        domain: &str,
+    ) -> Result<Vec<DiscoveredProvider>, AuthError> {
+        self.ready()
+            .await?
+            .discover_project_providers(protocol, domain)
+            .await
+    }
+
+    async fn has_enabled_project_sso_providers(&self) -> Result<bool, AuthError> {
+        self.ready()
+            .await?
+            .has_enabled_project_sso_providers()
+            .await
+    }
+
+    async fn find_project_name(&self, project_id: &str) -> Result<Option<String>, AuthError> {
+        self.ready().await?.find_project_name(project_id).await
+    }
+
+    async fn find_project_sign_in_rule(
+        &self,
+        project_id: &str,
+    ) -> Result<Option<ProjectSignInRule>, AuthError> {
+        self.ready()
+            .await?
+            .find_project_sign_in_rule(project_id)
+            .await
+    }
+
+    async fn list_global_providers_kept_to_attached_projects(
+        &self,
+    ) -> Result<HashSet<String>, AuthError> {
+        self.ready()
+            .await?
+            .list_global_providers_kept_to_attached_projects()
             .await
     }
 

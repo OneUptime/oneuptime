@@ -39,6 +39,11 @@ pub const STATUS_PAGE_MAGIC_LINK_NOT_AVAILABLE_MESSAGE: &str =
 pub const STATUS_PAGE_MAGIC_LINK_SSO_REQUIRED_MESSAGE: &str =
     "Status Page supports authentication by SSO. You cannot use a sign-in link for authentication.";
 
+/// What a sign-in link is told while a master admin has them turned off
+/// for the whole server (`MAGIC_LINK_TURNED_OFF_MESSAGE`).
+pub const MAGIC_LINK_TURNED_OFF_MESSAGE: &str =
+    "Sign-in links are turned off on this server. Please sign in with your email and password.";
+
 /// What it is told when the page has sign-in links turned off
 /// (`STATUS_PAGE_MAGIC_LINK_TURNED_OFF_MESSAGE`).
 pub const STATUS_PAGE_MAGIC_LINK_TURNED_OFF_MESSAGE: &str = "Sign-in links are turned off for this status page. Please sign in with your email and password.";

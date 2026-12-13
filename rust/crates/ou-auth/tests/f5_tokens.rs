@@ -5,7 +5,7 @@ use chrono::{Duration, TimeZone, Utc};
 use ou_auth::crypto_tokens::{
     build_user_session_cookies, cookie_names, DashboardPrivateUserSessionClaims, DecodeOptions,
     FormPrivateUserSessionClaims, JsonWebToken, JsonWebTokenPurpose, PasswordHash, TokenSigningKey,
-    UserSessionCookieInput,
+    UserSessionCookieInput, INVALID_TOKEN_MESSAGE,
 };
 use ou_auth::{AuthError, HttpProtocol};
 use serde_json::{json, Map, Value};
@@ -213,6 +213,76 @@ fn a_payload_is_good_between_nbf_and_exp() -> TestResult {
     let no_times =
         ou_auth::crypto_tokens::JsonWebToken::sign_json_payload(&key, timeless, 0, None)?;
     assert!(JsonWebToken::decode_json_payload(&key, &no_times, at_time(-10, false)).is_ok());
+    Ok(())
+}
+
+/// Whether a token whose only claim is `claim`, signed as this server
+/// signs, is taken at `at(0)`; a refusal is the invalid token's.
+fn is_taken(
+    key: &TokenSigningKey,
+    claim: &str,
+    value: &Value,
+    accept_expired: bool,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    let mut claims = Map::new();
+    claims.insert(claim.to_string(), value.clone());
+    let token = ou_crypto::sign_hs256_jwt(&claims, key.active_key())?;
+    let options = DecodeOptions {
+        accept_expired,
+        now: Some(at(0)),
+    };
+    match JsonWebToken::decode_json_payload(key, &token, options) {
+        Ok(_) => Ok(true),
+        Err(AuthError::BadData(message)) if message == INVALID_TOKEN_MESSAGE => Ok(false),
+        Err(other) => Err(other.into()),
+    }
+}
+
+/// `jwt.verify` (#13990): an `nbf` or `exp` that is there but is not a
+/// number refuses the token, whatever else it is ("invalid nbf value",
+/// "invalid exp value"), and one that is a number is compared as one,
+/// fraction and all, with the whole seconds of now. Taking an expired token
+/// (`ignoreExpiration`), it reads no `exp` at all.
+#[test]
+fn a_time_claim_is_read_as_jsonwebtoken_reads_it() -> TestResult {
+    let key = TokenSigningKey::from_encryption_secret(Some("f5-token-secret-0123456789abcdef"));
+    let now = at(0).timestamp();
+    let not_numbers = [
+        Value::Null,
+        json!(true),
+        json!(false),
+        json!(""),
+        json!(now.to_string()),
+        json!([]),
+        json!([now]),
+        json!({}),
+        json!({ "seconds": now }),
+    ];
+    for value in &not_numbers {
+        for claim in ["nbf", "exp"] {
+            assert!(!is_taken(&key, claim, value, false)?, "{claim}: {value}");
+        }
+        assert!(!is_taken(&key, "nbf", value, true)?, "nbf: {value}");
+        assert!(is_taken(&key, "exp", value, true)?, "exp: {value}");
+    }
+
+    let now = now as f64;
+    for (claim, value, taken) in [
+        ("nbf", json!(now + 0.5), false),
+        ("nbf", json!(now), true),
+        ("nbf", json!(now - 0.5), true),
+        ("nbf", json!(-1), true),
+        ("exp", json!(now + 0.5), true),
+        ("exp", json!(now), false),
+        ("exp", json!(now - 0.5), false),
+        ("exp", json!(1e21), true),
+    ] {
+        assert_eq!(
+            is_taken(&key, claim, &value, false)?,
+            taken,
+            "{claim}: {value}"
+        );
+    }
     Ok(())
 }
 

@@ -144,15 +144,6 @@ impl App {
         Ok((status, headers, value))
     }
 
-    pub async fn get(&self, uri: &str) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
-        let request = Request::builder()
-            .method(Method::GET)
-            .uri(uri)
-            .body(Body::empty())?;
-        let (status, _, bytes) = self.send(request).await?;
-        Ok((status, serde_json::from_slice(&bytes)?))
-    }
-
     pub async fn post_form(
         &self,
         uri: &str,

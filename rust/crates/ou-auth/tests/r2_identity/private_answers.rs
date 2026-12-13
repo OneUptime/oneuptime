@@ -188,7 +188,7 @@ async fn exchange_code(
     let response = STANDARD.encode(idp.response(&sp, ADA)?);
     let acs = format!("/api/identity/{path}-idp-login/{resource_id}/{provider}");
     let (status, headers, _) = app.post_form(&acs, &[("SAMLResponse", &response)]).await?;
-    assert_eq!(status, StatusCode::SEE_OTHER, "{acs}");
+    assert_eq!(status, StatusCode::FOUND, "{acs}");
     let location = headers
         .get(header::LOCATION)
         .and_then(|value| value.to_str().ok())

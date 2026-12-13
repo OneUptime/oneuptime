@@ -13,8 +13,8 @@ use crate::account_links::{
     has_expired, hash_link_token, is_hyphenated_uuid, read_magic_link_token,
     EMAIL_CHANGE_ADDRESS_TAKEN_MESSAGE, INCOMPLETE_RESET_LINK_MESSAGE,
     INCOMPLETE_VERIFICATION_LINK_MESSAGE, MAGIC_LINK_EXPIRY_MINUTES, MAGIC_LINK_INVALID_MESSAGE,
-    REGISTRATION_LINK_EXPIRY_DAYS, RESET_LINK_EXPIRED_MESSAGE, RESET_LINK_INVALID_MESSAGE,
-    RESET_PASSWORD_LINK_EXPIRY_DAYS, SET_PASSWORD_LINK_EXPIRY_DAYS,
+    MAGIC_LINK_TURNED_OFF_MESSAGE, REGISTRATION_LINK_EXPIRY_DAYS, RESET_LINK_EXPIRED_MESSAGE,
+    RESET_LINK_INVALID_MESSAGE, RESET_PASSWORD_LINK_EXPIRY_DAYS, SET_PASSWORD_LINK_EXPIRY_DAYS,
     STATUS_PAGE_MAGIC_LINK_NOT_AVAILABLE_MESSAGE, STATUS_PAGE_MAGIC_LINK_SSO_REQUIRED_MESSAGE,
     STATUS_PAGE_MAGIC_LINK_TURNED_OFF_MESSAGE, UNVERIFIED_SIGN_IN_MESSAGE,
     VERIFICATION_EMAIL_RESEND_INVALID_MESSAGE, VERIFICATION_LINK_EXPIRED_MESSAGE,
@@ -25,6 +25,7 @@ use crate::account_mail::{
 };
 use crate::after_answer::AfterAnswer;
 use crate::attempt_limits::{count_attempt, AttemptLimits};
+use crate::confirmation_page;
 use crate::crypto_tokens::{
     build_all_cookies_removal, build_dashboard_private_user_cookies,
     build_dashboard_private_user_removal, build_form_private_user_cookies,
@@ -55,22 +56,23 @@ use crate::oidc::{
 use crate::passkeys::{
     assert_passkey_origin, build_passkey_login_cookie, challenge_keys,
     generate_passkey_authentication_options, generate_registration_options,
-    generate_security_key_authentication_options, verify_authentication_assertion,
-    verify_registration_response, AuthenticationAssertionPayload, ChallengeStore,
-    MobilePasskeyExchangeRequest, MobilePasskeyLogin, MobilePasskeyRequest,
+    generate_security_key_authentication_options, is_valid_b64url_32,
+    verify_authentication_assertion, verify_registration_response, AuthenticationAssertionPayload,
+    ChallengeStore, MobilePasskeyExchangeRequest, MobilePasskeyLogin, MobilePasskeyRequest,
     RegistrationResponsePayload, RelyingPartyConfig, StoredWebAuthnCredential,
     UserVerificationPolicy,
 };
 use crate::password_rule::supplied_password_error;
 use crate::project_sso_confirmation::{
     confirm_account_page, confirm_new_account_page, expired_link_page, invalid_link_page,
-    is_confirmation_signature_valid, is_project_sso_kind, outcome_page, read_new_account_token,
-    request_confirmation, request_confirmation_for_new_account, PROJECT_SSO_NEW_ACCOUNT_PARAMETER,
+    is_confirmation_signature_valid, is_project_sso_kind, outcome_page, project_name,
+    read_new_account_token, request_confirmation, request_confirmation_for_new_account,
+    PROJECT_SSO_NEW_ACCOUNT_PARAMETER,
 };
 use crate::request_fields::{self, present_password, typed_text, TextType};
 use crate::saml::{
     create_saml_request_url, encode_uri_component, filter_project_teams,
-    is_usable_single_logout_url, verify_saml_response, GlobalSsoProvisioning,
+    is_usable_single_logout_url, verify_saml_response, GlobalSsoAttachment, GlobalSsoProvisioning,
     ProjectSsoGateOutcome, ProjectSsoGateUser, ProjectSsoIdentityBinding, ProjectSsoSignInGate,
     SamlAssertionOneTimeUse, SamlLogoutMessageKind, SamlProviderKind, SamlServiceProvider,
     SamlSingleLogout, SsoTeamMembershipOutcome, PROJECT_SSO_CONFIRMATION_REQUIRED_MESSAGE,
@@ -97,19 +99,24 @@ use axum::extract::rejection::FormRejection;
 use axum::extract::{Path, Query, RawQuery, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri};
 use axum::middleware::{from_fn_with_state, Next};
-use axum::response::{IntoResponse, Redirect, Response};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, MethodRouter};
 use axum::{Form, Json, Router};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
+use ou_config::js;
 use ou_security::{IdentityRateLimitBucket, SameOriginRequest};
-use serde::Deserialize;
+use ou_wire::pagination::{DEFAULT_LIMIT, LIMIT_PER_PROJECT};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 use subtle::ConstantTimeEq;
+use unicode_normalization::char::is_combining_mark;
+use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
 /// Whose consent a project SSO sign-in asks after when no account has its
@@ -471,7 +478,7 @@ fn identity_core_routes(limits: &Arc<AttemptLimits>) -> Router<Arc<IdentityAppSt
         )
         .route(
             "/idp-login/{projectId}/{projectSsoId}",
-            get(handle_project_saml_start).post(handle_project_saml_acs),
+            get(handle_project_saml_acs).post(handle_project_saml_acs),
         )
         .route(
             "/idp-logout/{projectId}/{projectSsoId}",
@@ -485,7 +492,7 @@ fn identity_core_routes(limits: &Arc<AttemptLimits>) -> Router<Arc<IdentityAppSt
         .route("/global-sso/{globalSsoId}", get(handle_global_saml_start))
         .route(
             "/global-idp-login/{globalSsoId}",
-            get(handle_global_saml_start).post(handle_global_saml_acs),
+            get(handle_global_saml_acs).post(handle_global_saml_acs),
         )
         .route(
             "/global-idp-logout/{globalSsoId}",
@@ -739,8 +746,9 @@ fn empty_success() -> Response {
     (StatusCode::OK, Json(json!({}))).into_response()
 }
 
-fn redirect_with_cookies(location: &str, cookies: &[BuiltCookie]) -> Response {
-    attach_cookies(Redirect::to(location).into_response(), cookies)
+/// Express's `res.redirect(location)`, setting `cookies` as it goes.
+fn redirect_with_cookies(location: &str, cookies: &[BuiltCookie]) -> Result<Response, AuthError> {
+    found(location).map(|redirect| attach_cookies(redirect, cookies))
 }
 
 async fn authenticate_session(
@@ -862,12 +870,21 @@ async fn verify_primary_credentials(
 
 /// The account whose live sign-in link `token` is
 /// (`UserService.findByMagicLinkToken`), if it may sign in with one now: not
-/// blocked, and not refused for lack of single sign-on.
+/// while sign-in links are turned off, not blocked, and not refused for
+/// lack of single sign-on.
 async fn link_account_that_may_sign_in(
     state: &IdentityAppState,
     token: &str,
 ) -> Result<UserRecord, AuthError> {
     let settings = state.store.get_global_settings().await?;
+    // While a master admin has sign-in links turned off, none signs anybody
+    // in - one sent before they were turned off included, at every step -
+    // and the link is not looked up.
+    if settings.disable_magic_link_login {
+        return Err(AuthError::BadData(
+            MAGIC_LINK_TURNED_OFF_MESSAGE.to_string(),
+        ));
+    }
     let user = find_sign_in_link_account(state, token).await?;
     if user.is_blocked {
         return Err(AuthError::BadData(USER_BLOCKED_MESSAGE.to_string()));
@@ -1811,12 +1828,18 @@ async fn handle_send_magic_link(
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
     let email = request_fields::email(data, "email")?;
+    let settings = state.store.get_global_settings().await?;
+    // No link goes while a master admin has them turned off, to any
+    // address. Node throws the refusal, so it is in `error`.
+    if settings.disable_magic_link_login {
+        let refusal = AuthError::BadData(MAGIC_LINK_TURNED_OFF_MESSAGE.to_string());
+        return Ok(refusal.into_thrown_response());
+    }
     let token = Uuid::new_v4().to_string();
     let hashed = hash_link_token(&token, &state.config.encryption_secret);
     let Some(mut user) = state.store.find_user_by_email(email).await? else {
         return Ok(empty_success());
     };
-    let settings = state.store.get_global_settings().await?;
     let is_refused_without_sso = settings.is_sso_required && !user.is_master_admin;
     if user.password_hash.is_empty() || user.is_blocked || is_refused_without_sso {
         return Ok(empty_success());
@@ -2605,41 +2628,194 @@ async fn handle_mobile_passkey_exchange(
     Ok((StatusCode::OK, Json(answer)).into_response())
 }
 
+/// What every sign-in page asks first (`GET /sign-in-methods`,
+/// `SsoSignInMethods.getSignInMethods`): whether the server requires single
+/// sign-on, its enabled global providers by name, whether any project has
+/// one (asked only while single sign-on is required), and which other ways
+/// in are on. Never kept by a cache.
 async fn handle_sign_in_methods(
     State(state): State<Arc<IdentityAppState>>,
 ) -> Result<Response, AuthError> {
     let settings = state.store.get_global_settings().await?;
+    let is_sso_required = settings.is_sso_required;
     let saml = state.store.list_global_saml_providers().await?;
     let oidc = state.store.list_global_oidc_providers().await?;
-    Ok((
-        StatusCode::OK,
-        Json(json!({
-            "isSsoRequired": settings.is_sso_required,
-            "isPasswordSignInAllowed": !settings.is_sso_required,
-            "googleSignInEnabled": state.config.google_sign_in.is_some(),
-            "microsoftSignInEnabled": state.config.microsoft_sign_in.is_some(),
-            "globalSamlProviders": saml.iter().map(|p| json!({"_id": p.id, "name": p.name})).collect::<Vec<_>>(),
-            "globalOidcProviders": oidc.iter().map(|p| json!({"_id": p.id, "name": p.name})).collect::<Vec<_>>(),
-        })),
-    )
-        .into_response())
+    let mut providers = sign_in_providers("GlobalSSO", saml.iter().map(saml_row));
+    providers.extend(sign_in_providers("GlobalOIDC", oidc.iter().map(oidc_row)));
+    providers.sort_by(by_name);
+    let has_project_sso_providers =
+        is_sso_required && state.store.has_enabled_project_sso_providers().await?;
+    let mut answer = Json(json!({
+        "isSsoRequired": is_sso_required,
+        "ssoProviders": providers,
+        "hasProjectSsoProviders": has_project_sso_providers,
+        "isMagicLinkLoginEnabled": !is_sso_required && !settings.disable_magic_link_login,
+        "isGoogleSignInEnabled": state.config.google_sign_in.is_some(),
+        "isMicrosoftSignInEnabled": state.config.microsoft_sign_in.is_some(),
+        "isMobileSsoHandOffSupported": true,
+    }))
+    .into_response();
+    message_page::set_no_cache_headers(&mut answer);
+    Ok(answer)
 }
 
+/// A provider as a sign-in page lists it (`SsoSignInProvider`).
+#[derive(Debug, Serialize)]
+struct SignInProvider {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    id: String,
+    name: String,
+    description: String,
+}
+
+/// A SAML provider's `_id`, name and description.
+fn saml_row(provider: &SamlProviderConfig) -> (&str, &str, &str) {
+    (&provider.id, &provider.name, &provider.description)
+}
+
+/// An OIDC provider's `_id`, name and description.
+fn oidc_row(provider: &OidcProviderConfig) -> (&str, &str, &str) {
+    (&provider.id, &provider.name, &provider.description)
+}
+
+/// Providers as a sign-in page lists them (`toProvider`), from the first
+/// `LIMIT_PER_PROJECT` by ID that Node reads: the name and description
+/// trimmed, and none without an ID or a name.
+fn sign_in_providers<'a>(
+    kind: &'static str,
+    rows: impl Iterator<Item = (&'a str, &'a str, &'a str)>,
+) -> Vec<SignInProvider> {
+    let mut rows: Vec<_> = rows.collect();
+    rows.sort_by_key(|(id, _, _)| id.to_ascii_lowercase());
+    rows.truncate(LIMIT_PER_PROJECT as usize);
+    rows.into_iter()
+        .map(|(id, name, description)| SignInProvider {
+            kind,
+            id: id.to_string(),
+            name: js::trim(name).to_string(),
+            description: js::trim(description).to_string(),
+        })
+        .filter(|provider| !provider.id.is_empty() && !provider.name.is_empty())
+        .collect()
+}
+
+/// The order a sign-in page lists providers in (`byName`): by name as
+/// `localeCompare` with base sensitivity orders it - case and accents
+/// aside - then by type, then by ID.
+fn by_name(a: &SignInProvider, b: &SignInProvider) -> Ordering {
+    collation_key(&a.name)
+        .cmp(&collation_key(&b.name))
+        .then_with(|| a.kind.cmp(b.kind))
+        .then_with(|| a.id.cmp(&b.id))
+}
+
+/// White space, punctuation and symbols in the order ICU's root collation
+/// gives the ASCII ones; they all come before digits, and digits before
+/// letters.
+const ASCII_VARIABLE_ORDER: &[u8] = b"\t\n\x0b\x0c\r _-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$";
+
+/// What base-sensitivity collation compares of a name: each character's
+/// kind and rank, a letter by its lower case without its accents. Beyond
+/// ASCII, characters of a kind follow the ASCII ones by code point.
+fn collation_key(name: &str) -> Vec<(u8, u32)> {
+    name.nfd()
+        .filter(|ch| !is_combining_mark(*ch))
+        .map(|ch| {
+            let variable = u8::try_from(ch)
+                .ok()
+                .and_then(|byte| ASCII_VARIABLE_ORDER.iter().position(|&o| o == byte));
+            match variable {
+                Some(rank) => (0, rank as u32),
+                None if ch.is_alphabetic() => (3, ch.to_lowercase().next().map_or(0, u32::from)),
+                None if ch.is_numeric() => (2, u32::from(ch)),
+                None => (1, u32::from(ch)),
+            }
+        })
+        .collect()
+}
+
+/// The providers one project's sign-in page offers
+/// (`GET /project-sign-in-methods/:projectId`,
+/// `SsoSignInMethods.getProjectSignInMethods`): its own enabled ones, then
+/// the enabled global ones that reach it, each group by name - only the one
+/// its people must sign in through, when it names one. Never kept by a
+/// cache.
 async fn handle_project_sign_in_methods(
     State(state): State<Arc<IdentityAppState>>,
     Path(project_id): Path<String>,
 ) -> Result<Response, AuthError> {
-    let saml = state.store.list_scoped_saml_providers(&project_id).await?;
-    let oidc = state.store.list_scoped_oidc_providers(&project_id).await?;
-    Ok((
-        StatusCode::OK,
-        Json(json!({
-            "projectId": project_id,
-            "samlProviders": saml.iter().map(|p| json!({"_id": p.id, "name": p.name, "description": p.description})).collect::<Vec<_>>(),
-            "oidcProviders": oidc.iter().map(|p| json!({"_id": p.id, "name": p.name, "description": p.description})).collect::<Vec<_>>(),
-        })),
-    )
-        .into_response())
+    let mut answer = project_sign_in_methods(&state, &project_id).await?;
+    message_page::set_no_cache_headers(&mut answer);
+    Ok(answer)
+}
+
+async fn project_sign_in_methods(
+    state: &IdentityAppState,
+    project_id: &str,
+) -> Result<Response, AuthError> {
+    if !is_uuid(project_id) {
+        return Ok(AuthError::BadData("Invalid project id.".to_string()).into_response());
+    }
+    // A project that is not there is thrown (`ProjectGoneException`).
+    let Some(rule) = state.store.find_project_sign_in_rule(project_id).await? else {
+        let gone = format!(
+            "Project {} is not on this server any more, so nothing was changed or charged.",
+            project_id.to_ascii_lowercase()
+        );
+        return Ok(AuthError::BadData(gone).into_thrown_response());
+    };
+    let own_saml = state.store.list_scoped_saml_providers(project_id).await?;
+    let own_oidc = state.store.list_scoped_oidc_providers(project_id).await?;
+    let global_saml = state.store.list_global_saml_providers().await?;
+    let global_oidc = state.store.list_global_oidc_providers().await?;
+    let kept = state
+        .store
+        .list_global_providers_kept_to_attached_projects()
+        .await?;
+    // `doesProviderGovernProject`: a provider with no attachment rows
+    // reaches every project; one with rows, the projects attached and on.
+    let reaches = |id: &str, attachments: &[GlobalSsoAttachment]| {
+        !kept.contains(id)
+            || attachments.is_empty()
+            || attachments
+                .iter()
+                .any(|a| a.is_enabled && a.project_id.eq_ignore_ascii_case(project_id))
+    };
+    let keep = |mut providers: Vec<SignInProvider>| {
+        if let Some(required) = &rule.required_provider_id {
+            providers.retain(|provider| provider.id.eq_ignore_ascii_case(required));
+        }
+        providers.sort_by(by_name);
+        providers
+    };
+    let mut own = sign_in_providers("ProjectSSO", own_saml.iter().map(saml_row));
+    own.extend(sign_in_providers(
+        "ProjectOIDC",
+        own_oidc.iter().map(oidc_row),
+    ));
+    let reaching_saml = global_saml
+        .iter()
+        .filter(|p| reaches(&p.id, &p.global_attachments));
+    let reaching_oidc = global_oidc
+        .iter()
+        .filter(|p| reaches(&p.id, &p.global_attachments));
+    let mut global = sign_in_providers("GlobalSSO", reaching_saml.map(saml_row));
+    global.extend(sign_in_providers("GlobalOIDC", reaching_oidc.map(oidc_row)));
+    let mut providers = keep(own);
+    providers.extend(keep(global));
+    Ok(Json(json!({ "ssoProviders": providers })).into_response())
+}
+
+/// Whether `text` is a UUID as `ObjectID.isValidUUID` reads one: 8, 4, 4,
+/// 4 and 12 hexadecimal digits, joined by hyphens, either case.
+fn is_uuid(text: &str) -> bool {
+    let groups: Vec<&str> = text.split('-').collect();
+    groups.len() == 5
+        && groups
+            .iter()
+            .zip([8, 4, 4, 4, 12])
+            .all(|(group, len)| group.len() == len && group.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 async fn handle_send_sso_sign_in_links(
@@ -2769,10 +2945,10 @@ async fn handle_google_sign_in(
         return Ok(refusal);
     }
     let params = OidcAuthParameters::generate();
-    let is_again = query.get("signInAgain").map(String::as_str) == Some("true");
+    let is_again = is_sign_in_again_requested(&query);
     let auth_url = GoogleSignIn::build_authorization_url(cfg, &params, is_again)?;
     let state_cookie = build_provider_state_cookie(&state, &GOOGLE, &params)?;
-    Ok(redirect_with_cookies(&auth_url, &[state_cookie]))
+    redirect_with_cookies(&auth_url, &[state_cookie])
 }
 
 async fn handle_google_callback(
@@ -2803,10 +2979,10 @@ async fn handle_microsoft_sign_in(
         return Ok(refusal);
     }
     let params = OidcAuthParameters::generate();
-    let is_again = query.get("signInAgain").map(String::as_str) == Some("true");
+    let is_again = is_sign_in_again_requested(&query);
     let auth_url = MicrosoftSignIn::build_authorization_url(cfg, &params, is_again)?;
     let state_cookie = build_provider_state_cookie(&state, &MICROSOFT, &params)?;
-    Ok(redirect_with_cookies(&auth_url, &[state_cookie]))
+    redirect_with_cookies(&auth_url, &[state_cookie])
 }
 
 async fn handle_microsoft_callback(
@@ -3232,7 +3408,7 @@ async fn finish_social_provider_sign_in(
     } else {
         "/dashboard".to_string()
     };
-    Ok(redirect_with_cookies(&to, &cookies))
+    redirect_with_cookies(&to, &cookies)
 }
 
 // ============================================================================
@@ -3265,15 +3441,19 @@ async fn handle_project_sso_confirmation_get(
     State(state): State<Arc<IdentityAppState>>,
     Path((kind, project_id, provider_id)): Path<(String, String, String)>,
     Query(query): Query<HashMap<String, String>>,
-) -> Response {
+) -> Result<Response, AuthError> {
     let read = |key: &str| query.get(key).map(String::as_str).unwrap_or_default();
     let key = &state.config.token_signing_key;
     let account = read(PROJECT_SSO_NEW_ACCOUNT_PARAMETER);
+    let route = (kind.as_str(), project_id.as_str(), provider_id.as_str());
     let page = if !account.is_empty() {
         match read_new_account_token(key, account, &kind, &project_id, &provider_id) {
             None => invalid_link_page(),
             Some(claims) if claims.is_expired => expired_link_page(),
-            Some(_) => confirm_new_account_page(&kind, &project_id, &provider_id, account),
+            Some(_) => {
+                let name = project_name(&state, &project_id).await?;
+                confirm_new_account_page(route, &name, account)
+            }
         }
     } else {
         let (token, signature) = (read("token"), read("signature"));
@@ -3290,11 +3470,14 @@ async fn handle_project_sso_confirmation_get(
                 &provider_id,
             );
         match is_signed_link {
-            true => confirm_account_page(&kind, &project_id, &provider_id, token, signature),
+            true => {
+                let name = project_name(&state, &project_id).await?;
+                confirm_account_page(route, &name, token, signature)
+            }
             false => invalid_link_page(),
         }
     };
-    (StatusCode::OK, Json(page)).into_response()
+    Ok(confirmation_page::response(&page))
 }
 
 /// `POST /sso-sign-in-confirmation/{kind}/{projectId}/{providerId}`: confirms
@@ -3317,15 +3500,13 @@ async fn handle_project_sso_confirmation_post(
         confirm(&state, token, signature, &kind, &project_id, &provider_id).await?
     };
     let page = outcome_page(outcome, &kind, &project_id, &provider_id);
-    Ok((StatusCode::OK, Json(page)).into_response())
+    Ok(confirmation_page::response(&page))
 }
 
 #[derive(Debug, Deserialize)]
 struct SamlAcsForm {
     #[serde(rename = "SAMLResponse")]
     saml_response: String,
-    #[serde(rename = "RelayState", default)]
-    relay_state: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -3338,17 +3519,61 @@ struct SamlSloForm {
     relay_state: Option<String>,
 }
 
+/// What a sign-in start answers for a provider that is not there, or is
+/// off: `not_found`; or, for a Sign In Again through a provider since gone,
+/// the sign-in page (`SignInAgain.sendToSignInPage`).
+fn gone_provider(
+    state: &IdentityAppState,
+    query: &HashMap<String, String>,
+    not_found: &str,
+) -> Result<Response, AuthError> {
+    if is_sign_in_again_requested(query) {
+        return found(&format!("{}/accounts/login", state.config.server_address()));
+    }
+    Err(AuthError::BadData(not_found.to_string()))
+}
+
+/// What a SAML provider needs before anyone is sent to it: its Sign On URL
+/// and, but for a status page's, its Issuer (`SSO.ts`, `GlobalSSO.ts`,
+/// `StatusPageSSO.ts`).
+fn assert_saml_provider_startable(
+    provider: &SamlProviderConfig,
+    needs_issuer: bool,
+) -> Result<(), AuthError> {
+    if provider.sign_on_url.is_empty() {
+        return Err(AuthError::BadData("Sign On URL not found".to_string()));
+    }
+    if needs_issuer && provider.issuer_url.is_empty() {
+        return Err(AuthError::BadData("Issuer not found".to_string()));
+    }
+    Ok(())
+}
+
+/// What an OIDC provider needs before anyone is sent to it: where its
+/// discovery document is, and its client's ID and secret (`OIDC.ts`,
+/// `GlobalOIDC.ts`, `StatusPageOIDC.ts`).
+fn assert_oidc_provider_startable(provider: &OidcProviderConfig) -> Result<(), AuthError> {
+    if provider.discovery_url.is_empty() {
+        return Err(AuthError::BadData(
+            "Discovery URL not configured".to_string(),
+        ));
+    }
+    if provider.client_id.is_empty() || provider.client_secret.is_empty() {
+        return Err(AuthError::BadData(
+            "OIDC client credentials not configured".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 async fn start_saml_redirect(
     state: &IdentityAppState,
     provider: &SamlProviderConfig,
     sp: &SamlServiceProvider,
     query: &HashMap<String, String>,
 ) -> Result<Response, AuthError> {
-    if !provider.is_enabled {
-        return Err(AuthError::BadData("SSO provider is disabled.".to_string()));
-    }
     let is_mobile = query.get("mobile").map(String::as_str) == Some("true");
-    let force_authn = query.get("signInAgain").map(String::as_str) == Some("true");
+    let force_authn = is_sign_in_again_requested(query) && !is_mobile;
     let mut cookies = Vec::new();
     let mut relay_state = query.get("RelayState").cloned();
 
@@ -3392,36 +3617,176 @@ async fn start_saml_redirect(
         relay_state.as_deref(),
         None,
     )?;
-    Ok(redirect_with_cookies(&url, &cookies))
+    redirect_with_cookies(&url, &cookies)
 }
 
+/// Node's discovery by email (`GET /service-provider-login?email=`): the
+/// enabled SAML providers of each project that proved it owns the address's
+/// domain and named it for them (`ProjectSsoDiscovery.findSamlProviders`).
 async fn handle_project_saml_sp_login(
     State(state): State<Arc<IdentityAppState>>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, AuthError> {
-    let project_id = CredentialGuard::assert_present(
-        query.get("projectId").map(String::as_str),
-        "Project ID",
-        None,
-    )?;
-    let provider_id = CredentialGuard::assert_present(
-        query.get("projectSsoId").map(String::as_str),
-        "Project SSO ID",
-        None,
-    )?;
-    let provider = state
-        .store
-        .find_saml_provider(provider_id)
-        .await?
-        .filter(|p| p.owner_id.as_deref() == Some(project_id))
-        .ok_or_else(|| AuthError::NotFound("Project SSO provider not found.".to_string()))?;
-    let sp = SamlServiceProvider::for_project_sso(
-        state.config.protocol,
-        &state.config.host,
-        project_id,
-        provider_id,
-    );
-    start_saml_redirect(&state, &provider, &sp, &query).await
+    discover_project_providers(&state, &query, DiscoveredProtocol::Saml).await
+}
+
+/// What a discovery by email answers. No address is refused in `message`,
+/// as Node sends it; one that is not an address is thrown by Node's
+/// `Email`, so it is in `error`. Each provider is listed with the columns
+/// Node selects, as its entity list writes them.
+async fn discover_project_providers(
+    state: &IdentityAppState,
+    query: &HashMap<String, String>,
+    protocol: DiscoveredProtocol,
+) -> Result<Response, AuthError> {
+    let Some(email) = query.get("email").filter(|email| !email.is_empty()) else {
+        return Err(AuthError::BadData("Email is required".to_string()));
+    };
+    let address = js::trim(email).to_lowercase();
+    if !is_valid_email(&address) {
+        let refusal = format!("Email {} is not in valid format.", refused_value(&address));
+        return Ok(AuthError::BadData(refusal).into_thrown_response());
+    }
+    let found = match email_domain(&address) {
+        Some(domain) => {
+            state
+                .store
+                .discover_project_providers(protocol, domain)
+                .await?
+        }
+        None => Vec::new(),
+    };
+    let data = found
+        .into_iter()
+        .map(|provider| {
+            json!({
+                "_id": provider.id,
+                "project": { "name": provider.project_name },
+                "projectId": { "_type": "ObjectID", "value": provider.project_id },
+                "name": provider.name,
+                "description": provider.description,
+            })
+        })
+        .collect();
+    Ok(entity_list_answer(query, data))
+}
+
+/// The domain a discovery looks an address up by (`getEmailDomain`): what
+/// follows its last `@`, when that reads as a domain name.
+fn email_domain(address: &str) -> Option<&str> {
+    let (_, domain) = address.rsplit_once('@')?;
+    is_valid_domain(domain).then_some(domain)
+}
+
+/// Whether `domain` reads as a domain name (`Domain.isValidDomain`): at
+/// most 253 characters, labels of letters, digits and inner hyphens, and a
+/// last label of 2 to 63 letters.
+fn is_valid_domain(domain: &str) -> bool {
+    let Some((labels, top)) = domain.rsplit_once('.') else {
+        return false;
+    };
+    domain.len() <= 253
+        && (2..=63).contains(&top.len())
+        && top.bytes().all(|b| b.is_ascii_alphabetic())
+        && labels.split('.').all(|label| {
+            (1..=63).contains(&label.len())
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+        })
+}
+
+/// As much of a refused value as a refusal repeats
+/// (`MAX_REFUSED_VALUE_LENGTH`).
+const MAX_REFUSED_VALUE_LENGTH: usize = 80;
+
+/// A refused value as Node's refusals repeat it (`refusedValue`): its first
+/// [`MAX_REFUSED_VALUE_LENGTH`] UTF-16 units and `…`, one fewer rather than
+/// half a character.
+fn refused_value(text: &str) -> String {
+    if js::utf16_len(text) <= MAX_REFUSED_VALUE_LENGTH {
+        return text.to_string();
+    }
+    let mut units = 0;
+    let kept: String = text
+        .chars()
+        .take_while(|ch| {
+            units += ch.len_utf16();
+            units <= MAX_REFUSED_VALUE_LENGTH
+        })
+        .collect();
+    format!("{kept}…")
+}
+
+/// Node's list envelope (`sendJsonArrayResponse`): `count` is how many were
+/// found, and `skip` and `limit` say back the query's, read as `parseInt`
+/// reads them; `limit` is 10 when none is asked.
+fn entity_list_answer(query: &HashMap<String, String>, data: Vec<Value>) -> Response {
+    let count = data.len();
+    let window = |name: &str, unasked: u32| match query.get(name).filter(|t| !t.is_empty()) {
+        Some(text) => parse_int(text).map_or(Value::Null, js_number),
+        None => json!(unasked),
+    };
+    let (skip, limit) = (window("skip", 0), window("limit", DEFAULT_LIMIT));
+    let negative = |n: &Value| n.as_f64().is_some_and(|n| n < 0.0);
+    if negative(&skip) || negative(&limit) {
+        // `new PositiveNumber(...)` throws, and the route hands it on.
+        let refusal = "positiveNumber cannot be less than 0".to_string();
+        return AuthError::BadData(refusal).into_thrown_response();
+    }
+    Json(json!({ "data": data, "count": count, "skip": skip, "limit": limit })).into_response()
+}
+
+/// JavaScript's `parseInt(text)`: white space, a sign, `0x` for
+/// hexadecimal, then as many digits as there are, the number they name
+/// rounded once to the nearest double; none is `NaN` (`None`).
+fn parse_int(text: &str) -> Option<f64> {
+    let text = text.trim_start_matches(js::is_whitespace);
+    let (sign, text) = match text.strip_prefix('-') {
+        Some(rest) => (-1.0, rest),
+        None => (1.0, text.strip_prefix('+').unwrap_or(text)),
+    };
+    let (radix, text) = match text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+        Some(rest) => (16, rest),
+        None => (10, text),
+    };
+    let digits = text
+        .split(|ch: char| !ch.is_digit(radix))
+        .next()
+        .unwrap_or_default();
+    let value = match radix {
+        16 => hexadecimal(digits)?,
+        _ => digits.parse::<f64>().ok()?,
+    };
+    Some(sign * value)
+}
+
+/// The number hexadecimal `digits` name, rounded once to the nearest
+/// double; none for no digits. Past its first 125 bits or so, a number is
+/// kept as how many bits follow, and whether any is set: a bit that far
+/// below where the double is rounded stands for them all.
+fn hexadecimal(digits: &str) -> Option<f64> {
+    let (mut kept, mut dropped_bits, mut is_inexact) = (None::<u128>, 0, false);
+    for digit in digits.chars().filter_map(|ch| ch.to_digit(16)) {
+        match kept.unwrap_or(0) {
+            leading if leading >> 124 == 0 => kept = Some(leading << 4 | u128::from(digit)),
+            _ => (dropped_bits, is_inexact) = (dropped_bits + 4, is_inexact || digit != 0),
+        }
+    }
+    kept.map(|kept| (kept | u128::from(is_inexact)) as f64 * 2f64.powi(dropped_bits))
+}
+
+/// A number as `JSON.stringify` writes it: in the fewest digits that read
+/// back as it, a whole one without a point, `-0` as `0`, and one that is
+/// no finite number as `null`. Rust writes a double's digits as JavaScript
+/// does, and a JSON number is read from them as from Node's.
+fn js_number(value: f64) -> Value {
+    let digits = format!("{}", value + 0.0);
+    digits
+        .parse::<serde_json::Number>()
+        .map_or(Value::Null, Value::Number)
 }
 
 async fn handle_project_saml_start(
@@ -3433,8 +3798,11 @@ async fn handle_project_saml_start(
         .store
         .find_saml_provider(&provider_id)
         .await?
-        .filter(|p| p.owner_id.as_deref() == Some(project_id.as_str()))
-        .ok_or_else(|| AuthError::NotFound("Project SSO provider not found.".to_string()))?;
+        .filter(|p| p.owner_id.as_deref() == Some(project_id.as_str()) && p.is_enabled);
+    let Some(provider) = provider else {
+        return gone_provider(&state, &query, "SSO Config not found");
+    };
+    assert_saml_provider_startable(&provider, true)?;
     let sp = SamlServiceProvider::for_project_sso(
         state.config.protocol,
         &state.config.host,
@@ -3444,25 +3812,31 @@ async fn handle_project_saml_start(
     start_saml_redirect(&state, &provider, &sp, &query).await
 }
 
+/// `GET` or `POST /idp-login/{projectId}/{projectSsoId}`: where a project's
+/// SAML provider sends the person back (`SSO.ts` `loginUserWithSso`), its
+/// response read from the body as Express's parsers leave it.
 async fn handle_project_saml_acs(
     State(state): State<Arc<IdentityAppState>>,
     Path((project_id, provider_id)): Path<(String, String)>,
     headers: HeaderMap,
-    Form(form): Form<SamlAcsForm>,
+    body: bytes::Bytes,
 ) -> Result<Response, AuthError> {
+    let fields = posted_fields(&headers, &body)?;
+    let saml_response = posted_saml_response(&fields)?;
     let provider = state
         .store
         .find_saml_provider(&provider_id)
         .await?
         .filter(|p| p.owner_id.as_deref() == Some(project_id.as_str()) && p.is_enabled)
-        .ok_or_else(|| AuthError::NotFound("Project SSO provider not found.".to_string()))?;
+        .ok_or_else(|| AuthError::BadData("SSO Config not found".to_string()))?;
+    assert_saml_provider_verifiable(&provider)?;
     let sp = SamlServiceProvider::for_project_sso(
         state.config.protocol,
         &state.config.host,
         &project_id,
         &provider_id,
     );
-    let xml = decode_saml_response_b64(&form.saml_response)?;
+    let xml = decode_saml_response_b64(saml_response)?;
     let now = Utc::now();
     let verified = verify_saml_response(&xml, &provider.public_certificate_pem, &sp, now)?;
     assert_saml_issuer(&provider.issuer_url, &verified, SAML_ISSUER_MISMATCH, true)?;
@@ -3492,31 +3866,40 @@ async fn handle_project_saml_acs(
         verified.name.as_deref(),
         verified.object_id.as_deref(),
         &headers,
-        form.relay_state.as_deref(),
+        fields.get("RelayState").and_then(Value::as_str),
         None,
         Some(saml_sign_in),
     )
     .await
 }
 
+/// The enabled global SAML providers a sign-in page offers
+/// (`GET /global-sso/service-provider-login`).
 async fn handle_global_saml_sp_login(
     State(state): State<Arc<IdentityAppState>>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, AuthError> {
-    let provider_id = CredentialGuard::assert_present(
-        query.get("globalSsoId").map(String::as_str),
-        "Global SSO ID",
-        None,
-    )?;
-    let provider = state
-        .store
-        .find_saml_provider(provider_id)
-        .await?
-        .filter(|p| p.owner_id.is_none())
-        .ok_or_else(|| AuthError::NotFound("Global SSO provider not found.".to_string()))?;
-    let sp =
-        SamlServiceProvider::for_global_sso(state.config.protocol, &state.config.host, provider_id);
-    start_saml_redirect(&state, &provider, &sp, &query).await
+    let providers = state.store.list_global_saml_providers().await?;
+    let listed = providers
+        .iter()
+        .map(|p| (p.id.as_str(), p.name.as_str(), p.description.as_str()));
+    Ok(global_provider_list(&query, listed))
+}
+
+/// Global providers as Node lists them: `_id`, name and description, by
+/// ID (its default order), at most `LIMIT_PER_PROJECT` of them.
+fn global_provider_list<'a>(
+    query: &HashMap<String, String>,
+    providers: impl Iterator<Item = (&'a str, &'a str, &'a str)>,
+) -> Response {
+    let mut providers: Vec<_> = providers.collect();
+    providers.sort_by_key(|(id, _, _)| id.to_ascii_lowercase());
+    providers.truncate(LIMIT_PER_PROJECT as usize);
+    let data = providers
+        .into_iter()
+        .map(|(id, name, description)| json!({ "_id": id, "name": name, "description": description }))
+        .collect();
+    entity_list_answer(query, data)
 }
 
 async fn handle_global_saml_start(
@@ -3528,8 +3911,11 @@ async fn handle_global_saml_start(
         .store
         .find_saml_provider(&provider_id)
         .await?
-        .filter(|p| p.owner_id.is_none())
-        .ok_or_else(|| AuthError::NotFound("Global SSO provider not found.".to_string()))?;
+        .filter(|p| p.owner_id.is_none() && p.is_enabled);
+    let Some(provider) = provider else {
+        return gone_provider(&state, &query, "Global SSO Config not found");
+    };
+    assert_saml_provider_startable(&provider, true)?;
     let sp = SamlServiceProvider::for_global_sso(
         state.config.protocol,
         &state.config.host,
@@ -3538,35 +3924,77 @@ async fn handle_global_saml_start(
     start_saml_redirect(&state, &provider, &sp, &query).await
 }
 
+/// `GET` or `POST /global-idp-login/{globalSsoId}`: where a server-wide
+/// SAML provider sends the person back (`GlobalSSO.ts`
+/// `loginUserWithGlobalSso`). A sign-in the mobile app started is sent
+/// back to the app, whatever stops it before anyone is signed in.
 async fn handle_global_saml_acs(
     State(state): State<Arc<IdentityAppState>>,
     Path(provider_id): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
     headers: HeaderMap,
-    Form(form): Form<SamlAcsForm>,
+    body: bytes::Bytes,
 ) -> Result<Response, AuthError> {
+    let fields = posted_fields(&headers, &body)?;
+    let Ok(saml_response) = posted_saml_response(&fields) else {
+        let is_mobile = is_mobile_sso_request(&query, &fields, None);
+        let for_the_app = ("sso_failed", NO_SAML_RESPONSE_FOR_THE_APP);
+        return refuse_sign_in(is_mobile, for_the_app, "SAMLResponse not found");
+    };
+    let cookies = request_cookies(&headers);
+    let intent = cookies.get(&MobileSsoHandOff::intent_cookie_name(&provider_id));
+    let is_mobile = is_mobile_sso_request(&query, &fields, intent.map(String::as_str));
     let provider = state
         .store
         .find_saml_provider(&provider_id)
         .await?
-        .filter(|p| p.owner_id.is_none() && p.is_enabled)
-        .ok_or_else(|| AuthError::NotFound("Global SSO provider not found.".to_string()))?;
+        .filter(|p| p.owner_id.is_none() && p.is_enabled);
+    let Some(provider) = provider else {
+        let for_the_app = ("provider_unavailable", PROVIDER_UNAVAILABLE_FOR_THE_APP);
+        return refuse_sign_in(is_mobile, for_the_app, "Global SSO Config not found");
+    };
+    if provider.issuer_url.is_empty() {
+        let for_the_app = ("provider_misconfigured", NO_ISSUER_URL_FOR_THE_APP);
+        return refuse_sign_in(is_mobile, for_the_app, "Issuer URL not found");
+    }
+    if provider.public_certificate_pem.is_empty() {
+        let for_the_app = ("provider_misconfigured", NO_CERTIFICATE_FOR_THE_APP);
+        return refuse_sign_in(is_mobile, for_the_app, "Public Certificate not found");
+    }
     let sp = SamlServiceProvider::for_global_sso(
         state.config.protocol,
         &state.config.host,
         &provider_id,
     );
-    let xml = decode_saml_response_b64(&form.saml_response)?;
     let now = Utc::now();
-    let verified = verify_saml_response(&xml, &provider.public_certificate_pem, &sp, now)?;
-    assert_saml_issuer(&provider.issuer_url, &verified, SAML_ISSUER_MISMATCH, true)?;
-    SamlAssertionOneTimeUse::claim(
+    let verified = decode_saml_response_b64(saml_response)
+        .and_then(|xml| verify_saml_response(&xml, &provider.public_certificate_pem, &sp, now));
+    let verified = match verified {
+        Ok(verified) => verified,
+        Err(refusal) => {
+            tracing::error!(%refusal, "A global SSO response was not verified.");
+            let for_the_app = ("invalid_assertion", UNVERIFIED_RESPONSE_FOR_THE_APP);
+            return send_back_to_app_or(is_mobile, for_the_app, refusal);
+        }
+    };
+    if let Err(refusal) =
+        assert_saml_issuer(&provider.issuer_url, &verified, SAML_ISSUER_MISMATCH, true)
+    {
+        let for_the_app = ("issuer_mismatch", UNEXPECTED_ISSUER_FOR_THE_APP);
+        return send_back_to_app_or(is_mobile, for_the_app, refusal);
+    }
+    let claimed = SamlAssertionOneTimeUse::claim(
         state.challenges.as_ref(),
         SamlProviderKind::GlobalSso,
         &provider_id,
         &verified,
         now,
     )
-    .await?;
+    .await;
+    if let Err(refusal) = claimed {
+        let said = refusal.to_string();
+        return send_back_to_app_or(is_mobile, ("invalid_assertion", &said), refusal);
+    }
 
     let saml_sign_in = SamlSessionSignIn {
         provider_type: "GlobalSSO".to_string(),
@@ -3583,11 +4011,101 @@ async fn handle_global_saml_acs(
         &verified.email,
         verified.name.as_deref(),
         &headers,
-        form.relay_state.as_deref(),
+        fields.get("RelayState").and_then(Value::as_str),
         None,
         Some(saml_sign_in),
     )
     .await
+}
+
+/// What the mobile app is told when a global SAML sign-in it started stops
+/// (`GlobalSSO.ts`): the identity provider sent no response...
+const NO_SAML_RESPONSE_FOR_THE_APP: &str =
+    "Your identity provider did not return a sign-in response. Please try again.";
+/// ...the provider is gone or off...
+const PROVIDER_UNAVAILABLE_FOR_THE_APP: &str =
+    "This SSO provider is no longer available. Please contact your administrator.";
+/// ...it has no Issuer URL...
+const NO_ISSUER_URL_FOR_THE_APP: &str =
+    "This SSO provider is missing its issuer URL. Please contact your administrator.";
+/// ...or no certificate...
+const NO_CERTIFICATE_FOR_THE_APP: &str =
+    "This SSO provider is missing its certificate. Please contact your administrator.";
+/// ...its response was not verified...
+const UNVERIFIED_RESPONSE_FOR_THE_APP: &str =
+    "We could not verify the response from your identity provider. Please try again.";
+/// ...or another provider made it.
+const UNEXPECTED_ISSUER_FOR_THE_APP: &str =
+    "The response came from an unexpected identity provider. Please contact your administrator.";
+
+/// The SAML response an identity provider posted (`req.body.SAMLResponse`),
+/// or Node's refusal when there is none.
+fn posted_saml_response(fields: &Value) -> Result<&str, AuthError> {
+    Some(text_of(fields, "SAMLResponse"))
+        .filter(|response| !response.is_empty())
+        .ok_or_else(|| AuthError::BadData("SAMLResponse not found".to_string()))
+}
+
+/// What a project's or status page's SAML provider needs before its
+/// response is read, in Node's order and words: its Issuer URL, Sign On URL
+/// and certificate.
+fn assert_saml_provider_verifiable(provider: &SamlProviderConfig) -> Result<(), AuthError> {
+    let missing = if provider.issuer_url.is_empty() {
+        "Issuer URL not found"
+    } else if provider.sign_on_url.is_empty() {
+        "Sign on URL not found"
+    } else if provider.public_certificate_pem.is_empty() {
+        "Public Certificate not found"
+    } else {
+        return Ok(());
+    };
+    Err(AuthError::BadData(missing.to_string()))
+}
+
+/// Whether a sign-in is one the mobile app started (`isMobileSsoRequest`):
+/// `mobile=true` in the address, a RelayState of `mobile` or `mobile:<flow>`
+/// in the body or the address, or the intent cookie its start left - `true`,
+/// or a flow's ID.
+fn is_mobile_sso_request(
+    query: &HashMap<String, String>,
+    fields: &Value,
+    intent: Option<&str>,
+) -> bool {
+    let is_mobile_relay_state = |relay_state: Option<&str>| {
+        relay_state.is_some_and(|state| state == "mobile" || state.starts_with("mobile:"))
+    };
+    query.get("mobile").is_some_and(|mobile| mobile == "true")
+        || is_mobile_relay_state(fields.get("RelayState").and_then(Value::as_str))
+        || is_mobile_relay_state(query.get("RelayState").map(String::as_str))
+        || intent.is_some_and(|intent| intent == "true" || is_valid_b64url_32(intent))
+}
+
+/// A sign-in refused with `refusal`: for one the mobile app started, on the
+/// app's deep link with `for_the_app`'s error and words
+/// (`respondToMobileSsoFailure`).
+fn send_back_to_app_or(
+    is_mobile: bool,
+    for_the_app: (&str, &str),
+    refusal: AuthError,
+) -> Result<Response, AuthError> {
+    if is_mobile {
+        let (error, description) = for_the_app;
+        return found(&MobileSsoHandOff::build_error_url(error, Some(description)));
+    }
+    Err(refusal)
+}
+
+/// `send_back_to_app_or`, refusing with `refusal`'s words.
+fn refuse_sign_in(
+    is_mobile: bool,
+    for_the_app: (&str, &str),
+    refusal: &str,
+) -> Result<Response, AuthError> {
+    send_back_to_app_or(
+        is_mobile,
+        for_the_app,
+        AuthError::BadData(refusal.to_string()),
+    )
 }
 
 async fn handle_project_saml_slo_get(
@@ -3926,6 +4444,16 @@ async fn take_saml_sign_out(
     }
 }
 
+/// The query parameter the Dashboard's Sign In Again opens a provider's
+/// sign-in with (`REAUTHENTICATE_QUERY_PARAM`).
+const REAUTHENTICATE_QUERY_PARAM: &str = "reauthenticate";
+
+/// Whether this sign-in is a Sign In Again (`SignInAgain.isRequested`): the
+/// provider is asked to have the person sign in afresh.
+fn is_sign_in_again_requested(query: &HashMap<String, String>) -> bool {
+    query.get(REAUTHENTICATE_QUERY_PARAM).map(String::as_str) == Some("true")
+}
+
 /// Express's `res.redirect(url)`: `302 Found`, to `location` as it is.
 fn found(location: &str) -> Result<Response, AuthError> {
     let location = HeaderValue::from_str(location)
@@ -3945,8 +4473,9 @@ async fn handle_status_page_saml_start(
         .store
         .find_saml_provider(&provider_id)
         .await?
-        .filter(|p| p.owner_id.as_deref() == Some(status_page_id.as_str()))
-        .ok_or_else(|| AuthError::NotFound("Status page SSO provider not found.".to_string()))?;
+        .filter(|p| p.owner_id.as_deref() == Some(status_page_id.as_str()) && p.is_enabled)
+        .ok_or_else(|| AuthError::BadData("SSO Config not found".to_string()))?;
+    assert_saml_provider_startable(&provider, false)?;
     let sp = SamlServiceProvider::for_status_page_sso(
         state.config.protocol,
         &state.config.host,
@@ -3956,25 +4485,39 @@ async fn handle_status_page_saml_start(
     start_saml_redirect(&state, &provider, &sp, &query).await
 }
 
+/// `POST /status-page-idp-login/{statusPageId}/{statusPageSsoId}`: where a
+/// status page's SAML provider sends the person back (`StatusPageSSO.ts`).
+/// No response is refused as the project's ACS refuses it, where Node's
+/// fails on it with a 500.
 async fn handle_status_page_saml_acs(
     State(state): State<Arc<IdentityAppState>>,
     Path((status_page_id, provider_id)): Path<(String, String)>,
-    Form(form): Form<SamlAcsForm>,
+    headers: HeaderMap,
+    body: bytes::Bytes,
 ) -> Result<Response, AuthError> {
+    let fields = posted_fields(&headers, &body)?;
+    let saml_response = posted_saml_response(&fields)?;
+    let provider = state
+        .store
+        .find_saml_provider(&provider_id)
+        .await?
+        .filter(|p| p.owner_id.as_deref() == Some(status_page_id.as_str()) && p.is_enabled)
+        .ok_or_else(|| AuthError::BadData("SSO Config not found".to_string()))?;
+    assert_saml_provider_verifiable(&provider)?;
     let sp = SamlServiceProvider::for_status_page_sso(
         state.config.protocol,
         &state.config.host,
         &status_page_id,
         &provider_id,
     );
-    complete_private_saml_acs(
+    finish_private_saml_acs(
         &state,
         PrivateResourceKind::StatusPage,
         SamlProviderKind::StatusPageSso,
         &status_page_id,
-        &provider_id,
+        &provider,
         &sp,
-        &form.saml_response,
+        saml_response,
     )
     .await
 }
@@ -3988,7 +4531,7 @@ async fn handle_dashboard_saml_start(
         .store
         .find_saml_provider(&provider_id)
         .await?
-        .filter(|p| p.owner_id.as_deref() == Some(dashboard_id.as_str()))
+        .filter(|p| p.owner_id.as_deref() == Some(dashboard_id.as_str()) && p.is_enabled)
         .ok_or_else(|| AuthError::NotFound("Dashboard SSO provider not found.".to_string()))?;
     let sp = SamlServiceProvider::for_dashboard_sso(
         state.config.protocol,
@@ -4031,7 +4574,7 @@ async fn handle_form_saml_start(
         .store
         .find_saml_provider(&provider_id)
         .await?
-        .filter(|p| p.owner_id.as_deref() == Some(form_id.as_str()))
+        .filter(|p| p.owner_id.as_deref() == Some(form_id.as_str()) && p.is_enabled)
         .ok_or_else(|| AuthError::NotFound("Form SSO provider not found.".to_string()))?;
     let sp = SamlServiceProvider::for_form_sso(
         state.config.protocol,
@@ -4080,6 +4623,31 @@ async fn complete_private_saml_acs(
         .await?
         .filter(|p| p.owner_id.as_deref() == Some(resource_id) && p.is_enabled)
         .ok_or_else(|| AuthError::NotFound("SSO provider not found.".to_string()))?;
+    let finish = finish_private_saml_acs;
+    finish(
+        state,
+        res_kind,
+        saml_kind,
+        resource_id,
+        &provider,
+        sp,
+        saml_response_b64,
+    )
+    .await
+}
+
+/// The rest of a private resource's SAML sign-in, its provider found:
+/// the response verified, from the provider's own Issuer and never used
+/// before, then the person signed in to `resource_id`.
+async fn finish_private_saml_acs(
+    state: &IdentityAppState,
+    res_kind: PrivateResourceKind,
+    saml_kind: SamlProviderKind,
+    resource_id: &str,
+    provider: &SamlProviderConfig,
+    sp: &SamlServiceProvider,
+    saml_response_b64: &str,
+) -> Result<Response, AuthError> {
     let xml = decode_saml_response_b64(saml_response_b64)?;
     let now = Utc::now();
     let verified = verify_saml_response(&xml, &provider.public_certificate_pem, sp, now)?;
@@ -4092,7 +4660,7 @@ async fn complete_private_saml_acs(
     SamlAssertionOneTimeUse::claim(
         state.challenges.as_ref(),
         saml_kind,
-        provider_id,
+        &provider.id,
         &verified,
         now,
     )
@@ -4149,9 +4717,6 @@ async fn start_oidc_redirect(
     redirect_uri: &str,
     query: &HashMap<String, String>,
 ) -> Result<Response, AuthError> {
-    if !provider.is_enabled {
-        return Err(AuthError::BadData("OIDC provider is disabled.".to_string()));
-    }
     // Node keeps no authorization endpoint: it reads the provider's
     // discovery document for it each time (`Issuer.discover`).
     let endpoint = if provider.authorization_endpoint.is_empty() {
@@ -4164,7 +4729,7 @@ async fn start_oidc_redirect(
     };
     let params = OidcAuthParameters::generate();
     let is_mobile = query.get("mobile").map(String::as_str) == Some("true");
-    let is_again = query.get("signInAgain").map(String::as_str) == Some("true");
+    let is_again = is_sign_in_again_requested(query) && !is_mobile;
     let mobile_flow_id = if is_mobile {
         if let (Some(ch), Some(m), Some(st)) = (
             query.get("codeChallenge"),
@@ -4208,42 +4773,78 @@ async fn start_oidc_redirect(
         &params,
         is_again,
     )?;
-    Ok(redirect_with_cookies(&auth_url, &[state_cookie]))
+    redirect_with_cookies(&auth_url, &[state_cookie])
 }
 
-async fn finish_oidc_callback_common(
+/// The login session an OIDC callback's browser brings - its signed state
+/// cookie, read before anything else is (`OIDC.ts`) - or why there is none.
+fn read_oidc_login_session(
     state: &IdentityAppState,
     scope: OidcScope,
-    provider: &OidcProviderConfig,
-    redirect_uri: &str,
+    provider_id: &str,
     headers: &HeaderMap,
-    query: &HashMap<String, String>,
-) -> Result<(crate::oidc::OidcCallbackOutcome, OidcStateCookiePayload), AuthError> {
+) -> Result<OidcStateCookiePayload, AuthError> {
     let cookies = request_cookies(headers);
-    let raw_cookie = cookies
-        .get(&scope.state_cookie_name(&provider.id))
-        .ok_or_else(|| AuthError::BadData("OIDC state cookie missing or expired.".to_string()))?;
-    let stored = verify_oidc_state_cookie(&state.config.token_signing_key, raw_cookie, None)?;
-    let q_state = query
-        .get("state")
-        .ok_or_else(|| AuthError::BadData("Missing OIDC state parameter.".to_string()))?;
-    if !bool::from(stored.state.as_bytes().ct_eq(q_state.as_bytes())) {
-        return Err(AuthError::BadData("OIDC state mismatch.".to_string()));
-    }
-    let code = query
-        .get("code")
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| AuthError::BadData("Missing OIDC authorization code.".to_string()))?;
-    if [
+    let cookie = cookies
+        .get(&scope.state_cookie_name(provider_id))
+        .ok_or_else(|| AuthError::BadData(scope.session_expired_message().to_string()))?;
+    verify_oidc_state_cookie(&state.config.token_signing_key, cookie, None)
+        .map_err(|_| AuthError::BadData(scope.session_invalid_message().to_string()))
+}
+
+/// `answer`, taking `cookies` away: a callback's login session is gone once
+/// it is read, whatever the callback answers (`CookieUtil.removeCookie`).
+fn forgetting(answer: Result<Response, AuthError>, cookies: &[BuiltCookie]) -> Response {
+    attach_cookies(answer.unwrap_or_else(IntoResponse::into_response), cookies)
+}
+
+/// The cookie that takes the login session of `scope`'s `provider_id` away.
+fn login_session_removal(
+    state: &IdentityAppState,
+    scope: OidcScope,
+    provider_id: &str,
+) -> BuiltCookie {
+    let name = scope.state_cookie_name(provider_id);
+    BuiltCookie::removal(name, "/", state.config.protocol, false)
+}
+
+/// Whether an OIDC provider has what an exchange needs: its Discovery URL,
+/// Issuer URL, client ID and client secret.
+fn is_oidc_provider_complete(provider: &OidcProviderConfig) -> bool {
+    [
         &provider.discovery_url,
         &provider.issuer_url,
         &provider.client_id,
         &provider.client_secret,
     ]
     .iter()
-    .any(|part| part.is_empty())
-    {
-        return Err(AuthError::BadData("OIDC Config is incomplete".to_string()));
+    .all(|part| !part.is_empty())
+}
+
+/// The person an OIDC callback signs in, its login session read: the
+/// provider complete, the state and code the provider sent back those of
+/// this sign-in, the token exchanged and from the configured issuer
+/// (`OIDCUtil.exchangeCodeAndValidate`).
+async fn exchange_oidc_code(
+    state: &IdentityAppState,
+    scope: OidcScope,
+    provider: &OidcProviderConfig,
+    redirect_uri: &str,
+    query: &HashMap<String, String>,
+    stored: &OidcStateCookiePayload,
+) -> Result<crate::oidc::OidcCallbackOutcome, AuthError> {
+    if !is_oidc_provider_complete(provider) {
+        return Err(AuthError::BadData(
+            scope.provider_incomplete_message().to_string(),
+        ));
+    }
+    // openid-client's own checks of the provider's answer, which Node
+    // answers as any exchange that failed.
+    let returned_state = query.get("state").map(String::as_str).unwrap_or_default();
+    let code = query.get("code").map(String::as_str).unwrap_or_default();
+    if !bool::from(stored.state.as_bytes().ct_eq(returned_state.as_bytes())) || code.is_empty() {
+        let why = "The provider's answer has not this sign-in's state, or no code.";
+        return Err(oidc_exchange_refusal(AuthError::BadData(why.to_string())));
     }
 
     let outcome = complete_oidc_code_exchange(
@@ -4270,16 +4871,23 @@ async fn finish_oidc_callback_common(
         )));
     }
 
-    if scope.enforces_email_verification_gate() {
-        if let Some(refusal) = OidcEmailVerificationGate::check(outcome.email_verification) {
-            return Err(AuthError::Forbidden(format!(
-                "{}: {}",
-                refusal.error, refusal.message
-            )));
-        }
-    }
+    Ok(outcome)
+}
 
-    Ok((outcome, stored))
+/// An address the provider has not said it verified signs nobody in
+/// (`OidcEmailVerificationGate.refuseUnverifiedAddress`): the mobile app is
+/// sent back the reason, a browser shown the page that says it. A project's
+/// and a server-wide provider's sign-ins ask it.
+fn refuse_unverified_address(
+    outcome: &crate::oidc::OidcCallbackOutcome,
+    is_mobile: bool,
+) -> Option<Result<Response, AuthError>> {
+    let refusal = OidcEmailVerificationGate::check(outcome.email_verification)?;
+    if is_mobile {
+        let back = MobileSsoHandOff::build_error_url(refusal.error, Some(refusal.message));
+        return Some(found(&back));
+    }
+    Some(Ok(message_page::response(refusal.title, refusal.message)))
 }
 
 /// What a visitor is told of an OIDC exchange that failed: OIDCUtil's own
@@ -4301,31 +4909,13 @@ fn oidc_exchange_refusal(error: AuthError) -> AuthError {
     }
 }
 
+/// `GET /service-provider-login-oidc?email=`: the discovery by email, of
+/// OIDC providers (`ProjectSsoDiscovery.findOidcProviders`).
 async fn handle_project_oidc_sp_login(
     State(state): State<Arc<IdentityAppState>>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, AuthError> {
-    let project_id = CredentialGuard::assert_present(
-        query.get("projectId").map(String::as_str),
-        "Project ID",
-        None,
-    )?;
-    let provider_id = CredentialGuard::assert_present(
-        query.get("projectOidcId").map(String::as_str),
-        "Project OIDC ID",
-        None,
-    )?;
-    let provider = state
-        .store
-        .find_oidc_provider(provider_id)
-        .await?
-        .filter(|p| p.owner_id.as_deref() == Some(project_id))
-        .ok_or_else(|| AuthError::NotFound("Project OIDC provider not found.".to_string()))?;
-    let cb = format!(
-        "{}/oidc-callback/{project_id}/{provider_id}",
-        state.config.identity_address()
-    );
-    start_oidc_redirect(&state, OidcScope::Project, &provider, &cb, &query).await
+    discover_project_providers(&state, &query, DiscoveredProtocol::Oidc).await
 }
 
 async fn handle_project_oidc_start(
@@ -4337,8 +4927,11 @@ async fn handle_project_oidc_start(
         .store
         .find_oidc_provider(&provider_id)
         .await?
-        .filter(|p| p.owner_id.as_deref() == Some(project_id.as_str()))
-        .ok_or_else(|| AuthError::NotFound("Project OIDC provider not found.".to_string()))?;
+        .filter(|p| p.owner_id.as_deref() == Some(project_id.as_str()) && p.is_enabled);
+    let Some(provider) = provider else {
+        return gone_provider(&state, &query, "OIDC Config not found");
+    };
+    assert_oidc_provider_startable(&provider)?;
     let cb = format!(
         "{}/oidc-callback/{project_id}/{provider_id}",
         state.config.identity_address()
@@ -4346,36 +4939,59 @@ async fn handle_project_oidc_start(
     start_oidc_redirect(&state, OidcScope::Project, &provider, &cb, &query).await
 }
 
+/// `GET /oidc-callback/{projectId}/{projectOidcId}` (`OIDC.ts`).
 async fn handle_project_oidc_callback(
     State(state): State<Arc<IdentityAppState>>,
     Path((project_id, provider_id)): Path<(String, String)>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, AuthError> {
+    let scope = OidcScope::Project;
+    let stored = read_oidc_login_session(&state, scope, &provider_id, &headers)?;
+    let signed_in =
+        sign_in_with_project_oidc(&state, &project_id, &provider_id, &headers, &query, &stored)
+            .await;
+    Ok(forgetting(
+        signed_in,
+        &[login_session_removal(&state, scope, &provider_id)],
+    ))
+}
+
+/// The rest of a project's OIDC callback, its login session read.
+async fn sign_in_with_project_oidc(
+    state: &IdentityAppState,
+    project_id: &str,
+    provider_id: &str,
+    headers: &HeaderMap,
+    query: &HashMap<String, String>,
+    stored: &OidcStateCookiePayload,
+) -> Result<Response, AuthError> {
+    let scope = OidcScope::Project;
     let provider = state
         .store
-        .find_oidc_provider(&provider_id)
+        .find_oidc_provider(provider_id)
         .await?
-        .filter(|p| p.owner_id.as_deref() == Some(project_id.as_str()) && p.is_enabled)
-        .ok_or_else(|| AuthError::NotFound("Project OIDC provider not found.".to_string()))?;
+        .filter(|p| p.owner_id.as_deref() == Some(project_id) && p.is_enabled)
+        .ok_or_else(|| AuthError::BadData(scope.provider_not_found_message().to_string()))?;
     let cb = format!(
         "{}/oidc-callback/{project_id}/{provider_id}",
         state.config.identity_address()
     );
-    let (outcome, stored) =
-        finish_oidc_callback_common(&state, OidcScope::Project, &provider, &cb, &headers, &query)
-            .await?;
+    let outcome = exchange_oidc_code(state, scope, &provider, &cb, query, stored).await?;
+    if let Some(refused) = refuse_unverified_address(&outcome, stored.is_mobile) {
+        return refused;
+    }
     complete_project_sso_login(
-        &state,
-        &project_id,
-        &provider_id,
+        state,
+        project_id,
+        provider_id,
         "oidc",
         "ProjectOIDC",
         &provider.default_team_ids,
         &outcome.email,
         outcome.name.as_deref(),
         None,
-        &headers,
+        headers,
         None,
         stored.is_mobile.then_some(stored.mobile_flow_id.as_deref()),
         None,
@@ -4383,26 +4999,17 @@ async fn handle_project_oidc_callback(
     .await
 }
 
+/// The enabled global OIDC providers a sign-in page offers
+/// (`GET /global-oidc/service-provider-login`).
 async fn handle_global_oidc_sp_login(
     State(state): State<Arc<IdentityAppState>>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, AuthError> {
-    let provider_id = CredentialGuard::assert_present(
-        query.get("globalOidcId").map(String::as_str),
-        "Global OIDC ID",
-        None,
-    )?;
-    let provider = state
-        .store
-        .find_oidc_provider(provider_id)
-        .await?
-        .filter(|p| p.owner_id.is_none())
-        .ok_or_else(|| AuthError::NotFound("Global OIDC provider not found.".to_string()))?;
-    let cb = format!(
-        "{}/global-oidc-callback/{provider_id}",
-        state.config.identity_address()
-    );
-    start_oidc_redirect(&state, OidcScope::Global, &provider, &cb, &query).await
+    let providers = state.store.list_global_oidc_providers().await?;
+    let listed = providers
+        .iter()
+        .map(|p| (p.id.as_str(), p.name.as_str(), p.description.as_str()));
+    Ok(global_provider_list(&query, listed))
 }
 
 async fn handle_global_oidc_start(
@@ -4414,8 +5021,11 @@ async fn handle_global_oidc_start(
         .store
         .find_oidc_provider(&provider_id)
         .await?
-        .filter(|p| p.owner_id.is_none())
-        .ok_or_else(|| AuthError::NotFound("Global OIDC provider not found.".to_string()))?;
+        .filter(|p| p.owner_id.is_none() && p.is_enabled);
+    let Some(provider) = provider else {
+        return gone_provider(&state, &query, "Global OIDC Config not found");
+    };
+    assert_oidc_provider_startable(&provider)?;
     let cb = format!(
         "{}/global-oidc-callback/{provider_id}",
         state.config.identity_address()
@@ -4423,36 +5033,123 @@ async fn handle_global_oidc_start(
     start_oidc_redirect(&state, OidcScope::Global, &provider, &cb, &query).await
 }
 
+/// `GET /global-oidc-callback/{globalOidcId}` (`GlobalOIDC.ts`). A sign-in
+/// the mobile app started is sent back to the app, whatever stops it before
+/// anyone is signed in.
 async fn handle_global_oidc_callback(
     State(state): State<Arc<IdentityAppState>>,
     Path(provider_id): Path<String>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, AuthError> {
+    let scope = OidcScope::Global;
+    let cookies = request_cookies(&headers);
+    let intent = cookies.get(&MobileSsoHandOff::intent_cookie_name(&provider_id));
+    let is_mobile = is_mobile_sso_request(&query, &Value::Null, intent.map(String::as_str));
+    let stored = match read_oidc_login_session(&state, scope, &provider_id, &headers) {
+        Ok(stored) => stored,
+        Err(refusal) => {
+            let for_the_app = if cookies.contains_key(&scope.state_cookie_name(&provider_id)) {
+                ("login_session_invalid", LOGIN_SESSION_INVALID_FOR_THE_APP)
+            } else {
+                ("login_session_expired", LOGIN_SESSION_EXPIRED_FOR_THE_APP)
+            };
+            return send_back_to_app_or(is_mobile, for_the_app, refusal);
+        }
+    };
+    let is_mobile = is_mobile || stored.is_mobile;
+    let signed_in =
+        sign_in_with_global_oidc(&state, &provider_id, &headers, &query, &stored, is_mobile).await;
+    // The intent has been read: a later sign-in through the provider in
+    // this browser on the web is not sent to the app.
+    let intent_removal = BuiltCookie::removal(
+        MobileSsoHandOff::intent_cookie_name(&provider_id),
+        "/",
+        state.config.protocol,
+        false,
+    );
+    let session_removal = login_session_removal(&state, scope, &provider_id);
+    Ok(forgetting(signed_in, &[session_removal, intent_removal]))
+}
+
+/// What the mobile app is told when a global OIDC sign-in it started has
+/// no login session...
+const LOGIN_SESSION_EXPIRED_FOR_THE_APP: &str =
+    "Your sign-in session expired. Please try signing in again.";
+/// ...or one this server cannot read...
+const LOGIN_SESSION_INVALID_FOR_THE_APP: &str =
+    "Your sign-in session is no longer valid. Please try signing in again.";
+/// ...the provider declined it, saying nothing of why...
+const DECLINED_FOR_THE_APP: &str = "Your identity provider declined the sign-in request.";
+/// ...the provider lacks what it needs...
+const PROVIDER_INCOMPLETE_FOR_THE_APP: &str =
+    "This SSO provider is not fully configured. Please contact your administrator.";
+/// ...or the exchange with it failed.
+const EXCHANGE_FAILED_FOR_THE_APP: &str =
+    "We could not complete the exchange with your identity provider. Please try again.";
+
+/// The rest of a global OIDC callback, its login session read.
+async fn sign_in_with_global_oidc(
+    state: &IdentityAppState,
+    provider_id: &str,
+    headers: &HeaderMap,
+    query: &HashMap<String, String>,
+    stored: &OidcStateCookiePayload,
+    is_mobile: bool,
+) -> Result<Response, AuthError> {
+    let scope = OidcScope::Global;
+    // The provider declined the sign-in: the person is told, in its words
+    // where it gave some.
+    if let Some(error) = query.get("error").filter(|error| !error.is_empty()) {
+        let description = query
+            .get("error_description")
+            .filter(|said| !said.is_empty());
+        if is_mobile {
+            let said = description.map_or(DECLINED_FOR_THE_APP, String::as_str);
+            return found(&MobileSsoHandOff::build_error_url(error, Some(said)));
+        }
+        let declined = "Your identity provider declined the sign-in request. Please try again or contact your administrator.";
+        let said = description.map_or(declined, String::as_str);
+        return Ok(message_page::response("Sign in was declined.", said));
+    }
     let provider = state
         .store
-        .find_oidc_provider(&provider_id)
+        .find_oidc_provider(provider_id)
         .await?
-        .filter(|p| p.owner_id.is_none() && p.is_enabled)
-        .ok_or_else(|| AuthError::NotFound("Global OIDC provider not found.".to_string()))?;
+        .filter(|p| p.owner_id.is_none() && p.is_enabled);
+    let Some(provider) = provider else {
+        let for_the_app = ("provider_unavailable", PROVIDER_UNAVAILABLE_FOR_THE_APP);
+        return refuse_sign_in(is_mobile, for_the_app, scope.provider_not_found_message());
+    };
+    if !is_oidc_provider_complete(&provider) {
+        let for_the_app = ("provider_misconfigured", PROVIDER_INCOMPLETE_FOR_THE_APP);
+        return refuse_sign_in(is_mobile, for_the_app, scope.provider_incomplete_message());
+    }
     let cb = format!(
         "{}/global-oidc-callback/{provider_id}",
         state.config.identity_address()
     );
-    let (outcome, stored) =
-        finish_oidc_callback_common(&state, OidcScope::Global, &provider, &cb, &headers, &query)
-            .await?;
+    let outcome = match exchange_oidc_code(state, scope, &provider, &cb, query, stored).await {
+        Ok(outcome) => outcome,
+        Err(refusal) => {
+            let for_the_app = ("token_exchange_failed", EXCHANGE_FAILED_FOR_THE_APP);
+            return send_back_to_app_or(is_mobile, for_the_app, refusal);
+        }
+    };
+    if let Some(refused) = refuse_unverified_address(&outcome, is_mobile) {
+        return refused;
+    }
     complete_global_sso_login(
-        &state,
-        &provider_id,
+        state,
+        provider_id,
         "GlobalOIDC",
         provider.disable_sign_up_with_sso,
         &provider.global_attachments,
         &outcome.email,
         outcome.name.as_deref(),
-        &headers,
+        headers,
         None,
-        stored.is_mobile.then_some(stored.mobile_flow_id.as_deref()),
+        is_mobile.then_some(stored.mobile_flow_id.as_deref()),
         None,
     )
     .await
@@ -4467,8 +5164,9 @@ async fn handle_status_page_oidc_start(
         .store
         .find_oidc_provider(&provider_id)
         .await?
-        .filter(|p| p.owner_id.as_deref() == Some(status_page_id.as_str()))
-        .ok_or_else(|| AuthError::NotFound("StatusPage OIDC provider not found.".to_string()))?;
+        .filter(|p| p.owner_id.as_deref() == Some(status_page_id.as_str()) && p.is_enabled)
+        .ok_or_else(|| AuthError::BadData("OIDC Config not found".to_string()))?;
+    assert_oidc_provider_startable(&provider)?;
     let cb = format!(
         "{}/status-page-oidc-callback/{status_page_id}/{provider_id}",
         state.config.identity_address()
@@ -4476,62 +5174,53 @@ async fn handle_status_page_oidc_start(
     start_oidc_redirect(&state, OidcScope::StatusPage, &provider, &cb, &query).await
 }
 
+/// `GET /status-page-oidc-callback/{statusPageId}/{statusPageOidcId}`
+/// (`StatusPageOIDC.ts`).
 async fn handle_status_page_oidc_callback(
     State(state): State<Arc<IdentityAppState>>,
     Path((status_page_id, provider_id)): Path<(String, String)>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, AuthError> {
-    let provider = state
-        .store
-        .find_oidc_provider(&provider_id)
-        .await?
-        .filter(|p| p.owner_id.as_deref() == Some(status_page_id.as_str()) && p.is_enabled)
-        .ok_or_else(|| AuthError::NotFound("StatusPage OIDC provider not found.".to_string()))?;
+    let (scope, kind) = (OidcScope::StatusPage, PrivateResourceKind::StatusPage);
+    let stored = read_oidc_login_session(&state, scope, &provider_id, &headers)?;
     let cb = format!(
         "{}/status-page-oidc-callback/{status_page_id}/{provider_id}",
         state.config.identity_address()
     );
-    let (outcome, _) = finish_oidc_callback_common(
-        &state,
-        OidcScope::StatusPage,
-        &provider,
-        &cb,
-        &headers,
-        &query,
-    )
-    .await?;
-    issue_private_sso_login_code_redirect(
-        &state,
-        PrivateResourceKind::StatusPage,
-        &status_page_id,
-        &outcome.email,
-    )
-    .await
+    let ids = (status_page_id.as_str(), provider_id.as_str());
+    let signed_in = sign_in_with_private_oidc(&state, scope, kind, ids, &cb, &query, &stored).await;
+    Ok(forgetting(
+        signed_in,
+        &[login_session_removal(&state, scope, &provider_id)],
+    ))
+}
+
+/// The rest of a status page's, dashboard's or form's OIDC callback, its
+/// login session read: the provider of `resource_id` found, the code
+/// exchanged, and the person signed in to the resource.
+async fn sign_in_with_private_oidc(
+    state: &IdentityAppState,
+    scope: OidcScope,
+    kind: PrivateResourceKind,
+    (resource_id, provider_id): (&str, &str),
+    redirect_uri: &str,
+    query: &HashMap<String, String>,
+    stored: &OidcStateCookiePayload,
+) -> Result<Response, AuthError> {
+    let provider = state
+        .store
+        .find_oidc_provider(provider_id)
+        .await?
+        .filter(|p| p.owner_id.as_deref() == Some(resource_id) && p.is_enabled)
+        .ok_or_else(|| AuthError::BadData(scope.provider_not_found_message().to_string()))?;
+    let outcome = exchange_oidc_code(state, scope, &provider, redirect_uri, query, stored).await?;
+    issue_private_sso_login_code_redirect(state, kind, resource_id, &outcome.email).await
 }
 
 async fn handle_dashboard_oidc_start(
     State(state): State<Arc<IdentityAppState>>,
     Path((dashboard_id, provider_id)): Path<(String, String)>,
-    Query(query): Query<HashMap<String, String>>,
-) -> Result<Response, AuthError> {
-    let provider = state
-        .store
-        .find_oidc_provider(&provider_id)
-        .await?
-        .filter(|p| p.owner_id.as_deref() == Some(dashboard_id.as_str()))
-        .ok_or_else(|| AuthError::NotFound("Dashboard OIDC provider not found.".to_string()))?;
-    let cb = format!(
-        "{}/dashboard-oidc-callback/{dashboard_id}/{provider_id}",
-        state.config.identity_address()
-    );
-    start_oidc_redirect(&state, OidcScope::Dashboard, &provider, &cb, &query).await
-}
-
-async fn handle_dashboard_oidc_callback(
-    State(state): State<Arc<IdentityAppState>>,
-    Path((dashboard_id, provider_id)): Path<(String, String)>,
-    headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, AuthError> {
     let provider = state
@@ -4544,46 +5233,34 @@ async fn handle_dashboard_oidc_callback(
         "{}/dashboard-oidc-callback/{dashboard_id}/{provider_id}",
         state.config.identity_address()
     );
-    let (outcome, _) = finish_oidc_callback_common(
-        &state,
-        OidcScope::Dashboard,
-        &provider,
-        &cb,
-        &headers,
-        &query,
-    )
-    .await?;
-    issue_private_sso_login_code_redirect(
-        &state,
-        PrivateResourceKind::Dashboard,
-        &dashboard_id,
-        &outcome.email,
-    )
-    .await
+    start_oidc_redirect(&state, OidcScope::Dashboard, &provider, &cb, &query).await
+}
+
+/// `GET /dashboard-oidc-callback/{dashboardId}/{dashboardOidcId}`
+/// (`DashboardOIDC.ts`).
+async fn handle_dashboard_oidc_callback(
+    State(state): State<Arc<IdentityAppState>>,
+    Path((dashboard_id, provider_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Response, AuthError> {
+    let (scope, kind) = (OidcScope::Dashboard, PrivateResourceKind::Dashboard);
+    let stored = read_oidc_login_session(&state, scope, &provider_id, &headers)?;
+    let cb = format!(
+        "{}/dashboard-oidc-callback/{dashboard_id}/{provider_id}",
+        state.config.identity_address()
+    );
+    let ids = (dashboard_id.as_str(), provider_id.as_str());
+    let signed_in = sign_in_with_private_oidc(&state, scope, kind, ids, &cb, &query, &stored).await;
+    Ok(forgetting(
+        signed_in,
+        &[login_session_removal(&state, scope, &provider_id)],
+    ))
 }
 
 async fn handle_form_oidc_start(
     State(state): State<Arc<IdentityAppState>>,
     Path((form_id, provider_id)): Path<(String, String)>,
-    Query(query): Query<HashMap<String, String>>,
-) -> Result<Response, AuthError> {
-    let provider = state
-        .store
-        .find_oidc_provider(&provider_id)
-        .await?
-        .filter(|p| p.owner_id.as_deref() == Some(form_id.as_str()))
-        .ok_or_else(|| AuthError::NotFound("Form OIDC provider not found.".to_string()))?;
-    let cb = format!(
-        "{}/form-oidc-callback/{form_id}/{provider_id}",
-        state.config.identity_address()
-    );
-    start_oidc_redirect(&state, OidcScope::Form, &provider, &cb, &query).await
-}
-
-async fn handle_form_oidc_callback(
-    State(state): State<Arc<IdentityAppState>>,
-    Path((form_id, provider_id)): Path<(String, String)>,
-    headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, AuthError> {
     let provider = state
@@ -4596,16 +5273,28 @@ async fn handle_form_oidc_callback(
         "{}/form-oidc-callback/{form_id}/{provider_id}",
         state.config.identity_address()
     );
-    let (outcome, _) =
-        finish_oidc_callback_common(&state, OidcScope::Form, &provider, &cb, &headers, &query)
-            .await?;
-    issue_private_sso_login_code_redirect(
-        &state,
-        PrivateResourceKind::Form,
-        &form_id,
-        &outcome.email,
-    )
-    .await
+    start_oidc_redirect(&state, OidcScope::Form, &provider, &cb, &query).await
+}
+
+/// `GET /form-oidc-callback/{formId}/{formOidcId}` (`FormOIDC.ts`).
+async fn handle_form_oidc_callback(
+    State(state): State<Arc<IdentityAppState>>,
+    Path((form_id, provider_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Response, AuthError> {
+    let (scope, kind) = (OidcScope::Form, PrivateResourceKind::Form);
+    let stored = read_oidc_login_session(&state, scope, &provider_id, &headers)?;
+    let cb = format!(
+        "{}/form-oidc-callback/{form_id}/{provider_id}",
+        state.config.identity_address()
+    );
+    let ids = (form_id.as_str(), provider_id.as_str());
+    let signed_in = sign_in_with_private_oidc(&state, scope, kind, ids, &cb, &query, &stored).await;
+    Ok(forgetting(
+        signed_in,
+        &[login_session_removal(&state, scope, &provider_id)],
+    ))
 }
 
 // ============================================================================
@@ -4824,10 +5513,9 @@ async fn complete_project_sso_login(
         sso_lifetime,
         state.config.protocol,
     ));
-    Ok(redirect_with_cookies(
-        &format!("/dashboard/{project_id}"),
-        &cookies,
-    ))
+    // The project's dashboard, at the server's address.
+    let dashboard = format!("{}/dashboard/{project_id}", state.config.server_address());
+    redirect_with_cookies(&dashboard, &cookies)
 }
 
 /// The refusal of a project SSO sign-in whose person the provider bound to
@@ -4978,7 +5666,9 @@ async fn complete_global_sso_login(
         sso_lifetime,
         state.config.protocol,
     ));
-    Ok(redirect_with_cookies("/dashboard", &cookies))
+    // A global sign-in spans projects: the dashboard, at the server's address.
+    let dashboard = format!("{}/dashboard", state.config.server_address());
+    redirect_with_cookies(&dashboard, &cookies)
 }
 
 async fn maybe_complete_mobile_sso(
@@ -5014,12 +5704,12 @@ async fn maybe_complete_mobile_sso(
             MOBILE_SSO_HAND_OFF_EXPIRED_ERROR,
             Some(MOBILE_SSO_HAND_OFF_EXPIRED_MESSAGE),
         );
-        return Ok(Some(Redirect::to(&err_url).into_response()));
+        return found(&err_url).map(Some);
     };
     let (_code, callback_url) =
         MobileSsoHandOff::create_authorization_code(state.challenges.as_ref(), &req, &sign_in)
             .await?;
-    Ok(Some(Redirect::to(&callback_url).into_response()))
+    found(&callback_url).map(Some)
 }
 
 // ============================================================================
@@ -5076,7 +5766,10 @@ async fn issue_private_sso_login_code_redirect(
     } else {
         "?"
     };
-    Ok(Redirect::to(&format!("{}{sep}loginCode={code}", res.public_url)).into_response())
+    let mut redirect = found(&format!("{}{sep}loginCode={code}", res.public_url))?;
+    // The address carries a sign-in: nothing on the way keeps it.
+    message_page::set_no_cache_headers(&mut redirect);
+    Ok(redirect)
 }
 
 /// The text `data[key]` holds, as `kind`'s Node routes read it: a status

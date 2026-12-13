@@ -29,8 +29,8 @@ use uuid::Uuid;
 
 pub type Fallible<T> = Result<T, Box<dyn std::error::Error>>;
 
-const DISCOVERY: &str = "https://idp.example.com/.well-known/openid-configuration";
-const TOKEN: &str = "https://idp.example.com/token";
+pub const DISCOVERY: &str = "https://idp.example.com/.well-known/openid-configuration";
+pub const TOKEN: &str = "https://idp.example.com/token";
 pub const GOOGLE_TOKEN: &str = "https://oauth2.googleapis.com/token";
 pub const GOOGLE_KEYS: &str = "https://www.googleapis.com/oauth2/v3/certs";
 pub const MICROSOFT_TOKEN: &str = "https://login.microsoftonline.com/common/oauth2/v2.0/token";
@@ -80,12 +80,12 @@ fn token(
 }
 
 /// An OIDC provider whose keys sign with ES256, as the one at `DISCOVERY`.
-struct Es256 {
+pub struct Es256 {
     key: EcdsaKeyPair,
 }
 
 impl Es256 {
-    fn new(provider: &Provider) -> Fallible<Self> {
+    pub fn new(provider: &Provider) -> Fallible<Self> {
         let pkcs8 =
             EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &SystemRandom::new())?;
         let key = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref())?;
@@ -117,7 +117,7 @@ impl Es256 {
         Ok(Self { key })
     }
 
-    fn sign(&self, claims: &Value) -> Fallible<String> {
+    pub fn sign(&self, claims: &Value) -> Fallible<String> {
         let header = json!({"alg": "ES256", "typ": "JWT", "kid": "k1"});
         token(&header, claims, |input| {
             let signature = self.key.sign(&SystemRandom::new(), input)?;
@@ -186,7 +186,7 @@ pub async fn start(app: &App, uri: &str) -> Fallible<Started> {
         .uri(uri)
         .body(Body::empty())?;
     let (status, headers, _) = app.send(request).await?;
-    assert_eq!(status, StatusCode::SEE_OTHER, "{uri}");
+    assert_eq!(status, StatusCode::FOUND, "{uri}");
     let cookie = headers
         .get_all(header::SET_COOKIE)
         .iter()
@@ -308,7 +308,7 @@ async fn a_token_names_the_issuer_its_provider_was_configured_with() -> TestResu
     let provider = project_provider("https://idp.example.com");
     app.store.seed_oidc_provider(provider.clone());
     let (status, _) = project_sign_in(&app, &idp, &es256, &provider).await?;
-    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(status, StatusCode::FOUND);
     Ok(())
 }
 
@@ -345,7 +345,7 @@ async fn a_provider_set_up_only_in_part_signs_nobody_in() -> TestResult {
     let provider = project_provider("https://idp.example.com");
     app.store.seed_oidc_provider(provider.clone());
     let (status, _) = project_sign_in(&app, &idp, &es256, &provider).await?;
-    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(status, StatusCode::FOUND);
     Ok(())
 }
 
@@ -523,7 +523,7 @@ async fn google_and_microsoft_take_rs256_tokens_by_the_key_they_name() -> TestRe
                 assert_eq!((status, page), (StatusCode::OK, shown));
                 assert!(logs.text().contains(refusal), "{}", logs.text());
             }
-            None => assert_eq!(status, StatusCode::SEE_OTHER, "{name}: {page}"),
+            None => assert_eq!(status, StatusCode::FOUND, "{name}: {page}"),
         }
     }
     Ok(())

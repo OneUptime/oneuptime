@@ -57,13 +57,102 @@ async fn stored_link(
     Ok((token, signature))
 }
 
+/// What a confirmation page shows, read back from its HTML as the view's
+/// variables (`SsoSignInConfirmation.ejs`): its title and message, its
+/// form's action, fields and button, and its link.
+fn page_vars(html: &[u8]) -> Result<Value, Box<dyn std::error::Error>> {
+    let html = std::str::from_utf8(html)?;
+    let unescape = |text: &str| {
+        text.replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&#34;", "\"")
+            .replace("&#39;", "'")
+            .replace("&amp;", "&")
+    };
+    // What follows `marker`, between `start` and `end`.
+    let read = |marker: &str, start: &str, end: &str| -> Option<String> {
+        let after = &html[html.find(marker)? + marker.len()..];
+        let from = after.find(start)? + start.len();
+        let to = after[from..].find(end)? + from;
+        Some(unescape(after[from..to].trim()))
+    };
+    let mut vars = Map::new();
+    for (name, marker, start, end) in [
+        (
+            "title",
+            "data-testid=\"sso-confirmation-title\"",
+            ">",
+            "</h2>",
+        ),
+        (
+            "message",
+            "data-testid=\"sso-confirmation-message\"",
+            ">",
+            "</p>",
+        ),
+        ("formAction", "<form method=\"POST\"", "action=\"", "\""),
+        ("token", "name=\"token\"", "value=\"", "\""),
+        ("signature", "name=\"signature\"", "value=\"", "\""),
+        ("account", "name=\"account\"", "value=\"", "\""),
+        (
+            "buttonText",
+            "data-testid=\"sso-confirmation-submit\"",
+            "\">",
+            "</button>",
+        ),
+        ("linkUrl", "<a href=\"", "", "\""),
+        (
+            "linkText",
+            "data-testid=\"sso-confirmation-link\"",
+            "\">",
+            "</a>",
+        ),
+    ] {
+        if let Some(value) = read(marker, start, end) {
+            vars.insert(name.to_string(), Value::String(value));
+        }
+    }
+    Ok(Value::Object(vars))
+}
+
+/// The page `request` is answered, as Node renders it: `200`, as HTML.
+async fn page(
+    app: &App,
+    request: Request<Body>,
+) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
+    let (status, headers, html) = app.send(request).await?;
+    let content_type = headers.get(header::CONTENT_TYPE).ok_or("no Content-Type")?;
+    assert_eq!(content_type, "text/html; charset=utf-8");
+    Ok((status, page_vars(&html)?))
+}
+
+/// The page a link to `uri` opens.
+async fn open_page(
+    app: &App,
+    uri: &str,
+) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
+    page(
+        app,
+        Request::builder()
+            .method(Method::GET)
+            .uri(uri)
+            .body(Body::empty())?,
+    )
+    .await
+}
+
 async fn confirm_page(
     app: &App,
     kind: &str,
     provider: &str,
     body: Value,
 ) -> Result<Value, Box<dyn std::error::Error>> {
-    let (status, _, page) = app.post(&confirm_uri(kind, provider), body).await?;
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri(confirm_uri(kind, provider))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(serde_json::to_vec(&body)?))?;
+    let (status, page) = page(app, request).await?;
     assert_eq!(status, StatusCode::OK);
     Ok(page)
 }
@@ -143,12 +232,14 @@ async fn a_cloud_sign_in_mails_the_link_and_never_answers_it() -> TestResult {
     assert!(!format!("{mail:?}").contains(&token));
 
     // The page the link opens asks to confirm, and spends nothing.
-    let (status, page) = app
-        .get(&format!(
+    let (status, page) = open_page(
+        &app,
+        &format!(
             "{}?token={token}&signature={signature}",
             confirm_uri("saml", PROVIDER)
-        ))
-        .await?;
+        ),
+    )
+    .await?;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(page["title"], "Confirm single sign-on.");
     assert_eq!(page["token"], token.as_str());
@@ -175,7 +266,7 @@ async fn a_cloud_sign_in_mails_the_link_and_never_answers_it() -> TestResult {
 
     // And the provider now signs Ada in.
     let (status, _, _) = app.saml_sign_in(&idp, "ada@example.com").await?;
-    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(status, StatusCode::FOUND);
     Ok(())
 }
 
@@ -280,12 +371,14 @@ async fn an_accounts_link_is_checked_as_node_checks_it() -> TestResult {
             invalid
         );
     }
-    let (status, page) = app
-        .get(&format!(
+    let (status, page) = open_page(
+        &app,
+        &format!(
             "{}?token={token}&signature=00",
             confirm_uri("saml", PROVIDER)
-        ))
-        .await?;
+        ),
+    )
+    .await?;
     assert_eq!(
         (status, page["title"].as_str()),
         (StatusCode::OK, Some(invalid))
@@ -444,12 +537,11 @@ async fn an_address_with_no_account_confirms_with_a_signed_claim() -> TestResult
         .ok_or("link")?;
     let account = query_value(&link, "account")?;
 
-    let (status, page) = app
-        .get(&format!(
-            "{}?account={account}",
-            confirm_uri("saml", PROVIDER)
-        ))
-        .await?;
+    let (status, page) = open_page(
+        &app,
+        &format!("{}?account={account}", confirm_uri("saml", PROVIDER)),
+    )
+    .await?;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(page["title"], "Confirm single sign-on.");
     assert_eq!(page["account"], account.as_str());
@@ -479,7 +571,7 @@ async fn an_address_with_no_account_confirms_with_a_signed_claim() -> TestResult
         (account.as_str(), "ldap", PROVIDER, invalid),
     ] {
         let uri = format!("{}?account={claim}", confirm_uri(kind, path_provider));
-        assert_eq!(app.get(&uri).await?.1["title"], title);
+        assert_eq!(open_page(&app, &uri).await?.1["title"], title);
         let body = json!({ "account": claim });
         assert_eq!(
             confirm_page(&app, kind, path_provider, body).await?["title"],
@@ -608,7 +700,7 @@ async fn a_posted_form_is_read_as_express_reads_it() -> TestResult {
         stored_link(&app, "ada@example.com", "saml", PROVIDER, in_an_hour).await?;
     let (token, signature) = (token.as_str(), signature.as_str());
     let uri = confirm_uri("saml", PROVIDER);
-    let page_of = |bytes: Vec<u8>| serde_json::from_slice::<Value>(&bytes);
+    let page_of = |bytes: Vec<u8>| page_vars(&bytes);
 
     for fields in [
         vec![("token", token), ("token", token), ("signature", signature)],
@@ -640,7 +732,7 @@ async fn a_posted_form_is_read_as_express_reads_it() -> TestResult {
         .body(Body::from("{\"token\":"))?;
     let (status, _, refusal) = app.send(broken).await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    let refusal = page_of(refusal)?;
+    let refusal: Value = serde_json::from_slice(&refusal)?;
     let message = refusal["message"].as_str().unwrap_or_default();
     assert!(message.starts_with("Invalid JSON body: "), "{message}");
 
@@ -651,8 +743,69 @@ async fn a_posted_form_is_read_as_express_reads_it() -> TestResult {
     Ok(())
 }
 
+/// The page a link opens is Node's view, as HTML: it names the project
+/// whose single sign-on it confirms - "your organization" when the project
+/// has no name or is not there - escaped as EJS escapes it, and carries the
+/// link back in its form.
+async fn a_links_page_is_nodes_html_and_names_the_project() -> TestResult {
+    let app = App::new()?;
+    let idp = Idp::new()?;
+    app.seed_project_saml(&idp, 10);
+    app.store
+        .upsert_user(user("ada@example.com", "Ada-Password-1")?)
+        .await?;
+    let in_an_hour = Utc::now() + Duration::hours(1);
+    let (token, signature) =
+        stored_link(&app, "ada@example.com", "saml", PROVIDER, in_an_hour).await?;
+    let uri = format!(
+        "{}?token={token}&signature={signature}",
+        confirm_uri("saml", PROVIDER)
+    );
+    let asks = |name: &str| {
+        format!("Allow the single sign-on of the OneUptime project \"{name}\" to sign you in to your OneUptime account? You only need to do this once for this project. If you did not just try to sign in through it, close this page.")
+    };
+    for (name, named) in [("", "your organization"), ("Acme <\"&'>", "Acme <\"&'>")] {
+        app.store.name_project(PROJECT, name);
+        let (status, page) = open_page(&app, &uri).await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(page["message"], asks(named), "{name}");
+    }
+    let request = Request::builder().uri(&uri).body(Body::empty())?;
+    let (_, _, html) = app.send(request).await?;
+    let html = String::from_utf8(html)?;
+    let action = format!("/identity/sso-sign-in-confirmation/saml/{PROJECT}/{PROVIDER}");
+    for shown in [
+        "<title> Confirm single sign-on. </title>".to_string(),
+        "project &#34;Acme &lt;&#34;&amp;&#39;&gt;&#34; to sign you in".to_string(),
+        format!("<form method=\"POST\" action=\"{action}\" class=\"mt-6\">\n"),
+        format!("    <input type=\"hidden\" name=\"token\" value=\"{token}\" />\n"),
+        format!("    <input type=\"hidden\" name=\"signature\" value=\"{signature}\" />\n"),
+        "hover:bg-indigo-700\">\n                                Confirm Sign-In\n".to_string(),
+    ] {
+        assert!(html.contains(&shown), "{shown}");
+    }
+
+    // A new account's page names the project as well.
+    let claim = new_account_claim(&app, "grace@example.com", PROVIDER, Duration::zero())?;
+    let uri = format!("{}?account={claim}", confirm_uri("saml", PROVIDER));
+    let (_, page) = open_page(&app, &uri).await?;
+    let asks_new = "Allow the single sign-on of the OneUptime project \"Acme <\"&'>\" to set up your OneUptime account and sign you in? If you did not just try to sign in through it, close this page.";
+    assert_eq!(page["message"], asks_new);
+    assert_eq!(page["account"], claim.as_str());
+
+    // A project not on the server any more is "your organization".
+    let gone = Uuid::new_v4().to_string();
+    let key = &app.state.config.token_signing_key;
+    let gone_signature = confirmation_signature(key, &token, "saml", &gone, PROVIDER);
+    let uri = format!("{CONFIRM}/saml/{gone}/{PROVIDER}?token={token}&signature={gone_signature}");
+    let (_, page) = open_page(&app, &uri).await?;
+    assert_eq!(page["message"], asks("your organization"));
+    Ok(())
+}
+
 ou_auth::twin_tests!(
     a_cloud_sign_in_mails_the_link_and_never_answers_it,
+    a_links_page_is_nodes_html_and_names_the_project,
     blocked_and_administrator_accounts_get_the_answer_and_no_email,
     one_email_per_account_and_project_in_five_minutes,
     a_failure_while_asking_sends_nothing,

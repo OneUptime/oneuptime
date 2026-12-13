@@ -104,7 +104,7 @@ async fn an_assertion_from_another_issuer_is_refused_in_every_scope() -> TestRes
         trusted.issuer_url = ELSEWHERE.to_string();
         app.store.seed_saml_provider(trusted);
         let (status, _, _) = app.post_form(acs, &[("SAMLResponse", response)]).await?;
-        assert_eq!(status, StatusCode::SEE_OTHER, "{acs}");
+        assert_eq!(status, StatusCode::FOUND, "{acs}");
     }
     Ok(())
 }

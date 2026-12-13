@@ -166,7 +166,7 @@ async fn sign_in(app: &App, idp: &Idp, sp: &SamlServiceProvider) -> TestResult {
     let response = STANDARD.encode(idp.response(sp, MEMBER)?);
     let acs = format!("/api/identity/idp-login/{PROJECT}/{PROVIDER}");
     let answer = post_form(app, &acs, &[("SAMLResponse", &response)]).await?;
-    assert_eq!(answer.0, StatusCode::SEE_OTHER);
+    assert_eq!(answer.0, StatusCode::FOUND);
     Ok(())
 }
 

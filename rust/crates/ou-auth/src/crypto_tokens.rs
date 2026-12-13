@@ -862,24 +862,29 @@ impl JsonWebToken {
         }
     }
 
+    /// The token's times, as `jsonwebtoken`'s `verify` reads them: its `nbf`,
+    /// and its `exp` unless an expired token is taken (`ignoreExpiration`),
+    /// each when the token has one. A time that is not a number refuses the
+    /// token ("invalid nbf value", "invalid exp value"); one that is, fraction
+    /// and all, is compared with the whole seconds of now
+    /// (`Math.floor(Date.now() / 1000)`): the token is refused before its
+    /// `nbf`, and from its `exp` on.
     fn check_time_claims(
         claims: &Map<String, Value>,
         options: DecodeOptions,
     ) -> Result<(), AuthError> {
-        let now_ts = options.now.unwrap_or_else(Utc::now).timestamp();
-        if let Some(nbf) = claims.get("nbf").and_then(Value::as_i64) {
-            if now_ts < nbf {
-                return Err(AuthError::BadData(INVALID_TOKEN_MESSAGE.to_string()));
-            }
+        let refused = || AuthError::BadData(INVALID_TOKEN_MESSAGE.to_string());
+        let now = options.now.unwrap_or_else(Utc::now).timestamp() as f64;
+        let time = |name: &str| match claims.get(name) {
+            None => Ok(None),
+            Some(value) => value.as_f64().map(Some).ok_or_else(refused),
+        };
+        let is_active = time("nbf")?.is_none_or(|nbf| nbf <= now);
+        let is_expired = !options.accept_expired && time("exp")?.is_some_and(|exp| now >= exp);
+        match is_active && !is_expired {
+            true => Ok(()),
+            false => Err(refused()),
         }
-        if !options.accept_expired {
-            if let Some(exp) = claims.get("exp").and_then(Value::as_i64) {
-                if now_ts >= exp {
-                    return Err(AuthError::BadData(INVALID_TOKEN_MESSAGE.to_string()));
-                }
-            }
-        }
-        Ok(())
     }
 }
 

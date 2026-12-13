@@ -45,10 +45,17 @@ pub fn confirmation_subject() -> String {
     format!("Confirm single sign-on for your {PRODUCT_NAME} account")
 }
 
-/// What a project's name reads as when there is none to read: this port's
-/// store keeps no project names, so every page uses Node's fallback
+/// What a project's name reads as when it has none, or is not there
 /// (`getProjectName`).
-const PROJECT_NAME: &str = "your organization";
+const UNNAMED_PROJECT: &str = "your organization";
+
+/// How a confirmation page names `project_id` (`getProjectName`): by its
+/// name, or as [`UNNAMED_PROJECT`].
+pub async fn project_name(state: &IdentityAppState, project_id: &str) -> Result<String, AuthError> {
+    let name = state.store.find_project_name(project_id).await?;
+    let name = name.filter(|name| !name.is_empty());
+    Ok(name.unwrap_or_else(|| UNNAMED_PROJECT.to_string()))
+}
 
 /// Where a confirmation ends (`ProjectSsoConfirmationOutcome`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -555,17 +562,17 @@ pub fn expired_link_page() -> Value {
     })
 }
 
-/// The page asking an account to confirm (the GET route's).
+/// The page asking an account to confirm (the GET route's), naming the
+/// project `project_name`.
 pub fn confirm_account_page(
-    kind: &str,
-    project_id: &str,
-    provider_id: &str,
+    (kind, project_id, provider_id): (&str, &str, &str),
+    project_name: &str,
     token: &str,
     signature: &str,
 ) -> Value {
     json!({
         "title": "Confirm single sign-on.",
-        "message": format!("Allow the single sign-on of the OneUptime project \"{PROJECT_NAME}\" to sign you in to your OneUptime account? You only need to do this once for this project. If you did not just try to sign in through it, close this page."),
+        "message": format!("Allow the single sign-on of the OneUptime project \"{project_name}\" to sign you in to your OneUptime account? You only need to do this once for this project. If you did not just try to sign in through it, close this page."),
         "formAction": confirmation_route(kind, project_id, provider_id),
         "token": token,
         "signature": signature,
@@ -573,16 +580,16 @@ pub fn confirm_account_page(
     })
 }
 
-/// The page asking an address with no account to confirm.
+/// The page asking an address with no account to confirm, naming the
+/// project `project_name`.
 pub fn confirm_new_account_page(
-    kind: &str,
-    project_id: &str,
-    provider_id: &str,
+    (kind, project_id, provider_id): (&str, &str, &str),
+    project_name: &str,
     account: &str,
 ) -> Value {
     json!({
         "title": "Confirm single sign-on.",
-        "message": format!("Allow the single sign-on of the OneUptime project \"{PROJECT_NAME}\" to set up your OneUptime account and sign you in? If you did not just try to sign in through it, close this page."),
+        "message": format!("Allow the single sign-on of the OneUptime project \"{project_name}\" to set up your OneUptime account and sign you in? If you did not just try to sign in through it, close this page."),
         "formAction": confirmation_route(kind, project_id, provider_id),
         PROJECT_SSO_NEW_ACCOUNT_PARAMETER: account,
         "buttonText": "Confirm Sign-In",

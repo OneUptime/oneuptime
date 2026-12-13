@@ -442,7 +442,7 @@ async fn a_sign_up_through_a_provider_is_marked_for_the_dashboard() -> TestResul
         ("ada@example.com", "/dashboard"),
     ] {
         let (status, headers, _) = providers.google_sign_in(email, json!({})).await?;
-        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(status, StatusCode::FOUND);
         let location = headers.get(header::LOCATION).and_then(|v| v.to_str().ok());
         assert_eq!(location, Some(to));
         let cookies = set_cookies(&headers);
@@ -455,7 +455,7 @@ async fn a_sign_up_through_a_provider_is_marked_for_the_dashboard() -> TestResul
     let started = start(app, "/api/identity/microsoft/sign-in").await?;
     providers.microsoft_answers(&started, json!({}))?;
     let (status, headers, _) = finish_on_page(app, MICROSOFT_CALLBACK, &started).await?;
-    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(status, StatusCode::FOUND);
     let location = headers.get(header::LOCATION).and_then(|v| v.to_str().ok());
     assert_eq!(location, Some("/dashboard?signed_up_with=microsoft"));
     Ok(())
