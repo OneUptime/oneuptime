@@ -12,6 +12,7 @@ pub mod confirmation_page;
 pub mod crypto_tokens;
 pub mod first_admin;
 pub mod invitation_sso_sign_in;
+pub mod message_limits;
 pub mod message_page;
 pub mod oidc;
 pub mod passkeys;
@@ -23,13 +24,14 @@ pub mod request_fields;
 pub mod router;
 pub mod saml;
 pub mod session_length;
+pub mod sign_up_attempt;
 pub mod store;
 #[cfg(feature = "testing")]
 pub mod testing;
 pub mod verification_resend;
 pub mod xml_dsig;
 
-use axum::http::StatusCode;
+use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use ou_config::{ConfigWarning, EnvSource};
@@ -200,11 +202,30 @@ pub enum AuthError {
     /// HTTP 503 Service Unavailable (fail-closed store / config outage).
     #[error("{0}")]
     ServiceUnavailable(String),
+    /// A refusal its route throws, answered as Node's error handler answers
+    /// one (`expressErrorHandler`): its words in `error`, and when it says
+    /// when to come back, `Retry-After`
+    /// (`PublicMessageRateLimit.setRetryAfterFor`).
+    #[error("{error}")]
+    Thrown {
+        /// The refusal.
+        error: Box<AuthError>,
+        /// When to come back, in seconds.
+        retry_after_seconds: Option<u64>,
+    },
 }
 
 impl AuthError {
+    /// `error`, thrown by its route ([`AuthError::Thrown`]).
+    pub fn thrown(error: AuthError, retry_after_seconds: Option<u64>) -> Self {
+        Self::Thrown {
+            error: Box::new(error),
+            retry_after_seconds,
+        }
+    }
+
     /// Maps this error to OneUptime's exact `ExceptionCode`.
-    pub const fn exception_code(&self) -> ExceptionCode {
+    pub fn exception_code(&self) -> ExceptionCode {
         match self {
             Self::BadData(_) => ExceptionCode::BadDataException,
             Self::NotAuthenticated(_) => ExceptionCode::NotAuthenticatedException,
@@ -215,6 +236,7 @@ impl AuthError {
             Self::TooManyRequests(_) => ExceptionCode::TooManyRequestsException,
             Self::Internal(_) => ExceptionCode::ServerException,
             Self::ServiceUnavailable(_) => ExceptionCode::ServiceUnavailableException,
+            Self::Thrown { error, .. } => error.exception_code(),
         }
     }
 
@@ -224,12 +246,19 @@ impl AuthError {
             .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
     }
 
-    /// Builds a wire-parity JSON error body using `ou-wire`.
+    /// Builds a wire-parity JSON error body using `ou-wire`: the words in
+    /// `message`, as a route that sends its refusal itself answers it
+    /// (`Response.sendErrorResponse`), or in `error` for one it throws
+    /// ([`AuthError::Thrown`]).
     pub fn to_wire_body(&self) -> Map<String, Value> {
+        let field = match self {
+            Self::Thrown { .. } => ErrorField::Error,
+            _ => ErrorField::Message,
+        };
         let resp = build_error_response(
             self.exception_code(),
             &self.to_string(),
-            ErrorField::Message,
+            field,
             None,
             None,
             None,
@@ -242,25 +271,30 @@ impl AuthError {
     /// sends itself (`Response.sendErrorResponse`) has them in `message`,
     /// as `into_response` answers.
     pub fn into_thrown_response(self) -> Response {
-        let body = build_error_response(
-            self.exception_code(),
-            &self.to_string(),
-            ErrorField::Error,
-            None,
-            None,
-            None,
-        )
-        .body;
-        (self.status_code(), Json(Value::Object(body))).into_response()
+        match self {
+            Self::Thrown { .. } => self.into_response(),
+            error => Self::thrown(error, None).into_response(),
+        }
     }
 }
 
-/// The status and body `to_wire_body` gives. No `Retry-After`: Identity
-/// never says when to try again (Node throws its
-/// `ServiceUnavailableException`s here without `retryAfterSeconds`).
+/// The status and body `to_wire_body` gives. `Retry-After` only for a
+/// thrown refusal that says when to come back: Identity's other refusals
+/// never do (Node throws its `ServiceUnavailableException`s here without
+/// `retryAfterSeconds`).
 impl IntoResponse for AuthError {
     fn into_response(self) -> Response {
-        (self.status_code(), Json(Value::Object(self.to_wire_body()))).into_response()
+        let body = Json(Value::Object(self.to_wire_body()));
+        let mut response = (self.status_code(), body).into_response();
+        if let Self::Thrown {
+            retry_after_seconds: Some(seconds),
+            ..
+        } = self
+        {
+            let seconds = HeaderValue::from(seconds);
+            response.headers_mut().insert(header::RETRY_AFTER, seconds);
+        }
+        response
     }
 }
 
@@ -351,6 +385,14 @@ mod tests {
             let resp = err.into_response();
             assert_eq!(resp.status(), expected_status);
         }
+        // A refusal thrown says it in `error`, and when to come back if it can.
+        let later = AuthError::thrown(AuthError::TooManyRequests("later".to_string()), Some(7));
+        assert_eq!(later.to_string(), "later");
+        assert!(later.to_wire_body().contains_key("error"));
+        let resp = later.into_response();
+        assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+        let retry_after = resp.headers().get(header::RETRY_AFTER);
+        assert_eq!(retry_after, Some(&HeaderValue::from(7_u64)));
 
         let from_crypto: AuthError = ou_crypto::CryptoError::MalformedCiphertext.into();
         assert_eq!(from_crypto.status_code(), StatusCode::BAD_REQUEST);

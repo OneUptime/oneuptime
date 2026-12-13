@@ -14,7 +14,7 @@ use ou_base_api::{
     InMemoryAuthResolver, McpDelegationClaims, ProjectAuthState, UserSessionClaims,
     HEADER_MCP_DELEGATION, HEADER_PROJECT_ID,
 };
-use ou_cache::{CacheBackend, DistributedLock, LocalCacheBackend};
+use ou_cache::{AtomicCacheBackend, CacheBackend, DistributedLock, LocalCacheBackend};
 use ou_config::EnvSource;
 use ou_crypto::{generate_password_salt, hash_password};
 use ou_db_pg::{PlanType, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
@@ -102,7 +102,7 @@ impl Fixture {
     /// `cache`. Its state reads the system clock, not the fixture's.
     pub fn on_server_with<C>(config: CoreDomainConfig, cache: Arc<C>) -> Res<Self>
     where
-        C: CacheBackend + DistributedLock + std::fmt::Debug + 'static,
+        C: CacheBackend + AtomicCacheBackend + DistributedLock + std::fmt::Debug + 'static,
     {
         Self::build(config, |state| {
             let config = state.config.clone();

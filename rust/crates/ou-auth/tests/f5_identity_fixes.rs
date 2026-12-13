@@ -102,9 +102,17 @@ async fn reset_sign_in_link_and_verification_tokens_reach_only_the_inbox() -> Te
         .await?;
     assert_eq!(status, StatusCode::OK);
     // The verification link goes to the inbox alone: the answer is the same
-    // for every address, and carries nothing.
-    let alike = json!({ "_miscData": { "emailVerificationRequired": true } });
-    assert_eq!(body, alike);
+    // for every address, and carries only what asks for the email again.
+    let mut misc = body["_miscData"].clone();
+    let resend_token = misc
+        .as_object_mut()
+        .and_then(|misc| misc.remove("verificationEmailResendToken"));
+    assert!(resend_token.is_some_and(|token| token.as_str().is_some_and(|t| t.starts_with("v2."))));
+    let alike = json!({
+        "emailVerificationRequired": true,
+        "verificationEmailResendAvailableInSeconds": 60,
+    });
+    assert_eq!(misc, alike);
     Ok(())
 }
 

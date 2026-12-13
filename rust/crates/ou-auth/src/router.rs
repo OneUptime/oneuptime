@@ -42,6 +42,7 @@ use crate::crypto_tokens::{
 };
 use crate::first_admin;
 use crate::invitation_sso_sign_in;
+use crate::message_limits::{MessageKind, MessageLimits, MessagePermit};
 use crate::message_page;
 use crate::oidc::{
     build_oidc_authorization_url, build_oidc_state_cookie, complete_oidc_code_exchange,
@@ -88,15 +89,18 @@ use crate::session_length::{
     NoSessionLengths, Renewal, RenewalReport, SessionEndReason, SessionFacts, SessionLengthSource,
     SessionLengths, REPORTS_ACTIVITY_WHILE_IN_USE_FIELD,
 };
+use crate::sign_up_attempt::{self, SignUpAttemptKind};
 use crate::verification_resend::{
-    evaluate, resend_reply, verify_resend_token, ResendDecision,
+    evaluate, fence_retry_after_seconds, generate_sign_up_resend_token, resend_reply,
+    verify_resend_token, verify_sign_up_resend_token, ResendDecision, SignUpResendTokenClaims,
     VERIFICATION_EMAIL_RESEND_COOLDOWN_SECONDS, VERIFICATION_EMAIL_RESEND_FENCE_NAMESPACE,
     VERIFICATION_EMAIL_RESEND_HISTORY_LIMIT, VERIFICATION_EMAIL_RESEND_MAX_LINK_AGE_DAYS,
-    VERIFICATION_EMAIL_RESEND_WINDOW_SECONDS,
+    VERIFICATION_EMAIL_RESEND_TOKEN_EXPIRY_SECONDS, VERIFICATION_EMAIL_RESEND_WINDOW_SECONDS,
 };
 use crate::{AuthConfig, AuthError};
 use axum::extract::rejection::FormRejection;
-use axum::extract::{Path, Query, RawQuery, Request, State};
+use axum::extract::{ConnectInfo, FromRequestParts, Path, Query, RawQuery, Request, State};
+use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri};
 use axum::middleware::{from_fn_with_state, Next};
 use axum::response::{IntoResponse, Response};
@@ -112,6 +116,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 use subtle::ConstantTimeEq;
@@ -150,6 +155,10 @@ pub struct IdentityAppState {
     /// with [`IdentityAppState::with_session_lengths`], as in Node's
     /// Community Edition.
     pub session_length_source: Arc<dyn SessionLengthSource>,
+    /// What the emails the routes send to an address their caller names are
+    /// counted by (Node's `PublicMessageRateLimit`): by default Node's
+    /// limits, counted in this process ([`MessageLimits::default`]).
+    pub message_limits: Arc<MessageLimits>,
 }
 
 impl IdentityAppState {
@@ -171,6 +180,7 @@ impl IdentityAppState {
             after_answer: AfterAnswer::default(),
             attempt_limits: Arc::new(AttemptLimits::default()),
             session_length_source: Arc::new(NoSessionLengths),
+            message_limits: Arc::new(MessageLimits::default()),
         })
     }
 
@@ -183,6 +193,13 @@ impl IdentityAppState {
     /// The same state, counting the credential routes' attempts by `limits`.
     pub fn with_attempt_limits(mut self, limits: AttemptLimits) -> Self {
         self.attempt_limits = Arc::new(limits);
+        self
+    }
+
+    /// The same state, counting the emails the routes send to an address
+    /// their caller names by `limits`.
+    pub fn with_message_limits(mut self, limits: MessageLimits) -> Self {
+        self.message_limits = Arc::new(limits);
         self
     }
 
@@ -229,6 +246,23 @@ pub fn build_identity_router(state: Arc<IdentityAppState>) -> Router {
 }
 
 type IdentityRoute = MethodRouter<Arc<IdentityAppState>>;
+
+/// Who a request's emails are counted for ([`MessageLimits::client_of`]):
+/// its address, as the trusted proxies tell it.
+struct MessageClient(String);
+
+impl FromRequestParts<Arc<IdentityAppState>> for MessageClient {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &Arc<IdentityAppState>,
+    ) -> Result<Self, Self::Rejection> {
+        let peer = parts.extensions.get::<ConnectInfo<SocketAddr>>();
+        let peer = peer.map(|ConnectInfo(address)| address.ip());
+        Ok(Self(state.message_limits.client_of(&parts.headers, peer)))
+    }
+}
 
 /// What every dashboard and form sign-in route refuses before anything else.
 #[derive(Debug, Clone, Copy)]
@@ -857,14 +891,15 @@ async fn issue_user_session(
 
 /// The account a second step proves again: by the sign-in link it carries
 /// again (`magicLinkToken`, spent only once every step has passed), or by
-/// its email and password.
+/// its email and password, for `client`.
 async fn verify_primary_credentials(
     state: &IdentityAppState,
     data: &Value,
+    client: &str,
 ) -> Result<UserRecord, AuthError> {
     match read_magic_link_token(data) {
         Some(token) => link_account_that_may_sign_in(state, &token).await,
-        None => verify_password_credentials(state, data).await,
+        None => verify_password_credentials(state, data, client).await,
     }
 }
 
@@ -964,10 +999,11 @@ fn is_link_live(expires_at: Option<DateTime<Utc>>) -> bool {
 }
 
 /// The account `data`'s email and password prove (what `/login` takes:
-/// never a sign-in link).
+/// never a sign-in link), for `client`.
 async fn verify_password_credentials(
     state: &IdentityAppState,
     data: &Value,
+    client: &str,
 ) -> Result<UserRecord, AuthError> {
     let settings = state.store.get_global_settings().await?;
     let email = request_fields::email(data, "email")?;
@@ -1025,6 +1061,12 @@ async fn verify_password_credentials(
         return Err(AuthError::BadData(SSO_REQUIRED_SIGN_IN_MESSAGE.to_string()));
     }
     if !user.is_email_verified {
+        // The link is the "please verify" email a sign-up sends, so it is
+        // counted with them: an address is sent so many in an hour, from
+        // sign-ups and sign-ins together, however many clients ask.
+        let kind = MessageKind::SignUpEmail;
+        let limits = &state.message_limits;
+        limits.assert_may_send(client, kind, &user.email).await?;
         send_verification_email(state, &user).await?;
         return Err(AuthError::BadData(UNVERIFIED_SIGN_IN_MESSAGE.to_string()));
     }
@@ -1282,9 +1324,10 @@ async fn sign_up_answer(
 async fn handle_login(
     State(state): State<Arc<IdentityAppState>>,
     headers: HeaderMap,
+    MessageClient(client): MessageClient,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
-    let user = verify_password_credentials(&state, payload_data(&body)).await?;
+    let user = verify_password_credentials(&state, payload_data(&body), &client).await?;
     finish_login_response(&state, &user, &headers).await
 }
 
@@ -1310,6 +1353,11 @@ async fn handle_login_with_magic_link(
 /// that does not prove addresses signs a new account in at once, and so
 /// cannot avoid refusing a taken address as taken.
 ///
+/// The answer carries what lets the "check your email" page ask for the
+/// email again without a session: a resend token naming this sign-up's
+/// attempt, never an account (`verificationEmailResendToken`), and how soon
+/// it may (`verificationEmailResendAvailableInSeconds`).
+///
 /// With the test-only seam on ([`AuthConfig::exposes_verification_code_for_e2e`]),
 /// the address is acted on before the answer, and a new address's answer
 /// carries its welcome's token (`emailVerificationToken`).
@@ -1320,6 +1368,7 @@ async fn handle_login_with_magic_link(
 async fn handle_signup(
     State(state): State<Arc<IdentityAppState>>,
     headers: HeaderMap,
+    MessageClient(client): MessageClient,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let settings = state.store.get_global_settings().await?;
@@ -1361,23 +1410,42 @@ async fn handle_signup(
         is_first,
     };
 
+    let limits = &state.message_limits;
     if state.config.is_billing_enabled {
         assert_fits_an_account(data, ColumnRefusal::BeforeAnswer)?;
+        // Every sign-up here emails its address once, whichever email it is,
+        // so it is counted before the answer, alike for every address.
+        let permit = limits.assert_may_send(&client, MessageKind::SignUpEmail, email);
+        let permit = permit.await?;
         let existing = state.store.find_user_by_email(&account.email).await?;
+        let attempt_id = sign_up_attempt::new_attempt_id();
         let welcome_token = Uuid::new_v4().to_string();
-        let mut answer = json!({ "emailVerificationRequired": true });
+        let key = &state.config.token_signing_key;
+        let token = generate_sign_up_resend_token(key, email, &attempt_id, Utc::now());
+        let mut answer = json!({
+            "emailVerificationRequired": true,
+            "verificationEmailResendToken": token,
+            "verificationEmailResendAvailableInSeconds": VERIFICATION_EMAIL_RESEND_COOLDOWN_SECONDS,
+        });
         // The test-only seam: the address is acted on before the answer, so
         // the token is kept before the end-to-end stack follows it.
+        let sign_up = SignUp {
+            account,
+            welcome_token,
+            attempt_id,
+            permit,
+        };
         if state.config.exposes_verification_code_for_e2e {
             let is_new = existing.is_none();
-            act_on_address(&state, &account, existing, &welcome_token).await;
+            let welcome_token = sign_up.welcome_token.clone();
+            act_on_address(&state, sign_up, existing).await;
             if is_new {
                 answer["emailVerificationToken"] = Value::String(welcome_token);
             }
         } else {
             let after_answer = state.after_answer.clone();
             after_answer.run(async move {
-                act_on_address(&state, &account, existing, &welcome_token).await;
+                act_on_address(&state, sign_up, existing).await;
             });
         }
         let answer = json!({ "_miscData": answer });
@@ -1389,13 +1457,35 @@ async fn handle_signup(
             "User with this email already exists.".to_string(),
         ));
     }
-    // `createUserOnSignup`: the first account only with the setup token.
-    if let Some(expected) = expected_token.filter(|_| account.is_first) {
-        first_admin::assert_setup_token(expected, setup_token)?;
-    }
-    assert_fits_an_account(data, ColumnRefusal::AtCreate)?;
-    let user = create_account(&state, &account, true).await?;
+    // A new account's sign-up is counted first, so nothing is made for one
+    // that is refused; one that makes nothing gives the address its count
+    // back.
+    let permit = limits.assert_may_send(&client, MessageKind::SignUpEmail, email);
+    let permit = permit.await?;
+    let made = async {
+        // `createUserOnSignup`: the first account only with the setup token.
+        if let Some(expected) = expected_token.filter(|_| account.is_first) {
+            first_admin::assert_setup_token(expected, setup_token)?;
+        }
+        assert_fits_an_account(data, ColumnRefusal::AtCreate)?;
+        create_account(&state, &account, true).await
+    };
+    let user = given_back_unless_made(&state, permit, made.await).await?;
     sign_up_answer(&state, &user, &headers).await
+}
+
+/// What a sign-up made, when it made it; when it made nothing, nothing goes
+/// to the address, so it gets its count back (`permit.giveBack`). The
+/// client's count stays spent.
+async fn given_back_unless_made<T>(
+    state: &IdentityAppState,
+    permit: MessagePermit,
+    made: Result<T, AuthError>,
+) -> Result<T, AuthError> {
+    if made.is_err() {
+        state.message_limits.give_back(permit).await;
+    }
+    made
 }
 
 /// What a sign-up is refused with while sign-up is turned off
@@ -1515,57 +1605,96 @@ async fn create_account(
 /// - an account nobody has signed up to yet (an invitation's): its link to
 ///   finish setting up.
 ///
+/// Which it was is kept under `attempt_id` once its email is sent
+/// ([`sign_up_attempt::record`]), for the resend token the answer carried.
 /// Whoever signed up has had their answer, so a failure is logged.
-async fn act_on_address(
-    state: &IdentityAppState,
-    account: &NewAccount,
-    existing: Option<UserRecord>,
-    welcome_token: &str,
-) {
-    let acted = email_the_address(state, account, existing, welcome_token).await;
+async fn act_on_address(state: &IdentityAppState, sign_up: SignUp, existing: Option<UserRecord>) {
+    let acted = email_the_address(state, sign_up, existing).await;
     acted.unwrap_or_else(|error| tracing::error!(%error, "A sign-up was not acted on."));
+}
+
+/// What a sign-up that proves its address by email acts on after its
+/// answer (`EmailProvedSignUp.actOnAddress`).
+struct SignUp {
+    /// The account it asks for.
+    account: NewAccount,
+    /// The token of a new account's welcome email.
+    welcome_token: String,
+    /// What its resend token names it by (`SignUpAttempt`).
+    attempt_id: String,
+    /// Its count of emails to the address, given back when none goes.
+    permit: MessagePermit,
 }
 
 async fn email_the_address(
     state: &IdentityAppState,
-    account: &NewAccount,
+    sign_up: SignUp,
     existing: Option<UserRecord>,
-    welcome_token: &str,
 ) -> Result<(), AuthError> {
-    let server = state.config.server_address();
-    let mail = match existing {
+    let SignUp {
+        account,
+        welcome_token,
+        attempt_id,
+        permit,
+    } = sign_up;
+    let (mail, user_id, kind) = match existing {
         None => {
-            let user = create_account(state, account, false).await?;
+            let made = create_account(state, &account, false).await;
+            let user = given_back_unless_made(state, permit, made).await?;
             let token =
-                keep_email_link(state, &user, welcome_token, VERIFY_EMAIL_LINK_EXPIRY_DAYS).await?;
-            AccountMail {
+                keep_email_link(state, &user, &welcome_token, VERIFY_EMAIL_LINK_EXPIRY_DAYS)
+                    .await?;
+            let server = state.config.server_address();
+            let mail = AccountMail {
                 kind: AccountMailKind::SignUpWelcome,
                 to: user.email,
                 subject: format!("Welcome to {PRODUCT_NAME}. Please verify your email."),
                 link: Some(format!("{server}/accounts/verify-email/{token}")),
-            }
+            };
+            (mail, user.id, SignUpAttemptKind::NewAccount)
         }
-        Some(user) if !user.password_hash.is_empty() => AccountMail {
-            kind: AccountMailKind::AccountAlreadyExists,
-            to: user.email,
-            subject: format!("You already have a {PRODUCT_NAME} account"),
-            link: Some(format!("{server}/accounts/login")),
-        },
+        Some(user) if !user.password_hash.is_empty() => {
+            let mail = account_already_exists_mail(state, &user);
+            (mail, user.id, SignUpAttemptKind::ExistingAccount)
+        }
         Some(user) => {
-            let token = mint_email_link(state, &user, REGISTRATION_LINK_EXPIRY_DAYS).await?;
-            let email = encode_uri_component(&user.email);
-            AccountMail {
-                kind: AccountMailKind::CompleteRegistration,
-                to: user.email,
-                subject: format!("Finish setting up your {PRODUCT_NAME} account"),
-                link: Some(format!(
-                    "{server}/accounts/register?email={email}&token={token}"
-                )),
-            }
+            let mail = complete_registration_mail(state, &user).await?;
+            (mail, user.id, SignUpAttemptKind::UnclaimedAccount)
         }
     };
     state.mailer.send(mail).await;
-    Ok(())
+    sign_up_attempt::record(&*state.challenges, &attempt_id, &user_id, kind).await
+}
+
+/// What an account that has signed up is told when somebody signs up with
+/// its address (`AuthenticationEmail.sendAccountAlreadyExistsEmail`).
+fn account_already_exists_mail(state: &IdentityAppState, user: &UserRecord) -> AccountMail {
+    let server = state.config.server_address();
+    AccountMail {
+        kind: AccountMailKind::AccountAlreadyExists,
+        to: user.email.clone(),
+        subject: format!("You already have a {PRODUCT_NAME} account"),
+        link: Some(format!("{server}/accounts/login")),
+    }
+}
+
+/// An account nobody has signed up to yet, sent a new link to finish setting
+/// up (`AuthenticationEmail.sendCompleteRegistrationEmail`).
+async fn complete_registration_mail(
+    state: &IdentityAppState,
+    user: &UserRecord,
+) -> Result<AccountMail, AuthError> {
+    let token = mint_email_link(state, user, REGISTRATION_LINK_EXPIRY_DAYS).await?;
+    let server = state.config.server_address();
+    let email = encode_uri_component(&user.email);
+    Ok(AccountMail {
+        kind: AccountMailKind::CompleteRegistration,
+        to: user.email.clone(),
+        subject: format!("Finish setting up your {PRODUCT_NAME} account"),
+        link: Some(format!(
+            "{server}/accounts/register?email={email}&token={token}"
+        )),
+    })
 }
 
 /// A new link emailed to `user`'s address, working for `days`
@@ -1736,10 +1865,18 @@ async fn handle_invitation_sso_sign_in(
 /// same answer.
 async fn handle_forgot_password(
     State(state): State<Arc<IdentityAppState>>,
+    MessageClient(client): MessageClient,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
     let email = request_fields::email(data, "email")?;
+    // Each request may email the address a link, so it is counted first -
+    // before the token is replaced, so the link in the latest email still
+    // works, and before the address is looked up, so a refusal says
+    // nothing about an account.
+    let limits = &state.message_limits;
+    let kind = MessageKind::PasswordReset;
+    limits.assert_may_send(&client, kind, email).await?;
     let Some(mut user) = state.store.find_user_by_email(email).await? else {
         return Ok(empty_success());
     };
@@ -1824,6 +1961,7 @@ async fn handle_reset_password(
 /// answer.
 async fn handle_send_magic_link(
     State(state): State<Arc<IdentityAppState>>,
+    MessageClient(client): MessageClient,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
@@ -1835,6 +1973,10 @@ async fn handle_send_magic_link(
         let refusal = AuthError::BadData(MAGIC_LINK_TURNED_OFF_MESSAGE.to_string());
         return Ok(refusal.into_thrown_response());
     }
+    let limits = &state.message_limits;
+    limits
+        .assert_may_send(&client, MessageKind::MagicLink, email)
+        .await?;
     let token = Uuid::new_v4().to_string();
     let hashed = hash_link_token(&token, &state.config.encryption_secret);
     let Some(mut user) = state.store.find_user_by_email(email).await? else {
@@ -1913,21 +2055,30 @@ async fn handle_verify_email(
     Ok((StatusCode::OK, Json(answer)).into_response())
 }
 
-/// Node's `/resend-verification-email` mails a fresh verification link only
-/// for a credential its holder was entitled to - the signed resend token a
-/// sign-up hands back, or a link already emailed - and never for an address
-/// alone, which anyone could type to fill its owner's inbox. Neither is read
-/// here yet (no sign-up hands a resend token back, and the limits on how
-/// much mail a link buys are not ported), so every request gets Node's one
-/// refusal, which sends its reader to sign in: signing in with the password
-/// mails a fresh link.
 /// Node's `/resend-verification-email`: another verification email for the
 /// account a resend token or the link it was sent names - once a minute,
 /// five times an hour, three times per credential - answered
-/// `{emailSent, alreadyVerified, retryAfterSeconds}`. A fence in the
-/// challenge store keeps two requests from both sending.
+/// `{emailSent, alreadyVerified, retryAfterSeconds}`. Never for an address
+/// alone, which anyone could type to fill its owner's inbox. A fence in the
+/// challenge store keeps two requests from both sending; it is read first,
+/// so a request during a cooldown touches nothing else. A sign-up's resend
+/// token is read first, and sends what the sign-up sent
+/// ([`resend_sign_up_email`]). Node's route throws every refusal, so each is
+/// answered in `error` (`expressErrorHandler`).
 async fn handle_resend_verification_email(
     State(state): State<Arc<IdentityAppState>>,
+    MessageClient(client): MessageClient,
+    body: Option<Json<Value>>,
+) -> Response {
+    let resent = resend_verification_email(&state, &client, body).await;
+    resent.unwrap_or_else(AuthError::into_thrown_response)
+}
+
+/// [`handle_resend_verification_email`]'s answer for `client`, or its
+/// refusal.
+async fn resend_verification_email(
+    state: &IdentityAppState,
+    client: &str,
     body: Option<Json<Value>>,
 ) -> Result<Response, AuthError> {
     let now = Utc::now();
@@ -1942,6 +2093,9 @@ async fn handle_resend_verification_email(
     {
         (Some(token), None) => {
             let key = &state.config.token_signing_key;
+            if let Some(claims) = verify_sign_up_resend_token(key, token, now) {
+                return resend_sign_up_email(state, client, claims, now).await;
+            }
             let claims = verify_resend_token(key, token, now).ok_or_else(invalid)?;
             (claims.user_id, claims.email, claims.issued_at)
         }
@@ -1969,9 +2123,13 @@ async fn handle_resend_verification_email(
     if user.is_blocked {
         return Err(AuthError::BadData(USER_BLOCKED_MESSAGE.to_string()));
     }
-    let reply = |sent, verified, retry| Json(resend_reply(sent, verified, retry)).into_response();
+    let reply = resend_answer;
     if user.is_email_verified {
         return Ok(reply(false, true, 0));
+    }
+    // Cheap first: during a cooldown the fence is the only store touched.
+    if let Some(retry_after_seconds) = resend_fence_wait(state, &user.id, now).await? {
+        return Ok(reply(false, false, retry_after_seconds));
     }
     let window = ChronoDuration::seconds(VERIFICATION_EMAIL_RESEND_WINDOW_SECONDS);
     let since = issued_at.min(now - window);
@@ -1987,32 +2145,166 @@ async fn handle_resend_verification_email(
         } => return Ok(reply(false, false, retry_after_seconds)),
         ResendDecision::Allowed => {}
     }
-    // The claim: whoever sets the fence sends; it is ours alone, so only
-    // this request can take it away again.
+    let send = send_verification_email(state, &user);
+    let sent = send_behind_resend_fence(state, &user.id, now, send).await?;
+    if sent {
+        tracing::info!(user_id = %user.id, "Verification email resent");
+    }
+    Ok(reply(
+        sent,
+        false,
+        VERIFICATION_EMAIL_RESEND_COOLDOWN_SECONDS,
+    ))
+}
+
+/// A resend's answer: whether an email went, whether the address was
+/// verified already, and how many seconds until another may be asked for.
+fn resend_answer(email_sent: bool, already_verified: bool, retry_after_seconds: i64) -> Response {
+    let answer = resend_reply(email_sent, already_verified, retry_after_seconds);
+    Json(answer).into_response()
+}
+
+/// Node's `resendSignUpEmail` (#9816): the email the sign-up `claims` name
+/// sent, sent again, whichever it was - a new account's verification link
+/// (or, verified since, it is told so), "you already have an account", or
+/// an unclaimed account's link to finish setting up (claimed since, "you
+/// already have an account") - and answered alike. Only to the address the
+/// sign-up typed, while its account still has it. Held to the token's own
+/// caps, read from the attempt rather than the account's emails, so they
+/// are the same whoever owns the address, and counted for `client` with
+/// the sign-up emails; the fence makes the send atomic, keyed by the
+/// account as for any other resend.
+async fn resend_sign_up_email(
+    state: &IdentityAppState,
+    client: &str,
+    claims: SignUpResendTokenClaims,
+    now: DateTime<Utc>,
+) -> Result<Response, AuthError> {
+    let invalid = || AuthError::BadData(VERIFICATION_EMAIL_RESEND_INVALID_MESSAGE.to_string());
+    let attempt = sign_up_attempt::read(&*state.challenges, &claims.attempt_id).await;
+    // Nothing kept for it: a day gone by, or a cache that lost it.
+    let attempt = attempt
+        .map_err(resend_fence_unavailable)?
+        .ok_or_else(invalid)?;
+    let user = state
+        .store
+        .find_user_by_id(&attempt.user_id)
+        .await?
+        .filter(|user| user.email.eq_ignore_ascii_case(&claims.email))
+        .ok_or_else(invalid)?;
+    let reply = resend_answer;
+    if attempt.kind == SignUpAttemptKind::NewAccount && user.is_email_verified {
+        return Ok(reply(false, true, 0));
+    }
+    if let Some(retry_after_seconds) = resend_fence_wait(state, &user.id, now).await? {
+        return Ok(reply(false, false, retry_after_seconds));
+    }
+    // The sign-up's own email, then each resend of it.
+    let sent: Vec<DateTime<Utc>> = std::iter::once(claims.issued_at)
+        .chain(attempt.resent_at.iter().copied())
+        .collect();
+    match evaluate(&sent, claims.issued_at, now) {
+        ResendDecision::CredentialExhausted => return Err(invalid()),
+        ResendDecision::CoolingDown {
+            retry_after_seconds,
+        } => return Ok(reply(false, false, retry_after_seconds)),
+        ResendDecision::Allowed => {}
+    }
+    let limits = &state.message_limits;
+    let kind = MessageKind::SignUpEmail;
+    limits.assert_may_send(client, kind, &claims.email).await?;
     let cooldown = VERIFICATION_EMAIL_RESEND_COOLDOWN_SECONDS;
-    let fence = format!("{VERIFICATION_EMAIL_RESEND_FENCE_NAMESPACE}-{}", user.id);
-    let claim = Uuid::new_v4().to_string();
-    let value = json!({ "claimedAt": now.timestamp_millis(), "claim": claim }).to_string();
-    let held = Duration::from_secs(cooldown.unsigned_abs());
-    let unavailable = |_: AuthError| {
-        let (_, message) = IdentityRateLimitBucket::VerificationEmailResend.refusal_messages();
-        AuthError::ServiceUnavailable(message.to_string())
-    };
-    let claimed = state.challenges.set_nx(&fence, value, held).await;
-    if !claimed.map_err(unavailable)? {
+    let send = send_sign_up_email_again(state, attempt.kind, &user);
+    if !send_behind_resend_fence(state, &user.id, now, send).await? {
         return Ok(reply(false, false, cooldown));
     }
-    if let Err(error) = send_verification_email(&state, &user).await {
-        // Nothing went, so nobody waits for it: best effort, as the fence
-        // runs out on its own.
-        let owned = [("claim", claim.as_str())];
-        if let Err(release) = state.challenges.take_if_json_matches(&fence, &owned).await {
+    // Counted toward the token's caps. A cache that fails here has sent the
+    // email already: the fence still holds the cooldown.
+    let expires_at =
+        claims.issued_at + ChronoDuration::seconds(VERIFICATION_EMAIL_RESEND_TOKEN_EXPIRY_SECONDS);
+    let challenges = &*state.challenges;
+    let attempt_id = &claims.attempt_id;
+    let noted = sign_up_attempt::note_resend(challenges, attempt_id, &attempt, now, expires_at);
+    if let Err(error) = noted.await {
+        tracing::error!(%error, "A sign-up's resend was not counted.");
+    }
+    tracing::info!(user_id = %user.id, "Sign-up email resent");
+    Ok(reply(true, false, cooldown))
+}
+
+/// What a sign-up of `kind` sent `user`, sent again: a new account its
+/// verification link; an account that has a password "you already have an
+/// account"; one that has none yet its link to finish setting up.
+async fn send_sign_up_email_again(
+    state: &IdentityAppState,
+    kind: SignUpAttemptKind,
+    user: &UserRecord,
+) -> Result<(), AuthError> {
+    if kind == SignUpAttemptKind::NewAccount {
+        return send_verification_email(state, user).await;
+    }
+    let mail = if user.password_hash.is_empty() {
+        complete_registration_mail(state, user).await?
+    } else {
+        account_already_exists_mail(state, user)
+    };
+    state.mailer.send(mail).await;
+    Ok(())
+}
+
+/// The cache key of the fence a resend for `user_id` claims.
+fn resend_fence_key(user_id: &str) -> String {
+    format!("{VERIFICATION_EMAIL_RESEND_FENCE_NAMESPACE}-{user_id}")
+}
+
+/// What a resend answers while the fence cannot be reached
+/// (`runVerificationEmailResendFenceOperation`): 503, in the limiter's words.
+/// Without the fence, two requests could both send.
+fn resend_fence_unavailable(_: AuthError) -> AuthError {
+    let (_, message) = IdentityRateLimitBucket::VerificationEmailResend.refusal_messages();
+    AuthError::ServiceUnavailable(message.to_string())
+}
+
+/// How long a resend for `user_id` waits while another request's claim on
+/// the fence stands ([`fence_retry_after_seconds`]), or `None` when no claim
+/// can be read there.
+async fn resend_fence_wait(
+    state: &IdentityAppState,
+    user_id: &str,
+    now: DateTime<Utc>,
+) -> Result<Option<i64>, AuthError> {
+    let fence = state.challenges.get(&resend_fence_key(user_id)).await;
+    let fence = fence.map_err(resend_fence_unavailable)?;
+    Ok(fence.and_then(|fence| fence_retry_after_seconds(&fence, now)))
+}
+
+/// Claims the fence for `user_id`, and then sends with `send`, which runs
+/// only once the claim is this request's: whether it sent. While another
+/// request holds the fence, nothing is sent. The claim
+/// (`<claimed-at epoch ms>:<uuid>`, as Node writes it) is this request's
+/// alone, so a send that fails takes back only its own claim, and nobody
+/// waits for an email that never went. Taking it back is best effort: the
+/// fence runs out on its own.
+async fn send_behind_resend_fence(
+    state: &IdentityAppState,
+    user_id: &str,
+    now: DateTime<Utc>,
+    send: impl std::future::Future<Output = Result<(), AuthError>>,
+) -> Result<bool, AuthError> {
+    let fence = resend_fence_key(user_id);
+    let claim = format!("{}:{}", now.timestamp_millis(), Uuid::new_v4());
+    let held = Duration::from_secs(VERIFICATION_EMAIL_RESEND_COOLDOWN_SECONDS.unsigned_abs());
+    let claimed = state.challenges.set_nx(&fence, claim.clone(), held).await;
+    if !claimed.map_err(resend_fence_unavailable)? {
+        return Ok(false);
+    }
+    if let Err(error) = send.await {
+        if let Err(release) = state.challenges.take_if_equals(&fence, &claim).await {
             tracing::error!(%release, "The verification email fence was not released.");
         }
         return Err(error);
     }
-    tracing::info!(user_id = %user.id, "Verification email resent");
-    Ok(reply(true, false, cooldown))
+    Ok(true)
 }
 
 /// Node's `/refresh-token`: the refresh token from its cookie, or else the
@@ -2225,10 +2517,11 @@ async fn handle_logout(
 async fn handle_verify_totp_auth(
     State(state): State<Arc<IdentityAppState>>,
     headers: HeaderMap,
+    MessageClient(client): MessageClient,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
-    let mut user = verify_primary_credentials(&state, data).await?;
+    let mut user = verify_primary_credentials(&state, data, &client).await?;
     let code = field_str(data, "code").unwrap_or_default();
     // The verified authenticator the page named (`twoFactorAuthId`).
     let named = field_str(data, "twoFactorAuthId");
@@ -2252,10 +2545,11 @@ async fn handle_verify_totp_auth(
 async fn handle_verify_totp_enrolment(
     State(state): State<Arc<IdentityAppState>>,
     headers: HeaderMap,
+    MessageClient(client): MessageClient,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
-    let mut user = verify_primary_credentials(&state, data).await?;
+    let mut user = verify_primary_credentials(&state, data, &client).await?;
     let named = CredentialGuard::assert_present(
         field_str(data, "twoFactorAuthId"),
         "Two factor auth id",
@@ -2291,10 +2585,11 @@ async fn handle_verify_totp_enrolment(
 async fn handle_verify_backup_code(
     State(state): State<Arc<IdentityAppState>>,
     headers: HeaderMap,
+    MessageClient(client): MessageClient,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
-    let mut user = verify_primary_credentials(&state, data).await?;
+    let mut user = verify_primary_credentials(&state, data, &client).await?;
     if !requires_two_factor(&state, &user).await? {
         return Err(AuthError::BadData(
             TWO_FACTOR_NOT_ENABLED_MESSAGE.to_string(),
@@ -2324,9 +2619,10 @@ async fn handle_verify_backup_code(
 
 async fn handle_security_key_sign_in_options(
     State(state): State<Arc<IdentityAppState>>,
+    MessageClient(client): MessageClient,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
-    let user = verify_primary_credentials(&state, payload_data(&body)).await?;
+    let user = verify_primary_credentials(&state, payload_data(&body), &client).await?;
     if !requires_two_factor(&state, &user).await? {
         return Err(AuthError::BadData(
             TWO_FACTOR_NOT_ENABLED_MESSAGE.to_string(),
@@ -2346,10 +2642,11 @@ async fn handle_security_key_sign_in_options(
 async fn handle_verify_webauthn_auth(
     State(state): State<Arc<IdentityAppState>>,
     headers: HeaderMap,
+    MessageClient(client): MessageClient,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
-    let mut user = verify_primary_credentials(&state, data).await?;
+    let mut user = verify_primary_credentials(&state, data, &client).await?;
     let assertion = AuthenticationAssertionPayload::from_browser_json(&data["credential"])
         .ok_or_else(|| AuthError::BadData("Invalid WebAuthn assertion payload.".to_string()))?;
     let expected_challenge = state
@@ -2380,10 +2677,11 @@ async fn handle_verify_webauthn_auth(
 
 async fn handle_security_key_enrolment_options(
     State(state): State<Arc<IdentityAppState>>,
+    MessageClient(client): MessageClient,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
-    let user = verify_primary_credentials(&state, data).await?;
+    let user = verify_primary_credentials(&state, data, &client).await?;
     let existing = state.store.list_webauthn_credentials(&user.id).await?;
     let is_passkey = data.get("mobileHandOff").and_then(Value::as_bool) == Some(true);
     let (options, _chal) = generate_registration_options(
@@ -2448,10 +2746,11 @@ async fn handle_mobile_passkey_enrolment_options(
 async fn handle_verify_security_key_enrolment(
     State(state): State<Arc<IdentityAppState>>,
     headers: HeaderMap,
+    MessageClient(client): MessageClient,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
-    let mut user = verify_primary_credentials(&state, data).await?;
+    let mut user = verify_primary_credentials(&state, data, &client).await?;
     let payload = RegistrationResponsePayload::from_browser_json(&data["credential"])
         .ok_or_else(|| AuthError::BadData("Invalid registration credential.".to_string()))?;
     let (cred_id, cose_bytes, counter, is_passkey) =
@@ -2819,10 +3118,17 @@ fn is_uuid(text: &str) -> bool {
 }
 
 async fn handle_send_sso_sign_in_links(
-    State(_state): State<Arc<IdentityAppState>>,
+    State(state): State<Arc<IdentityAppState>>,
+    MessageClient(client): MessageClient,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
-    let _email = request_fields::email(payload_data(&body), "email")?;
+    let email = request_fields::email(payload_data(&body), "email")?;
+    // Counted before anything is looked up, whether or not the address has
+    // an account, so a refusal says nothing about one.
+    let limits = &state.message_limits;
+    limits
+        .assert_may_send(&client, MessageKind::SsoSignInLinks, email)
+        .await?;
     Ok((
         StatusCode::OK,
         Json(json!({
@@ -4252,7 +4558,7 @@ async fn end_sessions_named_by(
 
 /// Whether `id` is an ID in the hyphenated UUID form, any case (Node's
 /// `ObjectID.isValidUUID`).
-fn is_object_id(id: &str) -> bool {
+pub(crate) fn is_object_id(id: &str) -> bool {
     id.len() == 36 && Uuid::try_parse(id).is_ok()
 }
 
@@ -6261,6 +6567,7 @@ async fn private_forgot_password_common(
     kind: PrivateResourceKind,
     resource_id: &str,
     data: &Value,
+    client: &str,
 ) -> Result<Response, AuthError> {
     let email = CredentialGuard::assert_present(
         private_field(kind, data, "email", TextType::Email),
@@ -6268,6 +6575,19 @@ async fn private_forgot_password_common(
         None,
     )?;
     let resource = password_resource(state, kind, resource_id).await?;
+    // Counted before the token is replaced, so the link in the latest email
+    // still works, and before the address is looked up, so a refusal says
+    // nothing about who is a private user.
+    let message = match kind {
+        PrivateResourceKind::StatusPage => MessageKind::StatusPagePasswordReset,
+        PrivateResourceKind::Dashboard | PrivateResourceKind::Form => {
+            MessageKind::PrivateUserPasswordReset
+        }
+    };
+    state
+        .message_limits
+        .assert_may_send(client, message, email)
+        .await?;
     let user = state
         .store
         .find_private_user_by_email(kind, resource_id, email)
@@ -6429,11 +6749,13 @@ async fn handle_sp_refresh(
 
 async fn handle_sp_forgot_password(
     State(state): State<Arc<IdentityAppState>>,
+    MessageClient(client): MessageClient,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
     let sp_id = status_page_id(data)?;
-    private_forgot_password_common(&state, PrivateResourceKind::StatusPage, sp_id, data).await
+    let kind = PrivateResourceKind::StatusPage;
+    private_forgot_password_common(&state, kind, sp_id, data, &client).await
 }
 
 async fn handle_sp_reset_password(
@@ -6474,12 +6796,16 @@ async fn magic_link_status_page(
 /// only as its hash, working for fifteen minutes. Only the newest works.
 async fn handle_sp_send_magic_link(
     State(state): State<Arc<IdentityAppState>>,
+    MessageClient(client): MessageClient,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
     let sp_id = status_page_id(data)?;
     let email = request_fields::email(data, "email")?;
     let page = magic_link_status_page(&state, sp_id).await?;
+    let limits = &state.message_limits;
+    let kind = MessageKind::StatusPageMagicLink;
+    limits.assert_may_send(&client, kind, email).await?;
     let user = state
         .store
         .find_private_user_by_email(PrivateResourceKind::StatusPage, sp_id, email)
@@ -6579,15 +6905,12 @@ async fn handle_dash_refresh(
 async fn handle_dash_forgot_password(
     State(state): State<Arc<IdentityAppState>>,
     Path(dash_id): Path<String>,
+    MessageClient(client): MessageClient,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
-    private_forgot_password_common(
-        &state,
-        PrivateResourceKind::Dashboard,
-        &dash_id,
-        payload_data(&body),
-    )
-    .await
+    let kind = PrivateResourceKind::Dashboard;
+    let data = payload_data(&body);
+    private_forgot_password_common(&state, kind, &dash_id, data, &client).await
 }
 
 async fn handle_dash_reset_password(
@@ -6654,15 +6977,12 @@ async fn handle_form_refresh(
 async fn handle_form_forgot_password(
     State(state): State<Arc<IdentityAppState>>,
     Path(form_id): Path<String>,
+    MessageClient(client): MessageClient,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
-    private_forgot_password_common(
-        &state,
-        PrivateResourceKind::Form,
-        &form_id,
-        payload_data(&body),
-    )
-    .await
+    let kind = PrivateResourceKind::Form;
+    let data = payload_data(&body);
+    private_forgot_password_common(&state, kind, &form_id, data, &client).await
 }
 
 async fn handle_form_reset_password(

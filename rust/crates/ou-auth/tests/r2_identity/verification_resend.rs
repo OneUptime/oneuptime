@@ -15,7 +15,8 @@ use ou_auth::crypto_tokens::TokenSigningKey;
 use ou_auth::passkeys::{ChallengeStore, FailingChallengeStore, InMemoryChallengeStore};
 use ou_auth::router::{EmailVerificationTokenRecord, IdentityStore};
 use ou_auth::verification_resend::{
-    evaluate, verify_resend_token, ResendDecision, ResendTokenClaims, RESEND_TOKEN_KEY_LABEL,
+    evaluate, fence_retry_after_seconds, verify_resend_token, ResendDecision, ResendTokenClaims,
+    RESEND_TOKEN_KEY_LABEL,
 };
 use ou_auth::{AuthConfig, AuthError, HttpProtocol};
 use serde_json::{json, Value};
@@ -200,6 +201,38 @@ fn the_policy_decides_as_node_does() -> TestResult {
     Ok(())
 }
 
+/// What Node's `readVerificationEmailResendFenceClaimedAtMs` and the wait
+/// the route computes from it gave for these fences at 2026-12-13T09:43:00Z:
+/// the seconds to wait, or nothing it can read.
+#[test]
+fn a_fence_is_read_as_node_reads_it() -> TestResult {
+    let now = at(NODE_ISSUED_AT)?;
+    let cases = [
+        ("1797154960000:3f0c", Some(40)),
+        ("1797154980500:3f0c", Some(60)),
+        ("1797154920500:3f0c", Some(1)),
+        ("1797154900000:3f0c", Some(1)),
+        ("1797154960000", Some(40)),
+        ("", None),
+        (":3f0c", None),
+        ("12345678901234567:3f0c", None),
+        ("9007199254740992:3f0c", None),
+        ("9007199254740991:3f0c", Some(60)),
+        ("-5:3f0c", None),
+        ("+5:3f0c", None),
+        (" 5:3f0c", None),
+        (r#"{"claimedAt":0,"claim":"x"}"#, None),
+        ("0001797154960000:3f0c", Some(40)),
+        ("1797154979999:3f0c", Some(60)),
+        ("1797154920000:3f0c", Some(1)),
+        ("1797154920001:3f0c", Some(1)),
+    ];
+    for (fence, wait) in cases {
+        assert_eq!(fence_retry_after_seconds(fence, now), wait, "{fence:?}");
+    }
+    Ok(())
+}
+
 /// An unverified account at `email`.
 async fn unverified(app: &App, email: &str) -> BoxResult<String> {
     let mut account = user(email, &["Resend", "Password", "7"].join("-"))?;
@@ -256,13 +289,13 @@ fn reply(
     (StatusCode::OK, answer)
 }
 
-/// Node's refusal: `{"message": text}`.
-fn message(text: &str) -> Value {
-    json!({ "message": text })
+/// Node's refusal, which its route throws: `{"error": text}`.
+fn thrown(text: &str) -> Value {
+    json!({ "error": text })
 }
 
 fn invalid() -> (StatusCode, Value) {
-    (StatusCode::BAD_REQUEST, message(INVALID))
+    (StatusCode::BAD_REQUEST, thrown(INVALID))
 }
 
 async fn an_expired_link_asks_for_another_once_a_minute() -> TestResult {
@@ -374,14 +407,41 @@ async fn two_requests_at_once_send_one_email() -> TestResult {
     Ok(())
 }
 
+/// Another request's claim on `account`'s fence, as Node writes one.
+async fn claim_fence(app: &App, account: &str, claim: &str) -> BoxResult<()> {
+    let fence = format!("identity-verification-email-resend-{account}");
+    let held = std::time::Duration::from_secs(60);
+    assert!(
+        app.state
+            .challenges
+            .set_nx(&fence, claim.to_string(), held)
+            .await?
+    );
+    Ok(())
+}
+
+/// A request already sending is read from the fence first: the wait is
+/// what is left of the minute since it claimed the fence.
 async fn a_request_already_sending_is_waited_for() -> TestResult {
     let app = App::cloud()?;
     let ada = unverified(&app, "ada@example.com").await?;
     let expired = link(&app, &ada, Utc::now() - Duration::days(2)).await?;
-    let fence = format!("identity-verification-email-resend-{ada}");
-    let held = std::time::Duration::from_secs(60);
-    let claim = json!({ "claimedAt": 0, "claim": "another request" }).to_string();
-    assert!(app.state.challenges.set_nx(&fence, claim, held).await?);
+    let now = Utc::now();
+    let claimed = (now - Duration::seconds(20)).timestamp_millis();
+    claim_fence(&app, &ada, &format!("{claimed}:{}", Uuid::new_v4())).await?;
+    let answer = resend(&app, with_link(&expired)).await?;
+    assert_waits(answer, now, 40);
+    assert!(app.outbox().await?.is_empty());
+    Ok(())
+}
+
+/// A fence whose claim time cannot be read is still another request's
+/// claim: nothing is sent while it stands.
+async fn a_fence_that_cannot_be_read_still_holds() -> TestResult {
+    let app = App::cloud()?;
+    let ada = unverified(&app, "ada@example.com").await?;
+    let expired = link(&app, &ada, Utc::now() - Duration::days(2)).await?;
+    claim_fence(&app, &ada, r#"{"claimedAt":0,"claim":"another request"}"#).await?;
     assert_eq!(
         resend(&app, with_link(&expired)).await?,
         reply(false, false, 60)
@@ -406,7 +466,7 @@ async fn a_verified_or_blocked_account_is_sent_nothing() -> TestResult {
     let blocked = "Your account has been blocked. Please contact your administrator.";
     assert_eq!(
         resend(&app, with_link(&expired)).await?,
-        (StatusCode::BAD_REQUEST, message(blocked))
+        (StatusCode::BAD_REQUEST, thrown(blocked))
     );
     assert!(app.outbox().await?.is_empty());
     Ok(())
@@ -484,7 +544,7 @@ async fn a_fence_that_cannot_be_claimed_sends_nothing() -> TestResult {
     let unavailable = "Unable to send a verification email right now. Please try again shortly.";
     assert_eq!(
         resend(&app, with_link(&expired)).await?,
-        (StatusCode::SERVICE_UNAVAILABLE, message(unavailable))
+        (StatusCode::SERVICE_UNAVAILABLE, thrown(unavailable))
     );
     assert!(app.outbox().await?.is_empty());
     Ok(())
@@ -530,15 +590,23 @@ impl ChallengeStore for NoRelease {
         self.0.set_nx(key, value, ttl).await
     }
 
+    async fn get(&self, key: &str) -> Result<Option<String>, AuthError> {
+        self.0.get(key).await
+    }
+
     async fn take(&self, key: &str) -> Result<Option<String>, AuthError> {
         self.0.take(key).await
     }
 
     async fn take_if_json_matches(
         &self,
-        _key: &str,
-        _expected: &[(&str, &str)],
+        key: &str,
+        expected: &[(&str, &str)],
     ) -> Result<Option<String>, AuthError> {
+        self.0.take_if_json_matches(key, expected).await
+    }
+
+    async fn take_if_equals(&self, _key: &str, _expected: &str) -> Result<bool, AuthError> {
         Err(AuthError::ServiceUnavailable("No release.".to_string()))
     }
 }
@@ -568,6 +636,7 @@ ou_auth::twin_tests!(
     a_credential_asks_for_three_emails,
     two_requests_at_once_send_one_email,
     a_request_already_sending_is_waited_for,
+    a_fence_that_cannot_be_read_still_holds,
     a_verified_or_blocked_account_is_sent_nothing,
     a_resend_token_asks_as_a_link_does,
     only_one_live_credential_of_a_registered_account_asks,

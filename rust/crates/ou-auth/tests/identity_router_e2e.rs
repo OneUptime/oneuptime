@@ -811,10 +811,16 @@ async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
         )
         .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(
-        su,
-        json!({"_miscData": {"emailVerificationRequired": true}})
+    let resend_token = su["_miscData"]["verificationEmailResendToken"].as_str();
+    assert!(
+        resend_token.is_some_and(|token| token.starts_with("v2.")),
+        "{su}"
     );
+    assert_eq!(
+        su["_miscData"]["verificationEmailResendAvailableInSeconds"],
+        json!(60)
+    );
+    assert_eq!(su["_miscData"]["emailVerificationRequired"], json!(true));
     let mailed = hosted_app.state.after_answer.wait();
     tokio::time::timeout(std::time::Duration::from_secs(30), mailed).await?;
     let ver_tok = emailed_token(&hosted_app.mailer, "/accounts/verify-email/")?;

@@ -8,6 +8,7 @@ use axum::http::{header, Method, Request, StatusCode};
 use chrono::{DateTime, Duration, Utc};
 use ou_auth::account_mail::{AccountMail, AccountMailKind};
 use ou_auth::router::{EmailVerificationTokenRecord, GlobalAuthSettings, IdentityStore};
+use ou_auth::verification_resend::verify_sign_up_resend_token;
 use ou_auth::{
     exposes_verification_code_for_e2e, AuthConfig, HttpProtocol, EXPOSE_VERIFICATION_CODE_SETTING,
 };
@@ -69,20 +70,45 @@ fn message(text: &str) -> Value {
     json!({ "message": text })
 }
 
+/// `answer` without what lets the "check your email" page ask for the email
+/// again, once that is checked: a sign-up's resend token for `email`, and
+/// the 60 seconds until it may ask.
+fn without_resend_token(
+    app: &App,
+    email: &str,
+    mut answer: Value,
+) -> Result<Value, Box<dyn std::error::Error>> {
+    let misc = answer["_miscData"].as_object_mut().ok_or("no _miscData")?;
+    let token = misc
+        .remove("verificationEmailResendToken")
+        .ok_or("no resend token")?;
+    let key = &app.state.config.token_signing_key;
+    let token = token.as_str().ok_or("a resend token that is not text")?;
+    let claims = verify_sign_up_resend_token(key, token, Utc::now()).ok_or("not a sign-up's")?;
+    assert_eq!(claims.email, email.to_lowercase());
+    let available = misc.remove("verificationEmailResendAvailableInSeconds");
+    assert_eq!(available, Some(json!(60)));
+    Ok(answer)
+}
+
 async fn a_new_and_a_taken_address_get_the_same_answer() -> TestResult {
     let app = App::cloud()?;
     app.store
         .upsert_user(user("taken@example.com", &password())?)
         .await?;
 
-    let new = answer_bytes(&app, &sign_up("new@example.com")).await?;
-    let taken = answer_bytes(&app, &sign_up("taken@example.com")).await?;
-    assert_eq!(new, taken);
-    let (status, _, bytes) = new;
-    assert_eq!(status, StatusCode::OK);
-    let answer: Value = serde_json::from_slice(&bytes)?;
+    let mut answers = Vec::new();
+    for email in ["new@example.com", "taken@example.com"] {
+        let (status, content_type, bytes) = answer_bytes(&app, &sign_up(email)).await?;
+        let answer = without_resend_token(&app, email, serde_json::from_slice(&bytes)?)?;
+        answers.push((status, content_type, answer));
+    }
+    // Each carries a token for the address it typed, and nothing else apart.
+    assert_eq!(answers[0], answers[1]);
+    let (status, _, answer) = &answers[0];
+    assert_eq!(*status, StatusCode::OK);
     assert_eq!(
-        answer,
+        *answer,
         json!({ "_miscData": { "emailVerificationRequired": true } })
     );
     Ok(())
@@ -302,8 +328,10 @@ async fn a_value_longer_than_its_column_is_refused_before_the_answer() -> TestRe
     ];
     let checking = json!({ "_miscData": { "emailVerificationRequired": true } });
     for (n, extra) in fits.into_iter().enumerate() {
-        let body = sign_up_with(&format!("ada{n}@example.com"), extra.clone());
+        let email = format!("ada{n}@example.com");
+        let body = sign_up_with(&email, extra.clone());
         let (status, _, answer) = app.post("/api/identity/signup", body).await?;
+        let answer = without_resend_token(&app, &email, answer)?;
         assert_eq!(
             (status, answer),
             (StatusCode::OK, checking.clone()),
@@ -448,10 +476,9 @@ async fn a_link_is_resent_for_no_address_alone() -> TestResult {
     let mut account = user("ada@example.com", &password())?;
     account.is_email_verified = false;
     app.store.upsert_user(account).await?;
-    let refused = (
-        StatusCode::BAD_REQUEST,
-        message("This verification request is no longer valid. Sign in with your email and password and we will send you a new verification link."),
-    );
+    let invalid = "This verification request is no longer valid. Sign in with your email and password and we will send you a new verification link.";
+    // Node's route throws it, so it is in `error`.
+    let refused = (StatusCode::BAD_REQUEST, json!({ "error": invalid }));
     for body in [
         json!({ "data": { "email": "ada@example.com" } }),
         json!({ "data": { "verificationToken": TOKEN } }),
@@ -473,6 +500,7 @@ async fn a_sign_up_whose_account_cannot_be_saved_is_answered_alike_and_sends_not
     let (status, _, answer) = app
         .post("/api/identity/signup", sign_up("ada@example.com"))
         .await?;
+    let answer = without_resend_token(&app, "ada@example.com", answer)?;
     assert_eq!(
         (status, answer),
         (
@@ -513,7 +541,7 @@ async fn with_the_test_seam_on_a_new_address_is_handed_its_kept_welcome_token() 
         .ok_or("no token handed out")?
         .to_string();
     assert_eq!(
-        answer,
+        without_resend_token(&app, "Ada@Example.com", answer)?,
         json!({ "_miscData": {
             "emailVerificationRequired": true,
             "emailVerificationToken": token,
@@ -559,6 +587,7 @@ async fn with_the_test_seam_on_an_address_with_an_account_is_handed_nothing() ->
         ("invited@example.com", AccountMailKind::CompleteRegistration),
     ] {
         let (status, _, answer) = app.post("/api/identity/signup", sign_up(email)).await?;
+        let answer = without_resend_token(&app, email, answer)?;
         assert_eq!(
             (status, answer),
             (
@@ -579,7 +608,7 @@ async fn with_the_test_seam_off_no_token_leaves_in_the_answer() -> TestResult {
     let app = App::cloud()?;
     let (status, _, bytes) = answer_bytes(&app, &sign_up("ada@example.com")).await?;
     assert_eq!(status, StatusCode::OK);
-    let answer: Value = serde_json::from_slice(&bytes)?;
+    let answer = without_resend_token(&app, "ada@example.com", serde_json::from_slice(&bytes)?)?;
     assert_eq!(
         answer,
         json!({ "_miscData": { "emailVerificationRequired": true } })
@@ -602,6 +631,7 @@ async fn a_self_hosted_server_hands_out_no_token_even_with_the_seam_on() -> Test
     let answer: Value = serde_json::from_slice(&bytes)?;
     assert!(answer.get("_miscData").is_none(), "{answer}");
     assert!(!String::from_utf8_lossy(&bytes).contains("emailVerificationToken"));
+    assert!(!String::from_utf8_lossy(&bytes).contains("verificationEmailResendToken"));
     Ok(())
 }
 

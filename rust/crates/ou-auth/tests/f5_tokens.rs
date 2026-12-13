@@ -286,6 +286,61 @@ fn a_time_claim_is_read_as_jsonwebtoken_reads_it() -> TestResult {
     Ok(())
 }
 
+/// A token signed as this server signs, holding `claims`.
+fn signed_with(key: &TokenSigningKey, claims: Value) -> Result<String, Box<dyn std::error::Error>> {
+    let claims = match claims {
+        Value::Object(claims) => claims,
+        _ => Map::new(),
+    };
+    Ok(ou_crypto::sign_hs256_jwt(&claims, key.active_key())?)
+}
+
+/// When a token was issued and when it expires, as Node's `decode` reads
+/// them (`issuedAtMs`, `getExpiresAtMs`): any number, fraction and all, in
+/// ms - here in whole ms, rounded up. An access token an earlier release signed (no purpose) is one signed
+/// to last fifteen minutes or less, its `exp` less its `iat` - whichever
+/// comes first. What each is read as is what Node's code read.
+#[test]
+fn a_tokens_times_are_read_as_node_reads_them() -> TestResult {
+    let key = TokenSigningKey::from_encryption_secret(Some("f5-token-secret-0123456789abcdef"));
+    let now = at(0).timestamp() as f64;
+    let options = DecodeOptions {
+        accept_expired: false,
+        now: Some(at(0)),
+    };
+    let session = |purpose: Option<&str>, iat: f64, exp: f64| {
+        let mut claims = json!({ "userId": USER, "sessionId": SESSION, "iat": iat, "exp": exp });
+        if let Some(purpose) = purpose {
+            claims["purpose"] = json!(purpose);
+        }
+        signed_with(&key, claims)
+    };
+    let read = |token: &str| {
+        JsonWebToken::verify_for_purpose(&key, token, JsonWebTokenPurpose::UserSession, options)
+            .map(|decoded| (decoded.issued_at_ms, decoded.expires_at_ms))
+    };
+
+    let token = session(Some("user-session"), now - 10.25, now + 600.75)?;
+    let times = (Some(1_699_999_989_750), Some(1_700_000_600_750));
+    assert_eq!(read(&token)?, times);
+    // Node's 1699999989749.5999 and 1700000600000.0999 ms, rounded up.
+    let token = session(Some("user-session"), now - 10.2504, now + 600.0001)?;
+    let times = (Some(1_699_999_989_750), Some(1_700_000_600_001));
+    assert_eq!(read(&token)?, times);
+
+    // An earlier release's, signed for fifteen minutes to the fraction.
+    let token = session(None, now - 10.25, now - 10.25 + 900.0)?;
+    let times = (Some(1_699_999_989_750), Some(1_700_000_889_750));
+    assert_eq!(read(&token)?, times);
+    let token = session(None, now - 10.25, now - 10.25 + 900.5)?;
+    assert!(read(&token).is_err());
+    // Its `exp` before its `iat`: signed for less than no time at all.
+    let token = session(None, now + 1000.0, now + 500.0)?;
+    let times = (Some(1_700_001_000_000), Some(1_700_000_500_000));
+    assert_eq!(read(&token)?, times);
+    Ok(())
+}
+
 /// What `Boolean(value)` makes of a claim, for each JSON type.
 #[test]
 fn claims_name_things_when_javascript_finds_them_truthy() {

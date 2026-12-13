@@ -1,6 +1,9 @@
 //! The single-node backend: in-process cache with TTLs, lease locks, and broadcast pub/sub.
 
-use ou_cache::{CacheBackend, DistributedLock, LocalCacheBackend, LockLease, PubSubBackend};
+use ou_cache::{
+    AtomicCacheBackend, CacheBackend, DistributedLock, LocalCacheBackend, LockLease, PubSubBackend,
+};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::timeout;
 
@@ -37,6 +40,85 @@ async fn cached_value_is_gone_once_its_ttl_passes() -> TestResult {
     tokio::time::sleep(Duration::from_millis(30)).await;
     assert_eq!(cache.get("short").await?, None);
     assert_eq!(cache.get("long").await?.as_deref(), Some("stays"));
+    Ok(())
+}
+
+/// A value is stored only where none is held, or where the one held has
+/// expired.
+#[tokio::test]
+async fn a_value_is_set_only_where_none_is_held() -> TestResult {
+    let cache = LocalCacheBackend::new(100);
+    let ttl = Duration::from_secs(10);
+    assert!(cache.set_if_absent("nx", "first".to_string(), ttl).await?);
+    assert!(!cache.set_if_absent("nx", "second".to_string(), ttl).await?);
+    assert_eq!(cache.get("nx").await?.as_deref(), Some("first"));
+    cache
+        .set("short", "old".to_string(), Duration::from_millis(15))
+        .await?;
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert!(cache.set_if_absent("short", "new".to_string(), ttl).await?);
+    assert_eq!(cache.get("short").await?.as_deref(), Some("new"));
+    Ok(())
+}
+
+/// A take hands a value over once and leaves nothing; an expired one is
+/// nobody's.
+#[tokio::test]
+async fn a_take_hands_a_value_over_once() -> TestResult {
+    let cache = LocalCacheBackend::new(100);
+    let ttl = Duration::from_secs(10);
+    cache.set("one-use", "v".to_string(), ttl).await?;
+    assert_eq!(cache.take("one-use").await?.as_deref(), Some("v"));
+    assert_eq!(cache.take("one-use").await?, None);
+    assert_eq!(cache.get("one-use").await?, None);
+    cache
+        .set("short", "v".to_string(), Duration::from_millis(15))
+        .await?;
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert_eq!(cache.take("short").await?, None);
+    Ok(())
+}
+
+/// Of many takes of one value at once, one gets it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn of_takes_at_once_one_gets_the_value() -> TestResult {
+    let cache = Arc::new(LocalCacheBackend::new(1_000));
+    for round in 0..50 {
+        let key = format!("race-{round}");
+        cache
+            .set(&key, "v".to_string(), Duration::from_secs(10))
+            .await?;
+        let takers: Vec<_> = (0..8)
+            .map(|_| {
+                let (cache, key) = (Arc::clone(&cache), key.clone());
+                tokio::spawn(async move { cache.take(&key).await })
+            })
+            .collect();
+        let mut taken = 0;
+        for taker in takers {
+            taken += usize::from(timeout(Duration::from_secs(10), taker).await???.is_some());
+        }
+        assert_eq!(taken, 1, "round {round}");
+    }
+    Ok(())
+}
+
+/// A value is deleted only by a caller naming it, while it lives.
+#[tokio::test]
+async fn a_value_is_deleted_only_by_a_caller_naming_it() -> TestResult {
+    let cache = LocalCacheBackend::new(100);
+    cache
+        .set("fence", "ours".to_string(), Duration::from_secs(10))
+        .await?;
+    assert!(!cache.delete_if_value("fence", "theirs").await?);
+    assert_eq!(cache.get("fence").await?.as_deref(), Some("ours"));
+    assert!(cache.delete_if_value("fence", "ours").await?);
+    assert!(!cache.delete_if_value("fence", "ours").await?);
+    cache
+        .set("short", "ours".to_string(), Duration::from_millis(15))
+        .await?;
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert!(!cache.delete_if_value("short", "ours").await?);
     Ok(())
 }
 

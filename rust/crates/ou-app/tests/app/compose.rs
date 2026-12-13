@@ -8,6 +8,7 @@ use ou_app::features::{runtime_info, Routes};
 use ou_app::keys::token_signing_key;
 use ou_app::{AppError, AppFiles, BootPolicy, BootStep, ServerInputs};
 use ou_auth::crypto_tokens::{JsonWebToken, UserSessionClaims};
+use ou_auth::message_limits::MessageKind;
 use ou_auth::store::{IdentityStore, UserRecord};
 use ou_config::EnvSource;
 use ou_domain_platform::security_data::DATA_PRODUCT_BADGE_NOT_SERVED;
@@ -69,6 +70,8 @@ async fn the_all_role_mounts_what_has_real_stores() -> TestResult {
         ("HOST", "oneuptime.example.com"),
         ("ONEUPTIME_SECRET", CLUSTER),
         ("APP_VERSION", "9.9.9"),
+        ("PUBLIC_MESSAGE_RATE_LIMIT_PASSWORD_RESETS_PER_CONTACT", "1"),
+        ("PUBLIC_MESSAGE_RATE_LIMIT_PASSWORD_RESETS_PER_IP", "100000"),
     ]);
     let ran = BootStep::new("the database migrations", || async {
         Ok("nothing to do".to_string())
@@ -344,6 +347,24 @@ async fn the_all_role_mounts_what_has_real_stores() -> TestResult {
     assert_eq!(install.status, 404);
     let identity = post_json(router, "/api/identity/login", &json!({}), &own).await?;
     assert_ne!(identity.status, 404);
+    // The emails a caller names the address of are counted in Valkey, to the
+    // limits the environment sets: here one password reset an hour for an
+    // address no other run names.
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
+    let address = format!(
+        "reset-{}-{}@example.com",
+        std::process::id(),
+        nanos.as_nanos()
+    );
+    let reset = json!({ "data": { "email": address } });
+    let first = post_json(router, "/api/identity/forgot-password", &reset, &own).await?;
+    assert_eq!(first.status, 200, "{}", first.body);
+    let again = post_json(router, "/api/identity/forgot-password", &reset, &own).await?;
+    assert_eq!(again.status, 429, "{}", again.body);
+    let refusal = MessageKind::PasswordReset.address_refusal();
+    assert_eq!(again.json()?, json!({ "error": refusal }));
+    let retry_after: u64 = again.header("retry-after").parse()?;
+    assert!((1..=3600).contains(&retry_after), "{retry_after}");
     let wire = encode_cluster_key_header_value(CLUSTER)?;
     let certificates = post_json(
         router,

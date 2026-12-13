@@ -31,6 +31,10 @@ impl ChallengeStore for Store {
         Ok(false)
     }
 
+    async fn get(&self, _key: &str) -> Result<Option<String>, AuthError> {
+        Ok(None)
+    }
+
     async fn take(&self, _key: &str) -> Result<Option<String>, AuthError> {
         Ok(None)
     }
@@ -41,6 +45,10 @@ impl ChallengeStore for Store {
         _expected: &[(&str, &str)],
     ) -> Result<Option<String>, AuthError> {
         Ok(self.taken.clone())
+    }
+
+    async fn take_if_equals(&self, _key: &str, _expected: &str) -> Result<bool, AuthError> {
+        Ok(false)
     }
 }
 

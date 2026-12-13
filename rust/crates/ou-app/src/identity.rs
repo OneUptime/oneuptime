@@ -4,14 +4,16 @@
 //! `PgIdentityStore`.
 //!
 //! What has to be the same on every replica is kept in Valkey, as Node keeps
-//! it in Redis: the passkey challenges and the credential routes' attempt
-//! counts. A server without Valkey does not mount it.
+//! it in Redis: the passkey challenges, the credential routes' attempt
+//! counts and the counts of the emails sent to an address a caller names.
+//! A server without Valkey does not mount it.
 
 use std::sync::Arc;
 
 use axum::Router;
 use ou_auth::attempt_limits::AttemptLimits;
 use ou_auth::crypto_tokens::TokenSigningKey;
+use ou_auth::message_limits::{MessageLimitConfig, MessageLimits};
 use ou_auth::oidc::{GoogleSignInConfig, MicrosoftSignInConfig, SsrfGuardedOidcHttpFetcher};
 use ou_auth::passkeys::CacheChallengeStore;
 use ou_auth::pg_store::PgIdentityStore;
@@ -124,6 +126,11 @@ pub fn router(
         )),
         ClientIpResolver::from_env(env),
     );
+    let message_limits = MessageLimits::new(
+        Arc::new(CacheRateLimitStore::new(Arc::clone(&valkey))),
+        MessageLimitConfig::from_env(env),
+        ClientIpResolver::from_env(env),
+    );
     let mut state = IdentityAppState::new(
         auth,
         Arc::new(store),
@@ -131,7 +138,8 @@ pub fn router(
         Arc::new(SsrfGuardedOidcHttpFetcher::default()),
     )
     .map_err(|error| error.to_string())?
-    .with_attempt_limits(attempt_limits);
+    .with_attempt_limits(attempt_limits)
+    .with_message_limits(message_limits);
     if let Some(source) = session_lengths {
         state = state.with_session_lengths(source);
     }

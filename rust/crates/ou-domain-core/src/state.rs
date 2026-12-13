@@ -11,7 +11,7 @@ use ou_auth::account_mail::{AccountMailer, UndeliveredAccountMailer};
 use ou_auth::passkeys::{CacheChallengeStore, ChallengeStore, InMemoryChallengeStore};
 use ou_auth::HttpProtocol;
 use ou_base_api::AuthResolver;
-use ou_cache::{CacheBackend, DistributedLock, LocalCacheBackend};
+use ou_cache::{AtomicCacheBackend, CacheBackend, DistributedLock, LocalCacheBackend};
 use ou_config::EnvSource;
 use ou_db_pg::PlanType;
 use ou_security::{
@@ -3975,7 +3975,7 @@ impl CoreDomainState {
         env: &EnvSource,
     ) -> Self
     where
-        C: CacheBackend + DistributedLock + std::fmt::Debug + 'static,
+        C: CacheBackend + AtomicCacheBackend + DistributedLock + std::fmt::Debug + 'static,
     {
         let not_served = Arc::new(NotServed);
         Self {
