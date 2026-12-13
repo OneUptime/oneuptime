@@ -1,0 +1,1998 @@
+{
+  "pairs": [
+    {
+      "parts": [
+        [
+          "device_name=\"SFW\" log_component=\"IPSec\" con_name=\"HQ-Branch1\" status=\"Terminated\"",
+          1
+        ]
+      ],
+      "pairDelimiter": null,
+      "keyValueDelimiter": null,
+      "pairs": [
+        [
+          "device_name",
+          "SFW"
+        ],
+        [
+          "log_component",
+          "IPSec"
+        ],
+        [
+          "con_name",
+          "HQ-Branch1"
+        ],
+        [
+          "status",
+          "Terminated"
+        ]
+      ]
+    },
+    {
+      "parts": [
+        [
+          "<30>device_name=SFW tag: a=1 b=2 a=3",
+          1
+        ]
+      ],
+      "pairDelimiter": null,
+      "keyValueDelimiter": null,
+      "pairs": [
+        [
+          "device_name",
+          "SFW"
+        ],
+        [
+          "a",
+          "1"
+        ],
+        [
+          "b",
+          "2"
+        ]
+      ]
+    },
+    {
+      "parts": [
+        [
+          "kernel:action=drop src=10.0.0.1",
+          1
+        ]
+      ],
+      "pairDelimiter": null,
+      "keyValueDelimiter": null,
+      "pairs": [
+        [
+          "action",
+          "drop"
+        ],
+        [
+          "src",
+          "10.0.0.1"
+        ]
+      ]
+    },
+    {
+      "parts": [
+        [
+          "url=https://x/?a=b&c=d path=C:\\Windows\\system32",
+          1
+        ]
+      ],
+      "pairDelimiter": null,
+      "keyValueDelimiter": null,
+      "pairs": [
+        [
+          "url",
+          "https://x/?a=b&c=d"
+        ],
+        [
+          "path",
+          "C:\\Windows\\system32"
+        ]
+      ]
+    },
+    {
+      "parts": [
+        [
+          "msg=\"say \\\"hi\\\" and \\\\ go\" next=1",
+          1
+        ]
+      ],
+      "pairDelimiter": null,
+      "keyValueDelimiter": null,
+      "pairs": [
+        [
+          "msg",
+          "say \"hi\" and \\ go"
+        ],
+        [
+          "next",
+          "1"
+        ]
+      ]
+    },
+    {
+      "parts": [
+        [
+          "msg='it''s' tail=2",
+          1
+        ]
+      ],
+      "pairDelimiter": null,
+      "keyValueDelimiter": null,
+      "pairs": [
+        [
+          "msg",
+          "it"
+        ],
+        [
+          "tail",
+          "2"
+        ]
+      ]
+    },
+    {
+      "parts": [
+        [
+          "cut=\"never closed and more",
+          1
+        ]
+      ],
+      "pairDelimiter": null,
+      "keyValueDelimiter": null,
+      "pairs": [
+        [
+          "cut",
+          "never closed and more"
+        ]
+      ]
+    },
+    {
+      "parts": [
+        [
+          "a=\"x\"y b=2",
+          1
+        ]
+      ],
+      "pairDelimiter": null,
+      "keyValueDelimiter": null,
+      "pairs": [
+        [
+          "a",
+          "x"
+        ],
+        [
+          "b",
+          "2"
+        ]
+      ]
+    },
+    {
+      "parts": [
+        [
+          "key= other=\"\" last=v",
+          1
+        ]
+      ],
+      "pairDelimiter": null,
+      "keyValueDelimiter": null,
+      "pairs": [
+        [
+          "key",
+          ""
+        ],
+        [
+          "other",
+          ""
+        ],
+        [
+          "last",
+          "v"
+        ]
+      ]
+    },
+    {
+      "parts": [
+        [
+          "free text before a=1 and after",
+          1
+        ]
+      ],
+      "pairDelimiter": null,
+      "keyValueDelimiter": null,
+      "pairs": [
+        [
+          "a",
+          "1"
+        ]
+      ]
+    },
+    {
+      "parts": [
+        [
+          "1bad=x _ok=y ok.key@x-y=z",
+          1
+        ]
+      ],
+      "pairDelimiter": null,
+      "keyValueDelimiter": null,
+      "pairs": [
+        [
+          "_ok",
+          "y"
+        ],
+        [
+          "ok.key@x-y",
+          "z"
+        ]
+      ]
+    },
+    {
+      "parts": [
+        [
+          "a=1, b=2 ,c = 3 ,, d=4",
+          1
+        ]
+      ],
+      "pairDelimiter": ",",
+      "keyValueDelimiter": null,
+      "pairs": [
+        [
+          "a",
+          "1"
+        ],
+        [
+          "b",
+          "2"
+        ],
+        [
+          "c",
+          "3"
+        ],
+        [
+          "d",
+          "4"
+        ]
+      ]
+    },
+    {
+      "parts": [
+        [
+          "a:1|b:2|c:'x|y'|d:",
+          1
+        ]
+      ],
+      "pairDelimiter": "|",
+      "keyValueDelimiter": ":",
+      "pairs": [
+        [
+          "a",
+          "1"
+        ],
+        [
+          "b",
+          "2"
+        ],
+        [
+          "c",
+          "x|y"
+        ],
+        [
+          "d",
+          ""
+        ]
+      ]
+    },
+    {
+      "parts": [
+        [
+          "a=>1;;b=>2",
+          1
+        ]
+      ],
+      "pairDelimiter": ";;",
+      "keyValueDelimiter": "=>",
+      "pairs": [
+        [
+          "a",
+          "1"
+        ],
+        [
+          "b",
+          "2"
+        ]
+      ]
+    },
+    {
+      "parts": [
+        [
+          "a=1\tb=2 c=3　d=4e=5﻿f=6",
+          1
+        ]
+      ],
+      "pairDelimiter": null,
+      "keyValueDelimiter": null,
+      "pairs": [
+        [
+          "a",
+          "1"
+        ],
+        [
+          "b",
+          "2"
+        ],
+        [
+          "c",
+          "3"
+        ],
+        [
+          "d",
+          "4e=5"
+        ],
+        [
+          "f",
+          "6"
+        ]
+      ]
+    },
+    {
+      "parts": [
+        [
+          "a=1 =bad b=2",
+          1
+        ]
+      ],
+      "pairDelimiter": null,
+      "keyValueDelimiter": null,
+      "pairs": [
+        [
+          "a",
+          "1"
+        ],
+        [
+          "b",
+          "2"
+        ]
+      ]
+    },
+    {
+      "parts": [
+        [
+          "  a=1   =bad  b=2  ",
+          1
+        ]
+      ],
+      "pairDelimiter": null,
+      "keyValueDelimiter": null,
+      "pairs": [
+        [
+          "a",
+          "1"
+        ],
+        [
+          "b",
+          "2"
+        ]
+      ]
+    },
+    {
+      "parts": [
+        [
+          "long=",
+          1
+        ],
+        [
+          "v",
+          4100
+        ],
+        [
+          " after=1",
+          1
+        ]
+      ],
+      "pairDelimiter": null,
+      "keyValueDelimiter": null,
+      "pairs": [
+        [
+          "long",
+          "vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv"
+        ],
+        [
+          "after",
+          "1"
+        ]
+      ]
+    },
+    {
+      "parts": [
+        [
+          "emoji=",
+          1
+        ],
+        [
+          "x",
+          4095
+        ],
+        [
+          "😀 next=1",
+          1
+        ]
+      ],
+      "pairDelimiter": null,
+      "keyValueDelimiter": null,
+      "pairs": [
+        [
+          "emoji",
+          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        ],
+        [
+          "next",
+          "1"
+        ]
+      ]
+    },
+    {
+      "parts": [
+        [
+          "k",
+          257
+        ],
+        [
+          "=skipped kept=1",
+          1
+        ]
+      ],
+      "pairDelimiter": null,
+      "keyValueDelimiter": null,
+      "pairs": [
+        [
+          "kept",
+          "1"
+        ]
+      ]
+    },
+    {
+      "parts": [
+        [
+          "k0=0",
+          1
+        ],
+        [
+          " k1=1",
+          1
+        ],
+        [
+          " k2=2",
+          1
+        ],
+        [
+          " k3=3",
+          1
+        ],
+        [
+          " k4=4",
+          1
+        ],
+        [
+          " k5=5",
+          1
+        ],
+        [
+          " k6=6",
+          1
+        ],
+        [
+          " k7=7",
+          1
+        ],
+        [
+          " k8=8",
+          1
+        ],
+        [
+          " k9=9",
+          1
+        ],
+        [
+          " k10=10",
+          1
+        ],
+        [
+          " k11=11",
+          1
+        ],
+        [
+          " k12=12",
+          1
+        ],
+        [
+          " k13=13",
+          1
+        ],
+        [
+          " k14=14",
+          1
+        ],
+        [
+          " k15=15",
+          1
+        ],
+        [
+          " k16=16",
+          1
+        ],
+        [
+          " k17=17",
+          1
+        ],
+        [
+          " k18=18",
+          1
+        ],
+        [
+          " k19=19",
+          1
+        ],
+        [
+          " k20=20",
+          1
+        ],
+        [
+          " k21=21",
+          1
+        ],
+        [
+          " k22=22",
+          1
+        ],
+        [
+          " k23=23",
+          1
+        ],
+        [
+          " k24=24",
+          1
+        ],
+        [
+          " k25=25",
+          1
+        ],
+        [
+          " k26=26",
+          1
+        ],
+        [
+          " k27=27",
+          1
+        ],
+        [
+          " k28=28",
+          1
+        ],
+        [
+          " k29=29",
+          1
+        ],
+        [
+          " k30=30",
+          1
+        ],
+        [
+          " k31=31",
+          1
+        ],
+        [
+          " k32=32",
+          1
+        ],
+        [
+          " k33=33",
+          1
+        ],
+        [
+          " k34=34",
+          1
+        ],
+        [
+          " k35=35",
+          1
+        ],
+        [
+          " k36=36",
+          1
+        ],
+        [
+          " k37=37",
+          1
+        ],
+        [
+          " k38=38",
+          1
+        ],
+        [
+          " k39=39",
+          1
+        ],
+        [
+          " k40=40",
+          1
+        ],
+        [
+          " k41=41",
+          1
+        ],
+        [
+          " k42=42",
+          1
+        ],
+        [
+          " k43=43",
+          1
+        ],
+        [
+          " k44=44",
+          1
+        ],
+        [
+          " k45=45",
+          1
+        ],
+        [
+          " k46=46",
+          1
+        ],
+        [
+          " k47=47",
+          1
+        ],
+        [
+          " k48=48",
+          1
+        ],
+        [
+          " k49=49",
+          1
+        ],
+        [
+          " k50=50",
+          1
+        ],
+        [
+          " k51=51",
+          1
+        ],
+        [
+          " k52=52",
+          1
+        ],
+        [
+          " k53=53",
+          1
+        ],
+        [
+          " k54=54",
+          1
+        ],
+        [
+          " k55=55",
+          1
+        ],
+        [
+          " k56=56",
+          1
+        ],
+        [
+          " k57=57",
+          1
+        ],
+        [
+          " k58=58",
+          1
+        ],
+        [
+          " k59=59",
+          1
+        ],
+        [
+          " k60=60",
+          1
+        ],
+        [
+          " k61=61",
+          1
+        ],
+        [
+          " k62=62",
+          1
+        ],
+        [
+          " k63=63",
+          1
+        ],
+        [
+          " k64=64",
+          1
+        ],
+        [
+          " k65=65",
+          1
+        ],
+        [
+          " k66=66",
+          1
+        ],
+        [
+          " k67=67",
+          1
+        ],
+        [
+          " k68=68",
+          1
+        ],
+        [
+          " k69=69",
+          1
+        ],
+        [
+          " k70=70",
+          1
+        ],
+        [
+          " k71=71",
+          1
+        ],
+        [
+          " k72=72",
+          1
+        ],
+        [
+          " k73=73",
+          1
+        ],
+        [
+          " k74=74",
+          1
+        ],
+        [
+          " k75=75",
+          1
+        ],
+        [
+          " k76=76",
+          1
+        ],
+        [
+          " k77=77",
+          1
+        ],
+        [
+          " k78=78",
+          1
+        ],
+        [
+          " k79=79",
+          1
+        ],
+        [
+          " k80=80",
+          1
+        ],
+        [
+          " k81=81",
+          1
+        ],
+        [
+          " k82=82",
+          1
+        ],
+        [
+          " k83=83",
+          1
+        ],
+        [
+          " k84=84",
+          1
+        ],
+        [
+          " k85=85",
+          1
+        ],
+        [
+          " k86=86",
+          1
+        ],
+        [
+          " k87=87",
+          1
+        ],
+        [
+          " k88=88",
+          1
+        ],
+        [
+          " k89=89",
+          1
+        ],
+        [
+          " k90=90",
+          1
+        ],
+        [
+          " k91=91",
+          1
+        ],
+        [
+          " k92=92",
+          1
+        ],
+        [
+          " k93=93",
+          1
+        ],
+        [
+          " k94=94",
+          1
+        ],
+        [
+          " k95=95",
+          1
+        ],
+        [
+          " k96=96",
+          1
+        ],
+        [
+          " k97=97",
+          1
+        ],
+        [
+          " k98=98",
+          1
+        ],
+        [
+          " k99=99",
+          1
+        ],
+        [
+          " k100=100",
+          1
+        ],
+        [
+          " k101=101",
+          1
+        ],
+        [
+          " k102=102",
+          1
+        ],
+        [
+          " k103=103",
+          1
+        ],
+        [
+          " k104=104",
+          1
+        ],
+        [
+          " k105=105",
+          1
+        ],
+        [
+          " k106=106",
+          1
+        ],
+        [
+          " k107=107",
+          1
+        ],
+        [
+          " k108=108",
+          1
+        ],
+        [
+          " k109=109",
+          1
+        ],
+        [
+          " k110=110",
+          1
+        ],
+        [
+          " k111=111",
+          1
+        ],
+        [
+          " k112=112",
+          1
+        ],
+        [
+          " k113=113",
+          1
+        ],
+        [
+          " k114=114",
+          1
+        ],
+        [
+          " k115=115",
+          1
+        ],
+        [
+          " k116=116",
+          1
+        ],
+        [
+          " k117=117",
+          1
+        ],
+        [
+          " k118=118",
+          1
+        ],
+        [
+          " k119=119",
+          1
+        ]
+      ],
+      "pairDelimiter": null,
+      "keyValueDelimiter": null,
+      "pairs": [
+        [
+          "k0",
+          "0"
+        ],
+        [
+          "k1",
+          "1"
+        ],
+        [
+          "k2",
+          "2"
+        ],
+        [
+          "k3",
+          "3"
+        ],
+        [
+          "k4",
+          "4"
+        ],
+        [
+          "k5",
+          "5"
+        ],
+        [
+          "k6",
+          "6"
+        ],
+        [
+          "k7",
+          "7"
+        ],
+        [
+          "k8",
+          "8"
+        ],
+        [
+          "k9",
+          "9"
+        ],
+        [
+          "k10",
+          "10"
+        ],
+        [
+          "k11",
+          "11"
+        ],
+        [
+          "k12",
+          "12"
+        ],
+        [
+          "k13",
+          "13"
+        ],
+        [
+          "k14",
+          "14"
+        ],
+        [
+          "k15",
+          "15"
+        ],
+        [
+          "k16",
+          "16"
+        ],
+        [
+          "k17",
+          "17"
+        ],
+        [
+          "k18",
+          "18"
+        ],
+        [
+          "k19",
+          "19"
+        ],
+        [
+          "k20",
+          "20"
+        ],
+        [
+          "k21",
+          "21"
+        ],
+        [
+          "k22",
+          "22"
+        ],
+        [
+          "k23",
+          "23"
+        ],
+        [
+          "k24",
+          "24"
+        ],
+        [
+          "k25",
+          "25"
+        ],
+        [
+          "k26",
+          "26"
+        ],
+        [
+          "k27",
+          "27"
+        ],
+        [
+          "k28",
+          "28"
+        ],
+        [
+          "k29",
+          "29"
+        ],
+        [
+          "k30",
+          "30"
+        ],
+        [
+          "k31",
+          "31"
+        ],
+        [
+          "k32",
+          "32"
+        ],
+        [
+          "k33",
+          "33"
+        ],
+        [
+          "k34",
+          "34"
+        ],
+        [
+          "k35",
+          "35"
+        ],
+        [
+          "k36",
+          "36"
+        ],
+        [
+          "k37",
+          "37"
+        ],
+        [
+          "k38",
+          "38"
+        ],
+        [
+          "k39",
+          "39"
+        ],
+        [
+          "k40",
+          "40"
+        ],
+        [
+          "k41",
+          "41"
+        ],
+        [
+          "k42",
+          "42"
+        ],
+        [
+          "k43",
+          "43"
+        ],
+        [
+          "k44",
+          "44"
+        ],
+        [
+          "k45",
+          "45"
+        ],
+        [
+          "k46",
+          "46"
+        ],
+        [
+          "k47",
+          "47"
+        ],
+        [
+          "k48",
+          "48"
+        ],
+        [
+          "k49",
+          "49"
+        ],
+        [
+          "k50",
+          "50"
+        ],
+        [
+          "k51",
+          "51"
+        ],
+        [
+          "k52",
+          "52"
+        ],
+        [
+          "k53",
+          "53"
+        ],
+        [
+          "k54",
+          "54"
+        ],
+        [
+          "k55",
+          "55"
+        ],
+        [
+          "k56",
+          "56"
+        ],
+        [
+          "k57",
+          "57"
+        ],
+        [
+          "k58",
+          "58"
+        ],
+        [
+          "k59",
+          "59"
+        ],
+        [
+          "k60",
+          "60"
+        ],
+        [
+          "k61",
+          "61"
+        ],
+        [
+          "k62",
+          "62"
+        ],
+        [
+          "k63",
+          "63"
+        ],
+        [
+          "k64",
+          "64"
+        ],
+        [
+          "k65",
+          "65"
+        ],
+        [
+          "k66",
+          "66"
+        ],
+        [
+          "k67",
+          "67"
+        ],
+        [
+          "k68",
+          "68"
+        ],
+        [
+          "k69",
+          "69"
+        ],
+        [
+          "k70",
+          "70"
+        ],
+        [
+          "k71",
+          "71"
+        ],
+        [
+          "k72",
+          "72"
+        ],
+        [
+          "k73",
+          "73"
+        ],
+        [
+          "k74",
+          "74"
+        ],
+        [
+          "k75",
+          "75"
+        ],
+        [
+          "k76",
+          "76"
+        ],
+        [
+          "k77",
+          "77"
+        ],
+        [
+          "k78",
+          "78"
+        ],
+        [
+          "k79",
+          "79"
+        ],
+        [
+          "k80",
+          "80"
+        ],
+        [
+          "k81",
+          "81"
+        ],
+        [
+          "k82",
+          "82"
+        ],
+        [
+          "k83",
+          "83"
+        ],
+        [
+          "k84",
+          "84"
+        ],
+        [
+          "k85",
+          "85"
+        ],
+        [
+          "k86",
+          "86"
+        ],
+        [
+          "k87",
+          "87"
+        ],
+        [
+          "k88",
+          "88"
+        ],
+        [
+          "k89",
+          "89"
+        ],
+        [
+          "k90",
+          "90"
+        ],
+        [
+          "k91",
+          "91"
+        ],
+        [
+          "k92",
+          "92"
+        ],
+        [
+          "k93",
+          "93"
+        ],
+        [
+          "k94",
+          "94"
+        ],
+        [
+          "k95",
+          "95"
+        ],
+        [
+          "k96",
+          "96"
+        ],
+        [
+          "k97",
+          "97"
+        ],
+        [
+          "k98",
+          "98"
+        ],
+        [
+          "k99",
+          "99"
+        ]
+      ]
+    },
+    {
+      "parts": [
+        [
+          "big=",
+          1
+        ],
+        [
+          "z",
+          32769
+        ]
+      ],
+      "pairDelimiter": null,
+      "keyValueDelimiter": null,
+      "pairs": []
+    },
+    {
+      "parts": [
+        [
+          "",
+          1
+        ]
+      ],
+      "pairDelimiter": null,
+      "keyValueDelimiter": null,
+      "pairs": []
+    },
+    {
+      "parts": [
+        [
+          "__proto__=x constructor=y",
+          1
+        ]
+      ],
+      "pairDelimiter": null,
+      "keyValueDelimiter": null,
+      "pairs": [
+        [
+          "__proto__",
+          "x"
+        ],
+        [
+          "constructor",
+          "y"
+        ]
+      ]
+    },
+    {
+      "parts": [
+        [
+          "a = 1 b= 2",
+          1
+        ]
+      ],
+      "pairDelimiter": null,
+      "keyValueDelimiter": null,
+      "pairs": [
+        [
+          "b",
+          ""
+        ]
+      ]
+    },
+    {
+      "parts": [
+        [
+          "a=1;b='two three'",
+          1
+        ]
+      ],
+      "pairDelimiter": ";",
+      "keyValueDelimiter": "=",
+      "pairs": [
+        [
+          "a",
+          "1"
+        ],
+        [
+          "b",
+          "two three"
+        ]
+      ]
+    },
+    {
+      "parts": [
+        [
+          "a==1 b===2",
+          1
+        ]
+      ],
+      "pairDelimiter": null,
+      "keyValueDelimiter": null,
+      "pairs": [
+        [
+          "a",
+          "=1"
+        ],
+        [
+          "b",
+          "==2"
+        ]
+      ]
+    },
+    {
+      "parts": [
+        [
+          "é=1 a=é",
+          1
+        ]
+      ],
+      "pairDelimiter": null,
+      "keyValueDelimiter": null,
+      "pairs": [
+        [
+          "a",
+          "é"
+        ]
+      ]
+    },
+    {
+      "parts": [
+        [
+          "p=\"C:\\Windows\\x\" q=1",
+          1
+        ]
+      ],
+      "pairDelimiter": null,
+      "keyValueDelimiter": null,
+      "pairs": [
+        [
+          "p",
+          "C:\\Windows\\x"
+        ],
+        [
+          "q",
+          "1"
+        ]
+      ]
+    },
+    {
+      "parts": [
+        [
+          "p='a\\'b\\\\' q=2",
+          1
+        ]
+      ],
+      "pairDelimiter": null,
+      "keyValueDelimiter": null,
+      "pairs": [
+        [
+          "p",
+          "a'b\\"
+        ],
+        [
+          "q",
+          "2"
+        ]
+      ]
+    },
+    {
+      "parts": [
+        [
+          "p=\"abc\\",
+          1
+        ]
+      ],
+      "pairDelimiter": null,
+      "keyValueDelimiter": null,
+      "pairs": [
+        [
+          "p",
+          "abc\\"
+        ]
+      ]
+    },
+    {
+      "parts": [
+        [
+          "a=1 b=2",
+          1
+        ]
+      ],
+      "pairDelimiter": "",
+      "keyValueDelimiter": null,
+      "pairs": null
+    }
+  ],
+  "delimiters": [
+    {
+      "options": {},
+      "resolved": {
+        "pairDelimiter": null,
+        "keyValueDelimiter": "="
+      }
+    },
+    {
+      "options": {
+        "pairDelimiter": ",",
+        "keyValueDelimiter": ":"
+      },
+      "resolved": {
+        "pairDelimiter": ",",
+        "keyValueDelimiter": ":"
+      }
+    },
+    {
+      "options": {
+        "pairDelimiter": ""
+      },
+      "error": "Pair delimiter cannot be empty."
+    },
+    {
+      "options": {
+        "keyValueDelimiter": ""
+      },
+      "error": "Key-value delimiter cannot be empty."
+    },
+    {
+      "options": {
+        "pairDelimiter": "123456789"
+      },
+      "error": "Pair delimiter cannot be longer than 8 characters."
+    },
+    {
+      "options": {
+        "keyValueDelimiter": "12345678"
+      },
+      "resolved": {
+        "pairDelimiter": null,
+        "keyValueDelimiter": "12345678"
+      }
+    },
+    {
+      "options": {
+        "pairDelimiter": "\""
+      },
+      "error": "Pair delimiter cannot contain quotes or backslashes - those mark quoted values."
+    },
+    {
+      "options": {
+        "keyValueDelimiter": "'"
+      },
+      "error": "Key-value delimiter cannot contain quotes or backslashes - those mark quoted values."
+    },
+    {
+      "options": {
+        "pairDelimiter": "\\"
+      },
+      "error": "Pair delimiter cannot contain quotes or backslashes - those mark quoted values."
+    },
+    {
+      "options": {
+        "keyValueDelimiter": "  "
+      },
+      "error": "Key-value delimiter must contain a visible character, such as = or :."
+    },
+    {
+      "options": {
+        "keyValueDelimiter": "　"
+      },
+      "error": "Key-value delimiter must contain a visible character, such as = or :."
+    },
+    {
+      "options": {
+        "pairDelimiter": "="
+      },
+      "error": "Pair delimiter and key-value delimiter must be different."
+    },
+    {
+      "options": {
+        "pairDelimiter": ",="
+      },
+      "error": "Pair delimiter and key-value delimiter cannot contain one another."
+    },
+    {
+      "options": {
+        "pairDelimiter": ",",
+        "keyValueDelimiter": ",:"
+      },
+      "error": "Pair delimiter and key-value delimiter cannot contain one another."
+    },
+    {
+      "options": {
+        "pairDelimiter": 5
+      },
+      "error": "Pair delimiter must be text."
+    },
+    {
+      "options": {
+        "keyValueDelimiter": true
+      },
+      "error": "Key-value delimiter must be text."
+    },
+    {
+      "options": {
+        "pairDelimiter": null,
+        "keyValueDelimiter": null
+      },
+      "resolved": {
+        "pairDelimiter": null,
+        "keyValueDelimiter": "="
+      }
+    },
+    {
+      "options": {
+        "pairDelimiter": "😀😀😀😀😀"
+      },
+      "error": "Pair delimiter cannot be longer than 8 characters."
+    },
+    {
+      "options": {
+        "pairDelimiter": "😀😀😀😀"
+      },
+      "resolved": {
+        "pairDelimiter": "😀😀😀😀",
+        "keyValueDelimiter": "="
+      }
+    }
+  ],
+  "severities": [
+    {
+      "text": "crit",
+      "severity": "Error",
+      "number": 17
+    },
+    {
+      "text": " Fatal ",
+      "severity": "Fatal",
+      "number": 21
+    },
+    {
+      "text": "INFO",
+      "severity": "Information",
+      "number": 9
+    },
+    {
+      "text": "information",
+      "severity": "Information",
+      "number": 9
+    },
+    {
+      "text": "informational",
+      "severity": "Information",
+      "number": 9
+    },
+    {
+      "text": "Warn",
+      "severity": "Warning",
+      "number": 13
+    },
+    {
+      "text": "warning",
+      "severity": "Warning",
+      "number": 13
+    },
+    {
+      "text": "error",
+      "severity": "Error",
+      "number": 17
+    },
+    {
+      "text": "err",
+      "severity": "Error",
+      "number": 17
+    },
+    {
+      "text": "ERROR+7",
+      "severity": "Fatal",
+      "number": 21
+    },
+    {
+      "text": "ERROR+8",
+      "severity": null,
+      "number": null
+    },
+    {
+      "text": "DEBUG-4",
+      "severity": "Trace",
+      "number": 1
+    },
+    {
+      "text": "DEBUG-5",
+      "severity": null,
+      "number": null
+    },
+    {
+      "text": "DEBUG+0",
+      "severity": null,
+      "number": null
+    },
+    {
+      "text": "INFO+1",
+      "severity": "Information",
+      "number": 9
+    },
+    {
+      "text": "INFO2",
+      "severity": "Information",
+      "number": 9
+    },
+    {
+      "text": "INFO4",
+      "severity": "Information",
+      "number": 9
+    },
+    {
+      "text": "INFO5",
+      "severity": null,
+      "number": null
+    },
+    {
+      "text": "TRACE2",
+      "severity": "Trace",
+      "number": 1
+    },
+    {
+      "text": "TRACE4",
+      "severity": "Trace",
+      "number": 1
+    },
+    {
+      "text": "FATAL4",
+      "severity": "Fatal",
+      "number": 21
+    },
+    {
+      "text": "notice",
+      "severity": "Information",
+      "number": 9
+    },
+    {
+      "text": "note",
+      "severity": "Information",
+      "number": 9
+    },
+    {
+      "text": "alert",
+      "severity": "Error",
+      "number": 17
+    },
+    {
+      "text": "emerg",
+      "severity": "Fatal",
+      "number": 21
+    },
+    {
+      "text": "emergency",
+      "severity": "Fatal",
+      "number": 21
+    },
+    {
+      "text": "critical",
+      "severity": "Fatal",
+      "number": 21
+    },
+    {
+      "text": "dpanic",
+      "severity": "Error",
+      "number": 17
+    },
+    {
+      "text": "panic",
+      "severity": "Fatal",
+      "number": 21
+    },
+    {
+      "text": "severe",
+      "severity": "Error",
+      "number": 17
+    },
+    {
+      "text": "finest",
+      "severity": "Trace",
+      "number": 1
+    },
+    {
+      "text": "finer",
+      "severity": "Debug",
+      "number": 5
+    },
+    {
+      "text": "fine",
+      "severity": "Debug",
+      "number": 5
+    },
+    {
+      "text": "config",
+      "severity": "Debug",
+      "number": 5
+    },
+    {
+      "text": "verbose",
+      "severity": "Debug",
+      "number": 5
+    },
+    {
+      "text": "trc",
+      "severity": "Trace",
+      "number": 1
+    },
+    {
+      "text": "trce",
+      "severity": "Trace",
+      "number": 1
+    },
+    {
+      "text": "vrb",
+      "severity": "Debug",
+      "number": 5
+    },
+    {
+      "text": "dbg",
+      "severity": "Debug",
+      "number": 5
+    },
+    {
+      "text": "dbug",
+      "severity": "Debug",
+      "number": 5
+    },
+    {
+      "text": "inf",
+      "severity": "Information",
+      "number": 9
+    },
+    {
+      "text": "wrn",
+      "severity": "Warning",
+      "number": 13
+    },
+    {
+      "text": "eror",
+      "severity": "Error",
+      "number": 17
+    },
+    {
+      "text": "fail",
+      "severity": "Error",
+      "number": 17
+    },
+    {
+      "text": "ftl",
+      "severity": "Fatal",
+      "number": 21
+    },
+    {
+      "text": "pnc",
+      "severity": "Fatal",
+      "number": 21
+    },
+    {
+      "text": "trac",
+      "severity": "Trace",
+      "number": 1
+    },
+    {
+      "text": "debu",
+      "severity": "Debug",
+      "number": 5
+    },
+    {
+      "text": "erro",
+      "severity": "Error",
+      "number": 17
+    },
+    {
+      "text": "fata",
+      "severity": "Fatal",
+      "number": 21
+    },
+    {
+      "text": "pani",
+      "severity": "Fatal",
+      "number": 21
+    },
+    {
+      "text": "unspecified",
+      "severity": "Unspecified",
+      "number": 0
+    },
+    {
+      "text": "UNSPECIFIED",
+      "severity": "Unspecified",
+      "number": 0
+    },
+    {
+      "text": "",
+      "severity": null,
+      "number": null
+    },
+    {
+      "text": "   ",
+      "severity": null,
+      "number": null
+    },
+    {
+      "text": "nonsense",
+      "severity": null,
+      "number": null
+    },
+    {
+      "text": "Information",
+      "severity": "Information",
+      "number": 9
+    },
+    {
+      "text": "Trace",
+      "severity": "Trace",
+      "number": 1
+    },
+    {
+      "text": "debug2",
+      "severity": "Debug",
+      "number": 5
+    },
+    {
+      "text": "WARN+3",
+      "severity": "Warning",
+      "number": 13
+    },
+    {
+      "text": "WARN+4",
+      "severity": null,
+      "number": null
+    },
+    {
+      "text": "WARN-1",
+      "severity": null,
+      "number": null
+    },
+    {
+      "text": "ERROR+1",
+      "severity": "Error",
+      "number": 17
+    },
+    {
+      "text": "INFO+0",
+      "severity": null,
+      "number": null
+    },
+    {
+      "text": "ß",
+      "severity": null,
+      "number": null
+    },
+    {
+      "text": null,
+      "severity": null,
+      "number": null
+    },
+    {
+      "text": 5,
+      "severity": null,
+      "number": null
+    }
+  ]
+}

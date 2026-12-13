@@ -13,12 +13,16 @@
 //!   kind, kept until a write says it changed (at most ten minutes), or a
 //!   minute while that cannot be known. Loads that overlap share one read, and
 //!   a read that fails answers what the last one found (#12532).
+//! - [`FailedLoads`] (`ProjectConfigLoad.ts`): a batch whose project's
+//!   configuration cannot be read goes without it, or is held back for it,
+//!   and says so once a minute (#12281, #12550).
 
 use crate::cache_generations::{is_shared_generation, new_generation_token, CacheGenerations};
 use crate::ttl_cache::{CacheClock, TtlCache};
 use futures::future::{BoxFuture, FutureExt, Shared};
 use ou_cache::{CacheBackend, PubSubBackend};
 use parking_lot::Mutex;
+use sqlx::PgPool;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -55,6 +59,11 @@ pub const MAX_CACHED_PROJECTS: usize = 10_000;
 pub const FAILED_READ_RETRY: Duration = Duration::from_secs(10);
 /// How often a cache says it could not read (`FAILED_READ_LOG_INTERVAL_MS`).
 pub const FAILED_READ_LOG_INTERVAL: Duration = Duration::from_secs(60);
+
+/// How often, at most, a surface says its batches went without a kind of
+/// their project's configuration, or were held back for it
+/// (`FAILED_LOAD_LOG_INTERVAL_MS`).
+pub const FAILED_LOAD_LOG_INTERVAL: Duration = Duration::from_secs(60);
 
 /// A kind of telemetry configuration ingest reads (`TelemetryConfigKind`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1063,5 +1072,121 @@ impl<T: Clone + Send + Sync + 'static> PipelineCache<T> {
             "Telemetry ingest: could not read the {what} of project {key}; the {what} it read {read_ago} s ago are used until they can be read, tried again every {retry} s{since}"
         );
         tracing::warn!(error = %err, "{message}");
+    }
+}
+
+/// Reads which projects have an enabled row of `table`
+/// (`ConfiguredProjects.readProjectIds`): their ids, in lower case. A
+/// soft-deleted row is left out, as in any read of the model.
+pub fn pg_project_set_read(pool: PgPool, table: &str) -> ProjectSetRead {
+    let sql: Arc<str> = format!(
+        r#"SELECT DISTINCT "projectId"::text AS project_id FROM "{table}" WHERE "isEnabled" = true AND "deletedAt" IS NULL"#
+    )
+    .into();
+    Arc::new(move || {
+        let pool = pool.clone();
+        let sql = Arc::clone(&sql);
+        async move {
+            let ids: Vec<Option<String>> = sqlx::query_scalar(&sql).fetch_all(&pool).await?;
+            Ok(ids
+                .into_iter()
+                .flatten()
+                .map(|id| id.to_lowercase())
+                .collect::<HashSet<String>>())
+        }
+        .boxed()
+    })
+}
+
+/// When a surface last said it could not load a kind, and how many batches
+/// it did not say so of since.
+#[derive(Debug, Clone, Copy)]
+struct FailedLoadLog {
+    logged_at: Instant,
+    not_logged: u64,
+}
+
+/// Says a batch went without a kind of its project's configuration, which
+/// could not be read, or was held back for it, as Node's
+/// `loadProjectConfigOrNone` says it: once a minute at most for each
+/// surface, kind and outcome, with how many more batches did since.
+pub struct FailedLoads {
+    clock: Arc<dyn CacheClock>,
+    logs: Mutex<HashMap<String, FailedLoadLog>>,
+}
+
+impl fmt::Debug for FailedLoads {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FailedLoads").finish_non_exhaustive()
+    }
+}
+
+impl FailedLoads {
+    /// Says so by `clock`.
+    pub fn new(clock: Arc<dyn CacheClock>) -> Self {
+        Self {
+            clock,
+            logs: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// A batch that came in at `surface` ("OTLP logs") is ingested without
+    /// its project's `what` ("log pipelines").
+    pub fn without(&self, surface: &str, what: &str, project_id: &str, err: &ConfigReadError) {
+        let Some(not_logged) = self.due(surface, what, "without") else {
+            return;
+        };
+        let since = if not_logged > 0 {
+            format!(" ({not_logged} more batches went without their {what} since the last report)")
+        } else {
+            String::new()
+        };
+        let message = format!(
+            "{surface}: could not load the {what} of project {project_id}; this batch is ingested without them{since}"
+        );
+        tracing::error!(error = %err, "{message}");
+    }
+
+    /// A batch is not stored without its project's `what`, which it has and
+    /// this server never read, and is tried again.
+    pub fn held_back(&self, surface: &str, what: &str, project_id: &str, err: &ConfigReadError) {
+        let Some(not_logged) = self.due(surface, what, "held back") else {
+            return;
+        };
+        let since = if not_logged > 0 {
+            format!(" ({not_logged} more batches were held back for their {what} since the last report)")
+        } else {
+            String::new()
+        };
+        let message = format!(
+            "{surface}: could not read the {what} of project {project_id}, which has some, and this server has never read them; this batch is not stored without them, and is tried again{since}"
+        );
+        tracing::warn!(error = %err, "{message}");
+    }
+
+    /// How many batches went unsaid since the last time, when it is time to
+    /// say it again.
+    fn due(&self, surface: &str, what: &str, outcome: &str) -> Option<u64> {
+        let key = format!("{surface}\n{what}\n{outcome}");
+        let now = self.clock.now();
+        let mut logs = self.logs.lock();
+        let not_logged = match logs.get_mut(&key) {
+            Some(last)
+                if now.saturating_duration_since(last.logged_at) < FAILED_LOAD_LOG_INTERVAL =>
+            {
+                last.not_logged += 1;
+                return None;
+            }
+            Some(last) => last.not_logged,
+            None => 0,
+        };
+        logs.insert(
+            key,
+            FailedLoadLog {
+                logged_at: now,
+                not_logged: 0,
+            },
+        );
+        Some(not_logged)
     }
 }

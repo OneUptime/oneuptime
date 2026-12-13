@@ -513,6 +513,7 @@ async fn telemetry_is_not_stored_without_the_rules_its_project_is_known_to_have(
     );
 
     db.pool.close().await;
+    let (logged, _guard) = Logged::start();
     // Read before: what was read last, even once it is known to have changed.
     versions
         .changed(
@@ -541,6 +542,23 @@ async fn telemetry_is_not_stored_without_the_rules_its_project_is_known_to_have(
         .err()
         .ok_or("refused")?;
     assert_eq!(refused.signal, "traces");
+    assert!(store.load_trace_scrub_rules(&other).await.is_err());
+
+    // Said once a minute for each, as Node says a batch held back.
+    let said = logged.with("this batch is not stored without them");
+    let expected = [
+        format!("WARN ou_telemetry::telemetry_config: OTLP logs: could not read the log scrub rules of project {other}, which has some, and this server has never read them; this batch is not stored without them, and is tried again error="),
+        format!("WARN ou_telemetry::telemetry_config: OTLP traces: could not read the trace scrub rules of project {other}, which has some, and this server has never read them; this batch is not stored without them, and is tried again error="),
+    ];
+    assert_eq!(said.len(), expected.len(), "{said:?}");
+    for (line, expected) in said.iter().zip(&expected) {
+        assert!(line.trim_start().starts_with(expected.as_str()), "{line}");
+    }
+    clock.advance(Duration::from_secs(61));
+    assert!(store.load_trace_scrub_rules(&other).await.is_err());
+    let said = logged.with("were held back");
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("this batch is not stored without them, and is tried again (1 more batches were held back for their trace scrub rules since the last report) error="), "{}", said[0]);
     Ok(())
 }
 
@@ -574,9 +592,9 @@ async fn a_project_goes_without_rules_no_read_ever_said_it_has() -> TestResult {
     let said = logged.with("this batch is ingested without them");
     let project = &db.project_id;
     let expected = [
-        format!("ERROR ou_telemetry::scrub_rules: Telemetry ingest: could not load the log scrub rules of project {project}; this batch is ingested without them error="),
-        format!("ERROR ou_telemetry::scrub_rules: Telemetry ingest: could not load the log scrub rules of project {project}; this batch is ingested without them (1 more batches went without their log scrub rules since the last report) error="),
-        format!("ERROR ou_telemetry::scrub_rules: Telemetry ingest: could not load the trace scrub rules of project {project}; this batch is ingested without them error="),
+        format!("ERROR ou_telemetry::telemetry_config: OTLP logs: could not load the log scrub rules of project {project}; this batch is ingested without them error="),
+        format!("ERROR ou_telemetry::telemetry_config: OTLP logs: could not load the log scrub rules of project {project}; this batch is ingested without them (1 more batches went without their log scrub rules since the last report) error="),
+        format!("ERROR ou_telemetry::telemetry_config: OTLP traces: could not load the trace scrub rules of project {project}; this batch is ingested without them error="),
     ];
     assert_eq!(said.len(), expected.len(), "{said:?}");
     for (line, expected) in said.iter().zip(&expected) {

@@ -11,6 +11,7 @@ pub mod ingestion_keys;
 pub mod otlp_codec;
 pub mod otlp_grpc;
 pub mod otlp_http;
+pub mod pipeline_config;
 pub mod pipelines;
 pub mod scrub_rules;
 pub mod service_resolution;

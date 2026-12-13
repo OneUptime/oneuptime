@@ -83,9 +83,15 @@ pub struct ProjectPipelineConfig {
 }
 
 /// Provider of per-project pipeline configurations.
+#[async_trait::async_trait]
 pub trait PipelineConfigProvider: Send + Sync {
-    /// Returns the pipeline configuration for `project_id`.
-    fn get_project_config(&self, project_id: &str) -> ProjectPipelineConfig;
+    /// The configuration `signal`'s batches of `project_id` are ingested
+    /// with: none of a kind that cannot be read, as on Node.
+    async fn get_project_config(
+        &self,
+        project_id: &str,
+        signal: BudgetSignal,
+    ) -> ProjectPipelineConfig;
 }
 
 /// In-memory `PipelineConfigProvider` for tests and local wiring.
@@ -106,8 +112,13 @@ impl InMemoryPipelineConfigProvider {
     }
 }
 
+#[async_trait::async_trait]
 impl PipelineConfigProvider for InMemoryPipelineConfigProvider {
-    fn get_project_config(&self, project_id: &str) -> ProjectPipelineConfig {
+    async fn get_project_config(
+        &self,
+        project_id: &str,
+        _signal: BudgetSignal,
+    ) -> ProjectPipelineConfig {
         self.configs
             .lock()
             .get(project_id)
@@ -251,7 +262,10 @@ impl OtlpIngestService {
     ) -> Result<IngestResultStats, IngestProcessError> {
         let project_id = &authorized.policy.project_id;
         let filing = RequestFiling::new(&authorized.policy, service_name_header);
-        let cfg = self.pipeline_config.get_project_config(project_id);
+        let cfg = self
+            .pipeline_config
+            .get_project_config(project_id, signal)
+            .await;
         let retention_days = if cfg.retention_days > 0 {
             cfg.retention_days
         } else {

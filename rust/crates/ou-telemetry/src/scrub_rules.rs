@@ -19,42 +19,30 @@ use crate::pipelines::{
     ScrubRule, ScrubRuleStore, ScrubRulesUnreadableError,
 };
 use crate::telemetry_config::{
-    ConfigReadError, ConfiguredProjects, PipelineCache, ProjectSetRead, TelemetryConfigKind,
-    TelemetryConfigVersions, CONFIG_CACHE_TTL, MAX_CACHED_PROJECTS,
+    pg_project_set_read, ConfigReadError, ConfiguredProjects, FailedLoads, PipelineCache,
+    TelemetryConfigKind, TelemetryConfigVersions, CONFIG_CACHE_TTL, MAX_CACHED_PROJECTS,
 };
 use crate::ttl_cache::CacheClock;
 use async_trait::async_trait;
 use futures::FutureExt;
-use parking_lot::Mutex;
 use serde_json::Value;
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 /// The most keys a rule names (`MAX_SCRUB_RULE_KEYS`).
 pub const MAX_SCRUB_RULE_KEYS: usize = 50;
 /// The longest key a rule names, in UTF-16 units (`MAX_SCRUB_RULE_KEY_LENGTH`).
 pub const MAX_SCRUB_RULE_KEY_LENGTH: usize = 256;
-/// How often, at most, a surface says a project's telemetry went without its
-/// rules (`FAILED_LOAD_LOG_INTERVAL_MS`).
-pub const FAILED_LOAD_LOG_INTERVAL: Duration = Duration::from_secs(60);
 
 /// A project's enabled rules, as `findBy` reads them: the list's order, two
 /// rules at one number the older first, then by id, at most `LIMIT_MAX`.
 fn rules_sql(table: &str) -> String {
     format!(
         r#"SELECT _id::text AS id, "name", "patternType" AS pattern_type, "customRegex" AS custom_regex, "scrubAction" AS scrub_action, "fieldsToScrub" AS fields_to_scrub, "sortOrder" AS sort_order, "serviceId"::text AS service_id, "attributeKeys" AS attribute_keys FROM "{table}" WHERE "projectId" = $1 AND "isEnabled" = true AND "deletedAt" IS NULL ORDER BY "sortOrder" ASC, "createdAt" ASC, _id ASC LIMIT 10000"#
-    )
-}
-
-/// Every project with an enabled rule (`ConfiguredProjects.readProjectIds`).
-fn projects_sql(table: &str) -> String {
-    format!(
-        r#"SELECT DISTINCT "projectId"::text AS project_id FROM "{table}" WHERE "isEnabled" = true AND "deletedAt" IS NULL"#
     )
 }
 
@@ -91,6 +79,14 @@ impl Signal {
             Self::Traces => "traces",
         }
     }
+
+    /// Where its batches come in, for the log.
+    const fn surface(self) -> &'static str {
+        match self {
+            Self::Logs => "OTLP logs",
+            Self::Traces => "OTLP traces",
+        }
+    }
 }
 
 /// One signal's rules: which projects have some, and each project's.
@@ -101,20 +97,12 @@ struct SignalRules {
     cache: PipelineCache<Vec<ScrubRule>>,
 }
 
-/// When a project's telemetry last went without its rules, and how often since.
-#[derive(Debug, Clone, Copy)]
-struct WithoutLog {
-    logged_at: Instant,
-    not_logged: u64,
-}
-
 /// The log and trace scrub rules on PostgreSQL.
 pub struct PgScrubRuleStore {
     pool: PgPool,
     logs: SignalRules,
     traces: SignalRules,
-    clock: Arc<dyn CacheClock>,
-    without: Mutex<HashMap<&'static str, WithoutLog>>,
+    failed_loads: FailedLoads,
 }
 
 impl fmt::Debug for PgScrubRuleStore {
@@ -139,7 +127,7 @@ impl PgScrubRuleStore {
             configured: ConfiguredProjects::new(
                 signal.kind(),
                 Arc::clone(&versions),
-                read_project_ids(pool.clone(), projects_sql(signal.table())),
+                pg_project_set_read(pool.clone(), signal.table()),
                 Arc::clone(&clock),
             ),
             cache: PipelineCache::new(
@@ -156,8 +144,7 @@ impl PgScrubRuleStore {
             logs: rules(Signal::Logs),
             traces: rules(Signal::Traces),
             pool,
-            clock,
-            without: Mutex::new(HashMap::new()),
+            failed_loads: FailedLoads::new(clock),
         }
     }
 
@@ -186,50 +173,21 @@ impl PgScrubRuleStore {
         match read {
             Ok(found) => Ok(found),
             // Known to have some, never read here: not stored without them.
-            Err(err) if has_some == Some(true) => Err(ScrubRulesUnreadableError {
-                project_id: project_id.to_string(),
-                signal: signal.name().to_string(),
-                reason: err.0,
-            }),
+            Err(err) if has_some == Some(true) => {
+                self.failed_loads
+                    .held_back(signal.surface(), signal.what(), project_id, &err);
+                Err(ScrubRulesUnreadableError {
+                    project_id: project_id.to_string(),
+                    signal: signal.name().to_string(),
+                    reason: err.0,
+                })
+            }
             Err(err) => {
-                self.log_without(signal, project_id, &err);
+                self.failed_loads
+                    .without(signal.surface(), signal.what(), project_id, &err);
                 Ok(Vec::new())
             }
         }
-    }
-
-    /// Says a project's telemetry goes without its rules: once a minute at
-    /// most for each signal, with how many more did since (`logFailedLoad`).
-    fn log_without(&self, signal: Signal, project_id: &str, err: &ConfigReadError) {
-        let now = self.clock.now();
-        let not_logged = {
-            let mut without = self.without.lock();
-            if let Some(last) = without.get_mut(signal.what()) {
-                if now.saturating_duration_since(last.logged_at) < FAILED_LOAD_LOG_INTERVAL {
-                    last.not_logged += 1;
-                    return;
-                }
-            }
-            let not_logged = without.get(signal.what()).map_or(0, |last| last.not_logged);
-            without.insert(
-                signal.what(),
-                WithoutLog {
-                    logged_at: now,
-                    not_logged: 0,
-                },
-            );
-            not_logged
-        };
-        let what = signal.what();
-        let since = if not_logged > 0 {
-            format!(" ({not_logged} more batches went without their {what} since the last report)")
-        } else {
-            String::new()
-        };
-        let message = format!(
-            "Telemetry ingest: could not load the {what} of project {project_id}; this batch is ingested without them{since}"
-        );
-        tracing::error!(error = %err, "{message}");
     }
 }
 
@@ -248,25 +206,6 @@ impl ScrubRuleStore for PgScrubRuleStore {
     ) -> Result<Vec<ScrubRule>, ScrubRulesUnreadableError> {
         self.load(&self.traces, project_id).await
     }
-}
-
-/// Reads which projects have an enabled row of `sql`'s table: their ids in
-/// lower case.
-fn read_project_ids(pool: PgPool, sql: String) -> ProjectSetRead {
-    let sql: Arc<str> = sql.into();
-    Arc::new(move || {
-        let pool = pool.clone();
-        let sql = Arc::clone(&sql);
-        async move {
-            let ids: Vec<Option<String>> = sqlx::query_scalar(&sql).fetch_all(&pool).await?;
-            Ok(ids
-                .into_iter()
-                .flatten()
-                .map(|id| id.to_lowercase())
-                .collect::<HashSet<String>>())
-        }
-        .boxed()
-    })
 }
 
 /// `project_id`'s enabled rules of `signal`, as ingest runs them: a rule no

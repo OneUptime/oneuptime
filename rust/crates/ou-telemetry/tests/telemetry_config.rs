@@ -13,8 +13,8 @@ use futures::FutureExt;
 use logged::Logged;
 use ou_cache::{CacheBackend, CacheError, LocalCacheBackend};
 use ou_telemetry::telemetry_config::{
-    reads_only_its_kind, ConfigLoad, ConfigReadError, ConfiguredProjects, PipelineCache,
-    ProjectIds, ProjectSet, ProjectSetRead, ProjectSetTimes, TelemetryConfigKind,
+    reads_only_its_kind, ConfigLoad, ConfigReadError, ConfiguredProjects, FailedLoads,
+    PipelineCache, ProjectIds, ProjectSet, ProjectSetRead, ProjectSetTimes, TelemetryConfigKind,
     TelemetryConfigVersions, CONFIGURED_PROJECTS_FAILED_READ_TTL, CONFIGURED_PROJECTS_MAX_STALE,
     CONFIGURED_PROJECTS_TTL, CONFIG_CACHE_TTL, CONFIG_KEPT_WHILE_UNCHANGED,
     DEFAULT_PROJECT_VERSION, FAILED_READ_LOG_INTERVAL, FAILED_READ_RETRY, GENERATION_TTL,
@@ -988,4 +988,10 @@ async fn a_configuration_forgotten_while_its_project_is_read_stays_forgotten() -
     assert_eq!(get(&cache, "p1", &loads).await?, "a");
     assert_eq!(loads.loads(), 2);
     Ok(())
+}
+
+#[test]
+fn what_says_a_load_failed_names_itself_without_what_it_said() {
+    let loads = FailedLoads::new(ManualClock::new());
+    assert_eq!(format!("{loads:?}"), "FailedLoads { .. }");
 }
