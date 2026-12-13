@@ -506,6 +506,29 @@ async fn reads_and_counts(service: &PgService, people: &People) -> TestResult {
         .await?
         .ok_or("the note on the public incident")?;
     assert_eq!(read["incident"]["title"], json!("Checkout is slow"));
+    // A read that runs no hook keeps no note to what its reader sees, so the relation checks
+    // the incident itself: one they see is selected as it is, one they don't is left out.
+    let read = service
+        .find_one_by_id(
+            table("IncidentInternalNote")?,
+            note_on_public,
+            Some(&through_note),
+            &unhooked,
+        )
+        .await?
+        .ok_or("the note on the public incident, read with no hook")?;
+    assert_eq!(read["incident"]["title"], json!("Checkout is slow"));
+    let note_on_private = uuid::Uuid::parse_str(NOTE_ON_PRIVATE)?;
+    let read = service
+        .find_one_by_id(
+            table("IncidentInternalNote")?,
+            note_on_private,
+            Some(&through_note),
+            &unhooked,
+        )
+        .await?
+        .ok_or("the note on the private incident, read with no hook")?;
+    assert_eq!(read.get("incident"), Some(&Value::Null));
     let read = service
         .find_one_by_id(incident, public, Some(&select), &people.admin)
         .await?
