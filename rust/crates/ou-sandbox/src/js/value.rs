@@ -5,7 +5,7 @@ use crate::error::SandboxError;
 use crate::host::{MemoryTracker, MAX_LOG_MESSAGE_CHARACTERS};
 use crate::js::ast::{Expr, Stmt};
 use crate::js::date;
-use crate::js::heap::{self, Tracked, BINDING_BYTES, OBJECT_ENTRY_BYTES};
+use crate::js::heap::{self, Shared, Tracked, BINDING_BYTES, OBJECT_ENTRY_BYTES};
 use crate::js::json;
 use parking_lot::Mutex;
 use serde_json::{Map, Number, Value};
@@ -97,18 +97,28 @@ impl EnvFrame {
         name: &str,
         change: impl FnOnce(&mut JsValue) -> R,
     ) -> Option<R> {
+        Self::with_slot(frame, name, |slot| slot.map(change))
+    }
+
+    /// Runs `change` on the value of the binding `name` along the lexical
+    /// scope chain, in place, or on `None` if no scope has the binding.
+    pub fn with_slot<R>(
+        frame: &Arc<Mutex<Self>>,
+        name: &str,
+        change: impl FnOnce(Option<&mut JsValue>) -> R,
+    ) -> R {
         let mut cursor = Some(Arc::clone(frame));
         while let Some(current) = cursor {
             let next = {
                 let mut guard = current.lock();
                 if let Some(slot) = guard.vars.get_mut(name) {
-                    return Some(change(slot));
+                    return change(Some(slot));
                 }
                 guard.parent.clone()
             };
             cursor = next;
         }
-        None
+        change(None)
     }
 
     /// Updates an existing binding along the lexical scope chain, or defines it in the root frame.
@@ -567,13 +577,13 @@ pub enum JsValue {
     /// IEEE-754 double
     Number(f64),
     /// UTF-8 string
-    String(Tracked<String>),
+    String(Shared<String>),
     /// Byte buffer (`crypto.randomBytes`, `Buffer.from`)
-    Bytes(Tracked<Vec<u8>>),
+    Bytes(Shared<Vec<u8>>),
     /// Ordered array
-    Array(Tracked<Vec<JsValue>>),
+    Array(Shared<Vec<JsValue>>),
     /// Plain object map
-    Object(Tracked<BTreeMap<String, JsValue>>),
+    Object(Shared<BTreeMap<String, JsValue>>),
     /// User closure
     Function(JsFunction),
     /// Native host capability or method
@@ -583,22 +593,22 @@ pub enum JsValue {
 impl JsValue {
     /// A string value.
     pub fn string(value: impl Into<String>) -> Self {
-        Self::String(Tracked::new(value.into()))
+        Self::String(Shared::new(value.into()))
     }
 
     /// A byte buffer value.
     pub fn bytes(value: Vec<u8>) -> Self {
-        Self::Bytes(Tracked::new(value))
+        Self::Bytes(Shared::new(value))
     }
 
     /// An array value.
     pub fn array(items: Vec<JsValue>) -> Self {
-        Self::Array(Tracked::new(items))
+        Self::Array(Shared::new(items))
     }
 
     /// An object value.
     pub fn object(entries: BTreeMap<String, JsValue>) -> Self {
-        Self::Object(Tracked::new(entries))
+        Self::Object(Shared::new(entries))
     }
 
     /// JavaScript `typeof` string.
@@ -749,14 +759,48 @@ impl JsValue {
     /// Whether arrays and objects nest more than `limit` levels deep in this
     /// value. Stops descending past `limit`, so it never walks deeper itself.
     pub fn nesting_exceeds(&self, limit: usize) -> bool {
+        self.nesting_up_to(limit) > limit
+    }
+
+    /// How deep arrays and objects nest in this value: 0 for any other
+    /// value, 1 for an array or object of none, one more for each level.
+    /// The value is under [`MAX_VALUE_DEPTH`], as every value a variable
+    /// holds is (see [`check_nesting_at`]).
+    pub fn nesting(&self) -> usize {
+        self.nesting_up_to(MAX_VALUE_DEPTH)
+    }
+
+    /// [`JsValue::nesting`], up to `limit + 1`: a value nested deeper
+    /// counts as that, and is not walked further. What is found is kept
+    /// with the payload, so a value is walked once, not each time it is
+    /// bound.
+    fn nesting_up_to(&self, limit: usize) -> usize {
+        fn nested<'v, T: heap::Footprint + Clone>(
+            payload: &Shared<T>,
+            items: impl Iterator<Item = &'v JsValue>,
+            limit: usize,
+        ) -> usize {
+            if let Some(known) = payload.known_nesting() {
+                return known.min(limit.saturating_add(1));
+            }
+            if limit == 0 {
+                return 1;
+            }
+            let deepest = items
+                .map(|item| item.nesting_up_to(limit - 1))
+                .max()
+                .unwrap_or(0);
+            let nesting = deepest.saturating_add(1);
+            // Past the limit, the walk stopped early: not the whole depth.
+            if nesting <= limit {
+                payload.note_nesting(nesting);
+            }
+            nesting
+        }
         match self {
-            Self::Array(items) => {
-                limit == 0 || items.iter().any(|item| item.nesting_exceeds(limit - 1))
-            }
-            Self::Object(map) => {
-                limit == 0 || map.values().any(|item| item.nesting_exceeds(limit - 1))
-            }
-            _ => false,
+            Self::Array(items) => nested(items, items.iter(), limit),
+            Self::Object(map) => nested(map, map.values(), limit),
+            _ => 0,
         }
     }
 

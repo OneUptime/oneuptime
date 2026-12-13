@@ -519,6 +519,39 @@ async fn a_javascript_step_is_refused_and_returns_as_on_nodes_runner(
     Ok(())
 }
 
+/// A JavaScript step is bounded as Node's Runner bounds it: by its timeout
+/// and 128 MiB, with no limit on how many statements it runs (#14098). The
+/// interpreter's own bounds, 1,000,000 statements and 64 MiB, failed both
+/// of these steps, which Node's Runner returned.
+#[tokio::test]
+async fn a_javascript_step_runs_and_holds_as_much_as_on_nodes_runner(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let runner =
+        RunnerStepExecutor::new(RunnerConfig::from_env(&EnvSource::new())?, "own-runner-key");
+    for (script, output) in [
+        (
+            "let n = 0; for (let i = 0; i < 300000; i++) { n += i; } return n;",
+            "Return: 44999850000",
+        ),
+        (
+            "return 'x'.repeat(80 * 1024 * 1024).length;",
+            "Return: 83886080",
+        ),
+    ] {
+        assert_eq!(
+            runner.execute(&javascript_job(script)).await,
+            RunnerJobResult {
+                success: true,
+                output: output.to_string(),
+                exit_code: None,
+                error_message: None,
+            },
+            "{script}"
+        );
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn live_runner_ingest_client_backoff_lease_renewal_and_metrics_server(
 ) -> Result<(), Box<dyn std::error::Error>> {
