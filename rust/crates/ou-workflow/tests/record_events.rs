@@ -1,0 +1,1377 @@
+//! The workflows a record's write starts on the Rust app (#14088), on Node's tables: the
+//! database layer's writes start the project's enabled workflows that listen for them, as
+//! Node's `DatabaseService` starts them, each run written to Node's `WorkflowLog` and queued on
+//! the `Workflow` queue the worker runtime reads.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read as _;
+use std::path::Path;
+use std::sync::Arc;
+
+use chrono::{DateTime, NaiveDateTime, Utc};
+use ou_base_api::{AuthResolver, PgAuthResolver, PgAuthSettings, SubscriptionPlan};
+use ou_config::EnvSource;
+use ou_db_pg::testing::fresh_pool;
+use ou_db_pg::{
+    find_table, InteractionProps, PgRow, PgService, PgServiceConfig, PlanType, SqlxPgExecutor,
+    WorkflowTriggerEmitter, WorkflowTriggerEvent,
+};
+use ou_testkit::TestPgDatabase;
+use ou_workers::queues::QueueName;
+use ou_workers::{
+    JobProcessOutcome, PgQueueBackend, WorkerConfig, WorkerQueueBackend, WorkerRuntime,
+};
+use ou_workflow::private_records::{
+    is_about_private_record, private_record_columns, PrivateRecordColumn, ALSO_PART_OF,
+    PRIVATE_RECORD_KINDS, READ_THROUGH,
+};
+use ou_workflow::run_queue::{
+    run_again_values, run_log_time, runs_allowed, workflow_run_job, MAX_TRIGGER_VALUES_LENGTH,
+    PROJECT_BLOCKED_MESSAGE, STATUS_SCHEDULED, STATUS_WORKFLOW_COUNT_EXCEEDED,
+    SUBSCRIPTION_UNPAID_REFUSAL, WORKFLOW_ARCHIVED_RUN_REFUSED_MESSAGE,
+};
+use ou_workflow::{
+    PgRunQueue, PgWorkflowTriggerEmitter, QueuedRun, RunQueueError, RunRequest,
+    WORKFLOW_RUN_JOB_NAME,
+};
+use parking_lot::Mutex;
+use serde_json::{json, Map, Value};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+type Fallible<T> = Result<T, Box<dyn std::error::Error>>;
+
+/// The `ENCRYPTION_SECRET` the app's database layer encrypts with here.
+const ENCRYPTION_SECRET: &str = concat!("workflow-events", "-encryption");
+
+/// Node's refusal of a run of a workflow that is off (`WORKFLOW_TURNED_OFF_MESSAGE`).
+const TURNED_OFF: &str = "This workflow is turned off, so its trigger can't start it. Turn it on with the Enabled switch at the top of its Builder, then try again.";
+
+/// The app's database layer, with the workflow emitter plugged in as `ou-app` plugs it: the
+/// runs' log rows are written through a service whose writes start no workflow, and every
+/// other write through one whose writes do.
+struct App {
+    _database: TestPgDatabase,
+    pool: PgPool,
+    runs: Arc<PgRunQueue>,
+    emitter: Arc<PgWorkflowTriggerEmitter>,
+    service: PgService,
+}
+
+impl App {
+    /// The app on a database of its own, its job queue in it, billing as `settings` say.
+    async fn start(settings: PgAuthSettings) -> Fallible<Option<Self>> {
+        let Some((database, pool)) = fresh_pool().await? else {
+            return Ok(None);
+        };
+        let jobs = PgQueueBackend::new(pool.clone());
+        jobs.ensure_schema().await?;
+        Ok(Some(Self::wire(database, pool, settings, Arc::new(jobs))))
+    }
+
+    fn wire(
+        database: TestPgDatabase,
+        pool: PgPool,
+        settings: PgAuthSettings,
+        jobs: Arc<dyn WorkerQueueBackend>,
+    ) -> Self {
+        let executor = Arc::new(SqlxPgExecutor::new(pool.clone(), None));
+        let config = PgServiceConfig {
+            encryption_secret: ENCRYPTION_SECRET.to_string(),
+            ..PgServiceConfig::default()
+        };
+        let runs_service = Arc::new(PgService::new(executor.clone(), config.clone()));
+        let standing: Arc<dyn AuthResolver> = Arc::new(PgAuthResolver::with_signing_key(
+            pool.clone(),
+            settings,
+            concat!("workflow-events", "-signing").to_string(),
+        ));
+        let runs = Arc::new(PgRunQueue::new(pool.clone(), runs_service, standing, jobs));
+        let emitter = Arc::new(PgWorkflowTriggerEmitter::new(pool.clone(), runs.clone()));
+        let workflow_emitter: Arc<dyn WorkflowTriggerEmitter> = emitter.clone();
+        let service = PgService::new(
+            executor,
+            PgServiceConfig {
+                workflow_emitter: Some(workflow_emitter),
+                ..config
+            },
+        );
+        Self {
+            _database: database,
+            pool,
+            runs,
+            emitter,
+            service,
+        }
+    }
+}
+
+/// OneUptime itself, writing in `project`.
+fn in_project(project: &str) -> InteractionProps {
+    InteractionProps {
+        tenant_id: Some(project.to_string()),
+        ..InteractionProps::root()
+    }
+}
+
+fn row(value: Value) -> PgRow {
+    match value {
+        Value::Object(row) => row,
+        _ => Map::new(),
+    }
+}
+
+/// A project as Node writes it: on `plan` with its subscription `status`, blocked or not.
+async fn seed_project(
+    pool: &PgPool,
+    plan: Option<&str>,
+    status: Option<&str>,
+    is_blocked: bool,
+) -> Fallible<String> {
+    let id = Uuid::new_v4().to_string();
+    sqlx::query(
+        "INSERT INTO \"Project\" (\"_id\", version, name, slug, \"isBlocked\", \
+         \"paymentProviderPlanId\", \"paymentProviderSubscriptionStatus\") \
+         VALUES ($1::uuid, 1, 'Workflows', $2, $3, $4, $5)",
+    )
+    .bind(&id)
+    .bind(format!("workflows-{id}"))
+    .bind(is_blocked)
+    .bind(plan)
+    .bind(status)
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+/// How a workflow is seeded.
+#[derive(Clone, Copy)]
+struct Seeded {
+    is_enabled: bool,
+    is_archived: bool,
+    is_deleted: bool,
+}
+
+const ON: Seeded = Seeded {
+    is_enabled: true,
+    is_archived: false,
+    is_deleted: false,
+};
+
+/// A workflow as Node writes it, listening on `trigger_id` with `arguments`.
+async fn seed_workflow(
+    pool: &PgPool,
+    project: &str,
+    trigger_id: &str,
+    arguments: Option<Value>,
+    seeded: Seeded,
+) -> Fallible<String> {
+    let id = Uuid::new_v4().to_string();
+    sqlx::query(
+        "INSERT INTO \"Workflow\" (\"_id\", version, \"projectId\", name, slug, \"isEnabled\", \
+         \"isArchived\", \"triggerId\", \"triggerArguments\", \"deletedAt\") \
+         VALUES ($1::uuid, 1, $2::uuid, 'Workflow', $3, $4, $5, $6, $7, \
+         CASE WHEN $8 THEN now() ELSE NULL END)",
+    )
+    .bind(&id)
+    .bind(project)
+    .bind(format!("workflow-{id}"))
+    .bind(seeded.is_enabled)
+    .bind(seeded.is_archived)
+    .bind(trigger_id)
+    .bind(arguments)
+    .bind(seeded.is_deleted)
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+/// A run's log row, as Node's dashboard reads it.
+#[derive(Debug, Clone, PartialEq)]
+struct RunLog {
+    id: String,
+    workflow_id: String,
+    status: String,
+    logs: String,
+    is_test_run: Option<bool>,
+    can_run_again: Option<bool>,
+    trigger_values: Option<Value>,
+}
+
+/// A `WorkflowLog` row as it is read: its id, workflow, status, logs, whether it is a test
+/// run and can be run again, and the values it keeps, encrypted.
+type RunLogRow = (
+    String,
+    String,
+    String,
+    String,
+    Option<bool>,
+    Option<bool>,
+    Option<String>,
+);
+
+/// The runs of `project`, oldest first, their kept values decrypted.
+async fn run_logs(pool: &PgPool, project: &str) -> Fallible<Vec<RunLog>> {
+    let rows: Vec<RunLogRow> =
+        sqlx::query_as(
+            "SELECT \"_id\"::text, \"workflowId\"::text, \"workflowStatus\", logs, \"isTestRun\", \
+             \"canRunAgain\", \"triggerValues\" FROM \"WorkflowLog\" WHERE \"projectId\" = $1::uuid \
+             ORDER BY \"createdAt\", \"_id\"",
+        )
+        .bind(project)
+        .fetch_all(pool)
+        .await?;
+    let mut logs = Vec::new();
+    for (id, workflow_id, status, text, is_test_run, can_run_again, kept) in rows {
+        let trigger_values = match kept {
+            Some(cipher) => Some(serde_json::from_str(&ou_crypto::decrypt(
+                &cipher,
+                ENCRYPTION_SECRET,
+            )?)?),
+            None => None,
+        };
+        logs.push(RunLog {
+            id,
+            workflow_id,
+            status,
+            logs: text,
+            is_test_run,
+            can_run_again,
+            trigger_values,
+        });
+    }
+    Ok(logs)
+}
+
+/// The run of `workflow_id` among `logs`.
+fn run_of<'a>(logs: &'a [RunLog], workflow_id: &str) -> Fallible<&'a RunLog> {
+    let mut runs = logs.iter().filter(|log| log.workflow_id == workflow_id);
+    let run = runs
+        .next()
+        .ok_or_else(|| format!("no run of {workflow_id}"))?;
+    match runs.next() {
+        Some(_) => Err(format!("more than one run of {workflow_id}").into()),
+        None => Ok(run),
+    }
+}
+
+/// A job on the queue: its queue, payload, attempts and key.
+#[derive(Debug, Clone, PartialEq)]
+struct Job {
+    queue: String,
+    payload: Value,
+    max_attempts: i32,
+    key: Option<String>,
+}
+
+async fn jobs(pool: &PgPool) -> Fallible<Vec<Job>> {
+    let rows: Vec<(String, Value, i32, Option<String>)> = sqlx::query_as(
+        "SELECT queue, payload, max_attempts, idempotency_key FROM ou_jobs ORDER BY id",
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(queue, payload, max_attempts, key)| Job {
+            queue,
+            payload,
+            max_attempts,
+            key,
+        })
+        .collect())
+}
+
+/// The job of the run `log`.
+fn job_of<'a>(jobs: &'a [Job], log: &RunLog) -> Fallible<&'a Job> {
+    Ok(jobs
+        .iter()
+        .find(|job| job.key.as_deref() == Some(log.id.as_str()))
+        .ok_or_else(|| format!("no job of run {}", log.id))?)
+}
+
+/// That `log` is a run's line at the time it was written, within a minute of now: `<time>:
+/// <line>`, the time as Node's server writes it.
+fn assert_logged(log: &str, line: &str) -> TestResult {
+    let (time, rest) = log.split_once(": ").ok_or("a time, then the line")?;
+    assert_eq!(rest, line);
+    let time = time.strip_suffix(" UTC").ok_or("the time is in UTC")?;
+    let at = NaiveDateTime::parse_from_str(time, "%b %d, %Y, %H:%M:%S")?.and_utc();
+    assert!((Utc::now() - at).num_seconds().abs() < 60, "{log}");
+    Ok(())
+}
+
+/// That `job` queues the run `log` of `workflow_id` with `values`, as Node queues it, on the
+/// worker runtime's `Workflow` queue.
+fn assert_queued(job: &Job, log: &RunLog, values: &Value) -> TestResult {
+    assert_eq!(job.queue, "Workflow");
+    assert_eq!(job.max_attempts, 1);
+    assert_eq!(job.payload["jobName"], json!(WORKFLOW_RUN_JOB_NAME));
+    assert_eq!(job.payload["isScheduledRun"], json!(false));
+    let due_at = job.payload["dueAt"].as_str().ok_or("dueAt")?;
+    DateTime::parse_from_rfc3339(due_at)?;
+    assert_eq!(
+        job.payload["data"],
+        json!({
+            "data": values,
+            "workflowLogId": log.id,
+            "workflowId": log.workflow_id,
+            "callChain": [],
+            "runOnlyComponentId": null,
+        })
+    );
+    Ok(())
+}
+
+/// That `log` is the run of a write, scheduled, which can be run again with `values`.
+fn assert_scheduled(log: &RunLog, values: &Value) -> TestResult {
+    assert_eq!(log.status, STATUS_SCHEDULED);
+    assert_logged(
+        &log.logs,
+        &format!("Workflow {} Scheduled.", log.workflow_id),
+    )?;
+    assert_eq!(log.is_test_run, Some(false));
+    assert_eq!(log.can_run_again, Some(true));
+    assert_eq!(log.trigger_values.as_ref(), Some(values));
+    Ok(())
+}
+
+async fn create_label(app: &App, project: &str, name: &str) -> Fallible<String> {
+    let table = find_table("Label").ok_or("Label")?;
+    let created = app
+        .service
+        .create(
+            table,
+            row(json!({ "name": name, "color": "#ffffff", "projectId": project })),
+            &in_project(project),
+            Vec::new(),
+        )
+        .await?;
+    Ok(created
+        .record
+        .get("_id")
+        .and_then(Value::as_str)
+        .ok_or("the label's id")?
+        .to_string())
+}
+
+/// A create starts the project's enabled workflows that are not archived and listen on its
+/// model's On Create, or On Create or Update with what happened; nothing else starts.
+#[tokio::test]
+async fn a_records_create_starts_the_workflows_listening_for_it() -> TestResult {
+    let Some(app) = App::start(PgAuthSettings::default()).await? else {
+        return Ok(());
+    };
+    let pool = &app.pool;
+    let project = seed_project(pool, None, None, false).await?;
+    let other_project = seed_project(pool, None, None, false).await?;
+    let on_create = seed_workflow(pool, &project, "label-on-create", None, ON).await?;
+    let on_either = seed_workflow(
+        pool,
+        &project,
+        "label-on-create-or-update",
+        Some(json!({ "listen-on": { "name": true } })),
+        ON,
+    )
+    .await?;
+    for seeded in [
+        Seeded {
+            is_enabled: false,
+            ..ON
+        },
+        Seeded {
+            is_archived: true,
+            ..ON
+        },
+        Seeded {
+            is_deleted: true,
+            ..ON
+        },
+    ] {
+        seed_workflow(pool, &project, "label-on-create", None, seeded).await?;
+    }
+    seed_workflow(pool, &project, "label-on-update", None, ON).await?;
+    seed_workflow(pool, &project, "team-on-create", None, ON).await?;
+    seed_workflow(pool, &other_project, "label-on-create", None, ON).await?;
+
+    let label = create_label(&app, &project, "Production").await?;
+
+    let logs = run_logs(pool, &project).await?;
+    assert_eq!(logs.len(), 2, "{logs:?}");
+    let jobs = jobs(pool).await?;
+    assert_eq!(jobs.len(), 2, "{jobs:?}");
+    let created = json!({ "data": { "_id": label } });
+    let run = run_of(&logs, &on_create)?;
+    assert_scheduled(run, &created)?;
+    assert_queued(job_of(&jobs, run)?, run, &created)?;
+    let created_or_updated = json!({ "data": { "_id": label }, "what-happened": "created" });
+    let run = run_of(&logs, &on_either)?;
+    assert_scheduled(run, &created_or_updated)?;
+    assert_queued(job_of(&jobs, run)?, run, &created_or_updated)?;
+    assert!(run_logs(pool, &other_project).await?.is_empty());
+    Ok(())
+}
+
+/// An update starts the workflows that watch none of its fields or one it wrote, handed the
+/// fields it wrote; one written as OneUptime itself, naming no project, starts those of the
+/// record's project; a delete starts On Delete.
+#[tokio::test]
+async fn an_update_starts_the_workflows_watching_what_it_wrote() -> TestResult {
+    let Some(app) = App::start(PgAuthSettings::default()).await? else {
+        return Ok(());
+    };
+    let pool = &app.pool;
+    let project = seed_project(pool, None, None, false).await?;
+    let watches_name = seed_workflow(
+        pool,
+        &project,
+        "label-on-update",
+        Some(json!({ "listen-on": { "name": true } })),
+        ON,
+    )
+    .await?;
+    let watches_nothing = seed_workflow(
+        pool,
+        &project,
+        "label-on-update",
+        Some(json!({ "listen-on": {} })),
+        ON,
+    )
+    .await?;
+    let watches_color = seed_workflow(
+        pool,
+        &project,
+        "label-on-create-or-update",
+        Some(json!({ "listen-on": { "color": true } })),
+        ON,
+    )
+    .await?;
+    let on_delete = seed_workflow(pool, &project, "label-on-delete", None, ON).await?;
+    let label = create_label(&app, &project, "Staging").await?;
+    let id = Uuid::parse_str(&label)?;
+    let table = find_table("Label").ok_or("Label")?;
+    let created = run_logs(pool, &project).await?;
+    assert_eq!(created.len(), 1);
+    assert_eq!(created[0].workflow_id, watches_color);
+
+    app.service
+        .update_one_by_id(
+            table,
+            id,
+            row(json!({ "color": "#000000" })),
+            None,
+            &in_project(&project),
+        )
+        .await?;
+    let logs = run_logs(pool, &project).await?;
+    let recolored = &logs[1..];
+    assert_eq!(recolored.len(), 2, "{logs:?}");
+    let wrote_color = json!({
+        "data": { "_id": label, "miscData": { "updatedFields": { "color": "#000000" } } }
+    });
+    assert_scheduled(run_of(recolored, &watches_nothing)?, &wrote_color)?;
+    let mut either = wrote_color.clone();
+    either["what-happened"] = json!("updated");
+    assert_scheduled(run_of(recolored, &watches_color)?, &either)?;
+
+    app.service
+        .update_one_by_id(
+            table,
+            id,
+            row(json!({ "name": "Renamed" })),
+            None,
+            &InteractionProps::root(),
+        )
+        .await?;
+    let logs = run_logs(pool, &project).await?;
+    let renamed = &logs[3..];
+    assert_eq!(renamed.len(), 2, "{logs:?}");
+    let wrote_name = json!({
+        "data": { "_id": label, "miscData": { "updatedFields": { "name": "Renamed" } } }
+    });
+    assert_scheduled(run_of(renamed, &watches_name)?, &wrote_name)?;
+    assert_scheduled(run_of(renamed, &watches_nothing)?, &wrote_name)?;
+
+    app.service
+        .delete_one_by_id(table, id, false, &in_project(&project))
+        .await?;
+    let logs = run_logs(pool, &project).await?;
+    let deleted = &logs[5..];
+    assert_eq!(deleted.len(), 1, "{logs:?}");
+    assert_scheduled(
+        run_of(deleted, &on_delete)?,
+        &json!({ "data": { "_id": label } }),
+    )?;
+    assert_eq!(jobs(pool).await?.len(), 6);
+    Ok(())
+}
+
+/// What an update writes to an encrypted or hashed column reaches the run as the row stores
+/// it - with the salt written beside a hashed one - never as it was given.
+#[tokio::test]
+async fn an_updates_secret_columns_reach_the_run_as_the_row_stores_them() -> TestResult {
+    let Some(app) = App::start(PgAuthSettings::default()).await? else {
+        return Ok(());
+    };
+    let pool = &app.pool;
+    let project = seed_project(pool, None, None, false).await?;
+    let status_page = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO \"StatusPage\" (\"_id\", version, \"projectId\", name, slug) \
+         VALUES ($1, 1, $2::uuid, 'Status', $3)",
+    )
+    .bind(status_page)
+    .bind(&project)
+    .bind(format!("status-{status_page}"))
+    .execute(pool)
+    .await?;
+    let private_user = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO \"StatusPagePrivateUser\" (\"_id\", version, \"projectId\", \"statusPageId\", email) \
+         VALUES ($1, 1, $2::uuid, $3, 'reader@example.com')",
+    )
+    .bind(private_user)
+    .bind(&project)
+    .bind(status_page)
+    .execute(pool)
+    .await?;
+    let on_user = seed_workflow(
+        pool,
+        &project,
+        "status-page-private-user-on-update",
+        None,
+        ON,
+    )
+    .await?;
+    let on_page = seed_workflow(pool, &project, "status-page-on-update", None, ON).await?;
+    let password = concat!("reader", "-pass", "phrase");
+    let master = concat!("master", "-pass", "phrase");
+    let token = concat!("embedded", "-status", "-value");
+
+    app.service
+        .update_one_by_id(
+            find_table("StatusPagePrivateUser").ok_or("StatusPagePrivateUser")?,
+            private_user,
+            row(json!({ "password": password })),
+            None,
+            &in_project(&project),
+        )
+        .await?;
+    app.service
+        .update_one_by_id(
+            find_table("StatusPage").ok_or("StatusPage")?,
+            status_page,
+            row(json!({ "embeddedOverallStatusToken": token, "masterPassword": master })),
+            None,
+            &in_project(&project),
+        )
+        .await?;
+
+    let (hash, salt): (String, String) = sqlx::query_as(
+        "SELECT password, \"passwordSalt\" FROM \"StatusPagePrivateUser\" WHERE \"_id\" = $1",
+    )
+    .bind(private_user)
+    .fetch_one(pool)
+    .await?;
+    let (cipher, master_hash): (String, String) = sqlx::query_as(
+        "SELECT \"embeddedOverallStatusToken\", \"masterPassword\" FROM \"StatusPage\" WHERE \"_id\" = $1",
+    )
+    .bind(status_page)
+    .fetch_one(pool)
+    .await?;
+    assert_ne!(hash, password);
+    assert_ne!(cipher, token);
+    assert_ne!(master_hash, master);
+    let logs = run_logs(pool, &project).await?;
+    assert_eq!(logs.len(), 2, "{logs:?}");
+    assert_scheduled(
+        run_of(&logs, &on_user)?,
+        &json!({ "data": { "_id": private_user.to_string(), "miscData": {
+            "updatedFields": { "password": hash, "passwordSalt": salt }
+        } } }),
+    )?;
+    assert_scheduled(
+        run_of(&logs, &on_page)?,
+        &json!({ "data": { "_id": status_page.to_string(), "miscData": {
+            "updatedFields": { "embeddedOverallStatusToken": cipher, "masterPassword": master_hash }
+        } } }),
+    )?;
+    let queued = serde_json::to_string(
+        &jobs(pool)
+            .await?
+            .iter()
+            .map(|job| &job.payload)
+            .collect::<Vec<_>>(),
+    )?;
+    for given in [password, master, token] {
+        assert!(!queued.contains(given));
+    }
+    Ok(())
+}
+
+/// The state and severity an incident of `project` needs.
+async fn seed_incident_needs(pool: &PgPool, project: &str) -> Fallible<(Uuid, Uuid)> {
+    let state = Uuid::new_v4();
+    let severity = Uuid::new_v4();
+    for (table, id) in [("IncidentState", state), ("IncidentSeverity", severity)] {
+        let sql = format!(
+            "INSERT INTO \"{table}\" (\"_id\", version, \"projectId\", name, slug, color, \"order\") \
+             VALUES ($1, 1, $2::uuid, $3, $4, '#ff0000', 1)"
+        );
+        sqlx::query(&sql)
+            .bind(id)
+            .bind(project)
+            .bind(table)
+            .bind(format!("{table}-{id}"))
+            .execute(pool)
+            .await?;
+    }
+    Ok((state, severity))
+}
+
+/// An incident as Node writes it, private or not, deleted or not.
+async fn seed_incident(
+    pool: &PgPool,
+    project: &str,
+    needs: (Uuid, Uuid),
+    is_private: bool,
+    is_deleted: bool,
+) -> Fallible<Uuid> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO \"Incident\" (\"_id\", version, \"projectId\", title, slug, \
+         \"currentIncidentStateId\", \"incidentSeverityId\", \"isPrivate\", \"deletedAt\") \
+         VALUES ($1, 1, $2::uuid, 'Database down', $3, $4, $5, $6, CASE WHEN $7 THEN now() ELSE NULL END)",
+    )
+    .bind(id)
+    .bind(project)
+    .bind(format!("incident-{id}"))
+    .bind(needs.0)
+    .bind(needs.1)
+    .bind(is_private)
+    .bind(is_deleted)
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+/// The create event of `id` in `table` of `project`, as the database layer tells it.
+fn created(table: &str, id: Uuid, project: &str) -> WorkflowTriggerEvent {
+    WorkflowTriggerEvent {
+        table_name: table.to_string(),
+        trigger: "on-create".to_string(),
+        record_id: id.to_string(),
+        tenant_id: Some(project.to_string()),
+        data: Map::new(),
+    }
+}
+
+/// No workflow starts on a private incident, nor on a note or a call of one - read through
+/// it, or part of it by a key of its own - while those of a public one start.
+#[tokio::test]
+async fn a_private_record_and_its_parts_start_no_workflow() -> TestResult {
+    let Some(app) = App::start(PgAuthSettings::default()).await? else {
+        return Ok(());
+    };
+    let pool = &app.pool;
+    let project = seed_project(pool, None, None, false).await?;
+    let needs = seed_incident_needs(pool, &project).await?;
+    for trigger in [
+        "incident-on-create",
+        "incident-internal-note-on-create",
+        "call-log-on-create",
+    ] {
+        seed_workflow(pool, &project, trigger, None, ON).await?;
+    }
+    let private = seed_incident(pool, &project, needs, true, false).await?;
+    let public = seed_incident(pool, &project, needs, false, false).await?;
+    let mut parts = BTreeMap::new();
+    for incident in [private, public] {
+        let note = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO \"IncidentInternalNote\" (\"_id\", version, \"projectId\", \"incidentId\", note) \
+             VALUES ($1, 1, $2::uuid, $3, 'Restarted the primary')",
+        )
+        .bind(note)
+        .bind(&project)
+        .bind(incident)
+        .execute(pool)
+        .await?;
+        let call = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO \"CallLog\" (\"_id\", version, \"projectId\", \"toNumber\", \"callData\", status, \"incidentId\") \
+             VALUES ($1, 1, $2::uuid, '+15550100', '{}'::jsonb, 'Success', $3)",
+        )
+        .bind(call)
+        .bind(&project)
+        .bind(incident)
+        .execute(pool)
+        .await?;
+        parts.insert(
+            incident,
+            [("IncidentInternalNote", note), ("CallLog", call)],
+        );
+    }
+    for incident in [private, public] {
+        let mut events = vec![created("Incident", incident, &project)];
+        for (table, id) in parts.get(&incident).ok_or("the incident's parts")? {
+            events.push(created(table, *id, &project));
+        }
+        for event in events {
+            let runs = app.emitter.start_runs(&event).await?;
+            let expected = usize::from(incident == public);
+            assert_eq!(
+                runs.len(),
+                expected,
+                "{} {}",
+                event.table_name,
+                incident == public
+            );
+        }
+    }
+    assert_eq!(run_logs(pool, &project).await?.len(), 3);
+
+    // As the database holds it: a deleted private incident is still private.
+    let gone = seed_incident(pool, &project, needs, true, true).await?;
+    let incident = find_table("Incident").ok_or("Incident")?;
+    assert!(is_about_private_record(pool, incident, &gone.to_string()).await?);
+    assert!(!is_about_private_record(pool, incident, &Uuid::new_v4().to_string()).await?);
+    let label = find_table("Label").ok_or("Label")?;
+    assert!(!is_about_private_record(pool, label, &Uuid::new_v4().to_string()).await?);
+    Ok(())
+}
+
+/// An incident the database layer creates starts the project's workflows on it, as long as it
+/// is not private.
+#[tokio::test]
+async fn an_incident_the_app_creates_starts_its_workflows_unless_private() -> TestResult {
+    let Some(app) = App::start(PgAuthSettings::default()).await? else {
+        return Ok(());
+    };
+    let pool = &app.pool;
+    let project = seed_project(pool, None, None, false).await?;
+    let (state, severity) = seed_incident_needs(pool, &project).await?;
+    let on_create = seed_workflow(pool, &project, "incident-on-create", None, ON).await?;
+    let table = find_table("Incident").ok_or("Incident")?;
+    let mut ids = Vec::new();
+    for is_private in [true, false] {
+        let created = app
+            .service
+            .create(
+                table,
+                row(json!({
+                    "title": "Checkout is failing",
+                    "projectId": project,
+                    "currentIncidentStateId": state.to_string(),
+                    "incidentSeverityId": severity.to_string(),
+                    "isPrivate": is_private,
+                })),
+                &in_project(&project),
+                Vec::new(),
+            )
+            .await?;
+        ids.push(
+            created
+                .record
+                .get("_id")
+                .cloned()
+                .ok_or("the incident's id")?,
+        );
+    }
+    let logs = run_logs(pool, &project).await?;
+    assert_eq!(logs.len(), 1, "{logs:?}");
+    assert_scheduled(
+        run_of(&logs, &on_create)?,
+        &json!({ "data": { "_id": ids[1] } }),
+    )?;
+    Ok(())
+}
+
+/// The plans billing holds projects to, by their price ids.
+fn billing() -> PgAuthSettings {
+    let plans = ["Free", "Growth", "Scale", "Enterprise"]
+        .into_iter()
+        .map(|name| SubscriptionPlan {
+            name: name.to_string(),
+            monthly_plan_id: format!("{}-monthly", name.to_lowercase()),
+            yearly_plan_id: format!("{}-yearly", name.to_lowercase()),
+        })
+        .collect();
+    PgAuthSettings {
+        billing_enabled: true,
+        subscription_plans: plans,
+        ..PgAuthSettings::default()
+    }
+}
+
+/// `count` runs of `workflow` in `project`, `status`, written `days_ago`.
+async fn seed_runs(
+    pool: &PgPool,
+    (project, workflow): (&str, &str),
+    count: i32,
+    status: &str,
+    days_ago: i32,
+) -> TestResult {
+    sqlx::query(
+        "INSERT INTO \"WorkflowLog\" (version, \"projectId\", \"workflowId\", logs, \"workflowStatus\", \"createdAt\") \
+         SELECT 1, $1::uuid, $2::uuid, '', $3, now() - make_interval(days => $4) FROM generate_series(1, $5)",
+    )
+    .bind(project)
+    .bind(workflow)
+    .bind(status)
+    .bind(days_ago)
+    .bind(count)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+fn label_run(workflow_id: &str) -> RunRequest {
+    RunRequest {
+        workflow_id: workflow_id.to_string(),
+        return_values: row(json!({ "data": { "_id": Uuid::new_v4().to_string() } })),
+    }
+}
+
+/// A plan that runs no workflows, one whose runs of the last 30 days are used up, and an unpaid
+/// subscription each refuse the run, which its log row says, and queue nothing; the runs that
+/// are refusals, unscheduled or older are not counted.
+#[tokio::test]
+async fn a_plan_that_allows_no_more_runs_refuses_them_in_their_log() -> TestResult {
+    let Some(app) = App::start(billing()).await? else {
+        return Ok(());
+    };
+    let pool = &app.pool;
+    let cases = [
+        (Some("free-monthly"), None, 0, Some("Workflows do not run on the Free plan. Upgrade to the Growth plan or above to run them.".to_string())),
+        (Some("growth-yearly"), Some("active"), 500, Some("Workflow cannot run because it already ran 500 in the last 30 days. Your current plan limit is 500".to_string())),
+        (Some("growth-monthly"), Some("trialing"), 499, None),
+        (Some("scale-monthly"), Some("canceled"), 0, Some(SUBSCRIPTION_UNPAID_REFUSAL.to_string())),
+    ];
+    for (plan, status, ran, refusal) in cases {
+        let project = seed_project(pool, plan, status, false).await?;
+        let workflow = seed_workflow(pool, &project, "label-on-create", None, ON).await?;
+        seed_runs(pool, (&project, &workflow), ran, "Success", 1).await?;
+        seed_runs(
+            pool,
+            (&project, &workflow),
+            3,
+            STATUS_WORKFLOW_COUNT_EXCEEDED,
+            1,
+        )
+        .await?;
+        seed_runs(pool, (&project, &workflow), 2, "Not Scheduled", 1).await?;
+        seed_runs(pool, (&project, &workflow), 4, "Success", 31).await?;
+        let jobs_before = jobs(pool).await?.len();
+        let run = label_run(&workflow);
+        let values = Value::Object(run.return_values.clone());
+        let queued = app.runs.add_workflow_to_queue(run).await?;
+        let logs = run_logs(pool, &project).await?;
+        let log = logs.last().ok_or("the run's log row")?;
+        match refusal {
+            Some(refusal) => {
+                assert_eq!(
+                    queued,
+                    QueuedRun::RefusedByPlan {
+                        workflow_log_id: log.id.clone(),
+                        refusal: refusal.clone()
+                    }
+                );
+                assert_eq!(log.status, STATUS_WORKFLOW_COUNT_EXCEEDED);
+                assert_logged(&log.logs, &refusal)?;
+                assert_eq!(log.can_run_again, Some(true));
+                assert_eq!(log.trigger_values.as_ref(), Some(&values));
+                assert_eq!(jobs(pool).await?.len(), jobs_before);
+            }
+            None => {
+                assert_eq!(
+                    queued,
+                    QueuedRun::Scheduled {
+                        workflow_log_id: log.id.clone()
+                    }
+                );
+                assert_scheduled(log, &values)?;
+                assert_eq!(jobs(pool).await?.len(), jobs_before + 1);
+            }
+        }
+    }
+
+    // A project with no plan yet is refused as Node refuses it, and so is a blocked one,
+    // before its plan is asked: neither writes a run.
+    let no_plan = seed_project(pool, None, None, false).await?;
+    let blocked = seed_project(pool, Some("growth-monthly"), None, true).await?;
+    for (project, refusal) in [(no_plan, None), (blocked, Some(PROJECT_BLOCKED_MESSAGE))] {
+        let workflow = seed_workflow(pool, &project, "label-on-create", None, ON).await?;
+        let error = app
+            .runs
+            .add_workflow_to_queue(label_run(&workflow))
+            .await
+            .err()
+            .ok_or("refused")?;
+        match refusal {
+            Some(refusal) => {
+                assert!(matches!(error, RunQueueError::ProjectBlocked));
+                assert_eq!(error.to_string(), refusal);
+            }
+            None => {
+                assert!(matches!(error, RunQueueError::Store(_)), "{error:?}");
+                assert!(error.to_string().contains("no plan yet"), "{error}");
+            }
+        }
+        assert!(run_logs(pool, &project).await?.is_empty());
+    }
+    Ok(())
+}
+
+/// A run of a workflow that is not there, archived or turned off is refused with Node's words,
+/// and writes nothing.
+#[tokio::test]
+async fn a_workflow_that_cannot_run_is_refused_with_nodes_words() -> TestResult {
+    let Some(app) = App::start(PgAuthSettings::default()).await? else {
+        return Ok(());
+    };
+    let pool = &app.pool;
+    let project = seed_project(pool, None, None, false).await?;
+    let archived = seed_workflow(
+        pool,
+        &project,
+        "label-on-create",
+        None,
+        Seeded {
+            is_archived: true,
+            ..ON
+        },
+    )
+    .await?;
+    let off = seed_workflow(
+        pool,
+        &project,
+        "label-on-create",
+        None,
+        Seeded {
+            is_enabled: false,
+            ..ON
+        },
+    )
+    .await?;
+    let deleted = seed_workflow(
+        pool,
+        &project,
+        "label-on-create",
+        None,
+        Seeded {
+            is_deleted: true,
+            ..ON
+        },
+    )
+    .await?;
+    let cases = [
+        (Uuid::new_v4().to_string(), "Workflow not found"),
+        (deleted, "Workflow not found"),
+        (archived, WORKFLOW_ARCHIVED_RUN_REFUSED_MESSAGE),
+        (off, TURNED_OFF),
+    ];
+    for (workflow, refusal) in cases {
+        let error = app
+            .runs
+            .add_workflow_to_queue(label_run(&workflow))
+            .await
+            .err()
+            .ok_or("refused")?;
+        assert_eq!(error.to_string(), refusal);
+    }
+    assert!(run_logs(pool, &project).await?.is_empty());
+    assert!(jobs(pool).await?.is_empty());
+    Ok(())
+}
+
+/// A run that started with more than its log row keeps cannot be run again, and its job
+/// carries all of it.
+#[tokio::test]
+async fn a_run_too_large_to_keep_cannot_be_run_again() -> TestResult {
+    let Some(app) = App::start(PgAuthSettings::default()).await? else {
+        return Ok(());
+    };
+    let pool = &app.pool;
+    let project = seed_project(pool, None, None, false).await?;
+    let workflow = seed_workflow(pool, &project, "label-on-create", None, ON).await?;
+    let large = "x".repeat(MAX_TRIGGER_VALUES_LENGTH);
+    let run = RunRequest {
+        workflow_id: workflow.clone(),
+        return_values: row(json!({ "data": { "note": large } })),
+    };
+    let values = Value::Object(run.return_values.clone());
+    app.runs.add_workflow_to_queue(run).await?;
+    let logs = run_logs(pool, &project).await?;
+    let log = run_of(&logs, &workflow)?;
+    assert_eq!(log.can_run_again, Some(false));
+    assert_eq!(log.trigger_values, None);
+    assert_queued(job_of(&jobs(pool).await?, log)?, log, &values)?;
+    Ok(())
+}
+
+/// A job that cannot be queued is refused, and its run's log row stays scheduled, as Node
+/// leaves it; the write that started it is done all the same.
+#[tokio::test]
+async fn a_run_whose_job_cannot_be_queued_is_refused() -> TestResult {
+    let Some((database, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    // No job queue in this database.
+    let jobs = Arc::new(PgQueueBackend::new(pool.clone()));
+    let app = App::wire(database, pool.clone(), PgAuthSettings::default(), jobs);
+    let project = seed_project(&pool, None, None, false).await?;
+    let workflow = seed_workflow(&pool, &project, "label-on-create", None, ON).await?;
+    let label = create_label(&app, &project, "Queued").await?;
+    let error = app
+        .runs
+        .add_workflow_to_queue(label_run(&workflow))
+        .await
+        .err()
+        .ok_or("refused")?;
+    assert!(matches!(error, RunQueueError::Queue(_)), "{error:?}");
+    assert!(error
+        .to_string()
+        .starts_with("Failed to enqueue workflow job: "));
+    let event = created("Label", Uuid::parse_str(&label)?, &project);
+    let runs = app.emitter.start_runs(&event).await?;
+    assert!(
+        matches!(runs.as_slice(), [Err(RunQueueError::Queue(_))]),
+        "{runs:?}"
+    );
+    let logs = run_logs(&pool, &project).await?;
+    assert_eq!(logs.len(), 3);
+    assert!(logs.iter().all(|log| log.status == STATUS_SCHEDULED));
+    Ok(())
+}
+
+/// An event of a table the schema does not have, of a record the app cannot place in a
+/// project, or that nothing listens for starts nothing; one whose reads fail starts nothing
+/// either, and fails no write.
+#[tokio::test]
+async fn an_event_no_workflow_hears_starts_nothing() -> TestResult {
+    let Some(app) = App::start(PgAuthSettings::default()).await? else {
+        return Ok(());
+    };
+    let pool = &app.pool;
+    let project = seed_project(pool, None, None, false).await?;
+    seed_workflow(pool, &project, "label-on-create", None, ON).await?;
+    let label = Uuid::new_v4();
+    let unplaced = [
+        WorkflowTriggerEvent {
+            table_name: "NoSuchTable".to_string(),
+            ..created("Label", label, &project)
+        },
+        WorkflowTriggerEvent {
+            table_name: "GlobalConfig".to_string(),
+            tenant_id: None,
+            ..created("Label", label, &project)
+        },
+        WorkflowTriggerEvent {
+            tenant_id: None,
+            ..created("Label", label, &project)
+        },
+        WorkflowTriggerEvent {
+            trigger: "on-delete".to_string(),
+            ..created("Label", label, &project)
+        },
+    ];
+    for event in unplaced {
+        assert!(app.emitter.start_runs(&event).await?.is_empty());
+    }
+    assert!(run_logs(pool, &project).await?.is_empty());
+
+    pool.close().await;
+    let event = created("Label", label, &project);
+    assert!(app.emitter.start_runs(&event).await.is_err());
+    app.emitter.emit_workflow(event).await;
+    let error = app
+        .runs
+        .add_workflow_to_queue(label_run(&label.to_string()))
+        .await
+        .err()
+        .ok_or("refused")?;
+    assert!(format!("{error:?}").starts_with("Sql("), "{error}");
+    assert!(!error.to_string().is_empty());
+    assert!(format!("{:?}", app.emitter).starts_with("PgWorkflowTriggerEmitter { runs: PgRunQueue"));
+    Ok(())
+}
+
+/// The worker runtime hands the job of a run to the handler of its name, on the `Workflow`
+/// queue: the job the runner reads.
+#[tokio::test]
+async fn the_worker_runtime_hands_a_runs_job_to_its_runner() -> TestResult {
+    let Some((database, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let config = WorkerConfig::from_env(&EnvSource::from_pairs([
+        ("APP_VERSION", "18.7.0"),
+        ("WORKER_QUEUES", "all"),
+    ]));
+    let runtime = WorkerRuntime::in_memory(config);
+    let seen: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let kept = seen.clone();
+    runtime.dictionary().register_handler(
+        WORKFLOW_RUN_JOB_NAME,
+        Some(150_000),
+        ou_workers::cron::FnJobHandler::new("workflow run", move |ctx| {
+            let kept = kept.clone();
+            async move {
+                kept.lock().push(ctx.payload);
+                Ok(())
+            }
+        }),
+    );
+    runtime
+        .boot(
+            true,
+            true,
+            &ou_workers::execution::NoopBootMigrationHooks,
+            &[],
+        )
+        .await?;
+    let app = App::wire(
+        database,
+        pool.clone(),
+        PgAuthSettings::default(),
+        runtime.queue_backend().clone(),
+    );
+    let project = seed_project(&pool, None, None, false).await?;
+    let workflow = seed_workflow(&pool, &project, "label-on-create", None, ON).await?;
+    let run = label_run(&workflow);
+    let values = Value::Object(run.return_values.clone());
+    let queued = app.runs.add_workflow_to_queue(run).await?;
+    match runtime.process_next_job(QueueName::Workflow).await? {
+        Some(JobProcessOutcome::OneOff {
+            job_name,
+            succeeded,
+            ..
+        }) => {
+            assert_eq!(job_name, WORKFLOW_RUN_JOB_NAME);
+            assert!(succeeded);
+        }
+        other => return Err(format!("expected the run's job, got {other:?}").into()),
+    }
+    let logs = run_logs(&pool, &project).await?;
+    let log = run_of(&logs, &workflow)?;
+    assert_eq!(
+        queued,
+        QueuedRun::Scheduled {
+            workflow_log_id: log.id.clone()
+        }
+    );
+    let seen = seen.lock().clone();
+    let [payload] = seen.as_slice() else {
+        return Err(format!("one job, not {seen:?}").into());
+    };
+    let job = Job {
+        queue: "Workflow".to_string(),
+        payload: payload.clone(),
+        max_attempts: 1,
+        key: Some(log.id.clone()),
+    };
+    assert_queued(&job, log, &values)?;
+    Ok(())
+}
+
+/// The job of a run, built without a database: Node's job, keyed by its log row.
+#[test]
+fn a_runs_job_is_nodes_job_on_the_workflow_queue() -> TestResult {
+    let run = label_run("4d9c1f5e-8a3b-4c2d-9e7f-0a1b2c3d4e5f");
+    let due_at = Utc::now();
+    let job = workflow_run_job(&run, "log-id", due_at);
+    assert_eq!(job.queue, QueueName::Workflow.as_str());
+    assert_eq!(job.max_attempts, 1);
+    assert_eq!(job.idempotency_key.as_deref(), Some("log-id"));
+    assert_eq!(job.payload["dueAt"], json!(due_at.to_rfc3339()));
+    assert_eq!(
+        job.payload["data"]["data"],
+        Value::Object(run.return_values)
+    );
+    Ok(())
+}
+
+/// The time before a run's log lines is Node's server's (`getCurrentDateAsFormattedString` with
+/// seconds, in UTC), as Node wrote these.
+#[test]
+fn a_runs_log_time_is_written_as_nodes() -> TestResult {
+    let node = [
+        ("2026-12-13T17:05:09.123Z", "Dec 13, 2026, 17:05:09 UTC"),
+        ("2026-01-02T03:04:05.000Z", "Jan 2, 2026, 03:04:05 UTC"),
+        ("2026-07-04T00:00:00.000Z", "Jul 4, 2026, 00:00:00 UTC"),
+        ("2026-12-31T23:59:59.999Z", "Dec 31, 2026, 23:59:59 UTC"),
+    ];
+    for (at, written) in node {
+        let at = DateTime::parse_from_rfc3339(at)?.with_timezone(&Utc);
+        assert_eq!(run_log_time(at), written);
+    }
+    Ok(())
+}
+
+/// The runs each plan allows in 30 days (`WorkflowPlan`), and what a run keeps to run again.
+#[test]
+fn plans_allow_nodes_runs_and_runs_keep_what_fits() {
+    let allowed: Vec<i64> = [
+        PlanType::Free,
+        PlanType::Growth,
+        PlanType::Scale,
+        PlanType::Enterprise,
+    ]
+    .into_iter()
+    .map(runs_allowed)
+    .collect();
+    assert_eq!(allowed, [0, 500, 2000, 9_999_999]);
+    let kept = row(json!({ "data": { "_id": "1" }, "what-happened": "created" }));
+    assert_eq!(
+        run_again_values(&kept).as_deref(),
+        Some("{\"data\":{\"_id\":\"1\"},\"what-happened\":\"created\"}")
+    );
+    // Counted in UTF-16 units, as JavaScript counts a string's length: `{"d":"…"}` is 8 of
+    // them besides what it holds.
+    let fits = row(json!({ "d": "\u{e9}".repeat(MAX_TRIGGER_VALUES_LENGTH - 8) }));
+    assert!(run_again_values(&fits).is_some());
+    let wide = row(json!({ "d": "\u{1F600}".repeat(MAX_TRIGGER_VALUES_LENGTH / 2 - 3) }));
+    assert_eq!(run_again_values(&wide), None);
+}
+
+/// The lines of `source` from `start` to the first that is only `end`.
+fn block<'a>(source: &'a str, start: &str, end: &str) -> Fallible<Vec<&'a str>> {
+    let from = source
+        .find(start)
+        .ok_or_else(|| format!("{start} is in Node's source"))?;
+    Ok(source[from..]
+        .lines()
+        .skip(1)
+        .take_while(|line| line.trim() != end)
+        .collect())
+}
+
+/// The quoted names on `lines`, in order.
+fn quoted(lines: &[&str]) -> Vec<String> {
+    lines
+        .iter()
+        .flat_map(|line| line.split('"').skip(1).step_by(2))
+        .map(str::to_string)
+        .collect()
+}
+
+/// The private records and their parts are Node's: `PRIVATE_RECORD_TABLES` and
+/// `ALSO_PART_OF` as `PrivateRecordParts.ts` lists them, and every model whose
+/// `@CanAccessIfCanReadOn` names one, as the schema Node's models compile to says.
+#[test]
+fn the_private_records_and_their_parts_are_nodes() -> TestResult {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let parts = std::fs::read_to_string(
+        root.join("packages/Common/Types/PrivateRecord/PrivateRecordParts.ts"),
+    )?;
+    let kinds = quoted(&block(&parts, "export const PRIVATE_RECORD_TABLES", "];")?);
+    assert_eq!(kinds, PRIVATE_RECORD_KINDS);
+
+    let mut node_parts: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut model = String::new();
+    for line in block(&parts, "export const ALSO_PART_OF", "};")? {
+        let line = line.trim();
+        if let Some((name, rest)) = line.split_once(':') {
+            model = name.trim().to_string();
+            node_parts
+                .entry(model.clone())
+                .or_default()
+                .extend(quoted(&[rest]));
+        } else {
+            node_parts
+                .entry(model.clone())
+                .or_default()
+                .extend(quoted(&[line]));
+        }
+    }
+    let ours: BTreeMap<String, Vec<String>> = ALSO_PART_OF
+        .iter()
+        .map(|(table, keys)| {
+            (
+                table.to_string(),
+                keys.iter().map(|key| key.to_string()).collect(),
+            )
+        })
+        .collect();
+    assert_eq!(ours, node_parts);
+
+    let mut ir = String::new();
+    flate2::read::GzDecoder::new(std::fs::File::open(
+        root.join("rust/schema-ir/schema-ir.json.gz"),
+    )?)
+    .read_to_string(&mut ir)?;
+    let ir: Value = serde_json::from_str(&ir)?;
+    let mut read_through = BTreeSet::new();
+    for model in ir["postgresModels"].as_array().ok_or("the models")? {
+        let Some(relation) = model["canAccessIfCanReadOn"].as_str() else {
+            continue;
+        };
+        let target = model["relations"]
+            .as_array()
+            .ok_or("its relations")?
+            .iter()
+            .find(|candidate| candidate["propertyName"] == json!(relation))
+            .and_then(|candidate| candidate["targetTable"].as_str());
+        if target.is_some_and(|target| PRIVATE_RECORD_KINDS.contains(&target)) {
+            let table = model["tableName"].as_str().ok_or("its table")?;
+            read_through.insert((table.to_string(), relation.to_string()));
+        }
+    }
+    let ours: BTreeSet<(String, String)> = READ_THROUGH
+        .iter()
+        .map(|(table, relation)| (table.to_string(), relation.to_string()))
+        .collect();
+    assert_eq!(ours, read_through);
+    Ok(())
+}
+
+/// Every part reads its record by the key Node reads it by, and a record reads itself.
+#[test]
+fn every_part_reads_its_record_by_its_key() -> TestResult {
+    let table = |name: &str| find_table(name).ok_or_else(|| format!("{name} is in the schema"));
+    assert_eq!(
+        private_record_columns(table("Incident")?),
+        [PrivateRecordColumn {
+            record_table: "Incident",
+            column: "_id",
+            is_record: true
+        }]
+    );
+    assert_eq!(
+        private_record_columns(table("IncidentEpisodeMember")?),
+        [
+            PrivateRecordColumn {
+                record_table: "Incident",
+                column: "incidentId",
+                is_record: false
+            },
+            PrivateRecordColumn {
+                record_table: "IncidentEpisode",
+                column: "incidentEpisodeId",
+                is_record: false
+            },
+        ]
+    );
+    assert!(private_record_columns(table("Label")?).is_empty());
+    for (name, _) in READ_THROUGH {
+        assert_eq!(
+            private_record_columns(table(name)?).len(),
+            1 + ALSO_PART_OF
+                .iter()
+                .filter(|(part, _)| part == name)
+                .map(|(_, keys)| keys.len())
+                .sum::<usize>(),
+            "{name}"
+        );
+    }
+    for (name, keys) in ALSO_PART_OF {
+        let columns = private_record_columns(table(name)?);
+        for key in *keys {
+            assert!(
+                columns.iter().any(|column| column.column == *key),
+                "{name}.{key}"
+            );
+        }
+    }
+    Ok(())
+}

@@ -17,18 +17,22 @@ chrono.workspace = true
 hex.workspace = true
 hmac.workspace = true
 http.workspace = true
+ou-base-api.workspace = true
 ou-cache.workspace = true
 ou-crypto.workspace = true
+ou-db-pg.workspace = true
 ou-http-kit.workspace = true
 ou-jobs.workspace = true
 ou-sandbox.workspace = true
 ou-schema-ir.workspace = true
+ou-workers = { version = "18.7.0", path = "../ou-workers" }
 parking_lot.workspace = true
 percent-encoding.workspace = true
 regex-automata.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+sqlx.workspace = true
 subtle.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
@@ -37,7 +41,10 @@ url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+flate2.workspace = true
 fred.workspace = true
 http-body-util.workspace = true
+ou-config.workspace = true
+ou-db-pg = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
 tower.workspace = true
