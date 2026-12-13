@@ -8,13 +8,13 @@
 use bytes::Bytes;
 use http::{HeaderMap, Method, StatusCode};
 use ou_http_kit::{
-    send_pinned_request, send_pinned_request_direct, AllowlistEntry, CertificateCheck,
-    CertificateProblem, HttpClientError, PinnedRequest, PinnedRequestError, RetryConfig,
-    SsrfPolicy, Unanswered,
+    node_dial_order, send_pinned_request, send_pinned_request_direct, unanswered_reason,
+    AllowlistEntry, CertificateCheck, CertificateProblem, HttpClientError, PinnedRequest,
+    PinnedRequestError, RetryConfig, SsrfPolicy, Unanswered,
 };
 use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, DnType, IsCa, Issuer, KeyPair};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -185,6 +185,38 @@ async fn a_refused_connection_names_each_address_as_node_dials_them() -> TestRes
         );
         assert_eq!(error.to_string(), expected);
     }
+    Ok(())
+}
+
+/// A client of the caller's own (the Runner's Kubernetes steps build theirs)
+/// dials in Node's order, and its refused connection has Node's words too.
+#[tokio::test]
+async fn a_callers_own_client_dials_in_node_s_order_and_is_refused_in_node_s_words() -> TestResult {
+    let port = closed_port().await?;
+    let v6 = IpAddr::V6(Ipv6Addr::LOCALHOST);
+    let second = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2));
+    assert_eq!(
+        node_dial_order(&[LOCALHOST, second, v6, LOCALHOST], port),
+        vec![
+            SocketAddr::new(LOCALHOST, port),
+            SocketAddr::new(v6, port),
+            SocketAddr::new(second, port),
+        ]
+    );
+
+    let dialled = node_dial_order(&[LOCALHOST], port);
+    let client = reqwest::Client::builder().no_proxy().build()?;
+    let sent = client.get(format!("http://127.0.0.1:{port}/")).send();
+    let error = match tokio::time::timeout(Duration::from_secs(20), sent).await? {
+        Ok(response) => return Err(format!("a closed port answered {}", response.status()).into()),
+        Err(error) => error,
+    };
+    let reason = unanswered_reason(&error, &dialled);
+    assert!(matches!(reason, Unanswered::Refused(_)), "{reason:?}");
+    assert_eq!(
+        reason.to_string(),
+        format!("connect ECONNREFUSED 127.0.0.1:{port}")
+    );
     Ok(())
 }
 

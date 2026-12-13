@@ -6,11 +6,18 @@
 pub mod code_agent;
 pub mod engine;
 pub mod governance;
+mod js_json;
+pub mod kubectl_policy;
 pub mod kubectl_step;
-mod kubectl_write_scope;
+pub mod kubectl_write_scope;
+mod kubernetes_action;
+mod mcp_http;
+mod mcp_proxy;
+mod mcp_stdio;
 pub mod runner_runtime;
 pub mod server_api;
 pub mod ssh_step;
+mod step_dirs;
 
 pub use code_agent::{
     code_fix_command_environment, compact_messages, fingerprint_text, is_runner_own_env_name,
@@ -36,12 +43,11 @@ pub use engine::{
     RUNBOOK_QUEUE_NAME,
 };
 pub use governance::{
-    build_runbook_input_env, evaluate_kubectl_argv, extract_kubectl_namespace,
-    generate_webhook_secret_key, glob_match, is_webhook_secret_key_shape,
-    redact_runner_own_credentials, redact_secret_values, redact_secrets, redact_secrets_with_env,
-    runbook_input_variable_name, validate_runbook_inputs, AiCommandKillSwitch, AiCommandQuotaKind,
-    CommandPolicy, CommandPolicyResult, CommandPolicyVerdict, GovernanceError,
-    HourlyAiQuotaTracker, KubectlArgvGuard, KubectlCommandTier, KubectlPosture,
+    build_runbook_input_env, evaluate_kubectl_argv, generate_webhook_secret_key, glob_match,
+    is_webhook_secret_key_shape, redact_runner_own_credentials, redact_secret_values,
+    redact_secrets, redact_secrets_with_env, runbook_input_variable_name, validate_runbook_inputs,
+    AiCommandKillSwitch, AiCommandQuotaKind, CommandPolicy, CommandPolicyResult,
+    CommandPolicyVerdict, GovernanceError, HourlyAiQuotaTracker, KubectlArgvGuard, KubectlPosture,
     RunbookInputsRefusal, RunbookStepType, RunnerJob, RunnerJobOrigin, RunnerJobResult,
     RunnerJobStatus, SecretRedactor, CLAIM_NEXT_RUNNER_JOB_SQL, JOB_LEASE_MS,
     KUBECTL_DENIED_LONG_FLAGS, MAX_AI_DRY_RUN_RESOURCE_COMMAND_PER_HOUR,
@@ -49,6 +55,7 @@ pub use governance::{
     MAX_AI_REMEDIATION_PER_HOUR, MAX_AI_REMEDIATION_RESOURCE_COMMAND_PER_HOUR,
     REDACTED_SECRET_TEXT, RUNBOOK_INPUTS_MAX_BYTES, RUNBOOK_INPUTS_MAX_DEPTH,
 };
+pub use kubectl_policy::{KubectlCommandTier, KubectlPolicyResult};
 pub use kubectl_step::{
     build_in_cluster_kubeconfig, build_kubeconfig, format_in_cluster_server_url,
     format_request_timeout, kubectl_request_timeout_ms, SERVICE_ACCOUNT_DIR,
@@ -58,15 +65,19 @@ pub use runner_runtime::{
     result_submit_backoff, run_claimed_job_lifecycle, truncate_bytes, ClaimedRunnerJob,
     DefaultJsStepEvaluator, JobHeartbeatOutcome, JsStepEvaluator, RunnerConfig,
     RunnerHeartbeatReply, RunnerIngestClient, RunnerLocalCapabilityOverrides, RunnerMetricsState,
-    RunnerRuntime, RunnerRuntimeError, RunnerStanding, RunnerStepExecutor, MAX_BASH_OUTPUT_BYTES,
-    MAX_KUBECTL_OUTPUT_BYTES, PRE_SPAWN_HEARTBEAT_TIMEOUT_MS, RESULT_SUBMIT_MAX_ATTEMPTS,
+    RunnerRuntime, RunnerRuntimeError, RunnerStanding, RunnerStepExecutor,
+    DEFAULT_SHUTDOWN_OVERALL_TIMEOUT_MS, KUBERNETES_AGENT_REGISTRATION_NOT_RUN_MESSAGE,
+    MAX_BASH_OUTPUT_BYTES, MAX_CONSECUTIVE_HEARTBEAT_FAILURES, MAX_KUBECTL_OUTPUT_BYTES,
+    PRE_SPAWN_HEARTBEAT_TIMEOUT_MS, RESULT_SUBMIT_MAX_ATTEMPTS, RUNNER_ID_NOT_SET_MESSAGE,
+    RUNNER_KEY_NOT_SET_MESSAGE, SHARED_RUNNER_REMOVED_MESSAGE,
 };
 pub use server_api::{
     build_router, DatabaseAgentWorkItem, ExternalMcpServerConfig, RegisteredKubernetesAiAgent,
     RegisteredResourceAiAgent, RegisteredRunner, RunbookServerState, RunnerCapabilitySet,
     ServerSecurityConfig, TelemetryIngestKeyRecord, WrongComponentKeyLimit,
-    RUNBOOK_WEBHOOK_CALLS_PER_ADDRESS_PER_MINUTE, RUNBOOK_WEBHOOK_MAX_ACTIVE_RUNS,
-    RUNBOOK_WEBHOOK_RUNS_PER_MINUTE,
+    KUBECTL_SCRIPT_NEEDS_NEWER_RUNNER, RUNBOOK_WEBHOOK_CALLS_PER_ADDRESS_PER_MINUTE,
+    RUNBOOK_WEBHOOK_MAX_ACTIVE_RUNS, RUNBOOK_WEBHOOK_RUNS_PER_MINUTE,
+    SSH_HOST_KEY_NEEDS_NEWER_RUNNER,
 };
 pub use ssh_step::{
     host_key_mismatch_message, host_key_type_mismatch_message, read_pinned_ssh_host_keys,

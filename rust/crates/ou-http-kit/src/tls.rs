@@ -3,12 +3,14 @@
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::client::WebPkiServerVerifier;
-use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, Der, ServerName, TrustAnchor, UnixTime};
 use rustls::{
     CertificateError, ClientConfig, DigitallySignedStruct, OtherError, RootCertStore,
     SignatureScheme,
 };
 use std::fmt::Display;
+use std::net::IpAddr;
 use std::sync::Arc;
 use thiserror::Error;
 
@@ -56,6 +58,19 @@ pub enum CertificateProblem {
 }
 
 impl CertificateProblem {
+    /// Node's code for the refusal (`error.code`), which Node's MCP client
+    /// names in its own sentence.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::SelfSigned => "DEPTH_ZERO_SELF_SIGNED_CERT",
+            Self::FirstUnverified => "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+            Self::SelfSignedInChain => "SELF_SIGNED_CERT_IN_CHAIN",
+            Self::IssuerUnknown => "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+            Self::Expired => "CERT_HAS_EXPIRED",
+            Self::NotYetValid => "CERT_NOT_YET_VALID",
+        }
+    }
+
     /// The problem `error` stands for, if the check below made it one.
     pub(crate) fn of(error: &rustls::Error) -> Option<Self> {
         match error {
@@ -63,6 +78,147 @@ impl CertificateProblem {
                 problem.downcast_ref::<Self>().copied()
             }
             _ => None,
+        }
+    }
+}
+
+/// The TLS config of a client of its own that checks an HTTPS server's
+/// certificate as a pinned request does: against the web PKI roots, as
+/// `check` says, a refusal being one [`crate::certificate_problem`] finds.
+pub fn node_tls_config(check: CertificateCheck) -> Result<ClientConfig, String> {
+    client_config(check, web_pki_roots())
+}
+
+/// The TLS config of a client of its own that trusts only the certificates
+/// `ca` (PEM) holds, as Node's `ca` option does: read up to the first that
+/// cannot be, as OpenSSL reads them. A `ca` that holds none trusts nothing,
+/// and every chain is refused, as Node refuses it.
+pub fn node_tls_config_trusting(check: CertificateCheck, ca: &str) -> Result<ClientConfig, String> {
+    let mut roots = RootCertStore::empty();
+    roots.add_parsable_certificates(
+        CertificateDer::pem_slice_iter(ca.as_bytes()).map_while(Result::ok),
+    );
+    if roots.is_empty() {
+        roots.roots.push(NO_ANCHOR);
+    }
+    client_config(check, Arc::new(roots))
+}
+
+/// A trust anchor no chain ends at, for a store that trusts nothing (one
+/// rustls would refuse to check against): no certificate is issued by a
+/// name that is one byte long.
+const NO_ANCHOR: TrustAnchor<'static> = TrustAnchor {
+    subject: Der::from_slice(&[0xff]),
+    subject_public_key_info: Der::from_slice(&[0xff]),
+    name_constraints: None,
+};
+
+/// A certificate that does not name the host it was asked for, worded as
+/// Node's `tls.checkServerIdentity` words it. A certificate that names its
+/// host in its Common Name alone is refused (rustls reads no Common Name),
+/// where Node takes it; it is worded as one that names no host.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error("Hostname/IP does not match certificate's altnames: {reason}")]
+pub struct NameMismatch {
+    reason: String,
+}
+
+impl NameMismatch {
+    /// Node's code for the refusal (`error.code`).
+    pub const CODE: &'static str = "ERR_TLS_CERT_ALTNAME_INVALID";
+
+    /// The mismatch `error` is, if it is one: what the host was asked as,
+    /// and the names the certificate gave, as webpki lists them.
+    pub(crate) fn of(error: &rustls::Error) -> Option<Self> {
+        let rustls::Error::InvalidCertificate(CertificateError::NotValidForNameContext {
+            expected,
+            presented,
+        }) = error
+        else {
+            return None;
+        };
+        let names: Vec<AltName> = presented.iter().map(|name| AltName::read(name)).collect();
+        let host = expected.to_str();
+        let reason = match expected {
+            ServerName::IpAddress(_) => {
+                let ips: Vec<String> = names.iter().filter_map(AltName::ip).collect();
+                format!("IP: {host} is not in the cert's list: {}", ips.join(", "))
+            }
+            _ if names.iter().any(AltName::is_dns) => {
+                let altnames: Vec<String> = names.iter().map(AltName::openssl).collect();
+                format!(
+                    "Host: {}. is not in the cert's altnames: {}",
+                    host.strip_suffix('.').unwrap_or(&host),
+                    altnames.join(", ")
+                )
+            }
+            _ => "Cert does not contain a DNS name".to_string(),
+        };
+        Some(Self { reason })
+    }
+}
+
+/// A name a certificate gives for its server, read from webpki's words for
+/// it (`DnsName("a")`, `IpAddress(10.0.0.1)`, ...).
+#[derive(Debug)]
+enum AltName {
+    Dns(String),
+    Ip(IpAddr),
+    /// One Node words other than by DNS or IP, as OpenSSL words it where
+    /// webpki's words say enough (a URI), else as webpki words it.
+    Other(String),
+}
+
+impl AltName {
+    fn read(words: &str) -> Self {
+        let quoted = |prefix: &str| {
+            words
+                .strip_prefix(prefix)
+                .and_then(|rest| rest.strip_suffix("\")"))
+                .map(str::to_string)
+        };
+        let ip = words
+            .strip_prefix("IpAddress(")
+            .and_then(|rest| rest.strip_suffix(')'))
+            .and_then(|ip| ip.parse().ok());
+        match (
+            quoted("DnsName(\""),
+            ip,
+            quoted("UniformResourceIdentifier(\""),
+        ) {
+            (Some(name), _, _) => Self::Dns(name),
+            (_, Some(ip), _) => Self::Ip(ip),
+            (_, _, Some(uri)) => Self::Other(format!("URI:{uri}")),
+            _ => Self::Other(words.to_string()),
+        }
+    }
+
+    fn is_dns(&self) -> bool {
+        matches!(self, Self::Dns(_))
+    }
+
+    /// An IP address as Node lists one it compares (`canonicalizeIP`).
+    fn ip(&self) -> Option<String> {
+        match self {
+            Self::Ip(ip) => Some(ip.to_string()),
+            _ => None,
+        }
+    }
+
+    /// As OpenSSL lists it in a certificate's `subjectaltname`.
+    fn openssl(&self) -> String {
+        match self {
+            Self::Dns(name) => format!("DNS:{name}"),
+            Self::Ip(IpAddr::V4(ip)) => format!("IP Address:{ip}"),
+            Self::Ip(IpAddr::V6(ip)) => {
+                let groups: Vec<String> = ip
+                    .segments()
+                    .iter()
+                    .map(|group| format!("{group:X}"))
+                    .collect();
+                format!("IP Address:{}", groups.join(":"))
+            }
+            Self::Other(words) => words.clone(),
         }
     }
 }

@@ -555,7 +555,7 @@ async fn huntress_hmac_incoming_email_and_basemodel_fanout_and_private_record_re
     store.upsert_workflow(h_wf);
 
     let now_ts = Utc::now().timestamp();
-    let raw_payload = br#"{"event_type":"incident_report.created","report":{"id":101}}"#;
+    let raw_payload = br#"{"event_type":"incident_report.created","id":101}"#;
     let mut msg = format!("msg_abc.{now_ts}.").into_bytes();
     msg.extend_from_slice(raw_payload);
     let mut mac = Hmac::<Sha256>::new_from_slice(&raw_key)?;

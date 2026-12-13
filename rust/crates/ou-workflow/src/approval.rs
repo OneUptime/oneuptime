@@ -173,20 +173,6 @@ fn is_same_user(first: &str, second: &str) -> bool {
     !first.is_empty() && first == normalize_user_id(second)
 }
 
-/// The start of `text`, at most `units` UTF-16 units of it, ending on a
-/// whole character (JavaScript's `slice(0, units)` keeps half of an emoji
-/// cut in two).
-fn utf16_prefix(text: &str, units: usize) -> &str {
-    let mut used = 0;
-    for (index, c) in text.char_indices() {
-        used += c.len_utf16();
-        if used > units {
-            return &text[..index];
-        }
-    }
-    text
-}
-
 const ALREADY_APPROVED: [&str; 2] = [
     "You have already approved this item.",
     "You already approved this item. A different approver must provide the remaining approval.",
@@ -250,7 +236,7 @@ impl ApprovalStore {
         let actor = js::js_trim(decision.actor_user_id).to_string();
         let reason = decision
             .reason
-            .map(|reason| utf16_prefix(js::js_trim(reason), MAX_REASON_LENGTH))
+            .map(|reason| js::utf16_prefix(js::js_trim(reason), MAX_REASON_LENGTH))
             .filter(|reason| !reason.is_empty());
         let is_final = if decision.approve {
             record.approver_user_ids.push(actor.clone());
@@ -413,7 +399,7 @@ async fn request_approval(
     match make_request(args, step, approval_id, node_id, logs).await {
         Ok(outcome) => outcome,
         Err(message) => {
-            let message = utf16_prefix(&message, MAX_REASON_LENGTH).to_string();
+            let message = js::utf16_prefix(&message, MAX_REASON_LENGTH).to_string();
             logs.push(format!("Request Approval failed: {message}"));
             ComponentRunOutcome {
                 return_values: json!({
@@ -1106,8 +1092,8 @@ mod tests {
         assert_eq!(js::utf16_len(&reason), 2_000);
         assert!(reason.starts_with("Unknown Risk Level \"Unknown zzz"));
         // Where Node would keep half of a character, the whole of it goes.
-        assert_eq!(utf16_prefix("a😀b", 2), "a");
-        assert_eq!(utf16_prefix("a😀b", 3), "a😀");
+        assert_eq!(js::utf16_prefix("a😀b", 2), "a");
+        assert_eq!(js::utf16_prefix("a😀b", 3), "a😀");
     }
 
     #[tokio::test]

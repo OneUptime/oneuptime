@@ -315,6 +315,20 @@ pub(crate) fn utf16_len(text: &str) -> usize {
     text.encode_utf16().count()
 }
 
+/// The start of `text`, at most `units` UTF-16 units of it, ending on a
+/// whole character (JavaScript's `slice(0, units)` keeps half of an emoji
+/// cut in two; Rust text cannot hold half a character).
+pub(crate) fn utf16_prefix(text: &str, units: usize) -> &str {
+    let mut used = 0;
+    for (index, c) in text.char_indices() {
+        used += c.len_utf16();
+        if used > units {
+            return &text[..index];
+        }
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

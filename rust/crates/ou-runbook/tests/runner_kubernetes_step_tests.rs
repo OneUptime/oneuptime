@@ -11,6 +11,7 @@ use ou_runbook::{
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use tempfile::TempDir;
 use uuid::Uuid;
@@ -116,7 +117,7 @@ async fn a_kubectl_script_reads_the_kubeconfig_it_was_handed_from_a_private_file
     );
     let path = read(&record, "path");
     assert!(
-        path.starts_with(&format!("{}/oneuptime-kubectl-job-", work_dir.display()))
+        path.starts_with(&format!("{}/oneuptime-kubectl/job-", work_dir.display()))
             && path.ends_with("/config"),
         "{path}"
     );
@@ -125,8 +126,15 @@ async fn a_kubectl_script_reads_the_kubeconfig_it_was_handed_from_a_private_file
     assert_eq!(read(&record, "dir-mode").trim(), "700");
     // The run's inputs reach it as a Bash step's do; the Runner's key never.
     assert_eq!(read(&record, "env"), "eu-west|unset");
-    // Nothing of the kubeconfig is left once the step ends.
-    assert_eq!(std::fs::read_dir(&work_dir)?.count(), 0);
+    // Nothing of the kubeconfig is left once the step ends, in the Runner's
+    // kubeconfig directory, which only its user may enter.
+    let parent = work_dir.join("oneuptime-kubectl");
+    assert_eq!(std::fs::read_dir(&parent)?.count(), 0);
+    assert_eq!(
+        std::fs::metadata(&parent)?.permissions().mode() & 0o777,
+        0o700
+    );
+    assert_eq!(std::fs::read_dir(&work_dir)?.count(), 1);
     Ok(())
 }
 
@@ -169,8 +177,9 @@ async fn a_kubernetes_step_runs_only_what_node_runs() -> TestResult {
             "This kubectl step was handed a credential that is not a kubeconfig, so it was not run.",
         ),
         // A step written as an API action acts with the credential the
-        // server resolved, which it must have been sent; this Runner does
-        // not run one.
+        // server resolved, which it must have been sent; one that names no
+        // workload kind Node knows (a blank script is no script) is refused
+        // before anything is sent.
         (
             kubernetes(action.clone(), None),
             "Kubernetes step arrived without its credential.",
@@ -181,11 +190,11 @@ async fn a_kubernetes_step_runs_only_what_node_runs() -> TestResult {
         ),
         (
             kubernetes(action, Some(api_credential.clone())),
-            "This Runner runs a Kubernetes step written as a kubectl script, and not yet one written as a Kubernetes API action. Write the step as a kubectl script.",
+            "Unsupported workload kind: ",
         ),
         (
             kubernetes(json!({ "script": "  \n" }), Some(api_credential)),
-            "This Runner runs a Kubernetes step written as a kubectl script, and not yet one written as a Kubernetes API action. Write the step as a kubectl script.",
+            "Unsupported workload kind: ",
         ),
     ];
     for (job, message) in cases {
@@ -203,16 +212,37 @@ async fn a_kubeconfig_that_cannot_be_written_is_said_so() -> TestResult {
     std::fs::create_dir(&record)?;
     let (credential, _) = kubeconfig_credential();
 
-    let result = runner(&dir.path().join("not-a-directory"))?
-        .execute(&kubernetes(recording(&record), Some(credential)))
+    // A temporary directory that is a file: no directory can be made in it.
+    let file = dir.path().join("a-file");
+    std::fs::write(&file, "")?;
+    let result = runner(&file)?
+        .execute(&kubernetes(recording(&record), Some(credential.clone())))
         .await;
-
     assert!(
         result.error_message.as_deref().is_some_and(
             |message| message.starts_with("Could not prepare the kubeconfig for this step: ")
         ) && !result.success,
         "{result:?}"
     );
+
+    // A link where the Runner's kubeconfig directory belongs: nothing is
+    // written where it leads (Node's words).
+    let work_dir = dir.path().join("work");
+    let elsewhere = dir.path().join("elsewhere");
+    std::fs::create_dir(&work_dir)?;
+    std::fs::create_dir(&elsewhere)?;
+    std::os::unix::fs::symlink(&elsewhere, work_dir.join("oneuptime-kubectl"))?;
+    let result = runner(&work_dir)?
+        .execute(&kubernetes(recording(&record), Some(credential)))
+        .await;
+    assert_eq!(
+        result,
+        refused(&format!(
+            "Could not prepare the kubeconfig for this step: {}/oneuptime-kubectl exists but is not a directory (a symlink or file is in its place).",
+            work_dir.display()
+        ))
+    );
+    assert_eq!(std::fs::read_dir(&elsewhere)?.count(), 0);
     assert_eq!(std::fs::read_dir(&record)?.count(), 0);
     Ok(())
 }

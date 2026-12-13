@@ -1,6 +1,7 @@
 //! Production OneUptime Runner binary (`oneuptime-runner`), wired cleanly to
 //! `ou_runbook::runner_runtime` and `ou_runbook::code_agent`.
 
+use clap::error::ErrorKind;
 use clap::Parser;
 use ou_config::EnvSource;
 use ou_runbook::{RunnerConfig, RunnerRuntime, RunnerSandboxDriver, SandboxRuntimeMode};
@@ -8,6 +9,7 @@ use serde_json::json;
 use std::ffi::OsString;
 use std::future::Future;
 use std::process::ExitCode;
+use std::time::Duration;
 use tokio::sync::watch;
 
 /// CLI flags for `oneuptime-runner`.
@@ -91,7 +93,19 @@ where
     I: IntoIterator<Item = T>,
     T: Into<OsString> + Clone,
 {
-    let cli = RunnerCli::try_parse_from(args).map_err(|e| e.to_string())?;
+    let cli = match RunnerCli::try_parse_from(args) {
+        Ok(cli) => cli,
+        // What `--help` and `--version` ask for is an answer, not a failure.
+        Err(asked)
+            if matches!(
+                asked.kind(),
+                ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
+            ) =>
+        {
+            return Ok(asked.to_string().trim_end().to_string());
+        }
+        Err(refused) => return Err(refused.to_string()),
+    };
     run_runner_cli(cli, env, shutdown_rx).await
 }
 
@@ -101,6 +115,11 @@ async fn run_runner_cli(
     mut shutdown_rx: watch::Receiver<bool>,
 ) -> Result<String, String> {
     let cfg = build_config_from_cli(&cli, env)?;
+    init_logging(&cfg);
+    // What Node's Runner warns of in its settings as it starts.
+    for warning in &cfg.warnings {
+        tracing::warn!("{warning}");
+    }
 
     if cli.check_config {
         return Ok(format_config_summary(&cli, &cfg));
@@ -129,16 +148,41 @@ async fn run_runner_cli(
         .to_string());
     }
 
+    // Once asked to stop, the runner has GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS to sign off, or
+    // is forced out, as Node's GracefulShutdown forces it: a sign-off OneUptime does not answer
+    // would otherwise hold it until the platform kills it.
+    let deadline = Duration::from_millis(cfg.shutdown_overall_timeout_ms);
     let runtime = RunnerRuntime::from_config(cfg).map_err(|e| e.to_string())?;
-    runtime
-        .run_until(shutdown_rx)
-        .await
-        .map_err(|e| e.to_string())?;
+    let mut stopping = shutdown_rx.clone();
+    let overdue = async move {
+        let _ = stopping.wait_for(|stop| *stop).await;
+        tokio::time::sleep(deadline).await;
+    };
+    tokio::select! {
+        ran = runtime.run_until(shutdown_rx) => ran.map_err(|e| e.to_string())?,
+        () = overdue => {
+            return Err(format!(
+                "GracefulShutdown: exceeded {}ms overall deadline. Forcing exit.",
+                deadline.as_millis()
+            ));
+        }
+    }
     Ok(json!({
         "binary": "oneuptime-runner",
         "status": "disconnected",
     })
     .to_string())
+}
+
+/// Logs from here on at `LOG_LEVEL`, as text or as JSON lines (`LOG_FORMAT`), on standard
+/// output, as Node's Runner logs. Once per process: a later call changes nothing.
+fn init_logging(cfg: &RunnerConfig) {
+    let logs = tracing_subscriber::fmt().with_max_level(cfg.log_level_filter());
+    let _ = if cfg.json_logs {
+        logs.json().try_init()
+    } else {
+        logs.try_init()
+    };
 }
 
 /// Runs `work` to completion unless a signal asks the runner to stop first. A signal that
@@ -204,10 +248,6 @@ fn start() -> Result<(EnvSource, watch::Receiver<bool>), String> {
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
-        .try_init();
-
     let (env, rx) = match start() {
         Ok(started) => started,
         Err(err) => {
@@ -327,7 +367,17 @@ mod tests {
         Ok((url, calls))
     }
 
-    fn runner_env(oneuptime_url: &str, port: &str) -> EnvSource {
+    /// A port nothing listens on now, for a Runner's own server (`PORT`): Node's
+    /// Runner reads `PORT=0` as no port and keeps its default, 3875.
+    fn free_port() -> Result<String, Box<dyn std::error::Error>> {
+        let listener = std::net::TcpListener::bind("0.0.0.0:0")?;
+        let address = listener.local_addr()?;
+        Ok(address.port().to_string())
+    }
+
+    /// A runner's settings, with `temp` its temporary directory: a runner empties its steps'
+    /// directories there when it starts and stops.
+    fn runner_env(oneuptime_url: &str, port: &str, temp: &tempfile::TempDir) -> EnvSource {
         EnvSource::from_pairs([
             ("ONEUPTIME_URL", oneuptime_url),
             (
@@ -336,6 +386,7 @@ mod tests {
             ),
             ("ONEUPTIME_RUNNER_KEY", "test-key-12345678"),
             ("PORT", port),
+            ("TMPDIR", &temp.path().display().to_string()),
         ])
     }
 
@@ -343,7 +394,8 @@ mod tests {
     async fn a_running_runner_signs_off_when_asked_to_stop(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let (url, mut calls) = fake_oneuptime().await?;
-        let env = runner_env(&url, "0");
+        let temp = tempfile::TempDir::new()?;
+        let env = runner_env(&url, &free_port()?, &temp);
         let (tx, rx) = watch::channel(false);
         // Stop once the runner is talking to OneUptime.
         let stop_once_connected = async {
@@ -377,11 +429,70 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_runner_that_cannot_sign_off_in_time_is_forced_out_at_the_deadline(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use std::future::IntoFuture;
+        use tokio::io::AsyncWriteExt as _;
+        // A OneUptime that refuses heartbeats and never answers the sign-off.
+        let (calls_tx, mut calls) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let app = axum::Router::new().fallback(move |uri: axum::http::Uri| {
+            let calls_tx = calls_tx.clone();
+            async move {
+                let _ = calls_tx.send(uri.path().to_string());
+                if uri.path() == "/runner-ingest/disconnect" {
+                    std::future::pending::<()>().await;
+                }
+                axum::http::StatusCode::SERVICE_UNAVAILABLE
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}", listener.local_addr()?);
+        tokio::spawn(axum::serve(listener, app).into_future());
+        let temp = tempfile::TempDir::new()?;
+        let port = free_port()?;
+        let mut env = runner_env(&url, &port, &temp);
+        // Node's least: a smaller value is raised to it.
+        env.set("GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS", "1000");
+        let (tx, rx) = watch::channel(false);
+        let stop_once_connected = async {
+            let _ = calls.recv().await;
+            // Half a request on the runner's own port, which its server waits
+            // for at the stop as long as it may: with the sign-off nobody
+            // answers, the stop takes 10 s.
+            let mut held = tokio::net::TcpStream::connect(format!("127.0.0.1:{port}")).await?;
+            held.write_all(b"GET /metrics HTTP/1.1\r\nHost: runner\r\n")
+                .await?;
+            let _ = tx.send(true);
+            Ok::<_, std::io::Error>((held, std::time::Instant::now()))
+        };
+        let (out, asked) = tokio::time::timeout(Duration::from_secs(25), async {
+            tokio::join!(
+                run_runner_cli_async(["oneuptime-runner"], &env, rx),
+                stop_once_connected
+            )
+        })
+        .await?;
+        let (_held, asked) = asked?;
+        // Node's words (GracefulShutdown.ts), 5 s after the stop.
+        assert_eq!(
+            out.err().as_deref(),
+            Some("GracefulShutdown: exceeded 5000ms overall deadline. Forcing exit.")
+        );
+        assert!(
+            asked.elapsed() < Duration::from_millis(8_000),
+            "{:?}",
+            asked.elapsed()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn a_metrics_port_in_use_stops_the_runner() -> Result<(), Box<dyn std::error::Error>> {
         let occupied = tokio::net::TcpListener::bind("0.0.0.0:0").await?;
         let port = occupied.local_addr()?.port().to_string();
         let (_tx, rx) = watch::channel(false);
-        let env = runner_env("http://127.0.0.1:9", &port);
+        let temp = tempfile::TempDir::new()?;
+        let env = runner_env("http://127.0.0.1:9", &port, &temp);
         let err = run_runner_cli_async(["oneuptime-runner"], &env, rx)
             .await
             .err()
@@ -395,7 +506,13 @@ mod tests {
     ) -> Result<(), Box<dyn std::error::Error>> {
         let (url, mut calls) = fake_oneuptime().await?;
         let (_tx, rx) = watch::channel(true);
-        let out = run_runner_cli_async(["oneuptime-runner"], &runner_env(&url, "0"), rx).await?;
+        let temp = tempfile::TempDir::new()?;
+        let out = run_runner_cli_async(
+            ["oneuptime-runner"],
+            &runner_env(&url, &free_port()?, &temp),
+            rx,
+        )
+        .await?;
         assert_eq!(out, r#"{"binary":"oneuptime-runner","status":"stopped"}"#);
         assert!(
             calls.try_recv().is_err(),
@@ -417,6 +534,61 @@ mod tests {
         .err()
         .ok_or("the sandbox check ran after a signal")?;
         assert_eq!(err, "stopped by a signal before the sandbox check finished");
+        Ok(())
+    }
+
+    /// `--version` and `--help` answer, as a command does when asked them, and an unknown
+    /// flag is still refused: the Runner image runs `oneuptime-runner --version` to check the
+    /// binary it ships.
+    #[tokio::test]
+    async fn the_version_and_help_are_answers_and_an_unknown_flag_is_refused(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_tx, rx) = watch::channel(false);
+        let version = run_runner_cli_async(
+            ["oneuptime-runner", "--version"],
+            &EnvSource::new(),
+            rx.clone(),
+        )
+        .await?;
+        assert_eq!(
+            version,
+            format!("oneuptime-runner {}", env!("CARGO_PKG_VERSION"))
+        );
+
+        let help = run_runner_cli_async(
+            ["oneuptime-runner", "--help"],
+            &EnvSource::new(),
+            rx.clone(),
+        )
+        .await?;
+        assert!(help.contains("Usage: oneuptime-runner [OPTIONS]"), "{help}");
+        assert!(help.contains("--check-config"), "{help}");
+
+        let unknown = run_runner_cli_async(
+            ["oneuptime-runner", "--no-such-flag"],
+            &EnvSource::new(),
+            rx,
+        )
+        .await
+        .err()
+        .ok_or("an unknown flag was taken")?;
+        assert!(
+            unknown.contains("unexpected argument '--no-such-flag'"),
+            "{unknown}"
+        );
+        Ok(())
+    }
+
+    /// A setting the Runner cannot use is warned of, as Node's Runner warns of it, and the
+    /// Runner goes on with its default.
+    #[tokio::test]
+    async fn a_setting_the_runner_cannot_use_is_warned_of_and_its_default_kept(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_tx, rx) = watch::channel(false);
+        let env = EnvSource::from_pairs([("ONEUPTIME_RUNNER_SANDBOX_MODE", "bogus")]);
+        let out = run_runner_cli_async(["oneuptime-runner", "--check-config"], &env, rx).await?;
+        let summary: serde_json::Value = serde_json::from_str(&out)?;
+        assert_eq!(summary["sandboxMode"], "host");
         Ok(())
     }
 

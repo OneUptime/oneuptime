@@ -1939,12 +1939,12 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
     );
 
     // Runner feature gate refusals: missing `kubectl-script`, missing `ssh-host-key`, missing `mcp-proxy`
-    let mut k_script = make_step("ks", RunbookStepType::Kubectl);
+    let mut k_script = make_step("ks", RunbookStepType::Kubernetes);
     k_script.runner_id = Some(runner_id);
-    k_script.script = "kubectl get pods".to_string();
+    k_script.payload = json!({ "script": "kubectl get pods" });
     let mut ssh_pin = make_step("sp", RunbookStepType::Ssh);
     ssh_pin.runner_id = Some(runner_id);
-    ssh_pin.payload = json!({ "hostKeys": ["SHA256:abc"], "command": "uptime" });
+    ssh_pin.payload = json!({ "hostKey": "SHA256:abc", "script": "uptime" });
     let mut mcp_s = make_step("mp", RunbookStepType::McpProxy);
     mcp_s.runner_id = Some(runner_id);
 

@@ -11,6 +11,7 @@ pub mod components;
 mod condition;
 pub mod engine;
 mod for_each;
+mod huntress;
 mod integration_step;
 mod javascript;
 mod js;
@@ -25,8 +26,8 @@ pub mod types;
 
 pub use api::{
     build_router, recognize_webhook_handshake, strip_cluster_key_headers, AuthenticatedMember,
-    WebhookHandshakeAnswer, WorkflowState, HUNTRESS_MAX_BODY_BYTES, PUBLIC_WEBHOOK_MAX_BODY_BYTES,
-    SIGNED_WEBHOOK_TRIGGER_IDS,
+    HuntressDeliveryStore, WebhookHandshakeAnswer, WorkflowState, HUNTRESS_MAX_BODY_BYTES,
+    PUBLIC_WEBHOOK_MAX_BODY_BYTES, SIGNED_WEBHOOK_TRIGGER_IDS,
 };
 pub use components::{
     base_model_descriptors_for_table, default_dns_lookup, pascal_case_to_dashes,

@@ -13,6 +13,7 @@ use crate::governance::{
     redact_secret_values, CommandPolicy, KubectlPosture, RunbookStepType, RunnerJobOrigin,
     RunnerJobResult,
 };
+use crate::kubectl_policy::js_trim;
 use crate::kubectl_step::{
     build_in_cluster_kubeconfig, build_kubeconfig, describe_api_server,
     format_in_cluster_server_url, format_request_timeout, has_long_flag, in_cluster_api_server,
@@ -23,11 +24,15 @@ use crate::server_api::RunnerCapabilitySet;
 use crate::ssh_step::{
     read_pinned_ssh_host_keys, unchecked_host_key_note, SshSignIn, SshTransport, SystemSshTransport,
 };
+use crate::step_dirs::{
+    default_temp_dir, node_temp_dir, reclaim_step_dirs, remove_step_dirs, step_dir, PrivateDir,
+    KUBECONFIG_DIRS,
+};
 use async_trait::async_trait;
 use axum::{extract::State, http::StatusCode, response::IntoResponse, routing::get, Json, Router};
 use chrono::{DateTime, Utc};
 use ou_config::EnvSource;
-use ou_http_kit::{parse_retry_after, send_pinned_request, RetryConfig, SsrfPolicy};
+use ou_http_kit::{parse_retry_after, AllowlistEntry, SsrfPolicy};
 use ou_sandbox::{SandboxOptions, SandboxRunner};
 use parking_lot::{Mutex, RwLock};
 use rand::Rng as _;
@@ -38,9 +43,8 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fmt;
 use std::future::Future;
-use std::io::Write as _;
-use std::net::{IpAddr, SocketAddr};
-use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
+use std::net::SocketAddr;
+use std::os::unix::fs::DirBuilderExt as _;
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -102,6 +106,27 @@ pub const QUEUE_SIZE_CACHE_TTL_MS: u64 = 10_000;
 /// Features advertised by this Rust Runner build.
 pub const RUNNER_ADVERTISED_FEATURES: &[&str] = &["kubectl-script", "ssh-host-key", "mcp-proxy"];
 
+/// How long a Runner has to stop once asked to when
+/// `GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS` does not say (Node's
+/// `DEFAULT_GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS`).
+pub const DEFAULT_SHUTDOWN_OVERALL_TIMEOUT_MS: u64 = 45_000;
+
+/// Node's `SHARED_RUNNER_REMOVED_MESSAGE` (Runner/Config.ts): a Runner
+/// started with `ONEUPTIME_RUNNER_SHARED=true` does not start.
+pub const SHARED_RUNNER_REMOVED_MESSAGE: &str = "ONEUPTIME_RUNNER_SHARED is set, but OneUptime no longer runs a shared Runner: its global Runners take AI code fixes now (the global-runner service of Docker Compose, the globalRunner deployment of the Helm chart). Remove this Runner from your deployment - with Docker Compose, npm run update (or docker compose up -d --remove-orphans) removes the old runner service.";
+
+/// Node's words for a Runner started without its id (Runner/Config.ts).
+pub const RUNNER_ID_NOT_SET_MESSAGE: &str = "ONEUPTIME_RUNNER_ID is not set. Create a Runner in your OneUptime dashboard (Runbooks > Runners) and copy its id and key into this container. (The Kubernetes agent's in-cluster Runner instead sets ONEUPTIME_INGESTION_KEY and ONEUPTIME_KUBERNETES_CLUSTER_NAME.)";
+
+/// Node's words for a Runner started without its key (Runner/Config.ts).
+pub const RUNNER_KEY_NOT_SET_MESSAGE: &str = "ONEUPTIME_RUNNER_KEY is not set. Create a Runner in your OneUptime dashboard (Runbooks > Runners) and copy its id and key into this container.";
+
+/// Why a Runner the Kubernetes agent's chart installed (an ingestion key and
+/// a cluster's name, no id) does not start here: Node's Runner registers it
+/// with that key (`/runner-ingest/register-kubernetes-agent`), and this one
+/// does not.
+pub const KUBERNETES_AGENT_REGISTRATION_NOT_RUN_MESSAGE: &str = "ONEUPTIME_RUNNER_ID is not set, and this Runner does not register as the Kubernetes agent's in-cluster Runner with ONEUPTIME_INGESTION_KEY and ONEUPTIME_KUBERNETES_CLUSTER_NAME. Upgrade the Kubernetes agent chart so the Kubernetes AI agent replaces this Runner, or create a Runner in your OneUptime dashboard (Runbooks > Runners) and copy its id and key into this container.";
+
 // ============================================================================
 // Errors
 // ============================================================================
@@ -118,6 +143,17 @@ pub enum RunnerRuntimeError {
     /// Failed to bind metrics server.
     #[error("metrics server bind error: {0}")]
     Bind(String),
+}
+
+impl RunnerRuntimeError {
+    /// What went wrong, without what kind of error it is: for a heartbeat
+    /// OneUptime refused, `HTTP` and its status, as Node's Runner says why
+    /// it is not ready.
+    pub fn reason(&self) -> &str {
+        match self {
+            Self::Config(reason) | Self::Ingest(reason) | Self::Bind(reason) => reason,
+        }
+    }
 }
 
 // ============================================================================
@@ -179,6 +215,34 @@ pub struct RunnerConfig {
     /// `1.0.0`, as Node's `RUNNER_VERSION`).
     #[serde(default = "default_runner_version")]
     pub runner_version: String,
+    /// `ONEUPTIME_RUNNER_SHARED` says `true`: the shared Runner of earlier
+    /// releases, which no longer starts (Node's `isSharedRunnerSwitchOn`).
+    #[serde(default)]
+    pub shared_runner_switch: bool,
+    /// What Node's Runner warns of in its settings as it starts, in its
+    /// words: a `LOG_LEVEL`, `LOG_FORMAT` or `PORT` it cannot use, an
+    /// `ONEUPTIME_RUNNER_SANDBOX_MODE` it does not know. Each setting has its
+    /// default instead.
+    #[serde(default)]
+    pub warnings: Vec<String>,
+    /// The level the Runner logs at (`LOG_LEVEL`, as Node's `readLogLevel`
+    /// reads it): `DEBUG`, `INFO`, `WARN`, `ERROR` or `OFF`.
+    #[serde(default = "default_log_level")]
+    pub log_level: String,
+    /// Whether the Runner logs JSON lines (`LOG_FORMAT=json`, as Node's
+    /// `readLogFormat` reads it) rather than text.
+    #[serde(default)]
+    pub json_logs: bool,
+    /// How long the Runner has to stop once asked to, before it is forced
+    /// out (`GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS`, as Node's
+    /// `GracefulShutdown` reads it).
+    #[serde(default = "default_shutdown_overall_timeout_ms")]
+    pub shutdown_overall_timeout_ms: u64,
+    /// The Runner's temporary directory, where each step's secrets are
+    /// written in a private directory of its own (Node's `os.tmpdir()`:
+    /// `TMPDIR`, else `TMP`, else `TEMP`, else /tmp).
+    #[serde(default = "default_temp_dir")]
+    pub temp_dir: PathBuf,
 }
 
 fn default_runner_version() -> String {
@@ -204,6 +268,7 @@ impl fmt::Debug for RunnerConfig {
             .field("is_kubernetes_agent_mode", &self.is_kubernetes_agent_mode)
             .field("cluster_identifier", &self.cluster_identifier)
             .field("runner_version", &self.runner_version)
+            .field("temp_dir", &self.temp_dir)
             .finish_non_exhaustive()
     }
 }
@@ -211,12 +276,17 @@ impl fmt::Debug for RunnerConfig {
 impl RunnerConfig {
     /// Parses `RunnerConfig` cleanly from an `ou_config::EnvSource`.
     pub fn from_env(env: &EnvSource) -> Result<Self, RunnerRuntimeError> {
-        let oneuptime_url = env
-            .get_non_empty("ONEUPTIME_URL")
-            .unwrap_or_else(|| "http://localhost".to_string());
-        let _ = Url::parse(&oneuptime_url).map_err(|e| {
-            RunnerRuntimeError::Config(format!("invalid ONEUPTIME_URL `{oneuptime_url}`: {e}"))
-        })?;
+        // Unset, the Runner does not start (`validate_for_run`).
+        let oneuptime_url = env.get_non_empty("ONEUPTIME_URL").unwrap_or_default();
+        if !oneuptime_url.is_empty() {
+            Url::parse(&oneuptime_url).map_err(|e| {
+                RunnerRuntimeError::Config(format!("invalid ONEUPTIME_URL `{oneuptime_url}`: {e}"))
+            })?;
+        }
+        let mut warnings = Vec::new();
+        let log_level = read_log_level(env, &mut warnings);
+        let json_logs = read_log_format_is_json(env, &mut warnings);
+        let shutdown_overall_timeout_ms = read_shutdown_overall_timeout_ms(env, &mut warnings);
 
         // Node's minimums (Runner/Config.ts); a value below one is not
         // raised to it but replaced by the default.
@@ -245,38 +315,43 @@ impl RunnerConfig {
             DEFAULT_JOB_HEARTBEAT_INTERVAL_MS,
             1_000,
         );
-        let metrics_port = parse_u16_env(env, "PORT", DEFAULT_RUNNER_METRICS_PORT);
+        let metrics_port = read_port(env, &mut warnings);
 
         let is_global_runner =
             parse_opt_bool_env(env, "ONEUPTIME_RUNNER_IS_GLOBAL").unwrap_or(false);
-        // Node's `IS_KUBERNETES_AGENT_MODE` (Runner/Config.ts): the chart
-        // gives its Runner its cluster's name and an ingestion key; the
-        // Rust-only switch can turn the mode on too, never off.
+        // Node's `IS_KUBERNETES_AGENT_MODE` (Runner/Config.ts): a Runner
+        // without an id whose chart gives it its cluster's name and an
+        // ingestion key; the Rust-only switch can turn the mode on too, never
+        // off.
+        let runner_id = env.get_non_empty("ONEUPTIME_RUNNER_ID");
         let cluster_identifier = env.get_non_empty("ONEUPTIME_KUBERNETES_CLUSTER_NAME");
         let is_kubernetes_agent_mode = parse_opt_bool_env(env, "ONEUPTIME_KUBERNETES_AGENT_MODE")
             == Some(true)
-            || (cluster_identifier.is_some()
+            || (runner_id.is_none()
+                && cluster_identifier.is_some()
                 && env.get_non_empty("ONEUPTIME_INGESTION_KEY").is_some());
 
-        let sandbox_mode = match env.get_non_empty("ONEUPTIME_RUNNER_SANDBOX_MODE") {
-            Some(raw) => SandboxRuntimeMode::parse(&raw).ok_or_else(|| {
-                RunnerRuntimeError::Config(format!(
-                    "invalid ONEUPTIME_RUNNER_SANDBOX_MODE `{raw}` (expected host|docker|podman|gvisor|kata)"
-                ))
-            })?,
+        // Node's `parseSandboxRuntimeMode`: a mode it does not know is host
+        // mode, and it says so.
+        let sandbox_mode = match env
+            .get("ONEUPTIME_RUNNER_SANDBOX_MODE")
+            .map(js_trim)
+            .filter(|raw| !raw.is_empty())
+        {
+            Some(raw) => SandboxRuntimeMode::parse(raw).unwrap_or_else(|| {
+                warnings.push(format!(
+                    "ONEUPTIME_RUNNER_SANDBOX_MODE=\"{raw}\" is not a recognised sandbox mode; falling back to un-sandboxed host mode (refused on Global Runners). Valid values: host, docker, podman, gvisor, kata."
+                ));
+                SandboxRuntimeMode::Host
+            }),
             None => SandboxRuntimeMode::Host,
         };
 
-        let mcp_stdio_allowlist = env
-            .get_non_empty("ONEUPTIME_RUNNER_MCP_STDIO_ALLOWLIST")
-            .map(|s| {
-                s.split(',')
-                    .map(str::trim)
-                    .filter(|item| !item.is_empty())
-                    .map(ToOwned::to_owned)
-                    .collect()
-            })
-            .unwrap_or_default();
+        // Node's `parseMcpStdioAllowlist`: valid commands only, split at
+        // commas, semicolons and line ends.
+        let mcp_stdio_allowlist = crate::mcp_proxy::parse_stdio_allowlist(
+            env.get(crate::mcp_proxy::STDIO_ALLOWLIST_ENV_VAR),
+        );
 
         // Node's switches (Runner/Config.ts, the names from
         // KubernetesClusterAiAccess.ts).
@@ -296,19 +371,19 @@ impl RunnerConfig {
             .unwrap_or_default()
             .split(',')
         {
-            let namespace = part.trim().to_lowercase();
+            let namespace = js_trim(part).to_lowercase();
             if !namespace.is_empty() && !write_namespaces.contains(&namespace) {
                 write_namespaces.push(namespace);
             }
         }
         let runner_pod_namespace = env
             .get("ONEUPTIME_RUNNER_POD_NAMESPACE")
-            .map(|namespace| namespace.trim().to_lowercase())
+            .map(|namespace| js_trim(namespace).to_lowercase())
             .filter(|namespace| !namespace.is_empty());
 
         Ok(Self {
             oneuptime_url,
-            runner_id: env.get_non_empty("ONEUPTIME_RUNNER_ID"),
+            runner_id,
             runner_key: env.get_non_empty("ONEUPTIME_RUNNER_KEY"),
             concurrency,
             poll_interval_ms,
@@ -333,6 +408,13 @@ impl RunnerConfig {
                 allow_node_operations,
                 write_namespaces,
                 runner_pod_namespace,
+                allow_writes_setting: env
+                    .get("ONEUPTIME_KUBECTL_ALLOW_WRITES")
+                    .map(str::to_string),
+                allow_node_operations_setting: env
+                    .get("ONEUPTIME_KUBECTL_ALLOW_NODE_OPERATIONS")
+                    .map(str::to_string),
+                kubernetes_agent_mode: is_kubernetes_agent_mode,
             },
             is_global_runner,
             is_kubernetes_agent_mode,
@@ -341,14 +423,50 @@ impl RunnerConfig {
                 .get("APP_VERSION")
                 .filter(|version| !version.is_empty())
                 .map_or_else(default_runner_version, str::to_string),
+            shared_runner_switch: js_trim(env.get("ONEUPTIME_RUNNER_SHARED").unwrap_or_default())
+                .to_lowercase()
+                == "true",
+            warnings,
+            log_level,
+            json_logs,
+            shutdown_overall_timeout_ms,
+            temp_dir: node_temp_dir(env),
         })
     }
 
-    /// Validates credentials required to start the live runtime loops.
+    /// The most detailed log line the Runner writes, as `LOG_LEVEL` says.
+    pub fn log_level_filter(&self) -> tracing::level_filters::LevelFilter {
+        use tracing::level_filters::LevelFilter;
+        match self.log_level.as_str() {
+            "DEBUG" => LevelFilter::DEBUG,
+            "WARN" => LevelFilter::WARN,
+            "ERROR" => LevelFilter::ERROR,
+            "OFF" => LevelFilter::OFF,
+            _ => LevelFilter::INFO,
+        }
+    }
+
+    /// What the Runner needs to start, checked in the order Node's
+    /// Runner/Config.ts checks it, and refused in its words: OneUptime's
+    /// address, no shared Runner switch, then its id and key. A Runner the
+    /// Kubernetes agent's chart installed, which registers with its
+    /// ingestion key instead, is refused too: this Runner does not register
+    /// that way.
     pub fn validate_for_run(&self) -> Result<(Uuid, String), RunnerRuntimeError> {
-        let id_str = self.runner_id.as_deref().ok_or_else(|| {
-            RunnerRuntimeError::Config("ONEUPTIME_RUNNER_ID is required to run".to_string())
-        })?;
+        let refuse = |reason: &str| RunnerRuntimeError::Config(reason.to_string());
+        if self.oneuptime_url.is_empty() {
+            return Err(refuse("ONEUPTIME_URL is not set"));
+        }
+        if self.shared_runner_switch {
+            return Err(refuse(SHARED_RUNNER_REMOVED_MESSAGE));
+        }
+        if self.runner_id.is_none() && self.is_kubernetes_agent_mode {
+            return Err(refuse(KUBERNETES_AGENT_REGISTRATION_NOT_RUN_MESSAGE));
+        }
+        let id_str = self
+            .runner_id
+            .as_deref()
+            .ok_or_else(|| refuse(RUNNER_ID_NOT_SET_MESSAGE))?;
         let id = Uuid::parse_str(id_str).map_err(|_| {
             RunnerRuntimeError::Config(format!(
                 "ONEUPTIME_RUNNER_ID `{id_str}` is not a valid UUID"
@@ -358,9 +476,7 @@ impl RunnerConfig {
             .runner_key
             .clone()
             .filter(|k| !k.is_empty())
-            .ok_or_else(|| {
-                RunnerRuntimeError::Config("ONEUPTIME_RUNNER_KEY is required to run".to_string())
-            })?;
+            .ok_or_else(|| refuse(RUNNER_KEY_NOT_SET_MESSAGE))?;
         Ok((id, key))
     }
 
@@ -373,9 +489,14 @@ impl RunnerConfig {
         }
     }
 
-    /// Whether this Runner advertises accepting AI code-fix tasks on heartbeat.
+    /// Whether this Runner says, on every heartbeat, that it takes AI code
+    /// fixes when they are granted (Node's `RunnerCapabilities.takesCodeFixes`):
+    /// never, as it runs no code-fix loop, which Node's Runner says too where
+    /// it runs none (the Kubernetes agent's). OneUptime then counts it for no
+    /// repository's fixes and says why nothing takes them, rather than
+    /// leaving them queued for a Runner that never claims them.
     pub fn takes_code_fixes(&self) -> bool {
-        !self.is_kubernetes_agent_mode && self.local_overrides.enable_code_fixes != Some(false)
+        false
     }
 }
 
@@ -478,12 +599,8 @@ fn parse_capability_override(env: &EnvSource, key: &str) -> Option<bool> {
 /// Runner allows (the credential's RBAC bounds what kubectl can do) and a
 /// kubernetes-agent Runner, whose chart always sets it, refuses.
 fn parse_kubectl_switch(env: &EnvSource, key: &str, is_kubernetes_agent_mode: bool) -> bool {
-    match env
-        .get(key)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        Some(value) => value.eq_ignore_ascii_case("true"),
+    match env.get(key).map(js_trim).filter(|value| !value.is_empty()) {
+        Some(value) => value.to_lowercase() == "true",
         None => !is_kubernetes_agent_mode,
     }
 }
@@ -525,10 +642,141 @@ fn parse_number_with_default(env: &EnvSource, key: &str, default: u64, min: u64)
     }
 }
 
-fn parse_u16_env(env: &EnvSource, key: &str, default: u16) -> u16 {
-    env.get_non_empty(key)
-        .and_then(|v| v.parse::<u16>().ok())
-        .unwrap_or(default)
+fn default_log_level() -> String {
+    "INFO".to_string()
+}
+
+fn default_shutdown_overall_timeout_ms() -> u64 {
+    DEFAULT_SHUTDOWN_OVERALL_TIMEOUT_MS
+}
+
+/// `GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS`, read as Node's GracefulShutdown
+/// reads it (`parseClampedShutdownTimeoutMs`): unset or blank, 45 seconds;
+/// else whole milliseconds, digits alone, kept from 5 to 300 seconds;
+/// anything else the default, and Node's warning says so.
+fn read_shutdown_overall_timeout_ms(env: &EnvSource, warnings: &mut Vec<String>) -> u64 {
+    let name = "GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS";
+    let default = default_shutdown_overall_timeout_ms();
+    let Some(raw) = env.get(name).filter(|raw| !js_trim(raw).is_empty()) else {
+        return default;
+    };
+    let digits = js_trim(raw);
+    if !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        warnings.push(format!(
+            "GracefulShutdown: invalid {name}=\"{raw}\" (expected integer milliseconds). Using default {default}ms."
+        ));
+        return default;
+    }
+    // Past JavaScript's safe integers, Node's Number of it is not this
+    // number.
+    match digits
+        .parse::<u64>()
+        .ok()
+        .filter(|ms| *ms <= 9_007_199_254_740_991)
+    {
+        Some(ms) => ms.clamp(5_000, 300_000),
+        None => {
+            warnings.push(format!(
+                "GracefulShutdown: invalid {name}=\"{raw}\". Using default {default}ms."
+            ));
+            default
+        }
+    }
+}
+
+/// `LOG_LEVEL`, read as Node's `readLogLevel` (Common/Server/EnvironmentConfig.ts):
+/// unset or blank, INFO; else one of DEBUG, INFO, WARN (or WARNING), ERROR
+/// and OFF in any case and with any space around it; anything else is INFO,
+/// and Node's warning says so.
+fn read_log_level(env: &EnvSource, warnings: &mut Vec<String>) -> String {
+    let Some(raw) = env.get("LOG_LEVEL").filter(|raw| !js_trim(raw).is_empty()) else {
+        return default_log_level();
+    };
+    let level = js_trim(raw).to_uppercase();
+    match level.as_str() {
+        "DEBUG" | "INFO" | "WARN" | "ERROR" | "OFF" => level,
+        "WARNING" => "WARN".to_string(),
+        _ => {
+            warnings.push(format!(
+                "Invalid environment variable LOG_LEVEL=\"{raw}\" (expected one of DEBUG, INFO, WARN, ERROR, OFF, in any case). Logging at INFO instead."
+            ));
+            default_log_level()
+        }
+    }
+}
+
+/// Whether `LOG_FORMAT` asks for JSON, read as Node's `readLogFormat`:
+/// unset or blank, text; else `text` or `json` in any case and with any space
+/// around it; anything else is text, and Node's warning says so.
+fn read_log_format_is_json(env: &EnvSource, warnings: &mut Vec<String>) -> bool {
+    let Some(raw) = env.get("LOG_FORMAT").filter(|raw| !js_trim(raw).is_empty()) else {
+        return false;
+    };
+    match js_trim(raw).to_lowercase().as_str() {
+        "json" => true,
+        "text" => false,
+        _ => {
+            warnings.push(format!(
+                "Invalid environment variable LOG_FORMAT=\"{raw}\" (expected one of text, json, in any case). Logging as text instead."
+            ));
+            false
+        }
+    }
+}
+
+/// `PORT`, read as Node's `parseNumberEnvVar("PORT", 3875, { min: 1, max:
+/// 65535, isInteger: true })` (Common/Server/Utils/EnvParse.ts): unset or
+/// blank, the default; else JavaScript's `Number` of it, which must be a
+/// whole number from 1 to 65535, or the default is kept and Node's warning
+/// says why.
+fn read_port(env: &EnvSource, warnings: &mut Vec<String>) -> u16 {
+    let Some(raw) = env.get("PORT").filter(|raw| !js_trim(raw).is_empty()) else {
+        return DEFAULT_RUNNER_METRICS_PORT;
+    };
+    let number = js_number(js_trim(raw));
+    // NaN and the infinities have no whole part either.
+    let reason = if number.fract() != 0.0 || number.abs() > 9_007_199_254_740_991.0 {
+        "expected a whole number"
+    } else if number < 1.0 {
+        "must be at least 1"
+    } else {
+        match u16::try_from(number as u64) {
+            Ok(port) => return port,
+            Err(_) => "must be at most 65535",
+        }
+    };
+    warnings.push(format!(
+        "Invalid environment variable PORT=\"{raw}\" ({reason}). Falling back to default {DEFAULT_RUNNER_METRICS_PORT}."
+    ));
+    DEFAULT_RUNNER_METRICS_PORT
+}
+
+/// JavaScript's `Number` of a trimmed text that is not empty: a decimal,
+/// signed or not, with a fraction or an exponent; `Infinity`; or a 0x, 0o
+/// or 0b literal. Anything else is NaN.
+fn js_number(text: &str) -> f64 {
+    let radix = match text.get(..2) {
+        Some("0x" | "0X") => 16,
+        Some("0o" | "0O") => 8,
+        Some("0b" | "0B") => 2,
+        _ => {
+            // Of the words Rust's float parser reads (`inf`, `nan`, ...),
+            // JavaScript reads only `Infinity`.
+            let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
+            if unsigned.starts_with(|c: char| c.is_ascii_alphabetic()) && unsigned != "Infinity" {
+                return f64::NAN;
+            }
+            return text.parse::<f64>().unwrap_or(f64::NAN);
+        }
+    };
+    let digits = &text[2..];
+    digits
+        .chars()
+        .try_fold(0.0, |n, c| {
+            Some(n * f64::from(radix) + f64::from(c.to_digit(radix)?))
+        })
+        .filter(|_| !digits.is_empty())
+        .unwrap_or(f64::NAN)
 }
 
 // ============================================================================
@@ -852,7 +1100,7 @@ impl RunnerIngestClient {
 
         if !resp.status().is_success() {
             return Err(RunnerRuntimeError::Ingest(format!(
-                "heartbeat returned HTTP {}",
+                "HTTP {}",
                 resp.status().as_u16()
             )));
         }
@@ -1196,46 +1444,6 @@ fn lossy_environment(vars: Vec<(OsString, OsString)>) -> BTreeMap<String, String
         .collect()
 }
 
-/// A directory only the Runner's own user may enter, made fresh for one
-/// step and removed with everything in it when the step is done with it
-/// (Node's `fs.mkdtemp` and `chmod 0700`, then `fs.rm` in a `finally`).
-#[derive(Debug)]
-pub(crate) struct PrivateDir(PathBuf);
-
-impl PrivateDir {
-    /// A new directory in `parent`, named `prefix` and a random id; never
-    /// one that was there before.
-    pub(crate) fn create_in(parent: &Path, prefix: &str) -> std::io::Result<Self> {
-        let path = parent.join(format!("{prefix}{}", Uuid::new_v4().simple()));
-        std::fs::DirBuilder::new().mode(0o700).create(&path)?;
-        Ok(Self(path))
-    }
-
-    /// Where it is.
-    pub(crate) fn path(&self) -> &Path {
-        &self.0
-    }
-
-    /// Writes `text` to a new file `name` in it, with `mode` (only its
-    /// owner's, for a secret).
-    pub(crate) fn write_file(&self, name: &str, text: &str, mode: u32) -> std::io::Result<PathBuf> {
-        let path = self.0.join(name);
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(mode)
-            .open(&path)?
-            .write_all(text.as_bytes())?;
-        Ok(path)
-    }
-}
-
-impl Drop for PrivateDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 /// A command's stdout or stderr, read the same way whichever it is.
 struct Pipe(Box<dyn AsyncRead + Unpin + Send>);
 
@@ -1480,17 +1688,22 @@ fn describe_kubectl_kill(
     format!("{killed}: kubectl produced no output at all, so {target} is probably unreachable from this Runner. Check the API server address, the network path from the Runner (firewall, egress policy, proxy settings) and the CA certificate.")
 }
 
-/// A kubectl command's private directory (Node's `createKubeconfigDir`):
-/// its kubeconfig (`config`, readable by the Runner's user alone), an empty
-/// HOME and, beside it, the cache kubectl makes; removed with everything in
-/// it when the step is done.
-fn private_kubeconfig_dir(parent: &Path, kubeconfig: &str) -> std::io::Result<PrivateDir> {
-    let dir = PrivateDir::create_in(parent, "oneuptime-kubectl-job-")?;
-    dir.write_file("config", kubeconfig, 0o600)?;
+/// A kubectl command's or a kubectl script's private directory, in the
+/// Runner's kubeconfig directory in `temp_dir` (Node's
+/// `createKubeconfigDir`): its kubeconfig (`config`, readable by the
+/// Runner's user alone), an empty HOME and, beside it, the cache kubectl
+/// makes; removed with everything in it when the step is done. Returns it
+/// and where its kubeconfig is.
+fn private_kubeconfig_dir(
+    temp_dir: &Path,
+    kubeconfig: &str,
+) -> std::io::Result<(PrivateDir, PathBuf)> {
+    let dir = step_dir(temp_dir, &KUBECONFIG_DIRS)?;
+    let config = dir.write_file("config", kubeconfig, 0o600)?;
     std::fs::DirBuilder::new()
         .mode(0o700)
         .create(dir.path().join("home"))?;
-    Ok(dir)
+    Ok((dir, config))
 }
 
 /// SIGKILLs every process of the group `group` leads, as Node's
@@ -1541,13 +1754,15 @@ pub struct RunnerStepExecutor {
     /// Where the pod's ServiceAccount is mounted (defaults to
     /// `SERVICE_ACCOUNT_DIR`), for the Kubernetes agent's in-cluster Runner.
     pub service_account_dir: PathBuf,
-    /// Where a step's private directory is made (defaults to the system's
-    /// temporary directory, read when the step runs).
+    /// The temporary directory a kubectl step's private directory is made
+    /// in (defaults to the Runner's, `config.temp_dir`).
     pub work_dir: Option<PathBuf>,
     /// Optional base environment override for Bash steps (defaults to process env).
     pub base_env_override: Option<BTreeMap<String, String>>,
-    /// SSRF policy for HTTP/SSE `McpProxy` requests (allows private VPC by default, blocks loopback/metadata).
-    pub mcp_ssrf_policy: SsrfPolicy,
+    /// Addresses an MCP call's requests reach whatever the egress check
+    /// says of them: a test's own server. None in production, where the
+    /// check is Node's (`allowPrivateNetwork` decides private networks).
+    pub mcp_egress_allowlist: Vec<AllowlistEntry>,
     /// What OneUptime last told the Runner (its grants, whether it is
     /// global), shared with the loop that hears it.
     pub standing: Arc<RunnerStanding>,
@@ -1562,7 +1777,7 @@ impl fmt::Debug for RunnerStepExecutor {
             .field("kubectl_binary", &self.kubectl_binary)
             .field("service_account_dir", &self.service_account_dir)
             .field("work_dir", &self.work_dir)
-            .field("mcp_ssrf_policy", &self.mcp_ssrf_policy)
+            .field("mcp_egress_allowlist", &self.mcp_egress_allowlist)
             .field("standing", &self.standing)
             .finish_non_exhaustive()
     }
@@ -1573,19 +1788,26 @@ impl RunnerStepExecutor {
     pub fn new(config: RunnerConfig, runner_key: impl Into<String>) -> Self {
         Self {
             standing: Arc::new(RunnerStanding::new(&config)),
+            ssh_transport: Arc::new(SystemSshTransport {
+                work_dir: Some(config.temp_dir.clone()),
+                ..SystemSshTransport::default()
+            }),
             config,
             runner_key: runner_key.into(),
             js_evaluator: Arc::new(DefaultJsStepEvaluator),
-            ssh_transport: Arc::new(SystemSshTransport::default()),
             kubectl_binary: "kubectl".to_string(),
             service_account_dir: PathBuf::from(SERVICE_ACCOUNT_DIR),
             work_dir: None,
             base_env_override: None,
-            mcp_ssrf_policy: SsrfPolicy {
-                allow_private_networks: true,
-                ..SsrfPolicy::default()
-            },
+            mcp_egress_allowlist: Vec::new(),
         }
+    }
+
+    /// Where a kubectl step's private directory is made.
+    fn temp_dir(&self) -> PathBuf {
+        self.work_dir
+            .clone()
+            .unwrap_or_else(|| self.config.temp_dir.clone())
     }
 
     /// Why this Runner refuses `job` without running it, in Node's words and
@@ -1695,14 +1917,7 @@ impl RunnerStepExecutor {
         // handed (redactJobResult), then the Runner's own credentials
         // (redactRunnerCredentialsFromResult): the key it presents and the
         // ones it was started with (RunnerCredentialRedaction).
-        let base = self.base_environment();
-        let credentials: Vec<String> = std::iter::once(self.runner_key.clone())
-            .chain(
-                RUNNER_OWN_CREDENTIAL_NAMES
-                    .iter()
-                    .filter_map(|name| base.get(*name).cloned()),
-            )
-            .collect();
+        let credentials = self.own_credentials(&self.base_environment());
         raw.output = hide_step_secrets(&raw.output, &job.secret_values, &credentials);
         raw.error_message = raw
             .error_message
@@ -1734,8 +1949,9 @@ impl RunnerStepExecutor {
     /// KUBECONFIG pointing at the kubeconfig the server sent, written to a
     /// private file of the step's own, or with this Runner's own access when
     /// it sent none; a credential that is no kubeconfig is refused rather
-    /// than ignored. A step written as a Kubernetes API action
-    /// (`KubernetesExecutor`) is refused: this Runner does not run those.
+    /// than ignored. A step written as a Kubernetes API action, a restart or
+    /// a scale, is the one PATCH Node's `KubernetesExecutor` sends, on the
+    /// credential the server resolved for it.
     async fn execute_kubernetes(&self, job: &ClaimedRunnerJob) -> RunnerJobResult {
         let failure = |message: String| RunnerJobResult {
             success: false,
@@ -1744,7 +1960,15 @@ impl RunnerStepExecutor {
             error_message: Some(message),
         };
         let Some(script) = kubernetes_script(&job.payload) else {
-            return failure(KUBERNETES_ACTION_NOT_RUN_MESSAGE.to_string());
+            // `refusal` saw to it that an action came with its credential.
+            let credential = job.credential.as_ref().unwrap_or(&Value::Null);
+            return crate::kubernetes_action::execute(
+                &job.payload,
+                credential,
+                job.timeout_in_ms,
+                &self.base_environment(),
+            )
+            .await;
         };
         let credential = job
             .credential
@@ -1760,11 +1984,8 @@ impl RunnerStepExecutor {
             }
             return self.run_bash_script(job, script, None).await;
         }
-        let parent = self.work_dir.clone().unwrap_or_else(std::env::temp_dir);
-        let written = PrivateDir::create_in(&parent, "oneuptime-kubectl-job-")
-            .and_then(|dir| Ok((dir.write_file("config", kubeconfig, 0o600)?, dir)));
-        match written {
-            Ok((path, _dir)) => self.run_bash_script(job, script, Some(&path)).await,
+        match private_kubeconfig_dir(&self.temp_dir(), kubeconfig) {
+            Ok((_dir, path)) => self.run_bash_script(job, script, Some(&path)).await,
             Err(err) => failure(format!(
                 "Could not prepare the kubeconfig for this step: {err}"
             )),
@@ -1931,9 +2152,8 @@ impl RunnerStepExecutor {
                 Err(refusal) => return failure(refusal),
             }
         };
-        let parent = self.work_dir.clone().unwrap_or_else(std::env::temp_dir);
-        let dir = match private_kubeconfig_dir(&parent, &kubeconfig) {
-            Ok(dir) => dir,
+        let (dir, _) = match private_kubeconfig_dir(&self.temp_dir(), &kubeconfig) {
+            Ok(written) => written,
             Err(err) => {
                 return failure(format!(
                     "{}: {err}",
@@ -2030,7 +2250,7 @@ impl RunnerStepExecutor {
             posture.runner_pod_namespace =
                 std::fs::read_to_string(self.service_account_dir.join("namespace"))
                     .ok()
-                    .map(|namespace| namespace.trim().to_string())
+                    .map(|namespace| js_trim(&namespace).to_string())
                     .filter(|namespace| !namespace.is_empty());
         }
         posture
@@ -2163,154 +2383,37 @@ impl RunnerStepExecutor {
         }
     }
 
+    /// Node's `McpProxyExecutor.execute`: the framed MCP call the job
+    /// carries, answered with Node's response envelope.
     async fn execute_mcp_proxy(&self, job: &ClaimedRunnerJob) -> RunnerJobResult {
-        let transport = job
-            .credential
-            .as_ref()
-            .and_then(|c| c.get("transport"))
-            .and_then(Value::as_str)
-            .or_else(|| job.payload.get("transport").and_then(Value::as_str))
-            .unwrap_or("http");
-        let endpoint = job
-            .credential
-            .as_ref()
-            .and_then(|c| c.get("endpoint"))
-            .and_then(Value::as_str)
-            .or_else(|| job.payload.get("endpoint").and_then(Value::as_str))
-            .unwrap_or("");
-
-        if endpoint.is_empty() {
-            return RunnerJobResult {
-                success: false,
-                output: String::new(),
-                exit_code: None,
-                error_message: Some("McpProxy missing endpoint.".to_string()),
-            };
-        }
-
-        if transport.eq_ignore_ascii_case("stdio") {
-            let bin_name = endpoint.rsplit('/').next().unwrap_or(endpoint);
-            if self.config.mcp_stdio_allowlist.is_empty()
-                || !self
-                    .config
-                    .mcp_stdio_allowlist
-                    .iter()
-                    .any(|allowed| allowed == bin_name || allowed == endpoint)
-            {
-                return RunnerJobResult {
-                    success: false,
-                    output: String::new(),
-                    exit_code: None,
-                    error_message: Some(format!(
-                        "McpProxy stdio command `{endpoint}` is refused (not in ONEUPTIME_RUNNER_MCP_STDIO_ALLOWLIST)."
-                    )),
-                };
-            }
-            // Node spawns the allowlisted server and speaks MCP with it over
-            // its stdin and stdout (McpProxyExecutor); this Runner does not
-            // yet, and says so rather than report a call it never made.
-            return RunnerJobResult {
-                success: false,
-                output: String::new(),
-                exit_code: None,
-                error_message: Some(MCP_STDIO_NOT_RUN_MESSAGE.to_string()),
-            };
-        }
-
-        // HTTP/SSE MCP proxy over private VPC (still blocks loopback/link-local/metadata via SsrfPolicy).
-        let policy = &self.mcp_ssrf_policy;
-        let Ok(parsed) = Url::parse(endpoint) else {
-            return RunnerJobResult {
-                success: false,
-                output: String::new(),
-                exit_code: None,
-                error_message: Some(format!("Invalid MCP endpoint URL `{endpoint}`.")),
-            };
+        let base_env = self.base_environment();
+        let own_credentials = self.own_credentials(&base_env);
+        let context = crate::mcp_proxy::ProxyContext {
+            base_env: &base_env,
+            own_credentials: &own_credentials,
+            stdio_allowlist: &self.config.mcp_stdio_allowlist,
+            temp_dir: &self.config.temp_dir,
+            egress_allowlist: &self.mcp_egress_allowlist,
         };
-        let host = parsed.host_str().unwrap_or("");
-        let port = parsed.port_or_known_default().unwrap_or(80);
-        let ips: Vec<IpAddr> = if let Ok(ip) = host.parse::<IpAddr>() {
-            vec![ip]
-        } else {
-            match tokio::net::lookup_host((host, port)).await {
-                Ok(addrs) => addrs.map(|sa| sa.ip()).collect(),
-                Err(e) => {
-                    return RunnerJobResult {
-                        success: false,
-                        output: String::new(),
-                        exit_code: None,
-                        error_message: Some(format!("MCP endpoint DNS failed: {e}")),
-                    };
-                }
-            }
-        };
-
-        let mut headers = http::HeaderMap::new();
-        headers.insert(
-            http::header::CONTENT_TYPE,
-            http::HeaderValue::from_static("application/json"),
-        );
-        if let Some(hdr_map) = job
-            .credential
-            .as_ref()
-            .and_then(|c| c.get("headers"))
-            .and_then(Value::as_object)
-        {
-            for (k, v) in hdr_map {
-                if let (Ok(hn), Some(vs)) = (http::HeaderName::from_bytes(k.as_bytes()), v.as_str())
-                {
-                    if let Ok(hv) = http::HeaderValue::from_str(vs) {
-                        headers.insert(hn, hv);
-                    }
-                }
-            }
-        }
-
-        let rpc_body = serde_json::to_vec(
-            job.payload
-                .get("request")
-                .unwrap_or(&json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})),
-        )
-        .unwrap_or_default();
-
-        let retry = RetryConfig {
-            max_attempts: 1,
-            request_timeout: Duration::from_millis(job.timeout_in_ms.clamp(1_000, 60_000)),
-            ..RetryConfig::default()
-        };
-
-        match send_pinned_request(
-            policy,
-            &retry,
-            http::Method::POST,
-            endpoint,
-            ips,
-            headers,
-            Some(bytes::Bytes::from(rpc_body)),
+        crate::mcp_proxy::execute(
+            &job.payload,
+            job.credential.as_ref(),
+            job.timeout_in_ms,
+            &context,
         )
         .await
-        {
-            Ok(resp) => {
-                let text = String::from_utf8_lossy(&resp.body).into_owned();
-                let success = resp.status.is_success();
-                RunnerJobResult {
-                    success,
-                    output: truncate_bytes(&text, MAX_BASH_OUTPUT_BYTES),
-                    exit_code: Some(i32::from(resp.status.as_u16())),
-                    error_message: if success {
-                        None
-                    } else {
-                        Some(format!("MCP proxy returned HTTP {}", resp.status.as_u16()))
-                    },
-                }
-            }
-            Err(err) => RunnerJobResult {
-                success: false,
-                output: String::new(),
-                exit_code: None,
-                error_message: Some(format!("MCP proxy request refused/failed: {err}")),
-            },
-        }
+    }
+
+    /// The Runner's own credentials: the key it presents, and the ones it
+    /// was started with (RunnerCredentialRedaction).
+    fn own_credentials(&self, base: &BTreeMap<String, String>) -> Vec<String> {
+        std::iter::once(self.runner_key.clone())
+            .chain(
+                RUNNER_OWN_CREDENTIAL_NAMES
+                    .iter()
+                    .filter_map(|name| base.get(*name).cloned()),
+            )
+            .collect()
     }
 }
 
@@ -2359,12 +2462,6 @@ fn step_type_name(step_type: RunbookStepType) -> String {
         .unwrap_or("unknown")
         .to_string()
 }
-
-/// Why an allowlisted stdio MCP server is not run.
-const MCP_STDIO_NOT_RUN_MESSAGE: &str = "This Runner does not run stdio MCP servers yet, so the call was not made. Reach the MCP server over HTTP, or use a Runner that runs stdio servers.";
-
-/// Why a Kubernetes step written as an API action is not run.
-const KUBERNETES_ACTION_NOT_RUN_MESSAGE: &str = "This Runner runs a Kubernetes step written as a kubectl script, and not yet one written as a Kubernetes API action. Write the step as a kubectl script.";
 
 /// A Kubernetes step's kubectl script (`payload.script`), when it has one
 /// that is not blank.
@@ -2642,8 +2739,24 @@ async fn run_claimed_job(
 }
 
 // ============================================================================
-// Metrics Server (`/metrics`, `/metrics/queue-size`, `/health`) & RunnerRuntime
+// Metrics Server (`/metrics`, `/metrics/queue-size`, `/status/*`, `/health`) &
+// RunnerRuntime
 // ============================================================================
+
+/// Heartbeats in a row that may fail before the Runner says it is not ready
+/// (Node's `MAX_CONSECUTIVE_HEARTBEAT_FAILURES`, Utils/RunnerReadiness.ts).
+pub const MAX_CONSECUTIVE_HEARTBEAT_FAILURES: u32 = 3;
+
+/// What `/status/ready` answers from, as Node's `RunnerReadiness`: whether
+/// OneUptime has answered a heartbeat yet (Node's registration is that
+/// heartbeat), and how many heartbeats since the last it answered failed,
+/// and why the last one did.
+#[derive(Debug, Default)]
+struct Readiness {
+    registered: bool,
+    failures_in_a_row: u32,
+    last_failure: Option<String>,
+}
 
 /// Shared runtime metrics & capability state exposed on `PORT` (`3875`).
 #[derive(Debug)]
@@ -2661,6 +2774,7 @@ pub struct RunnerMetricsState {
     /// wait for that answer instead of asking again (Node's
     /// `inFlightQueueSizeFetch`).
     cached_queue_size: tokio::sync::Mutex<Option<(u64, Instant)>>,
+    readiness: Mutex<Readiness>,
 }
 
 impl RunnerMetricsState {
@@ -2675,7 +2789,48 @@ impl RunnerMetricsState {
             completed_jobs: AtomicU64::new(0),
             code_fix_client,
             cached_queue_size: tokio::sync::Mutex::new(None),
+            readiness: Mutex::new(Readiness::default()),
         }
+    }
+
+    /// OneUptime answered a heartbeat: the Runner is registered, and no
+    /// heartbeat has failed since (Node's `markRegistered` and
+    /// `markHeartbeatSuccess`).
+    pub fn note_heartbeat_answered(&self) {
+        let mut readiness = self.readiness.lock();
+        readiness.registered = true;
+        readiness.failures_in_a_row = 0;
+        readiness.last_failure = None;
+    }
+
+    /// A heartbeat got no answer that OneUptime accepted, for `reason`
+    /// (Node's `markHeartbeatFailure`).
+    pub fn note_heartbeat_failed(&self, reason: &str) {
+        let mut readiness = self.readiness.lock();
+        readiness.failures_in_a_row = readiness.failures_in_a_row.saturating_add(1);
+        readiness.last_failure = Some(reason.to_string());
+    }
+
+    /// Why the Runner is not ready, in Node's words (`RunnerReadiness.checkReady`):
+    /// OneUptime has answered no heartbeat yet, or the last
+    /// `MAX_CONSECUTIVE_HEARTBEAT_FAILURES` or more failed. `None` when it is.
+    pub fn why_not_ready(&self) -> Option<String> {
+        let readiness = self.readiness.lock();
+        if !readiness.registered {
+            return Some("Runner is not registered with the OneUptime server yet.".to_string());
+        }
+        if readiness.failures_in_a_row < MAX_CONSECUTIVE_HEARTBEAT_FAILURES {
+            return None;
+        }
+        let detail = readiness
+            .last_failure
+            .as_ref()
+            .map(|reason| format!(" ({reason})"))
+            .unwrap_or_default();
+        Some(format!(
+            "Runner has failed {} consecutive heartbeats{detail}.",
+            readiness.failures_in_a_row
+        ))
     }
 
     /// The number of code-fix tasks waiting, which KEDA scales the code-fix
@@ -2712,13 +2867,31 @@ impl RunnerMetricsState {
     }
 }
 
-/// Builds the Runner `/metrics`, `/metrics/queue-size`, and `/health` HTTP router.
+/// Builds the Runner's HTTP router: `/metrics`, `/metrics/queue-size`, the
+/// probes Node's Runner answers (`/status`, `/status/live`, `/status/ready`;
+/// the Helm chart's startup, liveness and readiness probes and the Compose
+/// healthcheck ask them), and `/health`.
 pub fn build_metrics_router(state: Arc<RunnerMetricsState>) -> Router {
     Router::new()
         .route("/metrics/queue-size", get(handle_metrics_queue_size))
         .route("/metrics", get(handle_prometheus_metrics))
+        .route("/status", get(handle_runner_health))
+        .route("/status/live", get(handle_runner_health))
+        .route("/status/ready", get(handle_runner_ready))
         .route("/health", get(handle_runner_health))
         .with_state(state)
+}
+
+/// Node's `/status/ready` for the Runner: `{"status":"ok"}` once ready, else
+/// a 500 (Node's `ServerException`) whose message says why.
+async fn handle_runner_ready(State(state): State<Arc<RunnerMetricsState>>) -> impl IntoResponse {
+    match state.why_not_ready() {
+        None => (StatusCode::OK, Json(json!({ "status": "ok" }))),
+        Some(reason) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "message": reason })),
+        ),
+    }
 }
 
 async fn handle_metrics_queue_size(
@@ -2770,20 +2943,13 @@ impl RunnerRuntime {
         let (runner_id, runner_key) = config.validate_for_run()?;
         let ingest_client =
             RunnerIngestClient::new(&config.oneuptime_url, runner_id, runner_key.clone())?;
-        let code_fix_client = if !config.is_kubernetes_agent_mode {
-            CodeFixBackendClient::new(
-                &config.oneuptime_url,
-                runner_id.to_string(),
-                runner_key.clone(),
-            )
-            .ok()
-        } else {
-            None
-        };
         let executor = Arc::new(RunnerStepExecutor::new(config.clone(), runner_key));
+        // No code-fix lane runs here (`takes_code_fixes`), so its queue is
+        // none of this Runner's: KEDA is told it is empty, never to scale the
+        // Runner up for fixes it does not take.
         let metrics = Arc::new(RunnerMetricsState::new(
             executor.standing.capabilities(),
-            code_fix_client,
+            None,
         ));
         Ok(Self {
             config,
@@ -2811,6 +2977,11 @@ impl RunnerRuntime {
         self,
         mut shutdown_rx: watch::Receiver<bool>,
     ) -> Result<(), RunnerRuntimeError> {
+        // A token never outlives the Runner that wrote it by more than one
+        // restart: what a step of a Runner killed mid-step (an OOM, a node
+        // drain, a SIGKILL) left on disk goes before anything runs.
+        reclaim_step_dirs(&self.config.temp_dir);
+
         let addr = SocketAddr::from(([0, 0, 0, 0], self.config.metrics_port));
         let listener = TcpListener::bind(addr)
             .await
@@ -2845,7 +3016,7 @@ impl RunnerRuntime {
                     // What the server says replaces what it said before; an
                     // answer that says nothing of one leaves it (Node's
                     // Heartbeat job). The executor reads the same standing.
-                    if let Ok(reply) = self.ingest_client.heartbeat(
+                    match self.ingest_client.heartbeat(
                         &self.config.runner_version,
                         json!({
                             "sandboxMode": self.config.sandbox_mode,
@@ -2853,8 +3024,12 @@ impl RunnerRuntime {
                         }),
                         self.config.takes_code_fixes(),
                     ).await {
-                        standing.note_heartbeat(&reply);
-                        *self.metrics.capabilities.write() = standing.capabilities();
+                        Ok(reply) => {
+                            self.metrics.note_heartbeat_answered();
+                            standing.note_heartbeat(&reply);
+                            *self.metrics.capabilities.write() = standing.capabilities();
+                        }
+                        Err(err) => self.metrics.note_heartbeat_failed(err.reason()),
                     }
                 }
                 _ = poll_interval.tick() => {
@@ -2909,6 +3084,8 @@ impl RunnerRuntime {
             }
         }
 
+        // Every step's secrets go at the stop, a step's still running too.
+        remove_step_dirs(&self.config.temp_dir);
         // Clean shutdown sign-off (`/runner-ingest/disconnect`).
         let _ = self.ingest_client.disconnect().await;
         // The server took no connection after the stop, and closes each one as

@@ -17,6 +17,7 @@ chrono.workspace = true
 hex.workspace = true
 hmac.workspace = true
 http.workspace = true
+ou-cache.workspace = true
 ou-crypto.workspace = true
 ou-http-kit.workspace = true
 ou-jobs.workspace = true
@@ -36,6 +37,7 @@ url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+fred.workspace = true
 http-body-util.workspace = true
 ou-testkit.workspace = true
 tower.workspace = true
