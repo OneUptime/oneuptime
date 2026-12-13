@@ -20,6 +20,7 @@ pub mod custom_domain_readiness;
 pub mod dashboards_integrations;
 pub mod file_response;
 pub mod ical_shortlink_import_ops;
+pub mod not_served;
 pub mod pg_store;
 pub mod request_transport;
 pub mod security_data;
@@ -34,13 +35,53 @@ use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 pub use caller::{PlatformAuth, RequestHeaders};
 use ou_db_pg::DatabaseRequestType;
-use ou_security::{canonicalize_ip, get_embedded_ipv4};
+use ou_security::{
+    canonicalize_ip, get_embedded_ipv4, PublicDashboardRateLimitBucket, RateLimitDecision,
+};
 use ou_wire::{build_error_response, ErrorField, ExceptionCode};
 use serde_json::Value;
 use state::{CallerPrincipal, CredentialKind, PlatformDomainState};
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use thiserror::Error;
+
+/// `PublicDashboardRateLimit.getMiddleware` for a master password route
+/// (`bucket` is `MasterPassword` or `StatusPageMasterPassword`), ahead of
+/// everything the route does: an attempt counted against `resource_key`
+/// (the dashboard or status page the path names, as
+/// `PublicDashboardRateLimit` keys it) and against the caller's address,
+/// refused once either has had its attempts this window, and refused too
+/// while the attempts cannot be counted, since the count is all that bounds
+/// guessing.
+pub async fn limit_password_attempts(
+    state: &PlatformDomainState,
+    headers: &RequestHeaders,
+    bucket: PublicDashboardRateLimitBucket,
+    resource_key: &str,
+) -> Result<(), PlatformError> {
+    // `resolveClientIp`: everyone whose address cannot be told shares one
+    // bucket, "unknown".
+    let client_ip = headers.client_ip().unwrap_or("unknown");
+    match state
+        .public_dashboard_rate_limit
+        .consume(bucket, resource_key, client_ip)
+        .await
+    {
+        RateLimitDecision::Allowed => Ok(()),
+        RateLimitDecision::RateLimited {
+            retry_after_seconds,
+            ..
+        } => Err(PlatformError::TooManyRequests {
+            message: "Too many password attempts. Please try again later.".to_string(),
+            retry_after_secs: retry_after_seconds,
+        }),
+        RateLimitDecision::CounterUnavailable => Err(PlatformError::ServiceUnavailable {
+            message: "Unable to verify the password right now. Please try again shortly."
+                .to_string(),
+            retry_after_secs: None,
+        }),
+    }
+}
 
 /// Unified wire-compliant HTTP error type for `ou-domain-platform`.
 #[derive(Debug, Error)]

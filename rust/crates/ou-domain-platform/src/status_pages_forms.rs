@@ -13,7 +13,8 @@ use crate::state::{
 };
 use crate::{
     assert_authenticated_project_principal, assert_can_write, caller_reads_in_project,
-    custom_domain_readiness, ip_allowlist_allows, PlatformError, RequestHeaders,
+    custom_domain_readiness, ip_allowlist_allows, limit_password_attempts, PlatformError,
+    RequestHeaders,
 };
 
 /// A project attachment that is not there, or not the reader's (Node's words).
@@ -26,7 +27,10 @@ use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use ou_base_api::extract_cookie_value;
 use ou_crypto::{sign_hs256_jwt, timing_safe_equal, verify_hs256_jwt};
-use ou_security::{FormRateLimit, FormRateLimitBucket, RateLimitDecision, SameOriginRequest};
+use ou_security::{
+    FormRateLimit, FormRateLimitBucket, PublicDashboardRateLimit, PublicDashboardRateLimitBucket,
+    RateLimitDecision, SameOriginRequest,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
@@ -1171,10 +1175,17 @@ async fn status_page_master_page(
 
 async fn status_page_master_password(
     State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
+    headers: RequestHeaders,
     Path(status_page_id): Path<String>,
     Json(body): Json<Value>,
 ) -> Result<Response, PlatformError> {
+    limit_password_attempts(
+        &state,
+        &headers,
+        PublicDashboardRateLimitBucket::StatusPageMasterPassword,
+        &PublicDashboardRateLimit::resolve_status_page_key(Some(&status_page_id)),
+    )
+    .await?;
     let supplied = body
         .get("password")
         .and_then(Value::as_str)

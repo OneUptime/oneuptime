@@ -1,13 +1,15 @@
 //! Shared domain models, trait-based storage/provider interfaces, and
 //! complete in-memory reference implementations for `ou-domain-platform`.
 
+use crate::not_served::NotServed;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
+use ou_config::{ConfigWarning, EnvSource};
 use ou_db_pg::{find_table, operational_wildcard_for, DatabaseRequestType, RbacEngine};
 use ou_security::{
     ClientIpResolver, FormRateLimit, FormRateLimitConfig, InMemoryRateLimitStore,
     OnCallCalendarFeedRateLimit, OnCallCalendarFeedRateLimitConfig, PublicDashboardRateLimit,
-    PublicDashboardRateLimitConfig,
+    PublicDashboardRateLimitConfig, RateLimitStore,
 };
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -202,7 +204,67 @@ impl Default for PlatformConfig {
     }
 }
 
+/// What a server knows of itself that the platform's settings start from.
+#[derive(Clone)]
+pub struct ServerSettings {
+    /// Where it is served: its public host (`HOST`).
+    pub host: String,
+    /// And its protocol (`HTTP_PROTOCOL`).
+    pub http_protocol: String,
+    /// The encryption secret, as the server reads `ENCRYPTION_SECRET`.
+    pub encryption_secret: String,
+    /// The installation's token signing key.
+    pub token_signing_key: String,
+    /// Whether the server orders free certificates for custom domains
+    /// itself (`issuesFreeCustomDomainCertificates()`).
+    pub issues_free_custom_domain_certificates: bool,
+}
+
+/// The secrets are not printed.
+impl fmt::Debug for ServerSettings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ServerSettings")
+            .field("host", &self.host)
+            .field("http_protocol", &self.http_protocol)
+            .field(
+                "issues_free_custom_domain_certificates",
+                &self.issues_free_custom_domain_certificates,
+            )
+            .finish_non_exhaustive()
+    }
+}
+
 impl PlatformConfig {
+    /// The settings a server's platform routes run with: `server`'s own, and
+    /// the rest from `env` as Node reads them - `ENCRYPTION_SECRET_PREVIOUS`,
+    /// `BILLING_ENABLED` (exactly `true`, as `BillingConfig` reads it),
+    /// `DISABLE_ON_CALL_CALENDAR_FEED` and `TRUSTED_PROXY_HOPS` - with a
+    /// warning in `warnings` for each value Node would warn of. Its status
+    /// checks' settings are left as they are: a server answers those itself.
+    pub fn for_server(
+        server: ServerSettings,
+        env: &EnvSource,
+        warnings: &mut Vec<ConfigWarning>,
+    ) -> Self {
+        Self {
+            http_protocol: server.http_protocol,
+            host: server.host,
+            encryption_secret: server.encryption_secret,
+            token_signing_key: server.token_signing_key,
+            issues_free_custom_domain_certificates: server.issues_free_custom_domain_certificates,
+            previous_encryption_secret: env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS"),
+            is_billing_enabled: env.parse_switch("BILLING_ENABLED", false, true, warnings),
+            disable_on_call_calendar_feed: AtomicBool::new(env.parse_switch(
+                "DISABLE_ON_CALL_CALENDAR_FEED",
+                false,
+                false,
+                warnings,
+            )),
+            client_ip: ClientIpResolver::from_env(env),
+            ..Self::default()
+        }
+    }
+
     /// Returns the current wall clock or deterministic test override.
     pub fn now(&self) -> DateTime<Utc> {
         self.now_override.read().unwrap_or_else(Utc::now)
@@ -2510,6 +2572,46 @@ impl PlatformDomainState {
             calendar_body_cache: RwLock::new(HashMap::new()),
             health_coordinator: Mutex::new(HealthCheckCoordinator::default()),
         }
+    }
+
+    /// The state a OneUptime server mounts the platform's routes on, with
+    /// [`crate::build_router_without_probes`] (the server answers its own
+    /// status checks): its records in `store`, its rate limits counted in
+    /// `rate_limits` with the windows and limits `env` sets, and what it has
+    /// no port of yet refused ([`NotServed`], set up from `env`).
+    pub fn for_server(
+        config: PlatformConfig,
+        store: Arc<dyn PlatformStore>,
+        rate_limits: Arc<dyn RateLimitStore>,
+        env: &EnvSource,
+    ) -> Self {
+        let not_served = Arc::new(NotServed::from_env(env));
+        Self::with_components(
+            config,
+            store,
+            not_served.clone(),
+            not_served.clone(),
+            not_served.clone(),
+            not_served,
+        )
+        .with_rate_limits(rate_limits, env)
+    }
+
+    /// Counts the forms', calendar feeds' and public dashboards' rate limits
+    /// in `store` - for a server, Valkey, where Node counts them in Redis,
+    /// under the same keys - with the windows and limits `env` sets
+    /// (`FORM_RATE_LIMIT_*`, `ON_CALL_CALENDAR_FEED_RATE_LIMIT_*`,
+    /// `PUBLIC_DASHBOARD_RATE_LIMIT_*` and their kin).
+    pub fn with_rate_limits(mut self, store: Arc<dyn RateLimitStore>, env: &EnvSource) -> Self {
+        self.form_rate_limit =
+            FormRateLimit::new(store.clone(), FormRateLimitConfig::from_env(env));
+        self.calendar_rate_limit = OnCallCalendarFeedRateLimit::new(
+            store.clone(),
+            OnCallCalendarFeedRateLimitConfig::from_env(env),
+        );
+        self.public_dashboard_rate_limit =
+            PublicDashboardRateLimit::new(store, PublicDashboardRateLimitConfig::from_env(env));
+        self
     }
 
     /// Replaces the `FormRateLimit` (useful for tests exercising custom tight limits).

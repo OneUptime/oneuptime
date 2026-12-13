@@ -24,6 +24,7 @@ http.workspace = true
 http-body-util.workspace = true
 md-5.workspace = true
 ou-base-api.workspace = true
+ou-config.workspace = true
 ou-crypto.workspace = true
 ou-db-pg.workspace = true
 ou-http-kit.workspace = true
@@ -45,6 +46,7 @@ uuid.workspace = true
 
 [dev-dependencies]
 futures.workspace = true
+ou-cache.workspace = true
 ou-domain-platform = { path = ".", features = ["testing"] }
 ou-testkit.workspace = true
 tower.workspace = true
