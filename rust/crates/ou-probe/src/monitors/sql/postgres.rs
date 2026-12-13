@@ -162,7 +162,7 @@ fn pg_error(error: sqlx::Error, host: &str, port: u16) -> DbError {
         sqlx::Error::Database(error) => DbError {
             message: error.message().to_string(),
             code: error.code().map(|code| code.into_owned()),
-            number: None,
+            ..DbError::default()
         },
         sqlx::Error::Io(error) => DbError::new(socket_error_message(&error, host, port)),
         sqlx::Error::Tls(error) if error.to_string() == "server does not support TLS" => {
@@ -562,7 +562,7 @@ mod tests {
             Some(DbError {
                 message: "relation \"missing\" does not exist".to_string(),
                 code: Some("42P01".to_string()),
-                number: None,
+                ..DbError::default()
             })
         );
         assert_eq!(
@@ -615,7 +615,7 @@ mod tests {
             Some(DbError {
                 message: "password authentication failed for user \"monitor\"".to_string(),
                 code: Some("28P01".to_string()),
-                number: None,
+                ..DbError::default()
             })
         );
         let message = |error: Option<DbError>| error.map(|error| error.message);

@@ -230,7 +230,7 @@ mod tests {
 
     /// A probe that is online (self-hosted: it reports every failed check).
     fn online() -> OnlineCheck {
-        OnlineCheck::new(false, ou_http_kit::SsrfPolicy::default())
+        OnlineCheck::new(false, true, ou_http_kit::SsrfPolicy::default())
     }
 
     #[test]

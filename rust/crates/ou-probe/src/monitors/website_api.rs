@@ -2,6 +2,8 @@
 //! per-hop redirect validation, `{{timestamp}}`/`{{random}}` & RFC 6238 TOTP expansion,
 //! HEAD-to-GET fallback, bounded response reading, and `HttpPhaseTimings`.
 
+use crate::monitors::check_budget::cap_attempt_timeout;
+use crate::monitors::step_limits::{can_retry, RETRY_PAUSE};
 use crate::monitors::totp::{expand_dynamic_placeholders, TotpCodeIssuer, TotpSecretSpec};
 use crate::wire::{HttpPhaseTimings, ProbeAttempt, RequestFailedDetails, RequestFailedPhase};
 use bytes::Bytes;
@@ -53,7 +55,7 @@ pub struct HttpMonitorRequestConfig {
     pub timeout: Duration,
     /// Number of retries after initial failure.
     pub retries: u32,
-    /// Delay between retries.
+    /// Delay between retries: a second, as the TS probe pauses.
     pub retry_delay: Duration,
     /// Maximum response body bytes to read.
     pub max_response_bytes: usize,
@@ -77,7 +79,7 @@ impl HttpMonitorRequestConfig {
             max_redirects: DEFAULT_MAX_REDIRECTS,
             timeout: Duration::from_secs(30),
             retries: 0,
-            retry_delay: Duration::from_millis(200),
+            retry_delay: RETRY_PAUSE,
             max_response_bytes: MAX_HTTP_MONITOR_BODY_BYTES,
             fallback_head_to_get: use_head,
             ssrf_policy,
@@ -102,7 +104,7 @@ impl HttpMonitorRequestConfig {
             max_redirects: DEFAULT_MAX_REDIRECTS,
             timeout: Duration::from_secs(30),
             retries: 0,
-            retry_delay: Duration::from_millis(200),
+            retry_delay: RETRY_PAUSE,
             max_response_bytes: MAX_HTTP_MONITOR_BODY_BYTES,
             fallback_head_to_get: false,
             ssrf_policy,
@@ -136,6 +138,29 @@ pub struct HttpMonitorOutcome {
     pub probe_attempts: Vec<ProbeAttempt>,
     /// Total attempts executed.
     pub total_attempts: u32,
+    /// Why the last attempt was refused before anything was sent, if it was.
+    pub refusal: Option<Refusal>,
+}
+
+impl HttpMonitorOutcome {
+    /// Whether this failure is reported only once the probe found itself online
+    /// (`shouldVerifyProbeIsOnline`): a request that ran out of time, or whose target cannot
+    /// be used as configured, is reported as it is.
+    pub(crate) fn verifies_probe_is_online(&self) -> bool {
+        !self.is_online && !self.is_timeout && self.refusal != Some(Refusal::InvalidTarget)
+    }
+}
+
+/// Why a request was refused before anything was sent (the TS probe's `BadDataException`s):
+/// such a request is not tried again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// The URL, or a secret it names, cannot be used as configured
+    /// (`EgressFailureReason.InvalidTarget`).
+    InvalidTarget,
+    /// The target resolves to an address the policy forbids, or to none
+    /// (`EgressGuardException.isTargetUnreachable`): a network failure like any other.
+    Unreachable,
 }
 
 /// Executes a `WebsiteMonitor` or `ApiMonitor` check with full SSRF validation,
@@ -143,13 +168,14 @@ pub struct HttpMonitorOutcome {
 pub async fn execute_http_monitor(config: &HttpMonitorRequestConfig) -> HttpMonitorOutcome {
     let mut totp = TotpCodeIssuer::new(config.totp_secrets.clone());
     let mut attempts = Vec::new();
-    let total_max = config.retries.saturating_add(1);
     let mut attempt_idx = 1u32;
 
     loop {
         let attempted_at = Utc::now();
         let attempt_start = Instant::now();
-        let outcome = run_single_http_attempt(config, &mut totp).await;
+        // The attempt's timeout, or what is left of its check's time budget when that is less.
+        let timeout = cap_attempt_timeout(config.timeout, Duration::ZERO);
+        let outcome = run_single_http_attempt(config, timeout, &mut totp).await;
         let elapsed_ms = attempt_start.elapsed().as_secs_f64() * 1000.0;
         let received_at = Utc::now();
 
@@ -179,7 +205,7 @@ pub async fn execute_http_monitor(config: &HttpMonitorRequestConfig) -> HttpMoni
                     is_online: false,
                     failure_cause: Some(redacted_cause.clone()),
                 });
-                if attempt_idx < total_max && !fail.is_ssrf_refusal {
+                if fail.refusal.is_none() && can_retry(attempt_idx, config.retries) {
                     if !config.retry_delay.is_zero() {
                         tokio::time::sleep(config.retry_delay).await;
                     }
@@ -203,6 +229,7 @@ pub async fn execute_http_monitor(config: &HttpMonitorRequestConfig) -> HttpMoni
                     }),
                     probe_attempts: attempts,
                     total_attempts: attempt_idx,
+                    refusal: fail.refusal,
                 };
             }
         }
@@ -216,7 +243,7 @@ fn expand_and_fill_totp(input: &str, totp: &mut TotpCodeIssuer) -> Result<String
         error_code: Some("TOTP_ERROR".to_string()),
         failure_cause: e.to_string(),
         is_timeout: false,
-        is_ssrf_refusal: true,
+        refusal: Some(Refusal::InvalidTarget),
     })
 }
 
@@ -225,11 +252,12 @@ struct AttemptFailure {
     error_code: Option<String>,
     failure_cause: String,
     is_timeout: bool,
-    is_ssrf_refusal: bool,
+    refusal: Option<Refusal>,
 }
 
 async fn run_single_http_attempt(
     config: &HttpMonitorRequestConfig,
+    timeout: Duration,
     totp: &mut TotpCodeIssuer,
 ) -> Result<HttpMonitorOutcome, AttemptFailure> {
     let expanded_url = expand_and_fill_totp(&config.url, totp)?;
@@ -285,7 +313,7 @@ async fn run_single_http_attempt(
 
         let mut builder = Client::builder()
             .redirect(redirect::Policy::none())
-            .timeout(config.timeout);
+            .timeout(timeout);
         if !resolved_ips.is_empty() && bare_host.parse::<IpAddr>().is_err() {
             builder =
                 builder.dns_resolver(Arc::new(PinnedDnsResolver::new(bare_host, resolved_ips)));
@@ -331,7 +359,7 @@ async fn run_single_http_attempt(
                             config.max_redirects
                         ),
                         is_timeout: false,
-                        is_ssrf_refusal: false,
+                        refusal: None,
                     });
                 }
                 let next_url = validated_url.join(loc).map_err(|e| AttemptFailure {
@@ -339,7 +367,7 @@ async fn run_single_http_attempt(
                     error_code: Some("INVALID_REDIRECT".to_string()),
                     failure_cause: format!("invalid redirect Location '{loc}': {e}"),
                     is_timeout: false,
-                    is_ssrf_refusal: false,
+                    refusal: None,
                 })?;
                 if matches!(
                     status,
@@ -396,6 +424,7 @@ async fn run_single_http_attempt(
             request_failed_details: None,
             probe_attempts: Vec::new(),
             total_attempts: 1,
+            refusal: None,
         });
     }
 }
@@ -409,7 +438,7 @@ async fn resolve_and_validate_ssrf(
         error_code: Some("INVALID_URL".to_string()),
         failure_cause: format!("invalid URL '{raw_url}': {e}"),
         is_timeout: false,
-        is_ssrf_refusal: true,
+        refusal: Some(Refusal::InvalidTarget),
     })?;
 
     let host = parsed.host_str().ok_or_else(|| AttemptFailure {
@@ -417,7 +446,7 @@ async fn resolve_and_validate_ssrf(
         error_code: Some("MISSING_HOST".to_string()),
         failure_cause: "URL missing host".to_string(),
         is_timeout: false,
-        is_ssrf_refusal: true,
+        refusal: Some(Refusal::InvalidTarget),
     })?;
     let bare_host = host.trim_start_matches('[').trim_end_matches(']');
 
@@ -437,7 +466,7 @@ async fn resolve_and_validate_ssrf(
                     format!("DNS lookup failed for '{bare_host}': {e}")
                 },
                 is_timeout: false,
-                is_ssrf_refusal: false,
+                refusal: None,
             })?;
         let elapsed = dns_start.elapsed().as_secs_f64() * 1000.0;
         let ips: Vec<IpAddr> = addrs.map(|sa| sa.ip()).collect();
@@ -446,17 +475,22 @@ async fn resolve_and_validate_ssrf(
 
     let validated = policy
         .validate_url_and_ips(raw_url, &resolved_ips)
-        .map_err(|err| match err {
-            SsrfError::Blocked(msg)
-            | SsrfError::DisallowedProtocol(msg)
-            | SsrfError::InvalidUrl(msg)
-            | SsrfError::ResolutionFailed(msg) => AttemptFailure {
+        .map_err(|err| {
+            let (msg, refusal) = match err {
+                SsrfError::Blocked(msg) | SsrfError::ResolutionFailed(msg) => {
+                    (msg, Refusal::Unreachable)
+                }
+                SsrfError::DisallowedProtocol(msg) | SsrfError::InvalidUrl(msg) => {
+                    (msg, Refusal::InvalidTarget)
+                }
+            };
+            AttemptFailure {
                 phase: RequestFailedPhase::TargetResolution,
                 error_code: Some("SSRF_BLOCKED".to_string()),
                 failure_cause: msg,
                 is_timeout: false,
-                is_ssrf_refusal: true,
-            },
+                refusal: Some(refusal),
+            }
         })?;
 
     Ok((validated, resolved_ips, dns_ms))
@@ -473,7 +507,7 @@ async fn read_bounded_bytes(
                 error_code: Some("RESPONSE_TOO_LARGE".to_string()),
                 failure_cause: format!("response exceeded {max_bytes} bytes limit"),
                 is_timeout: false,
-                is_ssrf_refusal: false,
+                refusal: None,
             });
         }
     }
@@ -485,7 +519,7 @@ async fn read_bounded_bytes(
                 error_code: Some("RESPONSE_TOO_LARGE".to_string()),
                 failure_cause: format!("response exceeded {max_bytes} bytes limit"),
                 is_timeout: false,
-                is_ssrf_refusal: false,
+                refusal: None,
             });
         }
         acc.extend_from_slice(&chunk);
@@ -500,7 +534,7 @@ fn classify_reqwest_error(err: reqwest::Error) -> AttemptFailure {
             error_code: Some("ETIMEDOUT".to_string()),
             failure_cause: format!("request timed out: {err}"),
             is_timeout: true,
-            is_ssrf_refusal: false,
+            refusal: None,
         };
     }
     if err.is_connect() {
@@ -509,7 +543,7 @@ fn classify_reqwest_error(err: reqwest::Error) -> AttemptFailure {
             error_code: Some("ECONNREFUSED".to_string()),
             failure_cause: format!("connection failed: {err}"),
             is_timeout: false,
-            is_ssrf_refusal: false,
+            refusal: None,
         };
     }
     AttemptFailure {
@@ -517,7 +551,7 @@ fn classify_reqwest_error(err: reqwest::Error) -> AttemptFailure {
         error_code: None,
         failure_cause: err.to_string(),
         is_timeout: false,
-        is_ssrf_refusal: false,
+        refusal: None,
     }
 }
 
@@ -891,6 +925,22 @@ mod tests {
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
         HttpMonitorRequestConfig::api(url, method, headers, body, loopback_allowlist_policy())
+    }
+
+    #[tokio::test]
+    async fn retries_pause_a_second_as_the_ts_probe_s_do() {
+        let mut cfg = HttpMonitorRequestConfig::website(
+            "http://127.0.0.1:1/",
+            false,
+            loopback_allowlist_policy(),
+        );
+        cfg.retries = 1;
+        let started = Instant::now();
+        let res = execute_http_monitor(&cfg).await;
+        assert!(started.elapsed() >= Duration::from_secs(1));
+        assert_eq!(res.total_attempts, 2);
+        let api = api(String::new(), Method::GET, &[], ApiRequestBody::None);
+        assert_eq!(api.retry_delay, Duration::from_secs(1));
     }
 
     #[tokio::test]

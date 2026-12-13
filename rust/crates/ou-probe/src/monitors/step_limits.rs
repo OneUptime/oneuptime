@@ -2,6 +2,7 @@
 //! probe's `MonitorUtil.resolveTimeoutInMs` and `resolveRetryCount` do (`Monitor.ts`), from
 //! the clamps of `MonitorStep.ts`.
 
+use crate::monitors::check_budget::has_time_for_retry;
 use serde_json::Value;
 use std::time::Duration;
 
@@ -21,9 +22,10 @@ pub(crate) const MAX_RETRY_COUNT: u32 = 3;
 pub(crate) const RETRY_PAUSE: Duration = Duration::from_secs(1);
 
 /// Whether a check whose attempt `attempt_number` (counted from 1) failed may try again with
-/// `retries` retries (`MonitorRetry.canRetry`).
+/// `retries` retries (`MonitorRetry.canRetry`): one is left, and its check's time budget has
+/// time for it.
 pub(crate) fn can_retry(attempt_number: u32, retries: u32) -> bool {
-    attempt_number <= retries
+    attempt_number <= retries && has_time_for_retry()
 }
 
 /// The TS probe's words for a check whose attempts timed out, `tried` of them

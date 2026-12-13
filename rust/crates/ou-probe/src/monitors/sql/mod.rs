@@ -389,6 +389,9 @@ pub(crate) struct DbError {
     pub(crate) code: Option<String>,
     /// MySQL's error number or SQL Server's.
     pub(crate) number: Option<i64>,
+    /// What SQL Server said before its last message, which is this one (mssql's
+    /// `precedingErrors`).
+    pub(crate) preceding: Vec<DbError>,
 }
 
 impl DbError {
@@ -405,7 +408,7 @@ impl DbError {
         Self {
             message: message.into(),
             code: Some(code.to_string()),
-            number: None,
+            ..Self::default()
         }
     }
 }

@@ -504,21 +504,26 @@ fn tds_done(status: u16, rows: u64) -> Vec<u8> {
     out
 }
 
-fn tds_error(number: &str, message: &str) -> Vec<u8> {
-    let mut body = number
-        .parse::<u32>()
-        .unwrap_or(50_000)
-        .to_le_bytes()
-        .to_vec();
-    body.extend_from_slice(&[1, 16]);
-    body.extend_from_slice(&(message.encode_utf16().count() as u16).to_le_bytes());
-    body.extend(utf16(message));
-    body.extend(b_varchar("fake"));
-    body.extend(b_varchar(""));
-    body.extend_from_slice(&1u32.to_le_bytes());
-    let mut out = vec![0xaa];
-    out.extend_from_slice(&(body.len() as u16).to_le_bytes());
-    out.extend(body);
+/// ERROR tokens, then a DONE saying so: one for each of the comma-separated `numbers` and
+/// the line of `messages` it pairs with, as SQL Server sends several for one statement.
+fn tds_error(numbers: &str, messages: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (number, message) in numbers.split(',').zip(messages.split('\n')) {
+        let mut body = number
+            .parse::<u32>()
+            .unwrap_or(50_000)
+            .to_le_bytes()
+            .to_vec();
+        body.extend_from_slice(&[1, 16]);
+        body.extend_from_slice(&(message.encode_utf16().count() as u16).to_le_bytes());
+        body.extend(utf16(message));
+        body.extend(b_varchar("fake"));
+        body.extend(b_varchar(""));
+        body.extend_from_slice(&1u32.to_le_bytes());
+        out.push(0xaa);
+        out.extend_from_slice(&(body.len() as u16).to_le_bytes());
+        out.extend(body);
+    }
     out.extend(tds_done(0x02, 0));
     out
 }

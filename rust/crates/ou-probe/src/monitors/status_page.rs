@@ -3,12 +3,14 @@
 //! OneUptime Status Page JSON, RSS 2.0 XML, and Atom XML with strict XML element/depth
 //! bounds, component group & component name filtering, and active incident counts.
 
+use crate::monitors::online_check::OnlineCheck;
+use crate::monitors::step_limits::{can_retry, probe_timeout_failure_cause, RETRY_PAUSE};
 use crate::monitors::website_api::{
-    execute_http_monitor, ApiRequestBody, HttpMonitorRequestConfig,
+    execute_http_monitor, ApiRequestBody, HttpMonitorOutcome, HttpMonitorRequestConfig,
 };
 use crate::wire::{
     ExternalStatusPageComponentStatus, ExternalStatusPageMonitorResponse,
-    ExternalStatusPageProviderType,
+    ExternalStatusPageProviderType, ProbeAttempt,
 };
 use chrono::{DateTime, Utc};
 use http::Method;
@@ -17,7 +19,7 @@ use quick_xml::events::Event;
 use quick_xml::Reader;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Maximum XML elements materialized from a status feed (`5000`).
 pub const MAX_STATUS_FEED_XML_ELEMENTS: usize = 5000;
@@ -652,10 +654,63 @@ fn worst_status_from_components(
         .map(|c| c.status.clone())
 }
 
-/// Executes a live SSRF-protected `ExternalStatusPageMonitor` check.
-pub async fn check_external_status_page(
+/// Checks the status page as the TS probe's `ExternalStatusPageMonitorUtil.fetch` does: a page
+/// that cannot be read is tried again a second later, `retries` times, unless the request was
+/// refused before it was sent. A page that never answered is then reported only when
+/// `online_check` says this probe itself is online (one that ran out of time or was refused
+/// regardless), a timeout in the probe's words.
+pub(crate) async fn check_external_status_page(
     config: &ExternalStatusPageConfig,
-) -> ExternalStatusPageMonitorResponse {
+    retries: u32,
+    online_check: Option<&OnlineCheck>,
+) -> Option<ExternalStatusPageMonitorResponse> {
+    let mut attempts = Vec::new();
+    loop {
+        let attempt_number = attempts.len() as u32 + 1;
+        let attempted_at = Utc::now();
+        let started = Instant::now();
+        let (mut response, unanswered) = fetch_status_page(config).await;
+        attempts.push(ProbeAttempt {
+            attempt_number,
+            attempted_at,
+            response_received_at: Utc::now(),
+            response_time_in_ms: Some((started.elapsed().as_secs_f64() * 1000.0).ceil()),
+            response_code: None,
+            is_online: response.is_online,
+            failure_cause: (!response.is_online).then(|| response.failure_cause.clone()),
+        });
+        let is_refused = unanswered
+            .as_ref()
+            .is_some_and(|failure| failure.refusal.is_some());
+        if !response.is_online && !is_refused && can_retry(attempt_number, retries) {
+            tokio::time::sleep(RETRY_PAUSE).await;
+            continue;
+        }
+        if let Some(failure) = unanswered {
+            if let Some(online_check) = online_check.filter(|_| failure.verifies_probe_is_online())
+            {
+                if !online_check.can_probe_website_monitors().await {
+                    return None;
+                }
+            }
+            if failure.is_timeout {
+                response.failure_cause = probe_timeout_failure_cause(attempt_number);
+            }
+        }
+        response.total_attempts = Some(attempt_number);
+        response.probe_attempts = Some(attempts);
+        return Some(response);
+    }
+}
+
+/// One attempt at the status page: what it says, or why it could not be read; and the
+/// request's outcome when the page never answered.
+async fn fetch_status_page(
+    config: &ExternalStatusPageConfig,
+) -> (
+    ExternalStatusPageMonitorResponse,
+    Option<HttpMonitorOutcome>,
+) {
     let mut http_cfg = HttpMonitorRequestConfig::api(
         config.url.clone(),
         Method::GET,
@@ -667,13 +722,13 @@ pub async fn check_external_status_page(
 
     let res = execute_http_monitor(&http_cfg).await;
     if !res.is_online {
-        return ExternalStatusPageMonitorResponse {
+        let response = ExternalStatusPageMonitorResponse {
             is_online: false,
             overall_status: "unknown".to_string(),
             component_statuses: Vec::new(),
             active_incident_count: 0,
             response_time_in_ms: res.response_time_in_ms,
-            failure_cause: res.failure_cause,
+            failure_cause: res.failure_cause.clone(),
             provider: Some(config.provider.as_str().to_string()),
             component_group_name: config.component_group_name.clone(),
             component_name: config.component_names.first().cloned(),
@@ -687,9 +742,10 @@ pub async fn check_external_status_page(
             active_incident_names: None,
             raw_body: None,
             is_timeout: Some(res.is_timeout),
-            probe_attempts: Some(res.probe_attempts),
-            total_attempts: Some(res.total_attempts),
+            probe_attempts: None,
+            total_attempts: None,
         };
+        return (response, Some(res));
     }
 
     let body_text = match res.response_body {
@@ -698,7 +754,7 @@ pub async fn check_external_status_page(
         None => String::new(),
     };
 
-    match parse_status_page_payload(
+    let response = match parse_status_page_payload(
         &body_text,
         config.provider,
         config.component_group_name.as_deref(),
@@ -723,10 +779,11 @@ pub async fn check_external_status_page(
             active_incident_names: None,
             raw_body: None,
             is_timeout: Some(false),
-            probe_attempts: Some(res.probe_attempts),
-            total_attempts: Some(res.total_attempts),
+            probe_attempts: None,
+            total_attempts: None,
         },
-    }
+    };
+    (response, None)
 }
 
 #[cfg(test)]
@@ -735,6 +792,8 @@ mod tests {
     use crate::test_support::{loopback_ssrf_policy, serve};
     use axum::{routing::get, Json, Router};
     use serde_json::json;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
 
     fn parse(
         body: &str,
@@ -914,7 +973,9 @@ mod tests {
             timeout: Duration::from_secs(2),
             ssrf_policy: loopback_ssrf_policy(),
         };
-        let res = check_external_status_page(&cfg).await;
+        let res = check_external_status_page(&cfg, 0, None)
+            .await
+            .ok_or("no response")?;
         assert!(res.is_online);
         assert_eq!(res.overall_status, "operational");
 
@@ -924,13 +985,17 @@ mod tests {
 
         let mut bad_cfg = cfg.clone();
         bad_cfg.url = format!("http://{bad_addr}/bad");
-        let bad_res = check_external_status_page(&bad_cfg).await;
+        let bad_res = check_external_status_page(&bad_cfg, 0, None)
+            .await
+            .ok_or("no response")?;
         assert!(!bad_res.is_online);
 
         let mut offline_cfg = cfg.clone();
         offline_cfg.url = "http://127.0.0.1:1/unreachable".to_string();
         offline_cfg.component_names = Vec::new();
-        let off_res = check_external_status_page(&offline_cfg).await;
+        let off_res = check_external_status_page(&offline_cfg, 0, None)
+            .await
+            .ok_or("no response")?;
         assert!(!off_res.is_online);
 
         // Normalize status & severity variants + OneUptime activeIncidents/componentStatuses + incident.io no-incidents + Atlassian id lookup + XML edge cases
@@ -1159,15 +1224,142 @@ mod tests {
             timeout: Duration::from_secs(2),
             ssrf_policy: loopback_ssrf_policy(),
         };
-        let empty = check_external_status_page(&cfg).await;
+        let empty = check_external_status_page(&cfg, 0, None)
+            .await
+            .ok_or("no response")?;
         assert!(!empty.is_online);
         assert_eq!(empty.failure_cause, "status page returned empty body");
 
         cfg.url = "http://127.0.0.1:1/down".to_string();
-        let offline = check_external_status_page(&cfg).await;
+        let offline = check_external_status_page(&cfg, 0, None)
+            .await
+            .ok_or("no response")?;
         assert!(!offline.is_online);
         assert_eq!(offline.component_names, Some(vec!["Web".to_string()]));
         assert_eq!(offline.component_name.as_deref(), Some("Web"));
+        Ok(())
+    }
+
+    /// A status page at `path` that counts its visitors and answers each after `delay`.
+    async fn counted_page(
+        path: &'static str,
+        delay: Duration,
+    ) -> std::io::Result<(ExternalStatusPageConfig, Arc<AtomicUsize>)> {
+        let visits = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&visits);
+        let app = Router::new().route(
+            path,
+            get(move || {
+                counter.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    tokio::time::sleep(delay).await;
+                    ""
+                }
+            }),
+        );
+        let addr = serve(app).await?;
+        let cfg = ExternalStatusPageConfig {
+            url: format!("http://{addr}{path}"),
+            provider: AUTO,
+            component_group_name: None,
+            component_names: Vec::new(),
+            timeout: Duration::from_millis(300),
+            ssrf_policy: loopback_ssrf_policy(),
+        };
+        Ok((cfg, visits))
+    }
+
+    /// An online check that finds the probe offline: its one site refuses connections.
+    fn offline() -> std::io::Result<OnlineCheck> {
+        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        Ok(OnlineCheck::asking(vec![format!("http://{closed}/")]))
+    }
+
+    #[tokio::test]
+    async fn a_page_that_cannot_be_read_is_read_again_a_second_later(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (cfg, visits) = counted_page("/empty", Duration::ZERO).await?;
+        let started = std::time::Instant::now();
+
+        let res = check_external_status_page(&cfg, 1, Some(&offline()?))
+            .await
+            .ok_or("no response")?;
+
+        assert!(started.elapsed() >= RETRY_PAUSE);
+        assert_eq!(visits.load(Ordering::SeqCst), 2);
+        // The page answered: whether the probe is online is not asked.
+        assert!(!res.is_online);
+        assert_eq!(res.failure_cause, "status page returned empty body");
+        assert_eq!(res.is_timeout, Some(false));
+        assert_eq!(res.total_attempts, Some(2));
+        let attempts = res.probe_attempts.ok_or("no attempts")?;
+        assert!(attempts.iter().map(|a| a.attempt_number).eq([1, 2]));
+        assert!(attempts.iter().all(|a| !a.is_online
+            && a.failure_cause.as_deref() == Some("status page returned empty body")));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_page_that_times_out_is_reported_in_the_probe_s_words(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (cfg, visits) = counted_page("/slow", Duration::from_secs(5)).await?;
+
+        // A timeout is reported whether or not the probe is online.
+        let res = check_external_status_page(&cfg, 1, Some(&offline()?))
+            .await
+            .ok_or("no response")?;
+
+        assert_eq!(visits.load(Ordering::SeqCst), 2);
+        assert!(!res.is_online);
+        assert_eq!(res.is_timeout, Some(true));
+        assert_eq!(
+            res.failure_cause,
+            "Request was tried 2 times and it timed out."
+        );
+        assert_eq!(res.total_attempts, Some(2));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_page_is_not_reported_by_a_probe_that_is_offline(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let (mut cfg, _) = counted_page("/", Duration::ZERO).await?;
+        cfg.url = format!("http://{closed}/");
+        assert!(check_external_status_page(&cfg, 0, Some(&offline()?))
+            .await
+            .is_none());
+        // A probe that is online reports it.
+        let (online_site, _) = counted_page("/", Duration::ZERO).await?;
+        let online = OnlineCheck::asking(vec![online_site.url]);
+        let res = check_external_status_page(&cfg, 0, Some(&online))
+            .await
+            .ok_or("no response")?;
+        assert!(
+            res.failure_cause.starts_with("connection failed: "),
+            "{}",
+            res.failure_cause
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_page_the_probe_may_not_ask_is_refused_at_once(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (mut cfg, visits) = counted_page("/", Duration::ZERO).await?;
+        cfg.url = cfg.url.replacen("http://", "ftp://", 1);
+        let started = std::time::Instant::now();
+
+        // The monitor's own configuration: neither tried again nor held while offline.
+        let res = check_external_status_page(&cfg, 2, Some(&offline()?))
+            .await
+            .ok_or("no response")?;
+
+        assert!(started.elapsed() < RETRY_PAUSE);
+        assert_eq!(visits.load(Ordering::SeqCst), 0);
+        assert!(!res.is_online);
+        assert_eq!(res.total_attempts, Some(1));
+        assert_eq!(res.is_timeout, Some(false));
         Ok(())
     }
 }

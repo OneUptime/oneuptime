@@ -179,8 +179,8 @@ fn mysql_error(error: sqlx::Error, host: &str, port: u16) -> DbError {
                 .map(|error| i64::from(error.number()));
             DbError {
                 message: error.message().to_string(),
-                code: None,
                 number,
+                ..DbError::default()
             }
         }
         sqlx::Error::Io(error) => DbError::new(socket_error_message(&error, host, port)),
@@ -392,8 +392,8 @@ mod tests {
             error,
             Some(DbError {
                 message: "Table 'app.missing' doesn't exist".to_string(),
-                code: None,
                 number: Some(1146),
+                ..DbError::default()
             })
         );
         assert_eq!(

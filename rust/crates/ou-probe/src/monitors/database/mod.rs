@@ -40,10 +40,6 @@ const DEFAULT_STATEMENT_TIMEOUT_MS: f64 = 10_000.0;
 /// The name the PostgreSQL session gives itself (`application_name`).
 const APPLICATION_NAME: &str = "OneUptimeProbe-DatabaseMonitor";
 
-/// How long mysql2 waited for a statement: as long as it took (the server's
-/// `MAX_EXECUTION_TIME` bounds the SELECTs).
-const NO_TIME_LIMIT: Duration = Duration::MAX;
-
 /// Why a PostgreSQL group reading other sessions' rows is skipped for a role that cannot.
 const NO_STATS_ACCESS: &str = "The monitoring role cannot read other sessions' statistics. \
     PostgreSQL does not report this as an error - it silently returns only this connection's \
@@ -361,7 +357,10 @@ async fn collect(
 /// One connection, open for the whole check (`DatabaseHealthSession`).
 enum HealthSession {
     Postgres(PgSession),
-    MySql(MySqlSession),
+    /// MySQL's, and how long it waits for a statement: its timeout and two seconds more, as
+    /// node-postgres waits for PostgreSQL's. mysql2 waited as long as the server took, so a
+    /// server that never answered held the check until the probe's deadline.
+    MySql(MySqlSession, Duration),
     /// Boxed: tiberius's client is large.
     MsSql(Box<MsSqlSession>),
 }
@@ -383,9 +382,10 @@ impl HealthSession {
             }
             SqlDatabaseType::MySql => {
                 let mut session = mysql::connect(config).await?;
+                let time_limit = config.hard_statement_timeout();
                 let set_up = async {
                     session
-                        .execute("SET SESSION TRANSACTION READ ONLY", NO_TIME_LIMIT)
+                        .execute("SET SESSION TRANSACTION READ ONLY", time_limit)
                         .await?;
                     session
                         .execute(
@@ -393,7 +393,7 @@ impl HealthSession {
                                 "SET SESSION MAX_EXECUTION_TIME = {}",
                                 config.statement_timeout_whole_ms()
                             ),
-                            NO_TIME_LIMIT,
+                            time_limit,
                         )
                         .await
                 };
@@ -406,7 +406,7 @@ impl HealthSession {
                     );
                     tracing::debug!("{message}");
                 }
-                Ok(Self::MySql(session))
+                Ok(Self::MySql(session, time_limit))
             }
             SqlDatabaseType::MicrosoftSqlServer => {
                 Ok(Self::MsSql(Box::new(mssql::connect(config).await?)))
@@ -418,7 +418,7 @@ impl HealthSession {
     async fn run_query(&mut self, sql: &str) -> Result<Vec<JsRow>, DbError> {
         match self {
             Self::Postgres(session) => session.fetch(sql).await,
-            Self::MySql(session) => session.fetch(sql, usize::MAX, NO_TIME_LIMIT).await,
+            Self::MySql(session, time_limit) => session.fetch(sql, usize::MAX, *time_limit).await,
             Self::MsSql(session) => session.fetch(sql).await,
         }
     }
@@ -433,7 +433,7 @@ impl HealthSession {
                 }
                 session.close().await;
             }
-            Self::MySql(session) => session.close().await,
+            Self::MySql(session, _) => session.close().await,
             Self::MsSql(session) => session.close().await,
         }
     }
@@ -462,15 +462,22 @@ fn elapsed_ms(started: Instant) -> f64 {
     (started.elapsed().as_secs_f64() * 1000.0).ceil()
 }
 
-/// `describeQueryError`: the driver's message, trimmed, or "SQL error" when it has none.
-/// (mssql put the messages SQL Server sent before the last one in `precedingErrors`, and
-/// the TS probe told them first; tiberius keeps the first message the server sent alone.)
+/// `describeQueryError`: what SQL Server said before the driver's message, then the message,
+/// each trimmed and once, or "SQL error" when there is none. The permission a DMV read lacks
+/// is only ever named before the last message, "The user does not have permission to perform
+/// this action."
 fn describe_query_error(error: &DbError) -> String {
-    let message = error.message.trim_matches(is_js_space);
-    if message.is_empty() {
+    let mut messages: Vec<&str> = Vec::new();
+    for said in error.preceding.iter().chain([error]) {
+        let message = said.message.trim_matches(is_js_space);
+        if !message.is_empty() && !messages.contains(&message) {
+            messages.push(message);
+        }
+    }
+    if messages.is_empty() {
         "SQL error".to_string()
     } else {
-        message.to_string()
+        messages.join(" ")
     }
 }
 
@@ -491,12 +498,23 @@ fn classify_by_error_code(engine: SqlDatabaseType, error: &DbError) -> Option<Re
             if error.code.as_deref() == Some("ETIMEOUT") {
                 return Some(Reason::Timeout);
             }
-            let number = error.number?;
-            if SQL_SERVER_PERMISSION_ERRORS.contains(&number) {
+            // Every number SQL Server gave counts: the one that says "permission" comes
+            // before the last for a DMV read (300 or 262, then 297).
+            let numbers: Vec<i64> = error
+                .preceding
+                .iter()
+                .chain([error])
+                .filter_map(|said| said.number)
+                .collect();
+            if numbers
+                .iter()
+                .any(|number| SQL_SERVER_PERMISSION_ERRORS.contains(number))
+            {
                 Some(Reason::MissingPermission)
             } else {
-                SQL_SERVER_NOT_SUPPORTED_ERRORS
-                    .contains(&number)
+                numbers
+                    .iter()
+                    .any(|number| SQL_SERVER_NOT_SUPPORTED_ERRORS.contains(number))
                     .then_some(Reason::NotSupportedByEngine)
             }
         }
@@ -832,7 +850,7 @@ mod tests {
 
     /// A probe that is online (self-hosted: it reports every failed check).
     fn online() -> OnlineCheck {
-        OnlineCheck::new(false, ou_http_kit::SsrfPolicy::default())
+        OnlineCheck::new(false, true, ou_http_kit::SsrfPolicy::default())
     }
 
     /// Runs a check of monitor `mon-1` that tries once, on an online probe.
@@ -1465,6 +1483,27 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn a_mysql_server_that_never_answers_a_query_is_given_up_on() -> TestResult {
+        let server = fakes::mysql(script(vec![("VERSION()", Answer::Hang)])).await?;
+        let started = Instant::now();
+        let res = check(
+            &step("MySQL", server.addr, json!({})),
+            &CounterHistory::default(),
+        )
+        .await?;
+        // The statement's second, and two more.
+        let waited = started.elapsed();
+        assert!(
+            (Duration::from_secs(3)..Duration::from_secs(10)).contains(&waited),
+            "{waited:?}"
+        );
+        assert!(!res.is_online);
+        assert_eq!(res.failure_cause, "SQL query timed out.");
+        assert_eq!(res.is_timeout, Some(true));
+        Ok(())
+    }
+
     /// A SQL Server of `edition` whose sessions and I/O views the login cannot read.
     fn sql_server(edition: i32) -> Script {
         script(vec![
@@ -1472,8 +1511,9 @@ mod tests {
             (
                 "sqlserver_start_time",
                 error(
-                    "262",
-                    "VIEW DATABASE STATE permission denied in database 'master'.",
+                    "262,297",
+                    "VIEW DATABASE STATE permission denied in database 'master'.\n\
+                     The user does not have permission to perform this action.",
                 ),
             ),
             (
@@ -1534,7 +1574,8 @@ mod tests {
                 unavailable(
                     "Connections",
                     Reason::MissingPermission,
-                    "VIEW DATABASE STATE permission denied in database 'master'.",
+                    "VIEW DATABASE STATE permission denied in database 'master'. The user does \
+                     not have permission to perform this action.",
                     Some(
                         "-- In the monitored database:\nGRANT VIEW DATABASE STATE TO \
                          [<monitoring_user>];\n-- Basic, S0, S1, elastic pools, or if that is not \
@@ -1816,6 +1857,46 @@ mod tests {
                 "{engine:?} {error:?} {message}"
             );
         }
+        // What SQL Server said before comes first, each message once.
+        let chain = DbError {
+            message: "The user does not have permission to perform this action.".to_string(),
+            number: Some(297),
+            preceding: vec![
+                DbError::new(" VIEW SERVER STATE permission was denied. "),
+                DbError::new(""),
+                DbError::new("VIEW SERVER STATE permission was denied."),
+            ],
+            ..DbError::default()
+        };
+        assert_eq!(
+            describe_query_error(&chain),
+            "VIEW SERVER STATE permission was denied. The user does not have permission to \
+             perform this action."
+        );
+        // A number before the last tells the failure apart too.
+        let unsupported = DbError {
+            number: Some(50_000),
+            preceding: vec![DbError {
+                number: Some(208),
+                ..DbError::default()
+            }],
+            ..DbError::default()
+        };
+        assert_eq!(
+            classify_by_error_code(SqlDatabaseType::MicrosoftSqlServer, &unsupported),
+            Some(Reason::NotSupportedByEngine)
+        );
+        let denied_first = DbError {
+            preceding: vec![DbError {
+                number: Some(262),
+                ..DbError::default()
+            }],
+            ..unsupported
+        };
+        assert_eq!(
+            classify_by_error_code(SqlDatabaseType::MicrosoftSqlServer, &denied_first),
+            Some(Reason::MissingPermission)
+        );
         assert_eq!(describe_query_error(&DbError::new(" boom \n")), "boom");
         assert_eq!(
             describe_query_error(&DbError::new(" \u{feff}")),

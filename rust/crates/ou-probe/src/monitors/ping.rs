@@ -8,6 +8,7 @@
 //! describes it, saying so when the failure is the probe's own; and a probe that cannot ping
 //! the reference sites itself reports nothing.
 
+use crate::monitors::check_budget::cap_attempt_timeout;
 use crate::monitors::online_check::OnlineCheck;
 use crate::monitors::sql::is_js_space;
 use crate::monitors::step_limits::{can_retry, probe_timeout_failure_cause, RETRY_PAUSE};
@@ -196,19 +197,30 @@ pub(crate) struct PingOutcome {
     pub(crate) ping_response: Option<PingMonitorResponse>,
 }
 
+/// The wait for each reply of an attempt, in whole seconds (`getReplyWaitInSeconds`): its
+/// timeout rounded up, or, when its check's time budget has less left after the packets'
+/// spacing, that rounded down.
+fn reply_wait_secs(timeout: Duration) -> u64 {
+    let reserve = PING_PACKET_SPACING_DURATION * (PING_PACKET_COUNT - 1);
+    let reply_wait = cap_attempt_timeout(timeout, reserve);
+    if reply_wait >= timeout {
+        u64::try_from(timeout.as_nanos().div_ceil(1_000_000_000)).unwrap_or(u64::MAX)
+    } else {
+        reply_wait.as_secs().max(1)
+    }
+}
+
 /// Pings `target` as `check` says (`PingMonitor.ping`). `None` when the host did not answer
 /// and this probe cannot ping the reference sites either: the check says nothing.
 pub(crate) async fn ping(target: &PingTarget, check: PingCheck<'_>) -> Option<PingOutcome> {
     let monitor_id = check.monitor_id.unwrap_or("undefined");
     let host = target.address.as_str();
-    // The reply wait in whole seconds, rounded up (`getReplyWaitInSeconds`).
-    let reply_wait_secs =
-        u64::try_from(check.timeout.as_nanos().div_ceil(1_000_000_000)).unwrap_or(u64::MAX);
     let mut attempts = Vec::new();
     let mut attempt_number = 1u32;
     loop {
         let message = format!("Pinging host: {monitor_id}  {host} - Retry: {attempt_number}");
         tracing::debug!("{message}");
+        let reply_wait_secs = reply_wait_secs(check.timeout);
         let attempted_at = Utc::now();
         let (error, is_permanent) = match check.program.run(target, reply_wait_secs).await {
             Some(output) => {
@@ -730,6 +742,20 @@ mod tests {
     use tokio::time::Instant;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[tokio::test]
+    async fn the_reply_wait_is_cut_to_what_the_check_has_left() {
+        // Uncut, the timeout rounded up to whole seconds.
+        assert_eq!(reply_wait_secs(Duration::from_millis(1_500)), 2);
+        // Cut, what is left after the packets' spacing, rounded down, at least a second.
+        let wait = |budget: u64| {
+            crate::monitors::check_budget::run(Some(Duration::from_secs(budget)), async {
+                reply_wait_secs(Duration::from_secs(5))
+            })
+        };
+        assert_eq!(wait(3).await, 2);
+        assert_eq!(wait(1).await, 1);
+    }
 
     fn check(program: &PingProgram, retries: u32) -> PingCheck<'_> {
         PingCheck {

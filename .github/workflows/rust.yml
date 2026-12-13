@@ -499,3 +499,30 @@ jobs:
         run: |
           cargo check --workspace --target x86_64-unknown-linux-gnu
           cargo check --workspace --target aarch64-unknown-linux-gnu
+
+  # The oneuptime image as installs run it (rust/Dockerfile.oneuptime), its
+  # probe pinging a Ping monitor rather than checking it over TCP port 80
+  # (#13955, rust/scripts/check_image_probe_pings.py): with Docker's defaults;
+  # with unprivileged ICMP sockets shut (net.ipv4.ping_group_range), where ping
+  # opens a raw socket with the CAP_NET_RAW it carries as a file capability; and
+  # with every capability dropped and no new privileges, as Pod Security
+  # "restricted" runs it, where it pings over an unprivileged ICMP socket.
+  image-probe-pings:
+    name: Rust Image (Probe Pings)
+    runs-on: ubuntu-latest
+    # The image's release build of the binary takes most of it.
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the oneuptime image
+        run: docker build -f rust/Dockerfile.oneuptime -t oneuptime-rust:ci .
+
+      - name: Its probe pings, with Docker's defaults
+        run: python3 rust/scripts/check_image_probe_pings.py oneuptime-rust:ci
+
+      - name: Its probe pings with unprivileged ICMP sockets shut, over a raw socket
+        run: python3 rust/scripts/check_image_probe_pings.py oneuptime-rust:ci --sysctl "net.ipv4.ping_group_range=1 0"
+
+      - name: Its probe pings with no capability and no new privileges, over an ICMP socket
+        run: python3 rust/scripts/check_image_probe_pings.py oneuptime-rust:ci --cap-drop ALL --security-opt no-new-privileges
