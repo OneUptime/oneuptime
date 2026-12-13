@@ -1,0 +1,828 @@
+//! A model's hooks: what Node's `DatabaseService` subclasses override around a create, a
+//! read, an update, a delete and a move in a list (`onBeforeCreate`, `onCreateSuccess`, ...),
+//! what each is handed and may change, and the registry every crate adds its models' hooks
+//! to. `PgService` runs a table's hooks at the points `DatabaseService` runs them.
+//!
+//! A crate that owns models' hooks exports one function that registers them, with what they
+//! need, into a [`PgHookRegistry`]; the server builds one registry from every crate's and
+//! hands it to each `PgService` through `PgServiceConfig::hooks`.
+
+use crate::metadata::find_table;
+use crate::props::{DbError, InteractionProps};
+use crate::query::extract_uuid;
+use crate::service::{ListChanges, MovedRow, PgHooks, PgRow, PgService};
+use async_trait::async_trait;
+use ou_schema_ir::PgTableDescriptor;
+use ou_wire::LIMIT_MAX;
+use serde_json::{Map, Value};
+use std::any::Any;
+use std::collections::HashMap;
+use std::sync::Arc;
+use thiserror::Error;
+use uuid::Uuid;
+
+/// What a write's `on_before_*` hook hands on to the same write's later hooks (Node's
+/// `carryForward`): anything, such as the rows as they were before an update, or a lock to
+/// let go of once the write is done.
+#[derive(Default)]
+pub struct CarryForward(Option<Box<dyn Any + Send + Sync>>);
+
+impl CarryForward {
+    /// Carries `value` forward.
+    pub fn new<T: Any + Send + Sync>(value: T) -> Self {
+        Self(Some(Box::new(value)))
+    }
+
+    /// Whether nothing is carried forward.
+    pub fn is_none(&self) -> bool {
+        self.0.is_none()
+    }
+
+    /// What is carried forward, when it is a `T`.
+    pub fn get<T: Any + Send + Sync>(&self) -> Option<&T> {
+        self.0.as_deref()?.downcast_ref()
+    }
+
+    /// What is carried forward, to change, when it is a `T`.
+    pub fn get_mut<T: Any + Send + Sync>(&mut self) -> Option<&mut T> {
+        self.0.as_deref_mut()?.downcast_mut()
+    }
+
+    /// Takes what is carried forward, when it is a `T`, and leaves nothing; anything else
+    /// stays.
+    pub fn take<T: Any + Send + Sync>(&mut self) -> Option<T> {
+        match self.0.take()?.downcast::<T>() {
+            Ok(value) => Some(*value),
+            Err(other) => {
+                self.0 = Some(other);
+                None
+            }
+        }
+    }
+}
+
+impl std::fmt::Debug for CarryForward {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("CarryForward")
+            .field(&if self.is_none() { "none" } else { "some" })
+            .finish()
+    }
+}
+
+/// A create, as its hooks are handed it (Node's `CreateBy`).
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct CreateBy {
+    /// The record to create.
+    pub data: PgRow,
+    /// What the create carries beside the record, for its hooks (Node's `miscDataProps`).
+    pub misc_data_props: Map<String, Value>,
+    /// Who creates it.
+    pub props: InteractionProps,
+    /// The fields of the caller's record the create leaves out, for the caller to be told
+    /// (Node's `fieldsLeftOut`).
+    pub fields_left_out: Vec<String>,
+}
+
+impl CreateBy {
+    /// A create of `data` by `props`.
+    pub fn new(data: PgRow, props: InteractionProps) -> Self {
+        Self {
+            data,
+            misc_data_props: Map::new(),
+            props,
+            fields_left_out: Vec::new(),
+        }
+    }
+}
+
+/// A read, as its hooks are handed it (Node's `FindBy`).
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct FindBy {
+    /// The rows to read.
+    pub query: Map<String, Value>,
+    /// The columns to read of them, and of their related records; all when `None`.
+    pub select: Option<Map<String, Value>>,
+    /// Their order.
+    pub sort: Option<Map<String, Value>>,
+    /// How many to pass over.
+    pub skip: u64,
+    /// How many to read at most.
+    pub limit: u32,
+    /// Who reads them.
+    pub props: InteractionProps,
+    /// Whether deleted rows are read too (Node's `withDeleted`).
+    pub include_deleted: bool,
+}
+
+impl FindBy {
+    /// A read by `props` of the rows `query` matches, `LIMIT_MAX` of them at most.
+    pub fn new(query: Map<String, Value>, props: InteractionProps) -> Self {
+        Self {
+            query,
+            select: None,
+            sort: None,
+            skip: 0,
+            limit: LIMIT_MAX,
+            props,
+            include_deleted: false,
+        }
+    }
+}
+
+/// An update, as its hooks are handed it (Node's `UpdateBy`).
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct UpdateBy {
+    /// The rows to update.
+    pub query: Map<String, Value>,
+    /// What to write to them.
+    pub data: PgRow,
+    /// Entries to add to and take out of their lists (`addToList` / `removeFromList`).
+    pub list_changes: Option<ListChanges>,
+    /// How many of the rows to pass over.
+    pub skip: u64,
+    /// How many of them to update at most.
+    pub limit: u32,
+    /// What the update carries beside its data, for its hooks (Node's `miscDataProps`).
+    pub misc_data_props: Map<String, Value>,
+    /// Who updates them.
+    pub props: InteractionProps,
+}
+
+impl UpdateBy {
+    /// An update by `props` of the rows `query` matches, `LIMIT_MAX` of them at most.
+    pub fn new(query: Map<String, Value>, data: PgRow, props: InteractionProps) -> Self {
+        Self {
+            query,
+            data,
+            list_changes: None,
+            skip: 0,
+            limit: LIMIT_MAX,
+            misc_data_props: Map::new(),
+            props,
+        }
+    }
+
+    /// An update by `props` of the row `id` (Node's `updateOneById`).
+    pub fn by_id(id: Uuid, data: PgRow, props: InteractionProps) -> Self {
+        let mut update_by = Self::new(id_query(id), data, props);
+        update_by.limit = 1;
+        update_by
+    }
+}
+
+/// A delete, as its hooks are handed it (Node's `DeleteBy`).
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct DeleteBy {
+    /// The rows to delete.
+    pub query: Map<String, Value>,
+    /// How many of the rows to pass over.
+    pub skip: u64,
+    /// How many of them to delete at most.
+    pub limit: u32,
+    /// What the delete carries, for its hooks (Node's `miscDataProps`).
+    pub misc_data_props: Map<String, Value>,
+    /// Who deletes them.
+    pub props: InteractionProps,
+}
+
+impl DeleteBy {
+    /// A delete by `props` of the rows `query` matches, `LIMIT_MAX` of them at most.
+    pub fn new(query: Map<String, Value>, props: InteractionProps) -> Self {
+        Self {
+            query,
+            skip: 0,
+            limit: LIMIT_MAX,
+            misc_data_props: Map::new(),
+            props,
+        }
+    }
+
+    /// A delete by `props` of the row `id` (Node's `deleteOneById`).
+    pub fn by_id(id: Uuid, props: InteractionProps) -> Self {
+        let mut delete_by = Self::new(id_query(id), props);
+        delete_by.limit = 1;
+        delete_by
+    }
+}
+
+fn id_query(id: Uuid) -> Map<String, Value> {
+    let mut query = Map::new();
+    query.insert("_id".to_string(), Value::String(id.to_string()));
+    query
+}
+
+/// A create as `on_before_create` leaves it, and what it carries forward (Node's `OnCreate`).
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct OnCreate {
+    /// The create, as the hook leaves it: the create goes on with its data and props.
+    pub create_by: CreateBy,
+    /// What the hook hands on to the create's later hooks.
+    pub carry_forward: CarryForward,
+}
+
+impl OnCreate {
+    /// `create_by`, carrying nothing forward.
+    pub fn new(create_by: CreateBy) -> Self {
+        Self::with_carry_forward(create_by, CarryForward::default())
+    }
+
+    /// `create_by`, carrying `carry_forward` forward.
+    pub fn with_carry_forward(create_by: CreateBy, carry_forward: CarryForward) -> Self {
+        Self {
+            create_by,
+            carry_forward,
+        }
+    }
+}
+
+/// A read as `on_before_find` leaves it, and what it carries forward (Node's `OnFind`).
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct OnFind {
+    /// The read, as the hook leaves it: the read goes on with its query, select, sort,
+    /// skip, limit and props.
+    pub find_by: FindBy,
+    /// What the hook hands on to `on_find_success`.
+    pub carry_forward: CarryForward,
+}
+
+impl OnFind {
+    /// `find_by`, carrying nothing forward.
+    pub fn new(find_by: FindBy) -> Self {
+        Self::with_carry_forward(find_by, CarryForward::default())
+    }
+
+    /// `find_by`, carrying `carry_forward` forward.
+    pub fn with_carry_forward(find_by: FindBy, carry_forward: CarryForward) -> Self {
+        Self {
+            find_by,
+            carry_forward,
+        }
+    }
+}
+
+/// An update as `on_before_update` leaves it, and what it carries forward (Node's `OnUpdate`).
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct OnUpdate {
+    /// The update, as the hook leaves it: the update goes on with its query, data and props.
+    pub update_by: UpdateBy,
+    /// What the hook hands on to the update's later hooks.
+    pub carry_forward: CarryForward,
+}
+
+impl OnUpdate {
+    /// `update_by`, carrying nothing forward.
+    pub fn new(update_by: UpdateBy) -> Self {
+        Self::with_carry_forward(update_by, CarryForward::default())
+    }
+
+    /// `update_by`, carrying `carry_forward` forward.
+    pub fn with_carry_forward(update_by: UpdateBy, carry_forward: CarryForward) -> Self {
+        Self {
+            update_by,
+            carry_forward,
+        }
+    }
+}
+
+/// A delete as `on_before_delete` leaves it, and what it carries forward (Node's `OnDelete`).
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct OnDelete {
+    /// The delete, as the hook leaves it: the delete goes on with its query and props.
+    pub delete_by: DeleteBy,
+    /// What the hook hands on to the delete's later hooks.
+    pub carry_forward: CarryForward,
+}
+
+impl OnDelete {
+    /// `delete_by`, carrying nothing forward.
+    pub fn new(delete_by: DeleteBy) -> Self {
+        Self::with_carry_forward(delete_by, CarryForward::default())
+    }
+
+    /// `delete_by`, carrying `carry_forward` forward.
+    pub fn with_carry_forward(delete_by: DeleteBy, carry_forward: CarryForward) -> Self {
+        Self {
+            delete_by,
+            carry_forward,
+        }
+    }
+}
+
+/// Which step of a create, update or delete failed (Node's `WriteStep`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteStep {
+    /// The write itself: its `INSERT`, `UPDATE` or `DELETE`.
+    Write,
+    /// A step around it - a check, a hook, a helper - before the write started or once it
+    /// was done: never the write itself.
+    AroundWrite,
+}
+
+/// What a write's error hook is told of the step that failed (Node's `StatementContext`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FailedStatement {
+    /// The step that failed.
+    pub failed_step: WriteStep,
+    /// Whether the write runs in a transaction of its own (a create's, an update's): only its
+    /// `COMMIT`, unanswered, may still apply.
+    pub in_own_transaction: bool,
+}
+
+impl FailedStatement {
+    /// A step around the write failed.
+    pub const AROUND_WRITE: Self = Self {
+        failed_step: WriteStep::AroundWrite,
+        in_own_transaction: false,
+    };
+
+    /// The write itself failed.
+    pub fn write(in_own_transaction: bool) -> Self {
+        Self {
+            failed_step: WriteStep::Write,
+            in_own_transaction,
+        }
+    }
+}
+
+/// Where a hook runs: the service the operation runs through - for the hook's own reads and
+/// writes, of its table or another, as a Node service calls other services - and the table
+/// whose hooks run.
+#[derive(Debug, Clone, Copy)]
+pub struct HookContext<'a> {
+    /// The service the operation runs through.
+    pub service: &'a PgService,
+    /// The table whose hooks run.
+    pub table: &'static PgTableDescriptor,
+}
+
+/// A model's hooks: the methods of Node's `DatabaseService` its service overrides, each run by
+/// `PgService` at the point `DatabaseService` runs it, handed what it is handed and able to
+/// change what it may change. Each does nothing unless overridden.
+///
+/// Every hook but the error hooks and the hooks of a move in a list is skipped when the
+/// operation's props say `ignore_hooks`. A hook that fails fails the operation; the error
+/// hooks are then told.
+#[async_trait]
+pub trait ModelHooks: Send + Sync {
+    /// Node's `onBeforeCreate`: once the caller's record has passed the create's checks and
+    /// before anything is written. The create goes on with the data and props of the
+    /// `CreateBy` the hook returns; columns the hook writes are checked against what the
+    /// returned props may write.
+    async fn on_before_create(
+        &self,
+        _ctx: HookContext<'_>,
+        create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        Ok(OnCreate::new(create_by))
+    }
+
+    /// Node's `onBeforeCreateUniqueCheck`: with the record as it will be written, before its
+    /// unique values are held; may change the record.
+    async fn on_before_create_unique_check(
+        &self,
+        _ctx: HookContext<'_>,
+        _create_by: &mut CreateBy,
+    ) -> Result<(), DbError> {
+        Ok(())
+    }
+
+    /// Node's `onCreatePermitted`: every check of the create passed, right before the
+    /// `INSERT`; what it writes into the record is not checked again.
+    async fn on_create_permitted(
+        &self,
+        _ctx: HookContext<'_>,
+        _on_create: &mut OnCreate,
+    ) -> Result<(), DbError> {
+        Ok(())
+    }
+
+    /// Node's `onCreateSuccess`: the record is written and in the audit log; the record it
+    /// returns is the one the caller is handed. Workflows start, and open pages hear of the
+    /// record, after it.
+    async fn on_create_success(
+        &self,
+        _ctx: HookContext<'_>,
+        _on_create: &mut OnCreate,
+        created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        Ok(created)
+    }
+
+    /// Node's `onCreateError`: the create failed. `on_create` is the create as
+    /// `on_before_create` left it, when that had run. Run even when the props say
+    /// `ignore_hooks`.
+    async fn on_create_error(
+        &self,
+        _ctx: HookContext<'_>,
+        _error: &DbError,
+        _on_create: Option<&mut OnCreate>,
+        _statement: FailedStatement,
+    ) {
+    }
+
+    /// Node's `onBeforeFind`: before the read is checked; the read goes on with the query,
+    /// select, sort, skip, limit and props of the `FindBy` the hook returns, and is checked
+    /// with them.
+    async fn on_before_find(
+        &self,
+        _ctx: HookContext<'_>,
+        find_by: FindBy,
+    ) -> Result<OnFind, DbError> {
+        Ok(OnFind::new(find_by))
+    }
+
+    /// Node's `onFindSuccess`: with the rows read, as the caller may see them; the rows it
+    /// returns are the ones the caller is handed.
+    async fn on_find_success(
+        &self,
+        _ctx: HookContext<'_>,
+        _on_find: &mut OnFind,
+        rows: Vec<PgRow>,
+    ) -> Result<Vec<PgRow>, DbError> {
+        Ok(rows)
+    }
+
+    /// Node's `onFindError`: the read failed. Run even when the props say `ignore_hooks`.
+    async fn on_find_error(&self, _ctx: HookContext<'_>, _error: &DbError) {}
+
+    /// Node's `onBeforeUpdate`: once the update has passed the checks made before it and,
+    /// for a caller who is not OneUptime, held to the rows the caller may write (none: the
+    /// update writes nothing and runs no hook). The update goes on with the query, data and
+    /// props of the `UpdateBy` the hook returns, and is checked with them.
+    async fn on_before_update(
+        &self,
+        _ctx: HookContext<'_>,
+        update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        Ok(OnUpdate::new(update_by))
+    }
+
+    /// Node's `onBeforeUpdateUniqueCheck`: the update is checked, before its unique values
+    /// are held; may change what it writes.
+    async fn on_before_update_unique_check(
+        &self,
+        _ctx: HookContext<'_>,
+        _update_by: &mut UpdateBy,
+    ) -> Result<(), DbError> {
+        Ok(())
+    }
+
+    /// Node's `onUpdatePermitted`: every check of the update passed, right before it writes.
+    async fn on_update_permitted(
+        &self,
+        _ctx: HookContext<'_>,
+        _update_by: &mut UpdateBy,
+    ) -> Result<(), DbError> {
+        Ok(())
+    }
+
+    /// Node's `onUpdateSuccess`: the rows are written, and the audit log, workflows and open
+    /// pages told; `updated_ids` are the rows the update changed. Run whenever
+    /// `on_before_update` ran, even when the update changed no row.
+    async fn on_update_success(
+        &self,
+        _ctx: HookContext<'_>,
+        _on_update: &mut OnUpdate,
+        _updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        Ok(())
+    }
+
+    /// Node's `onUpdateError`: the update failed. `on_update` is the update as
+    /// `on_before_update` left it, when that had run. Run even when the props say
+    /// `ignore_hooks`.
+    async fn on_update_error(
+        &self,
+        _ctx: HookContext<'_>,
+        _error: &DbError,
+        _on_update: Option<&mut OnUpdate>,
+        _statement: FailedStatement,
+    ) {
+    }
+
+    /// Node's `onBeforeDelete`: once the delete has passed the checks made before it and,
+    /// for a caller who is not OneUptime, held to the rows the caller may delete (none: the
+    /// delete deletes nothing and runs no hook). The delete goes on with the query and props
+    /// of the `DeleteBy` the hook returns, and is checked with them.
+    async fn on_before_delete(
+        &self,
+        _ctx: HookContext<'_>,
+        delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        Ok(OnDelete::new(delete_by))
+    }
+
+    /// Node's `onDeleteSuccess`: the rows are deleted, and the audit log, workflows and open
+    /// pages told; `deleted_ids` are the rows found to delete. Run whenever
+    /// `on_before_delete` ran, even when no row was deleted.
+    async fn on_delete_success(
+        &self,
+        _ctx: HookContext<'_>,
+        _on_delete: &mut OnDelete,
+        _deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        Ok(())
+    }
+
+    /// Node's `onHardDeleteSuccess`: in place of `on_delete_success`, after a hard delete,
+    /// which tells no audit log, workflow or open page.
+    async fn on_hard_delete_success(
+        &self,
+        _ctx: HookContext<'_>,
+        _on_delete: &mut OnDelete,
+        _deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        Ok(())
+    }
+
+    /// Node's `onDeleteError`: the delete, or the hard delete, failed. `on_delete` is the
+    /// delete as `on_before_delete` left it, when that had run. Run even when the props say
+    /// `ignore_hooks`.
+    async fn on_delete_error(
+        &self,
+        _ctx: HookContext<'_>,
+        _error: &DbError,
+        _on_delete: Option<&mut OnDelete>,
+        _statement: FailedStatement,
+    ) {
+    }
+
+    /// Node's `onBeforeMoveInList`: a move of the row `id` that changes the order of
+    /// `changed_rows`, before it is written; failing refuses it. Run whatever the props say.
+    async fn on_before_move_in_list(
+        &self,
+        _ctx: HookContext<'_>,
+        _id: Uuid,
+        _changed_rows: &[MovedRow],
+        _props: &InteractionProps,
+    ) -> Result<(), DbError> {
+        Ok(())
+    }
+
+    /// Node's `onMoveInListSuccess`: the move is written; `row` is the row moved, as read
+    /// before the move. Run whatever the props say.
+    async fn on_move_in_list_success(
+        &self,
+        _ctx: HookContext<'_>,
+        _row: &PgRow,
+        _changed_rows: &[MovedRow],
+        _props: &InteractionProps,
+    ) -> Result<(), DbError> {
+        Ok(())
+    }
+}
+
+/// Why a model's hooks were not registered.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum HookRegistryError {
+    /// No table has the name.
+    #[error("no table is named {0}")]
+    UnknownTable(String),
+    /// The table's hooks are registered already: a model's hooks have one owner, as a Node
+    /// model has one service.
+    #[error("the hooks of {0} are registered already")]
+    AlreadyRegistered(&'static str),
+}
+
+/// Every model's hooks, by table: what `PgService` runs (`PgServiceConfig::hooks`).
+#[derive(Clone, Default)]
+pub struct PgHookRegistry {
+    hooks: HashMap<&'static str, Arc<dyn ModelHooks>>,
+}
+
+impl PgHookRegistry {
+    /// A registry with no hooks.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Registers `hooks` as the hooks of the table `table_name`. A table no model has, and a
+    /// table whose hooks are registered already, are refused.
+    pub fn register(
+        &mut self,
+        table_name: &str,
+        hooks: Arc<dyn ModelHooks>,
+    ) -> Result<(), HookRegistryError> {
+        let table = find_table(table_name)
+            .ok_or_else(|| HookRegistryError::UnknownTable(table_name.to_string()))?;
+        if self.hooks.contains_key(table.table_name) {
+            return Err(HookRegistryError::AlreadyRegistered(table.table_name));
+        }
+        self.hooks.insert(table.table_name, hooks);
+        Ok(())
+    }
+
+    /// The hooks of the table `table_name`, if it has any.
+    pub fn get(&self, table_name: &str) -> Option<&Arc<dyn ModelHooks>> {
+        self.hooks.get(table_name)
+    }
+
+    /// The tables that have hooks, in order.
+    pub fn table_names(&self) -> Vec<&'static str> {
+        let mut names: Vec<&'static str> = self.hooks.keys().copied().collect();
+        names.sort_unstable();
+        names
+    }
+
+    /// How many tables have hooks.
+    pub fn len(&self) -> usize {
+        self.hooks.len()
+    }
+
+    /// Whether no table has hooks.
+    pub fn is_empty(&self) -> bool {
+        self.hooks.is_empty()
+    }
+
+    /// Sets the hooks of `table_name`, over any it had (`PgService::register_hooks`).
+    pub(crate) fn set(&mut self, table_name: &'static str, hooks: Arc<dyn ModelHooks>) {
+        self.hooks.insert(table_name, hooks);
+    }
+}
+
+impl std::fmt::Debug for PgHookRegistry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PgHookRegistry")
+            .field("tables", &self.table_names())
+            .finish()
+    }
+}
+
+/// `PgHooks`, the hooks `PgService` ran before it ran Node's, as `ModelHooks`: each is run
+/// where it ran, with what it was handed. A delete's hooks are handed the row's id, so they run
+/// for a delete by id only; an error hook told of a failure before any other hook ran is handed
+/// no caller.
+pub(crate) struct PgHooksAsModelHooks(pub(crate) Arc<dyn PgHooks>);
+
+impl PgHooksAsModelHooks {
+    fn props_of<'a>(props: Option<&'a InteractionProps>) -> std::borrow::Cow<'a, InteractionProps> {
+        props.map_or_else(
+            || std::borrow::Cow::Owned(InteractionProps::default()),
+            std::borrow::Cow::Borrowed,
+        )
+    }
+}
+
+#[async_trait]
+impl ModelHooks for PgHooksAsModelHooks {
+    async fn on_before_create(
+        &self,
+        ctx: HookContext<'_>,
+        mut create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        let data = std::mem::take(&mut create_by.data);
+        create_by.data = self
+            .0
+            .on_before_create(ctx.table, data, &create_by.props)
+            .await?;
+        Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_create_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+        created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        self.0
+            .on_create_success(ctx.table, created, &on_create.create_by.props)
+            .await
+    }
+
+    async fn on_create_error(
+        &self,
+        ctx: HookContext<'_>,
+        error: &DbError,
+        on_create: Option<&mut OnCreate>,
+        _statement: FailedStatement,
+    ) {
+        let props = Self::props_of(on_create.map(|o| &o.create_by.props));
+        self.0.on_create_error(ctx.table, error, &props).await;
+    }
+
+    async fn on_before_find(
+        &self,
+        ctx: HookContext<'_>,
+        mut find_by: FindBy,
+    ) -> Result<OnFind, DbError> {
+        let query = std::mem::take(&mut find_by.query);
+        find_by.query = self
+            .0
+            .on_before_find(ctx.table, query, &find_by.props)
+            .await?;
+        Ok(OnFind::new(find_by))
+    }
+
+    async fn on_find_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_find: &mut OnFind,
+        rows: Vec<PgRow>,
+    ) -> Result<Vec<PgRow>, DbError> {
+        self.0
+            .on_find_success(ctx.table, rows, &on_find.find_by.props)
+            .await
+    }
+
+    async fn on_find_error(&self, ctx: HookContext<'_>, error: &DbError) {
+        let props = Self::props_of(None);
+        self.0.on_find_error(ctx.table, error, &props).await;
+    }
+
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        let data = std::mem::take(&mut update_by.data);
+        update_by.data = self
+            .0
+            .on_before_update(ctx.table, data, &update_by.props)
+            .await?;
+        Ok(OnUpdate::new(update_by))
+    }
+
+    async fn on_update_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_update: &mut OnUpdate,
+        updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        for id in updated_ids {
+            self.0
+                .on_update_success(ctx.table, *id, 1, &on_update.update_by.props)
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn on_update_error(
+        &self,
+        ctx: HookContext<'_>,
+        error: &DbError,
+        on_update: Option<&mut OnUpdate>,
+        _statement: FailedStatement,
+    ) {
+        let props = Self::props_of(on_update.map(|o| &o.update_by.props));
+        self.0.on_update_error(ctx.table, error, &props).await;
+    }
+
+    async fn on_before_delete(
+        &self,
+        ctx: HookContext<'_>,
+        delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        let id = delete_by
+            .query
+            .get("_id")
+            .and_then(|id| extract_uuid(id).ok());
+        if let Some(id) = id {
+            self.0
+                .on_before_delete(ctx.table, id, &delete_by.props)
+                .await?;
+        }
+        Ok(OnDelete::new(delete_by))
+    }
+
+    async fn on_delete_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_delete: &mut OnDelete,
+        deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        for id in deleted_ids {
+            self.0
+                .on_delete_success(ctx.table, *id, 1, &on_delete.delete_by.props)
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn on_hard_delete_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_delete: &mut OnDelete,
+        deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        self.on_delete_success(ctx, on_delete, deleted_ids).await
+    }
+
+    async fn on_delete_error(
+        &self,
+        ctx: HookContext<'_>,
+        error: &DbError,
+        on_delete: Option<&mut OnDelete>,
+        _statement: FailedStatement,
+    ) {
+        let props = Self::props_of(on_delete.map(|o| &o.delete_by.props));
+        self.0.on_delete_error(ctx.table, error, &props).await;
+    }
+}

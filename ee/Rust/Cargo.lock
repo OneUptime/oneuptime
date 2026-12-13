@@ -664,6 +664,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "fnv"
+version = "1.0.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3f9eec918d3f24069decb9af1554cad7c880e2da24a9afd88aca000531ab82c1"
+
+[[package]]
 name = "foldhash"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -873,6 +879,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "h2"
+version = "0.4.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b634322c4924093fe6a6e05ecbe5717cd3c6014934455f4ae8e5cf14ba3264a8"
+dependencies = [
+ "atomic-waker",
+ "bytes",
+ "fnv",
+ "futures-core",
+ "futures-sink",
+ "http",
+ "indexmap",
+ "slab",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
 name = "hashbrown"
 version = "0.15.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -990,7 +1015,9 @@ checksum = "0b4103e2402359816f712c8d94e2258d6a1af36030e67bdec27448b22526eb0c"
 dependencies = [
  "atomic-waker",
  "bytes",
+ "futures-channel",
  "futures-core",
+ "h2",
  "http",
  "http-body",
  "httparse",
@@ -1460,6 +1487,7 @@ dependencies = [
  "ou-cache",
  "ou-config",
  "ou-crypto",
+ "ou-db-pg",
  "ou-http-kit",
  "ou-security",
  "ou-wire",
@@ -1473,6 +1501,7 @@ dependencies = [
  "serde_json",
  "sha1",
  "sha2",
+ "sqlx",
  "subtle",
  "thiserror",
  "tokio",
@@ -1617,13 +1646,16 @@ dependencies = [
  "chrono",
  "hex",
  "http",
+ "hyper",
  "reqwest",
+ "rustls",
  "serde_json",
  "sha2",
  "subtle",
  "thiserror",
  "tokio",
  "url",
+ "webpki-roots 0.26.11",
 ]
 
 [[package]]

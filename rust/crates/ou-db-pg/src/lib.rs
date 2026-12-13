@@ -4,6 +4,7 @@
 //! (`ou-db-pg`).
 
 pub mod baseline;
+pub mod hooks;
 pub mod metadata;
 pub mod migration_lock;
 pub mod props;
@@ -19,6 +20,10 @@ pub mod testing;
 pub use baseline::{
     Baseline, BaselineStep, DatabaseState, TypeOrmMigration, DATA_MIGRATIONS_NOT_YET_PORTED,
     DATA_MIGRATIONS_RUN_BY_THIS_RELEASE, DEFAULT_CHUNK_STATEMENTS,
+};
+pub use hooks::{
+    CarryForward, CreateBy, DeleteBy, FailedStatement, FindBy, HookContext, HookRegistryError,
+    ModelHooks, OnCreate, OnDelete, OnFind, OnUpdate, PgHookRegistry, UpdateBy, WriteStep,
 };
 pub use migration_lock::{AdvisoryLockPolicy, AdvisoryLockTimeout};
 pub use schema_migrations::{

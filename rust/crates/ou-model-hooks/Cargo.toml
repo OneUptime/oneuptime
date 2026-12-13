@@ -1,0 +1,11 @@
+[package]
+name = "ou-model-hooks"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ou-db-pg.workspace = true
