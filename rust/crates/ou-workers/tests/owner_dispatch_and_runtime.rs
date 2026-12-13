@@ -2,7 +2,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use chrono::{Duration as ChronoDuration, TimeZone, Utc};
 use http_body_util::BodyExt;
-use ou_cache::LocalCacheBackend;
+use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_config::EnvSource;
 use ou_jobs::{EnqueueJob, NackOutcome};
 use ou_workers::catalog::{
@@ -378,7 +378,7 @@ async fn worker_runtime_end_to_end_keda_metrics_audit_retention_and_rolling_upgr
         cfg,
         Arc::clone(&queue_backend) as Arc<dyn WorkerQueueBackend>,
         Arc::clone(&lease_store) as Arc<dyn ou_workers::execution::CronLeaseStore>,
-        cache,
+        Arc::clone(&cache) as Arc<dyn CacheBackend>,
         Arc::clone(&process_registry) as Arc<dyn ProcessRegistry>,
         Arc::clone(&run_recorder) as Arc<dyn ou_workers::execution::ScheduledJobRunRecorder>,
         owner_dispatcher,
@@ -708,10 +708,20 @@ async fn worker_runtime_end_to_end_keda_metrics_audit_retention_and_rolling_upgr
         assert_eq!(parsed.queue_size, expected_total, "path={path}");
     }
 
-    // ClickHouse insert backpressure excludes Telemetry queue from KEDA backlog
-    runtime.set_clickhouse_backpressure(true);
+    // While ClickHouse pushes back (Node's key in the cache), the Telemetry
+    // queue is left out of the KEDA backlog.
+    cache
+        .set(
+            ou_workers::TELEMETRY_INSERT_BACKPRESSURE_KEY,
+            "1765584000000".to_string(),
+            Duration::from_secs(120),
+        )
+        .await?;
     assert_eq!(runtime.queue_backlog_size().await?, expected_total - 1);
-    runtime.set_clickhouse_backpressure(false);
+    cache
+        .delete(ou_workers::TELEMETRY_INSERT_BACKPRESSURE_KEY)
+        .await?;
+    assert_eq!(runtime.queue_backlog_size().await?, expected_total);
 
     // Backend error returns HTTP 500 cleanly
     queue_backend.set_fail_backlog_reads(true);
