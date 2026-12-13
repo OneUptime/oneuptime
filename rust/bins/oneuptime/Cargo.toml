@@ -10,6 +10,7 @@ workspace = true
 [dependencies]
 axum.workspace = true
 clap.workspace = true
+ou-app = { version = "18.7.0", path = "../../crates/ou-app" }
 ou-cache.workspace = true
 ou-codegen.workspace = true
 ou-config.workspace = true

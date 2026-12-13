@@ -1,0 +1,48 @@
+[package]
+name = "ou-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The oneuptime binary's server roles, composed as packages/App composes the Node app: datastores, Node's middleware, and each feature set's routers on real stores"
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait.workspace = true
+axum.workspace = true
+chrono.workspace = true
+futures.workspace = true
+hex.workspace = true
+ou-auth.workspace = true
+ou-cache.workspace = true
+ou-codegen.workspace = true
+ou-config.workspace = true
+ou-crypto.workspace = true
+ou-db-ch.workspace = true
+ou-db-pg.workspace = true
+ou-frontend-host = { version = "18.7.0", path = "../ou-frontend-host" }
+ou-model-hooks = { version = "18.7.0", path = "../ou-model-hooks" }
+ou-runtime.workspace = true
+ou-security.workspace = true
+ou-wire.workspace = true
+ou-workers = { version = "18.7.0", path = "../ou-workers" }
+percent-encoding.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+sqlx.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tower.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+http-body-util.workspace = true
+ou-db-pg = { workspace = true, features = ["testing"] }
+ou-http-kit.workspace = true
+ou-jobs.workspace = true
+ou-testkit.workspace = true
+tempfile.workspace = true
+tracing-subscriber.workspace = true
+url.workspace = true

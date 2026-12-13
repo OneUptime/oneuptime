@@ -1866,6 +1866,7 @@ dependencies = [
  "axum",
  "clap",
  "http-body-util",
+ "ou-app",
  "ou-cache",
  "ou-codegen",
  "ou-config",
@@ -2037,6 +2038,46 @@ dependencies = [
  "tower",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "ou-app"
+version = "18.7.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "chrono",
+ "futures",
+ "hex",
+ "http-body-util",
+ "ou-auth",
+ "ou-cache",
+ "ou-codegen",
+ "ou-config",
+ "ou-crypto",
+ "ou-db-ch",
+ "ou-db-pg",
+ "ou-frontend-host",
+ "ou-http-kit",
+ "ou-jobs",
+ "ou-model-hooks",
+ "ou-runtime",
+ "ou-security",
+ "ou-testkit",
+ "ou-wire",
+ "ou-workers",
+ "percent-encoding",
+ "serde",
+ "serde_json",
+ "sha2",
+ "sqlx",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tower",
+ "tracing",
+ "tracing-subscriber",
+ "url",
 ]
 
 [[package]]

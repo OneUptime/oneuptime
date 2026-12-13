@@ -1,0 +1,373 @@
+//! What the ou-app tests share: the test datastores as Node's environment
+//! names them, a built image's files in a temporary folder, and requests.
+
+use std::error::Error;
+use std::path::Path;
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::http::{HeaderMap, Method, Request, StatusCode};
+use axum::Router;
+use http_body_util::BodyExt;
+use ou_app::{AppFiles, AppServer, BootPolicy, BootStep, ServerInputs};
+use ou_config::{AppConfig, EnvSource};
+use ou_runtime::RuntimeState;
+use ou_testkit::{service_url, TestPgDatabase};
+use percent_encoding::percent_decode_str;
+use tempfile::TempDir;
+use tower::ServiceExt;
+use url::Url;
+
+pub type TestResult<T = ()> = Result<T, Box<dyn Error + Send + Sync>>;
+
+/// How long a test waits for anything the app does in the background.
+pub const LIMIT: Duration = Duration::from_secs(30);
+
+/// The test datastores, as Node's environment names them.
+#[derive(Debug)]
+pub struct Services {
+    pub db: TestPgDatabase,
+    pub pairs: Vec<(String, String)>,
+}
+
+fn decoded(value: &str) -> String {
+    percent_decode_str(value).decode_utf8_lossy().to_string()
+}
+
+/// `DATABASE_*` for the database at `url`.
+pub fn postgres_pairs(url: &str) -> TestResult<Vec<(String, String)>> {
+    let url = Url::parse(url)?;
+    Ok(vec![
+        (
+            "DATABASE_HOST".into(),
+            url.host_str().unwrap_or_default().to_string(),
+        ),
+        (
+            "DATABASE_PORT".into(),
+            url.port().unwrap_or(5432).to_string(),
+        ),
+        ("DATABASE_USERNAME".into(), decoded(url.username())),
+        (
+            "DATABASE_PASSWORD".into(),
+            decoded(url.password().unwrap_or_default()),
+        ),
+        (
+            "DATABASE_NAME".into(),
+            url.path().trim_start_matches('/').to_string(),
+        ),
+    ])
+}
+
+/// `VALKEY_*` for the Valkey at `url`.
+pub fn valkey_pairs(url: &str) -> TestResult<Vec<(String, String)>> {
+    let url = Url::parse(url)?;
+    let mut pairs = vec![
+        (
+            "VALKEY_HOST".into(),
+            url.host_str().unwrap_or_default().to_string(),
+        ),
+        ("VALKEY_PORT".into(), url.port().unwrap_or(6379).to_string()),
+    ];
+    if let Some(password) = url.password() {
+        pairs.push(("VALKEY_PASSWORD".into(), decoded(password)));
+    }
+    Ok(pairs)
+}
+
+/// `CLICKHOUSE_*` for the ClickHouse at `url`.
+pub fn clickhouse_pairs(url: &str) -> TestResult<Vec<(String, String)>> {
+    let url = Url::parse(url)?;
+    let mut pairs = vec![
+        (
+            "CLICKHOUSE_HOST".into(),
+            url.host_str().unwrap_or_default().to_string(),
+        ),
+        (
+            "CLICKHOUSE_PORT".into(),
+            url.port_or_known_default().unwrap_or(8123).to_string(),
+        ),
+        ("CLICKHOUSE_DATABASE".into(), "default".into()),
+        (
+            "CLICKHOUSE_IS_HOST_HTTPS".into(),
+            (url.scheme() == "https").to_string(),
+        ),
+    ];
+    if !url.username().is_empty() {
+        pairs.push(("CLICKHOUSE_USER".into(), decoded(url.username())));
+    }
+    if let Some(password) = url.password() {
+        pairs.push(("CLICKHOUSE_PASSWORD".into(), decoded(password)));
+    }
+    Ok(pairs)
+}
+
+impl Services {
+    /// A fresh database holding the baseline, and the Valkey and ClickHouse
+    /// the tests use; `None` when they are not configured (the test skips).
+    pub async fn start() -> TestResult<Option<Self>> {
+        logged();
+        let Some(db) = ou_db_pg::testing::fresh_database().await? else {
+            return Ok(None);
+        };
+        let (Some(valkey), Some(clickhouse)) = (
+            service_url("OU_TEST_VALKEY_URL")?,
+            service_url("OU_TEST_CLICKHOUSE_URL")?,
+        ) else {
+            return Ok(None);
+        };
+        let mut pairs = postgres_pairs(db.url())?;
+        pairs.extend(valkey_pairs(&valkey)?);
+        pairs.extend(clickhouse_pairs(&clickhouse)?);
+        Ok(Some(Self { db, pairs }))
+    }
+
+    /// The services' environment, with `extra` over it.
+    pub fn env(&self, extra: &[(&str, &str)]) -> EnvSource {
+        let mut pairs = self.pairs.clone();
+        for (name, value) in extra {
+            pairs.retain(|(known, _)| known != name);
+            pairs.push(((*name).to_string(), (*value).to_string()));
+        }
+        EnvSource::from_pairs(pairs)
+    }
+}
+
+/// Writes `contents` at `root/relative`, making its folders.
+pub fn write(root: &Path, relative: &str, contents: impl AsRef<[u8]>) -> TestResult {
+    let path = root.join(relative);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, contents)?;
+    Ok(())
+}
+
+/// The placeholder the rendered pages hold for the environment.
+pub const PLACEHOLDER: &str = "/*__ONEUPTIME_FRONTEND_ENVIRONMENT__*/";
+
+/// A page with the placeholder, named `name`.
+pub fn page(name: &str) -> String {
+    format!("<html><head><title>{name}</title><script>{PLACEHOLDER}</script></head><body></body></html>")
+}
+
+/// An image's files: every frontend's pages and a bundle, the Dashboard's
+/// PWA files, the docs, the API reference and the vendor assets.
+pub fn image() -> TestResult<TempDir> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    for folder in [
+        "Accounts",
+        "Dashboard",
+        "AdminDashboard",
+        "StatusPage",
+        "PublicDashboard",
+    ] {
+        let views = format!("app/FeatureSet/{folder}/views");
+        write(root, &format!("{views}/index.html"), page(folder))?;
+        write(
+            root,
+            &format!("{views}/index.gtm.html"),
+            page(&format!("{folder} gtm")),
+        )?;
+        let public = format!("app/FeatureSet/{folder}/public");
+        write(
+            root,
+            &format!("{public}/dist/Index-ABCD1234.js"),
+            "console.log(1);",
+        )?;
+    }
+    let status = "app/FeatureSet/StatusPage/views";
+    write(
+        root,
+        &format!("{status}/index.noindex.html"),
+        page("StatusPage noindex"),
+    )?;
+    let dashboard = "app/FeatureSet/Dashboard/public";
+    write(root, &format!("{dashboard}/manifest.json"), "{}")?;
+    write(root, &format!("{dashboard}/sw.js"), "self;")?;
+    let docs = "app/FeatureSet/Docs";
+    write(
+        root,
+        &format!("{docs}/nav.json"),
+        r#"[{"section":"Start","title":"Start","links":[{"title":"Intro","url":"/docs/introduction/getting-started","isGuide":false}]}]"#,
+    )?;
+    write(
+        root,
+        &format!("{docs}/Content/en/introduction/getting-started.md"),
+        "# Getting started\n",
+    )?;
+    write(
+        root,
+        "app/FeatureSet/APIReference/Static/style.css",
+        "body{}",
+    )?;
+    let vendor = "Common/Server/Static/Vendor";
+    write(
+        root,
+        &format!("{vendor}/fonts/inter/inter-latin.0123456789.woff2"),
+        "font",
+    )?;
+    write(root, &format!("{vendor}/highlight/highlight.min.js"), "hl")?;
+    write(root, "Common/Server/Static/Brand/logo.svg", "<svg/>")?;
+    write(
+        root,
+        "Common/build/mermaid-browser/mermaid.esm.min.mjs",
+        "m",
+    )?;
+    write(
+        root,
+        "Common/build/mermaid-browser/chunks/flow-ABC.mjs",
+        "c",
+    )?;
+    Ok(dir)
+}
+
+/// The configuration `env` gives.
+pub fn config(env: &EnvSource) -> TestResult<AppConfig> {
+    Ok(AppConfig::from_env(env, None, None)?)
+}
+
+/// Composes the app on `env`, with `files`, after `steps`, retried quickly.
+/// Takes every log event, at every level, and writes it nowhere: tracing
+/// builds an event's fields only for a subscriber that wants it, so without
+/// one the code that names them never runs.
+pub fn logged() {
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .with_writer(std::io::sink)
+        .finish();
+    // Set once for each test process; a second test in one process keeps it.
+    let _ = tracing::subscriber::set_global_default(subscriber);
+}
+
+pub async fn compose(env: &EnvSource, files: &Path, steps: Vec<BootStep>) -> TestResult<AppServer> {
+    logged();
+    let config = config(env)?;
+    // The binary opens the runtime's gate once it listens.
+    let runtime = RuntimeState::new("app", "OneUptime", "1.0.0", "abc");
+    runtime.gate().open();
+    let server = ou_app::compose(ServerInputs {
+        config: &config,
+        env,
+        env_names: Vec::new(),
+        runtime,
+        files: AppFiles {
+            root: files.to_path_buf(),
+        },
+        boot_steps: steps,
+        boot_policy: BootPolicy {
+            first_retry: Duration::from_millis(10),
+            longest_retry: Duration::from_millis(20),
+        },
+        datastore_wait: Duration::from_secs(5),
+        health_interval: Duration::from_millis(50),
+    })
+    .await?;
+    Ok(server)
+}
+
+/// An answer: its status, headers and body.
+#[derive(Debug)]
+pub struct Answer {
+    pub status: StatusCode,
+    pub headers: HeaderMap,
+    pub body: String,
+}
+
+impl Answer {
+    pub fn header(&self, name: &str) -> &str {
+        self.headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+    }
+
+    pub fn json(&self) -> TestResult<serde_json::Value> {
+        Ok(serde_json::from_str(&self.body)?)
+    }
+}
+
+/// Sends `request` to `router`.
+pub async fn send(router: &Router, request: Request<Body>) -> TestResult<Answer> {
+    let response = tokio::time::timeout(LIMIT, router.clone().oneshot(request)).await??;
+    let status = response.status();
+    let headers = response.headers().clone();
+    let bytes = tokio::time::timeout(LIMIT, response.into_body().collect()).await??;
+    Ok(Answer {
+        status,
+        headers,
+        body: String::from_utf8_lossy(&bytes.to_bytes()).to_string(),
+    })
+}
+
+/// A request without a body.
+pub fn request(method: Method, uri: &str, headers: &[(&str, &str)]) -> TestResult<Request<Body>> {
+    let mut builder = Request::builder().method(method).uri(uri);
+    for (name, value) in headers {
+        builder = builder.header(*name, *value);
+    }
+    Ok(builder.body(Body::empty())?)
+}
+
+/// `GET uri` with `headers`.
+pub async fn get(router: &Router, uri: &str, headers: &[(&str, &str)]) -> TestResult<Answer> {
+    send(router, request(Method::GET, uri, headers)?).await
+}
+
+/// `POST uri` with a JSON `body` and `headers`.
+pub async fn post_json(
+    router: &Router,
+    uri: &str,
+    body: &serde_json::Value,
+    headers: &[(&str, &str)],
+) -> TestResult<Answer> {
+    let mut builder = Request::builder()
+        .method(Method::POST)
+        .uri(uri)
+        .header("content-type", "application/json");
+    for (name, value) in headers {
+        builder = builder.header(*name, *value);
+    }
+    send(router, builder.body(Body::from(body.to_string()))?).await
+}
+
+/// Waits until the boot has mounted the routes.
+pub async fn mounted(server: &AppServer) -> TestResult<std::sync::Arc<ou_app::FeatureMounts>> {
+    server
+        .routes
+        .mounted_within(LIMIT)
+        .await
+        .ok_or_else(|| "the boot did not mount the routes in time".into())
+}
+
+/// A port on this machine nothing listens on: bound, then let go.
+pub fn closed_port() -> TestResult<u16> {
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+    Ok(listener.local_addr()?.port())
+}
+
+/// A pool whose database cannot be reached: every query fails at once.
+pub fn unreachable_pool() -> TestResult<sqlx::PgPool> {
+    let options = sqlx::postgres::PgConnectOptions::new()
+        .host("127.0.0.1")
+        .port(closed_port()?)
+        .username("nobody")
+        .database("nothing");
+    Ok(sqlx::postgres::PgPoolOptions::new()
+        .acquire_timeout(Duration::from_secs(2))
+        .connect_lazy_with(options))
+}
+
+/// Runs `statement` on `pool` with foreign keys not checked, as a restore
+/// does: the rows a test needs, without the projects they would belong to.
+pub async fn insert_unchecked(pool: &sqlx::PgPool, statement: &str) -> TestResult {
+    let mut connection = pool.acquire().await?;
+    sqlx::query("SET session_replication_role = replica")
+        .execute(&mut *connection)
+        .await?;
+    sqlx::query(statement).execute(&mut *connection).await?;
+    sqlx::query("SET session_replication_role = DEFAULT")
+        .execute(&mut *connection)
+        .await?;
+    Ok(())
+}
