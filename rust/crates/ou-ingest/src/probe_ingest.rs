@@ -7,7 +7,7 @@ use crate::auth::{JobEnqueuer, MemoryJobEnqueuer, REDACTED};
 use crate::secondary::{parse_syslog_message, syslog_to_log_row, LARGE_BODY_LIMIT};
 use crate::wire::{
     ct_eq_bytes, decode_http_body, header_str, json_error, json_error_with_retry_after,
-    parse_multipart_form, sha256_hex, write_ch_rows, wrong_key_client, WireCodecError,
+    parse_multipart_form, sha256_hex, write_ch_rows, wrong_key_client, ClientPeer, WireCodecError,
 };
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, State};
@@ -24,6 +24,7 @@ use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
@@ -507,6 +508,7 @@ impl ProbeIngestState {
     fn verify_credentials(
         &self,
         headers: &HeaderMap,
+        peer: Option<IpAddr>,
         probe_id: Option<&str>,
         probe_key: Option<&str>,
     ) -> Result<ProbeRecord, Response> {
@@ -520,7 +522,7 @@ impl ProbeIngestState {
         }
 
         let probe_id_norm = id_raw.to_ascii_lowercase();
-        let bucket = wrong_key_client(headers, &self.client_ip)
+        let bucket = wrong_key_client(headers, peer, &self.client_ip)
             .map(|client| format!("probe:{client}:{probe_id_norm}"));
 
         if let Some(retry_after) = bucket
@@ -569,11 +571,12 @@ impl ProbeIngestState {
     fn authorize_json_request(
         &self,
         headers: &HeaderMap,
+        peer: Option<IpAddr>,
         body: &Bytes,
     ) -> Result<(ProbeRecord, Value), Response> {
         // Mode 2: Check headers BEFORE parsing body if headers are present
         let header_probe = if let Some((hid, hkey)) = read_probe_key_headers(headers) {
-            Some(self.verify_credentials(headers, hid.as_deref(), hkey.as_deref())?)
+            Some(self.verify_credentials(headers, peer, hid.as_deref(), hkey.as_deref())?)
         } else {
             None
         };
@@ -600,7 +603,7 @@ impl ProbeIngestState {
         // Mode 1: Body `probeId` + `probeKey`
         let bid = json_body.get("probeId").and_then(Value::as_str);
         let bkey = json_body.get("probeKey").and_then(Value::as_str);
-        let probe = self.verify_credentials(headers, bid, bkey)?;
+        let probe = self.verify_credentials(headers, peer, bid, bkey)?;
         Ok((probe, json_body))
     }
 
@@ -610,11 +613,12 @@ impl ProbeIngestState {
     fn authorize_collection_request(
         &self,
         headers: &HeaderMap,
+        peer: Option<IpAddr>,
         body: &Bytes,
     ) -> Result<(ProbeRecord, Value), Response> {
         // Mode 2: Header URI-encoded auth before touching body bytes
         let probe = if let Some((hid, hkey)) = read_probe_key_headers(headers) {
-            self.verify_credentials(headers, hid.as_deref(), hkey.as_deref())?
+            self.verify_credentials(headers, peer, hid.as_deref(), hkey.as_deref())?
         } else {
             // Mode 3: Inflate/read opening bytes and check credentials BEFORE full JSON.parse
             let decoded_head =
@@ -633,6 +637,7 @@ impl ProbeIngestState {
             })?;
             let probe = self.verify_credentials(
                 headers,
+                peer,
                 Some(&opening.probe_id),
                 Some(&opening.probe_key),
             )?;
@@ -850,6 +855,7 @@ fn handle_scheduling_work(
 
 async fn probe_register(
     State(state): State<ProbeIngestState>,
+    ClientPeer(peer): ClientPeer,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -876,8 +882,8 @@ async fn probe_register(
         );
     }
 
-    let reg_bucket =
-        wrong_key_client(&headers, &state.client_ip).map(|client| format!("probe-reg:{client}"));
+    let reg_bucket = wrong_key_client(&headers, peer, &state.client_ip)
+        .map(|client| format!("probe-reg:{client}"));
     if let Some(retry) = reg_bucket
         .as_deref()
         .and_then(|bucket| state.wrong_key_limiter.check_blocked(bucket))
@@ -974,11 +980,12 @@ async fn probe_register(
 async fn enqueue_authenticated_probe(
     state: &ProbeIngestState,
     headers: &HeaderMap,
+    peer: Option<IpAddr>,
     body: &Bytes,
     job_type: &str,
     payload_field: &str,
 ) -> Result<Response, Response> {
-    let (probe, data) = state.authorize_json_request(headers, body)?;
+    let (probe, data) = state.authorize_json_request(headers, peer, body)?;
     Ok(enqueue_or_503(
         state,
         job_type,
@@ -990,12 +997,13 @@ async fn enqueue_authenticated_probe(
 async fn scheduling_work_authenticated(
     state: &ProbeIngestState,
     headers: &HeaderMap,
+    peer: Option<IpAddr>,
     body: &Bytes,
     lane: ProbeSchedulingLane,
     retry_flag: &str,
     empty_response: Value,
 ) -> Result<Response, Response> {
-    let (_, data) = state.authorize_json_request(headers, body)?;
+    let (_, data) = state.authorize_json_request(headers, peer, body)?;
     Ok(handle_scheduling_work(
         state,
         lane,
@@ -1007,10 +1015,11 @@ async fn scheduling_work_authenticated(
 
 async fn probe_alive(
     State(state): State<ProbeIngestState>,
+    ClientPeer(peer): ClientPeer,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
-    let (probe, _) = state.authorize_json_request(&headers, &body)?;
+    let (probe, _) = state.authorize_json_request(&headers, peer, &body)?;
     Ok((
         StatusCode::OK,
         Json(json!({ "status": "ok", "probeId": probe.id })),
@@ -1020,10 +1029,11 @@ async fn probe_alive(
 
 async fn probe_pending_work(
     State(state): State<ProbeIngestState>,
+    ClientPeer(peer): ClientPeer,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
-    let (probe, _) = state.authorize_json_request(&headers, &body)?;
+    let (probe, _) = state.authorize_json_request(&headers, peer, &body)?;
     Ok((
         StatusCode::OK,
         Json(json!({ "probeId": probe.id, "pendingWork": {} })),
@@ -1033,10 +1043,11 @@ async fn probe_pending_work(
 
 async fn probe_status_report_offline(
     State(state): State<ProbeIngestState>,
+    ClientPeer(peer): ClientPeer,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
-    let (probe, data) = state.authorize_json_request(&headers, &body)?;
+    let (probe, data) = state.authorize_json_request(&headers, peer, &body)?;
     if data.get("statusReport").is_none() {
         return Err(json_error(
             StatusCode::BAD_REQUEST,
@@ -1053,10 +1064,11 @@ async fn probe_status_report_offline(
 
 async fn probe_response_ingest(
     State(state): State<ProbeIngestState>,
+    ClientPeer(peer): ClientPeer,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
-    let (probe, data) = state.authorize_json_request(&headers, &body)?;
+    let (probe, data) = state.authorize_json_request(&headers, peer, &body)?;
     if data.get("probeMonitorResponse").is_none() {
         return Err(json_error(
             StatusCode::BAD_REQUEST,
@@ -1073,10 +1085,11 @@ async fn probe_response_ingest(
 
 async fn probe_response_ingest_batch(
     State(state): State<ProbeIngestState>,
+    ClientPeer(peer): ClientPeer,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
-    let (probe, data) = state.authorize_json_request(&headers, &body)?;
+    let (probe, data) = state.authorize_json_request(&headers, peer, &body)?;
     let Some(items) = data.get("probeMonitorResponses").and_then(Value::as_array) else {
         return Err(json_error(
             StatusCode::BAD_REQUEST,
@@ -1103,10 +1116,11 @@ async fn probe_response_ingest_batch(
 
 async fn probe_snmp_trap(
     State(state): State<ProbeIngestState>,
+    ClientPeer(peer): ClientPeer,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
-    let (probe, data) = state.authorize_json_request(&headers, &body)?;
+    let (probe, data) = state.authorize_json_request(&headers, peer, &body)?;
     if data.get("snmpTrap").is_none() {
         return Err(json_error(
             StatusCode::BAD_REQUEST,
@@ -1123,10 +1137,11 @@ async fn probe_snmp_trap(
 
 async fn probe_snmp_trap_batch(
     State(state): State<ProbeIngestState>,
+    ClientPeer(peer): ClientPeer,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
-    let (probe, data) = state.authorize_json_request(&headers, &body)?;
+    let (probe, data) = state.authorize_json_request(&headers, peer, &body)?;
     let Some(items) = data.get("snmpTraps").and_then(Value::as_array) else {
         return Err(json_error(
             StatusCode::BAD_REQUEST,
@@ -1154,10 +1169,11 @@ async fn probe_snmp_trap_batch(
 async fn probe_monitor_test_ingest(
     State(state): State<ProbeIngestState>,
     Path(test_id): Path<String>,
+    ClientPeer(peer): ClientPeer,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
-    let (probe, data) = state.authorize_json_request(&headers, &body)?;
+    let (probe, data) = state.authorize_json_request(&headers, peer, &body)?;
     if test_id.trim().is_empty() {
         return Err(json_error(StatusCode::BAD_REQUEST, "testId is required."));
     }
@@ -1175,10 +1191,11 @@ async fn probe_monitor_test_ingest(
 /// queue cannot tell it.
 async fn probe_metrics_queue_size(
     State(state): State<ProbeIngestState>,
+    ClientPeer(peer): ClientPeer,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
-    let _ = state.authorize_json_request(&headers, &body)?;
+    let _ = state.authorize_json_request(&headers, peer, &body)?;
     match state.job_enqueuer.backlog_size().await {
         Ok(size) => Ok((StatusCode::OK, Json(json!({ "queueSize": size }))).into_response()),
         Err(_) => Err(queue_unavailable_503()),
@@ -1187,21 +1204,24 @@ async fn probe_metrics_queue_size(
 
 async fn monitor_pending_count(
     State(state): State<ProbeIngestState>,
+    ClientPeer(peer): ClientPeer,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
-    let _ = state.authorize_json_request(&headers, &body)?;
+    let _ = state.authorize_json_request(&headers, peer, &body)?;
     Ok((StatusCode::OK, Json(json!({ "count": 0 }))).into_response())
 }
 
 async fn monitor_list(
     State(state): State<ProbeIngestState>,
+    ClientPeer(peer): ClientPeer,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
     scheduling_work_authenticated(
         &state,
         &headers,
+        peer,
         &body,
         ProbeSchedulingLane::MonitorList,
         "RetryWhenBusy",
@@ -1212,12 +1232,14 @@ async fn monitor_list(
 
 async fn monitor_test_list(
     State(state): State<ProbeIngestState>,
+    ClientPeer(peer): ClientPeer,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
     scheduling_work_authenticated(
         &state,
         &headers,
+        peer,
         &body,
         ProbeSchedulingLane::MonitorTest,
         "RetryWhenBusy",
@@ -1228,12 +1250,14 @@ async fn monitor_test_list(
 
 async fn network_device_list(
     State(state): State<ProbeIngestState>,
+    ClientPeer(peer): ClientPeer,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
     scheduling_work_authenticated(
         &state,
         &headers,
+        peer,
         &body,
         ProbeSchedulingLane::Work,
         "RetryWhenBusy",
@@ -1244,12 +1268,14 @@ async fn network_device_list(
 
 async fn network_device_ingest(
     State(state): State<ProbeIngestState>,
+    ClientPeer(peer): ClientPeer,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
     enqueue_authenticated_probe(
         &state,
         &headers,
+        peer,
         &body,
         "probe-network-device-poll",
         "payload",
@@ -1259,10 +1285,11 @@ async fn network_device_ingest(
 
 async fn network_device_ingest_batch(
     State(state): State<ProbeIngestState>,
+    ClientPeer(peer): ClientPeer,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
-    let (probe, data) = state.authorize_json_request(&headers, &body)?;
+    let (probe, data) = state.authorize_json_request(&headers, peer, &body)?;
     let items = data
         .get("responses")
         .and_then(Value::as_array)
@@ -1284,12 +1311,14 @@ async fn network_device_ingest_batch(
 
 async fn network_device_diagnostic_list(
     State(state): State<ProbeIngestState>,
+    ClientPeer(peer): ClientPeer,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
     scheduling_work_authenticated(
         &state,
         &headers,
+        peer,
         &body,
         ProbeSchedulingLane::Work,
         "RetryAllWorkWhenBusy",
@@ -1300,12 +1329,14 @@ async fn network_device_diagnostic_list(
 
 async fn network_device_diagnostic_ingest(
     State(state): State<ProbeIngestState>,
+    ClientPeer(peer): ClientPeer,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
     enqueue_authenticated_probe(
         &state,
         &headers,
+        peer,
         &body,
         "probe-network-device-diagnostic",
         "payload",
@@ -1315,12 +1346,14 @@ async fn network_device_diagnostic_ingest(
 
 async fn discovery_scan_list(
     State(state): State<ProbeIngestState>,
+    ClientPeer(peer): ClientPeer,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
     scheduling_work_authenticated(
         &state,
         &headers,
+        peer,
         &body,
         ProbeSchedulingLane::Work,
         "RetryAllWorkWhenBusy",
@@ -1331,20 +1364,31 @@ async fn discovery_scan_list(
 
 async fn discovery_scan_result(
     State(state): State<ProbeIngestState>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Result<Response, Response> {
-    enqueue_authenticated_probe(&state, &headers, &body, "probe-discovery-scan", "payload").await
-}
-
-async fn packet_capture_capability(
-    State(state): State<ProbeIngestState>,
+    ClientPeer(peer): ClientPeer,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
     enqueue_authenticated_probe(
         &state,
         &headers,
+        peer,
+        &body,
+        "probe-discovery-scan",
+        "payload",
+    )
+    .await
+}
+
+async fn packet_capture_capability(
+    State(state): State<ProbeIngestState>,
+    ClientPeer(peer): ClientPeer,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, Response> {
+    enqueue_authenticated_probe(
+        &state,
+        &headers,
+        peer,
         &body,
         "probe-packet-capture-capability",
         "payload",
@@ -1354,12 +1398,14 @@ async fn packet_capture_capability(
 
 async fn packet_capture_list(
     State(state): State<ProbeIngestState>,
+    ClientPeer(peer): ClientPeer,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
     scheduling_work_authenticated(
         &state,
         &headers,
+        peer,
         &body,
         ProbeSchedulingLane::Work,
         "RetryAllWorkWhenBusy",
@@ -1370,18 +1416,28 @@ async fn packet_capture_list(
 
 async fn packet_capture_ingest(
     State(state): State<ProbeIngestState>,
+    ClientPeer(peer): ClientPeer,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
-    enqueue_authenticated_probe(&state, &headers, &body, "probe-packet-capture", "payload").await
+    enqueue_authenticated_probe(
+        &state,
+        &headers,
+        peer,
+        &body,
+        "probe-packet-capture",
+        "payload",
+    )
+    .await
 }
 
 async fn snmp_trap_receiver(
     State(state): State<ProbeIngestState>,
+    ClientPeer(peer): ClientPeer,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
-    let (probe, _) = state.authorize_json_request(&headers, &body)?;
+    let (probe, _) = state.authorize_json_request(&headers, peer, &body)?;
     Ok((
         StatusCode::OK,
         Json(json!({ "probeId": probe.id, "receivers": [] })),
@@ -1391,10 +1447,11 @@ async fn snmp_trap_receiver(
 
 async fn probe_network_flow(
     State(state): State<ProbeIngestState>,
+    ClientPeer(peer): ClientPeer,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
-    let (probe, data) = state.authorize_json_request(&headers, &body)?;
+    let (probe, data) = state.authorize_json_request(&headers, peer, &body)?;
     let Some(records) = data.get("flowRecords").and_then(Value::as_array) else {
         return Err(json_error(
             StatusCode::BAD_REQUEST,
@@ -1498,10 +1555,11 @@ pub const UNREADABLE_SYSLOG_BATCH_MESSAGE: &str = "This probe sent syslog messag
 /// one that holds none, as Node skips a malformed message.
 async fn probe_syslog(
     State(state): State<ProbeIngestState>,
+    ClientPeer(peer): ClientPeer,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
-    let (probe, data) = state.authorize_json_request(&headers, &body)?;
+    let (probe, data) = state.authorize_json_request(&headers, peer, &body)?;
     let messages = data.get("syslogMessages").and_then(Value::as_array);
     let Some(messages) = messages.filter(|m| !m.is_empty()) else {
         return Err(json_error(
@@ -1536,12 +1594,14 @@ async fn probe_syslog(
 
 async fn collection_work(
     State(state): State<ProbeIngestState>,
+    ClientPeer(peer): ClientPeer,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
     scheduling_work_authenticated(
         &state,
         &headers,
+        peer,
         &body,
         ProbeSchedulingLane::Work,
         "RetryAllWorkWhenBusy",
@@ -1554,9 +1614,10 @@ async fn collection_ingest_for(
     state: ProbeIngestState,
     kind: &str,
     headers: HeaderMap,
+    peer: Option<IpAddr>,
     body: Bytes,
 ) -> Result<Response, Response> {
-    let (probe, data) = state.authorize_collection_request(&headers, &body)?;
+    let (probe, data) = state.authorize_collection_request(&headers, peer, &body)?;
     Ok(enqueue_or_503(
         &state,
         &format!("probe-{kind}-collection"),
@@ -1569,9 +1630,10 @@ async fn collection_test_for(
     state: ProbeIngestState,
     kind: &str,
     headers: HeaderMap,
+    peer: Option<IpAddr>,
     body: Bytes,
 ) -> Result<Response, Response> {
-    let (probe, data) = state.authorize_json_request(&headers, &body)?;
+    let (probe, data) = state.authorize_json_request(&headers, peer, &body)?;
     Ok(enqueue_or_503(
         &state,
         &format!("probe-{kind}-test"),
@@ -1582,123 +1644,156 @@ async fn collection_test_for(
 
 async fn host_collection_ingest(
     State(s): State<ProbeIngestState>,
+    ClientPeer(p): ClientPeer,
     h: HeaderMap,
     b: Bytes,
 ) -> Result<Response, Response> {
-    collection_ingest_for(s, "host", h, b).await
+    collection_ingest_for(s, "host", h, p, b).await
 }
 async fn host_collection_test(
     State(s): State<ProbeIngestState>,
+    ClientPeer(p): ClientPeer,
     h: HeaderMap,
     b: Bytes,
 ) -> Result<Response, Response> {
-    collection_test_for(s, "host", h, b).await
+    collection_test_for(s, "host", h, p, b).await
 }
 async fn vmware_collection_ingest(
     State(s): State<ProbeIngestState>,
+    ClientPeer(p): ClientPeer,
     h: HeaderMap,
     b: Bytes,
 ) -> Result<Response, Response> {
-    collection_ingest_for(s, "vmware", h, b).await
+    collection_ingest_for(s, "vmware", h, p, b).await
 }
 async fn vmware_collection_test(
     State(s): State<ProbeIngestState>,
+    ClientPeer(p): ClientPeer,
     h: HeaderMap,
     b: Bytes,
 ) -> Result<Response, Response> {
-    collection_test_for(s, "vmware", h, b).await
+    collection_test_for(s, "vmware", h, p, b).await
 }
 async fn xcpng_collection_ingest(
     State(s): State<ProbeIngestState>,
+    ClientPeer(p): ClientPeer,
     h: HeaderMap,
     b: Bytes,
 ) -> Result<Response, Response> {
-    collection_ingest_for(s, "xcp-ng", h, b).await
+    collection_ingest_for(s, "xcp-ng", h, p, b).await
 }
 async fn xcpng_collection_test(
     State(s): State<ProbeIngestState>,
+    ClientPeer(p): ClientPeer,
     h: HeaderMap,
     b: Bytes,
 ) -> Result<Response, Response> {
-    collection_test_for(s, "xcp-ng", h, b).await
+    collection_test_for(s, "xcp-ng", h, p, b).await
 }
 async fn storage_array_collection_ingest(
     State(s): State<ProbeIngestState>,
+    ClientPeer(p): ClientPeer,
     h: HeaderMap,
     b: Bytes,
 ) -> Result<Response, Response> {
-    collection_ingest_for(s, "storage-array", h, b).await
+    collection_ingest_for(s, "storage-array", h, p, b).await
 }
 async fn storage_array_collection_test(
     State(s): State<ProbeIngestState>,
+    ClientPeer(p): ClientPeer,
     h: HeaderMap,
     b: Bytes,
 ) -> Result<Response, Response> {
-    collection_test_for(s, "storage-array", h, b).await
+    collection_test_for(s, "storage-array", h, p, b).await
 }
 async fn openstack_collection_ingest(
     State(s): State<ProbeIngestState>,
+    ClientPeer(p): ClientPeer,
     h: HeaderMap,
     b: Bytes,
 ) -> Result<Response, Response> {
-    collection_ingest_for(s, "openstack", h, b).await
+    collection_ingest_for(s, "openstack", h, p, b).await
 }
 async fn openstack_collection_test(
     State(s): State<ProbeIngestState>,
+    ClientPeer(p): ClientPeer,
     h: HeaderMap,
     b: Bytes,
 ) -> Result<Response, Response> {
-    collection_test_for(s, "openstack", h, b).await
+    collection_test_for(s, "openstack", h, p, b).await
 }
 
 async fn openstack_checks_work(
     State(state): State<ProbeIngestState>,
+    ClientPeer(peer): ClientPeer,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
-    collection_work(State(state), headers, body).await
+    collection_work(State(state), ClientPeer(peer), headers, body).await
 }
 
 async fn openstack_checks_report(
     State(state): State<ProbeIngestState>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Result<Response, Response> {
-    enqueue_authenticated_probe(&state, &headers, &body, "probe-openstack-checks", "report").await
-}
-
-async fn data_security_work(
-    State(state): State<ProbeIngestState>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Result<Response, Response> {
-    collection_work(State(state), headers, body).await
-}
-
-async fn data_security_result(
-    State(state): State<ProbeIngestState>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Result<Response, Response> {
-    enqueue_authenticated_probe(&state, &headers, &body, "probe-data-security", "result").await
-}
-
-async fn data_observability_work(
-    State(state): State<ProbeIngestState>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Result<Response, Response> {
-    collection_work(State(state), headers, body).await
-}
-
-async fn data_observability_result(
-    State(state): State<ProbeIngestState>,
+    ClientPeer(peer): ClientPeer,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
     enqueue_authenticated_probe(
         &state,
         &headers,
+        peer,
+        &body,
+        "probe-openstack-checks",
+        "report",
+    )
+    .await
+}
+
+async fn data_security_work(
+    State(state): State<ProbeIngestState>,
+    ClientPeer(peer): ClientPeer,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, Response> {
+    collection_work(State(state), ClientPeer(peer), headers, body).await
+}
+
+async fn data_security_result(
+    State(state): State<ProbeIngestState>,
+    ClientPeer(peer): ClientPeer,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, Response> {
+    enqueue_authenticated_probe(
+        &state,
+        &headers,
+        peer,
+        &body,
+        "probe-data-security",
+        "result",
+    )
+    .await
+}
+
+async fn data_observability_work(
+    State(state): State<ProbeIngestState>,
+    ClientPeer(peer): ClientPeer,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, Response> {
+    collection_work(State(state), ClientPeer(peer), headers, body).await
+}
+
+async fn data_observability_result(
+    State(state): State<ProbeIngestState>,
+    ClientPeer(peer): ClientPeer,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, Response> {
+    enqueue_authenticated_probe(
+        &state,
+        &headers,
+        peer,
         &body,
         "probe-data-observability",
         "result",
