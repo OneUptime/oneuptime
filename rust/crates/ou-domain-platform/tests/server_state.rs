@@ -283,7 +283,7 @@ async fn the_routes_mount_on_postgres_and_valkey_as_a_server_mounts_them() -> Te
         (keyed.status, keyed.json()?),
         (
             StatusCode::BAD_REQUEST,
-            json!({ "message": "Invalid API Key" })
+            json!({ "error": "Invalid API Key" })
         )
     );
     assert_eq!(

@@ -10,6 +10,9 @@ use crate::state::{
     BlocklistFeedEntry, DataSourceQueryRequest, PlatformDomainState, PlaybookRunStatus,
     PlaybookStepTarget, SecurityBlocklistFeedRecord, SecurityPlaybookRunRecord,
 };
+use crate::unserved::{
+    refusing, refusing_actions, Check, Envelope, Holding, Model, Permissions, Unserved,
+};
 use crate::{
     assert_authenticated_project_member, assert_authenticated_project_principal, assert_can_write,
     assert_table_permission, caller_reads_in_project, ip_allowlist_allows, PlatformError,
@@ -18,7 +21,7 @@ use crate::{
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{any, get, post};
+use axum::routing::{any, get, post, MethodFilter};
 use axum::{Json, Router};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
@@ -330,36 +333,39 @@ pub fn validate_narrowing_series_labels(
 pub fn routes() -> Router<Arc<PlatformDomainState>> {
     Router::new()
         // -- DetectionRuleAPI --
-        .route("/detection-rule/{action}", post(detection_rule_action))
+        .route(
+            "/detection-rule/{action}",
+            refusing_actions(MethodFilter::POST, &DETECTION_RULE_ACTIONS),
+        )
         // -- SecurityCaseAPI --
         .route("/security-case/overview", post(security_case_overview))
         .route(
             "/security-case/entity-activity",
-            post(security_case_generic_post),
+            refusing(MethodFilter::POST, &READING_SECURITY_EVENTS),
         )
         .route(
             "/security-case/connections",
-            post(security_case_generic_post),
+            refusing(MethodFilter::POST, &READING_SECURITY_EVENTS),
         )
         .route(
             "/security-case/connections/telemetry",
-            post(security_case_generic_post),
+            refusing(MethodFilter::POST, &READING_SECURITY_EVENTS),
         )
         .route(
             "/security-case/resource-security",
-            post(security_case_generic_post),
+            refusing(MethodFilter::POST, &READING_SECURITY_EVENTS),
         )
         .route(
             "/security-case/resource-security-scope",
-            post(security_case_generic_post),
+            refusing(MethodFilter::POST, &READING_SECURITY_EVENTS),
         )
         .route(
             "/security-case/incident-security",
-            post(security_case_generic_post),
+            refusing(MethodFilter::POST, &INCIDENT_SECURITY),
         )
         .route(
             "/security-case/setup/{action}",
-            post(security_case_setup_action),
+            refusing_actions(MethodFilter::POST, &SECURITY_SETUP_ACTIONS),
         )
         .route(
             "/security-case/{caseId}/declare-incident",
@@ -404,16 +410,16 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         // DataSecurity exposure assessment mounted under /security-case/{caseId} (matching param name!)
         .route(
             "/security-case/{caseId}/exposure-assessment",
-            post(data_security_exposure_assessment),
+            refusing(MethodFilter::POST, &EXPOSURE_ASSESSMENT),
         )
         .route(
             "/security-case/{caseId}/exposure-assessment/{action}",
-            post(data_security_exposure_assessment_action),
+            refusing_actions(MethodFilter::POST, &EXPOSURE_ASSESSMENT_ACTIONS),
         )
         // -- SecurityCaseContextAPI --
         .route(
             "/security-case-context/{action}",
-            post(security_case_context_action),
+            refusing_actions(MethodFilter::POST, &SECURITY_CASE_CONTEXT_ACTIONS),
         )
         // -- SecurityCaseEvidenceAPI --
         .route(
@@ -452,74 +458,77 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         // -- SecurityWatchlistAPI --
         .route(
             "/security-watchlist/{action}",
-            post(security_watchlist_action),
+            refusing_actions(MethodFilter::POST, &SECURITY_WATCHLIST_ACTIONS),
         )
         // -- SecurityAttackCampaignAPI --
         .route(
             "/security-event/attack-campaigns",
-            post(security_attack_campaigns_list),
+            refusing(MethodFilter::POST, &ATTACK_CAMPAIGNS),
         )
         .route(
             "/security-event/attack-campaigns/{action}",
-            post(security_attack_campaigns_action),
+            refusing_actions(MethodFilter::POST, &ATTACK_CAMPAIGN_ACTIONS),
         )
         // -- Security Block / Policy / Connections --
         .route(
             "/security-automatic-response-policy/overview",
-            post(security_generic_authed_post),
+            refusing(MethodFilter::POST, &AUTOMATIC_RESPONSE_OVERVIEW),
         )
-        .route("/security-block/{action}", post(security_block_action))
+        .route(
+            "/security-block/{action}",
+            refusing_actions(MethodFilter::POST, &SECURITY_BLOCK_ACTIONS),
+        )
         .route(
             "/security-block-cloud-waf/candidates",
-            post(security_generic_authed_post),
+            refusing(MethodFilter::POST, &CLOUD_WAF),
         )
         .route(
             "/security-block-cloud-waf/check-access",
-            post(security_generic_authed_post),
+            refusing(MethodFilter::POST, &CLOUD_WAF),
         )
         .route(
             "/security-block-cloud-waf/{cloudWafId}/{action}",
-            post(security_cloud_waf_action),
+            refusing_actions(MethodFilter::POST, &CLOUD_WAF_ACTIONS),
         )
         .route(
             "/security-event-connection/test",
-            post(security_generic_authed_post),
+            refusing(MethodFilter::POST, &CONNECTION_DIAGNOSTICS),
         )
         .route(
             "/security-event-connection/field-choices",
-            post(security_generic_authed_post),
+            refusing(MethodFilter::POST, &CONNECTION_DIAGNOSTICS),
         )
         .route(
             "/security-event-connection/{connectionId}/run",
-            post(security_connection_id_post),
+            refusing(MethodFilter::POST, &CONNECTION_DIAGNOSTICS),
         )
         .route(
             "/security-event-connection/{connectionId}/crowdsec/lift-ban",
-            post(security_connection_id_post),
+            refusing(MethodFilter::POST, &CROWDSEC_LIFT_BAN),
         )
         .route(
             "/security-event-connection/{connectionId}/blocking/{action}",
-            post(security_connection_blocking_action),
+            refusing(MethodFilter::POST, &CONNECTION_BLOCKING),
         )
         .route(
             "/security-event-destination/test",
-            post(security_generic_authed_post),
+            refusing(MethodFilter::POST, &DESTINATION_TEST),
         )
         .route(
             "/security-protected-entity/automatic",
-            post(security_generic_authed_post),
+            refusing(MethodFilter::POST, &AUTOMATIC_PROTECTIONS),
         )
         .route(
             "/security-trusted-proxies/automatic",
-            post(security_generic_authed_post),
+            refusing(MethodFilter::POST, &AUTOMATIC_TRUSTED_PROXIES),
         )
         .route(
             "/security-log-lines/check",
-            post(security_generic_authed_post),
+            refusing(MethodFilter::POST, &LOG_LINE_CHECK),
         )
         .route(
             "/security-user-erasure-request/progress",
-            post(security_generic_authed_post),
+            refusing(MethodFilter::POST, &ERASURE_PROGRESS),
         )
         // -- SecurityBlocklistFeedAPI (unauthenticated firewall routes + secret rotation) --
         .route("/blocklist-feed", any(blocklist_feed_fallback))
@@ -535,141 +544,144 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         // -- DataObservabilityAPI --
         .route(
             "/data-observability/data-products/{id}/badge",
-            get(data_observability_badge),
+            refusing(MethodFilter::GET, &DATA_PRODUCT_BADGE),
         )
         .route(
             "/data-observability/data-products/{id}/badge/reset",
-            post(data_observability_id_post),
+            refusing(MethodFilter::POST, &DO_OPERATE),
         )
         .route(
             "/data-observability/data-products/{id}/sync",
-            post(data_observability_id_post),
+            refusing(MethodFilter::POST, &DO_OPERATE),
         )
         .route(
             "/data-observability/attention/count",
-            post(data_observability_simple_post),
+            refusing(MethodFilter::POST, &DO_READ),
         )
         .route(
             "/data-observability/stores/connect",
-            post(data_observability_simple_post),
+            refusing(MethodFilter::POST, &DO_CONNECT),
         )
         .route(
             "/data-observability/stores/suggestions",
-            post(data_observability_simple_post),
+            refusing(MethodFilter::POST, &DO_READ),
         )
         .route(
             "/data-observability/stores/of-database-server",
-            post(data_observability_simple_post),
+            refusing(MethodFilter::POST, &DO_READ),
         )
         .route(
             "/data-observability/stores/{id}/{action}",
-            post(data_observability_id_action_post),
+            refusing_actions(MethodFilter::POST, &DO_STORE_ACTIONS),
         )
         .route(
             "/data-observability/alerts/{id}/{action}",
-            post(data_observability_id_action_post),
+            refusing_actions(MethodFilter::POST, &DO_ALERT_ACTIONS),
         )
         .route(
             "/data-observability/checks/health",
-            post(data_observability_simple_post),
+            refusing(MethodFilter::POST, &DO_READ),
         )
         .route(
             "/data-observability/checks/suggest",
-            post(data_observability_simple_post),
+            refusing(MethodFilter::POST, &DO_OPERATE),
         )
         .route(
             "/data-observability/checks/apply",
-            post(data_observability_simple_post),
+            refusing(MethodFilter::POST, &DO_OPERATE_BY_KEY),
         )
         .route(
             "/data-observability/checks/{id}/{action}",
-            post(data_observability_id_action_post),
+            refusing_actions(MethodFilter::POST, &DO_CHECK_ACTIONS),
         )
         .route(
             "/data-observability/reconciliations/{id}/{action}",
-            post(data_observability_id_action_post),
+            refusing_actions(MethodFilter::POST, &DO_RECONCILIATION_ACTIONS),
         )
         .route(
             "/data-observability/bi-connections",
-            post(data_observability_simple_post),
+            refusing(MethodFilter::POST, &DO_READ),
         )
         .route(
             "/data-observability/bi-connections/{id}/{action}",
-            post(data_observability_id_action_post),
+            refusing_actions(MethodFilter::POST, &DO_BI_CONNECTION_ACTIONS),
         )
         .route(
             "/data-observability/tables/lineage/answer",
-            post(data_observability_simple_post),
+            refusing(MethodFilter::POST, &DO_READ_BY_KEY),
         )
         .route(
             "/data-observability/tables/{action}",
-            post(data_observability_action_post),
+            refusing_actions(MethodFilter::POST, &DO_TABLE_ACTIONS),
         )
         .route(
             "/data-observability/pipelines/lineage",
-            post(data_observability_simple_post),
+            refusing(MethodFilter::POST, &DO_READ_BY_KEY),
         )
         .route(
             "/data-observability/pipelines/{id}/circuit-breaker",
-            post(data_observability_id_post),
+            refusing(MethodFilter::POST, &DO_READ_BY_KEY),
         )
         .route(
             "/data-observability/lineage/{action}",
-            post(data_observability_action_post),
+            refusing_actions(MethodFilter::POST, &DO_LINEAGE_ACTIONS),
         )
         .route(
             "/data-observability/storage-paths",
-            post(data_observability_simple_post),
+            refusing(MethodFilter::POST, &DO_READ),
         )
         .route(
             "/data-observability/storage-paths/{id}",
-            post(data_observability_id_post),
+            refusing(MethodFilter::POST, &DO_CONNECT),
         )
         .route(
             "/data-observability/spend/summary",
-            post(data_observability_simple_post),
+            refusing(MethodFilter::POST, &DO_READ),
         )
         .route(
             "/data-observability/{action}",
-            post(data_observability_action_post),
+            refusing_actions(MethodFilter::POST, &DO_ACTIONS),
         )
         // -- DataSecurityAPI --
         .route(
             "/data-security/audit-evidence/{action}",
-            post(data_security_action_post),
+            refusing_actions(MethodFilter::POST, &AUDIT_EVIDENCE_ACTIONS),
         )
-        .route("/data-security/{action}", post(data_security_action_post))
+        .route(
+            "/data-security/{action}",
+            refusing_actions(MethodFilter::POST, &DATA_SECURITY_ACTIONS),
+        )
         .route(
             "/data-store/{id}/impact-assessment/{action}",
-            post(data_security_id_action_post),
+            refusing_actions(MethodFilter::POST, &IMPACT_ASSESSMENT_ACTIONS),
         )
         .route(
             "/data-store/{id}/{action}",
-            post(data_security_id_action_post),
+            refusing_actions(MethodFilter::POST, &DATA_STORE_ACTIONS),
         )
         .route(
             "/data-store-finding/{id}/{action}",
-            post(data_security_id_action_post),
+            refusing_actions(MethodFilter::POST, &DATA_STORE_FINDING_ACTIONS),
         )
         .route(
             "/data-security-issue/{id}/{action}",
-            post(data_security_id_action_post),
+            refusing_actions(MethodFilter::POST, &DATA_SECURITY_ISSUE_ACTIONS),
         )
         .route(
             "/data-security-issue-group/{id}/{action}",
-            post(data_security_id_action_post),
+            refusing_actions(MethodFilter::POST, &ISSUE_GROUP_ACTIONS),
         )
         .route(
             "/data-security-ai-proposal/{id}/{action}",
-            post(data_security_id_action_post),
+            refusing_actions(MethodFilter::POST, &AI_PROPOSAL_ACTIONS),
         )
         .route(
             "/data-security-actions/run",
-            post(security_generic_authed_post),
+            refusing(MethodFilter::POST, &DATA_SECURITY_ACTION_RUN),
         )
         .route(
             "/data-security-custom-data-type/draft-with-ai",
-            post(security_generic_authed_post),
+            refusing(MethodFilter::POST, &DESCRIBE_DATA_TYPE),
         )
         // -- DataSourceAPI --
         .route("/data-source/test", post(data_source_test))
@@ -679,27 +691,6 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
 // ============================================================================
 // SecurityCase, DetectionRule, Watchlist, Campaign & Context Handlers
 // ============================================================================
-
-async fn detection_rule_action(
-    headers: RequestHeaders,
-    Path(action): Path<String>,
-    body: Option<Json<Value>>,
-) -> Result<Json<Value>, PlatformError> {
-    let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
-    match action.as_str() {
-        "draft-with-ai" | "retrohunt" | "late-arrivals" | "uncounted" | "retention" => {
-            Ok(Json(json!({
-                "ok": true,
-                "projectId": project_id,
-                "action": action,
-                "input": body.map(|b| b.0).unwrap_or(Value::Null),
-            })))
-        }
-        _ => Err(PlatformError::NotFound(
-            "Detection rule route not found.".to_string(),
-        )),
-    }
-}
 
 async fn security_case_overview(
     State(state): State<Arc<PlatformDomainState>>,
@@ -712,35 +703,6 @@ async fn security_case_overview(
         "totalCases": cases.len(),
         "cases": cases,
     })))
-}
-
-async fn security_case_generic_post(
-    headers: RequestHeaders,
-    body: Option<Json<Value>>,
-) -> Result<Json<Value>, PlatformError> {
-    let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
-    Ok(Json(json!({
-        "ok": true,
-        "projectId": project_id,
-        "payload": body.map(|b| b.0).unwrap_or(Value::Null),
-    })))
-}
-
-async fn security_case_setup_action(
-    headers: RequestHeaders,
-    Path(action): Path<String>,
-) -> Result<Json<Value>, PlatformError> {
-    let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
-    match action.as_str() {
-        "status" | "turn-on-recommended" | "test" => Ok(Json(json!({
-            "ok": true,
-            "projectId": project_id,
-            "setupAction": action,
-        }))),
-        _ => Err(PlatformError::NotFound(
-            "Security setup route not found.".to_string(),
-        )),
-    }
 }
 
 async fn security_case_declare_incident(
@@ -917,23 +879,6 @@ async fn decide_ai_response_action(
         "actionId": action_id,
         "decision": decision,
     })))
-}
-
-async fn security_case_context_action(
-    headers: RequestHeaders,
-    Path(action): Path<String>,
-) -> Result<Json<Value>, PlatformError> {
-    let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
-    match action.as_str() {
-        "story" | "impact" | "matches" => Ok(Json(json!({
-            "projectId": project_id,
-            "context": action,
-            "items": [],
-        }))),
-        _ => Err(PlatformError::NotFound(
-            "Security case context route not found.".to_string(),
-        )),
-    }
 }
 
 async fn security_case_evidence_file(
@@ -1400,119 +1345,6 @@ async fn start_one_step_block(
     })))
 }
 
-async fn security_watchlist_action(
-    headers: RequestHeaders,
-    Path(action): Path<String>,
-) -> Result<Json<Value>, PlatformError> {
-    let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
-    match action.as_str() {
-        "import" | "readers" | "read-now" => Ok(Json(json!({
-            "ok": true,
-            "projectId": project_id,
-            "action": action,
-        }))),
-        _ => Err(PlatformError::NotFound(
-            "Watchlist route not found.".to_string(),
-        )),
-    }
-}
-
-async fn security_attack_campaigns_list(
-    headers: RequestHeaders,
-) -> Result<Json<Value>, PlatformError> {
-    let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
-    Ok(Json(json!({ "projectId": project_id, "campaigns": [] })))
-}
-
-async fn security_attack_campaigns_action(
-    headers: RequestHeaders,
-    Path(action): Path<String>,
-) -> Result<Json<Value>, PlatformError> {
-    let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
-    match action.as_str() {
-        "block-check" | "block" | "network-check" | "network-challenge" | "of-case-address" => {
-            Ok(Json(json!({
-                "ok": true,
-                "projectId": project_id,
-                "action": action,
-            })))
-        }
-        _ => Err(PlatformError::NotFound(
-            "Attack campaign route not found.".to_string(),
-        )),
-    }
-}
-
-async fn security_block_action(
-    headers: RequestHeaders,
-    Path(action): Path<String>,
-) -> Result<Json<Value>, PlatformError> {
-    let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
-    match action.as_str() {
-        "check" | "destinations" | "for-values" | "repeat-offenders" => Ok(Json(json!({
-            "ok": true,
-            "projectId": project_id,
-            "action": action,
-        }))),
-        _ => Err(PlatformError::NotFound(
-            "Security block route not found.".to_string(),
-        )),
-    }
-}
-
-async fn security_cloud_waf_action(
-    headers: RequestHeaders,
-    Path((cloud_waf_id, action)): Path<(String, String)>,
-) -> Result<Json<Value>, PlatformError> {
-    let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
-    assert_can_write(&principal)?;
-    Ok(Json(json!({
-        "ok": true,
-        "projectId": project_id,
-        "cloudWafId": cloud_waf_id,
-        "action": action,
-    })))
-}
-
-async fn security_connection_id_post(
-    headers: RequestHeaders,
-    Path(connection_id): Path<String>,
-) -> Result<Json<Value>, PlatformError> {
-    let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
-    assert_can_write(&principal)?;
-    Ok(Json(json!({
-        "ok": true,
-        "projectId": project_id,
-        "connectionId": connection_id,
-    })))
-}
-
-async fn security_connection_blocking_action(
-    headers: RequestHeaders,
-    Path((connection_id, action)): Path<(String, String)>,
-) -> Result<Json<Value>, PlatformError> {
-    let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
-    assert_can_write(&principal)?;
-    Ok(Json(json!({
-        "ok": true,
-        "projectId": project_id,
-        "connectionId": connection_id,
-        "action": action,
-    })))
-}
-
-async fn security_generic_authed_post(
-    headers: RequestHeaders,
-    body: Option<Json<Value>>,
-) -> Result<Json<Value>, PlatformError> {
-    let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
-    Ok(Json(json!({
-        "ok": true,
-        "projectId": project_id,
-        "payload": body.map(|b| b.0).unwrap_or(Value::Null),
-    })))
-}
-
 // ============================================================================
 // SecurityBlocklistFeedAPI (Unauthenticated Firewall Feed + Rotation Grace)
 // ============================================================================
@@ -1790,138 +1622,6 @@ async fn blocklist_feed_revoke_secret(
 // DataObservabilityAPI & DataSecurityAPI Handlers
 // ============================================================================
 
-async fn data_observability_badge(
-    Path(product_id): Path<String>,
-    Query(query): Query<HashMap<String, String>>,
-) -> Result<Response, PlatformError> {
-    let token = query
-        .get("token")
-        .map(String::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| PlatformError::NotFound("Data product badge not found.".to_string()))?;
-    let _ = token;
-    let svg = format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"200\" height=\"20\"><text x=\"6\" y=\"14\">Data Product {}: Healthy</text></svg>",
-        crate::status_pages_forms::escape_xml(&product_id)
-    );
-    Ok((
-        StatusCode::OK,
-        [
-            (
-                header::CONTENT_TYPE,
-                HeaderValue::from_static("image/svg+xml; charset=utf-8"),
-            ),
-            (
-                header::CACHE_CONTROL,
-                HeaderValue::from_static("private, no-cache"),
-            ),
-        ],
-        svg,
-    )
-        .into_response())
-}
-
-async fn data_observability_simple_post(
-    headers: RequestHeaders,
-) -> Result<Json<Value>, PlatformError> {
-    let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
-    Ok(Json(json!({ "ok": true, "projectId": project_id })))
-}
-
-async fn data_observability_action_post(
-    headers: RequestHeaders,
-    Path(action): Path<String>,
-) -> Result<Json<Value>, PlatformError> {
-    let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
-    Ok(Json(json!({
-        "ok": true,
-        "projectId": project_id,
-        "action": action,
-    })))
-}
-
-async fn data_observability_id_post(
-    headers: RequestHeaders,
-    Path(id): Path<String>,
-) -> Result<Json<Value>, PlatformError> {
-    let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
-    Ok(Json(json!({
-        "ok": true,
-        "projectId": project_id,
-        "id": id,
-    })))
-}
-
-async fn data_observability_id_action_post(
-    headers: RequestHeaders,
-    Path((id, action)): Path<(String, String)>,
-) -> Result<Json<Value>, PlatformError> {
-    let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
-    Ok(Json(json!({
-        "ok": true,
-        "projectId": project_id,
-        "id": id,
-        "action": action,
-    })))
-}
-
-async fn data_security_action_post(
-    headers: RequestHeaders,
-    Path(action): Path<String>,
-) -> Result<Json<Value>, PlatformError> {
-    let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
-    Ok(Json(json!({
-        "ok": true,
-        "projectId": project_id,
-        "action": action,
-    })))
-}
-
-async fn data_security_id_action_post(
-    headers: RequestHeaders,
-    Path((id, action)): Path<(String, String)>,
-) -> Result<Json<Value>, PlatformError> {
-    let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
-    Ok(Json(json!({
-        "ok": true,
-        "projectId": project_id,
-        "id": id,
-        "action": action,
-    })))
-}
-
-async fn data_security_exposure_assessment(
-    headers: RequestHeaders,
-    Path(case_id): Path<String>,
-) -> Result<Json<Value>, PlatformError> {
-    let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
-    Ok(Json(json!({
-        "ok": true,
-        "projectId": project_id,
-        "caseId": case_id,
-        "exposureAssessment": {},
-    })))
-}
-
-async fn data_security_exposure_assessment_action(
-    headers: RequestHeaders,
-    Path((case_id, action)): Path<(String, String)>,
-) -> Result<Json<Value>, PlatformError> {
-    let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
-    match action.as_str() {
-        "assess" | "draft" | "edit" | "people" | "held-for" | "logs" => Ok(Json(json!({
-            "ok": true,
-            "projectId": project_id,
-            "caseId": case_id,
-            "action": action,
-        }))),
-        _ => Err(PlatformError::NotFound(
-            "Exposure assessment route not found.".to_string(),
-        )),
-    }
-}
-
 // ============================================================================
 // DataSourceAPI (100,000-char query cap & <=100 serviceIds / seriesLabels)
 // ============================================================================
@@ -2054,3 +1754,913 @@ async fn data_source_query(
 
     Ok(Json(json!(result)))
 }
+
+// ============================================================================
+// Routes Not Served Yet: Node's Refusals of the Caller, Then This Server's
+// ============================================================================
+
+/// A security event read: `new SecurityEvent().getReadPermissions()`.
+const SECURITY_EVENT_READ: Permissions = Permissions::Of(
+    Model::Analytics("SecurityEventItemV1"),
+    DatabaseRequestType::Read,
+);
+
+/// What the security event reads refuse a caller who may not read them with.
+const READ_EVENTS_REFUSED: &str =
+    "Reading security events takes a Security role, or Project Owner or Project Admin.";
+
+/// What the security event reads are refused with here.
+const READING_EVENTS_NOT_SERVED: &str =
+    "Reading security events is not served by this OneUptime server yet.";
+
+/// A signed-in member of the project who may read security events.
+const SECURITY_EVENT_READER: &[Check] = &[
+    Check::SignedIn,
+    Check::Member,
+    Check::Permitted(SECURITY_EVENT_READ, READ_EVENTS_REFUSED),
+];
+
+/// `DetectionRuleAPI`'s routes: a signed-in member who may use the rules,
+/// and, to run them over events, read those events.
+static DETECTION_RULE_ACTIONS: [(&str, Unserved); 5] = [
+    (
+        "draft-with-ai",
+        Unserved::thrown(
+            &[
+                Check::SignedIn,
+                Check::Member,
+                Check::CanCreate(
+                    "DetectionRule",
+                    "Drafting a detection rule takes a role that can create detection rules.",
+                ),
+            ],
+            "Drafting a detection rule with OneUptime AI is not served by this OneUptime server yet.",
+        ),
+    ),
+    (
+        "retrohunt",
+        Unserved::thrown(
+            &[
+                Check::SignedIn,
+                Check::Member,
+                Check::CanRead(
+                    "DetectionRule",
+                    "Running a rule on past events takes a role that can read detection rules.",
+                ),
+                Check::Permitted(
+                    SECURITY_EVENT_READ,
+                    "Running a rule on past events takes a role that can read security events.",
+                ),
+            ],
+            "Running a rule on past events is not served by this OneUptime server yet.",
+        ),
+    ),
+    (
+        "late-arrivals",
+        Unserved::thrown(
+            &[
+                Check::SignedIn,
+                Check::Member,
+                Check::CanRead(
+                    "DetectionRule",
+                    "Seeing the events your rules did not check takes a role that can read detection rules.",
+                ),
+                Check::Permitted(
+                    SECURITY_EVENT_READ,
+                    "Seeing the events your rules did not check takes a role that can read security events.",
+                ),
+            ],
+            "Reading the events your rules did not check is not served by this OneUptime server yet.",
+        ),
+    ),
+    (
+        "uncounted",
+        Unserved::thrown(
+            &[
+                Check::SignedIn,
+                Check::Member,
+                Check::CanRead(
+                    "DetectionRule",
+                    "Seeing what your rules could not count takes a role that can read detection rules.",
+                ),
+                Check::Permitted(
+                    SECURITY_EVENT_READ,
+                    "Seeing what your rules could not count takes a role that can read security events.",
+                ),
+            ],
+            "Reading what your rules could not count is not served by this OneUptime server yet.",
+        ),
+    ),
+    (
+        "retention",
+        Unserved::thrown(
+            &[Check::SignedIn, Check::Member],
+            "Reading how long security events are kept is not served by this OneUptime server yet.",
+        ),
+    ),
+];
+
+/// `SecurityCaseAPI`'s reads of the events around a case or a resource:
+/// `/entity-activity`, `/connections`, `/connections/telemetry`,
+/// `/resource-security` and `/resource-security-scope`.
+static READING_SECURITY_EVENTS: Unserved =
+    Unserved::thrown(SECURITY_EVENT_READER, READING_EVENTS_NOT_SERVED);
+
+/// `SecurityCaseAPI`'s `/incident-security`.
+static INCIDENT_SECURITY: Unserved = Unserved::thrown(
+    &[
+        Check::SignedIn,
+        Check::Member,
+        Check::CanRead(
+            "SecurityCase",
+            "Reading security cases takes a Security role, or Project Owner or Project Admin.",
+        ),
+    ],
+    "Reading an incident's security cases is not served by this OneUptime server yet.",
+);
+
+/// `SecurityCaseAPI`'s `/setup/*` routes.
+static SECURITY_SETUP_ACTIONS: [(&str, Unserved); 3] = [
+    (
+        "status",
+        Unserved::thrown(
+            &[
+                Check::SignedIn,
+                Check::Member,
+                Check::CanRead(
+                    "SecurityCase",
+                    "Reading how security is set up takes a Security role, or Project Owner or Project Admin.",
+                ),
+            ],
+            "Reading how security is set up is not served by this OneUptime server yet.",
+        ),
+    ),
+    (
+        // What it turns on is what it asks for: each part unless the body
+        // turns it off.
+        "turn-on-recommended",
+        Unserved::thrown(
+            &[
+                Check::SignedIn,
+                Check::Member,
+                Check::CanCreateUnlessOff(
+                    "logs",
+                    "SecurityLogSource",
+                    "Turning on your logs as a security source takes Security Admin, or Project Owner or Project Admin.",
+                ),
+                Check::CanCreateUnlessOff(
+                    "detections",
+                    "DetectionRule",
+                    "Turning on detection rules takes a role that can create them.",
+                ),
+                Check::CanCreateUnlessOff(
+                    "playbook",
+                    "SecurityPlaybook",
+                    "Turning on a playbook takes a role that can create playbooks.",
+                ),
+            ],
+            "Turning on the recommended security setup is not served by this OneUptime server yet.",
+        ),
+    ),
+    (
+        "test",
+        Unserved::thrown(
+            &[
+                Check::SignedIn,
+                Check::Member,
+                Check::Permitted(
+                    Permissions::Of(
+                        Model::Analytics("SecurityEventItemV1"),
+                        DatabaseRequestType::Create,
+                    ),
+                    "Running a test takes a role that can create security events.",
+                ),
+                Check::CanCreate(
+                    "DetectionRule",
+                    "Running a test takes a role that can create detection rules.",
+                ),
+                Check::CanRead("SecurityCase", "Running a test takes a role that can read cases."),
+            ],
+            "Running a security test is not served by this OneUptime server yet.",
+        ),
+    ),
+];
+
+/// `SecurityCaseContextAPI`'s `/story`, `/impact` and `/matches`.
+static SECURITY_CASE_CONTEXT_ACTIONS: [(&str, Unserved); 3] = [
+    (
+        "story",
+        Unserved::thrown(SECURITY_EVENT_READER, READING_EVENTS_NOT_SERVED),
+    ),
+    (
+        "impact",
+        Unserved::thrown(SECURITY_EVENT_READER, READING_EVENTS_NOT_SERVED),
+    ),
+    (
+        "matches",
+        Unserved::thrown(SECURITY_EVENT_READER, READING_EVENTS_NOT_SERVED),
+    ),
+];
+
+/// `SecurityWatchlistAPI`'s routes. Who reads a list's readers need not be
+/// signed in to a session: that route has no sign-in middleware.
+static SECURITY_WATCHLIST_ACTIONS: [(&str, Unserved); 3] = [
+    (
+        "import",
+        Unserved::thrown(
+            &[
+                Check::SignedIn,
+                Check::Member,
+                Check::CanCreate(
+                    "SecurityWatchlistItem",
+                    "Importing values takes a role that can add values to watchlists.",
+                ),
+            ],
+            "Importing values into a watchlist is not served by this OneUptime server yet.",
+        ),
+    ),
+    (
+        "readers",
+        Unserved::thrown(
+            &[Check::Member],
+            "Reading which rules read a watchlist is not served by this OneUptime server yet.",
+        ),
+    ),
+    (
+        "read-now",
+        Unserved::thrown(
+            &[
+                Check::SignedIn,
+                Check::Member,
+                Check::Permitted(
+                    Permissions::Of(
+                        Model::Table("SecurityWatchlist"),
+                        DatabaseRequestType::Update,
+                    ),
+                    "Reading a list from its address takes a role that can edit watchlists.",
+                ),
+            ],
+            "Reading a list from its address is not served by this OneUptime server yet.",
+        ),
+    ),
+];
+
+/// What attack campaigns are refused with here.
+const ATTACK_CAMPAIGNS_NOT_SERVED: &str =
+    "Attack campaigns are not served by this OneUptime server yet.";
+
+/// `SecurityAttackCampaignAPI`'s list: a reader of security events.
+static ATTACK_CAMPAIGNS: Unserved =
+    Unserved::thrown(SECURITY_EVENT_READER, ATTACK_CAMPAIGNS_NOT_SERVED);
+
+/// A reader of security events who may block: what a campaign's actions
+/// take (`readBlocker`).
+const CAMPAIGN_BLOCKER: Unserved = Unserved::thrown(
+    &[
+        Check::SignedIn,
+        Check::Member,
+        Check::Permitted(SECURITY_EVENT_READ, READ_EVENTS_REFUSED),
+        Check::CanCreate(
+            "SecurityBlock",
+            "Blocking or challenging a campaign takes a role that can block addresses: Security Member, Security Admin, Project Admin or Project Owner.",
+        ),
+    ],
+    ATTACK_CAMPAIGNS_NOT_SERVED,
+);
+
+/// A campaign's actions.
+static ATTACK_CAMPAIGN_ACTIONS: [(&str, Unserved); 5] = [
+    ("block-check", CAMPAIGN_BLOCKER),
+    ("block", CAMPAIGN_BLOCKER),
+    ("network-check", CAMPAIGN_BLOCKER),
+    ("network-challenge", CAMPAIGN_BLOCKER),
+    ("of-case-address", CAMPAIGN_BLOCKER),
+];
+
+/// `SecurityAutomaticResponsePolicyAPI`'s `/overview`.
+static AUTOMATIC_RESPONSE_OVERVIEW: Unserved = Unserved::thrown(
+    &[
+        Check::SignedIn,
+        Check::Principal,
+        Check::CanRead(
+            "SecurityAutomaticResponsePolicy",
+            "Reading automatic response policies takes a role that can read playbooks.",
+        ),
+    ],
+    "Reading automatic response policies is not served by this OneUptime server yet.",
+);
+
+/// `SecurityBlockAPI`'s reads of where the blocklist is enforced.
+const BLOCKLIST_READ: Unserved = Unserved::thrown(
+    &[
+        Check::SignedIn,
+        Check::Principal,
+        Check::CanRead(
+            "SecurityBlock",
+            "Reading where the blocklist is enforced takes a role that can read the blocklist.",
+        ),
+    ],
+    "Reading where the blocklist is enforced is not served by this OneUptime server yet.",
+);
+
+/// `SecurityBlockAPI`'s routes.
+static SECURITY_BLOCK_ACTIONS: [(&str, Unserved); 4] = [
+    (
+        "check",
+        Unserved::thrown(
+            &[
+                Check::SignedIn,
+                Check::Principal,
+                Check::CanCreate(
+                    "SecurityBlock",
+                    "Checking an address takes a role that can block addresses.",
+                ),
+            ],
+            "Checking an address is not served by this OneUptime server yet.",
+        ),
+    ),
+    ("destinations", BLOCKLIST_READ),
+    ("for-values", BLOCKLIST_READ),
+    ("repeat-offenders", BLOCKLIST_READ),
+];
+
+/// `SecurityBlockCloudWafAPI`'s routes, each of which may change where the
+/// blocklist is enforced.
+static CLOUD_WAF: Unserved = Unserved::thrown(
+    &[
+        Check::SignedIn,
+        Check::Principal,
+        Check::CanCreate(
+            "SecurityBlockCloudWaf",
+            "Adding, checking and removing a WAF takes a role that can change where the blocklist is enforced: Project Owner, Project Admin or Security Admin.",
+        ),
+    ],
+    "Cloud WAFs are not served by this OneUptime server yet.",
+);
+
+/// A WAF's own actions.
+static CLOUD_WAF_ACTIONS: [(&str, Unserved); 3] = [
+    ("check", CLOUD_WAF),
+    ("put-back", CLOUD_WAF),
+    ("remove", CLOUD_WAF),
+];
+
+/// Who may update a security event connection.
+const CONNECTION_UPDATE: Permissions = Permissions::Of(
+    Model::Table("SecurityEventConnection"),
+    DatabaseRequestType::Update,
+);
+
+/// `SecurityEventConnectionAPI`'s diagnostics: `/test`, `/field-choices`
+/// and `/:connectionId/run`.
+static CONNECTION_DIAGNOSTICS: Unserved = Unserved::thrown(
+    &[
+        Check::SignedIn,
+        Check::Member,
+        Check::Permitted(
+            CONNECTION_UPDATE,
+            "Project Owners, Project Admins, and Security Admins can run connection diagnostics.",
+        ),
+    ],
+    "Running connection diagnostics is not served by this OneUptime server yet.",
+);
+
+/// `/:connectionId/crowdsec/lift-ban`.
+static CROWDSEC_LIFT_BAN: Unserved = Unserved::thrown(
+    &[
+        Check::SignedIn,
+        Check::Member,
+        Check::Permitted(
+            CONNECTION_UPDATE,
+            "Project Owners, Project Admins and Security Admins can lift CrowdSec's bans through a connection. Ask one of them, or lift it on the CrowdSec host.",
+        ),
+    ],
+    "Lifting CrowdSec's bans is not served by this OneUptime server yet.",
+);
+
+/// `/:connectionId/blocking/:action`, which reads the action after it has
+/// asked for the role.
+static CONNECTION_BLOCKING: Unserved = Unserved::thrown(
+    &[
+        Check::SignedIn,
+        Check::Member,
+        Check::Permitted(
+            CONNECTION_UPDATE,
+            "Project Owners, Project Admins and Security Admins can turn blocking on and off.",
+        ),
+    ],
+    "Turning blocking on and off is not served by this OneUptime server yet.",
+);
+
+/// `SecurityEventDestinationAPI`'s `/test`.
+static DESTINATION_TEST: Unserved = Unserved::thrown(
+    &[
+        Check::SignedIn,
+        Check::Member,
+        Check::Permitted(
+            Permissions::Of(
+                Model::Table("SecurityEventDestination"),
+                DatabaseRequestType::Update,
+            ),
+            "Testing a destination takes Security Admin, or Project Owner or Project Admin.",
+        ),
+    ],
+    "Testing a destination is not served by this OneUptime server yet.",
+);
+
+/// `SecurityProtectedEntityAPI`'s `/automatic`.
+static AUTOMATIC_PROTECTIONS: Unserved = Unserved::thrown(
+    &[
+        Check::SignedIn,
+        Check::Principal,
+        Check::CanRead(
+            "SecurityProtectedEntity",
+            "Reading what OneUptime protects takes a role that can read Protected Entities.",
+        ),
+    ],
+    "Reading what OneUptime protects is not served by this OneUptime server yet.",
+);
+
+/// `SecurityTrustedProxiesAPI`'s `/security-trusted-proxies/automatic`.
+static AUTOMATIC_TRUSTED_PROXIES: Unserved = Unserved::thrown(
+    &[Check::SignedIn, Check::Member],
+    "Finding your trusted proxies is not served by this OneUptime server yet.",
+);
+
+/// `SecurityTrustedProxiesAPI`'s `/security-log-lines/check`.
+static LOG_LINE_CHECK: Unserved = Unserved::thrown(
+    &[
+        Check::SignedIn,
+        Check::Member,
+        Check::Permitted(
+            SECURITY_EVENT_READ,
+            "Checking a log line takes a role that can read security events.",
+        ),
+    ],
+    "Checking a log line is not served by this OneUptime server yet.",
+);
+
+/// `SecurityUserErasureRequestAPI`'s `/progress`.
+static ERASURE_PROGRESS: Unserved = Unserved::thrown(
+    &[
+        Check::SignedIn,
+        Check::Principal,
+        Check::CanRead(
+            "SecurityUserErasureRequest",
+            "Reading how far an erasure has got takes a role that can read Erasure Requests.",
+        ),
+    ],
+    "Reading how far an erasure has got is not served by this OneUptime server yet.",
+);
+
+// ---- Data Observability ----------------------------------------------------
+
+/// What Data Observability's routes are refused with here.
+pub const DATA_OBSERVABILITY_NOT_SERVED: &str =
+    "Data Observability is not served by this OneUptime server yet.";
+
+/// What the data product badge is refused with here.
+pub const DATA_PRODUCT_BADGE_NOT_SERVED: &str =
+    "Data product badges are not served by this OneUptime server yet.";
+
+/// `DATA_OBSERVABILITY_READ_PERMISSIONS`.
+const DATA_OBSERVABILITY_READ: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "ProjectMember",
+    "Viewer",
+    "TelemetryAdmin",
+    "TelemetryMember",
+    "TelemetryViewer",
+    "ReadDataAsset",
+    "DataObservabilityAdmin",
+    "DataObservabilityMember",
+    "DataObservabilityViewer",
+];
+
+/// `DATA_OBSERVABILITY_OPERATE_PERMISSIONS`.
+const DATA_OBSERVABILITY_OPERATE: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "ProjectMember",
+    "TelemetryAdmin",
+    "TelemetryMember",
+    "EditDataAsset",
+    "DataObservabilityAdmin",
+    "DataObservabilityMember",
+];
+
+/// `DATA_OBSERVABILITY_CONNECT_PERMISSIONS`.
+const DATA_OBSERVABILITY_CONNECT: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "TelemetryAdmin",
+    "CreateDataAsset",
+    "DataObservabilityAdmin",
+];
+
+/// What Data Observability refuses a caller without the role with.
+const DATA_OBSERVABILITY_REFUSED: &str =
+    "You do not have permission to do this in Data Observability.";
+
+/// A Data Observability read: a signed-in member who may read it.
+const DO_READ: Unserved = Unserved::thrown(
+    &[
+        Check::SignedIn,
+        Check::Member,
+        Check::Permitted(
+            Permissions::Listed(DATA_OBSERVABILITY_READ),
+            DATA_OBSERVABILITY_REFUSED,
+        ),
+    ],
+    DATA_OBSERVABILITY_NOT_SERVED,
+);
+
+/// A Data Observability read the project's API keys may make too
+/// (`allowsApiKey`): what a build in CI signs in with.
+const DO_READ_BY_KEY: Unserved = Unserved::thrown(
+    &[
+        Check::SignedIn,
+        Check::Principal,
+        Check::Permitted(
+            Permissions::Listed(DATA_OBSERVABILITY_READ),
+            DATA_OBSERVABILITY_REFUSED,
+        ),
+    ],
+    DATA_OBSERVABILITY_NOT_SERVED,
+);
+
+/// A Data Observability action.
+const DO_OPERATE: Unserved = Unserved::thrown(
+    &[
+        Check::SignedIn,
+        Check::Member,
+        Check::Permitted(
+            Permissions::Listed(DATA_OBSERVABILITY_OPERATE),
+            DATA_OBSERVABILITY_REFUSED,
+        ),
+    ],
+    DATA_OBSERVABILITY_NOT_SERVED,
+);
+
+/// A Data Observability action the project's API keys may take too.
+const DO_OPERATE_BY_KEY: Unserved = Unserved::thrown(
+    &[
+        Check::SignedIn,
+        Check::Principal,
+        Check::Permitted(
+            Permissions::Listed(DATA_OBSERVABILITY_OPERATE),
+            DATA_OBSERVABILITY_REFUSED,
+        ),
+    ],
+    DATA_OBSERVABILITY_NOT_SERVED,
+);
+
+/// A change of what Data Observability connects to.
+const DO_CONNECT: Unserved = Unserved::thrown(
+    &[
+        Check::SignedIn,
+        Check::Member,
+        Check::Permitted(
+            Permissions::Listed(DATA_OBSERVABILITY_CONNECT),
+            DATA_OBSERVABILITY_REFUSED,
+        ),
+    ],
+    DATA_OBSERVABILITY_NOT_SERVED,
+);
+
+/// The data product badge, which asks nothing of its caller: its token is
+/// its secret. Node answers what goes wrong in it as a 500 in plain text.
+static DATA_PRODUCT_BADGE: Unserved = Unserved {
+    checks: &[],
+    refusal: DATA_PRODUCT_BADGE_NOT_SERVED,
+    envelope: Envelope::PlainText,
+};
+
+/// `/data-observability/:action`.
+static DO_ACTIONS: [(&str, Unserved); 7] = [
+    ("overview", DO_READ),
+    ("issues", DO_READ),
+    ("quality", DO_READ),
+    ("watched-tables", DO_READ),
+    ("stores", DO_READ),
+    ("database-agents", DO_READ),
+    ("circuit-breaker", DO_READ_BY_KEY),
+];
+
+/// `/data-observability/stores/:id/:action`.
+static DO_STORE_ACTIONS: [(&str, Unserved); 6] = [
+    ("watch", DO_OPERATE),
+    ("collect-now", DO_OPERATE),
+    ("settings", DO_READ),
+    ("update", DO_CONNECT),
+    ("remove", DO_CONNECT),
+    ("delete", DO_CONNECT),
+];
+
+/// `/data-observability/alerts/:id/:action`.
+static DO_ALERT_ACTIONS: [(&str, Unserved); 3] = [
+    ("explanation", DO_READ),
+    ("feedback", DO_OPERATE),
+    ("lineage", DO_READ_BY_KEY),
+];
+
+/// `/data-observability/checks/:id/:action`.
+static DO_CHECK_ACTIONS: [(&str, Unserved); 2] = [("alert", DO_OPERATE), ("run-now", DO_OPERATE)];
+
+/// `/data-observability/reconciliations/:id/:action`.
+static DO_RECONCILIATION_ACTIONS: [(&str, Unserved); 2] =
+    [("sync", DO_OPERATE), ("run-now", DO_OPERATE)];
+
+/// `/data-observability/bi-connections/:id/:action`.
+static DO_BI_CONNECTION_ACTIONS: [(&str, Unserved); 2] =
+    [("sync", DO_CONNECT), ("refresh-alert", DO_OPERATE)];
+
+/// `/data-observability/tables/:action`.
+static DO_TABLE_ACTIONS: [(&str, Unserved); 6] = [
+    ("freshness", DO_READ_BY_KEY),
+    ("dashboards", DO_READ),
+    ("lineage", DO_READ_BY_KEY),
+    ("sensitivity", DO_READ),
+    ("errors", DO_READ),
+    ("ai-apps", DO_READ),
+];
+
+/// `/data-observability/lineage/:action`.
+static DO_LINEAGE_ACTIONS: [(&str, Unserved); 2] =
+    [("map", DO_READ_BY_KEY), ("expand", DO_READ_BY_KEY)];
+
+// ---- Data Security ----------------------------------------------------------
+
+/// What Data Security's routes are refused with here.
+pub const DATA_SECURITY_NOT_SERVED: &str =
+    "Data Security is not served by this OneUptime server yet.";
+
+/// What Data Security refuses a caller without the role with.
+const DATA_SECURITY_REFUSED: &str = "You do not have permission to do this in Data Security.";
+
+/// A Data Security route: a signed-in member who holds one of `$list`.
+macro_rules! data_security_route {
+    ($($permission:literal),+ $(,)?) => {
+        Unserved::thrown(
+            &[
+                Check::SignedIn,
+                Check::Member,
+                Check::Permitted(
+                    Permissions::Listed(&[$($permission),+]),
+                    DATA_SECURITY_REFUSED,
+                ),
+            ],
+            DATA_SECURITY_NOT_SERVED,
+        )
+    };
+}
+
+/// `DATA_SECURITY_READ_PERMISSIONS`: who reads the stores.
+const DS_READ: Unserved = data_security_route!(
+    "ProjectOwner",
+    "ProjectAdmin",
+    "SecurityAdmin",
+    "SecurityMember",
+    "SecurityViewer",
+    "ReadDataStore",
+);
+
+/// `DATA_SECURITY_OPERATE_PERMISSIONS`: who changes the stores.
+const DS_OPERATE: Unserved = data_security_route!(
+    "ProjectOwner",
+    "ProjectAdmin",
+    "SecurityAdmin",
+    "SecurityMember",
+    "EditDataStore",
+);
+
+/// `EXPLAIN_ISSUE_PERMISSIONS`: who reads the issues.
+const DS_READ_ISSUES: Unserved = data_security_route!(
+    "ProjectOwner",
+    "ProjectAdmin",
+    "SecurityAdmin",
+    "SecurityMember",
+    "SecurityViewer",
+    "ReadDataSecurityIssue",
+);
+
+/// `DATA_SECURITY_ISSUE_PERMISSIONS`: who works the issues.
+const DS_WORK_ISSUES: Unserved = data_security_route!(
+    "ProjectOwner",
+    "ProjectAdmin",
+    "SecurityAdmin",
+    "SecurityMember",
+    "EditDataSecurityIssue",
+);
+
+/// `DATA_SECURITY_SCRUB_PERMISSIONS`: who may scrub a finding's data.
+const DS_SCRUB: Unserved = data_security_route!(
+    "ProjectOwner",
+    "ProjectAdmin",
+    "CreateProjectLogScrubRule",
+    "CreateProjectTraceScrubRule",
+    "CreateProjectMetricPipelineRule",
+);
+
+/// `DROP_METRIC_PERMISSIONS`.
+const DS_DROP_METRIC: Unserved = data_security_route!(
+    "ProjectOwner",
+    "ProjectAdmin",
+    "CreateProjectMetricPipelineRule",
+);
+
+/// `OCCURRENCE_PERMISSIONS`.
+const DS_OCCURRENCES: Unserved = data_security_route!(
+    "ProjectOwner",
+    "ProjectAdmin",
+    "SecurityAdmin",
+    "SecurityMember",
+    "ReadDataStoreFinding",
+);
+
+/// `APPLY_TO_SIMILAR_PERMISSIONS`.
+const DS_SIMILAR: Unserved = data_security_route!(
+    "ProjectOwner",
+    "ProjectAdmin",
+    "SecurityAdmin",
+    "SecurityMember",
+    "EditDataStoreFinding",
+);
+
+/// `AI_PROPOSAL_PERMISSIONS`.
+const DS_AI_PROPOSAL: Unserved = data_security_route!(
+    "ProjectOwner",
+    "ProjectAdmin",
+    "SecurityAdmin",
+    "SecurityMember",
+    "SecurityViewer",
+    "ReadDataSecurityAiProposal",
+);
+
+/// `/data-security/:action`.
+static DATA_SECURITY_ACTIONS: [(&str, Unserved); 8] = [
+    ("overview", DS_READ),
+    ("compliance", DS_READ),
+    ("resource-scope", DS_READ),
+    ("resource-compliance", DS_READ),
+    ("record-of-processing", DS_READ),
+    ("ai-input", DS_READ),
+    ("audit-evidence", DS_READ_ISSUES),
+    ("issue-groups", DS_READ_ISSUES),
+];
+
+/// `/data-security/audit-evidence/:action`.
+static AUDIT_EVIDENCE_ACTIONS: [(&str, Unserved); 2] =
+    [("draft", DS_WORK_ISSUES), ("edit", DS_WORK_ISSUES)];
+
+/// `/data-store/:id/impact-assessment/:action`.
+static IMPACT_ASSESSMENT_ACTIONS: [(&str, Unserved); 2] =
+    [("draft", DS_OPERATE), ("edit", DS_OPERATE)];
+
+/// `/data-store/:id/:action`.
+static DATA_STORE_ACTIONS: [(&str, Unserved); 8] = [
+    ("record-field", DS_OPERATE),
+    ("draft-record", DS_OPERATE),
+    ("scan-now", DS_OPERATE),
+    ("check-now", DS_OPERATE),
+    ("respond", DS_OPERATE),
+    ("declared", DS_READ),
+    ("response-actions", DS_READ),
+    ("impact-assessment", DS_READ_ISSUES),
+];
+
+/// `/data-store-finding/:id/:action`.
+static DATA_STORE_FINDING_ACTIONS: [(&str, Unserved); 7] = [
+    ("scrub", DS_SCRUB),
+    ("scrub-impact", DS_SCRUB),
+    ("drop-metric-impact", DS_DROP_METRIC),
+    ("drop-metric", DS_DROP_METRIC),
+    ("occurrences", DS_OCCURRENCES),
+    ("similar", DS_SIMILAR),
+    ("apply-to-similar", DS_SIMILAR),
+];
+
+/// `/data-security-issue/:id/:action`.
+static DATA_SECURITY_ISSUE_ACTIONS: [(&str, Unserved); 6] = [
+    ("explain", DS_READ_ISSUES),
+    ("analysis", DS_READ_ISSUES),
+    ("containment", DS_READ_ISSUES),
+    ("code-fix", DS_READ_ISSUES),
+    ("fix-with-ai", DS_WORK_ISSUES),
+    ("fix-plan", DS_WORK_ISSUES),
+];
+
+/// Who reads a Data Security issue (`ISSUE_GROUP_READ_PERMISSIONS`).
+const ISSUE_READERS: Permissions =
+    Permissions::Of(Model::Table("DataSecurityIssue"), DatabaseRequestType::Read);
+
+/// `/data-security-issue-group/:id/:action`: a group's fix plan is for
+/// anyone who reads issues; its fix, for one who reads them across the
+/// whole project (`DataSecurityIssueGroups.canReadAny` and `canRead`).
+static ISSUE_GROUP_ACTIONS: [(&str, Unserved); 2] = [
+    (
+        "fix-plan",
+        Unserved::thrown(
+            &[
+                Check::SignedIn,
+                Check::Member,
+                Check::Permitted(
+                    Permissions::Listed(&[
+                        "ProjectOwner",
+                        "ProjectAdmin",
+                        "SecurityAdmin",
+                        "SecurityMember",
+                        "SecurityViewer",
+                        "ReadDataSecurityIssue",
+                    ]),
+                    DATA_SECURITY_REFUSED,
+                ),
+                Check::Holds(
+                    Holding::AnyOf(ISSUE_READERS),
+                    "Groups of issues are for those who read Data Security issues.",
+                ),
+            ],
+            DATA_SECURITY_NOT_SERVED,
+        ),
+    ),
+    (
+        "fix",
+        Unserved::thrown(
+            &[
+                Check::SignedIn,
+                Check::Member,
+                Check::Permitted(
+                    Permissions::Listed(&[
+                        "ProjectOwner",
+                        "ProjectAdmin",
+                        "SecurityAdmin",
+                        "SecurityMember",
+                        "EditDataSecurityIssue",
+                        "EditDataStore",
+                    ]),
+                    DATA_SECURITY_REFUSED,
+                ),
+                Check::Holds(
+                    Holding::AcrossProject(ISSUE_READERS),
+                    "Asking for a group's fix takes permission to read Data Security issues across the whole project.",
+                ),
+            ],
+            DATA_SECURITY_NOT_SERVED,
+        ),
+    ),
+];
+
+/// `/data-security-ai-proposal/:id/:action`.
+static AI_PROPOSAL_ACTIONS: [(&str, Unserved); 3] = [
+    ("approve", DS_AI_PROPOSAL),
+    ("dismiss", DS_AI_PROPOSAL),
+    ("undo", DS_AI_PROPOSAL),
+];
+
+/// `EXPOSURE_ASSESSMENT_READ_PERMISSIONS`: `/security-case/:id/exposure-assessment`.
+static EXPOSURE_ASSESSMENT: Unserved = data_security_route!(
+    "ProjectOwner",
+    "ProjectAdmin",
+    "SecurityAdmin",
+    "SecurityMember",
+    "SecurityViewer",
+    "ReadDataStoreFinding",
+);
+
+/// `EXPOSURE_ASSESSMENT_CHANGE_PERMISSIONS`.
+const DS_ASSESS_EXPOSURE: Unserved = data_security_route!(
+    "ProjectOwner",
+    "ProjectAdmin",
+    "SecurityAdmin",
+    "SecurityMember",
+    "EditSecurityCase",
+);
+
+/// `/security-case/:id/exposure-assessment/:action`.
+static EXPOSURE_ASSESSMENT_ACTIONS: [(&str, Unserved); 6] = [
+    ("assess", DS_ASSESS_EXPOSURE),
+    ("draft", DS_ASSESS_EXPOSURE),
+    ("edit", DS_ASSESS_EXPOSURE),
+    ("people", DS_ASSESS_EXPOSURE),
+    ("held-for", DS_ASSESS_EXPOSURE),
+    ("read-logs", DS_ASSESS_EXPOSURE),
+];
+
+/// `DataSecurityActionAPI`'s run: a person of the project or its API key,
+/// with no sign-in middleware ahead of it.
+static DATA_SECURITY_ACTION_RUN: Unserved =
+    Unserved::thrown(&[Check::Principal], DATA_SECURITY_NOT_SERVED);
+
+/// `DataSecurityCustomDataTypeAPI`'s draft.
+static DESCRIBE_DATA_TYPE: Unserved = Unserved::thrown(
+    &[
+        Check::SignedIn,
+        Check::Member,
+        Check::CanCreate(
+            "DataSecurityCustomDataType",
+            "Describing a data type takes a role that can create data types.",
+        ),
+    ],
+    DATA_SECURITY_NOT_SERVED,
+);
