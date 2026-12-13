@@ -3,19 +3,27 @@
 //! verdict pinned to Node's (`fixtures/node_criteria_verdicts.json`), and the
 //! status change written through ou-domain-core's status timeline.
 
-use chrono::{TimeZone, Utc};
+use async_trait::async_trait;
+use chrono::{DateTime, TimeZone, Utc};
 use ou_base_api::InMemoryAuthResolver;
+use ou_cache::{CacheError, DistributedLock, LocalCacheBackend, LockLease};
+use ou_config::EnvSource;
 use ou_db_pg::testing::fresh_pool;
+use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_core::{
     CoreDomainConfig, CoreDomainState, InMemoryCoreStore, MonitorRecord, MonitorStore,
 };
 use ou_monitor::evaluator::{
-    refusals, CoreStatusWriter, EvaluationError, PgMonitorEvaluator, PROBED_MONITOR_TYPES,
+    default_status_root_causes, refusals, CoreStatusWriter, EvaluationError, MonitorStatusWriter,
+    PgMonitorEvaluator, StatusChange, StatusWrite, PROBED_MONITOR_TYPES,
 };
+use ou_monitor::records::MonitorRecords;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::error::Error;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -126,19 +134,41 @@ fn check(row: &Value, monitor_id: Uuid, probe: Uuid, response: &Value) -> Value 
     check
 }
 
-fn domain() -> (Arc<InMemoryCoreStore>, Arc<CoreDomainState>) {
+/// The core's state, its monitors' status locks taken from `locks`.
+fn domain_with(locks: Arc<dyn DistributedLock>) -> (Arc<InMemoryCoreStore>, Arc<CoreDomainState>) {
     let store = Arc::new(InMemoryCoreStore::default());
     let resolver = Arc::new(InMemoryAuthResolver::new(concat!(
         "monitor",
         "-evaluator-",
         "test"
     )));
-    let state = Arc::new(CoreDomainState::with_in_memory_providers(
+    let mut state = CoreDomainState::with_in_memory_providers(
         CoreDomainConfig::default(),
         resolver,
         store.clone(),
-    ));
-    (store, state)
+    );
+    state.monitor_locks = locks;
+    (store, Arc::new(state))
+}
+
+fn domain() -> (Arc<InMemoryCoreStore>, Arc<CoreDomainState>) {
+    domain_with(Arc::new(LocalCacheBackend::new(100)))
+}
+
+/// An evaluator on `pool`, writing statuses through `status`; the project
+/// has no incident severity, so no record is opened.
+fn evaluator(pool: &PgPool, status: Arc<dyn MonitorStatusWriter>) -> PgMonitorEvaluator {
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    );
+    let records = MonitorRecords::new(pool.clone(), Arc::new(service), &EnvSource::new());
+    PgMonitorEvaluator::new(
+        pool.clone(),
+        status,
+        records,
+        Arc::new(LocalCacheBackend::new(100)),
+    )
 }
 
 fn monitor_record(id: Uuid) -> MonitorRecord {
@@ -172,7 +202,7 @@ async fn a_check_sets_the_status_its_criteria_name_as_node_does() -> TestResult 
     store.upsert_monitor(monitor_record(monitor_id)).await?;
     let writer = CoreStatusWriter::new(state);
     assert!(format!("{writer:?}").starts_with("CoreStatusWriter"));
-    let evaluator = PgMonitorEvaluator::new(pool.clone(), Arc::new(writer));
+    let evaluator = evaluator(&pool, Arc::new(writer));
     assert!(format!("{evaluator:?}").starts_with("PgMonitorEvaluator"));
     let now = Utc
         .with_ymd_and_hms(2026, 12, 13, 0, 0, 0)
@@ -196,12 +226,7 @@ async fn a_check_sets_the_status_its_criteria_name_as_node_does() -> TestResult 
         offline["rootCause"].as_str()
     );
     assert_eq!(evaluation.status_changed_to.as_deref(), Some(OFFLINE));
-    assert_eq!(evaluation.incidents_to_open.len(), 1);
-    assert_eq!(
-        evaluation.incidents_to_open[0]["title"],
-        "Website monitor is offline"
-    );
-    assert!(evaluation.alerts_to_open.is_empty());
+    assert!(evaluation.incidents_opened.is_empty());
     let record = store
         .get_monitor(&monitor_id.to_string())
         .await?
@@ -211,6 +236,12 @@ async fn a_check_sets_the_status_its_criteria_name_as_node_does() -> TestResult 
     assert_eq!(timeline.len(), 1);
     assert!(!timeline[0].is_operational);
     assert_eq!(timeline[0].starts_at_ms, now.timestamp_millis());
+    // With the check's root cause, its owners to be told, as Node writes it.
+    assert_eq!(
+        timeline[0].root_cause.as_deref(),
+        offline["rootCause"].as_str()
+    );
+    assert!(!timeline[0].is_owner_notified);
 
     // Still offline: nothing more is written.
     let again = evaluator
@@ -241,10 +272,36 @@ async fn a_check_sets_the_status_its_criteria_name_as_node_does() -> TestResult 
         online["rootCause"].as_str()
     );
     assert_eq!(evaluation.status_changed_to.as_deref(), Some(ONLINE));
-    assert!(evaluation.incidents_to_open.is_empty());
+    assert!(evaluation.incidents_resolved.is_empty());
     let timeline = store.list_monitor_timeline(&monitor_id.to_string()).await?;
     assert_eq!(timeline.len(), 2);
     assert!(timeline[1].is_operational);
+
+    // Offline, then a check that meets no criteria: back to the default
+    // status, as its latest timeline row is another.
+    evaluator
+        .evaluate_probe_response(
+            &check(&row, monitor_id, probe, &offline["probeResponse"]),
+            now,
+        )
+        .await?;
+    let no_code = node_verdict("noCode", "Check if Website monitor is offline")?;
+    let no_criteria = check(&row, monitor_id, probe, &no_code["probeResponse"]);
+    let evaluation = evaluator.evaluate_probe_response(&no_criteria, now).await?;
+    assert_eq!(evaluation.criteria_met_id, None);
+    assert_eq!(evaluation.status_changed_to.as_deref(), Some(ONLINE));
+    let timeline = store.list_monitor_timeline(&monitor_id.to_string()).await?;
+    assert_eq!(timeline.len(), 4);
+    assert!(timeline[3].is_operational);
+    // Its owners told already, as Node writes a move back to the default.
+    assert_eq!(
+        timeline[3].root_cause.as_deref(),
+        Some(default_status_root_causes::NO_CRITERIA_MET)
+    );
+    assert!(timeline[3].is_owner_notified);
+    // At the default status already: nothing more.
+    let again = evaluator.evaluate_probe_response(&no_criteria, now).await?;
+    assert_eq!(again.status_changed_to, None);
 
     // A check for a step the monitor no longer has changes nothing.
     let mut stale = check(&row, monitor_id, probe, &offline["probeResponse"]);
@@ -285,7 +342,7 @@ async fn refuses_checks_node_refuses() -> TestResult {
     seed_project(&pool).await?;
     let row = node_monitor("website-default")?;
     let (_, state) = domain();
-    let evaluator = PgMonitorEvaluator::new(pool.clone(), Arc::new(CoreStatusWriter::new(state)));
+    let evaluator = evaluator(&pool, Arc::new(CoreStatusWriter::new(state)));
     let now = Utc::now();
     let offline = node_verdict("offline", "Check if Website monitor is offline")?;
     let refused = |result: Result<_, EvaluationError>| match result {
@@ -356,7 +413,7 @@ async fn leaves_alone_what_it_cannot_judge_as_node_does() -> TestResult {
     seed_project(&pool).await?;
     let row = node_monitor("website-default")?;
     let (store, state) = domain();
-    let evaluator = PgMonitorEvaluator::new(pool.clone(), Arc::new(CoreStatusWriter::new(state)));
+    let evaluator = evaluator(&pool, Arc::new(CoreStatusWriter::new(state)));
     let now = Utc::now();
     let offline = node_verdict("offline", "Check if Website monitor is offline")?;
 
@@ -399,6 +456,140 @@ async fn leaves_alone_what_it_cannot_judge_as_node_does() -> TestResult {
     assert!(
         matches!(result, Err(EvaluationError::Database(_))),
         "{result:?}"
+    );
+    Ok(())
+}
+
+/// A lock nobody can take: Valkey is down.
+#[derive(Debug, Default)]
+struct Unreachable {
+    acquires: AtomicUsize,
+}
+
+#[async_trait]
+impl DistributedLock for Unreachable {
+    async fn acquire(&self, _key: &str, _ttl: Duration) -> Result<Option<LockLease>, CacheError> {
+        self.acquires.fetch_add(1, Ordering::SeqCst);
+        Err(CacheError::Backend("the cache is unreachable".to_string()))
+    }
+
+    async fn release(&self, _lease: &LockLease) -> Result<bool, CacheError> {
+        Ok(false)
+    }
+}
+
+fn at(hour: u32) -> Result<DateTime<Utc>, Box<dyn Error>> {
+    Ok(Utc
+        .with_ymd_and_hms(2026, 12, 13, hour, 0, 0)
+        .single()
+        .ok_or("a time")?)
+}
+
+#[tokio::test]
+async fn a_status_the_lock_keeps_out_is_skipped_as_node_skips_it() -> TestResult {
+    ou_testkit::trace_everything();
+    let Some((_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    seed_project(&pool).await?;
+    let row = node_monitor("website-default")?;
+    let monitor_id = seed_monitor(&pool, &row, "Website").await?;
+    let probe = seed_probe(&pool, monitor_id, true).await?;
+    let locks = Arc::new(Unreachable::default());
+    let (store, state) = domain_with(locks.clone());
+    store.upsert_monitor(monitor_record(monitor_id)).await?;
+    let evaluator = evaluator(&pool, Arc::new(CoreStatusWriter::new(state)));
+    let offline = node_verdict("offline", "Check if Website monitor is offline")?;
+    let no_code = node_verdict("noCode", "Check if Website monitor is offline")?;
+
+    // The criteria's status: the lock cannot be had, so the change is
+    // skipped for the next check to make, and the rest goes on.
+    let checked = check(&row, monitor_id, probe, &offline["probeResponse"]);
+    let evaluation = evaluator.evaluate_probe_response(&checked, at(1)?).await?;
+    assert!(evaluation.criteria_met_id.is_some());
+    assert_eq!(evaluation.status_changed_to, None);
+    assert_eq!(locks.acquires.load(Ordering::SeqCst), 1);
+
+    // The default status, for a monitor at another one: skipped too.
+    store
+        .upsert_monitor(MonitorRecord {
+            current_monitor_status_id: OFFLINE.to_string(),
+            ..monitor_record(monitor_id)
+        })
+        .await?;
+    let checked = check(&row, monitor_id, probe, &no_code["probeResponse"]);
+    let evaluation = evaluator.evaluate_probe_response(&checked, at(2)?).await?;
+    assert_eq!(evaluation.criteria_met_id, None);
+    assert_eq!(evaluation.status_changed_to, None);
+    assert_eq!(locks.acquires.load(Ordering::SeqCst), 2);
+    assert!(store
+        .list_monitor_timeline(&monitor_id.to_string())
+        .await?
+        .is_empty());
+    Ok(())
+}
+
+/// A status store where another check always got there first.
+struct Raced;
+
+#[async_trait]
+impl MonitorStatusWriter for Raced {
+    async fn current_status(&self, _monitor_id: &str) -> Result<Option<String>, EvaluationError> {
+        Ok(None)
+    }
+
+    async fn last_status(&self, _monitor_id: &str) -> Result<Option<String>, EvaluationError> {
+        Ok(None)
+    }
+
+    async fn change_status(&self, _change: StatusChange) -> Result<StatusWrite, EvaluationError> {
+        Ok(StatusWrite::AlreadySet)
+    }
+}
+
+#[tokio::test]
+async fn a_status_another_check_wrote_first_is_left_as_node_leaves_it() -> TestResult {
+    let Some((_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    seed_project(&pool).await?;
+    let row = node_monitor("website-default")?;
+    let monitor_id = seed_monitor(&pool, &row, "Website").await?;
+    let probe = seed_probe(&pool, monitor_id, true).await?;
+    let offline = node_verdict("offline", "Check if Website monitor is offline")?;
+    let checked = check(&row, monitor_id, probe, &offline["probeResponse"]);
+
+    // Through the evaluator: no change of its own.
+    let raced = evaluator(&pool, Arc::new(Raced));
+    let evaluation = raced.evaluate_probe_response(&checked, at(1)?).await?;
+    assert!(evaluation.criteria_met_id.is_some());
+    assert_eq!(evaluation.status_changed_to, None);
+
+    // The core refuses the status the latest timeline row has, which the
+    // writer reads as written already.
+    let (store, state) = domain();
+    store.upsert_monitor(monitor_record(monitor_id)).await?;
+    let writer = CoreStatusWriter::new(state);
+    let change = StatusChange {
+        project_id: PROJECT.to_string(),
+        monitor_id: monitor_id.to_string(),
+        monitor_status_id: OFFLINE.to_string(),
+        is_operational: false,
+        starts_at: at(1)?,
+        root_cause: "Down.".to_string(),
+        is_owner_notified: false,
+    };
+    assert_eq!(
+        writer.change_status(change.clone()).await?,
+        StatusWrite::Written
+    );
+    assert_eq!(writer.change_status(change).await?, StatusWrite::AlreadySet);
+    assert_eq!(
+        writer
+            .last_status(&monitor_id.to_string())
+            .await?
+            .as_deref(),
+        Some(OFFLINE)
     );
     Ok(())
 }

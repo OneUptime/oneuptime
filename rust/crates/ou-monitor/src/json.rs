@@ -56,6 +56,51 @@ pub fn parse_int(text: &str) -> Option<i64> {
     Some(if negative { -magnitude } else { magnitude })
 }
 
+/// JavaScript's `String(n)` (ECMA-262 `Number::toString`): the shortest
+/// digits that read back as `n`, written out in full from 1e-7 up to 1e21
+/// and with an exponent beyond (`1e+21`, `1.5e-7`).
+pub fn js_number_text(n: f64) -> String {
+    if n.is_nan() {
+        return "NaN".to_string();
+    }
+    if n == 0.0 {
+        // -0 too.
+        return "0".to_string();
+    }
+    if n.is_infinite() {
+        return if n > 0.0 { "Infinity" } else { "-Infinity" }.to_string();
+    }
+    let sign = if n < 0.0 { "-" } else { "" };
+    // Rust writes the same shortest digits: "1.2345e-7", "1e21".
+    let scientific = format!("{:e}", n.abs());
+    let (mantissa, exponent) = scientific
+        .split_once('e')
+        .unwrap_or((scientific.as_str(), "0"));
+    let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
+    let k = digits.len() as i64;
+    // Where the decimal point goes: the digits times 10^(point - k).
+    let point = exponent.parse::<i64>().unwrap_or(0) + 1;
+    let body = if k <= point && point <= 21 {
+        format!("{digits}{}", "0".repeat((point - k) as usize))
+    } else if 0 < point && point <= 21 {
+        let (whole, fraction) = digits.split_at(point as usize);
+        format!("{whole}.{fraction}")
+    } else if -6 < point && point <= 0 {
+        format!("0.{}{digits}", "0".repeat((-point) as usize))
+    } else {
+        let power = point - 1;
+        let sign = if power < 0 { '-' } else { '+' };
+        let (first, rest) = digits.split_at(1);
+        let rest = if rest.is_empty() {
+            String::new()
+        } else {
+            format!(".{rest}")
+        };
+        format!("{first}{rest}e{sign}{}", power.abs())
+    };
+    format!("{sign}{body}")
+}
+
 /// A whole number as JavaScript's `Number.isInteger` sees one.
 pub fn integer(value: &Value) -> Option<i64> {
     if let Some(whole) = value.as_i64() {
@@ -110,6 +155,35 @@ mod tests {
         assert_eq!(items(Some(&json!([1, 2]))).len(), 2);
         assert!(items(Some(&json!({}))).is_empty());
         assert!(items(None).is_empty());
+    }
+
+    #[test]
+    fn writes_numbers_as_javascript_does() {
+        // String(n) for each, from node.
+        for (n, text) in [
+            (1e21, "1e+21"),
+            (1e-7, "1e-7"),
+            (0.000001, "0.000001"),
+            (123.456, "123.456"),
+            (-0.0, "0"),
+            (1.5e300, "1.5e+300"),
+            (9007199254740992.0, "9007199254740992"),
+            (0.1 + 0.2, "0.30000000000000004"),
+            (f64::NAN, "NaN"),
+            (f64::INFINITY, "Infinity"),
+            (f64::NEG_INFINITY, "-Infinity"),
+            (-12.5, "-12.5"),
+            (1e20, "100000000000000000000"),
+            (123456789012345680000.0, "123456789012345680000"),
+            (5e-324, "5e-324"),
+            (1.7976931348623157e308, "1.7976931348623157e+308"),
+            (0.00001234, "0.00001234"),
+            (1234.5e-10, "1.2345e-7"),
+            (100.0, "100"),
+            (1e6, "1000000"),
+        ] {
+            assert_eq!(js_number_text(n), text, "{n:e}");
+        }
     }
 
     #[test]

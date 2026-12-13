@@ -10,10 +10,13 @@ workspace = true
 [dependencies]
 async-trait.workspace = true
 chrono.workspace = true
+ou-cache.workspace = true
+ou-config.workspace = true
 ou-crypto.workspace = true
 ou-db-pg.workspace = true
 ou-domain-core = { version = "18.7.0", path = "../ou-domain-core" }
 ou-http-kit.workspace = true
+ou-jobs.workspace = true
 ou-markdown.workspace = true
 ou-wire.workspace = true
 ou-workers = { version = "18.7.0", path = "../ou-workers" }
@@ -24,6 +27,7 @@ sqlx.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]

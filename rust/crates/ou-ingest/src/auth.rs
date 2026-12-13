@@ -1019,7 +1019,7 @@ impl From<JobError> for JobEnqueueError {
 /// `/metrics/queue-size` answers. The Worker, Workflow and other queues are
 /// another tier's, counted by its own endpoint, as Node counts them.
 pub const INGEST_JOB_QUEUES: [&str; 26] = [
-    "probe-ingest",
+    "MonitorIngest",
     "probe-offline-report",
     "probe-snmp-trap",
     "probe-monitor-test",

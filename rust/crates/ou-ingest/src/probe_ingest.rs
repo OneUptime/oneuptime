@@ -20,6 +20,7 @@ use chrono::{DateTime, Utc};
 use ou_db_ch::IngestBuffer;
 use ou_http_kit::is_shipped_secret_value;
 use ou_jobs::EnqueueJob;
+use ou_monitor::ingest_jobs::{ingest_job, jobs as ingest_jobs};
 use ou_monitor::probe_store::{
     claim_limit, monitors_due_header, read_synthetic_limit, reported_version_of,
     GlobalProbeRegistration, PgProbeStore, ProbeHeartbeat, ProbeStoreError, StoredProbe,
@@ -899,7 +900,10 @@ fn queue_unavailable_503() -> Response {
 }
 
 async fn enqueue_or_503(state: &ProbeIngestState, queue: &str, payload: Value) -> Response {
-    let job = EnqueueJob::new(queue, payload);
+    enqueue_job_or_503(state, EnqueueJob::new(queue, payload)).await
+}
+
+async fn enqueue_job_or_503(state: &ProbeIngestState, job: EnqueueJob) -> Response {
     match state.job_enqueuer.enqueue(&job).await {
         Ok(_) => (StatusCode::OK, Json(json!({}))).into_response(),
         Err(_) => queue_unavailable_503(),
@@ -1231,10 +1235,14 @@ async fn probe_response_ingest(
             "This probe sent a monitor result with nothing in it.",
         ));
     }
-    Ok(enqueue_or_503(
+    // A probe's check goes to the worker's MonitorIngest queue, as the job
+    // ou-monitor's handler runs.
+    Ok(enqueue_job_or_503(
         &state,
-        "probe-ingest",
-        json!({ "probeId": probe.id, "probeMonitorResponse": data["probeMonitorResponse"] }),
+        ingest_job(
+            ingest_jobs::PROBE_INGEST,
+            json!({ "probeId": probe.id, "probeMonitorResponse": data["probeMonitorResponse"] }),
+        ),
     )
     .await)
 }
@@ -1259,8 +1267,8 @@ async fn probe_response_ingest_batch(
         ));
     }
     for item in items {
-        let job = EnqueueJob::new(
-            "probe-ingest",
+        let job = ingest_job(
+            ingest_jobs::PROBE_INGEST,
             json!({ "probeId": probe.id, "probeMonitorResponse": item }),
         );
         if state.job_enqueuer.enqueue(&job).await.is_err() {
