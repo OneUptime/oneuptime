@@ -5,6 +5,10 @@
 
 use crate::client::{AdminDoctorHealthResponse, ApiClient};
 use crate::color::color_enabled;
+use crate::commander::{
+    read_command, read_group, split_operands, CommandSpec, Given, GroupReading, OptionSpec, Parsed,
+    Reading,
+};
 use crate::commandline::read_root_options;
 use crate::config::{
     mask_api_key, validate_instance_url, CliContext, ConfigManager, CredentialFlags,
@@ -17,9 +21,10 @@ use crate::error::{is_json_requested, CliError, CliExitCode, ErrorContext};
 use crate::output::{format_json, format_value, render_grid, DisplayOptions, OutputFormat};
 use crate::resources::{
     build_custom_role_delete_choices, build_explicit_select, build_resource_catalog,
-    default_select_for, describe_fields, find_person_id_by_email, find_resource, friendly_id_query,
-    is_valid_uuid, normalize_person_email, parse_dynamic_field_flags, person_fields,
-    read_with_auto_strip, FriendlyIdColumns, ResourceDescriptor, ResourceModelType,
+    default_select_for, describe_fields, field_flag_options, find_person_id_by_email,
+    find_resource, friendly_id_query, is_valid_uuid, normalize_person_email,
+    parse_dynamic_field_flags, person_fields, read_with_auto_strip, ActionSpecKind,
+    FriendlyIdColumns, ResourceDescriptor, ResourceModelType,
 };
 use crate::telemetry::{
     build_change_event, dsym_upload_retry_wait_seconds, evaluate_server_health_verdict,
@@ -28,7 +33,7 @@ use crate::telemetry::{
 };
 use crate::v8_json::json_parse_error;
 use chrono::Utc;
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, CommandFactory, Parser, Subcommand};
 use ou_config::EnvSource;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
@@ -120,8 +125,7 @@ pub struct CliOutput {
 #[command(
     name = "oneuptime",
     version,
-    about = "OneUptime CLI - Manage your OneUptime resources from the command line",
-    allow_external_subcommands = true
+    about = "OneUptime CLI - Manage your OneUptime resources from the command line"
 )]
 pub struct RootCli {
     /// API key (overrides config/env).
@@ -217,9 +221,6 @@ pub enum RootSubcommand {
     },
     /// Print CLI version and configured endpoint (Phase 0 compatibility alias).
     Info,
-    /// Dynamic API resource command (e.g. `incident list`, `monitor create`, ...).
-    #[command(external_subcommand)]
-    Resource(Vec<String>),
 }
 
 /// Arguments for `oneuptime login`.
@@ -516,24 +517,36 @@ pub async fn run_cli(args: &[String], runtime: &CliRuntime) -> CliOutput {
             exit_code: CliExitCode::Success,
         };
     }
-    let command_args: Vec<String> = args.iter().take(1).cloned().chain(line.rest).collect();
-    let parsed = match RootCli::try_parse_from(&command_args) {
-        Ok(cli) => cli,
-        Err(e) => {
-            use clap::error::ErrorKind;
-            if matches!(e.kind(), ErrorKind::DisplayHelp | ErrorKind::DisplayVersion) {
-                return CliOutput {
-                    stdout: e.to_string(),
-                    stderr: String::new(),
-                    exit_code: CliExitCode::Success,
-                };
-            }
-            let cli_err = CliError::new(e.to_string().trim().to_string());
-            return CliOutput {
-                stdout: String::new(),
-                stderr: cli_err.format_stderr(raw_json_err, use_color),
-                exit_code: cli_err.exit_code(),
+    let catalog = build_resource_catalog();
+    let command = match walk_command_line(&line.rest, &catalog) {
+        Walked::Printed(text, exit_code) => {
+            let (stdout, stderr) = if exit_code == CliExitCode::Success {
+                (text, String::new())
+            } else {
+                (String::new(), text)
             };
+            return CliOutput {
+                stdout,
+                stderr,
+                exit_code,
+            };
+        }
+        Walked::Resource(resource, subcommand, parsed) => {
+            Command::Resource(resource, subcommand, parsed)
+        }
+        Walked::Clap(words) => {
+            let command_args: Vec<String> = args.iter().take(1).cloned().chain(words).collect();
+            match RootCli::try_parse_from(&command_args) {
+                Ok(cli) => Command::Own(Box::new(cli.command)),
+                Err(e) => {
+                    let cli_err = CliError::new(e.to_string().trim().to_string());
+                    return CliOutput {
+                        stdout: String::new(),
+                        stderr: cli_err.format_stderr(raw_json_err, use_color),
+                        exit_code: cli_err.exit_code(),
+                    };
+                }
+            }
         }
     };
 
@@ -553,14 +566,23 @@ pub async fn run_cli(args: &[String], runtime: &CliRuntime) -> CliOutput {
     };
 
     let mut stderr_lines: Vec<String> = Vec::new();
-    let result = dispatch(
-        parsed.command,
-        &cred_flags,
-        display,
-        runtime,
-        &mut stderr_lines,
-    )
-    .await;
+    let result = match command {
+        Command::Own(command) => {
+            dispatch(*command, &cred_flags, display, runtime, &mut stderr_lines).await
+        }
+        Command::Resource(resource, subcommand, parsed) => {
+            cmd_dynamic_resource(
+                resource,
+                &subcommand,
+                &parsed,
+                &cred_flags,
+                display,
+                runtime,
+                &mut stderr_lines,
+            )
+            .await
+        }
+    };
 
     match result {
         Ok((stdout, exit_code)) => CliOutput {
@@ -579,6 +601,455 @@ pub async fn run_cli(args: &[String], runtime: &CliRuntime) -> CliOutput {
                 exit_code: err.exit_code(),
             }
         }
+    }
+}
+
+/// The root program's long flags, which commander offers as guesses at an unknown option at
+/// every level.
+const ROOT_LONG_FLAGS: &[&str] = &[
+    "--version",
+    "--api-key",
+    "--url",
+    "--context",
+    "--output",
+    "--json",
+    "--quiet",
+    "--no-color",
+    "--help",
+];
+
+/// `createOutputOption` and `createJsonOption`, which every command that prints takes.
+const OUTPUT_OPTIONS: [&str; 2] = ["-o, --output <format>", "--json"];
+
+/// A command that runs, with its arguments and options, and those every printing command has.
+fn runs(args: &[&str], options: &[&str]) -> CommandSpec {
+    CommandSpec::new(args, &[options, &OUTPUT_OPTIONS[..]].concat())
+}
+
+/// One of the Node CLI's own commands, as `Program.ts` and its commands register it: one that
+/// runs, or one of subcommands.
+enum CommandTree {
+    Runs(CommandSpec),
+    Of(Vec<(&'static str, CommandSpec)>),
+}
+
+/// The Node CLI's own commands, in the order `Program.ts` registers them, before its
+/// resources.
+fn own_commands() -> Vec<(&'static str, CommandTree)> {
+    vec![
+        (
+            "login",
+            CommandTree::Runs(runs(
+                &["[api-key]", "[instance-url]"],
+                &["--context-name <name>", "--api-key-stdin", "--skip-verify"],
+            )),
+        ),
+        (
+            "context",
+            CommandTree::Of(vec![
+                ("list", runs(&[], &[])),
+                ("use", runs(&["<name>"], &[])),
+                ("current", runs(&[], &[])),
+                ("delete", runs(&["<name>"], &[])),
+            ]),
+        ),
+        ("version", CommandTree::Runs(runs(&[], &[]))),
+        ("whoami", CommandTree::Runs(runs(&[], &["--check"]))),
+        (
+            "resources",
+            CommandTree::Runs(runs(&[], &["--type <type>", "--search <term>"])),
+        ),
+        (
+            "doctor",
+            CommandTree::Runs(runs(
+                &[],
+                &[
+                    "--compose [folder]",
+                    "--kubernetes",
+                    "-n, --namespace <namespace>",
+                    "-r, --release <release>",
+                    "--kube-context <context>",
+                    "--component <component>",
+                    "--all",
+                    "--logs",
+                    "--since <duration>",
+                    "--reference <reference>",
+                    "--fix",
+                    "--yes",
+                    "--bundle",
+                ],
+            )),
+        ),
+        (
+            "logs",
+            CommandTree::Runs(runs(
+                &[],
+                &[
+                    "--service <name>",
+                    "--severity <level>",
+                    "--since <duration>",
+                    "--search <text>",
+                    "--limit <n>",
+                    "-f, --follow",
+                    "--interval <seconds>",
+                ],
+            )),
+        ),
+        ("completion", CommandTree::Runs(runs(&["<shell>"], &[]))),
+        (
+            "deploy",
+            CommandTree::Runs(runs(
+                &[],
+                &[
+                    "--service <name>",
+                    "--service-version <version>",
+                    "--previous-version <version>",
+                    "--commit <sha>",
+                    "--repository <url>",
+                    "--branch <name>",
+                    "--pull-request <number>",
+                    "--environment <name>",
+                    "--title <title>",
+                    "--description <text>",
+                    "--type <type>",
+                    "--time <time>",
+                    "--attribute <key=value...>",
+                    "--ingestion-key <key>",
+                ],
+            )),
+        ),
+        (
+            "dbt",
+            CommandTree::Of(vec![(
+                "upload",
+                runs(
+                    &[],
+                    &[
+                        "--target-path <dir>",
+                        "--manifest <file>",
+                        "--run-results <file>",
+                        "--project <name>",
+                        "--ingestion-key <key>",
+                    ],
+                ),
+            )]),
+        ),
+        (
+            "dsym",
+            CommandTree::Of(vec![(
+                "upload",
+                runs(&["<paths...>"], &["--app <name>", "--ingestion-key <key>"]),
+            )]),
+        ),
+        (
+            "data-checks",
+            CommandTree::Of(vec![(
+                "apply",
+                runs(&["<file>"], &["--dry-run", "--prune"]),
+            )]),
+        ),
+    ]
+}
+
+/// Commander's guesses at an unknown option: the command's long flags, each parent's
+/// (`--help`, for a command of subcommands), and the root program's.
+fn guesses(mut longs: Vec<String>, parents_of_subcommands: usize) -> Vec<String> {
+    longs.extend(std::iter::repeat_n(
+        "--help".to_string(),
+        parents_of_subcommands,
+    ));
+    longs.extend(ROOT_LONG_FLAGS.iter().map(|flag| flag.to_string()));
+    longs
+}
+
+/// What to run, once commander's walk of the command line lets it run.
+enum Command<'a> {
+    /// One of the CLI's own commands, as clap read it.
+    Own(Box<RootSubcommand>),
+    /// A resource's command, with what commander read for it.
+    Resource(&'a ResourceDescriptor, String, Parsed),
+}
+
+/// Where commander's walk of a command line ends.
+enum Walked<'a> {
+    /// Printed as it is: help asked for, on standard output, exit 0; or commander's
+    /// refusal, or the help of a command left without the subcommand it needs, on standard
+    /// error, exit 1.
+    Printed(String, CliExitCode),
+    /// A resource's command, with what commander read for it.
+    Resource(&'a ResourceDescriptor, String, Parsed),
+    /// One of the CLI's own commands, for clap to read from these words: what commander
+    /// read, each option once and with its value joined to it (`--since=-1h`), then `--`
+    /// and the arguments the command takes, so that clap takes what commander took.
+    Clap(Vec<String>),
+}
+
+fn help_on_error(text: String) -> Walked<'static> {
+    Walked::Printed(text, CliExitCode::GeneralError)
+}
+
+fn help_asked(text: String) -> Walked<'static> {
+    Walked::Printed(text, CliExitCode::Success)
+}
+
+/// The help clap writes for the program, or for the command at `path`.
+fn clap_help(path: &[&str]) -> String {
+    let mut root = RootCli::command();
+    root.build();
+    let mut command = &root;
+    for name in path {
+        if let Some(subcommand) = command.find_subcommand(name) {
+            command = subcommand;
+        }
+    }
+    command
+        .clone()
+        .render_help()
+        .to_string()
+        .trim_end()
+        .to_string()
+}
+
+/// A resource's subcommands, in the order the API's requests go, and its usage line, which
+/// stands for its help.
+fn resource_subcommands(resource: &ResourceDescriptor) -> Vec<String> {
+    let mut subcommands = resource.operations.clone();
+    subcommands.push("fields".to_string());
+    subcommands.extend(resource.actions.clone());
+    if resource.name == "cloud-cost" {
+        subcommands.extend(["breakdown".to_string(), "export".to_string()]);
+    }
+    subcommands
+}
+
+fn resource_usage(resource: &ResourceDescriptor) -> String {
+    format!(
+        "{}: oneuptime {} <{}>",
+        resource.plural_name,
+        resource.name,
+        resource_subcommands(resource).join("|")
+    )
+}
+
+/// Walks the command line, the root program's options taken out, as commander walks it
+/// down its commands: each command of subcommands sends it on, shows its help, or refuses
+/// it; the command that runs reads its options and arguments, or refuses them.
+fn walk_command_line<'a>(rest: &[String], catalog: &'a [ResourceDescriptor]) -> Walked<'a> {
+    // `info`, which only this CLI has, is clap's alone.
+    if rest.first().is_some_and(|name| name == "info") {
+        return Walked::Clap(rest.to_vec());
+    }
+    let (operands, unknown) = split_operands(rest);
+    let mut own = own_commands();
+    let names: Vec<String> = own
+        .iter()
+        .map(|(name, _)| name.to_string())
+        .chain(catalog.iter().map(|resource| resource.name.clone()))
+        .collect();
+    let index = match read_group(&operands, &unknown, &names, &guesses(Vec::new(), 0)) {
+        GroupReading::Subcommand(index) => index,
+        GroupReading::Help => {
+            // `help <command>`: that command's help.
+            let named: Vec<&str> = operands
+                .get(1)
+                .filter(|_| operands[0] == "help")
+                .map(String::as_str)
+                .into_iter()
+                .collect();
+            return match named.first().and_then(|name| find_resource(catalog, name)) {
+                Some(resource) => help_asked(resource_usage(resource)),
+                None => help_asked(clap_help(&named)),
+            };
+        }
+        GroupReading::HelpOnError => return help_on_error(clap_help(&[])),
+        GroupReading::Refused(words) => return help_on_error(words),
+    };
+    let operands = &operands[1..];
+    if index < own.len() {
+        let (name, tree) = own.swap_remove(index);
+        return walk_own_command(name, tree, operands, &unknown);
+    }
+    let resource = &catalog[index - own.len()];
+    let subcommands = resource_subcommands(resource);
+    let subcommand = match read_group(operands, &unknown, &subcommands, &guesses(Vec::new(), 1)) {
+        GroupReading::Subcommand(index) => subcommands[index].as_str(),
+        GroupReading::Help => return help_asked(resource_usage(resource)),
+        GroupReading::HelpOnError => return help_on_error(resource_usage(resource)),
+        GroupReading::Refused(words) => return help_on_error(words),
+    };
+    let spec = resource_command(resource, subcommand);
+    match read_command(
+        &operands[1..],
+        &unknown,
+        &spec,
+        &guesses(spec.long_flags(), 1),
+    ) {
+        Reading::Runs(parsed) if matches!(subcommand, "breakdown" | "export") => {
+            Walked::Clap(clap_words(&["cloud-cost", subcommand], &spec, &parsed))
+        }
+        Reading::Runs(parsed) => Walked::Resource(resource, subcommand.to_string(), parsed),
+        Reading::Help => help_asked(resource_usage(resource)),
+        Reading::Refused(words) => help_on_error(words),
+    }
+}
+
+/// The walk on through one of the CLI's own commands.
+fn walk_own_command(
+    name: &str,
+    tree: CommandTree,
+    operands: &[String],
+    unknown: &[String],
+) -> Walked<'static> {
+    let (path, spec, operands, parents) = match tree {
+        CommandTree::Runs(spec) => (vec![name], spec, operands, 0),
+        CommandTree::Of(mut subcommands) => {
+            let names: Vec<String> = subcommands
+                .iter()
+                .map(|(name, _)| name.to_string())
+                .collect();
+            let index = match read_group(operands, unknown, &names, &guesses(Vec::new(), 1)) {
+                GroupReading::Subcommand(index) => index,
+                GroupReading::Help => return help_asked(clap_help(&[name])),
+                GroupReading::HelpOnError => return help_on_error(clap_help(&[name])),
+                GroupReading::Refused(words) => return help_on_error(words),
+            };
+            let (sub, spec) = subcommands.swap_remove(index);
+            (vec![name, sub], spec, &operands[1..], 1)
+        }
+    };
+    match read_command(
+        operands,
+        unknown,
+        &spec,
+        &guesses(spec.long_flags(), parents),
+    ) {
+        Reading::Runs(parsed) => Walked::Clap(clap_words(&path, &spec, &parsed)),
+        Reading::Help => help_asked(clap_help(&path)),
+        Reading::Refused(words) => help_on_error(words),
+    }
+}
+
+/// What commander read, in words clap takes the same way: the command's path; each option
+/// given, once, its value joined to its long flag; then `--` and the operands the command
+/// has arguments for (commander lets more by, and clap would refuse them).
+fn clap_words(path: &[&str], spec: &CommandSpec, parsed: &Parsed) -> Vec<String> {
+    let mut words: Vec<String> = path.iter().map(|name| name.to_string()).collect();
+    for flags in spec.options.iter().map(|option| option.flags.as_str()) {
+        let Some(flag) = flags.split([' ', ',']).find(|part| part.starts_with("--")) else {
+            continue;
+        };
+        match parsed.given(flag) {
+            None => {}
+            Some(Given::Flag) => words.push(flag.to_string()),
+            Some(Given::Text(value)) => words.push(format!("{flag}={value}")),
+            Some(Given::Texts(values)) => {
+                words.extend(values.iter().map(|value| format!("{flag}={value}")))
+            }
+        }
+    }
+    words.push("--".to_string());
+    let variadic = spec.args.last().is_some_and(|arg| arg.variadic());
+    let taken = if variadic {
+        parsed.operands.len()
+    } else {
+        spec.args.len()
+    };
+    words.extend(parsed.operands.iter().take(taken).cloned());
+    words
+}
+
+/// The cloud-cost periods `CloudCostCommands.ts` offers.
+const CLOUD_COST_PERIODS: [&str; 4] = ["this-month", "last-month", "last-week", "last-30-days"];
+
+/// A resource's command, as `ResourceCommands.ts`, `ActionCommands.ts` and
+/// `CloudCostCommands.ts` register it: one of the resource's subcommands.
+fn resource_command(resource: &ResourceDescriptor, name: &str) -> CommandSpec {
+    let is_database = resource.model_type == ResourceModelType::Database;
+    match name {
+        "list" => {
+            let spec = runs(
+                &[],
+                &[
+                    "--query <json>",
+                    "--limit <n>",
+                    "--skip <n>",
+                    "--sort <json>",
+                    "--fields <names>",
+                ],
+            );
+            if is_database {
+                spec.with(OptionSpec::new("--all").conflicts(&["--limit", "--skip"]))
+            } else {
+                spec
+            }
+        }
+        "get" => runs(&["<id>"], &["--fields <names>"]),
+        "create" | "update" => {
+            let args: &[&str] = if name == "update" { &["<id>"] } else { &[] };
+            field_flag_options(resource).iter().fold(
+                runs(args, &["--data <json>", "--file <path>"]),
+                |spec, flags| spec.with(OptionSpec::new(flags)),
+            )
+        }
+        "delete" => {
+            let mut options = vec!["--force", "-y, --yes"];
+            if resource.pg_table.map(|table| table.table_name) == Some("CustomRole") {
+                options.extend([
+                    "--workflows-run-as <value>",
+                    "--workflows-run-as-custom-role-id <id>",
+                ]);
+            }
+            runs(&["<id>"], &options)
+        }
+        "count" => runs(&[], &["--query <json>"]),
+        "count-by-group" => {
+            runs(&[], &["--query <json>"]).with(OptionSpec::new("--group-by <fields>").mandatory())
+        }
+        "fields" => runs(&[], &[]),
+        "add-note" => {
+            let public = resource
+                .action_spec
+                .is_some_and(ActionSpecKind::supports_public_note);
+            runs(&["<id>"], if public { &["--public"] } else { &[] })
+                .with(OptionSpec::new("--note <markdown>").mandatory())
+        }
+        "breakdown" => runs(
+            &[],
+            &[
+                "--tag-key <key>",
+                "--view <id>",
+                "--start-date <date>",
+                "--end-date <date>",
+                "--account <id...>",
+                "--currency <code>",
+                "--no-compare",
+                "--csv",
+            ],
+        )
+        .with(OptionSpec::new("--by <dimension>").choices(&[
+            "service",
+            "region",
+            "account",
+            "resource",
+            "environment",
+            "app",
+            "tag",
+            "group",
+        ]))
+        .with(OptionSpec::new("--period <period>").choices(&CLOUD_COST_PERIODS))
+        .with(OptionSpec::new("--basis <basis>").choices(&["billed", "amortized", "net"])),
+        "export" => runs(
+            &[],
+            &[
+                "--start-date <date>",
+                "--end-date <date>",
+                "--account <id...>",
+                "--file <path>",
+            ],
+        )
+        .with(OptionSpec::new("--period <period>").choices(&CLOUD_COST_PERIODS)),
+        // acknowledge, resolve, start and end
+        _ => runs(&["<id>"], &[]),
     }
 }
 
@@ -636,9 +1107,6 @@ async fn dispatch(
         }
         RootSubcommand::CloudCost { action } => {
             cmd_cloud_cost(action, cred_flags, display, runtime).await
-        }
-        RootSubcommand::Resource(tokens) => {
-            cmd_dynamic_resource(&tokens, cred_flags, display, runtime, stderr_lines).await
         }
     }
 }
@@ -2098,66 +2566,45 @@ async fn cmd_cloud_cost(
     }
 }
 
+/// Runs a resource's command, with what commander read for it.
 async fn cmd_dynamic_resource(
-    raw_tokens: &[String],
+    resource: &ResourceDescriptor,
+    subcmd: &str,
+    parsed: &Parsed,
     cred_flags: &CredentialFlags,
     display: DisplayOptions,
     runtime: &CliRuntime,
     stderr_lines: &mut Vec<String>,
 ) -> Result<(String, CliExitCode), CliError> {
-    let tokens = raw_tokens;
-    // The command's name: clap puts it first.
-    let resource_name = tokens.first().map(String::as_str).unwrap_or_default();
-    let catalog = build_resource_catalog();
-    let resource = find_resource(&catalog, resource_name).ok_or_else(|| {
-        CliError::new(format!(
-            "Unknown command \"{resource_name}\". Run `oneuptime resources` to see all available resources."
-        ))
-    })?;
-
-    let Some(subcmd) = tokens.get(1).map(String::as_str) else {
-        let mut all_subs = resource.operations.clone();
-        all_subs.push("fields".to_string());
-        all_subs.extend(resource.actions.clone());
-        return Ok((
-            format!(
-                "{}: oneuptime {} <{}>",
-                resource.plural_name,
-                resource.name,
-                all_subs.join("|")
-            ),
-            CliExitCode::Success,
-        ));
-    };
-
-    let rest = &tokens[2..];
     let result = match subcmd {
         "fields" => return cmd_resource_fields(resource, display),
         "list" => {
-            cmd_resource_list(resource, rest, cred_flags, display, runtime, stderr_lines).await
+            cmd_resource_list(resource, parsed, cred_flags, display, runtime, stderr_lines).await
         }
-        "get" => cmd_resource_get(resource, rest, cred_flags, display, runtime, stderr_lines).await,
+        "get" => {
+            cmd_resource_get(resource, parsed, cred_flags, display, runtime, stderr_lines).await
+        }
         "create" => {
-            cmd_resource_create(resource, rest, cred_flags, display, runtime, stderr_lines).await
+            cmd_resource_create(resource, parsed, cred_flags, display, runtime, stderr_lines).await
         }
         "update" => {
-            cmd_resource_update(resource, rest, cred_flags, display, runtime, stderr_lines).await
+            cmd_resource_update(resource, parsed, cred_flags, display, runtime, stderr_lines).await
         }
-        "delete" => cmd_resource_delete(resource, rest, cred_flags, display, runtime).await,
-        "count" => cmd_resource_count(resource, rest, cred_flags, display, runtime).await,
+        "delete" => cmd_resource_delete(resource, parsed, cred_flags, display, runtime).await,
+        "count" => cmd_resource_count(resource, parsed, cred_flags, display, runtime).await,
         "count-by-group" => {
-            cmd_resource_count_by_group(resource, rest, cred_flags, display, runtime, stderr_lines)
-                .await
+            cmd_resource_count_by_group(
+                resource,
+                parsed,
+                cred_flags,
+                display,
+                runtime,
+                stderr_lines,
+            )
+            .await
         }
-        "acknowledge" | "resolve" | "start" | "end" | "add-note" => {
-            cmd_resource_action(resource, subcmd, rest, cred_flags, display, runtime).await
-        }
-        other => {
-            return Err(CliError::new(format!(
-                "Unknown subcommand \"{other}\" for resource \"{}\".",
-                resource.name
-            )))
-        }
+        // The actions: acknowledge, resolve, start, end and add-note.
+        _ => cmd_resource_action(resource, subcmd, parsed, cred_flags, display, runtime).await,
     };
     // Each operation and action reports its errors as the resource's: `operation` is its
     // name, as Node's `CliOperation` and `CliAction` name them.
@@ -2217,93 +2664,30 @@ fn cmd_resource_fields(
 
 async fn cmd_resource_list(
     resource: &ResourceDescriptor,
-    rest: &[String],
+    parsed: &Parsed,
     cred_flags: &CredentialFlags,
     display: DisplayOptions,
     runtime: &CliRuntime,
     stderr_lines: &mut Vec<String>,
 ) -> Result<(String, CliExitCode), CliError> {
-    let mut query = json!({});
-    let mut sort = json!({});
-    let mut limit: u64 = 10;
-    let mut skip: u64 = 0;
-    let mut has_limit = false;
-    let mut has_skip = false;
-    let mut fetch_all = false;
-    let mut fields: Option<String> = None;
-
-    let mut i = 0;
-    while i < rest.len() {
-        match rest[i].as_str() {
-            "--query" => {
-                i += 1;
-                let raw = rest
-                    .get(i)
-                    .ok_or_else(|| CliError::new("Missing value for --query."))?;
-                query = serde_json::from_str(raw).map_err(|_| invalid_json_argument(raw))?;
-            }
-            "--sort" => {
-                i += 1;
-                let raw = rest
-                    .get(i)
-                    .ok_or_else(|| CliError::new("Missing value for --sort."))?;
-                sort = serde_json::from_str(raw).map_err(|_| invalid_json_argument(raw))?;
-            }
-            "--limit" => {
-                i += 1;
-                let raw = rest
-                    .get(i)
-                    .ok_or_else(|| CliError::new("Missing value for --limit."))?;
-                limit = parse_non_negative_int("--limit", raw)?;
-                has_limit = true;
-            }
-            "--skip" => {
-                i += 1;
-                let raw = rest
-                    .get(i)
-                    .ok_or_else(|| CliError::new("Missing value for --skip."))?;
-                skip = parse_non_negative_int("--skip", raw)?;
-                has_skip = true;
-            }
-            "--fields" => {
-                i += 1;
-                fields = Some(
-                    rest.get(i)
-                        .ok_or_else(|| CliError::new("Missing value for --fields."))?
-                        .clone(),
-                );
-            }
-            "--all" => fetch_all = true,
-            other => {
-                return Err(CliError::new(format!(
-                    "Unknown option \"{other}\" for list."
-                )))
-            }
-        }
-        i += 1;
-    }
-
-    if fetch_all && (has_limit || has_skip) {
-        return Err(CliError::new(
-            "--all cannot be combined with --limit or --skip.",
-        ));
-    }
-    if fetch_all && resource.model_type == ResourceModelType::Analytics {
-        return Err(CliError::new(
-            "--all is only supported on database resources.",
-        ));
-    }
-
-    // `if (fields)`: an empty --fields asks for every field.
-    let (select, explicit) = match fields.as_deref().filter(|csv| !csv.is_empty()) {
-        Some(csv) => (build_explicit_select(resource, csv)?, true),
-        None => (default_select_for(resource), false),
-    };
-
+    // In Node's order: the credentials, the select, --query and --sort, and, for a page,
+    // --skip and --limit.
     let creds = runtime
         .config
         .resolve_credentials(cred_flags, &runtime.env)
         .map_err(CliError::new)?;
+    let (select, explicit) = select_for(resource, parsed.text("--fields"))?;
+    let query = json_option(parsed, "--query")?;
+    let sort = json_option(parsed, "--sort")?;
+    let fetch_all = parsed.has("--all");
+    let (skip, limit) = if fetch_all {
+        (json!(0), json!(0))
+    } else {
+        (
+            parse_count("--skip", parsed.text("--skip").unwrap_or("0"))?,
+            parse_count("--limit", parsed.text("--limit").unwrap_or("10"))?,
+        )
+    };
     let client = ApiClient::new(&creds.api_url, &creds.api_key)?;
 
     if fetch_all {
@@ -2359,6 +2743,7 @@ async fn cmd_resource_list(
         let p = api_path.clone();
         let q = query.clone();
         let s = sort.clone();
+        let (skip, limit) = (skip.clone(), limit.clone());
         async move { c.list(&p, q, sel, skip, limit, s).await.map(|r| r.body) }
     })
     .await?;
@@ -2374,43 +2759,18 @@ async fn cmd_resource_list(
 
 async fn cmd_resource_get(
     resource: &ResourceDescriptor,
-    rest: &[String],
+    parsed: &Parsed,
     cred_flags: &CredentialFlags,
     display: DisplayOptions,
     runtime: &CliRuntime,
     stderr_lines: &mut Vec<String>,
 ) -> Result<(String, CliExitCode), CliError> {
-    let mut id: Option<String> = None;
-    let mut fields: Option<String> = None;
-    let mut i = 0;
-    while i < rest.len() {
-        if rest[i] == "--fields" {
-            i += 1;
-            fields = Some(
-                rest.get(i)
-                    .ok_or_else(|| CliError::new("Missing value for --fields."))?
-                    .clone(),
-            );
-        } else if id.is_none() {
-            id = Some(rest[i].clone());
-        } else {
-            return Err(CliError::new(format!(
-                "Unexpected argument \"{}\".",
-                rest[i]
-            )));
-        }
-        i += 1;
-    }
-    let record_id = id.ok_or_else(|| CliError::new("Missing required <id> argument."))?;
-    // `if (fields)`: an empty --fields asks for every field.
-    let (select, explicit) = match fields.as_deref().filter(|csv| !csv.is_empty()) {
-        Some(csv) => (build_explicit_select(resource, csv)?, true),
-        None => (default_select_for(resource), false),
-    };
+    let record_id = parsed.operands[0].clone();
     let creds = runtime
         .config
         .resolve_credentials(cred_flags, &runtime.env)
         .map_err(CliError::new)?;
+    let (select, explicit) = select_for(resource, parsed.text("--fields"))?;
     let client = ApiClient::new(&creds.api_url, &creds.api_key)?;
     let api_path = resource.api_path.clone();
     let rid = record_id.clone();
@@ -2446,7 +2806,7 @@ fn invalid_json_argument(raw: &str) -> CliError {
 
 async fn cmd_resource_create(
     resource: &ResourceDescriptor,
-    rest: &[String],
+    parsed: &Parsed,
     cred_flags: &CredentialFlags,
     display: DisplayOptions,
     runtime: &CliRuntime,
@@ -2456,7 +2816,7 @@ async fn cmd_resource_create(
         .config
         .resolve_credentials(cred_flags, &runtime.env)
         .map_err(CliError::new)?;
-    let data = parse_write_payload(resource, rest)?;
+    let data = parse_write_payload(resource, parsed)?;
     if data.is_empty() {
         return Err(CliError::new(format!(
             "Give the new {}'s fields: with their flags (`oneuptime {} create --help` lists them), or as JSON with --data or --file.",
@@ -2492,20 +2852,18 @@ async fn cmd_resource_create(
 
 async fn cmd_resource_update(
     resource: &ResourceDescriptor,
-    rest: &[String],
+    parsed: &Parsed,
     cred_flags: &CredentialFlags,
     display: DisplayOptions,
     runtime: &CliRuntime,
     stderr_lines: &mut Vec<String>,
 ) -> Result<(String, CliExitCode), CliError> {
-    let Some(id) = rest.first().filter(|a| !a.starts_with('-')).cloned() else {
-        return Err(CliError::new("Missing required <id> argument for update."));
-    };
+    let id = parsed.operands[0].clone();
     let creds = runtime
         .config
         .resolve_credentials(cred_flags, &runtime.env)
         .map_err(CliError::new)?;
-    let data = parse_write_payload(resource, &rest[1..])?;
+    let data = parse_write_payload(resource, parsed)?;
     if data.is_empty() {
         return Err(CliError::new(format!(
             "Give the fields to change: with their flags (`oneuptime {} update --help` lists them), or as JSON with --data or --file.",
@@ -2539,46 +2897,17 @@ async fn cmd_resource_update(
 
 async fn cmd_resource_delete(
     resource: &ResourceDescriptor,
-    rest: &[String],
+    parsed: &Parsed,
     cred_flags: &CredentialFlags,
     display: DisplayOptions,
     runtime: &CliRuntime,
 ) -> Result<(String, CliExitCode), CliError> {
-    let mut id: Option<String> = None;
-    let mut force = false;
-    let mut workflows_run_as: Option<String> = None;
-    let mut custom_role_id: Option<String> = None;
-
-    let mut i = 0;
-    while i < rest.len() {
-        match rest[i].as_str() {
-            "--force" | "-y" | "--yes" => force = true,
-            "--workflows-run-as" => {
-                i += 1;
-                workflows_run_as = rest.get(i).cloned();
-            }
-            "--workflows-run-as-custom-role-id" => {
-                i += 1;
-                custom_role_id = rest.get(i).cloned();
-            }
-            tok if !tok.starts_with('-') && id.is_none() => id = Some(tok.to_string()),
-            other => {
-                return Err(CliError::new(format!(
-                    "Unknown option \"{other}\" for delete."
-                )));
-            }
-        }
-        i += 1;
-    }
-
-    let record_id =
-        id.ok_or_else(|| CliError::new("Missing required <id> argument for delete."))?;
+    let record_id = parsed.operands[0].clone();
+    let force = parsed.has("--force") || parsed.has("--yes");
+    let workflows_run_as = parsed.text("--workflows-run-as");
+    let custom_role_id = parsed.text("--workflows-run-as-custom-role-id");
     let misc = if resource.api_path == "/custom-role" {
-        build_custom_role_delete_choices(
-            &record_id,
-            workflows_run_as.as_deref(),
-            custom_role_id.as_deref(),
-        )?
+        build_custom_role_delete_choices(&record_id, workflows_run_as, custom_role_id)?
     } else {
         None
     };
@@ -2656,32 +2985,16 @@ async fn cmd_resource_delete(
 
 async fn cmd_resource_count(
     resource: &ResourceDescriptor,
-    rest: &[String],
+    parsed: &Parsed,
     cred_flags: &CredentialFlags,
     display: DisplayOptions,
     runtime: &CliRuntime,
 ) -> Result<(String, CliExitCode), CliError> {
-    let mut query = json!({});
-    let mut i = 0;
-    while i < rest.len() {
-        if rest[i] == "--query" {
-            i += 1;
-            let raw = rest
-                .get(i)
-                .ok_or_else(|| CliError::new("Missing value for --query."))?;
-            query = serde_json::from_str(raw).map_err(|_| invalid_json_argument(raw))?;
-        } else {
-            return Err(CliError::new(format!(
-                "Unknown option \"{}\" for count.",
-                rest[i]
-            )));
-        }
-        i += 1;
-    }
     let creds = runtime
         .config
         .resolve_credentials(cred_flags, &runtime.env)
         .map_err(CliError::new)?;
+    let query = json_option(parsed, "--query")?;
     let client = ApiClient::new(&creds.api_url, &creds.api_key)?;
     let resp = client.count(&resource.api_path, query).await?;
     let val = resp.body.get("count").cloned().unwrap_or(resp.body);
@@ -2690,38 +3003,13 @@ async fn cmd_resource_count(
 
 async fn cmd_resource_count_by_group(
     resource: &ResourceDescriptor,
-    rest: &[String],
+    parsed: &Parsed,
     cred_flags: &CredentialFlags,
     display: DisplayOptions,
     runtime: &CliRuntime,
     stderr_lines: &mut Vec<String>,
 ) -> Result<(String, CliExitCode), CliError> {
-    let mut query = json!({});
-    let mut group_by_csv: Option<String> = None;
-    let mut i = 0;
-    while i < rest.len() {
-        match rest[i].as_str() {
-            "--group-by" => {
-                i += 1;
-                group_by_csv = rest.get(i).cloned();
-            }
-            "--query" => {
-                i += 1;
-                let raw = rest
-                    .get(i)
-                    .ok_or_else(|| CliError::new("Missing value for --query."))?;
-                query = serde_json::from_str(raw).map_err(|_| invalid_json_argument(raw))?;
-            }
-            other => {
-                return Err(CliError::new(format!(
-                    "Unknown option \"{other}\" for count-by-group."
-                )));
-            }
-        }
-        i += 1;
-    }
-
-    let csv = group_by_csv.ok_or_else(|| CliError::new("--group-by is required."))?;
+    let csv = parsed.text("--group-by").unwrap_or_default();
     let mut fields = Vec::new();
     let mut seen = BTreeSet::new();
     for f in csv.split(',').map(str::trim).filter(|s| !s.is_empty()) {
@@ -2745,6 +3033,7 @@ async fn cmd_resource_count_by_group(
         .config
         .resolve_credentials(cred_flags, &runtime.env)
         .map_err(CliError::new)?;
+    let query = json_option(parsed, "--query")?;
     let client = ApiClient::new(&creds.api_url, &creds.api_key)?;
     let resp = client
         .count_by_group(&resource.api_path, query, Value::Object(group_by))
@@ -2771,61 +3060,22 @@ async fn cmd_resource_count_by_group(
 async fn cmd_resource_action(
     resource: &ResourceDescriptor,
     action: &str,
-    rest: &[String],
+    parsed: &Parsed,
     cred_flags: &CredentialFlags,
     display: DisplayOptions,
     runtime: &CliRuntime,
 ) -> Result<(String, CliExitCode), CliError> {
-    let spec = resource.action_spec.ok_or_else(|| {
-        CliError::new(format!(
-            "Action \"{action}\" is not supported on resource \"{}\".",
-            resource.name
-        ))
-    })?;
-    if !spec.action_names().contains(&action) {
-        return Err(CliError::new(format!(
-            "Action \"{action}\" is not supported on resource \"{}\".",
-            resource.name
-        )));
-    }
-
-    let Some(raw_id) = rest.first().filter(|s| !s.starts_with('-')).cloned() else {
-        return Err(CliError::new(format!(
-            "Missing required <id> for {action}."
-        )));
-    };
-
-    // Validate add-note flags up front before touching the network.
-    let mut parsed_note: Option<(String, bool)> = None;
-    if action == "add-note" {
-        let mut note: Option<String> = None;
-        let mut is_public = false;
-        let mut i = 1;
-        while i < rest.len() {
-            match rest[i].as_str() {
-                "--note" => {
-                    i += 1;
-                    note = rest.get(i).cloned();
-                }
-                "--public" => {
-                    if !spec.supports_public_note() {
-                        return Err(CliError::new(format!(
-                            "--public is not supported on {} add-note.",
-                            resource.name
-                        )));
-                    }
-                    is_public = true;
-                }
-                other => return Err(CliError::new(format!("Unknown option \"{other}\"."))),
-            }
-            i += 1;
+    // The walk runs only the actions a resource's spec has.
+    let spec = resource.action_spec.ok_or_else(|| CliError::new(action))?;
+    let raw_id = parsed.operands[0].clone();
+    // `add-note`: the note as given, which is more than blanks.
+    let parsed_note = match parsed.text("--note") {
+        Some(note) if ou_config::js::trim(note).is_empty() => {
+            return Err(CliError::new("--note needs the note's text."));
         }
-        let body_md = note
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| CliError::new("--note is required and cannot be blank."))?;
-        parsed_note = Some((body_md, is_public));
-    }
+        Some(note) => Some((note.to_string(), parsed.has("--public"))),
+        None => None,
+    };
 
     let creds = runtime
         .config
@@ -3073,36 +3323,11 @@ fn id_of(value: Option<&Value>) -> String {
 
 fn parse_write_payload(
     resource: &ResourceDescriptor,
-    rest: &[String],
+    parsed: &Parsed,
 ) -> Result<Map<String, Value>, CliError> {
     let mut base = Map::new();
-    let mut dynamic_tokens = Vec::new();
-    let mut data_arg: Option<String> = None;
-    let mut file_arg: Option<String> = None;
-
-    let mut i = 0;
-    while i < rest.len() {
-        match rest[i].as_str() {
-            "--data" => {
-                i += 1;
-                data_arg = Some(
-                    rest.get(i)
-                        .ok_or_else(|| CliError::new("Missing value for --data."))?
-                        .clone(),
-                );
-            }
-            "--file" => {
-                i += 1;
-                file_arg = Some(
-                    rest.get(i)
-                        .ok_or_else(|| CliError::new("Missing value for --file."))?
-                        .clone(),
-                );
-            }
-            other => dynamic_tokens.push(other.to_string()),
-        }
-        i += 1;
-    }
+    let file_arg = parsed.text("--file").map(str::to_string);
+    let data_arg = parsed.text("--data").map(str::to_string);
 
     // `readDataOptions`: --file wins, and --data is then not read; an empty one is none.
     // Whatever `JSON.parse` gives is spread into the fields as JavaScript spreads it.
@@ -3118,7 +3343,7 @@ fn parse_write_payload(
     };
     spread_into(&mut base, given);
 
-    let parsed_dyn = parse_dynamic_field_flags(resource, &dynamic_tokens)?;
+    let parsed_dyn = parse_dynamic_field_flags(resource, parsed)?;
     for (k, v) in parsed_dyn.fields {
         base.insert(k, v);
     }
@@ -3275,14 +3500,48 @@ fn spread_into(fields: &mut Map<String, Value>, value: Value) {
     }
 }
 
-fn parse_non_negative_int(flag: &str, raw: &str) -> Result<u64, CliError> {
-    if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+/// `--limit` and `--skip`, as `parseCount` reads them: a whole number, as written (blanks
+/// around it aside), sent as `parseInt` gives it.
+fn parse_count(flag: &str, raw: &str) -> Result<Value, CliError> {
+    let digits = ou_config::js::trim(raw);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return Err(CliError::new(format!(
-            "Invalid {flag} value \"{raw}\". Must be a non-negative integer."
+            "{flag} takes a whole number, such as 10, and \"{raw}\" is not one."
         )));
     }
-    raw.parse::<u64>()
-        .map_err(|_| CliError::new(format!("Invalid {flag} value \"{raw}\".")))
+    // Past what a u64 holds, `parseInt`'s double: digits only, so it always reads as one.
+    Ok(digits
+        .parse::<u64>()
+        .map(Value::from)
+        .unwrap_or_else(|_| json!(digits.parse::<f64>().unwrap_or_default())))
+}
+
+/// `selectFor`: the fields `--fields` names, or, when it names none, the resource's default.
+fn select_for(
+    resource: &ResourceDescriptor,
+    fields: Option<&str>,
+) -> Result<(Value, bool), CliError> {
+    // `if (fields)`: an empty --fields asks for every field.
+    match fields.filter(|csv| !csv.is_empty()) {
+        Some(csv) => Ok((build_explicit_select(resource, csv)?, true)),
+        None => Ok((default_select_for(resource), false)),
+    }
+}
+
+/// `--query` or `--sort`, as Node reads and sends one: JSON, when given and not empty, and
+/// `{}` in place of none, or of what JavaScript holds false (`0`, `null`, `false`, `""`).
+fn json_option(parsed: &Parsed, flag: &str) -> Result<Value, CliError> {
+    let given = match parsed.text(flag).filter(|raw| !raw.is_empty()) {
+        Some(raw) => serde_json::from_str(raw).map_err(|_| invalid_json_argument(raw))?,
+        None => Value::Null,
+    };
+    let falsy = match &given {
+        Value::Null | Value::Bool(false) => true,
+        Value::Number(number) => number.as_f64() == Some(0.0),
+        Value::String(text) => text.is_empty(),
+        _ => false,
+    };
+    Ok(if falsy { json!({}) } else { given })
 }
 
 #[cfg(test)]
@@ -3839,10 +4098,6 @@ mod tests {
         assert_eq!(ver_plain.stdout, "18.6.0");
         let bad_fmt = run_cli(&args(&["oneuptime", "-o", "xml", "version"]), &rt).await;
         assert_eq!(bad_fmt.exit_code, CliExitCode::GeneralError);
-        let bad_flag = run_cli(&args(&["oneuptime", "--definitely-unknown", "--json"]), &rt).await;
-        assert_eq!(bad_flag.exit_code, CliExitCode::GeneralError);
-        assert!(bad_flag.stderr.contains("\"error\""));
-
         // Empty contexts in plain, quiet, json, yaml
         assert_eq!(
             run_cli(&args(&["oneuptime", "context", "list", "-o", "table"]), &rt)
@@ -4238,10 +4493,10 @@ mod tests {
         // fields table, list --query/--sort/--skip/conflict, create --data/--file, update -q,
         // count --query, count-by-group errors & json, trailing global flags, TTY confirm y delete,
         // alert add-note --public refusal
-        assert!(run_cli(&args(&["oneuptime", "incident"]), &rt)
-            .await
-            .stdout
-            .contains("oneuptime incident <"));
+        // A resource alone: its help, on standard error, exit 1, as commander shows it.
+        let bare = run_cli(&args(&["oneuptime", "incident"]), &rt).await;
+        assert_eq!(bare.exit_code, CliExitCode::GeneralError);
+        assert!(bare.stderr.contains("oneuptime incident <"));
         assert_eq!(
             run_cli(&args(&["oneuptime", "not-a-resource", "list"]), &rt)
                 .await
@@ -4922,54 +5177,8 @@ mod tests {
     ) -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempdir()?;
         let rt = env_runtime(dir.path(), UNREACHABLE_URL)?;
+        // What Node printed for each (`fixtures/node_commander_errors.json` holds the rest).
         let cases: &[(&[&str], &str)] = &[
-            (
-                &["--", "--json"],
-                "Unknown command \"--json\". Run `oneuptime resources` to see all available resources.",
-            ),
-            (
-                &["incident", "list", "--query"],
-                "Missing value for --query.",
-            ),
-            (&["incident", "list", "--sort"], "Missing value for --sort."),
-            (
-                &["incident", "list", "--limit"],
-                "Missing value for --limit.",
-            ),
-            (&["incident", "list", "--skip"], "Missing value for --skip."),
-            (
-                &["incident", "list", "--fields"],
-                "Missing value for --fields.",
-            ),
-            (
-                &["incident", "list", "--bogus"],
-                "Unknown option \"--bogus\" for list.",
-            ),
-            (
-                &["incident", "list", "--limit", "99999999999999999999"],
-                "Invalid --limit value \"99999999999999999999\".",
-            ),
-            (
-                &["span", "list", "--all"],
-                "--all is only supported on database resources.",
-            ),
-            (
-                &["incident", "get", "--fields"],
-                "Missing value for --fields.",
-            ),
-            (
-                &["incident", "get", "i1", "i2"],
-                "Unexpected argument \"i2\".",
-            ),
-            (&["incident", "get"], "Missing required <id> argument."),
-            (
-                &["incident", "create", "--data"],
-                "Missing value for --data.",
-            ),
-            (
-                &["incident", "create", "--file"],
-                "Missing value for --file.",
-            ),
             (
                 &[
                     "on-call-duty-policy-user-override",
@@ -4979,74 +5188,271 @@ mod tests {
                     "--override-user-email",
                     "ada@example.com",
                 ],
-                "Give --override-user-id or --override-user-email, not both: each names the same person.",
-            ),
-            (
-                &["incident", "update", "--title", "Disk full"],
-                "Missing required <id> argument for update.",
+                "Error: Give --override-user-id or --override-user-email, not both: each names the same person.",
             ),
             (
                 &["incident", "update", "i1"],
-                "Give the fields to change: with their flags (`oneuptime incident update --help` lists them), or as JSON with --data or --file.",
-            ),
-            (
-                &["incident", "delete", "i1", "--bogus"],
-                "Unknown option \"--bogus\" for delete.",
-            ),
-            (
-                &["incident", "delete", "--force"],
-                "Missing required <id> argument for delete.",
-            ),
-            (
-                &["incident", "count", "--query"],
-                "Missing value for --query.",
-            ),
-            (
-                &["incident", "count", "--bogus"],
-                "Unknown option \"--bogus\" for count.",
-            ),
-            (
-                &["incident", "count-by-group", "--query"],
-                "Missing value for --query.",
-            ),
-            (
-                &["incident", "count-by-group", "--bogus"],
-                "Unknown option \"--bogus\" for count-by-group.",
-            ),
-            (
-                &["monitor", "acknowledge", "m1"],
-                "Action \"acknowledge\" is not supported on resource \"monitor\".",
-            ),
-            (
-                &["incident", "start", "i1"],
-                "Action \"start\" is not supported on resource \"incident\".",
-            ),
-            (
-                &["incident", "acknowledge"],
-                "Missing required <id> for acknowledge.",
-            ),
-            (
-                &["incident", "add-note", "i1", "--bogus"],
-                "Unknown option \"--bogus\".",
-            ),
-            (
-                &["incident", "add-note", "i1", "--note", "   "],
-                "--note is required and cannot be blank.",
-            ),
-            (
-                &["alert", "add-note", "a1", "--note", "Paged", "--public"],
-                "--public is not supported on alert add-note.",
+                "Error: Give the fields to change: with their flags (`oneuptime incident update --help` lists them), or as JSON with --data or --file.",
             ),
         ];
-        for (tokens, message) in cases {
-            assert_fails(
-                &rt,
-                tokens,
-                CliExitCode::GeneralError,
-                &format!("Error: {message}"),
-            )
-            .await;
+        for (tokens, stderr) in cases {
+            assert_fails(&rt, tokens, CliExitCode::GeneralError, stderr).await;
         }
+        Ok(())
+    }
+
+    /// `fixtures/node_commander_errors.json`: command lines the Node CLI refuses before it
+    /// sends anything, each with the exit code and standard error it gave: commander's
+    /// refusals, and its commands' own of what they were given. Made by running the Node
+    /// CLI's `buildProgram()` over each, with `exitOverride`, `NO_COLOR=1`, and an API key and
+    /// instance URL in the environment.
+    const NODE_COMMANDER_ERRORS_JSON: &str = include_str!("../fixtures/node_commander_errors.json");
+
+    #[tokio::test]
+    async fn command_lines_are_refused_in_the_words_node_refuses_them_with(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempdir()?;
+        let rt = env_runtime(dir.path(), UNREACHABLE_URL)?;
+        let refusals: Vec<Value> = serde_json::from_str(NODE_COMMANDER_ERRORS_JSON)?;
+        assert_eq!(refusals.len(), 83);
+        for refusal in &refusals {
+            let words: Vec<String> = serde_json::from_value(refusal["args"].clone())?;
+            let mut argv = vec!["oneuptime".to_string()];
+            argv.extend(words.iter().cloned());
+            let out = run_cli(&argv, &rt).await;
+            assert_eq!(
+                (
+                    Some(out.exit_code as u64),
+                    out.stdout.as_str(),
+                    Some(out.stderr.as_str())
+                ),
+                (refusal["exitCode"].as_u64(), "", refusal["stderr"].as_str()),
+                "oneuptime {}",
+                words.join(" ")
+            );
+        }
+        Ok(())
+    }
+
+    /// What commander lets by, Node's commands take as they find it: operands past a
+    /// command's arguments; every word after a `--`, as an operand; an option's last value.
+    #[tokio::test]
+    async fn command_lines_commander_lets_by_run_as_node_runs_them(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (base_url, fake) = spawn_fake(vec![
+            (
+                Method::POST,
+                "/api/incident/get-list",
+                vec![Reply::ok(json!({ "data": [] }))],
+            ),
+            (
+                Method::POST,
+                "/api/incident/i1/get-item",
+                vec![Reply::ok(json!({ "_id": "i1" }))],
+            ),
+            (
+                Method::POST,
+                "/api/cloud-cost/get-list",
+                vec![Reply::ok(json!({ "data": [] }))],
+            ),
+        ])
+        .await?;
+        let dir = tempdir()?;
+        let rt = env_runtime(dir.path(), &base_url)?;
+        for argv in [
+            vec!["incident", "get", "i1", "i2"],
+            vec!["incident", "list", "--", "--limit", "5"],
+            vec!["--", "incident", "list", "--limit", "5"],
+            vec!["incident", "list", "--limit", "99999999999999999999"],
+            vec!["incident", "list", "--limit", " 7 ", "--skip=2"],
+            vec!["incident", "list", "--limit", "5", "--limit", "7"],
+            vec!["incident", "list", "--query", "0", "--sort", "null"],
+            vec!["incident", "list", "--query", "", "--fields", ""],
+            // Node's cloud-cost is a resource, with `breakdown` and `export` besides.
+            vec!["cloud-cost", "list"],
+            // An option of the root program's, wherever it stands before a `--`.
+            vec!["incident", "list", "--skip", "1", "-q"],
+        ] {
+            let mut words = vec!["oneuptime"];
+            words.extend(argv.iter().copied());
+            let out = run_cli(&args(&words), &rt).await;
+            assert_eq!(
+                (out.exit_code, out.stderr.as_str()),
+                (CliExitCode::Success, ""),
+                "{argv:?}"
+            );
+        }
+        assert_eq!(
+            fake.bodies(Method::POST, "/api/incident/i1/get-item")
+                .await
+                .len(),
+            1
+        );
+        assert_eq!(
+            fake.bodies(Method::POST, "/api/cloud-cost/get-list")
+                .await
+                .len(),
+            1
+        );
+        let pages: Vec<Value> = fake
+            .bodies(Method::POST, "/api/incident/get-list")
+            .await
+            .iter()
+            .map(|body| json!([body["query"], body["sort"], body["skip"], body["limit"]]))
+            .collect();
+        assert_eq!(
+            pages,
+            vec![
+                json!([{}, {}, 0, 10]),
+                json!([{}, {}, 0, 10]),
+                json!([{}, {}, 0, 1e20]),
+                json!([{}, {}, 2, 7]),
+                json!([{}, {}, 0, 7]),
+                json!([{}, {}, 0, 10]),
+                json!([{}, {}, 0, 10]),
+                json!([{}, {}, 1, 10]),
+            ]
+        );
+        Ok(())
+    }
+
+    /// Help asked for is printed on standard output, exit 0, before anything is refused; a
+    /// command left without the subcommand it needs prints its help on standard error, exit 1.
+    #[tokio::test]
+    async fn help_is_shown_where_commander_shows_it() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempdir()?;
+        let rt = env_runtime(dir.path(), UNREACHABLE_URL)?;
+        let usage = "Incidents: oneuptime incident <list|";
+        for (argv, shows, exit_code) in [
+            (vec!["--help"], "Usage: oneuptime", CliExitCode::Success),
+            (vec!["help"], "Usage: oneuptime", CliExitCode::Success),
+            (
+                vec!["help", "context"],
+                "Usage: oneuptime context",
+                CliExitCode::Success,
+            ),
+            (vec!["help", "incident"], usage, CliExitCode::Success),
+            (vec!["incident", "--help"], usage, CliExitCode::Success),
+            (
+                vec!["incident", "--bogus", "--help"],
+                usage,
+                CliExitCode::Success,
+            ),
+            (vec!["incident", "help"], usage, CliExitCode::Success),
+            (
+                vec!["incident", "list", "--bogus", "-h"],
+                usage,
+                CliExitCode::Success,
+            ),
+            (
+                vec!["context", "--help"],
+                "Usage: oneuptime context",
+                CliExitCode::Success,
+            ),
+            (
+                vec!["context", "use", "--help"],
+                "Usage: oneuptime context use",
+                CliExitCode::Success,
+            ),
+            (
+                vec!["whoami", "--bogus", "--help"],
+                "Usage: oneuptime whoami",
+                CliExitCode::Success,
+            ),
+            (vec![], "Usage: oneuptime", CliExitCode::GeneralError),
+            (
+                vec!["context"],
+                "Usage: oneuptime context",
+                CliExitCode::GeneralError,
+            ),
+            (vec!["incident"], usage, CliExitCode::GeneralError),
+        ] {
+            let mut words = vec!["oneuptime"];
+            words.extend(argv.iter().copied());
+            let out = run_cli(&args(&words), &rt).await;
+            let shown = if exit_code == CliExitCode::Success {
+                (&out.stdout, &out.stderr)
+            } else {
+                (&out.stderr, &out.stdout)
+            };
+            assert_eq!(out.exit_code, exit_code, "{argv:?}");
+            assert!(shown.0.contains(shows), "{argv:?}: {shown:?}");
+            assert_eq!(shown.1, "", "{argv:?}");
+        }
+        Ok(())
+    }
+
+    /// The CLI's own commands are read by clap from what commander read: each option once,
+    /// its value joined to its flag, then `--` and only the operands the command takes.
+    #[tokio::test]
+    async fn clap_reads_the_cli_own_commands_as_commander_read_them(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let read = |argv: &[&str], path: &[&str], spec: &CommandSpec| -> Vec<String> {
+            let words: Vec<String> = argv.iter().map(|word| word.to_string()).collect();
+            let (operands, unknown) = split_operands(&words);
+            match read_command(&operands, &unknown, spec, &[]) {
+                Reading::Runs(parsed) => clap_words(path, spec, &parsed),
+                other => vec![format!("{other:?}")],
+            }
+        };
+        let deploy = runs(&[], &["--attribute <key=value...>", "--since <duration>"]);
+        assert_eq!(
+            read(
+                &[
+                    "--attribute",
+                    "a=1",
+                    "b=2",
+                    "--since",
+                    "-1h",
+                    "--attribute",
+                    "c=3"
+                ],
+                &["deploy"],
+                &deploy
+            ),
+            [
+                "deploy",
+                "--attribute=a=1",
+                "--attribute=b=2",
+                "--attribute=c=3",
+                "--since=-1h",
+                "--"
+            ]
+        );
+        let login = runs(&["[api-key]", "[instance-url]"], &["--skip-verify"]);
+        assert_eq!(
+            read(&["k", "u", "extra", "--skip-verify"], &["login"], &login),
+            ["login", "--skip-verify", "--", "k", "u"]
+        );
+        let upload = runs(&["<paths...>"], &[]);
+        assert_eq!(
+            read(&["a", "b", "c"], &["dsym", "upload"], &upload),
+            ["dsym", "upload", "--", "a", "b", "c"]
+        );
+        let short_only = CommandSpec::new(&[], &["-x"]);
+        assert_eq!(read(&["-x"], &["x"], &short_only), ["x", "--"]);
+        assert_eq!(
+            read(&["--bogus"], &["x"], &short_only),
+            ["Refused(\"error: unknown option '--bogus'\")"]
+        );
+
+        // `version` takes no argument, and lets one by.
+        let dir = tempdir()?;
+        let rt = env_runtime(dir.path(), UNREACHABLE_URL)?;
+        let out = run_cli(&args(&["oneuptime", "version", "extra"]), &rt).await;
+        assert_eq!(
+            (out.exit_code, out.stdout.as_str()),
+            (CliExitCode::Success, "18.7.0")
+        );
+        // `info`, which only this CLI has, is clap's alone.
+        let out = run_cli(&args(&["oneuptime", "info", "extra"]), &rt).await;
+        assert_eq!(out.exit_code, CliExitCode::GeneralError);
+        assert!(
+            out.stderr
+                .starts_with("Error: error: unexpected argument 'extra' found"),
+            "{:?}",
+            out.stderr
+        );
         Ok(())
     }
 
@@ -5062,7 +5468,17 @@ mod tests {
             (&["incident", "list", "--query", "{"], "{"),
             (&["incident", "list", "--sort", "asc"], "asc"),
             (&["incident", "count", "--query", "{"], "{"),
-            (&["incident", "count-by-group", "--query", "{"], "{"),
+            (
+                &[
+                    "incident",
+                    "count-by-group",
+                    "--group-by",
+                    "title",
+                    "--query",
+                    "{",
+                ],
+                "{",
+            ),
             (
                 &["incident", "create", "--data", "{\"title\":"],
                 "{\"title\":",
@@ -5099,7 +5515,7 @@ mod tests {
     /// `isColorDisabled` reads --no-color anywhere on the command line, so a command line that
     /// cannot be read is printed without colour when it asks for none.
     #[tokio::test]
-    async fn a_command_line_that_cannot_be_read_honours_no_color(
+    async fn a_command_line_that_cannot_be_read_is_refused_in_commanders_plain_words(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempdir()?;
         let mut rt = CliRuntime {
@@ -5107,22 +5523,22 @@ mod tests {
             ..env_runtime(dir.path(), UNREACHABLE_URL)?
         };
         rt.env.set("TERM", "xterm-256color");
-        let colored = run_cli(&args(&["oneuptime", "--definitely-unknown"]), &rt).await;
-        assert_eq!(colored.exit_code, CliExitCode::GeneralError);
-        assert!(
-            colored.stderr.starts_with("\x1b[31mError: "),
-            "{:?}",
-            colored.stderr
-        );
-
-        let plain = run_cli(
-            &args(&["oneuptime", "--no-color", "--definitely-unknown"]),
-            &rt,
-        )
-        .await;
-        assert_eq!(plain.exit_code, CliExitCode::GeneralError);
-        assert!(plain.stderr.starts_with("Error: "), "{:?}", plain.stderr);
-        assert!(!plain.stderr.contains('\x1b'), "{:?}", plain.stderr);
+        // Commander prints its refusal itself: never in colour, nor as JSON.
+        for argv in [
+            vec!["oneuptime", "--definitely-unknown"],
+            vec!["oneuptime", "--definitely-unknown", "--no-color"],
+            vec!["oneuptime", "--definitely-unknown", "--json"],
+        ] {
+            let out = run_cli(&args(&argv), &rt).await;
+            assert_eq!(
+                (out.exit_code, out.stderr.as_str()),
+                (
+                    CliExitCode::GeneralError,
+                    "error: unknown option '--definitely-unknown'"
+                ),
+                "{argv:?}"
+            );
+        }
         Ok(())
     }
 
@@ -7721,7 +8137,8 @@ mod tests {
             fake.bodies(Method::POST, "/api/incident-internal-note")
                 .await,
             [
-                json!({ "data": { "incidentId": INCIDENT_ID, "note": "Rolled back" } }),
+                // Node sends the note as given.
+                json!({ "data": { "incidentId": INCIDENT_ID, "note": "  Rolled back  " } }),
                 json!({ "data": { "incidentId": INCIDENT_ID, "note": "Paged" } }),
             ]
         );

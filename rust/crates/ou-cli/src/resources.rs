@@ -3,6 +3,7 @@
 //! matching `packages/CLI` (`#13728`).
 
 use crate::client::ApiClient;
+use crate::commander::{Given, Parsed};
 use crate::error::CliError;
 use ou_schema_ir::{
     ChColumnDescriptor, ChTableDescriptor, PgColumnDescriptor, PgRelationDescriptor,
@@ -876,100 +877,98 @@ pub fn person_fields(resource: &ResourceDescriptor) -> Vec<PersonField> {
         .collect()
 }
 
+/// The fields a create's or an update's field flags give, as `readFieldFlags` reads what
+/// commander read: each column's value coerced from its text (a flag given without the
+/// value it may leave out is `true`); each person's email address trimmed, or addresses
+/// split at commas, trimmed, and the empty ones left out, under the person's companion
+/// column.
 pub fn parse_dynamic_field_flags(
     resource: &ResourceDescriptor,
-    raw_args: &[String],
+    parsed: &Parsed,
 ) -> Result<ParsedFieldFlags, CliError> {
-    let Some(pg) = resource.pg_table else {
-        if raw_args.is_empty() {
-            return Ok(ParsedFieldFlags::default());
-        }
-        return Err(CliError::new(
-            "Dynamic field flags are only supported for database resources.",
-        ));
-    };
-
-    let mut flag_to_col: BTreeMap<String, &PgColumnDescriptor> = BTreeMap::new();
-    for col in pg.columns() {
-        if let Some(flag) = field_flag_name(col) {
-            flag_to_col.insert(flag, col);
-        }
-    }
-
-    let people: BTreeMap<String, PersonField> = person_fields(resource)
-        .into_iter()
-        .map(|person| (person.email_flag.clone(), person))
-        .collect();
-
     let mut fields = BTreeMap::new();
-    let mut i = 0;
-    while i < raw_args.len() {
-        let token = &raw_args[i];
-        if !token.starts_with("--") {
-            return Err(CliError::new(format!("Unexpected argument \"{token}\".")));
-        }
-        let (flag_name, inline_val) = match token.split_once('=') {
-            Some((k, v)) => (k.to_string(), Some(v.to_string())),
-            None => (token.clone(), None),
-        };
-        if let Some(person) = people.get(&flag_name) {
-            let val = match inline_val {
-                Some(v) => v,
-                None => {
-                    i += 1;
-                    raw_args
-                        .get(i)
-                        .cloned()
-                        .ok_or_else(|| CliError::new(format!("Missing value for {flag_name}.")))?
-                }
-            };
-            // `readFieldFlags`: an address trimmed, or addresses split at commas, trimmed, and
-            // the empty ones left out.
-            let given = if person.is_list {
-                Value::Array(
-                    val.split(',')
-                        .map(ou_config::js::trim)
-                        .filter(|email| !email.is_empty())
-                        .map(|email| Value::String(email.to_string()))
-                        .collect(),
-                )
-            } else {
-                Value::String(ou_config::js::trim(&val).to_string())
-            };
-            fields.insert(person.email_column_name.clone(), given);
-            i += 1;
+    let Some(pg) = resource.pg_table else {
+        return Ok(ParsedFieldFlags { fields });
+    };
+    for col in pg.columns() {
+        let Some(given) = field_flag_name(col).and_then(|flag| parsed.given(&flag)) else {
             continue;
-        }
-        let Some(col) = flag_to_col.get(&flag_name).copied() else {
-            return Err(CliError::new(format!(
-                "Unknown option \"{flag_name}\" for resource \"{}\". Run `oneuptime {} fields`.",
-                resource.name, resource.name
-            )));
+        };
+        let raw_val = match given {
+            Given::Text(value) => value.as_str(),
+            _ => "true",
         };
         let col_type = col.column_type.unwrap_or(col.sql_type);
-        let raw_val = if let Some(v) = inline_val {
-            v
-        } else if col_type == "Boolean" {
-            match raw_args.get(i + 1) {
-                Some(next) if !next.starts_with('-') => {
-                    i += 1;
-                    next.clone()
-                }
-                _ => "true".to_string(),
-            }
-        } else {
-            i += 1;
-            raw_args
-                .get(i)
-                .cloned()
-                .ok_or_else(|| CliError::new(format!("Missing value for {flag_name}.")))?
-        };
-        let coerced = coerce_field_value(col_type, &raw_val)?;
-        fields.insert(col.name.to_string(), coerced);
-        i += 1;
+        fields.insert(col.name.to_string(), coerce_field_value(col_type, raw_val)?);
     }
-
+    for person in person_fields(resource) {
+        let Some(val) = parsed.text(&person.email_flag) else {
+            continue;
+        };
+        let given = if person.is_list {
+            Value::Array(
+                val.split(',')
+                    .map(ou_config::js::trim)
+                    .filter(|email| !email.is_empty())
+                    .map(|email| Value::String(email.to_string()))
+                    .collect(),
+            )
+        } else {
+            Value::String(ou_config::js::trim(val).to_string())
+        };
+        fields.insert(person.email_column_name.clone(), given);
+    }
     Ok(ParsedFieldFlags { fields })
+}
+
+/// A create's or an update's field flags as commander's options write them, with what each
+/// takes as `getValueName` in `CliCommands.ts` names it: `--title <text>`,
+/// `--is-private [true|false]` (a value it may leave out), `--severity-id <id>`; and each
+/// person's companion, `--user-email <email>` or `--owner-user-emails <emails>`.
+pub fn field_flag_options(resource: &ResourceDescriptor) -> Vec<String> {
+    let Some(pg) = resource.pg_table else {
+        return Vec::new();
+    };
+    let joins: BTreeSet<&str> = pg
+        .relations()
+        .iter()
+        .filter_map(|relation| relation.join_column)
+        .collect();
+    let columns = pg.columns().iter().filter_map(|column| {
+        let flag = field_flag_name(column)?;
+        let value_name = match column.column_type.unwrap_or(column.sql_type) {
+            "Boolean" => "[true|false]",
+            "Number"
+            | "Positive Number"
+            | "Small Positive Number"
+            | "Big Positive Number"
+            | "Small Number"
+            | "Big Number" => "<number>",
+            "Date" => "<date>",
+            "Entity Array" => "<ids>",
+            "Array" => "<values>",
+            "JSON" | "Monitor Steps" => "<json>",
+            "Object ID" => "<id>",
+            _ if joins.contains(column.name) => "<id>",
+            "Color" => "<color>",
+            "Email" => "<email>",
+            "Short URL" | "URL" => "<url>",
+            "Phone" => "<phone>",
+            "Domain" => "<domain>",
+            "Permission" => "<permission>",
+            _ => "<text>",
+        };
+        Some(format!("{flag} {value_name}"))
+    });
+    let people = person_fields(resource).into_iter().map(|person| {
+        let value_name = if person.is_list {
+            "<emails>"
+        } else {
+            "<email>"
+        };
+        format!("{} {value_name}", person.email_flag)
+    });
+    columns.chain(people).collect()
 }
 
 fn has_api_key_perm(perms: &[&str]) -> bool {
@@ -1047,6 +1046,7 @@ pub fn to_kebab_case(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commander::{read_command, CommandSpec, OptionSpec, Reading};
     use std::cell::RefCell;
     use std::future::{IntoFuture, Ready};
     use std::rc::Rc;
@@ -1536,16 +1536,33 @@ mod tests {
         Ok(())
     }
 
+    /// What a create's field flags give, read as commander reads them; or its refusal.
+    fn read_field_flags(
+        resource: &ResourceDescriptor,
+        words: &[&str],
+    ) -> Result<ParsedFieldFlags, Box<dyn std::error::Error>> {
+        let spec = field_flag_options(resource).iter().fold(
+            CommandSpec::new(&[], &["--data <json>", "--file <path>"]),
+            |spec, flags| spec.with(OptionSpec::new(flags)),
+        );
+        let words: Vec<String> = words.iter().map(|word| word.to_string()).collect();
+        match read_command(&[], &words, &spec, &[]) {
+            Reading::Runs(parsed) => Ok(parse_dynamic_field_flags(resource, &parsed)?),
+            refused => Err(format!("{refused:?}").into()),
+        }
+    }
+
     #[test]
     fn analytics_resources_take_no_field_flags() -> TestResult {
         let logs = resource("logs")?;
-        assert!(parse_dynamic_field_flags(&logs, &[])?.fields.is_empty());
-        let err = parse_dynamic_field_flags(&logs, &["--body".into(), "x".into()])
+        assert!(field_flag_options(&logs).is_empty());
+        assert!(read_field_flags(&logs, &[])?.fields.is_empty());
+        let err = read_field_flags(&logs, &["--body", "x"])
             .err()
             .ok_or("logs take no field flags")?;
         assert_eq!(
-            err.message,
-            "Dynamic field flags are only supported for database resources."
+            err.to_string(),
+            "Refused(\"error: unknown option '--body'\")"
         );
         Ok(())
     }
@@ -1557,8 +1574,7 @@ mod tests {
             vec!["--user-email=ada@example.com"],
             vec!["--user-email", " ada@example.com\u{feff}"],
         ] {
-            let tokens: Vec<String> = argv.into_iter().map(String::from).collect();
-            let parsed = parse_dynamic_field_flags(&team_member, &tokens)?;
+            let parsed = read_field_flags(&team_member, &argv)?;
             assert_eq!(
                 parsed.fields.get("userEmail"),
                 Some(&json!("ada@example.com"))
@@ -1566,26 +1582,25 @@ mod tests {
         }
         // A list's addresses are split at commas, trimmed, and the empty ones left out.
         let rule = resource("incident-owner-rule")?;
-        let parsed = parse_dynamic_field_flags(
-            &rule,
-            &["--owner-user-emails".into(), " a@x.com, ,B@x.com,".into()],
-        )?;
+        let parsed = read_field_flags(&rule, &["--owner-user-emails", " a@x.com, ,B@x.com,"])?;
         assert_eq!(
             parsed.fields.get("ownerUserEmails"),
             Some(&json!(["a@x.com", "B@x.com"]))
         );
-        let err = parse_dynamic_field_flags(&team_member, &["--user-email".into()])
+        let err = read_field_flags(&team_member, &["--user-email"])
             .err()
             .ok_or("the address is missing")?;
-        assert_eq!(err.message, "Missing value for --user-email.");
-        // Only a column that names a person has a companion: an incident has none.
-        let err =
-            parse_dynamic_field_flags(&resource("incident")?, &["--user-email=a@x.com".into()])
-                .err()
-                .ok_or("an incident names no one by email")?;
         assert_eq!(
-            err.message,
-            "Unknown option \"--user-email\" for resource \"incident\". Run `oneuptime incident fields`."
+            err.to_string(),
+            "Refused(\"error: option '--user-email <email>' argument missing\")"
+        );
+        // Only a column that names a person has a companion: an incident has none.
+        let err = read_field_flags(&resource("incident")?, &["--user-email=a@x.com"])
+            .err()
+            .ok_or("an incident names no one by email")?;
+        assert_eq!(
+            err.to_string(),
+            "Refused(\"error: unknown option '--user-email=a@x.com'\")"
         );
         Ok(())
     }
@@ -1654,18 +1669,17 @@ mod tests {
 
     #[test]
     fn boolean_flags_take_an_explicit_value_or_mean_true() -> TestResult {
-        let args: Vec<String> = [
-            "--is-private",
-            "false",
-            "--enable-reminders",
-            "--title",
-            "T",
-            "--pause-monitoring",
-        ]
-        .into_iter()
-        .map(String::from)
-        .collect();
-        let parsed = parse_dynamic_field_flags(&resource("incident")?, &args)?;
+        let parsed = read_field_flags(
+            &resource("incident")?,
+            &[
+                "--is-private",
+                "false",
+                "--enable-reminders",
+                "--title",
+                "T",
+                "--pause-monitoring",
+            ],
+        )?;
         assert_eq!(parsed.fields.get("isPrivate"), Some(&json!(false)));
         assert_eq!(parsed.fields.get("enableReminders"), Some(&json!(true)));
         assert_eq!(parsed.fields.get("title"), Some(&json!("T")));
@@ -1839,16 +1853,17 @@ mod tests {
         // Dynamic field flags parsing (inline =, boolean bare flag, email companion, errors)
         let catalog = build_resource_catalog();
         let inc = find_resource(&catalog, "incident").ok_or("missing incident")?;
-        let parsed = parse_dynamic_field_flags(inc, &["--title=Test".into()])?;
+        let parsed = read_field_flags(inc, &["--title=Test"])?;
         assert_eq!(parsed.fields.get("title"), Some(&json!("Test")));
-        assert!(parse_dynamic_field_flags(inc, &["positional".into()]).is_err());
-        assert!(parse_dynamic_field_flags(inc, &["--no-such-flag".into(), "x".into()]).is_err());
-        assert!(parse_dynamic_field_flags(inc, &["--title".into()]).is_err());
+        // An operand is no field: commander lets it by.
+        assert!(read_field_flags(inc, &["positional"])?.fields.is_empty());
+        assert!(read_field_flags(inc, &["--no-such-flag", "x"]).is_err());
+        assert!(read_field_flags(inc, &["--title"]).is_err());
         let analytics = catalog
             .iter()
             .find(|r| r.model_type == ResourceModelType::Analytics)
             .ok_or("missing analytics")?;
-        assert!(parse_dynamic_field_flags(analytics, &["--x".into(), "1".into()]).is_err());
+        assert!(read_field_flags(analytics, &["--x", "1"]).is_err());
         Ok(())
     }
 

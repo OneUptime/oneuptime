@@ -252,8 +252,8 @@ impl ApiClient {
         api_path: &str,
         query: Value,
         select: Value,
-        skip: u64,
-        limit: u64,
+        skip: impl Into<Value>,
+        limit: impl Into<Value>,
         sort: Value,
     ) -> Result<ApiResponse, CliError> {
         self.send_json(
@@ -262,8 +262,8 @@ impl ApiClient {
             Some(json!({
                 "query": query,
                 "select": select,
-                "skip": skip,
-                "limit": limit,
+                "skip": skip.into(),
+                "limit": limit.into(),
                 "sort": sort,
             })),
             self.api_headers("application/json")?,
