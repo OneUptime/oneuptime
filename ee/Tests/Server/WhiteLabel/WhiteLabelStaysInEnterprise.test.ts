@@ -45,6 +45,8 @@ const SKIPPED_DIRECTORIES: ReadonlySet<string> = new Set<string>([
   "coverage",
   "playwright-report",
   "test-results",
+  // Cargo's build output (rust/target, ee/Rust/target): what it compiled, not more code.
+  "target",
   /*
    * The ignored folder the offline UI suites build their fixtures into
    * (output/playwright/<suite>/fixture): bundles of core's own files, the
@@ -76,6 +78,12 @@ const TEXT_EXTENSIONS: ReadonlySet<string> = new Set<string>([
   ".tpl",
   ".go",
   ".py",
+  /*
+   * The Rust release (rust/): its code and its manifests. The Enterprise
+   * Edition's Rust port is in ee/Rust, as its TypeScript is in ee/Server.
+   */
+  ".rs",
+  ".toml",
 ]);
 
 // Core's schema for the license server's switch: ee/ holds behaviour, not schema.
@@ -238,6 +246,9 @@ describe("white-labelling outside ee/", () => {
       "packages/App/FeatureSet/Notification/Templates/Partials/Footer.hbs",
       "packages/App/FeatureSet/Docs/Content/introduction/getting-started.md",
       "README.md",
+      // The Rust release's code, its neutral branding hook among it, and its manifests.
+      "rust/crates/ou-frontend-host/src/spa.rs",
+      "rust/Cargo.toml",
       ...SCHEMA_FILES,
     ]) {
       if (fs.existsSync(path.join(REPOSITORY_ROOT, file))) {
