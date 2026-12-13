@@ -130,6 +130,18 @@ fn stdio_with(stdio: Value) -> Value {
     with(json!({ "stdio": stdio }))
 }
 
+/// The timeout of a call whose server is to answer or exit, where Node's
+/// vectors give 5000 ms: long enough for a loaded machine to start the
+/// server. Only an answer that the call timed out depends on it.
+const ANSWERING_TIMEOUT_MS: u64 = 30_000;
+
+/// `stdio_with(stdio)` for a server that is to answer or exit.
+fn answering(stdio: Value) -> Value {
+    let mut payload = stdio_with(stdio);
+    payload["timeoutMs"] = json!(ANSWERING_TIMEOUT_MS);
+    payload
+}
+
 /// The requests Node refused, in the order of `NODE_REQUEST_REFUSALS`.
 fn refused_requests() -> Vec<Value> {
     let many_env: serde_json::Map<String, Value> =
@@ -377,7 +389,8 @@ fn the_stdio_allowlist_is_read_as_node_reads_it() -> TestResult {
 }
 
 /// The stdio scenarios Node was run with: each one's request, its
-/// arguments to the stub server after the log path.
+/// arguments to the stub server after the log path. All but the two that
+/// time out are given `ANSWERING_TIMEOUT_MS`.
 fn stdio_scenario(name: &str, stub: &str, tmp: &Path) -> Value {
     let stdio = |args: &[&str], env: Value| {
         let log = tmp.join(format!("{name}.log")).display().to_string();
@@ -386,7 +399,7 @@ fn stdio_scenario(name: &str, stub: &str, tmp: &Path) -> Value {
         json!({"command": stub, "args": args, "env": env})
     };
     let none = json!({});
-    let request = match name {
+    let mut request = match name {
         "initialize" => {
             json!({"stdio": stdio(&["initialize"], json!({"API_TOKEN": "tok-abcdef", "SHORT": "abc"}))})
         }
@@ -399,20 +412,46 @@ fn stdio_scenario(name: &str, stub: &str, tmp: &Path) -> Value {
         "call" => {
             json!({"operation": "CallTool", "stdio": stdio(&["call"], json!({"API_TOKEN": "tok-abcdef"})), "params": {"name": " echo ", "arguments": {"a": "x", "b": 1}}})
         }
-        "silent" => json!({"timeoutMs": 1000, "stdio": stdio(&["silent"], none)}),
+        "silent" => json!({"timeoutMs": 5000, "stdio": stdio(&["silent"], none)}),
         "large" => json!({"maxResponseBytes": 1024, "stdio": stdio(&["large"], none)}),
         "listnotools" => json!({"operation": "ListTools", "stdio": stdio(&["listnotools"], none)}),
         "notallowed" => json!({"stdio": {"command": "/bin/cat"}}),
         "notfound" => json!({"stdio": {"command": "/nonexistent/mcp-server"}}),
         "notexecutable" => json!({"stdio": {"command": tmp.join("not-executable")}}),
-        "closeout" => json!({"timeoutMs": 1000, "stdio": stdio(&["closeout"], none)}),
+        "closeout" => json!({"timeoutMs": 5000, "stdio": stdio(&["closeout"], none)}),
         "envdup" => json!({"stdio": stdio(&["initialize"], json!({"A": "1", "A ": "2"}))}),
         "notdir" => json!({"stdio": {"command": "/etc/passwd/x"}}),
         mode => json!({"stdio": stdio(&[mode], none)}),
     };
+    if let Value::Object(request) = &mut request {
+        request
+            .entry("timeoutMs")
+            .or_insert(json!(ANSWERING_TIMEOUT_MS));
+    }
     let mut payload = with(request);
     payload["requestId"] = json!(format!("req-{name}"));
     payload
+}
+
+/// The lines a stub server logged as read: all but its environment's.
+fn lines_read(log: &str) -> String {
+    log.lines()
+        .filter(|line| !line.starts_with("ENV ") && !line.starts_with("HOME "))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The log at `path` once a stub server has logged reading `lines` (or 20 s
+/// have passed: a loaded machine can run it late), and 300 ms more for any
+/// line it reads after them.
+async fn server_log(path: &Path, lines: &str) -> String {
+    let log = || std::fs::read_to_string(path).unwrap_or_default();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while lines_read(&log()) != lines && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    log()
 }
 
 #[tokio::test]
@@ -443,14 +482,9 @@ async fn a_stdio_server_is_spoken_to_and_answered_for_as_node_does() -> TestResu
         );
         assert_eq!(recorded(&result), expected, "{name}");
         // What the server read, once it has read all it will.
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        let log =
-            std::fs::read_to_string(tmp.path().join(format!("{name}.log"))).unwrap_or_default();
-        let read: Vec<&str> = log
-            .lines()
-            .filter(|line| !line.starts_with("ENV ") && !line.starts_with("HOME "))
-            .collect();
-        assert_eq!(read.join("\n"), lines.trim_end_matches('\n'), "{name}");
+        let lines = lines.trim_end_matches('\n');
+        let log = server_log(&tmp.path().join(format!("{name}.log")), lines).await;
+        assert_eq!(lines_read(&log), lines, "{name}");
         if !log.is_empty() {
             // Only the safe variables, a private home of its own, and what
             // the request sets.
@@ -512,6 +546,7 @@ async fn a_stdio_server_that_cannot_start_or_dies_of_a_signal_without_a_name_is_
     );
     // A job that runs no longer than the call asks for, at most.
     let mut unbounded = job(stdio_scenario("silent", &stub, tmp.path()), None);
+    unbounded.payload["timeoutMs"] = json!(1000);
     unbounded.timeout_in_ms = 0;
     let result = executor.execute(&unbounded).await;
     assert_eq!(
@@ -548,23 +583,11 @@ while true; do sleep 0.05; done
     let stubborn = stubborn.display().to_string();
     let executor = runner(tmp.path(), std::slice::from_ref(&stubborn))?;
     let pid_file = tmp.path().join("pid");
-    let payload = stdio_with(json!({"command": stubborn, "args": [pid_file]}));
+    let payload = answering(json!({"command": stubborn, "args": [pid_file]}));
     let result = executor.execute(&job(payload, None)).await;
     assert!(result.success, "{result:?}");
-    let pid = std::fs::read_to_string(&pid_file)?;
     // SIGTERM is ignored; the SIGKILL that follows it is not.
-    let mut gone = false;
-    for _ in 0..40 {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        if !Path::new(&format!("/proc/{}", pid.trim())).exists()
-            || std::fs::read_to_string(format!("/proc/{}/stat", pid.trim()))
-                .is_ok_and(|stat| stat.contains(") Z "))
-        {
-            gone = true;
-            break;
-        }
-    }
-    assert!(gone, "the server outlived its call");
+    assert!(gone(&pid_file).await?, "the server outlived its call");
     // A server that fails the call, and ignores SIGTERM, is stopped too.
     let failing = tmp.path().join("failing.sh");
     std::fs::write(
@@ -580,17 +603,35 @@ while true; do sleep 0.05; done
     std::fs::set_permissions(&failing, std::fs::Permissions::from_mode(0o755))?;
     let failing = failing.display().to_string();
     let executor = runner(tmp.path(), std::slice::from_ref(&failing))?;
-    let payload = stdio_with(json!({"command": failing, "args": [pid_file]}));
+    let payload = answering(json!({"command": failing, "args": [pid_file]}));
     let result = executor.execute(&job(payload, None)).await;
     assert_eq!(
         result.error_message.as_deref(),
         Some("The stdio MCP server answered with an error: Unknown error")
     );
-    tokio::time::sleep(Duration::from_millis(600)).await;
-    let pid = std::fs::read_to_string(&pid_file)?;
-    let stat = std::fs::read_to_string(format!("/proc/{}/stat", pid.trim())).unwrap_or_default();
-    assert!(stat.is_empty() || stat.contains(") Z "), "{stat}");
+    assert!(
+        gone(&pid_file).await?,
+        "the failing server outlived its call"
+    );
     Ok(())
+}
+
+/// Whether the process whose pid `pid_file` holds is gone, or left for its
+/// parent to reap, within 20 s: a loaded machine can be slow to start the
+/// `kill` that the Runner stops a server with.
+async fn gone(pid_file: &Path) -> Result<bool, Box<dyn std::error::Error>> {
+    let stat = format!("/proc/{}/stat", std::fs::read_to_string(pid_file)?.trim());
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let now = std::fs::read_to_string(&stat).unwrap_or_default();
+        if now.is_empty() || now.contains(") Z ") {
+            return Ok(true);
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Ok(false);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
 
 #[tokio::test]
@@ -607,7 +648,7 @@ async fn a_stdio_server_runs_where_the_request_says_and_a_home_that_cannot_be_ma
     let executor = runner(tmp.path(), std::slice::from_ref(&pwd))?;
     let result = executor
         .execute(&job(
-            stdio_with(json!({"command": pwd, "args": ["x", "2"], "workingDirectory": " /usr "})),
+            answering(json!({"command": pwd, "args": ["x", "2"], "workingDirectory": " /usr "})),
             None,
         ))
         .await;
@@ -620,7 +661,7 @@ async fn a_stdio_server_runs_where_the_request_says_and_a_home_that_cannot_be_ma
     // An answer nested deeper than the Runner reads is refused, not cut.
     let result = executor
         .execute(&job(
-            stdio_with(json!({"command": pwd, "args": ["x", "1200"]})),
+            answering(json!({"command": pwd, "args": ["x", "1200"]})),
             None,
         ))
         .await;
@@ -1753,10 +1794,10 @@ const NODE_STDIO: &[StdioVector] = &[
     ),
     (
         "silent",
-        r#"{"version":1,"requestId":"req-silent","ok":false,"operation":"Initialize","transportMode":"Stdio","error":{"kind":"TimedOut","message":"Stdio MCP server did not answer within 1000 ms."},"durationMs":0}"#,
+        r#"{"version":1,"requestId":"req-silent","ok":false,"operation":"Initialize","transportMode":"Stdio","error":{"kind":"TimedOut","message":"Stdio MCP server did not answer within 5000 ms."},"durationMs":0}"#,
         false,
         None,
-        Some(r#"Stdio MCP server did not answer within 1000 ms."#),
+        Some(r#"Stdio MCP server did not answer within 5000 ms."#),
         r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"oneuptime-ai","version":"1.0.0"}}}
 "#,
     ),
@@ -2447,10 +2488,10 @@ const NODE_EGRESS: &[(&str, &str)] = &[
 const NODE_STDIO_MORE: &[StdioVector] = &[
     (
         "closeout",
-        r#"{"version":1,"requestId":"req-closeout","ok":false,"operation":"Initialize","transportMode":"Stdio","error":{"kind":"TimedOut","message":"Stdio MCP server did not answer within 1000 ms."},"durationMs":0}"#,
+        r#"{"version":1,"requestId":"req-closeout","ok":false,"operation":"Initialize","transportMode":"Stdio","error":{"kind":"TimedOut","message":"Stdio MCP server did not answer within 5000 ms."},"durationMs":0}"#,
         false,
         None,
-        Some(r#"Stdio MCP server did not answer within 1000 ms."#),
+        Some(r#"Stdio MCP server did not answer within 5000 ms."#),
         r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"oneuptime-ai","version":"1.0.0"}}}
 "#,
     ),
