@@ -2531,9 +2531,12 @@ dependencies = [
  "hmac",
  "http-body-util",
  "ou-blob",
+ "ou-crypto",
  "ou-db-ch",
+ "ou-db-pg",
  "ou-http-kit",
  "ou-jobs",
+ "ou-monitor",
  "ou-security",
  "ou-telemetry",
  "ou-testkit",
@@ -2549,6 +2552,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tower",
+ "tracing",
  "url",
  "uuid",
 ]
@@ -2620,6 +2624,31 @@ name = "ou-model-hooks"
 version = "18.7.0"
 dependencies = [
  "ou-db-pg",
+]
+
+[[package]]
+name = "ou-monitor"
+version = "18.7.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "ou-base-api",
+ "ou-crypto",
+ "ou-db-pg",
+ "ou-domain-core",
+ "ou-http-kit",
+ "ou-markdown",
+ "ou-testkit",
+ "ou-wire",
+ "ou-workers",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

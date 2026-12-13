@@ -1,0 +1,608 @@
+//! The probe API served from Node's probe tables on PostgreSQL: registration,
+//! the key check and heartbeat, the monitor and monitor-test claims and the
+//! pending count, each answered as Node answers it.
+
+use axum::body::Body;
+use axum::extract::ConnectInfo;
+use axum::http::{HeaderMap, Method, Request, StatusCode};
+use axum::Router;
+use http_body_util::BodyExt;
+use ou_db_pg::testing::fresh_pool;
+use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_ingest::probe_ingest::{
+    self, ProbeIngestState, ProbeSchedulingLane, INVALID_REGISTER_PROBE_KEY_MESSAGE,
+    MISSING_REGISTRATION_PROBE_KEY_MESSAGE, REGISTRATION_DISABLED_MESSAGE,
+    SHIPPED_PROBE_KEY_MESSAGE, WRONG_PROBE_ID_OR_KEY_MESSAGE, WRONG_PROBE_KEYS_MESSAGE,
+    WRONG_PROBE_REGISTRATION_KEYS_MESSAGE,
+};
+use ou_monitor::probe_store::PgProbeStore;
+use ou_testkit::TestPgDatabase;
+use serde_json::{json, Value};
+use sqlx::{PgPool, Row};
+use std::error::Error;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use tower::ServiceExt;
+use uuid::Uuid;
+
+type TestResult = Result<(), Box<dyn Error>>;
+
+const NODE_ANSWERS: &str =
+    include_str!("../../ou-monitor/tests/fixtures/node_claimed_monitors.json");
+const UNEXPLAINED: &str =
+    "The server ran into a problem it could not explain, so this did not finish. Try again in a moment.";
+
+fn secret() -> String {
+    concat!("probe-api-", "test-", "encryption").to_string()
+}
+
+fn register_key() -> String {
+    concat!("register-", "key-", "long-random").to_string()
+}
+
+struct Api {
+    _db: TestPgDatabase,
+    pool: PgPool,
+    state: ProbeIngestState,
+    router: Router,
+}
+
+async fn api() -> Result<Option<Api>, Box<dyn Error>> {
+    let Some((db, pool)) = fresh_pool().await? else {
+        return Ok(None);
+    };
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            encryption_secret: secret(),
+            ..PgServiceConfig::default()
+        },
+    );
+    let store = PgProbeStore::new(pool.clone(), Arc::new(service), secret(), None);
+    let (state, _, _) = ProbeIngestState::in_memory();
+    let state = state.with_probe_store(store);
+    state.set_register_probe_key(Some(register_key()));
+    let router = probe_ingest::router(state.clone());
+    Ok(Some(Api {
+        _db: db,
+        pool,
+        state,
+        router,
+    }))
+}
+
+async fn post(
+    router: &Router,
+    uri: &str,
+    body: Value,
+) -> Result<(StatusCode, HeaderMap, Value), Box<dyn Error>> {
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri(uri)
+        .header("content-type", "application/json")
+        .extension(ConnectInfo(SocketAddr::from(([203, 0, 113, 9], 40_000))))
+        .body(Body::from(body.to_string()))?;
+    let response = router.clone().oneshot(request).await?;
+    let status = response.status();
+    let headers = response.headers().clone();
+    let bytes = response.into_body().collect().await?.to_bytes();
+    let body = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes)?
+    };
+    Ok((status, headers, body))
+}
+
+/// Waits, a bounded while, for `check` to hold.
+async fn eventually<F, Fut>(mut check: F) -> Result<bool, Box<dyn Error>>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<bool, Box<dyn Error>>>,
+{
+    for _ in 0..100 {
+        if check().await? {
+            return Ok(true);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    Ok(false)
+}
+
+async fn probe(pool: &PgPool, key: &str) -> Result<Uuid, sqlx::Error> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Probe" ("_id", "version", "key", "name", "slug", "probeVersion", "isGlobalProbe")
+           VALUES ($1, 1, $2, 'Probe', $3, '1.0.0', true)"#,
+    )
+    .bind(id)
+    .bind(ou_crypto::encrypt(key, &secret()))
+    .bind(format!("probe-{id}"))
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+/// A project, its status and a monitor of Node's fixture due to `probe_id`.
+async fn due_monitor(pool: &PgPool, probe_id: Uuid, case: &Value) -> Result<Uuid, Box<dyn Error>> {
+    let project_id = Uuid::parse_str(case["row"]["monitorProjectId"].as_str().unwrap_or_default())?;
+    let monitor_id = Uuid::parse_str(case["row"]["monitorId"].as_str().unwrap_or_default())?;
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'P', $2)
+           ON CONFLICT ("_id") DO NOTHING"#,
+    )
+    .bind(project_id)
+    .bind(format!("p-{project_id}"))
+    .execute(pool)
+    .await?;
+    let status_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color", "priority")
+           VALUES ($1, 1, $2, 'Operational', $3, '#00ff00', 1)"#,
+    )
+    .bind(status_id)
+    .bind(project_id)
+    .bind(format!("s-{status_id}"))
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Monitor" ("_id", "version", "projectId", "name", "slug", "monitorType",
+             "currentMonitorStatusId", "monitorSteps", "monitoringInterval")
+           VALUES ($1, 1, $2, 'M', $3, $4, $5, $6, $7)"#,
+    )
+    .bind(monitor_id)
+    .bind(project_id)
+    .bind(format!("m-{monitor_id}"))
+    .bind(case["row"]["monitorType"].as_str())
+    .bind(status_id)
+    .bind(&case["row"]["monitorSteps"])
+    .bind(case["row"]["monitoringInterval"].as_str())
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "MonitorProbe" ("version", "projectId", "probeId", "monitorId", "nextPingAt")
+           VALUES (1, $1, $2, $3, now() - interval '1 minute')"#,
+    )
+    .bind(project_id)
+    .bind(probe_id)
+    .bind(monitor_id)
+    .execute(pool)
+    .await?;
+    Ok(project_id)
+}
+
+fn node_case(name: &str) -> Result<Value, Box<dyn Error>> {
+    let cases: Vec<Value> = serde_json::from_str(NODE_ANSWERS)?;
+    cases
+        .into_iter()
+        .find(|case| case["name"] == name)
+        .ok_or_else(|| format!("no Node answer named {name}").into())
+}
+
+#[tokio::test]
+async fn registers_global_probes_in_nodes_table_and_lets_them_in() -> TestResult {
+    let Some(api) = api().await? else {
+        return Ok(());
+    };
+    let probe_key = Uuid::new_v4().to_string();
+    let registration = json!({
+        "registerProbeKey": register_key(),
+        "probeKey": probe_key,
+        "probeName": "Frankfurt",
+        "probeDescription": "Europe",
+    });
+    let (status, _, made) = post(&api.router, "/register", registration.clone()).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(made["message"], "Probe registered successfully");
+    let id = made["_id"].as_str().ok_or("an id")?.to_string();
+    let (status, _, again) = post(&api.router, "/probe-ingest/register", registration).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        again,
+        json!({"_id": id, "message": "Probe already registered"})
+    );
+
+    // In, with its heartbeat written: the version it reports and where it wrote from.
+    let (status, _, alive) = post(
+        &api.router,
+        "/alive",
+        json!({"probeId": id, "probeKey": probe_key, "probeVersion": "v2.0.0"}),
+    )
+    .await?;
+    assert_eq!((status, alive), (StatusCode::OK, json!({})));
+    assert!(api.state.is_last_alive_throttled(&id));
+    let probe_id = Uuid::parse_str(&id)?;
+    let pool = api.pool.clone();
+    let written = eventually(|| {
+        let pool = pool.clone();
+        async move {
+            let row = sqlx::query(
+                r#"SELECT "reportedVersion", "egressIpAddress" FROM "Probe" WHERE "_id" = $1"#,
+            )
+            .bind(probe_id)
+            .fetch_one(&pool)
+            .await?;
+            Ok(row
+                .try_get::<Option<String>, _>("reportedVersion")?
+                .as_deref()
+                == Some("2.0.0")
+                && row
+                    .try_get::<Option<String>, _>("egressIpAddress")?
+                    .as_deref()
+                    == Some("203.0.113.9"))
+        }
+    })
+    .await?;
+    assert!(written, "the heartbeat is written");
+
+    // A wrong key is refused in Node's words, then the address is refused for a while.
+    let (status, _, refused) = post(
+        &api.router,
+        "/alive",
+        json!({"probeId": id, "probeKey": "a-wrong-key-0"}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(refused["message"], WRONG_PROBE_ID_OR_KEY_MESSAGE);
+    let mut last = StatusCode::OK;
+    let mut last_body = Value::Null;
+    for attempt in 1..10 {
+        let (status, _, body) = post(
+            &api.router,
+            "/alive",
+            json!({"probeId": id, "probeKey": format!("a-wrong-key-{attempt}")}),
+        )
+        .await?;
+        (last, last_body) = (status, body);
+    }
+    assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(last_body["message"], WRONG_PROBE_KEYS_MESSAGE);
+
+    // Node's refusals of a registration, in Node's words.
+    let refusals = [
+        (
+            json!({"registerProbeKey": register_key()}),
+            MISSING_REGISTRATION_PROBE_KEY_MESSAGE,
+        ),
+        (
+            json!({"registerProbeKey": register_key(), "probeKey": ""}),
+            MISSING_REGISTRATION_PROBE_KEY_MESSAGE,
+        ),
+        (
+            json!({"registerProbeKey": register_key(), "probeKey": 0}),
+            MISSING_REGISTRATION_PROBE_KEY_MESSAGE,
+        ),
+        (
+            json!({"registerProbeKey": register_key(), "probeKey": 5}),
+            SHIPPED_PROBE_KEY_MESSAGE,
+        ),
+        (
+            json!({"registerProbeKey": register_key(), "probeKey": "   "}),
+            SHIPPED_PROBE_KEY_MESSAGE,
+        ),
+        (
+            json!({"registerProbeKey": "", "probeKey": "k"}),
+            INVALID_REGISTER_PROBE_KEY_MESSAGE,
+        ),
+    ];
+    for (body, message) in refusals {
+        let (status, _, answer) = post(&api.router, "/register", body.clone()).await?;
+        assert_eq!(
+            (status, &answer["message"]),
+            (StatusCode::BAD_REQUEST, &json!(message)),
+            "{body}"
+        );
+    }
+    // A new probe needs a name: refused as Node's create refuses it, through its error handler.
+    let (status, _, nameless) = post(
+        &api.router,
+        "/register",
+        json!({"registerProbeKey": register_key(), "probeKey": Uuid::new_v4().to_string()}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        nameless,
+        json!({"error": "name is required. Fill in name, then try again."})
+    );
+
+    // Wrong registration keys: refused, then the address is refused for a while.
+    let mut last = StatusCode::OK;
+    let mut last_body = Value::Null;
+    for attempt in 0..10 {
+        let (status, _, body) = post(
+            &api.router,
+            "/register",
+            json!({"registerProbeKey": format!("wrong-{attempt}"), "probeKey": "k"}),
+        )
+        .await?;
+        if attempt == 0 {
+            assert_eq!(body["message"], INVALID_REGISTER_PROBE_KEY_MESSAGE);
+        }
+        (last, last_body) = (status, body);
+    }
+    assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(last_body["message"], WRONG_PROBE_REGISTRATION_KEYS_MESSAGE);
+
+    api.state.set_register_probe_key(None);
+    let (status, _, off) = post(&api.router, "/register", json!({})).await?;
+    assert_eq!(
+        (status, &off["message"]),
+        (
+            StatusCode::BAD_REQUEST,
+            &json!(REGISTRATION_DISABLED_MESSAGE)
+        )
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn hands_a_probe_its_due_monitors_as_node_does() -> TestResult {
+    let Some(api) = api().await? else {
+        return Ok(());
+    };
+    let key = Uuid::new_v4().to_string();
+    let probe_id = probe(&api.pool, &key).await?;
+    let website = node_case("website-default")?;
+    due_monitor(&api.pool, probe_id, &website).await?;
+    let credentials = json!({"probeId": probe_id.to_string(), "probeKey": key});
+    let with = |extra: Value| {
+        let mut body = credentials.clone();
+        if let (Some(body), Some(extra)) = (body.as_object_mut(), extra.as_object()) {
+            body.extend(extra.clone());
+        }
+        body
+    };
+
+    let (status, _, pending) =
+        post(&api.router, "/monitor/pending-count", credentials.clone()).await?;
+    assert_eq!((status, pending), (StatusCode::OK, json!({"count": 1})));
+
+    let (status, headers, listed) = post(
+        &api.router,
+        "/monitor/list",
+        with(json!({"limit": 10, "syntheticLimit": 2})),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        listed,
+        json!({"data": [website["probeAnswer"]], "count": 1, "skip": 0, "limit": 10})
+    );
+    assert_eq!(
+        headers
+            .get("x-oneuptime-synthetic-limit-applied")
+            .and_then(|value| value.to_str().ok()),
+        Some("2")
+    );
+    let due_in_ms: i64 = headers
+        .get("x-oneuptime-monitors-due-in-ms")
+        .and_then(|value| value.to_str().ok())
+        .ok_or("when the next monitor comes due")?
+        .parse()?;
+    assert!((0..=60_000).contains(&due_in_ms), "{due_in_ms}");
+
+    // Handed out: nothing is due until its next run.
+    let (_, _, pending) = post(&api.router, "/monitor/pending-count", credentials.clone()).await?;
+    assert_eq!(pending, json!({"count": 0}));
+    // Work lists that have no store yet answer as an idle probe's.
+    let (status, _, devices) = post(
+        &api.router,
+        "/probe/network-device/list",
+        credentials.clone(),
+    )
+    .await?;
+    assert_eq!((status, devices), (StatusCode::OK, json!([])));
+    let (status, headers, listed) =
+        post(&api.router, "/ingestor/monitor/list", credentials.clone()).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        listed,
+        json!({"data": [], "count": 0, "skip": 0, "limit": 10})
+    );
+    assert!(headers.get("x-oneuptime-synthetic-limit-applied").is_none());
+    assert!(headers.get("x-oneuptime-monitors-due-in-ms").is_some());
+
+    // A probe that asked for fewer than were due is not told when the next comes due.
+    let next_case = node_case("port-default")?;
+    let mut second = next_case.clone();
+    second["row"]["monitorProjectId"] = json!(Uuid::new_v4().to_string());
+    second["row"]["monitorId"] = json!(Uuid::new_v4().to_string());
+    due_monitor(&api.pool, probe_id, &next_case).await?;
+    due_monitor(&api.pool, probe_id, &second).await?;
+    let (_, headers, listed) =
+        post(&api.router, "/monitor/list", with(json!({"limit": 1}))).await?;
+    assert_eq!(listed["count"], 1);
+    assert!(headers.get("x-oneuptime-monitors-due-in-ms").is_none());
+
+    // A busy lane answers an empty list.
+    let mut held = Vec::new();
+    while let Some(slot) = api
+        .state
+        .scheduling_limiter
+        .try_acquire(ProbeSchedulingLane::MonitorList)
+    {
+        held.push(slot);
+        assert!(held.len() <= 10_000, "the lane is limited");
+    }
+    let (_, _, busy) = post(&api.router, "/monitor/list", credentials.clone()).await?;
+    assert_eq!(
+        busy,
+        json!({"data": [], "count": 0, "skip": 0, "limit": 10})
+    );
+    // So does a busy work lane, to a probe that does not retry when busy.
+    while let Some(slot) = api
+        .state
+        .scheduling_limiter
+        .try_acquire(ProbeSchedulingLane::Work)
+    {
+        held.push(slot);
+        assert!(held.len() <= 20_000, "the lane is limited");
+    }
+    let (status, _, busy) = post(
+        &api.router,
+        "/probe/network-device/list",
+        credentials.clone(),
+    )
+    .await?;
+    assert_eq!((status, busy), (StatusCode::OK, json!([])));
+    drop(held);
+    Ok(())
+}
+
+#[tokio::test]
+async fn hands_a_probe_its_monitor_tests_as_node_does() -> TestResult {
+    let Some(api) = api().await? else {
+        return Ok(());
+    };
+    let key = Uuid::new_v4().to_string();
+    let probe_id = probe(&api.pool, &key).await?;
+    let project_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'P', $2)"#,
+    )
+    .bind(project_id)
+    .bind(format!("p-{project_id}"))
+    .execute(&api.pool)
+    .await?;
+    let mut tests = Vec::new();
+    for minutes in [3, 2, 1] {
+        let id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "MonitorTest" ("_id", "version", "projectId", "monitorType", "probeId", "isInQueue", "createdAt")
+               VALUES ($1, 1, $2, 'Ping', $3, true, now() - make_interval(mins => $4))"#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(probe_id)
+        .bind(minutes)
+        .execute(&api.pool)
+        .await?;
+        tests.push(id.to_string());
+    }
+    let credentials =
+        |limit: Value| json!({"probeId": probe_id.to_string(), "probeKey": key, "limit": limit});
+
+    let (status, _, listed) =
+        post(&api.router, "/monitor-test/list", credentials(json!("1"))).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(listed["count"], 1);
+    assert_eq!(listed["data"][0]["_id"], tests[0]);
+    assert_eq!(listed["data"][0]["monitorType"], "Ping");
+    let (_, _, listed) = post(&api.router, "/monitor-test/list", credentials(json!(1))).await?;
+    assert_eq!(listed["data"][0]["_id"], tests[1]);
+    let (_, _, listed) = post(&api.router, "/monitor-test/list", credentials(json!(0))).await?;
+    assert_eq!(listed["data"][0]["_id"], tests[2]);
+    let (_, _, listed) = post(&api.router, "/monitor-test/list", credentials(json!(true))).await?;
+    assert_eq!(
+        listed,
+        json!({"data": [], "count": 0, "skip": 0, "limit": 10})
+    );
+    Ok(())
+}
+
+/// Makes every update of `table` fail, as a database refusing it would.
+async fn refuse_updates(pool: &PgPool, table: &str) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"CREATE OR REPLACE FUNCTION "refuseUpdate"() RETURNS trigger AS $body$
+           BEGIN RAISE EXCEPTION 'refused for the test'; END
+           $body$ LANGUAGE plpgsql"#,
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(&format!(
+        r#"CREATE TRIGGER "refuseUpdate" BEFORE UPDATE ON "{table}"
+           FOR EACH ROW EXECUTE FUNCTION "refuseUpdate"()"#
+    ))
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn answers_failures_as_nodes_error_handler_does() -> TestResult {
+    ou_testkit::trace_everything();
+    let Some(api) = api().await? else {
+        return Ok(());
+    };
+    let key = Uuid::new_v4().to_string();
+    let probe_id = probe(&api.pool, &key).await?;
+    let credentials = json!({"probeId": probe_id.to_string(), "probeKey": key});
+    let id = probe_id.to_string();
+
+    // A heartbeat that cannot be written is logged, and the next request writes it.
+    refuse_updates(&api.pool, "Probe").await?;
+    let (status, _, _) = post(&api.router, "/alive", credentials.clone()).await?;
+    assert_eq!(status, StatusCode::OK);
+    let state = api.state.clone();
+    let id_for_check = id.clone();
+    let cleared = eventually(|| {
+        let state = state.clone();
+        let id = id_for_check.clone();
+        async move { Ok(!state.is_last_alive_throttled(&id)) }
+    })
+    .await?;
+    assert!(cleared, "a failed heartbeat is not throttled");
+
+    // A claim, a count or a test claim that fails answers a 500 that does not say why.
+    refuse_updates(&api.pool, "MonitorProbe").await?;
+    due_monitor(&api.pool, probe_id, &node_case("ping-default")?).await?;
+    let (status, _, failed) = post(&api.router, "/monitor/list", credentials.clone()).await?;
+    assert_eq!(
+        (status, failed),
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({"error": UNEXPLAINED})
+        )
+    );
+
+    sqlx::query(r#"ALTER TABLE "NetworkDevice" RENAME TO "NetworkDeviceGone""#)
+        .execute(&api.pool)
+        .await?;
+    let (status, _, failed) =
+        post(&api.router, "/monitor/pending-count", credentials.clone()).await?;
+    assert_eq!(
+        (status, failed),
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({"error": UNEXPLAINED})
+        )
+    );
+
+    sqlx::query(r#"ALTER TABLE "MonitorTest" RENAME TO "MonitorTestGone""#)
+        .execute(&api.pool)
+        .await?;
+    let (status, _, failed) = post(&api.router, "/monitor-test/list", credentials.clone()).await?;
+    assert_eq!(
+        (status, failed),
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({"error": UNEXPLAINED})
+        )
+    );
+
+    // With the database gone, the key check fails the same way.
+    api.pool.close().await;
+    let (status, _, failed) = post(&api.router, "/alive", credentials.clone()).await?;
+    assert_eq!(
+        (status, failed),
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({"error": UNEXPLAINED})
+        )
+    );
+    let (status, _, failed) = post(
+        &api.router,
+        "/register",
+        json!({"registerProbeKey": register_key(), "probeKey": Uuid::new_v4().to_string(), "probeName": "X"}),
+    )
+    .await?;
+    assert_eq!(
+        (status, failed),
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({"error": UNEXPLAINED})
+        )
+    );
+    Ok(())
+}

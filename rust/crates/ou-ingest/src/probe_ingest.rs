@@ -7,7 +7,8 @@ use crate::auth::{JobEnqueuer, MemoryJobEnqueuer, REDACTED};
 use crate::secondary::{parse_syslog_message, syslog_to_log_row, LARGE_BODY_LIMIT};
 use crate::wire::{
     ct_eq_bytes, decode_http_body, header_str, json_error, json_error_with_retry_after,
-    parse_multipart_form, sha256_hex, write_ch_rows, wrong_key_client, ClientPeer, WireCodecError,
+    json_refusal, parse_multipart_form, sha256_hex, write_ch_rows, wrong_key_client, ClientPeer,
+    WireCodecError, UNEXPLAINED_SERVER_ERROR_MESSAGE,
 };
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, State};
@@ -19,6 +20,10 @@ use chrono::{DateTime, Utc};
 use ou_db_ch::IngestBuffer;
 use ou_http_kit::is_shipped_secret_value;
 use ou_jobs::EnqueueJob;
+use ou_monitor::probe_store::{
+    claim_limit, monitors_due_header, read_synthetic_limit, reported_version_of,
+    GlobalProbeRegistration, PgProbeStore, ProbeHeartbeat, ProbeStoreError, StoredProbe,
+};
 use ou_security::ClientIpResolver;
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
@@ -44,6 +49,27 @@ pub const PROBE_LAST_ALIVE_THROTTLE: Duration = Duration::from_secs(30);
 pub const WRONG_PROBE_ID_OR_KEY_MESSAGE: &str = "No probe has this ID and key. Open the probe under Monitors > Settings > Probes, copy its Probe ID and Probe Key, and set them as PROBE_ID and PROBE_KEY where the probe runs, then restart it.";
 /// Error message when a request carries neither probe ID nor probe key.
 pub const MISSING_PROBE_ID_OR_KEY_MESSAGE: &str = "The request did not carry a probe ID and key. Open the probe under Monitors > Settings > Probes, copy its Probe ID and Probe Key, and set them as PROBE_ID and PROBE_KEY where the probe runs.";
+/// Node's answer to an address that sent too many different wrong keys for a
+/// probe (`WRONG_PROBE_KEYS_MESSAGE`).
+pub const WRONG_PROBE_KEYS_MESSAGE: &str = "This address has sent too many different wrong keys for this probe, so its requests for this probe are refused for now. Wait for the time in the Retry-After header, then send the key the probe has in OneUptime.";
+/// Node's answer to an address that sent too many different wrong
+/// registration keys (`WRONG_PROBE_REGISTRATION_KEYS_MESSAGE`).
+pub const WRONG_PROBE_REGISTRATION_KEYS_MESSAGE: &str = "This address has sent too many different wrong probe registration keys, so its registrations are refused for now. Wait for the time in the Retry-After header, then register with the REGISTER_PROBE_KEY the OneUptime server is set to.";
+/// `POST /register` while `REGISTER_PROBE_KEY` is unset or shipped (`REGISTRATION_DISABLED_MESSAGE`).
+pub const REGISTRATION_DISABLED_MESSAGE: &str = "Global probe registration is turned off on this installation because REGISTER_PROBE_KEY is unset or still a value shipped in the OneUptime repository. Set REGISTER_PROBE_KEY to a long random value on the OneUptime server, and give each global probe the same value, to register one.";
+/// `POST /register` with a missing, shipped or wrong `registerProbeKey`
+/// (`INVALID_REGISTER_PROBE_KEY_MESSAGE`).
+pub const INVALID_REGISTER_PROBE_KEY_MESSAGE: &str = "Invalid or missing registerProbeKey. Set REGISTER_PROBE_KEY to a long random value on the OneUptime server and give this probe the same value.";
+/// `POST /register` without a probe key (`ProbeConnectionRefusals.missingRegistrationProbeKey`).
+pub const MISSING_REGISTRATION_PROBE_KEY_MESSAGE: &str = "The registration did not carry a probe key. Give this probe a long random PROBE_KEY (GLOBAL_PROBE_n_KEY in Docker Compose), then start it again.";
+/// `POST /register` with a probe key the repository ships (`SHIPPED_PROBE_KEY_MESSAGE`).
+pub const SHIPPED_PROBE_KEY_MESSAGE: &str = "The probe key is a value the OneUptime repository ships, which is public, so it is refused. Give this probe a long random PROBE_KEY (GLOBAL_PROBE_n_KEY in Docker Compose).";
+/// The answer header saying the synthetic limit a probe sent was applied.
+pub const SYNTHETIC_LIMIT_APPLIED_HEADER: &str = "x-oneuptime-synthetic-limit-applied";
+/// The answer header saying when the probe's next monitor comes due.
+pub const MONITORS_DUE_IN_HEADER: &str = "x-oneuptime-monitors-due-in-ms";
+/// Rows a list answer says it was asked for when the request named none (`DEFAULT_LIMIT`).
+pub const DEFAULT_LIST_LIMIT: u64 = 10;
 
 // ============================================================================
 // 1. Opening-Bytes JSON Credential Parser (Mode 3, <= 4 KiB)
@@ -415,6 +441,10 @@ pub struct ProbeIngestState {
     pub last_alive_write_count: Arc<Mutex<HashMap<String, u64>>>,
     /// Inbound email webhook configuration.
     pub inbound_email: Arc<RwLock<InboundEmailConfig>>,
+    /// Node's probe tables: with them, probes are authenticated, registered,
+    /// kept alive and handed their monitors and monitor tests from PostgreSQL
+    /// as Node's are; without them, from `probes` (tests).
+    pub probe_store: Option<Arc<PgProbeStore>>,
 }
 
 impl std::fmt::Debug for ProbeIngestState {
@@ -440,7 +470,23 @@ impl ProbeIngestState {
             last_alive_stamps: Arc::new(Mutex::new(HashMap::new())),
             last_alive_write_count: Arc::new(Mutex::new(HashMap::new())),
             inbound_email: Arc::new(RwLock::new(InboundEmailConfig::default())),
+            probe_store: None,
         }
+    }
+
+    /// Serves probes from Node's probe tables.
+    pub fn with_probe_store(mut self, store: PgProbeStore) -> Self {
+        self.probe_store = Some(Arc::new(store));
+        self
+    }
+
+    /// Whether a heartbeat of this probe was written (or is being written)
+    /// within the last 30 seconds, so the next one is not.
+    pub fn is_last_alive_throttled(&self, probe_id: &str) -> bool {
+        self.last_alive_stamps
+            .lock()
+            .get(probe_id)
+            .is_some_and(|stamped| stamped.elapsed() < PROBE_LAST_ALIVE_THROTTLE)
     }
 
     /// Creates an in-memory `ProbeIngestState` for tests.
@@ -474,8 +520,9 @@ impl ProbeIngestState {
         };
     }
 
-    /// Fire-and-forget 30s-throttled `lastAlive` stamp.
-    fn stamp_last_alive_throttled(&self, probe_id: &str) {
+    /// Fire-and-forget 30s-throttled `lastAlive` stamp (`ProbeService.updateLastAlive`):
+    /// a heartbeat that fails to be written is logged, and the next request writes it.
+    fn stamp_last_alive_throttled(&self, probe_id: &str, heartbeat: ProbeHeartbeat) {
         let now = Instant::now();
         let should_stamp = {
             let mut stamps = self.last_alive_stamps.lock();
@@ -487,10 +534,24 @@ impl ProbeIngestState {
                 }
             }
         };
-        if should_stamp {
+        if !should_stamp {
+            return;
+        }
+        let writes = Arc::clone(&self.last_alive_write_count);
+        let id = probe_id.to_string();
+        if let Some(store) = self.probe_store.clone() {
+            let stamps = Arc::clone(&self.last_alive_stamps);
+            tokio::spawn(async move {
+                match store.record_heartbeat(&id, &heartbeat).await {
+                    Ok(()) => *writes.lock().entry(id).or_insert(0) += 1,
+                    Err(err) => {
+                        tracing::error!(error = %err, "Failed to update lastAlive for probe {id}");
+                        stamps.lock().remove(&id);
+                    }
+                }
+            });
+        } else {
             let probes = Arc::clone(&self.probes);
-            let writes = Arc::clone(&self.last_alive_write_count);
-            let id = probe_id.to_string();
             tokio::spawn(async move {
                 // Probes are never removed, so the one a request
                 // authenticated as is still there.
@@ -505,12 +566,13 @@ impl ProbeIngestState {
 
     /// Core constant-time probe authentication with placeholder rejection,
     /// brute-force rate limiting, anti-enumeration 400s, and throttled `lastAlive`.
-    fn verify_credentials(
+    async fn verify_credentials(
         &self,
         headers: &HeaderMap,
         peer: Option<IpAddr>,
         probe_id: Option<&str>,
         probe_key: Option<&str>,
+        reported_version: Option<Option<String>>,
     ) -> Result<ProbeRecord, Response> {
         let id_raw = probe_id.map(str::trim).unwrap_or("");
         let key_raw = probe_key.map(str::trim).unwrap_or("");
@@ -531,7 +593,7 @@ impl ProbeIngestState {
         {
             return Err(json_error_with_retry_after(
                 StatusCode::TOO_MANY_REQUESTS,
-                "Too many invalid probe key attempts. Try again later.",
+                WRONG_PROBE_KEYS_MESSAGE,
                 retry_after,
             ));
         }
@@ -540,6 +602,14 @@ impl ProbeIngestState {
         // anti-enumeration refusal and brute-force accounting path.
         let found = if is_shipped_secret_value(Some(key_raw)) {
             None
+        } else if let Some(store) = &self.probe_store {
+            // Node compares the key as sent.
+            let presented = probe_key.unwrap_or_default();
+            store
+                .find_probe_by_key(&probe_id_norm, presented)
+                .await
+                .map_err(|_| unexplained_failure())?
+                .map(|stored| probe_record(stored, presented))
         } else {
             self.probes.read().get(&probe_id_norm).cloned().filter(|p| {
                 !is_shipped_secret_value(Some(&p.key))
@@ -554,7 +624,7 @@ impl ProbeIngestState {
             {
                 return Err(json_error_with_retry_after(
                     StatusCode::TOO_MANY_REQUESTS,
-                    "Too many invalid probe key attempts. Try again later.",
+                    WRONG_PROBE_KEYS_MESSAGE,
                     retry_after,
                 ));
             }
@@ -563,12 +633,19 @@ impl ProbeIngestState {
                 WRONG_PROBE_ID_OR_KEY_MESSAGE,
             ));
         };
-        self.stamp_last_alive_throttled(&probe.id);
+        let egress_ip_address = self.client_ip.resolve(headers, peer);
+        self.stamp_last_alive_throttled(
+            &probe.id,
+            ProbeHeartbeat {
+                reported_version,
+                egress_ip_address,
+            },
+        );
         Ok(probe)
     }
 
     /// Authorizes standard JSON probe routes (Mode 2 header OR Mode 1 body).
-    fn authorize_json_request(
+    async fn authorize_json_request(
         &self,
         headers: &HeaderMap,
         peer: Option<IpAddr>,
@@ -576,7 +653,10 @@ impl ProbeIngestState {
     ) -> Result<(ProbeRecord, Value), Response> {
         // Mode 2: Check headers BEFORE parsing body if headers are present
         let header_probe = if let Some((hid, hkey)) = read_probe_key_headers(headers) {
-            Some(self.verify_credentials(headers, peer, hid.as_deref(), hkey.as_deref())?)
+            Some(
+                self.verify_credentials(headers, peer, hid.as_deref(), hkey.as_deref(), None)
+                    .await?,
+            )
         } else {
             None
         };
@@ -603,14 +683,17 @@ impl ProbeIngestState {
         // Mode 1: Body `probeId` + `probeKey`
         let bid = json_body.get("probeId").and_then(Value::as_str);
         let bkey = json_body.get("probeKey").and_then(Value::as_str);
-        let probe = self.verify_credentials(headers, peer, bid, bkey)?;
+        let version = reported_version_of(&json_body);
+        let probe = self
+            .verify_credentials(headers, peer, bid, bkey, version)
+            .await?;
         Ok((probe, json_body))
     }
 
     /// Authorizes large collection upload routes using ALL 3 modes in order:
     /// Mode 2 (headers before body read) -> Mode 3 (opening <= 4 KiB bytes before
     /// full 50 MiB JSON parse) -> full body parse.
-    fn authorize_collection_request(
+    async fn authorize_collection_request(
         &self,
         headers: &HeaderMap,
         peer: Option<IpAddr>,
@@ -618,7 +701,8 @@ impl ProbeIngestState {
     ) -> Result<(ProbeRecord, Value), Response> {
         // Mode 2: Header URI-encoded auth before touching body bytes
         let probe = if let Some((hid, hkey)) = read_probe_key_headers(headers) {
-            self.verify_credentials(headers, peer, hid.as_deref(), hkey.as_deref())?
+            self.verify_credentials(headers, peer, hid.as_deref(), hkey.as_deref(), None)
+                .await?
         } else {
             // Mode 3: Inflate/read opening bytes and check credentials BEFORE full JSON.parse
             let decoded_head =
@@ -635,12 +719,15 @@ impl ProbeIngestState {
             let opening = parse_probe_report_opening(&decoded_head).ok_or_else(|| {
                 json_error(StatusCode::BAD_REQUEST, MISSING_PROBE_ID_OR_KEY_MESSAGE)
             })?;
-            let probe = self.verify_credentials(
-                headers,
-                peer,
-                Some(&opening.probe_id),
-                Some(&opening.probe_key),
-            )?;
+            let probe = self
+                .verify_credentials(
+                    headers,
+                    peer,
+                    Some(&opening.probe_id),
+                    Some(&opening.probe_key),
+                    None,
+                )
+                .await?;
             let parsed: Value = serde_json::from_slice(&decoded_head).map_err(|_| {
                 json_error(
                     StatusCode::BAD_REQUEST,
@@ -829,14 +916,17 @@ fn probe_has_capability(body: &Value, cap: &str) -> bool {
         })
 }
 
-fn handle_scheduling_work(
-    state: &ProbeIngestState,
+/// A slot in the lane (`ProbeSchedulingMiddleware.limit`), or the answer a
+/// busy lane gives: 429 with Retry-After to a probe that retries when busy,
+/// else `busy_answer`.
+fn scheduling_slot<'a>(
+    state: &'a ProbeIngestState,
     lane: ProbeSchedulingLane,
     body: &Value,
     required_capability: &str,
-    empty_response: Value,
-) -> Response {
-    let Some(_slot) = state.scheduling_limiter.try_acquire(lane) else {
+    busy_answer: Value,
+) -> Result<SchedulingSlotGuard<'a>, Response> {
+    state.scheduling_limiter.try_acquire(lane).ok_or_else(|| {
         if probe_has_capability(body, required_capability) {
             return json_error_with_retry_after(
                 StatusCode::TOO_MANY_REQUESTS,
@@ -844,9 +934,72 @@ fn handle_scheduling_work(
                 PROBE_QUEUE_RETRY_AFTER_SECS,
             );
         }
-        return (StatusCode::OK, Json(empty_response)).into_response();
-    };
-    (StatusCode::OK, Json(empty_response)).into_response()
+        (StatusCode::OK, Json(busy_answer)).into_response()
+    })
+}
+
+fn handle_scheduling_work(
+    state: &ProbeIngestState,
+    lane: ProbeSchedulingLane,
+    body: &Value,
+    required_capability: &str,
+    empty_response: Value,
+) -> Response {
+    match scheduling_slot(
+        state,
+        lane,
+        body,
+        required_capability,
+        empty_response.clone(),
+    ) {
+        Ok(_slot) => (StatusCode::OK, Json(empty_response)).into_response(),
+        Err(busy) => busy,
+    }
+}
+
+/// A list answer as Node's `Response.sendEntityArrayResponse` gives it to a
+/// request that named no `skip` or `limit`.
+fn entity_list(items: Vec<Value>) -> Value {
+    let count = items.len();
+    json!({ "data": items, "count": count, "skip": 0, "limit": DEFAULT_LIST_LIMIT })
+}
+
+/// A failure nothing explains, answered as Node's error handler answers one:
+/// a 500 that keeps the cause out of the answer.
+fn unexplained_failure() -> Response {
+    json_refusal(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        UNEXPLAINED_SERVER_ERROR_MESSAGE,
+    )
+}
+
+/// A failure of the probe tables, answered as Node's error handler answers
+/// the route's `next(err)`; the cause is logged.
+fn store_failure(err: &ProbeStoreError) -> Response {
+    tracing::error!(error = %err, "A probe request failed on the probe tables.");
+    let answer = err.to_wire_error();
+    let status = StatusCode::from_u16(answer.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let mut response = (status, Json(Value::Object(answer.body))).into_response();
+    let retry_after = answer
+        .retry_after
+        .and_then(|value| HeaderValue::from_str(&value).ok());
+    response
+        .headers_mut()
+        .extend(retry_after.map(|value| (header::RETRY_AFTER, value)));
+    response
+}
+
+/// The probe a key check found in Node's tables, holding the key it presented.
+fn probe_record(stored: StoredProbe, presented_key: &str) -> ProbeRecord {
+    ProbeRecord {
+        id: stored.id,
+        key: presented_key.to_string(),
+        project_id: stored.project_id,
+        name: stored.name,
+        description: stored.description,
+        is_global_probe: stored.is_global_probe,
+        last_alive: stored.last_alive,
+    }
 }
 
 // ============================================================================
@@ -861,10 +1014,7 @@ async fn probe_register(
 ) -> Response {
     let expected_reg = state.register_probe_key.read().clone();
     let Some(expected_reg_key) = expected_reg.filter(|k| !is_shipped_secret_value(Some(k))) else {
-        return json_error(
-            StatusCode::BAD_REQUEST,
-            "Global probe registration is turned off because REGISTER_PROBE_KEY is unset or a shipped placeholder.",
-        );
+        return json_error(StatusCode::BAD_REQUEST, REGISTRATION_DISABLED_MESSAGE);
     };
 
     let data: Value = match serde_json::from_slice(&body) {
@@ -876,10 +1026,7 @@ async fn probe_register(
         .and_then(Value::as_str)
         .unwrap_or("");
     if presented_reg.is_empty() || is_shipped_secret_value(Some(presented_reg)) {
-        return json_error(
-            StatusCode::BAD_REQUEST,
-            "Invalid or missing registerProbeKey.",
-        );
+        return json_error(StatusCode::BAD_REQUEST, INVALID_REGISTER_PROBE_KEY_MESSAGE);
     }
 
     let reg_bucket = wrong_key_client(&headers, peer, &state.client_ip)
@@ -890,7 +1037,7 @@ async fn probe_register(
     {
         return json_error_with_retry_after(
             StatusCode::TOO_MANY_REQUESTS,
-            "Too many wrong registration keys.",
+            WRONG_PROBE_REGISTRATION_KEYS_MESSAGE,
             retry,
         );
     }
@@ -903,44 +1050,54 @@ async fn probe_register(
         }) {
             return json_error_with_retry_after(
                 StatusCode::TOO_MANY_REQUESTS,
-                "Too many wrong registration keys.",
+                WRONG_PROBE_REGISTRATION_KEYS_MESSAGE,
                 retry,
             );
         }
-        return json_error(
-            StatusCode::BAD_REQUEST,
-            "Invalid or missing registerProbeKey.",
-        );
+        return json_error(StatusCode::BAD_REQUEST, INVALID_REGISTER_PROBE_KEY_MESSAGE);
     }
 
-    let probe_key = data
-        .get("probeKey")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("");
-    if probe_key.is_empty() {
+    // `!data["probeKey"]` is missing; a value that is no text is no key the
+    // repository could not have shipped (`isShippedSecretValue`).
+    let probe_key = match data.get("probeKey") {
+        None | Some(Value::Null | Value::Bool(false)) => None,
+        Some(Value::String(key)) if key.is_empty() => None,
+        Some(Value::Number(number)) if number.as_f64() == Some(0.0) => None,
+        Some(Value::String(key)) => Some(key.clone()),
+        Some(_) => Some(String::new()),
+    };
+    let Some(probe_key) = probe_key else {
         return json_error(
             StatusCode::BAD_REQUEST,
-            "The registration did not carry a probe key.",
+            MISSING_REGISTRATION_PROBE_KEY_MESSAGE,
         );
-    }
-    if is_shipped_secret_value(Some(probe_key)) {
-        return json_error(
-            StatusCode::BAD_REQUEST,
-            "The probe key is a shipped placeholder value and is refused.",
-        );
+    };
+    if is_shipped_secret_value(Some(&probe_key)) {
+        return json_error(StatusCode::BAD_REQUEST, SHIPPED_PROBE_KEY_MESSAGE);
     }
 
     let name = data
         .get("probeName")
         .and_then(Value::as_str)
-        .unwrap_or("Global Probe")
-        .to_string();
+        .map(ToString::to_string);
     let description = data
         .get("probeDescription")
         .and_then(Value::as_str)
         .map(ToString::to_string);
 
+    if let Some(store) = &state.probe_store {
+        let registration = GlobalProbeRegistration {
+            probe_key,
+            name,
+            description,
+        };
+        return match store.register_global_probe(&registration).await {
+            Ok(registered) => (StatusCode::OK, Json(registered.answer())).into_response(),
+            Err(err) => store_failure(&err),
+        };
+    }
+
+    let name = name.as_deref().unwrap_or("Global Probe").to_string();
     let mut probes = state.probes.write();
     if let Some(existing) = probes
         .values_mut()
@@ -961,7 +1118,7 @@ async fn probe_register(
         new_id.clone(),
         ProbeRecord {
             id: new_id.clone(),
-            key: probe_key.to_string(),
+            key: probe_key,
             project_id: None,
             name,
             description,
@@ -985,7 +1142,7 @@ async fn enqueue_authenticated_probe(
     job_type: &str,
     payload_field: &str,
 ) -> Result<Response, Response> {
-    let (probe, data) = state.authorize_json_request(headers, peer, body)?;
+    let (probe, data) = state.authorize_json_request(headers, peer, body).await?;
     Ok(enqueue_or_503(
         state,
         job_type,
@@ -1003,7 +1160,7 @@ async fn scheduling_work_authenticated(
     retry_flag: &str,
     empty_response: Value,
 ) -> Result<Response, Response> {
-    let (_, data) = state.authorize_json_request(headers, peer, body)?;
+    let (_, data) = state.authorize_json_request(headers, peer, body).await?;
     Ok(handle_scheduling_work(
         state,
         lane,
@@ -1019,12 +1176,11 @@ async fn probe_alive(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
-    let (probe, _) = state.authorize_json_request(&headers, peer, &body)?;
-    Ok((
-        StatusCode::OK,
-        Json(json!({ "status": "ok", "probeId": probe.id })),
-    )
-        .into_response())
+    // The heartbeat is written by the key check. Node answers an empty
+    // success when it has no pending-work hint, raised log level or self
+    // monitoring to tell the probe of (none of which is kept here yet).
+    state.authorize_json_request(&headers, peer, &body).await?;
+    Ok((StatusCode::OK, Json(json!({}))).into_response())
 }
 
 async fn probe_pending_work(
@@ -1033,7 +1189,7 @@ async fn probe_pending_work(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
-    let (probe, _) = state.authorize_json_request(&headers, peer, &body)?;
+    let (probe, _) = state.authorize_json_request(&headers, peer, &body).await?;
     Ok((
         StatusCode::OK,
         Json(json!({ "probeId": probe.id, "pendingWork": {} })),
@@ -1047,7 +1203,7 @@ async fn probe_status_report_offline(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
-    let (probe, data) = state.authorize_json_request(&headers, peer, &body)?;
+    let (probe, data) = state.authorize_json_request(&headers, peer, &body).await?;
     if data.get("statusReport").is_none() {
         return Err(json_error(
             StatusCode::BAD_REQUEST,
@@ -1068,7 +1224,7 @@ async fn probe_response_ingest(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
-    let (probe, data) = state.authorize_json_request(&headers, peer, &body)?;
+    let (probe, data) = state.authorize_json_request(&headers, peer, &body).await?;
     if data.get("probeMonitorResponse").is_none() {
         return Err(json_error(
             StatusCode::BAD_REQUEST,
@@ -1089,7 +1245,7 @@ async fn probe_response_ingest_batch(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
-    let (probe, data) = state.authorize_json_request(&headers, peer, &body)?;
+    let (probe, data) = state.authorize_json_request(&headers, peer, &body).await?;
     let Some(items) = data.get("probeMonitorResponses").and_then(Value::as_array) else {
         return Err(json_error(
             StatusCode::BAD_REQUEST,
@@ -1120,7 +1276,7 @@ async fn probe_snmp_trap(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
-    let (probe, data) = state.authorize_json_request(&headers, peer, &body)?;
+    let (probe, data) = state.authorize_json_request(&headers, peer, &body).await?;
     if data.get("snmpTrap").is_none() {
         return Err(json_error(
             StatusCode::BAD_REQUEST,
@@ -1141,7 +1297,7 @@ async fn probe_snmp_trap_batch(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
-    let (probe, data) = state.authorize_json_request(&headers, peer, &body)?;
+    let (probe, data) = state.authorize_json_request(&headers, peer, &body).await?;
     let Some(items) = data.get("snmpTraps").and_then(Value::as_array) else {
         return Err(json_error(
             StatusCode::BAD_REQUEST,
@@ -1173,7 +1329,7 @@ async fn probe_monitor_test_ingest(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
-    let (probe, data) = state.authorize_json_request(&headers, peer, &body)?;
+    let (probe, data) = state.authorize_json_request(&headers, peer, &body).await?;
     if test_id.trim().is_empty() {
         return Err(json_error(StatusCode::BAD_REQUEST, "testId is required."));
     }
@@ -1195,7 +1351,7 @@ async fn probe_metrics_queue_size(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
-    let _ = state.authorize_json_request(&headers, peer, &body)?;
+    let _ = state.authorize_json_request(&headers, peer, &body).await?;
     match state.job_enqueuer.backlog_size().await {
         Ok(size) => Ok((StatusCode::OK, Json(json!({ "queueSize": size }))).into_response()),
         Err(_) => Err(queue_unavailable_503()),
@@ -1208,8 +1364,15 @@ async fn monitor_pending_count(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
-    let _ = state.authorize_json_request(&headers, peer, &body)?;
-    Ok((StatusCode::OK, Json(json!({ "count": 0 }))).into_response())
+    let (probe, _) = state.authorize_json_request(&headers, peer, &body).await?;
+    let count = match &state.probe_store {
+        Some(store) => store
+            .count_pending_work(&probe.id, Utc::now())
+            .await
+            .map_err(|err| store_failure(&err))?,
+        None => 0,
+    };
+    Ok((StatusCode::OK, Json(json!({ "count": count }))).into_response())
 }
 
 async fn monitor_list(
@@ -1218,16 +1381,50 @@ async fn monitor_list(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
-    scheduling_work_authenticated(
+    let (probe, data) = state.authorize_json_request(&headers, peer, &body).await?;
+    let _slot = scheduling_slot(
         &state,
-        &headers,
-        peer,
-        &body,
         ProbeSchedulingLane::MonitorList,
+        &data,
         "RetryWhenBusy",
-        json!([]),
-    )
-    .await
+        entity_list(Vec::new()),
+    )?;
+    let Some(store) = &state.probe_store else {
+        return Ok((StatusCode::OK, Json(entity_list(Vec::new()))).into_response());
+    };
+
+    let limit = claim_limit(data.get("limit"));
+    let synthetic_limit = read_synthetic_limit(data.get("syntheticLimit"));
+    let poll_started_at = Utc::now();
+    let claim = store
+        .claim_monitors(&probe.id, limit, synthetic_limit)
+        .await
+        .map_err(|err| store_failure(&err))?;
+    let next_due = store
+        .monitors_due_after_claim(&probe.id, poll_started_at, &claim, limit, synthetic_limit)
+        .await;
+
+    let mut response = (StatusCode::OK, Json(entity_list(claim.monitors))).into_response();
+    let answer_headers = response.headers_mut();
+    if let Some(applied) = synthetic_limit {
+        answer_headers.insert(SYNTHETIC_LIMIT_APPLIED_HEADER, HeaderValue::from(applied));
+    }
+    let due =
+        monitors_due_header(next_due, Utc::now()).and_then(|due| HeaderValue::from_str(&due).ok());
+    if let Some(due) = due {
+        answer_headers.insert(MONITORS_DUE_IN_HEADER, due);
+    }
+    Ok(response)
+}
+
+/// How many monitor tests a probe asking for `limit` is handed (`data.limit || 100`).
+fn monitor_test_limit(limit: Option<&Value>) -> i64 {
+    let asked = match limit {
+        Some(Value::Number(number)) => number.as_i64(),
+        Some(Value::String(text)) => text.trim().parse::<i64>().ok(),
+        _ => None,
+    };
+    asked.filter(|asked| *asked != 0).unwrap_or(100)
 }
 
 async fn monitor_test_list(
@@ -1236,16 +1433,22 @@ async fn monitor_test_list(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
-    scheduling_work_authenticated(
+    let (probe, data) = state.authorize_json_request(&headers, peer, &body).await?;
+    let _slot = scheduling_slot(
         &state,
-        &headers,
-        peer,
-        &body,
         ProbeSchedulingLane::MonitorTest,
+        &data,
         "RetryWhenBusy",
-        json!([]),
-    )
-    .await
+        entity_list(Vec::new()),
+    )?;
+    let tests = match &state.probe_store {
+        Some(store) => store
+            .claim_monitor_tests(&probe.id, monitor_test_limit(data.get("limit")))
+            .await
+            .map_err(|err| store_failure(&err))?,
+        None => Vec::new(),
+    };
+    Ok((StatusCode::OK, Json(entity_list(tests))).into_response())
 }
 
 async fn network_device_list(
@@ -1289,7 +1492,7 @@ async fn network_device_ingest_batch(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
-    let (probe, data) = state.authorize_json_request(&headers, peer, &body)?;
+    let (probe, data) = state.authorize_json_request(&headers, peer, &body).await?;
     let items = data
         .get("responses")
         .and_then(Value::as_array)
@@ -1437,7 +1640,7 @@ async fn snmp_trap_receiver(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
-    let (probe, _) = state.authorize_json_request(&headers, peer, &body)?;
+    let (probe, _) = state.authorize_json_request(&headers, peer, &body).await?;
     Ok((
         StatusCode::OK,
         Json(json!({ "probeId": probe.id, "receivers": [] })),
@@ -1451,7 +1654,7 @@ async fn probe_network_flow(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
-    let (probe, data) = state.authorize_json_request(&headers, peer, &body)?;
+    let (probe, data) = state.authorize_json_request(&headers, peer, &body).await?;
     let Some(records) = data.get("flowRecords").and_then(Value::as_array) else {
         return Err(json_error(
             StatusCode::BAD_REQUEST,
@@ -1559,7 +1762,7 @@ async fn probe_syslog(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
-    let (probe, data) = state.authorize_json_request(&headers, peer, &body)?;
+    let (probe, data) = state.authorize_json_request(&headers, peer, &body).await?;
     let messages = data.get("syslogMessages").and_then(Value::as_array);
     let Some(messages) = messages.filter(|m| !m.is_empty()) else {
         return Err(json_error(
@@ -1617,7 +1820,9 @@ async fn collection_ingest_for(
     peer: Option<IpAddr>,
     body: Bytes,
 ) -> Result<Response, Response> {
-    let (probe, data) = state.authorize_collection_request(&headers, peer, &body)?;
+    let (probe, data) = state
+        .authorize_collection_request(&headers, peer, &body)
+        .await?;
     Ok(enqueue_or_503(
         &state,
         &format!("probe-{kind}-collection"),
@@ -1633,7 +1838,7 @@ async fn collection_test_for(
     peer: Option<IpAddr>,
     body: Bytes,
 ) -> Result<Response, Response> {
-    let (probe, data) = state.authorize_json_request(&headers, peer, &body)?;
+    let (probe, data) = state.authorize_json_request(&headers, peer, &body).await?;
     Ok(enqueue_or_503(
         &state,
         &format!("probe-{kind}-test"),
@@ -1920,4 +2125,26 @@ async fn incoming_email_sendgrid(
     resp.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     resp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_database_too_busy_to_answer_asks_the_probe_to_retry() {
+        // Node answers a ServiceUnavailableException with a 503 and Retry-After.
+        let busy = ProbeStoreError::Write(ou_db_pg::DbError::ServiceUnavailable(
+            "too busy".to_string(),
+        ));
+        let response = store_failure(&busy);
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            response
+                .headers()
+                .get(header::RETRY_AFTER)
+                .map(HeaderValue::as_bytes),
+            Some(&b"5"[..])
+        );
+    }
 }
