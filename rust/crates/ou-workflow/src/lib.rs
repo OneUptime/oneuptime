@@ -16,7 +16,10 @@ mod integration_step;
 mod javascript;
 mod js;
 mod json_steps;
+pub mod private_records;
+pub mod record_events;
 pub mod redaction;
+pub mod run_queue;
 mod sleep;
 pub mod template;
 #[cfg(test)]
@@ -46,12 +49,14 @@ pub use engine::{
     MIN_RUNNING_STALE_TIMEOUT_MS, SCHEDULED_TIMEOUT_SECS, TIMEOUT_SWEEPER_BATCH_SIZE,
     WAITING_TIMEOUT_SECS, WORKFLOW_QUEUE_NAME,
 };
+pub use record_events::PgWorkflowTriggerEmitter;
 pub use redaction::{
     cap_workflow_logs_text, get_secret_values_for_redaction, get_secret_workflow_variable_values,
     redact_secrets_from_json, redact_secrets_from_string, redact_sensitive_fields, SensitiveValues,
     DEFAULT_MAX_WORKFLOW_LOG_CHARS, MIN_CARRIED_PIECE_LENGTH, MIN_CARRIED_STRING_LENGTH,
     WORKFLOW_LOG_REDACTED_VALUE,
 };
+pub use run_queue::{PgRunQueue, QueuedRun, RunQueueError, RunRequest, WORKFLOW_RUN_JOB_NAME};
 pub use template::{
     extract_referenced_variables, refresh_referenced_oauth_variables,
     serialize_value_for_json_string, EmptyValueOptions, OAuth2TokenRefresher, OAuth2TokenUpdate,

@@ -1,0 +1,382 @@
+//! The workflows a record's write starts (#14088), as Node starts them: `DatabaseService`
+//! hears a create, an update or a delete of a model whose `@EnableWorkflow` gives it the
+//! trigger (`onTriggerWorkflow`), and the workflow service starts the project's workflows on
+//! it (`OnTriggerBaseModel.initTrigger`). Here the two are one step, in the app that wrote the
+//! record, with nothing posted between them.
+//!
+//! A write starts the enabled workflows of its project that are not archived and listen for
+//! its event - `<model>-on-create`, `-on-update` or `-on-delete`, and the model's
+//! `-on-create-or-update` for a create or an update when it has both - unless the record is a
+//! private incident, alert or episode, or part of one, or that cannot be read
+//! ([`crate::private_records`]). An update starts a workflow whose `listen-on` names fields
+//! only when it wrote one of them. Each run is handed what Node hands it: `{ data: { _id,
+//! miscData } }`, with `what-happened` for a create-or-update trigger, and an update's
+//! `miscData.updatedFields`. It is queued as [`PgRunQueue`] queues it, on the queue the
+//! runner reads. Nothing here fails the write: what fails is logged.
+//!
+//! What the database layer tells of a write decides the rest, and it differs from Node's:
+//! an update's `updatedFields` are the columns it wrote, with the values it wrote them with
+//! (an encrypted or hashed column's as it was stored), where Node's are those whose value
+//! changed; an update carries no `isPartOfCreate` nor `heardOnlyWhereWatched`; and the layer
+//! tells no update nor delete of a private-capable record (an incident, an alert or an
+//! episode) and no hard delete.
+
+use std::fmt;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use ou_db_pg::{find_table, WorkflowTriggerEmitter, WorkflowTriggerEvent};
+use ou_schema_ir::PgTableDescriptor;
+use serde_json::{json, Map, Value};
+use sqlx::PgPool;
+
+use crate::components::pascal_case_to_dashes;
+use crate::private_records::is_about_private_record;
+use crate::run_queue::{PgRunQueue, QueuedRun, RunQueueError, RunRequest};
+
+/// The stamps of who last changed a row, which the database layer adds to every update and
+/// Node tells no workflow of (`lastModified`).
+const ATTRIBUTION_STAMPS: [&str; 3] = [
+    "lastModifiedByUserId",
+    "lastModifiedByActorType",
+    "lastModifiedByActorId",
+];
+
+/// The column a hashed column's salt is written to, beside it.
+const PASSWORD_SALT_COLUMN: &str = "passwordSalt";
+
+/// The most workflows one event starts (`LIMIT_MAX`).
+const MAX_LISTENING_WORKFLOWS: i64 = 10_000;
+
+/// A workflow listening for a record event.
+#[derive(Debug, Clone, PartialEq)]
+struct ListeningWorkflow {
+    id: String,
+    trigger_id: String,
+    trigger_arguments: Map<String, Value>,
+}
+
+/// The [`WorkflowTriggerEmitter`] of the app's database layer: the workflows a record's write
+/// starts, on Node's tables and the PostgreSQL job queue (see the module).
+#[derive(Clone)]
+pub struct PgWorkflowTriggerEmitter {
+    pool: PgPool,
+    runs: Arc<PgRunQueue>,
+}
+
+impl fmt::Debug for PgWorkflowTriggerEmitter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PgWorkflowTriggerEmitter")
+            .field("runs", &self.runs)
+            .finish_non_exhaustive()
+    }
+}
+
+#[async_trait]
+impl WorkflowTriggerEmitter for PgWorkflowTriggerEmitter {
+    async fn emit_workflow(&self, event: WorkflowTriggerEvent) {
+        if let Err(error) = self.start_runs(&event).await {
+            tracing::error!(
+                table = %event.table_name,
+                record_id = %event.record_id,
+                trigger = %event.trigger,
+                %error,
+                "Could not start the workflows of a record's write; the write itself is done"
+            );
+        }
+    }
+}
+
+impl PgWorkflowTriggerEmitter {
+    /// Starts the workflows of `pool` that writes listen for, queueing their runs on `runs`.
+    pub fn new(pool: PgPool, runs: Arc<PgRunQueue>) -> Self {
+        Self { pool, runs }
+    }
+
+    /// Starts the workflows `event` reaches, and says what became of each run: a run that is
+    /// not queued is logged, and the rest are queued all the same.
+    pub async fn start_runs(
+        &self,
+        event: &WorkflowTriggerEvent,
+    ) -> Result<Vec<Result<QueuedRun, RunQueueError>>, sqlx::Error> {
+        let Some(table) = find_table(&event.table_name) else {
+            return Ok(Vec::new());
+        };
+        let Some(project_id) = self.project_of(table, event).await? else {
+            return Ok(Vec::new());
+        };
+        let trigger_ids = trigger_ids(table, &event.trigger);
+        let workflows = self.listening_workflows(&project_id, &trigger_ids).await?;
+        if workflows.is_empty()
+            || is_about_private_record(&self.pool, table, &event.record_id).await?
+        {
+            return Ok(Vec::new());
+        }
+        let data = self.request_data(table, event).await?;
+        let mut runs = Vec::with_capacity(workflows.len());
+        for workflow in workflows {
+            let is_create_or_update = trigger_ids.get(1) == Some(&workflow.trigger_id);
+            if event.trigger == "on-update"
+                && !is_update_watched(&workflow.trigger_arguments, Some(&data), table)
+            {
+                continue;
+            }
+            let mut return_values = Map::new();
+            return_values.insert("data".into(), data.clone());
+            if is_create_or_update {
+                let what_happened = match event.trigger.as_str() {
+                    "on-create" => "created",
+                    _ => "updated",
+                };
+                return_values.insert("what-happened".into(), Value::from(what_happened));
+            }
+            let run = RunRequest {
+                workflow_id: workflow.id,
+                return_values,
+            };
+            let workflow_id = run.workflow_id.clone();
+            let queued = self.runs.add_workflow_to_queue(run).await;
+            if let Err(error) = &queued {
+                tracing::error!(%workflow_id, %error, "Could not start a workflow on a record's write");
+            }
+            runs.push(queued);
+        }
+        Ok(runs)
+    }
+
+    /// The project the record is of: the one the write was made in, or the one the row names
+    /// when the write named none (a write as OneUptime itself).
+    async fn project_of(
+        &self,
+        table: &PgTableDescriptor,
+        event: &WorkflowTriggerEvent,
+    ) -> Result<Option<String>, sqlx::Error> {
+        if event.tenant_id.is_some() {
+            return Ok(event.tenant_id.clone());
+        }
+        let Some(tenant_column) = table.tenant_column else {
+            return Ok(None);
+        };
+        // The row whether it is deleted or not: a soft delete has just deleted it.
+        let sql = format!(
+            "SELECT \"{tenant_column}\"::text FROM \"{}\" WHERE \"_id\" = $1::uuid",
+            table.table_name
+        );
+        let project: Option<Option<String>> = sqlx::query_scalar(&sql)
+            .bind(&event.record_id)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(project.flatten())
+    }
+
+    /// The enabled workflows of `project_id` that are not archived and listen on one of
+    /// `trigger_ids` (`initTrigger`'s `WorkflowService.findBy`).
+    async fn listening_workflows(
+        &self,
+        project_id: &str,
+        trigger_ids: &[String],
+    ) -> Result<Vec<ListeningWorkflow>, sqlx::Error> {
+        let rows: Vec<(String, String, Option<Value>)> = sqlx::query_as(
+            "SELECT \"_id\"::text, \"triggerId\", \"triggerArguments\" FROM \"Workflow\" \
+             WHERE \"projectId\" = $1::uuid AND \"isEnabled\" = true AND \"isArchived\" = false \
+             AND \"deletedAt\" IS NULL AND \"triggerId\" = ANY($2) ORDER BY \"_id\" LIMIT $3",
+        )
+        .bind(project_id)
+        .bind(trigger_ids)
+        .bind(MAX_LISTENING_WORKFLOWS)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(id, trigger_id, trigger_arguments)| ListeningWorkflow {
+                id,
+                trigger_id,
+                trigger_arguments: match trigger_arguments {
+                    Some(Value::Object(arguments)) => arguments,
+                    _ => Map::new(),
+                },
+            })
+            .collect())
+    }
+
+    /// What the event hands each run as its `data` (`{ _id, miscData }`): an update's
+    /// `miscData` says what it wrote (`updatedFields`).
+    async fn request_data(
+        &self,
+        table: &PgTableDescriptor,
+        event: &WorkflowTriggerEvent,
+    ) -> Result<Value, sqlx::Error> {
+        let mut data = Map::new();
+        data.insert("_id".into(), Value::from(event.record_id.as_str()));
+        if event.trigger == "on-update" {
+            let updated_fields = self.updated_fields(table, event).await?;
+            data.insert(
+                "miscData".into(),
+                json!({ "updatedFields": updated_fields }),
+            );
+        }
+        Ok(Value::Object(data))
+    }
+
+    /// The columns the update wrote, with the values it wrote: an encrypted or hashed
+    /// column's - and the salt written beside a hashed one - as the row stores them, as Node
+    /// tells them, never as they were given.
+    async fn updated_fields(
+        &self,
+        table: &PgTableDescriptor,
+        event: &WorkflowTriggerEvent,
+    ) -> Result<Map<String, Value>, sqlx::Error> {
+        let mut fields: Map<String, Value> = event
+            .data
+            .iter()
+            .filter(|(column, _)| {
+                column.as_str() != "_id" && !ATTRIBUTION_STAMPS.contains(&column.as_str())
+            })
+            .map(|(column, value)| (column.clone(), value.clone()))
+            .collect();
+        let mut stored: Vec<&str> = table
+            .columns()
+            .iter()
+            .filter(|column| {
+                (column.encrypted || column.hashed) && fields.contains_key(column.name)
+            })
+            .map(|column| column.name)
+            .collect();
+        let is_hashed_written = table
+            .columns()
+            .iter()
+            .any(|column| column.hashed && fields.contains_key(column.name));
+        if is_hashed_written && table.find_column(PASSWORD_SALT_COLUMN).is_some() {
+            stored.push(PASSWORD_SALT_COLUMN);
+        }
+        if stored.is_empty() {
+            return Ok(fields);
+        }
+        // Every name here is the schema's own, never the caller's.
+        let columns: Vec<String> = stored
+            .iter()
+            .map(|column| format!("\"{column}\""))
+            .collect();
+        let sql = format!(
+            "SELECT to_jsonb(stored) FROM (SELECT {} FROM \"{}\" WHERE \"_id\" = $1::uuid) AS stored",
+            columns.join(", "),
+            table.table_name
+        );
+        let row: Option<Value> = sqlx::query_scalar(&sql)
+            .bind(&event.record_id)
+            .fetch_optional(&self.pool)
+            .await?;
+        let row = row.unwrap_or(Value::Null);
+        for column in stored {
+            let value = row.get(column).cloned().unwrap_or(Value::Null);
+            fields.insert(column.to_string(), value);
+        }
+        Ok(fields)
+    }
+}
+
+/// The triggers a `trigger` event of `table` starts (`WorkflowListeners.triggerIdsOf`): its
+/// own, then the table's create-or-update one for a create or an update when it has both.
+fn trigger_ids(table: &PgTableDescriptor, trigger: &str) -> Vec<String> {
+    let model = pascal_case_to_dashes(table.table_name);
+    let mut ids = vec![format!("{model}-{trigger}")];
+    if trigger != "on-delete" && table.workflow_create && table.workflow_update {
+        ids.push(format!("{model}-on-create-or-update"));
+    }
+    ids
+}
+
+/// `OnTriggerBaseModel.isUpdateWatched`: whether an update is one the workflow listens for.
+/// An update is heard unless the service reported it as heard only where watched
+/// (`heardOnlyWhereWatched`), when the trigger names no columns or the update names no
+/// changes; otherwise it is heard when a column the trigger watches changed.
+pub(crate) fn is_update_watched(
+    trigger_arguments: &Map<String, Value>,
+    data: Option<&Value>,
+    table: &PgTableDescriptor,
+) -> bool {
+    // `requestData?.miscData || {}`
+    let misc = data
+        .and_then(|data| data.get("miscData"))
+        .filter(|misc| crate::js::is_truthy(misc))
+        .cloned()
+        .unwrap_or(json!({}));
+    let heard_unwatched = misc.get("heardOnlyWhereWatched") != Some(&Value::Bool(true));
+    let listen_on = trigger_arguments.get("listen-on");
+    let Some(listen_on) = listen_on.filter(|listen_on| crate::js::is_truthy(listen_on)) else {
+        return heard_unwatched;
+    };
+    if js_object_keys(listen_on).is_empty() || js_object_keys(&misc).is_empty() {
+        return heard_unwatched;
+    }
+    let listen_on = match listen_on {
+        Value::String(text) => match serde_json::from_str::<Value>(text) {
+            Ok(parsed) => parsed,
+            Err(_) => return false,
+        },
+        other => other.clone(),
+    };
+    let updated: Vec<String> = misc
+        .get("updatedFields")
+        .filter(|fields| crate::js::is_truthy(fields))
+        .map(js_object_keys)
+        .unwrap_or_default();
+    if updated.is_empty() {
+        return heard_unwatched;
+    }
+    watched_columns(&listen_on, table).iter().any(|column| {
+        updated.contains(column) || is_watched_custom_field_updated(column, &updated, &misc)
+    })
+}
+
+/// `getWatchedColumns` (Common/Types/Workflow/WatchedFields.ts): every key `listen-on`
+/// names - whatever its value - and, for a relation, the column holding its id, each once.
+fn watched_columns(listen_on: &Value, table: &PgTableDescriptor) -> Vec<String> {
+    let mut watched: Vec<String> = Vec::new();
+    for key in js_object_keys(listen_on) {
+        let id_column = table
+            .relations()
+            .iter()
+            .find(|relation| {
+                relation.property_name == key && relation.relation_type == "many-to-one"
+            })
+            .and_then(|relation| relation.join_column);
+        for column in std::iter::once(key.as_str()).chain(id_column) {
+            if !watched.iter().any(|seen| seen == column) {
+                watched.push(column.to_string());
+            }
+        }
+    }
+    watched
+}
+
+/// `isWatchedCustomFieldUpdated`: a watched `customFields.<name>` changed when the custom
+/// fields did and the update names it among `updatedCustomFields` - or names no such list.
+fn is_watched_custom_field_updated(column: &str, updated: &[String], misc: &Value) -> bool {
+    let Some(name) = column
+        .strip_prefix("customFields.")
+        .filter(|name| !name.is_empty())
+    else {
+        return false;
+    };
+    if !updated.iter().any(|field| field == "customFields") {
+        return false;
+    }
+    match misc.get("updatedCustomFields") {
+        Some(Value::Array(changed)) => changed.iter().any(|field| field.as_str() == Some(name)),
+        _ => true,
+    }
+}
+
+/// `Object.keys(value)`: an object's keys, the indices of a list or of a string's UTF-16
+/// units, and none for anything else.
+fn js_object_keys(value: &Value) -> Vec<String> {
+    match value {
+        Value::Object(map) => map.keys().cloned().collect(),
+        Value::Array(items) => (0..items.len()).map(|at| at.to_string()).collect(),
+        Value::String(text) => (0..crate::js::utf16_len(text))
+            .map(|at| at.to_string())
+            .collect(),
+        _ => Vec::new(),
+    }
+}

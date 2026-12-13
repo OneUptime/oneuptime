@@ -13,6 +13,7 @@ use crate::engine::{
     WorkflowStore,
 };
 use crate::huntress::ParsedWebhook;
+use crate::record_events::is_update_watched;
 use crate::redaction::WORKFLOW_LOG_REDACTED_VALUE;
 use crate::types::{ExecuteWorkflowRequest, WorkflowDefinition, WorkflowError};
 use axum::{
@@ -2307,7 +2308,9 @@ async fn start_record_runs(
         if is_create_or_update && event == "on-update" && delivery.is_part_of_create {
             continue;
         }
-        if event == "on-update" && !is_update_watched(&wf, delivery.data, delivery.table) {
+        if event == "on-update"
+            && !is_update_watched(&wf.trigger_arguments, delivery.data, delivery.table)
+        {
             continue;
         }
         let mut values = Map::new();
@@ -2326,101 +2329,6 @@ async fn start_record_runs(
         if let Err(refusal) = enqueue_run(state, run_request(wf.id, Value::Object(values))).await {
             tracing::error!(%workflow_id, status = %refusal.status(), "Could not start a workflow on a record event");
         }
-    }
-}
-
-/// `OnTriggerBaseModel.isUpdateWatched`: whether an update is one the workflow listens for.
-/// An update is heard unless the service reported it as heard only where watched
-/// (`heardOnlyWhereWatched`), when the trigger names no columns or the update names no
-/// changes; otherwise it is heard when a column the trigger watches changed.
-fn is_update_watched(
-    wf: &WorkflowDefinition,
-    data: Option<&Value>,
-    table: &PgTableDescriptor,
-) -> bool {
-    // `requestData?.miscData || {}`
-    let misc = data
-        .and_then(|data| data.get("miscData"))
-        .filter(|misc| crate::js::is_truthy(misc))
-        .cloned()
-        .unwrap_or(json!({}));
-    let heard_unwatched = misc.get("heardOnlyWhereWatched") != Some(&Value::Bool(true));
-    let listen_on = wf.trigger_arguments.get("listen-on");
-    let Some(listen_on) = listen_on.filter(|listen_on| crate::js::is_truthy(listen_on)) else {
-        return heard_unwatched;
-    };
-    if js_object_keys(listen_on).is_empty() || js_object_keys(&misc).is_empty() {
-        return heard_unwatched;
-    }
-    let listen_on = match listen_on {
-        Value::String(text) => match serde_json::from_str::<Value>(text) {
-            Ok(parsed) => parsed,
-            Err(_) => return false,
-        },
-        other => other.clone(),
-    };
-    let updated: Vec<String> = misc
-        .get("updatedFields")
-        .filter(|fields| crate::js::is_truthy(fields))
-        .map(js_object_keys)
-        .unwrap_or_default();
-    if updated.is_empty() {
-        return heard_unwatched;
-    }
-    watched_columns(&listen_on, table).iter().any(|column| {
-        updated.contains(column) || is_watched_custom_field_updated(column, &updated, &misc)
-    })
-}
-
-/// `getWatchedColumns` (Common/Types/Workflow/WatchedFields.ts): every key `listen-on`
-/// names - whatever its value - and, for a relation, the column holding its id, each once.
-fn watched_columns(listen_on: &Value, table: &PgTableDescriptor) -> Vec<String> {
-    let mut watched: Vec<String> = Vec::new();
-    for key in js_object_keys(listen_on) {
-        let id_column = table
-            .relations()
-            .iter()
-            .find(|relation| {
-                relation.property_name == key && relation.relation_type == "many-to-one"
-            })
-            .and_then(|relation| relation.join_column);
-        for column in std::iter::once(key.as_str()).chain(id_column) {
-            if !watched.iter().any(|seen| seen == column) {
-                watched.push(column.to_string());
-            }
-        }
-    }
-    watched
-}
-
-/// `isWatchedCustomFieldUpdated`: a watched `customFields.<name>` changed when the custom
-/// fields did and the update names it among `updatedCustomFields` - or names no such list.
-fn is_watched_custom_field_updated(column: &str, updated: &[String], misc: &Value) -> bool {
-    let Some(name) = column
-        .strip_prefix("customFields.")
-        .filter(|name| !name.is_empty())
-    else {
-        return false;
-    };
-    if !updated.iter().any(|field| field == "customFields") {
-        return false;
-    }
-    match misc.get("updatedCustomFields") {
-        Some(Value::Array(changed)) => changed.iter().any(|field| field.as_str() == Some(name)),
-        _ => true,
-    }
-}
-
-/// `Object.keys(value)`: an object's keys, the indices of a list or of a string's UTF-16
-/// units, and none for anything else.
-fn js_object_keys(value: &Value) -> Vec<String> {
-    match value {
-        Value::Object(map) => map.keys().cloned().collect(),
-        Value::Array(items) => (0..items.len()).map(|at| at.to_string()).collect(),
-        Value::String(text) => (0..crate::js::utf16_len(text))
-            .map(|at| at.to_string())
-            .collect(),
-        _ => Vec::new(),
     }
 }
 
