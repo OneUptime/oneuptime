@@ -9,9 +9,11 @@ use crate::engine::{
 };
 use crate::governance::{
     generate_webhook_secret_key, is_webhook_secret_key_shape, validate_runbook_inputs,
-    RunbookInputsRefusal, RunbookStepType, RunnerJobOrigin, RunnerJobResult,
+    RunbookInputsRefusal, RunbookStepType, RunnerJob, RunnerJobOrigin, RunnerJobResult,
     RUNBOOK_INPUTS_MAX_BYTES,
 };
+use crate::js_json::js_text_or_empty;
+use crate::kubectl_policy::js_trim;
 use axum::{
     body::Bytes,
     extract::{ConnectInfo, FromRequestParts, Path, State},
@@ -1676,6 +1678,51 @@ fn parse_requested_step_types(
     Ok(Some(step_types))
 }
 
+/// Node's words for a kubectl script step claimed by a Runner that did not
+/// say it runs one (`RunnerIngressAPI.KUBECTL_SCRIPT_NEEDS_NEWER_RUNNER`).
+pub const KUBECTL_SCRIPT_NEEDS_NEWER_RUNNER: &str = "This kubectl step runs a script, and this Runner is too old to run one, so it was not run. Update the Runner to your server's version (pull its image again and restart it), then run the runbook again.";
+
+/// Node's words for an SSH step that names the machine's host keys, claimed
+/// by a Runner that did not say it checks them
+/// (`RunnerIngressAPI.SSH_HOST_KEY_NEEDS_NEWER_RUNNER`).
+pub const SSH_HOST_KEY_NEEDS_NEWER_RUNNER: &str = "This SSH step checks the machine's host key, and this Runner is too old to check one, so it was not run. Update the Runner to your server's version (pull its image again and restart it), then run the runbook again.";
+
+/// Why a claimed step must not be handed to this Runner, as Node's
+/// `RunnerIngress` decides it (`RunnerFeatures`). Only a runbook's own step
+/// that takes variables - an SSH or kubectl script step with no runbook
+/// credential (`jobUsesRunbookVariables`) - on a Runner that is not the
+/// Kubernetes agent's is gated: a kubectl script step needs a Runner that
+/// says "kubectl-script"; an SSH step whose Host key field names the
+/// machine's keys (what its credential's `hostKeys` are made from) needs one
+/// that says "ssh-host-key", since an older Runner would sign in without
+/// checking them.
+fn needs_newer_runner(
+    job: &RunnerJob,
+    runner: &RegisteredRunner,
+    features: &HashSet<String>,
+) -> Option<&'static str> {
+    let uses_runbook_credential =
+        matches!(job.payload.get("credentialId"), Some(Value::String(id)) if !id.is_empty());
+    if runner.is_kubernetes_agent
+        || job.origin != RunnerJobOrigin::Runbook
+        || uses_runbook_credential
+    {
+        return None;
+    }
+    match job.step_type {
+        RunbookStepType::Kubernetes if !features.contains("kubectl-script") => {
+            Some(KUBECTL_SCRIPT_NEEDS_NEWER_RUNNER)
+        }
+        RunbookStepType::Ssh
+            if !features.contains("ssh-host-key")
+                && !js_trim(&js_text_or_empty(job.payload.get("hostKey"))).is_empty() =>
+        {
+            Some(SSH_HOST_KEY_NEEDS_NEWER_RUNNER)
+        }
+        _ => None,
+    }
+}
+
 async fn handle_runner_claim_next_job(
     State(state): State<Arc<RunbookServerState>>,
     client: ClientAddress,
@@ -1723,11 +1770,7 @@ async fn handle_runner_claim_next_job(
         return (StatusCode::OK, Json(json!({ "job": null }))).into_response();
     };
 
-    // Enforce runner feature gates (`kubectl-script`, `ssh-host-key`, `mcp-proxy`).
-    if job.step_type == RunbookStepType::Kubectl
-        && !job.script.trim().is_empty()
-        && !features.contains("kubectl-script")
-    {
+    if let Some(refusal) = needs_newer_runner(&job, &runner, &features) {
         let _ = state
             .engine
             .submit_job_result(
@@ -1738,38 +1781,7 @@ async fn handle_runner_claim_next_job(
                     success: false,
                     output: String::new(),
                     exit_code: None,
-                    error_message: Some(
-                        "Runner does not declare `kubectl-script` feature; step refused."
-                            .to_string(),
-                    ),
-                },
-                now,
-            )
-            .await;
-        return (StatusCode::OK, Json(json!({ "job": null }))).into_response();
-    }
-
-    if job.step_type == RunbookStepType::Ssh
-        && job
-            .payload
-            .get("hostKeys")
-            .and_then(Value::as_array)
-            .is_some_and(|a| !a.is_empty())
-        && !features.contains("ssh-host-key")
-    {
-        let _ = state
-            .engine
-            .submit_job_result(
-                job.job_id,
-                runner.id,
-                Some(&runner.key),
-                RunnerJobResult {
-                    success: false,
-                    output: String::new(),
-                    exit_code: None,
-                    error_message: Some(
-                        "Runner does not declare `ssh-host-key` feature; step refused.".to_string(),
-                    ),
+                    error_message: Some(refusal.to_string()),
                 },
                 now,
             )

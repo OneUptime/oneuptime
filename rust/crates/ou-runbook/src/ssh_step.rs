@@ -3,9 +3,8 @@
 //! (the step's credential, never its instructions), the host keys it is
 //! pinned to, and the OpenSSH client the Rust Runner runs it with.
 
-use crate::runner_runtime::{
-    run_command, shell_quote, CommandRun, Keep, PrivateDir, MAX_BASH_OUTPUT_BYTES,
-};
+use crate::runner_runtime::{run_command, shell_quote, CommandRun, Keep, MAX_BASH_OUTPUT_BYTES};
+use crate::step_dirs::{step_dir, PrivateDir, SSH_DIRS};
 use async_trait::async_trait;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
 use base64::Engine as _;
@@ -206,8 +205,9 @@ pub trait SshTransport: Send + Sync + fmt::Debug {
 pub struct SystemSshTransport {
     /// SSH executable name/path (defaults to `"ssh"`).
     pub binary: String,
-    /// Where each step's private directory is made (defaults to the
-    /// system's temporary directory, read when the step runs).
+    /// The temporary directory each step's private directory is made in
+    /// (defaults to the system's, read when the step runs; the Runner's
+    /// executor names the Runner's).
     pub work_dir: Option<PathBuf>,
 }
 
@@ -232,9 +232,11 @@ struct SshFiles {
 }
 
 impl SshFiles {
-    /// Writes `sign_in`'s secrets, each in a file only the Runner's user reads.
-    fn write(sign_in: &SshSignIn, parent: &Path) -> std::io::Result<Self> {
-        let dir = PrivateDir::create_in(parent, "oneuptime-ssh-")?;
+    /// Writes `sign_in`'s secrets, each in a file only the Runner's user
+    /// reads, in a directory of the step's own in the Runner's SSH directory
+    /// in `temp_dir`.
+    fn write(sign_in: &SshSignIn, temp_dir: &Path) -> std::io::Result<Self> {
+        let dir = step_dir(temp_dir, &SSH_DIRS)?;
         let identity = match &sign_in.private_key {
             Some(key) => {
                 // OpenSSH reads a key that ends with a line break, and no carriage returns.

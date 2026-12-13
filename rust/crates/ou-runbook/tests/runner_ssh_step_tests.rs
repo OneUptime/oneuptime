@@ -512,7 +512,8 @@ async fn openssh_is_run_with_the_credential_alone_and_nothing_of_the_runners_hos
             .find_map(|line| line.strip_prefix("HOME="))
             .unwrap_or_default(),
     );
-    assert!(dir.starts_with(&work), "{dir:?}");
+    // A directory of its own, in the Runner's SSH directory.
+    assert_eq!(dir.parent(), Some(work.join("oneuptime-ssh").as_path()));
     let at = |name: &str| dir.join(name).display().to_string();
     let mut expected: Vec<String> = ["-F", "/dev/null", "-E"].map(str::to_string).to_vec();
     expected.push(at("ssh.log"));
@@ -552,9 +553,15 @@ async fn openssh_is_run_with_the_credential_alone_and_nothing_of_the_runners_hos
     // The key, without carriage returns, readable by the Runner's user alone.
     assert_eq!(read(record.join("id.1"))?, key_text());
     assert_eq!(read(record.join("id-mode.1"))?.trim(), "600");
-    // The step's directory is gone with its key once the step is done.
+    // The step's directory is gone with its key once the step is done; the
+    // Runner's SSH directory is its user's alone.
     assert!(!dir.exists(), "{dir:?}");
-    assert_eq!(std::fs::read_dir(&work)?.count(), 0);
+    let parent = work.join("oneuptime-ssh");
+    assert_eq!(std::fs::read_dir(&parent)?.count(), 0);
+    assert_eq!(
+        std::fs::metadata(&parent)?.permissions().mode() & 0o777,
+        0o700
+    );
 
     // Pinned to the key the machine presents: it is learned signing in
     // with nothing, then the only key the run accepts.
@@ -740,9 +747,12 @@ async fn an_ssh_step_that_does_not_sign_in_or_run_out_its_time_says_why() -> Tes
             .starts_with("ssh could not be started on this Runner (")),
         "{not_started:?}"
     );
+    // A temporary directory that is a file: no directory can be made in it.
+    let file = tmp.path().join("a-file");
+    std::fs::write(&file, "")?;
     let nowhere = SystemSshTransport {
         binary: "ssh".to_string(),
-        work_dir: Some(tmp.path().join("not-a-directory")),
+        work_dir: Some(file),
     };
     let unwritten = nowhere.run_ssh(&sign_in("uptime")).await;
     assert!(
@@ -751,6 +761,28 @@ async fn an_ssh_step_that_does_not_sign_in_or_run_out_its_time_says_why() -> Tes
             .starts_with("The Runner could not write the SSH credential to a private directory: ")),
         "{unwritten:?}"
     );
+    // A link where the Runner's SSH directory belongs: nothing is written
+    // where it leads.
+    let linked = tmp.path().join("linked");
+    let elsewhere = tmp.path().join("elsewhere");
+    std::fs::create_dir(&linked)?;
+    std::fs::create_dir(&elsewhere)?;
+    std::os::unix::fs::symlink(&elsewhere, linked.join("oneuptime-ssh"))?;
+    let refused = SystemSshTransport {
+        binary: "ssh".to_string(),
+        work_dir: Some(linked.clone()),
+    };
+    assert_eq!(
+        refused.run_ssh(&sign_in("uptime")).await,
+        Err(SshFailure {
+            message: format!(
+                "The Runner could not write the SSH credential to a private directory: {}/oneuptime-ssh exists but is not a directory (a symlink or file is in its place).",
+                linked.display()
+            ),
+            output: String::new(),
+        })
+    );
+    assert_eq!(std::fs::read_dir(&elsewhere)?.count(), 0);
     Ok(())
 }
 
@@ -1003,10 +1035,9 @@ async fn an_ssh_step_signs_in_to_a_real_machine_only_with_a_host_key_it_names() 
     );
     assert!(started.elapsed() < Duration::from_secs(15));
     // Every step's private directory is gone.
-    let left: Vec<String> = std::fs::read_dir(tmp.path())?
+    let left: Vec<String> = std::fs::read_dir(tmp.path().join("oneuptime-ssh"))?
         .filter_map(Result::ok)
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .filter(|name| name.starts_with("oneuptime-ssh-"))
         .collect();
     assert!(left.is_empty(), "{left:?}");
     Ok(())

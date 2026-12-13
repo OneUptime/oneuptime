@@ -12,6 +12,7 @@ use crate::engine::{
     InMemoryWorkflowQueue, InMemoryWorkflowStore, QueuedWorkflowJob, WorkflowEngine, WorkflowQueue,
     WorkflowStore,
 };
+use crate::huntress::ParsedWebhook;
 use crate::redaction::WORKFLOW_LOG_REDACTED_VALUE;
 use crate::types::{ExecuteWorkflowRequest, WorkflowDefinition, WorkflowError};
 use axum::{
@@ -24,14 +25,16 @@ use axum::{
 };
 use chrono::Utc;
 use hmac::{Hmac, Mac};
+use ou_cache::{DistributedLock, LocalCacheBackend};
 use ou_http_kit::{encode_cluster_key_header_value, is_shipped_secret_value, CLUSTER_KEY_HEADER};
 use ou_schema_ir::{find_pg_table, pg_tables, PgColumnDescriptor, PgTableDescriptor};
 use parking_lot::Mutex;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use sha2::Sha256;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 use subtle::ConstantTimeEq;
 
 /// Maximum body size on `GET|POST|OPTIONS /workflow/trigger/{secretkey}` (`50 MiB`).
@@ -79,6 +82,12 @@ pub struct AuthenticatedMember {
     pub can_read_logs: bool,
 }
 
+/// Where the Huntress deliveries that started a run are remembered: a [`DistributedLock`],
+/// whose lease on a delivery's key is the delivery remembered.
+pub trait HuntressDeliveryStore: DistributedLock + std::fmt::Debug {}
+
+impl<T: DistributedLock + std::fmt::Debug> HuntressDeliveryStore for T {}
+
 /// Shared state powering `build_router(state: Arc<WorkflowState>)`.
 #[derive(Debug)]
 pub struct WorkflowState {
@@ -96,8 +105,10 @@ pub struct WorkflowState {
     pub engine: Arc<WorkflowEngine>,
     /// Optional in-memory store handle for schedule reconciliation bookkeeping.
     pub schedule_reconciler: Mutex<BTreeMap<String, Option<String>>>,
-    /// Seen Huntress delivery message IDs (`workflowId:svix-id`) for replay deduplication.
-    pub seen_huntress_deliveries: Mutex<BTreeSet<String>>,
+    /// Where each Huntress delivery that started a run is remembered for a week, so a
+    /// delivery sent again starts nothing more: Valkey, which every replica shares, as
+    /// Node keeps them in its GlobalCache.
+    pub huntress_deliveries: Arc<dyn HuntressDeliveryStore>,
     /// Authorized member tokens -> [`AuthenticatedMember`] (for operator routes).
     pub member_tokens: Mutex<BTreeMap<String, AuthenticatedMember>>,
 }
@@ -123,7 +134,7 @@ impl WorkflowState {
             model_store: model_dyn,
             engine: Arc::new(engine),
             schedule_reconciler: Mutex::new(BTreeMap::new()),
-            seen_huntress_deliveries: Mutex::new(BTreeSet::new()),
+            huntress_deliveries: Arc::new(LocalCacheBackend::new(1)),
             member_tokens: Mutex::new(BTreeMap::new()),
         }
     }
@@ -1764,9 +1775,31 @@ const HUNTRESS_BODY_TOO_LARGE_MESSAGE: &str =
 /// `HUNTRESS_INVALID_JSON_MESSAGE`.
 const HUNTRESS_INVALID_JSON_MESSAGE: &str = "The request body is not valid JSON.";
 
+/// `HUNTRESS_NOT_AN_INCIDENT_REPORT_MESSAGE`.
+const HUNTRESS_NOT_AN_INCIDENT_REPORT_MESSAGE: &str =
+    "Received. Only incident report events start this workflow, so this event changes nothing.";
+
+/// `HUNTRESS_ORGANIZATION_NOT_WATCHED_MESSAGE`.
+const HUNTRESS_ORGANIZATION_NOT_WATCHED_MESSAGE: &str = "Received. The report's organization is not in this workflow's Only These Organizations, so it started nothing.";
+
 /// `HUNTRESS_DUPLICATE_MESSAGE`.
 const HUNTRESS_DUPLICATE_MESSAGE: &str =
     "Received before. This event already started the workflow, so it starts nothing more.";
+
+/// `getHuntressUnavailableMessage()`: why an event is refused while the deliveries
+/// already seen cannot be checked. Node says it in the installation's own name when it
+/// goes by another; this API says OneUptime, as all its sentences do.
+const HUNTRESS_UNAVAILABLE_MESSAGE: &str =
+    "OneUptime cannot take Huntress events right now. Huntress sends this one again.";
+
+/// Where a delivery that started a run is remembered, under its workflow and its id
+/// (`HUNTRESS_DELIVERY_CACHE_NAMESPACE`): `<namespace>-<workflow id>:<svix-id>`, the key
+/// Node's GlobalCache keeps it under.
+const HUNTRESS_DELIVERY_CACHE_NAMESPACE: &str = "huntress-workflow-delivery";
+
+/// How long a delivery is remembered (`HUNTRESS_DELIVERY_REMEMBERED_FOR_SECONDS`): longer
+/// than Svix sends one again, and than Huntress keeps one to send by hand.
+const HUNTRESS_DELIVERY_REMEMBERED_FOR: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 /// `HUNTRESS_NOT_STARTED_MESSAGE`: a run that could not be queued for a reason Node does
 /// not put in words.
@@ -1776,15 +1809,14 @@ const HUNTRESS_NOT_STARTED_MESSAGE: &str =
 /// The longest secret key Node looks a Huntress workflow up by (`MAX_KEY_LENGTH`).
 const HUNTRESS_MAX_KEY_LENGTH: usize = 500;
 
-/// Node's `HuntressWebhookHandler.handle`, for both Huntress addresses.
+/// Node's `HuntressWebhookHandler.handle`, for both Huntress addresses: the verified event
+/// read as Node reads it, an event that is no incident report, or one from an
+/// organization the trigger leaves out, answered without a run, and each delivery
+/// remembered in the shared store so that one sent again starts nothing more.
 ///
-/// Not ported: Node parses the verified event (`parseHuntressWebhook`), answers an event
-/// that is no incident report, or one from an organization the trigger does not watch,
-/// without starting the run, and hands the run the trigger's delivery values
-/// (`getHuntressDeliveryValues`), adding `event` and `reportId` to its answers; here the
-/// run gets the verified JSON as it came. Node also records each request's outcome on the
-/// workflow (`lastWebhookRequestAt`, `lastWebhookError`), and remembers deliveries in
-/// Valkey for seven days, where this keeps them in memory.
+/// Not ported: Node also records each request's outcome on the workflow
+/// (`lastWebhookRequestAt`, `lastWebhookError`) for the trigger's panel, and answers a
+/// run refused because the project is blocked with a 403.
 async fn handle_huntress_webhook(
     State(state): State<Arc<WorkflowState>>,
     Path(secretkey): Path<String>,
@@ -1836,21 +1868,42 @@ async fn handle_huntress_webhook(
     }
 
     // The signature is checked over the raw body, before it is parsed.
-    let message_id = match verify_huntress_signature(
-        signing_secret,
-        &headers,
-        &raw_text,
-        Utc::now().timestamp(),
-    ) {
-        Ok(message_id) => message_id,
-        Err(sentence) => return json_err(StatusCode::UNAUTHORIZED, sentence),
-    };
+    let now = Utc::now();
+    let message_id =
+        match verify_huntress_signature(signing_secret, &headers, &raw_text, now.timestamp()) {
+            Ok(message_id) => message_id,
+            Err(sentence) => return json_err(StatusCode::UNAUTHORIZED, sentence),
+        };
 
     // `JSON.parse(rawBody)`, which refuses the byte order mark the parser before it read past.
     let Ok(body) = serde_json::from_str::<Value>(&raw_text) else {
         return json_err(StatusCode::BAD_REQUEST, HUNTRESS_INVALID_JSON_MESSAGE);
     };
+    let report = match crate::huntress::parse_webhook(&body) {
+        ParsedWebhook::IncidentReport(report) => report,
+        ParsedWebhook::Invalid(reason) => return json_err(StatusCode::BAD_REQUEST, &reason),
+        ParsedWebhook::NotAnIncidentReport(event_type) => {
+            return huntress_answer(json!({
+                "received": true,
+                "eventType": event_type,
+                "message": HUNTRESS_NOT_AN_INCIDENT_REPORT_MESSAGE,
+            }));
+        }
+    };
+    let event = report.trigger_event();
+    if !report.is_watched_by(wf.trigger_arguments.get("organizations")) {
+        return huntress_answer(json!({
+            "received": true,
+            "event": event,
+            "reportId": report.report_id,
+            "skipped": true,
+            "message": HUNTRESS_ORGANIZATION_NOT_WATCHED_MESSAGE,
+        }));
+    }
 
+    // Off pauses the trigger: Huntress sends the event again, and it gets through once
+    // the workflow is on. Checked after the signature, so a request that is not
+    // Huntress's learns nothing about the workflow.
     if !wf.is_enabled {
         return json_err(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -1858,31 +1911,41 @@ async fn handle_huntress_webhook(
         );
     }
 
-    // Each delivery starts the workflow once: Huntress sends again what it is not sure arrived.
-    let delivery_key = format!("{}:{message_id}", wf.id);
-    let is_first = state
-        .seen_huntress_deliveries
-        .lock()
-        .insert(delivery_key.clone());
-    if !is_first {
-        return (
-            StatusCode::OK,
-            Json(json!({
+    // Each delivery starts the workflow once, on whichever replica it reaches: Svix sends
+    // again what was not answered in time, and Huntress can resend an event by hand.
+    let delivery_key = format!("{HUNTRESS_DELIVERY_CACHE_NAMESPACE}-{}:{message_id}", wf.id);
+    let delivery = match state
+        .huntress_deliveries
+        .acquire(&delivery_key, HUNTRESS_DELIVERY_REMEMBERED_FOR)
+        .await
+    {
+        Ok(Some(delivery)) => delivery,
+        Ok(None) => {
+            return huntress_answer(json!({
                 "received": true,
+                "event": event,
+                "reportId": report.report_id,
                 "duplicate": true,
-                "message": HUNTRESS_DUPLICATE_MESSAGE
-            })),
-        )
-            .into_response();
-    }
+                "message": HUNTRESS_DUPLICATE_MESSAGE,
+            }));
+        }
+        Err(error) => {
+            tracing::error!(workflow_id = %wf.id, %message_id, %error, "Could not check whether a Huntress delivery already started its workflow");
+            return json_err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                HUNTRESS_UNAVAILABLE_MESSAGE,
+            );
+        }
+    };
 
+    let received_at = now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     if let Err(e) = state
         .queue
         .enqueue(QueuedWorkflowJob {
             request: ExecuteWorkflowRequest {
-                workflow_id: wf.id,
+                workflow_id: wf.id.clone(),
                 workflow_log_id: None,
-                data: body,
+                data: report.delivery_values(&received_at),
                 is_test_run: false,
                 is_dry_run: false,
                 call_chain: Vec::new(),
@@ -1898,8 +1961,10 @@ async fn handle_huntress_webhook(
         })
         .await
     {
-        // Forgotten, so the delivery Huntress sends again starts the run (forgetDelivery).
-        state.seen_huntress_deliveries.lock().remove(&delivery_key);
+        // Not started: the delivery Huntress sends again must start it (forgetDelivery).
+        if let Err(error) = state.huntress_deliveries.release(&delivery).await {
+            tracing::error!(%error, "Could not forget a Huntress delivery that started nothing");
+        }
         let sentence = match e {
             WorkflowError::BadData(sentence) => sentence,
             _ => HUNTRESS_NOT_STARTED_MESSAGE.to_string(),
@@ -1907,11 +1972,17 @@ async fn handle_huntress_webhook(
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, &sentence);
     }
 
-    (
-        StatusCode::OK,
-        Json(json!({ "received": true, "status": "Scheduled" })),
-    )
-        .into_response()
+    huntress_answer(json!({
+        "received": true,
+        "event": event,
+        "reportId": report.report_id,
+        "status": "Scheduled",
+    }))
+}
+
+/// A Huntress request that was handled: answered 200, so Svix does not send it again.
+fn huntress_answer(body: Value) -> Response {
+    (StatusCode::OK, Json(body)).into_response()
 }
 
 /// How far from now a Standard Webhooks signature may be dated

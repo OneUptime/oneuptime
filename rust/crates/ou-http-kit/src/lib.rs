@@ -9,9 +9,10 @@ pub mod tls;
 pub mod webhook;
 
 pub use client::{
-    backoff_delay, is_retryable_status, parse_retry_after, send_pinned_request,
-    send_pinned_request_direct, BoundedResponse, HttpClientError, PinnedRequest,
-    PinnedRequestError, RetryConfig, Unanswered, WEBHOOK_MAX_RESPONSE_BYTES,
+    backoff_delay, certificate_name_mismatch, certificate_problem, is_retryable_status,
+    node_dial_order, parse_retry_after, send_pinned_request, send_pinned_request_direct,
+    unanswered_reason, BoundedResponse, HttpClientError, PinnedRequest, PinnedRequestError,
+    RetryConfig, Unanswered, WEBHOOK_MAX_RESPONSE_BYTES,
 };
 pub use cluster_key::{
     encode_cluster_key_header_value, is_shipped_secret_value, post_internal_with_cluster_key,
@@ -22,7 +23,9 @@ pub use ssrf::{
     classify_ip, classify_ipv4, classify_ipv6, is_forbidden_hostname, AddressTier, AllowlistEntry,
     PinnedDnsResolver, SsrfError, SsrfPolicy, WEBHOOK_PRIVATE_NETWORK_HINT,
 };
-pub use tls::{CertificateCheck, CertificateProblem};
+pub use tls::{
+    node_tls_config, node_tls_config_trusting, CertificateCheck, CertificateProblem, NameMismatch,
+};
 pub use webhook::{
     sign_oneuptime_webhook, sign_timestamped_v1, verify_sha256_signature, verify_slack_signature,
     verify_standard_webhook, verify_timestamped_v1, DEFAULT_TIMESTAMP_TOLERANCE_SECS,

@@ -2,16 +2,16 @@
 
 use chrono::{Duration as ChronoDuration, Utc};
 use ou_runbook::{
-    build_runbook_input_env, evaluate_kubectl_argv, extract_kubectl_namespace,
-    generate_webhook_secret_key, glob_match, is_webhook_secret_key_shape, redact_secrets,
-    redact_secrets_with_env, runbook_input_variable_name, validate_runbook_inputs,
-    AiCommandKillSwitch, AiCommandQuotaKind, CommandPolicy, CommandPolicyVerdict, GovernanceError,
-    HourlyAiQuotaTracker, KubectlArgvGuard, KubectlCommandTier, KubectlPosture,
-    RunbookInputsRefusal, RunbookStepType, RunnerJobOrigin, RunnerJobStatus, SecretRedactor,
-    CLAIM_NEXT_RUNNER_JOB_SQL, JOB_LEASE_MS, KUBECTL_DENIED_LONG_FLAGS,
-    MAX_AI_DRY_RUN_RESOURCE_COMMAND_PER_HOUR, MAX_AI_INVESTIGATION_KUBECTL_PER_HOUR,
-    MAX_AI_INVESTIGATION_RESOURCE_COMMAND_PER_HOUR, MAX_AI_REMEDIATION_PER_HOUR,
-    MAX_AI_REMEDIATION_RESOURCE_COMMAND_PER_HOUR, RUNBOOK_INPUTS_MAX_BYTES,
+    build_runbook_input_env, evaluate_kubectl_argv, generate_webhook_secret_key, glob_match,
+    is_webhook_secret_key_shape, redact_secrets, redact_secrets_with_env,
+    runbook_input_variable_name, validate_runbook_inputs, AiCommandKillSwitch, AiCommandQuotaKind,
+    CommandPolicy, CommandPolicyVerdict, GovernanceError, HourlyAiQuotaTracker, KubectlArgvGuard,
+    KubectlCommandTier, KubectlPosture, RunbookInputsRefusal, RunbookStepType, RunnerJobOrigin,
+    RunnerJobStatus, SecretRedactor, CLAIM_NEXT_RUNNER_JOB_SQL, JOB_LEASE_MS,
+    KUBECTL_DENIED_LONG_FLAGS, MAX_AI_DRY_RUN_RESOURCE_COMMAND_PER_HOUR,
+    MAX_AI_INVESTIGATION_KUBECTL_PER_HOUR, MAX_AI_INVESTIGATION_RESOURCE_COMMAND_PER_HOUR,
+    MAX_AI_REMEDIATION_PER_HOUR, MAX_AI_REMEDIATION_RESOURCE_COMMAND_PER_HOUR,
+    RUNBOOK_INPUTS_MAX_BYTES,
 };
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
@@ -293,7 +293,9 @@ fn command_policy_denylist_structural_guards_allowlist_and_ai_ssh() {
 fn kubectl_argv_guard_and_posture_enforcement() -> Result<(), Box<dyn std::error::Error>> {
     let args = |slice: &[&str]| -> Vec<String> { slice.iter().map(|s| (*s).to_string()).collect() };
 
-    assert!(KubectlArgvGuard::get_refusal_reason(&[]).is_some());
+    // Node's guard finds no flag to refuse in an empty argv; the executor
+    // refuses one before it asks ("Kubectl job arrived without an argv to run.").
+    assert_eq!(KubectlArgvGuard::get_refusal_reason(&[]), None);
 
     // Every denied long flag (including underscore normalization & uppercase) is refused.
     for flag in KUBECTL_DENIED_LONG_FLAGS {
@@ -400,151 +402,165 @@ fn kubectl_argv_guard_and_posture_enforcement() -> Result<(), Box<dyn std::error
     ]))
     .is_none());
 
-    // Namespace extraction variants
-    assert_eq!(
-        extract_kubectl_namespace(&args(&["get", "pods", "-n", "prod"])).as_deref(),
-        Some("prod")
-    );
-    assert_eq!(
-        extract_kubectl_namespace(&args(&["get", "pods", "--namespace=staging"])).as_deref(),
-        Some("staging")
-    );
-    assert_eq!(
-        extract_kubectl_namespace(&args(&["get", "pods", "-n=dev"])).as_deref(),
-        Some("dev")
-    );
-    assert_eq!(
-        extract_kubectl_namespace(&args(&["get", "pods", "-nweb"])).as_deref(),
-        Some("web")
-    );
-
-    // KubectlPosture enforcement
+    // KubectlPosture enforcement, as Node's KubectlExecutor.execute.
     let read_only_posture = KubectlPosture {
         allow_writes: false,
         allow_node_operations: false,
         write_namespaces: vec!["payments".to_string()],
         runner_pod_namespace: Some("oneuptime-agent".to_string()),
+        allow_writes_setting: Some("false".to_string()),
+        allow_node_operations_setting: Some("false".to_string()),
+        kubernetes_agent_mode: false,
+    };
+    let tier = |tokens: &[&str], origin: RunnerJobOrigin, posture: &KubectlPosture| {
+        evaluate_kubectl_argv(&args(tokens), origin, posture, false).map(|policy| policy.tier)
+    };
+    let refused = |tokens: &[&str], origin: RunnerJobOrigin, posture: &KubectlPosture| {
+        match evaluate_kubectl_argv(&args(tokens), origin, posture, false) {
+            Err(refusal) => refusal.to_string(),
+            Ok(policy) => format!("not refused: {policy:?}"),
+        }
     };
     assert_eq!(
-        evaluate_kubectl_argv(
-            &args(&["get", "pods", "-n", "payments"]),
+        tier(
+            &["get", "pods", "-n", "payments"],
             RunnerJobOrigin::AiInvestigation,
-            &read_only_posture,
-            false
+            &read_only_posture
         )?,
         KubectlCommandTier::Read
     );
     assert_eq!(
-        evaluate_kubectl_argv(
-            &args(&["rollout", "status", "deploy/api", "-n", "payments"]),
+        tier(
+            &["rollout", "status", "deploy/api", "-n", "payments"],
             RunnerJobOrigin::AiInvestigation,
-            &read_only_posture,
-            false
+            &read_only_posture
         )?,
         KubectlCommandTier::Read
     );
     // Investigation refuses write verbs
-    assert!(evaluate_kubectl_argv(
-        &args(&["rollout", "restart", "deploy/api", "-n", "payments"]),
-        RunnerJobOrigin::AiInvestigation,
-        &read_only_posture,
-        false
-    )
-    .is_err());
+    assert_eq!(
+        refused(
+            &["rollout", "restart", "deploy/api", "-n", "payments"],
+            RunnerJobOrigin::AiInvestigation,
+            &read_only_posture
+        ),
+        "Refused by the Runner: an investigation may only run read-only kubectl, and \"kubectl rollout restart deploy/api -n payments\" is SafeWrite."
+    );
     // Remediation refuses write when KUBECTL_ALLOW_WRITES=false
-    assert!(evaluate_kubectl_argv(
-        &args(&["rollout", "restart", "deploy/api", "-n", "payments"]),
-        RunnerJobOrigin::AiRemediation,
-        &read_only_posture,
-        false
-    )
-    .is_err());
+    assert_eq!(
+        refused(
+            &["rollout", "restart", "deploy/api", "-n", "payments"],
+            RunnerJobOrigin::AiRemediation,
+            &read_only_posture
+        ),
+        "Refused by the Runner: this Runner host does not allow AI-composed kubectl writes (ONEUPTIME_KUBECTL_ALLOW_WRITES=\"false\"; when it is set, only \"true\" allows them). Set ONEUPTIME_KUBECTL_ALLOW_WRITES=true in this Runner's environment (or remove it) and restart it to let OneUptime AI change clusters through it; the Kubernetes credential's RBAC still bounds what it can do."
+    );
 
     let write_posture = KubectlPosture {
         allow_writes: true,
         allow_node_operations: false,
         write_namespaces: vec!["payments".to_string(), "oneuptime-agent".to_string()],
         runner_pod_namespace: Some("oneuptime-agent".to_string()),
+        allow_writes_setting: Some("true".to_string()),
+        allow_node_operations_setting: Some("false".to_string()),
+        kubernetes_agent_mode: false,
     };
+    let scope = r#"This Runner only lets OneUptime AI change "payments", "oneuptime-agent" (ONEUPTIME_KUBECTL_WRITE_NAMESPACES, from aiAccess.remediation.namespaces on the Kubernetes agent chart). It never changes its own namespace "oneuptime-agent" (ONEUPTIME_RUNNER_POD_NAMESPACE). Reads are not restricted."#;
     // Allowed write in allowlisted namespace
     assert_eq!(
-        evaluate_kubectl_argv(
-            &args(&["rollout", "restart", "deploy/api", "-n", "payments"]),
+        tier(
+            &["rollout", "restart", "deploy/api", "-n", "payments"],
             RunnerJobOrigin::AiRemediation,
-            &write_posture,
-            false
+            &write_posture
         )?,
-        KubectlCommandTier::Write
+        KubectlCommandTier::SafeWrite
     );
     // Writes to RUNNER_POD_NAMESPACE are ALWAYS forbidden, even if in write_namespaces!
-    assert!(evaluate_kubectl_argv(
-        &args(&[
-            "rollout",
-            "restart",
-            "deploy/agent",
-            "-n",
-            "oneuptime-agent"
-        ]),
-        RunnerJobOrigin::AiRemediation,
-        &write_posture,
-        false
-    )
-    .is_err());
+    assert_eq!(
+        refused(
+            &[
+                "rollout",
+                "restart",
+                "deploy/agent",
+                "-n",
+                "oneuptime-agent"
+            ],
+            RunnerJobOrigin::AiRemediation,
+            &write_posture
+        ),
+        format!(
+            r#"Refused by the Runner: "kubectl rollout restart deploy/agent -n oneuptime-agent" would change namespace "oneuptime-agent", the namespace this Runner itself runs in — a change there could scale away or reconfigure the Kubernetes agent or this Runner, so OneUptime AI never makes one. {scope}"#
+        )
+    );
     // Writes outside KUBECTL_WRITE_NAMESPACES refused
-    assert!(evaluate_kubectl_argv(
-        &args(&["scale", "deploy/web", "--replicas=3", "-n", "kube-system"]),
-        RunnerJobOrigin::AiRemediation,
-        &write_posture,
-        false
-    )
-    .is_err());
+    assert_eq!(
+        refused(
+            &["scale", "deploy/web", "--replicas=3", "-n", "kube-system"],
+            RunnerJobOrigin::AiRemediation,
+            &write_posture
+        ),
+        format!(
+            r#"Refused by the Runner: "kubectl scale deploy/web --replicas=3 -n kube-system" would change namespace "kube-system", which is outside the namespaces this Runner lets OneUptime AI change. {scope}"#
+        )
+    );
     // Node operations refused when KUBECTL_ALLOW_NODE_OPERATIONS=false
-    assert!(evaluate_kubectl_argv(
-        &args(&["cordon", "node-1"]),
-        RunnerJobOrigin::AiRemediation,
-        &write_posture,
-        false
-    )
-    .is_err());
-    assert!(evaluate_kubectl_argv(
-        &args(&["patch", "node/node-1", "-p{\"spec\":{}}"]),
-        RunnerJobOrigin::AiRemediation,
-        &write_posture,
-        false
-    )
-    .is_err());
+    let node_switch = r#"and this Runner host does not allow AI-composed node operations (ONEUPTIME_KUBECTL_ALLOW_NODE_OPERATIONS="false"; when it is set, only "true" allows them). Set ONEUPTIME_KUBECTL_ALLOW_NODE_OPERATIONS=true in this Runner's environment (or remove it) and restart it to let OneUptime AI change nodes through it; the Kubernetes credential's RBAC still bounds what it can do."#;
+    assert_eq!(
+        refused(
+            &["cordon", "node-1"],
+            RunnerJobOrigin::AiRemediation,
+            &write_posture
+        ),
+        format!(
+            r#"Refused by the Runner: "kubectl cordon node-1" is a node operation (cordon, uncordon, drain, taint, or a change to a Node object), {node_switch}"#
+        )
+    );
+    assert_eq!(
+        refused(
+            &["patch", "node/node-1", "-p{\"spec\":{}}"],
+            RunnerJobOrigin::AiRemediation,
+            &write_posture
+        ),
+        format!(
+            r#"Refused by the Runner: "kubectl patch node/node-1 '-p{{"spec":{{}}}}'" is a node operation (cordon, uncordon, drain, taint, or a change to a Node object), {node_switch}"#
+        )
+    );
 
     let node_posture = KubectlPosture {
         allow_writes: true,
         allow_node_operations: true,
         write_namespaces: Vec::new(),
         runner_pod_namespace: Some("oneuptime-agent".to_string()),
+        allow_writes_setting: Some("true".to_string()),
+        allow_node_operations_setting: Some("true".to_string()),
+        kubernetes_agent_mode: false,
     };
     assert_eq!(
-        evaluate_kubectl_argv(
-            &args(&["cordon", "node-1"]),
+        tier(
+            &["cordon", "node-1"],
             RunnerJobOrigin::AiRemediation,
-            &node_posture,
-            false
+            &node_posture
         )?,
-        KubectlCommandTier::NodeOperation
+        KubectlCommandTier::SafeWrite
     );
     // Unsupported verb refused
-    assert!(evaluate_kubectl_argv(
-        &args(&["exec", "pod-1", "--", "sh"]),
-        RunnerJobOrigin::AiRemediation,
-        &node_posture,
-        false
-    )
-    .is_err());
-    // Cluster-level delete denied by CommandPolicy backstop
-    assert!(evaluate_kubectl_argv(
-        &args(&["delete", "namespace", "payments"]),
-        RunnerJobOrigin::AiRemediation,
-        &node_posture,
-        false
-    )
-    .is_err());
+    assert_eq!(
+        refused(
+            &["exec", "pod-1", "--", "sh"],
+            RunnerJobOrigin::AiRemediation,
+            &node_posture
+        ),
+        "Refused by the Runner's kubectl policy: kubectl exec is not allowed for OneUptime AI."
+    );
+    // Cluster-level delete denied by the kubectl policy
+    assert_eq!(
+        refused(
+            &["delete", "namespace", "payments"],
+            RunnerJobOrigin::AiRemediation,
+            &node_posture
+        ),
+        "Refused by the Runner's kubectl policy: deleting namespace objects is never allowed for OneUptime AI."
+    );
     Ok(())
 }
 
@@ -768,6 +784,7 @@ fn runbook_input_validation_env_mapping_and_webhook_secret_helpers(
         allow_node_operations: true,
         write_namespaces: Vec::new(),
         runner_pod_namespace: None,
+        ..KubectlPosture::default()
     };
     assert!(evaluate_kubectl_argv(
         &["cordon".to_string(), "node-1".to_string()],

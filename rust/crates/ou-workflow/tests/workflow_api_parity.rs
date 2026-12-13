@@ -11,9 +11,9 @@ use http_body_util::BodyExt as _;
 use ou_http_kit::{encode_cluster_key_header_value, CLUSTER_KEY_HEADER};
 use ou_workflow::WorkflowStore as _;
 use ou_workflow::{
-    build_router, AuthenticatedMember, InMemoryBaseModelStore, InMemoryWorkflowQueue,
-    InMemoryWorkflowStore, WorkflowDefinition, WorkflowGraph, WorkflowNode, WorkflowRunAs,
-    WorkflowState,
+    build_router, AuthenticatedMember, HuntressDeliveryStore, InMemoryBaseModelStore,
+    InMemoryWorkflowQueue, InMemoryWorkflowStore, WorkflowDefinition, WorkflowGraph, WorkflowNode,
+    WorkflowRunAs, WorkflowState,
 };
 use serde_json::{Map, Value};
 use std::sync::Arc;
@@ -490,7 +490,7 @@ async fn huntress_requests_are_verified_as_node_verifies_them() -> TestResult {
     short.webhook_signing_secret = Some("whsec_c2hvcnQ=".to_string());
     f.store.upsert_workflow(short);
 
-    let body = r#"{"event_type":"incident_report.created","report":{"id":7}}"#;
+    let body = r#"{"event_type":"incident_report.created","id":7}"#;
     let now = chrono::Utc::now().timestamp().to_string();
     let signed = svix_signature("msg_1", &now, body)?;
     let huntress = |uri: &str| post(uri).header(header::CONTENT_TYPE, "application/json");
@@ -508,8 +508,10 @@ async fn huntress_requests_are_verified_as_node_verifies_them() -> TestResult {
     .await?;
     assert_eq!(svix_first.status, StatusCode::OK);
     assert_eq!(
-        f.queue.pop_front().map(|job| job.request.data),
-        Some(serde_json::from_str(body)?)
+        f.queue
+            .pop_front()
+            .map(|job| job.request.data["report-id"].clone()),
+        Some(Value::from("7"))
     );
 
     // The timestamp is signed as it was sent, leading zero and all.
@@ -591,7 +593,7 @@ async fn huntress_requests_are_answered_as_node_answers_them() -> TestResult {
     off.is_enabled = false;
     f.store.upsert_workflow(off);
 
-    let body = r#"{"event_type":"incident_report.created","report":{"id":8}}"#;
+    let body = r#"{"event_type":"incident_report.created","id":8}"#;
     let now = chrono::Utc::now().timestamp().to_string();
     let signed =
         |uri: &str, id: &str, body: &str| -> Result<Request<Body>, Box<dyn std::error::Error>> {
@@ -612,7 +614,7 @@ async fn huntress_requests_are_answered_as_node_answers_them() -> TestResult {
     assert_eq!(first.status, StatusCode::OK);
     assert_eq!(
         first.json()?,
-        serde_json::json!({ "received": true, "status": "Scheduled" })
+        serde_json::json!({ "received": true, "event": "created", "reportId": "8", "status": "Scheduled" })
     );
     assert!(f.queue.pop_front().is_some());
     let again = send(&f.app, signed("/api/huntress/webhook/sec-h", "m1", body)?).await?;
@@ -621,6 +623,8 @@ async fn huntress_requests_are_answered_as_node_answers_them() -> TestResult {
         again.json()?,
         serde_json::json!({
             "received": true,
+            "event": "created",
+            "reportId": "8",
             "duplicate": true,
             "message": "Received before. This event already started the workflow, so it starts nothing more."
         })
@@ -721,6 +725,18 @@ fn state_with(
     queue: Arc<dyn ou_workflow::WorkflowQueue>,
     models: Arc<dyn ou_workflow::BaseModelStore>,
 ) -> Arc<WorkflowState> {
+    let deliveries = Arc::new(ou_cache::LocalCacheBackend::new(1));
+    state_with_deliveries(cluster_key, store, queue, models, deliveries)
+}
+
+/// [`state_with`], remembering Huntress deliveries in `huntress_deliveries`.
+fn state_with_deliveries(
+    cluster_key: &str,
+    store: Arc<dyn ou_workflow::WorkflowStore>,
+    queue: Arc<dyn ou_workflow::WorkflowQueue>,
+    models: Arc<dyn ou_workflow::BaseModelStore>,
+    huntress_deliveries: Arc<dyn HuntressDeliveryStore>,
+) -> Arc<WorkflowState> {
     let engine = ou_workflow::WorkflowEngine::in_memory(Arc::clone(&store), Arc::clone(&queue));
     Arc::new(WorkflowState {
         cluster_key: cluster_key.to_string(),
@@ -730,7 +746,7 @@ fn state_with(
         model_store: models,
         engine: Arc::new(engine),
         schedule_reconciler: parking_lot::Mutex::new(Default::default()),
-        seen_huntress_deliveries: parking_lot::Mutex::new(Default::default()),
+        huntress_deliveries,
         member_tokens: parking_lot::Mutex::new(Default::default()),
     })
 }
@@ -755,7 +771,7 @@ async fn a_huntress_delivery_that_was_not_queued_is_forgotten() -> TestResult {
         Arc::new(InMemoryBaseModelStore::default()),
     ));
 
-    let body = r#"{"event_type":"incident_report.created","report":{"id":9}}"#;
+    let body = r#"{"event_type":"incident_report.created","id":9}"#;
     let now = chrono::Utc::now().timestamp().to_string();
     let delivery = || -> Result<Request<Body>, Box<dyn std::error::Error>> {
         Ok(post("/workflow/huntress/sec-h")
@@ -779,6 +795,278 @@ async fn a_huntress_delivery_that_was_not_queued_is_forgotten() -> TestResult {
     assert_eq!(retried.status, StatusCode::OK);
     assert_eq!(retried.json()?["status"], Value::from("Scheduled"));
     assert_eq!(queue.jobs.lock().len(), 1);
+    Ok(())
+}
+
+/// One event Node's Huntress handler was sent, and what it answered.
+struct HuntressVector {
+    name: &'static str,
+    body: &'static str,
+    /// The trigger's settings (`triggerArguments`), as JSON.
+    settings: &'static str,
+    enabled: bool,
+    status: u16,
+    answer: &'static str,
+    /// What the run started with.
+    values: Option<&'static str>,
+    /// The answer to the same delivery sent again.
+    again: Option<&'static str>,
+}
+
+/// `text` with each `{c*N}` in it written out as N of c.
+fn expand(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find('{') {
+        let run = rest[start + 1..].split_once('}').and_then(|(inner, _)| {
+            let (character, count) = inner.split_once('*')?;
+            let mut characters = character.chars();
+            let character = characters.next().filter(|_| characters.next().is_none())?;
+            Some((character, count.parse::<usize>().ok()?, inner.len()))
+        });
+        match run {
+            Some((character, count, length)) => {
+                out.push_str(&rest[..start]);
+                out.extend(std::iter::repeat_n(character, count));
+                rest = &rest[start + length + 2..];
+            }
+            None => {
+                out.push_str(&rest[..=start]);
+                rest = &rest[start + 1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `body` signed now with the Huntress workflow's secret, sent as delivery `id` to the
+/// address of the workflow `h`.
+fn huntress_delivery(id: &str, body: &str) -> Result<Request<Body>, Box<dyn std::error::Error>> {
+    let now = chrono::Utc::now().timestamp().to_string();
+    Ok(post("/workflow/huntress/sec-h")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("svix-id", id)
+        .header("svix-timestamp", now.as_str())
+        .header("svix-signature", svix_signature(id, &now, body)?)
+        .body(Body::from(body.to_string()))?)
+}
+
+/// The values a run started with, its received-at checked to be when the request was
+/// handled and written as Node's.
+fn delivered_values(
+    job: &ou_workflow::QueuedWorkflowJob,
+) -> Result<Value, Box<dyn std::error::Error>> {
+    let mut values = job.request.data.clone();
+    let received_at = values["received-at"].as_str().ok_or("no received-at")?;
+    let at = chrono::DateTime::parse_from_rfc3339(received_at)?;
+    // `toISOString()`: milliseconds, and Z.
+    assert_eq!(
+        at.to_utc()
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        received_at
+    );
+    assert!((chrono::Utc::now() - at.to_utc()).num_seconds().abs() < 60);
+    values["received-at"] = Value::from(NODE_HUNTRESS_RECEIVED_AT);
+    Ok(values)
+}
+
+// Common/Server/Utils/Huntress/HuntressWebhookHandler.ts handle, after the signature:
+// the event read as Types/Huntress/HuntressWebhook.ts parseHuntressWebhook reads it,
+// an event that is no incident report or one from an organization the trigger's Only
+// These Organizations leaves out (Types/Huntress/HuntressOrganizationFilter.ts) answered
+// without a run, the workflow off, what the run starts with
+// (Types/Workflow/HuntressTrigger.ts getHuntressDeliveryValues), and the same delivery
+// sent again.
+#[tokio::test]
+async fn huntress_events_are_read_and_filtered_as_node_reads_them() -> TestResult {
+    for vector in NODE_HUNTRESS_EVENTS {
+        let f = fixture();
+        let mut workflow = huntress_workflow("h");
+        workflow.is_enabled = vector.enabled;
+        workflow.trigger_arguments = serde_json::from_str(vector.settings)?;
+        f.store.upsert_workflow(workflow);
+        let body = expand(vector.body);
+        let name = vector.name;
+
+        let answer = send(&f.app, huntress_delivery("msg_1", &body)?).await?;
+        assert_eq!(answer.status.as_u16(), vector.status, "{name}");
+        let expected: Value = serde_json::from_str(&expand(vector.answer))?;
+        assert_eq!(answer.json()?, expected, "{name}");
+        let jobs = f.queue.queued_jobs();
+        match vector.values {
+            Some(values) => {
+                let [job] = jobs.as_slice() else {
+                    return Err(format!("{name}: {} runs", jobs.len()).into());
+                };
+                let expected: Value = serde_json::from_str(&expand(values))?;
+                assert_eq!(delivered_values(job)?, expected, "{name}");
+            }
+            None => assert!(jobs.is_empty(), "{name}"),
+        }
+
+        if let Some(again) = vector.again {
+            let answer = send(&f.app, huntress_delivery("msg_1", &body)?).await?;
+            assert_eq!(answer.status, StatusCode::OK, "{name}");
+            let expected: Value = serde_json::from_str(&expand(again))?;
+            assert_eq!(answer.json()?, expected, "{name}");
+            assert_eq!(f.queue.queued_jobs().len(), 1, "{name}");
+        }
+    }
+    Ok(())
+}
+
+/// A delivery store that cannot be reached, or that remembers deliveries but cannot
+/// forget one.
+#[derive(Debug)]
+struct BrokenDeliveries {
+    remembered: ou_cache::LocalCacheBackend,
+    unreachable: bool,
+}
+
+impl BrokenDeliveries {
+    fn new(unreachable: bool) -> Self {
+        Self {
+            remembered: ou_cache::LocalCacheBackend::new(1),
+            unreachable,
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl ou_cache::DistributedLock for BrokenDeliveries {
+    async fn acquire(
+        &self,
+        key: &str,
+        ttl: std::time::Duration,
+    ) -> Result<Option<ou_cache::LockLease>, ou_cache::CacheError> {
+        if self.unreachable {
+            return Err(ou_cache::CacheError::Backend("connection lost".to_string()));
+        }
+        self.remembered.acquire(key, ttl).await
+    }
+
+    async fn release(&self, _lease: &ou_cache::LockLease) -> Result<bool, ou_cache::CacheError> {
+        Err(ou_cache::CacheError::Backend("connection lost".to_string()))
+    }
+}
+
+// HuntressWebhookHandler.handle: while the deliveries already seen cannot be checked,
+// an event is refused with a 503, which Svix sends again; a delivery that could not be
+// forgotten after its run failed to start is answered as if it had been.
+#[tokio::test]
+async fn a_huntress_event_is_refused_while_its_deliveries_cannot_be_checked() -> TestResult {
+    let body = expand(NODE_HUNTRESS_EVENTS[0].body);
+    let store = Arc::new(InMemoryWorkflowStore::default());
+    store.upsert_workflow(huntress_workflow("h"));
+    let queue = Arc::new(ScriptedQueue::default());
+    let app = |deliveries: BrokenDeliveries| {
+        build_router(state_with_deliveries(
+            TEST_CLUSTER_KEY,
+            Arc::clone(&store) as Arc<dyn ou_workflow::WorkflowStore>,
+            Arc::clone(&queue) as Arc<dyn ou_workflow::WorkflowQueue>,
+            Arc::new(InMemoryBaseModelStore::default()),
+            Arc::new(deliveries),
+        ))
+    };
+
+    let unreachable = app(BrokenDeliveries::new(true));
+    let answer = send(&unreachable, huntress_delivery("msg_1", &body)?).await?;
+    assert_eq!(answer.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        answer.json()?,
+        serde_json::from_str::<Value>(NODE_HUNTRESS_STORE_DOWN)?
+    );
+    assert!(queue.jobs.lock().is_empty());
+
+    queue
+        .failures
+        .lock()
+        .push(ou_workflow::WorkflowError::Internal(
+            "connection refused".to_string(),
+        ));
+    let unforgetting = app(BrokenDeliveries::new(false));
+    let answer = send(&unforgetting, huntress_delivery("msg_1", &body)?).await?;
+    assert_eq!(answer.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        answer.message()?,
+        "The workflow could not be started. Huntress sends the event again."
+    );
+    Ok(())
+}
+
+/// The Valkey to test against (`OU_TEST_VALKEY_URL`), or `None`, after saying so, when
+/// there is none and `OU_TEST_REQUIRE_SERVICES` does not ask for one.
+fn valkey_url(test: &str) -> Result<Option<String>, Box<dyn std::error::Error>> {
+    match std::env::var(ou_testkit::VALKEY_URL_VAR) {
+        Ok(url) if !url.trim().is_empty() => Ok(Some(url)),
+        _ if ou_testkit::services_required() => {
+            Err(format!("{test}: {} is not set", ou_testkit::VALKEY_URL_VAR).into())
+        }
+        _ => {
+            println!(
+                "skipped {test}: set {} to run it",
+                ou_testkit::VALKEY_URL_VAR
+            );
+            Ok(None)
+        }
+    }
+}
+
+// HuntressWebhookHandler.handle remembers each delivery in Valkey
+// (GlobalCache.setStringIfNotExists) under huntress-workflow-delivery-<workflow id>:
+// <svix-id>, for a week (HUNTRESS_DELIVERY_REMEMBERED_FOR_SECONDS): a delivery
+// replayed to another replica, as Svix and Huntress replay them, starts nothing more.
+#[tokio::test]
+async fn a_huntress_delivery_replayed_to_another_replica_starts_nothing_more() -> TestResult {
+    let test = "a_huntress_delivery_replayed_to_another_replica_starts_nothing_more";
+    let Some(url) = valkey_url(test)? else {
+        return Ok(());
+    };
+    let store = Arc::new(InMemoryWorkflowStore::default());
+    let mut workflow = huntress_workflow("h");
+    // A workflow of this run's own: suites share the Valkey they run against.
+    workflow.id = format!("huntress-{}", uuid::Uuid::new_v4());
+    store.upsert_workflow(workflow.clone());
+    let replica = |queue: &Arc<InMemoryWorkflowQueue>, valkey: ou_cache::ValkeyCacheBackend| {
+        build_router(state_with_deliveries(
+            TEST_CLUSTER_KEY,
+            Arc::clone(&store) as Arc<dyn ou_workflow::WorkflowStore>,
+            Arc::clone(queue) as Arc<dyn ou_workflow::WorkflowQueue>,
+            Arc::new(InMemoryBaseModelStore::default()),
+            Arc::new(valkey),
+        ))
+    };
+    let (first_queue, second_queue) = (Arc::default(), Arc::default());
+    let first = replica(
+        &first_queue,
+        ou_cache::ValkeyCacheBackend::connect(&url).await?,
+    );
+    let second = replica(
+        &second_queue,
+        ou_cache::ValkeyCacheBackend::connect(&url).await?,
+    );
+
+    let body = expand(NODE_HUNTRESS_EVENTS[0].body);
+    let started = send(&first, huntress_delivery("msg_replayed", &body)?).await?;
+    assert_eq!(started.status, StatusCode::OK);
+    assert_eq!(started.json()?["status"], Value::from("Scheduled"));
+    assert_eq!(first_queue.queued_jobs().len(), 1);
+    let replayed = send(&second, huntress_delivery("msg_replayed", &body)?).await?;
+    assert_eq!(replayed.status, StatusCode::OK);
+    let expected: Value = serde_json::from_str(NODE_HUNTRESS_EVENTS[0].again.unwrap_or_default())?;
+    assert_eq!(replayed.json()?, expected);
+    assert!(second_queue.queued_jobs().is_empty());
+
+    // Kept as Node keeps it, where Node's replicas find it too.
+    let valkey =
+        fred::prelude::Builder::from_config(fred::prelude::Config::from_url(&url)?).build()?;
+    fred::prelude::ClientLike::init(&valkey).await?;
+    let key = format!("huntress-workflow-delivery-{}:msg_replayed", workflow.id);
+    let ttl: i64 = fred::prelude::KeysInterface::pttl(&valkey, &key).await?;
+    let _: i64 = fred::prelude::KeysInterface::del(&valkey, &key).await?;
+    let week: i64 = 7 * 24 * 60 * 60 * 1000;
+    assert!((week - 60_000..=week).contains(&ttl), "{ttl}");
     Ok(())
 }
 
@@ -2233,3 +2521,535 @@ async fn huntress_refuses_unknown_addresses_and_unreadable_secrets() -> TestResu
     );
     Ok(())
 }
+
+/// What Node's `HuntressWebhookHandler.handle` (run over the stubs of Common's own
+/// tests) answered to each event, signed and sent once and then again: the body, the
+/// trigger's settings, whether the workflow is on, the status and answer, the values
+/// the run started with, and the answer to the same delivery sent again. A run of one
+/// character is written `{c*N}`.
+const NODE_HUNTRESS_EVENTS: &[HuntressVector] = &[
+    HuntressVector {
+        name: "created",
+        body: r#"{"event_type":"incident_report.created","id":1234,"account":{"id":5,"name":"Example MSP"},"account_id":5,"organization":{"id":4,"name":"Acme Corp"},"organization_id":4,"agent_id":12,"api_url":"https://api.huntress.io/v1/incident_reports/1234","body":"<p>Autogenerated report content.</p>","closed_at":null,"created_at":"2026-10-09T03:00:00Z","indicator_counts":{"footholds":1,"monitored_files":0,"process_detections":2,"ransomware_canaries":0,"antivirus_detections":0},"platform":"windows","severity":"critical","status":"sent","subject":"CRITICAL - Incident on DESKTOP-ARL0EQ1 (Acme Corp)","summary":"Huntress detected a malicious scheduled task on this host."}"#,
+        settings: r#"{}"#,
+        enabled: true,
+        status: 200,
+        answer: r#"{"received":true,"event":"created","reportId":"1234","status":"Scheduled"}"#,
+        values: Some(
+            r#"{"event":"created","report-id":"1234","severity":"critical","status":"sent","subject":"CRITICAL - Incident on DESKTOP-ARL0EQ1 (Acme Corp)","summary":"Huntress detected a malicious scheduled task on this host.","organization":"Acme Corp","organization-id":"4","platform":"windows","comment":"","indicator-counts":{"footholds":1,"process_detections":2},"received-at":"2026-10-09T10:00:00.000Z"}"#,
+        ),
+        again: Some(
+            r#"{"received":true,"event":"created","reportId":"1234","duplicate":true,"message":"Received before. This event already started the workflow, so it starts nothing more."}"#,
+        ),
+    },
+    HuntressVector {
+        name: "closed",
+        body: r#"{"event_type":"incident_report.closed","id":1234,"account":{"id":5,"name":"Example MSP"},"account_id":5,"organization":{"id":4,"name":"Acme Corp"},"organization_id":4,"agent_id":12,"api_url":"https://api.huntress.io/v1/incident_reports/1234","body":"<p>Autogenerated report content.</p>","closed_at":"2026-10-09T05:00:00Z","created_at":"2026-10-09T03:00:00Z","indicator_counts":{"footholds":1,"monitored_files":0,"process_detections":2,"ransomware_canaries":0,"antivirus_detections":0},"platform":"windows","severity":"critical","status":"closed","subject":"CRITICAL - Incident on DESKTOP-ARL0EQ1 (Acme Corp)","summary":"Huntress detected a malicious scheduled task on this host."}"#,
+        settings: r#"{}"#,
+        enabled: true,
+        status: 200,
+        answer: r#"{"received":true,"event":"closed","reportId":"1234","status":"Scheduled"}"#,
+        values: Some(
+            r#"{"event":"closed","report-id":"1234","severity":"critical","status":"closed","subject":"CRITICAL - Incident on DESKTOP-ARL0EQ1 (Acme Corp)","summary":"Huntress detected a malicious scheduled task on this host.","organization":"Acme Corp","organization-id":"4","platform":"windows","comment":"","indicator-counts":{"footholds":1,"process_detections":2},"received-at":"2026-10-09T10:00:00.000Z"}"#,
+        ),
+        again: Some(
+            r#"{"received":true,"event":"closed","reportId":"1234","duplicate":true,"message":"Received before. This event already started the workflow, so it starts nothing more."}"#,
+        ),
+    },
+    HuntressVector {
+        name: "comment",
+        body: r#"{"event_type":"incident_report.comment_added","id":1234,"account":{"id":5,"name":"Example MSP"},"account_id":5,"organization":{"id":4,"name":"Acme Corp"},"organization_id":4,"agent_id":12,"api_url":"https://api.huntress.io/v1/incident_reports/1234","body":"<p>Autogenerated report content.</p>","closed_at":null,"created_at":"2026-10-09T03:00:00Z","indicator_counts":{"footholds":1,"monitored_files":0,"process_detections":2,"ransomware_canaries":0,"antivirus_detections":0},"platform":"windows","severity":"critical","status":"sent","subject":"CRITICAL - Incident on DESKTOP-ARL0EQ1 (Acme Corp)","summary":"Huntress detected a malicious scheduled task on this host.","comment":"  Isolated the host.\n "}"#,
+        settings: r#"{}"#,
+        enabled: true,
+        status: 200,
+        answer: r#"{"received":true,"event":"comment-added","reportId":"1234","status":"Scheduled"}"#,
+        values: Some(
+            r#"{"event":"comment-added","report-id":"1234","severity":"critical","status":"sent","subject":"CRITICAL - Incident on DESKTOP-ARL0EQ1 (Acme Corp)","summary":"Huntress detected a malicious scheduled task on this host.","organization":"Acme Corp","organization-id":"4","platform":"windows","comment":"Isolated the host.","indicator-counts":{"footholds":1,"process_detections":2},"received-at":"2026-10-09T10:00:00.000Z"}"#,
+        ),
+        again: Some(
+            r#"{"received":true,"event":"comment-added","reportId":"1234","duplicate":true,"message":"Received before. This event already started the workflow, so it starts nothing more."}"#,
+        ),
+    },
+    HuntressVector {
+        name: "finishedStatus",
+        body: r#"{"event_type":"incident_report.created","id":1234,"account":{"id":5,"name":"Example MSP"},"account_id":5,"organization":{"id":4,"name":"Acme Corp"},"organization_id":4,"agent_id":12,"api_url":"https://api.huntress.io/v1/incident_reports/1234","body":"<p>Autogenerated report content.</p>","closed_at":null,"created_at":"2026-10-09T03:00:00Z","indicator_counts":{"footholds":1,"monitored_files":0,"process_detections":2,"ransomware_canaries":0,"antivirus_detections":0},"platform":"windows","severity":"critical","status":" Partner_Dismissed ","subject":"CRITICAL - Incident on DESKTOP-ARL0EQ1 (Acme Corp)","summary":"Huntress detected a malicious scheduled task on this host."}"#,
+        settings: r#"{}"#,
+        enabled: true,
+        status: 200,
+        answer: r#"{"received":true,"event":"closed","reportId":"1234","status":"Scheduled"}"#,
+        values: Some(
+            r#"{"event":"closed","report-id":"1234","severity":"critical","status":"partner_dismissed","subject":"CRITICAL - Incident on DESKTOP-ARL0EQ1 (Acme Corp)","summary":"Huntress detected a malicious scheduled task on this host.","organization":"Acme Corp","organization-id":"4","platform":"windows","comment":"","indicator-counts":{"footholds":1,"process_detections":2},"received-at":"2026-10-09T10:00:00.000Z"}"#,
+        ),
+        again: Some(
+            r#"{"received":true,"event":"closed","reportId":"1234","duplicate":true,"message":"Received before. This event already started the workflow, so it starts nothing more."}"#,
+        ),
+    },
+    HuntressVector {
+        name: "sparse",
+        body: r#"{"event_type":"incident_report.created","id":"77"}"#,
+        settings: r#"{}"#,
+        enabled: true,
+        status: 200,
+        answer: r#"{"received":true,"event":"created","reportId":"77","status":"Scheduled"}"#,
+        values: Some(
+            r#"{"event":"created","report-id":"77","severity":"","status":"","subject":"","summary":"","organization":"","organization-id":"","platform":"","comment":"","indicator-counts":{},"received-at":"2026-10-09T10:00:00.000Z"}"#,
+        ),
+        again: Some(
+            r#"{"received":true,"event":"created","reportId":"77","duplicate":true,"message":"Received before. This event already started the workflow, so it starts nothing more."}"#,
+        ),
+    },
+    HuntressVector {
+        name: "escalation",
+        body: r#"{"event_type":"escalation.created","id":84938}"#,
+        settings: r#"{}"#,
+        enabled: true,
+        status: 200,
+        answer: r#"{"received":true,"eventType":"escalation.created","message":"Received. Only incident report events start this workflow, so this event changes nothing."}"#,
+        values: None,
+        again: None,
+    },
+    HuntressVector {
+        name: "spacedType",
+        body: r#"{"event_type":"  incident_report.created  ","id":1}"#,
+        settings: r#"{}"#,
+        enabled: true,
+        status: 200,
+        answer: r#"{"received":true,"eventType":"incident_report.created","message":"Received. Only incident report events start this workflow, so this event changes nothing."}"#,
+        values: None,
+        again: None,
+    },
+    HuntressVector {
+        name: "longType",
+        body: r#"{"event_type":"{x*150}","id":1}"#,
+        settings: r#"{}"#,
+        enabled: true,
+        status: 200,
+        answer: r#"{"received":true,"eventType":"{x*100}","message":"Received. Only incident report events start this workflow, so this event changes nothing."}"#,
+        values: None,
+        again: None,
+    },
+    HuntressVector {
+        name: "array",
+        body: r#"[{"event_type":"incident_report.created","id":1}]"#,
+        settings: r#"{}"#,
+        enabled: true,
+        status: 400,
+        answer: r#"{"message":"The request body is not a JSON object."}"#,
+        values: None,
+        again: None,
+    },
+    HuntressVector {
+        name: "noType",
+        body: r#"{"id":1}"#,
+        settings: r#"{}"#,
+        enabled: true,
+        status: 400,
+        answer: r#"{"message":"The request body has no event_type."}"#,
+        values: None,
+        again: None,
+    },
+    HuntressVector {
+        name: "blankType",
+        body: r#"{"event_type":" \t ","id":1}"#,
+        settings: r#"{}"#,
+        enabled: true,
+        status: 400,
+        answer: r#"{"message":"The request body has no event_type."}"#,
+        values: None,
+        again: None,
+    },
+    HuntressVector {
+        name: "numberType",
+        body: r#"{"event_type":5,"id":1}"#,
+        settings: r#"{}"#,
+        enabled: true,
+        status: 400,
+        answer: r#"{"message":"The request body has no event_type."}"#,
+        values: None,
+        again: None,
+    },
+    HuntressVector {
+        name: "noId",
+        body: r#"{"event_type":"incident_report.created"}"#,
+        settings: r#"{}"#,
+        enabled: true,
+        status: 400,
+        answer: r#"{"message":"The incident_report.created event has no incident report id."}"#,
+        values: None,
+        again: None,
+    },
+    HuntressVector {
+        name: "zeroLedId",
+        body: r#"{"event_type":"incident_report.created","id":"0012"}"#,
+        settings: r#"{}"#,
+        enabled: true,
+        status: 400,
+        answer: r#"{"message":"The incident_report.created event has no incident report id."}"#,
+        values: None,
+        again: None,
+    },
+    HuntressVector {
+        name: "zeroId",
+        body: r#"{"event_type":"incident_report.created","id":0}"#,
+        settings: r#"{}"#,
+        enabled: true,
+        status: 400,
+        answer: r#"{"message":"The incident_report.created event has no incident report id."}"#,
+        values: None,
+        again: None,
+    },
+    HuntressVector {
+        name: "fractionId",
+        body: r#"{"event_type":"incident_report.created","id":12.5}"#,
+        settings: r#"{}"#,
+        enabled: true,
+        status: 400,
+        answer: r#"{"message":"The incident_report.created event has no incident report id."}"#,
+        values: None,
+        again: None,
+    },
+    HuntressVector {
+        name: "negativeId",
+        body: r#"{"event_type":"incident_report.created","id":-3}"#,
+        settings: r#"{}"#,
+        enabled: true,
+        status: 400,
+        answer: r#"{"message":"The incident_report.created event has no incident report id."}"#,
+        values: None,
+        again: None,
+    },
+    HuntressVector {
+        name: "unsafeId",
+        body: r#"{"event_type":"incident_report.created","id":9007199254740993}"#,
+        settings: r#"{}"#,
+        enabled: true,
+        status: 400,
+        answer: r#"{"message":"The incident_report.created event has no incident report id."}"#,
+        values: None,
+        again: None,
+    },
+    HuntressVector {
+        name: "longStringId",
+        body: r#"{"event_type":"incident_report.created","id":"12345678901234567890"}"#,
+        settings: r#"{}"#,
+        enabled: true,
+        status: 400,
+        answer: r#"{"message":"The incident_report.created event has no incident report id."}"#,
+        values: None,
+        again: None,
+    },
+    HuntressVector {
+        name: "wordId",
+        body: r#"{"event_type":"incident_report.created","id":"12a"}"#,
+        settings: r#"{}"#,
+        enabled: true,
+        status: 400,
+        answer: r#"{"message":"The incident_report.created event has no incident report id."}"#,
+        values: None,
+        again: None,
+    },
+    HuntressVector {
+        name: "boolId",
+        body: r#"{"event_type":"incident_report.created","id":true}"#,
+        settings: r#"{}"#,
+        enabled: true,
+        status: 400,
+        answer: r#"{"message":"The incident_report.created event has no incident report id."}"#,
+        values: None,
+        again: None,
+    },
+    HuntressVector {
+        name: "floatIntId",
+        body: r#"{"event_type":"incident_report.created","id":12.0,"organization_id":1e3}"#,
+        settings: r#"{}"#,
+        enabled: true,
+        status: 200,
+        answer: r#"{"received":true,"event":"created","reportId":"12","status":"Scheduled"}"#,
+        values: Some(
+            r#"{"event":"created","report-id":"12","severity":"","status":"","subject":"","summary":"","organization":"","organization-id":"1000","platform":"","comment":"","indicator-counts":{},"received-at":"2026-10-09T10:00:00.000Z"}"#,
+        ),
+        again: Some(
+            r#"{"received":true,"event":"created","reportId":"12","duplicate":true,"message":"Received before. This event already started the workflow, so it starts nothing more."}"#,
+        ),
+    },
+    HuntressVector {
+        name: "spacedStringId",
+        body: r#"{"event_type":"incident_report.created","id":" 42 ","organization":{"id":"0","name":"  Acme  Corp  "},"organization_id":"9"}"#,
+        settings: r#"{}"#,
+        enabled: true,
+        status: 200,
+        answer: r#"{"received":true,"event":"created","reportId":"42","status":"Scheduled"}"#,
+        values: Some(
+            r#"{"event":"created","report-id":"42","severity":"","status":"","subject":"","summary":"","organization":"Acme  Corp","organization-id":"9","platform":"","comment":"","indicator-counts":{},"received-at":"2026-10-09T10:00:00.000Z"}"#,
+        ),
+        again: Some(
+            r#"{"received":true,"event":"created","reportId":"42","duplicate":true,"message":"Received before. This event already started the workflow, so it starts nothing more."}"#,
+        ),
+    },
+    HuntressVector {
+        name: "nineteenDigits",
+        body: r#"{"event_type":"incident_report.created","id":"1234567890123456789","organization":"Acme","organization_id":[3]}"#,
+        settings: r#"{}"#,
+        enabled: true,
+        status: 200,
+        answer: r#"{"received":true,"event":"created","reportId":"1234567890123456789","status":"Scheduled"}"#,
+        values: Some(
+            r#"{"event":"created","report-id":"1234567890123456789","severity":"","status":"","subject":"","summary":"","organization":"","organization-id":"","platform":"","comment":"","indicator-counts":{},"received-at":"2026-10-09T10:00:00.000Z"}"#,
+        ),
+        again: Some(
+            r#"{"received":true,"event":"created","reportId":"1234567890123456789","duplicate":true,"message":"Received before. This event already started the workflow, so it starts nothing more."}"#,
+        ),
+    },
+    HuntressVector {
+        name: "severities",
+        body: r#"{"event_type":"incident_report.created","id":1234,"account":{"id":5,"name":"Example MSP"},"account_id":5,"organization":{"id":4,"name":"Acme Corp"},"organization_id":4,"agent_id":12,"api_url":"https://api.huntress.io/v1/incident_reports/1234","body":"<p>Autogenerated report content.</p>","closed_at":null,"created_at":"2026-10-09T03:00:00Z","indicator_counts":{"footholds":1,"monitored_files":0,"process_detections":2,"ransomware_canaries":0,"antivirus_detections":0},"platform":" {p*70}","severity":" HIGH ","status":"  Sent  ","subject":"CRITICAL - Incident on DESKTOP-ARL0EQ1 (Acme Corp)","summary":"Huntress detected a malicious scheduled task on this host."}"#,
+        settings: r#"{}"#,
+        enabled: true,
+        status: 200,
+        answer: r#"{"received":true,"event":"created","reportId":"1234","status":"Scheduled"}"#,
+        values: Some(
+            r#"{"event":"created","report-id":"1234","severity":"high","status":"sent","subject":"CRITICAL - Incident on DESKTOP-ARL0EQ1 (Acme Corp)","summary":"Huntress detected a malicious scheduled task on this host.","organization":"Acme Corp","organization-id":"4","platform":"{p*63}…","comment":"","indicator-counts":{"footholds":1,"process_detections":2},"received-at":"2026-10-09T10:00:00.000Z"}"#,
+        ),
+        again: Some(
+            r#"{"received":true,"event":"created","reportId":"1234","duplicate":true,"message":"Received before. This event already started the workflow, so it starts nothing more."}"#,
+        ),
+    },
+    HuntressVector {
+        name: "unknownSeverity",
+        body: r#"{"event_type":"incident_report.created","id":1234,"account":{"id":5,"name":"Example MSP"},"account_id":5,"organization":{"id":4,"name":"Acme Corp"},"organization_id":4,"agent_id":12,"api_url":"https://api.huntress.io/v1/incident_reports/1234","body":"<p>Autogenerated report content.</p>","closed_at":null,"created_at":"2026-10-09T03:00:00Z","indicator_counts":{"footholds":1,"monitored_files":0,"process_detections":2,"ransomware_canaries":0,"antivirus_detections":0},"platform":5,"severity":"urgent","status":"sent","subject":"","summary":"   "}"#,
+        settings: r#"{}"#,
+        enabled: true,
+        status: 200,
+        answer: r#"{"received":true,"event":"created","reportId":"1234","status":"Scheduled"}"#,
+        values: Some(
+            r#"{"event":"created","report-id":"1234","severity":"","status":"sent","subject":"","summary":"","organization":"Acme Corp","organization-id":"4","platform":"","comment":"","indicator-counts":{"footholds":1,"process_detections":2},"received-at":"2026-10-09T10:00:00.000Z"}"#,
+        ),
+        again: Some(
+            r#"{"received":true,"event":"created","reportId":"1234","duplicate":true,"message":"Received before. This event already started the workflow, so it starts nothing more."}"#,
+        ),
+    },
+    HuntressVector {
+        name: "numberSeverity",
+        body: r#"{"event_type":"incident_report.created","id":1234,"account":{"id":5,"name":"Example MSP"},"account_id":5,"organization":{"id":4,"name":"Acme Corp"},"organization_id":4,"agent_id":12,"api_url":"https://api.huntress.io/v1/incident_reports/1234","body":"<p>Autogenerated report content.</p>","closed_at":null,"created_at":"2026-10-09T03:00:00Z","indicator_counts":{"footholds":1,"monitored_files":0,"process_detections":2,"ransomware_canaries":0,"antivirus_detections":0},"platform":"windows","severity":5,"status":"sent","subject":null,"summary":"Huntress detected a malicious scheduled task on this host.","comment":7}"#,
+        settings: r#"{}"#,
+        enabled: true,
+        status: 200,
+        answer: r#"{"received":true,"event":"created","reportId":"1234","status":"Scheduled"}"#,
+        values: Some(
+            r#"{"event":"created","report-id":"1234","severity":"","status":"sent","subject":"","summary":"Huntress detected a malicious scheduled task on this host.","organization":"Acme Corp","organization-id":"4","platform":"windows","comment":"","indicator-counts":{"footholds":1,"process_detections":2},"received-at":"2026-10-09T10:00:00.000Z"}"#,
+        ),
+        again: Some(
+            r#"{"received":true,"event":"created","reportId":"1234","duplicate":true,"message":"Received before. This event already started the workflow, so it starts nothing more."}"#,
+        ),
+    },
+    HuntressVector {
+        name: "longSubject",
+        body: r#"{"event_type":"incident_report.created","id":1234,"account":{"id":5,"name":"Example MSP"},"account_id":5,"organization":{"id":4,"name":"Acme Corp"},"organization_id":4,"agent_id":12,"api_url":"https://api.huntress.io/v1/incident_reports/1234","body":"<p>Autogenerated report content.</p>","closed_at":null,"created_at":"2026-10-09T03:00:00Z","indicator_counts":{"footholds":1,"monitored_files":0,"process_detections":2,"ransomware_canaries":0,"antivirus_detections":0},"platform":"windows","severity":"critical","status":"sent","subject":"{a*290}               bbbbbbbbbb","summary":"{s*20000}"}"#,
+        settings: r#"{}"#,
+        enabled: true,
+        status: 200,
+        answer: r#"{"received":true,"event":"created","reportId":"1234","status":"Scheduled"}"#,
+        values: Some(
+            r#"{"event":"created","report-id":"1234","severity":"critical","status":"sent","subject":"{a*290}…","summary":"{s*20000}","organization":"Acme Corp","organization-id":"4","platform":"windows","comment":"","indicator-counts":{"footholds":1,"process_detections":2},"received-at":"2026-10-09T10:00:00.000Z"}"#,
+        ),
+        again: Some(
+            r#"{"received":true,"event":"created","reportId":"1234","duplicate":true,"message":"Received before. This event already started the workflow, so it starts nothing more."}"#,
+        ),
+    },
+    HuntressVector {
+        name: "longSummary",
+        body: r#"{"event_type":"incident_report.created","id":1234,"account":{"id":5,"name":"Example MSP"},"account_id":5,"organization":{"id":4,"name":"Acme Corp"},"organization_id":4,"agent_id":12,"api_url":"https://api.huntress.io/v1/incident_reports/1234","body":"<p>Autogenerated report content.</p>","closed_at":null,"created_at":"2026-10-09T03:00:00Z","indicator_counts":{"footholds":1,"monitored_files":0,"process_detections":2,"ransomware_canaries":0,"antivirus_detections":0},"platform":"windows","severity":"critical","status":"sent","subject":"CRITICAL - Incident on DESKTOP-ARL0EQ1 (Acme Corp)","summary":"  {s*20001}  ","comment":"{c*20001}"}"#,
+        settings: r#"{}"#,
+        enabled: true,
+        status: 200,
+        answer: r#"{"received":true,"event":"created","reportId":"1234","status":"Scheduled"}"#,
+        values: Some(
+            r#"{"event":"created","report-id":"1234","severity":"critical","status":"sent","subject":"CRITICAL - Incident on DESKTOP-ARL0EQ1 (Acme Corp)","summary":"{s*19999}…","organization":"Acme Corp","organization-id":"4","platform":"windows","comment":"{c*19999}…","indicator-counts":{"footholds":1,"process_detections":2},"received-at":"2026-10-09T10:00:00.000Z"}"#,
+        ),
+        again: Some(
+            r#"{"received":true,"event":"created","reportId":"1234","duplicate":true,"message":"Received before. This event already started the workflow, so it starts nothing more."}"#,
+        ),
+    },
+    HuntressVector {
+        name: "indicators",
+        body: r#"{"event_type":"incident_report.created","id":1234,"account":{"id":5,"name":"Example MSP"},"account_id":5,"organization":{"id":4,"name":"Acme Corp"},"organization_id":4,"agent_id":12,"api_url":"https://api.huntress.io/v1/incident_reports/1234","body":"<p>Autogenerated report content.</p>","closed_at":null,"created_at":"2026-10-09T03:00:00Z","indicator_counts":{"footholds":1,"Bad":2,"zero":0,"frac":1.5,"neg":-1,"str":"3","__proto__":3,"9":4,"big":9007199254740992,"a-b":1,"{k*65}":1,"{k*64}":2},"platform":"windows","severity":"critical","status":"sent","subject":"CRITICAL - Incident on DESKTOP-ARL0EQ1 (Acme Corp)","summary":"Huntress detected a malicious scheduled task on this host."}"#,
+        settings: r#"{}"#,
+        enabled: true,
+        status: 200,
+        answer: r#"{"received":true,"event":"created","reportId":"1234","status":"Scheduled"}"#,
+        values: Some(
+            r#"{"event":"created","report-id":"1234","severity":"critical","status":"sent","subject":"CRITICAL - Incident on DESKTOP-ARL0EQ1 (Acme Corp)","summary":"Huntress detected a malicious scheduled task on this host.","organization":"Acme Corp","organization-id":"4","platform":"windows","comment":"","indicator-counts":{"9":4,"footholds":1,"{k*64}":2},"received-at":"2026-10-09T10:00:00.000Z"}"#,
+        ),
+        again: Some(
+            r#"{"received":true,"event":"created","reportId":"1234","duplicate":true,"message":"Received before. This event already started the workflow, so it starts nothing more."}"#,
+        ),
+    },
+    HuntressVector {
+        name: "manyIndicators",
+        body: r#"{"event_type":"incident_report.created","id":1234,"account":{"id":5,"name":"Example MSP"},"account_id":5,"organization":{"id":4,"name":"Acme Corp"},"organization_id":4,"agent_id":12,"api_url":"https://api.huntress.io/v1/incident_reports/1234","body":"<p>Autogenerated report content.</p>","closed_at":null,"created_at":"2026-10-09T03:00:00Z","indicator_counts":{"k01":1,"k02":2,"k03":3,"k04":4,"k05":5,"k06":6,"k07":7,"k08":8,"k09":9,"k10":10,"k11":11,"k12":12,"k13":13,"k14":14,"k15":15,"k16":16,"k17":17,"k18":18,"k19":19,"k20":20,"k21":21,"k22":22,"k23":23,"k24":24,"k25":25},"platform":"windows","severity":"critical","status":"sent","subject":"CRITICAL - Incident on DESKTOP-ARL0EQ1 (Acme Corp)","summary":"Huntress detected a malicious scheduled task on this host."}"#,
+        settings: r#"{}"#,
+        enabled: true,
+        status: 200,
+        answer: r#"{"received":true,"event":"created","reportId":"1234","status":"Scheduled"}"#,
+        values: Some(
+            r#"{"event":"created","report-id":"1234","severity":"critical","status":"sent","subject":"CRITICAL - Incident on DESKTOP-ARL0EQ1 (Acme Corp)","summary":"Huntress detected a malicious scheduled task on this host.","organization":"Acme Corp","organization-id":"4","platform":"windows","comment":"","indicator-counts":{"k01":1,"k02":2,"k03":3,"k04":4,"k05":5,"k06":6,"k07":7,"k08":8,"k09":9,"k10":10,"k11":11,"k12":12,"k13":13,"k14":14,"k15":15,"k16":16,"k17":17,"k18":18,"k19":19,"k20":20},"received-at":"2026-10-09T10:00:00.000Z"}"#,
+        ),
+        again: Some(
+            r#"{"received":true,"event":"created","reportId":"1234","duplicate":true,"message":"Received before. This event already started the workflow, so it starts nothing more."}"#,
+        ),
+    },
+    HuntressVector {
+        name: "indicatorList",
+        body: r#"{"event_type":"incident_report.created","id":1234,"account":{"id":5,"name":"Example MSP"},"account_id":5,"organization":{"id":4,"name":"Acme Corp"},"organization_id":4,"agent_id":12,"api_url":"https://api.huntress.io/v1/incident_reports/1234","body":"<p>Autogenerated report content.</p>","closed_at":null,"created_at":"2026-10-09T03:00:00Z","indicator_counts":[1,2],"platform":"windows","severity":"critical","status":"sent","subject":"CRITICAL - Incident on DESKTOP-ARL0EQ1 (Acme Corp)","summary":"Huntress detected a malicious scheduled task on this host."}"#,
+        settings: r#"{}"#,
+        enabled: true,
+        status: 200,
+        answer: r#"{"received":true,"event":"created","reportId":"1234","status":"Scheduled"}"#,
+        values: Some(
+            r#"{"event":"created","report-id":"1234","severity":"critical","status":"sent","subject":"CRITICAL - Incident on DESKTOP-ARL0EQ1 (Acme Corp)","summary":"Huntress detected a malicious scheduled task on this host.","organization":"Acme Corp","organization-id":"4","platform":"windows","comment":"","indicator-counts":{},"received-at":"2026-10-09T10:00:00.000Z"}"#,
+        ),
+        again: Some(
+            r#"{"received":true,"event":"created","reportId":"1234","duplicate":true,"message":"Received before. This event already started the workflow, so it starts nothing more."}"#,
+        ),
+    },
+    HuntressVector {
+        name: "watchedByName",
+        body: r#"{"event_type":"incident_report.created","id":1234,"account":{"id":5,"name":"Example MSP"},"account_id":5,"organization":{"id":4,"name":"Acme Corp"},"organization_id":4,"agent_id":12,"api_url":"https://api.huntress.io/v1/incident_reports/1234","body":"<p>Autogenerated report content.</p>","closed_at":null,"created_at":"2026-10-09T03:00:00Z","indicator_counts":{"footholds":1,"monitored_files":0,"process_detections":2,"ransomware_canaries":0,"antivirus_detections":0},"platform":"windows","severity":"critical","status":"sent","subject":"CRITICAL - Incident on DESKTOP-ARL0EQ1 (Acme Corp)","summary":"Huntress detected a malicious scheduled task on this host."}"#,
+        settings: r#"{"organizations":"  acme corp \n\n 77\nAcme Corp"}"#,
+        enabled: true,
+        status: 200,
+        answer: r#"{"received":true,"event":"created","reportId":"1234","status":"Scheduled"}"#,
+        values: Some(
+            r#"{"event":"created","report-id":"1234","severity":"critical","status":"sent","subject":"CRITICAL - Incident on DESKTOP-ARL0EQ1 (Acme Corp)","summary":"Huntress detected a malicious scheduled task on this host.","organization":"Acme Corp","organization-id":"4","platform":"windows","comment":"","indicator-counts":{"footholds":1,"process_detections":2},"received-at":"2026-10-09T10:00:00.000Z"}"#,
+        ),
+        again: Some(
+            r#"{"received":true,"event":"created","reportId":"1234","duplicate":true,"message":"Received before. This event already started the workflow, so it starts nothing more."}"#,
+        ),
+    },
+    HuntressVector {
+        name: "watchedById",
+        body: r#"{"event_type":"incident_report.created","id":1234,"account":{"id":5,"name":"Example MSP"},"account_id":5,"organization":{"id":77,"name":"Other"},"organization_id":4,"agent_id":12,"api_url":"https://api.huntress.io/v1/incident_reports/1234","body":"<p>Autogenerated report content.</p>","closed_at":null,"created_at":"2026-10-09T03:00:00Z","indicator_counts":{"footholds":1,"monitored_files":0,"process_detections":2,"ransomware_canaries":0,"antivirus_detections":0},"platform":"windows","severity":"critical","status":"sent","subject":"CRITICAL - Incident on DESKTOP-ARL0EQ1 (Acme Corp)","summary":"Huntress detected a malicious scheduled task on this host."}"#,
+        settings: r#"{"organizations":"  acme corp \n\n 77\nAcme Corp"}"#,
+        enabled: true,
+        status: 200,
+        answer: r#"{"received":true,"event":"created","reportId":"1234","status":"Scheduled"}"#,
+        values: Some(
+            r#"{"event":"created","report-id":"1234","severity":"critical","status":"sent","subject":"CRITICAL - Incident on DESKTOP-ARL0EQ1 (Acme Corp)","summary":"Huntress detected a malicious scheduled task on this host.","organization":"Other","organization-id":"77","platform":"windows","comment":"","indicator-counts":{"footholds":1,"process_detections":2},"received-at":"2026-10-09T10:00:00.000Z"}"#,
+        ),
+        again: Some(
+            r#"{"received":true,"event":"created","reportId":"1234","duplicate":true,"message":"Received before. This event already started the workflow, so it starts nothing more."}"#,
+        ),
+    },
+    HuntressVector {
+        name: "watchedByDeprecatedId",
+        body: r#"{"event_type":"incident_report.created","id":1234,"account":{"id":5,"name":"Example MSP"},"account_id":5,"organization":{"name":"Other"},"organization_id":77,"agent_id":12,"api_url":"https://api.huntress.io/v1/incident_reports/1234","body":"<p>Autogenerated report content.</p>","closed_at":null,"created_at":"2026-10-09T03:00:00Z","indicator_counts":{"footholds":1,"monitored_files":0,"process_detections":2,"ransomware_canaries":0,"antivirus_detections":0},"platform":"windows","severity":"critical","status":"sent","subject":"CRITICAL - Incident on DESKTOP-ARL0EQ1 (Acme Corp)","summary":"Huntress detected a malicious scheduled task on this host."}"#,
+        settings: r#"{"organizations":"77"}"#,
+        enabled: true,
+        status: 200,
+        answer: r#"{"received":true,"event":"created","reportId":"1234","status":"Scheduled"}"#,
+        values: Some(
+            r#"{"event":"created","report-id":"1234","severity":"critical","status":"sent","subject":"CRITICAL - Incident on DESKTOP-ARL0EQ1 (Acme Corp)","summary":"Huntress detected a malicious scheduled task on this host.","organization":"Other","organization-id":"77","platform":"windows","comment":"","indicator-counts":{"footholds":1,"process_detections":2},"received-at":"2026-10-09T10:00:00.000Z"}"#,
+        ),
+        again: Some(
+            r#"{"received":true,"event":"created","reportId":"1234","duplicate":true,"message":"Received before. This event already started the workflow, so it starts nothing more."}"#,
+        ),
+    },
+    HuntressVector {
+        name: "notWatched",
+        body: r#"{"event_type":"incident_report.created","id":1234,"account":{"id":5,"name":"Example MSP"},"account_id":5,"organization":{"id":5,"name":"Other"},"organization_id":5,"agent_id":12,"api_url":"https://api.huntress.io/v1/incident_reports/1234","body":"<p>Autogenerated report content.</p>","closed_at":null,"created_at":"2026-10-09T03:00:00Z","indicator_counts":{"footholds":1,"monitored_files":0,"process_detections":2,"ransomware_canaries":0,"antivirus_detections":0},"platform":"windows","severity":"critical","status":"sent","subject":"CRITICAL - Incident on DESKTOP-ARL0EQ1 (Acme Corp)","summary":"Huntress detected a malicious scheduled task on this host."}"#,
+        settings: r#"{"organizations":"  acme corp \n\n 77\nAcme Corp"}"#,
+        enabled: true,
+        status: 200,
+        answer: r#"{"received":true,"event":"created","reportId":"1234","skipped":true,"message":"Received. The report's organization is not in this workflow's Only These Organizations, so it started nothing."}"#,
+        values: None,
+        again: None,
+    },
+    HuntressVector {
+        name: "noOrganizationNotWatched",
+        body: r#"{"event_type":"incident_report.created","id":3}"#,
+        settings: r#"{"organizations":"Acme Corp"}"#,
+        enabled: true,
+        status: 200,
+        answer: r#"{"received":true,"event":"created","reportId":"3","skipped":true,"message":"Received. The report's organization is not in this workflow's Only These Organizations, so it started nothing."}"#,
+        values: None,
+        again: None,
+    },
+    HuntressVector {
+        name: "blankFilter",
+        body: r#"{"event_type":"incident_report.created","id":1234,"account":{"id":5,"name":"Example MSP"},"account_id":5,"organization":{"id":5,"name":"Other"},"organization_id":4,"agent_id":12,"api_url":"https://api.huntress.io/v1/incident_reports/1234","body":"<p>Autogenerated report content.</p>","closed_at":null,"created_at":"2026-10-09T03:00:00Z","indicator_counts":{"footholds":1,"monitored_files":0,"process_detections":2,"ransomware_canaries":0,"antivirus_detections":0},"platform":"windows","severity":"critical","status":"sent","subject":"CRITICAL - Incident on DESKTOP-ARL0EQ1 (Acme Corp)","summary":"Huntress detected a malicious scheduled task on this host."}"#,
+        settings: r#"{"organizations":" \n \n"}"#,
+        enabled: true,
+        status: 200,
+        answer: r#"{"received":true,"event":"created","reportId":"1234","status":"Scheduled"}"#,
+        values: Some(
+            r#"{"event":"created","report-id":"1234","severity":"critical","status":"sent","subject":"CRITICAL - Incident on DESKTOP-ARL0EQ1 (Acme Corp)","summary":"Huntress detected a malicious scheduled task on this host.","organization":"Other","organization-id":"5","platform":"windows","comment":"","indicator-counts":{"footholds":1,"process_detections":2},"received-at":"2026-10-09T10:00:00.000Z"}"#,
+        ),
+        again: Some(
+            r#"{"received":true,"event":"created","reportId":"1234","duplicate":true,"message":"Received before. This event already started the workflow, so it starts nothing more."}"#,
+        ),
+    },
+    HuntressVector {
+        name: "filterNotText",
+        body: r#"{"event_type":"incident_report.created","id":1234,"account":{"id":5,"name":"Example MSP"},"account_id":5,"organization":{"id":5,"name":"Other"},"organization_id":4,"agent_id":12,"api_url":"https://api.huntress.io/v1/incident_reports/1234","body":"<p>Autogenerated report content.</p>","closed_at":null,"created_at":"2026-10-09T03:00:00Z","indicator_counts":{"footholds":1,"monitored_files":0,"process_detections":2,"ransomware_canaries":0,"antivirus_detections":0},"platform":"windows","severity":"critical","status":"sent","subject":"CRITICAL - Incident on DESKTOP-ARL0EQ1 (Acme Corp)","summary":"Huntress detected a malicious scheduled task on this host."}"#,
+        settings: r#"{"organizations":5}"#,
+        enabled: true,
+        status: 200,
+        answer: r#"{"received":true,"event":"created","reportId":"1234","status":"Scheduled"}"#,
+        values: Some(
+            r#"{"event":"created","report-id":"1234","severity":"critical","status":"sent","subject":"CRITICAL - Incident on DESKTOP-ARL0EQ1 (Acme Corp)","summary":"Huntress detected a malicious scheduled task on this host.","organization":"Other","organization-id":"5","platform":"windows","comment":"","indicator-counts":{"footholds":1,"process_detections":2},"received-at":"2026-10-09T10:00:00.000Z"}"#,
+        ),
+        again: Some(
+            r#"{"received":true,"event":"created","reportId":"1234","duplicate":true,"message":"Received before. This event already started the workflow, so it starts nothing more."}"#,
+        ),
+    },
+    HuntressVector {
+        name: "idNotNameMatch",
+        body: r#"{"event_type":"incident_report.created","id":1234,"account":{"id":5,"name":"Example MSP"},"account_id":5,"organization":{"id":5,"name":"77"},"organization_id":4,"agent_id":12,"api_url":"https://api.huntress.io/v1/incident_reports/1234","body":"<p>Autogenerated report content.</p>","closed_at":null,"created_at":"2026-10-09T03:00:00Z","indicator_counts":{"footholds":1,"monitored_files":0,"process_detections":2,"ransomware_canaries":0,"antivirus_detections":0},"platform":"windows","severity":"critical","status":"sent","subject":"CRITICAL - Incident on DESKTOP-ARL0EQ1 (Acme Corp)","summary":"Huntress detected a malicious scheduled task on this host."}"#,
+        settings: r#"{"organizations":"77"}"#,
+        enabled: true,
+        status: 200,
+        answer: r#"{"received":true,"event":"created","reportId":"1234","status":"Scheduled"}"#,
+        values: Some(
+            r#"{"event":"created","report-id":"1234","severity":"critical","status":"sent","subject":"CRITICAL - Incident on DESKTOP-ARL0EQ1 (Acme Corp)","summary":"Huntress detected a malicious scheduled task on this host.","organization":"77","organization-id":"5","platform":"windows","comment":"","indicator-counts":{"footholds":1,"process_detections":2},"received-at":"2026-10-09T10:00:00.000Z"}"#,
+        ),
+        again: Some(
+            r#"{"received":true,"event":"created","reportId":"1234","duplicate":true,"message":"Received before. This event already started the workflow, so it starts nothing more."}"#,
+        ),
+    },
+    HuntressVector {
+        name: "offNotWatched",
+        body: r#"{"event_type":"incident_report.created","id":1234,"account":{"id":5,"name":"Example MSP"},"account_id":5,"organization":{"id":5,"name":"Other"},"organization_id":4,"agent_id":12,"api_url":"https://api.huntress.io/v1/incident_reports/1234","body":"<p>Autogenerated report content.</p>","closed_at":null,"created_at":"2026-10-09T03:00:00Z","indicator_counts":{"footholds":1,"monitored_files":0,"process_detections":2,"ransomware_canaries":0,"antivirus_detections":0},"platform":"windows","severity":"critical","status":"sent","subject":"CRITICAL - Incident on DESKTOP-ARL0EQ1 (Acme Corp)","summary":"Huntress detected a malicious scheduled task on this host."}"#,
+        settings: r#"{"organizations":"Acme Corp"}"#,
+        enabled: false,
+        status: 200,
+        answer: r#"{"received":true,"event":"created","reportId":"1234","skipped":true,"message":"Received. The report's organization is not in this workflow's Only These Organizations, so it started nothing."}"#,
+        values: None,
+        again: None,
+    },
+    HuntressVector {
+        name: "offWatched",
+        body: r#"{"event_type":"incident_report.created","id":1234,"account":{"id":5,"name":"Example MSP"},"account_id":5,"organization":{"id":4,"name":"Acme Corp"},"organization_id":4,"agent_id":12,"api_url":"https://api.huntress.io/v1/incident_reports/1234","body":"<p>Autogenerated report content.</p>","closed_at":null,"created_at":"2026-10-09T03:00:00Z","indicator_counts":{"footholds":1,"monitored_files":0,"process_detections":2,"ransomware_canaries":0,"antivirus_detections":0},"platform":"windows","severity":"critical","status":"sent","subject":"CRITICAL - Incident on DESKTOP-ARL0EQ1 (Acme Corp)","summary":"Huntress detected a malicious scheduled task on this host."}"#,
+        settings: r#"{"organizations":"Acme Corp"}"#,
+        enabled: false,
+        status: 503,
+        answer: r#"{"message":"A request arrived while this workflow is off, so it started nothing. Turn the workflow on: Huntress sends the request again."}"#,
+        values: None,
+        again: None,
+    },
+    HuntressVector {
+        name: "offNotAReport",
+        body: r#"{"event_type":"escalation.created"}"#,
+        settings: r#"{}"#,
+        enabled: false,
+        status: 200,
+        answer: r#"{"received":true,"eventType":"escalation.created","message":"Received. Only incident report events start this workflow, so this event changes nothing."}"#,
+        values: None,
+        again: None,
+    },
+];
+
+/// Node's answer while the deliveries already seen cannot be checked.
+const NODE_HUNTRESS_STORE_DOWN: &str = r#"{"message":"OneUptime cannot take Huntress events right now. Huntress sends this one again."}"#;
+
+/// The time Node received each event at: its `now`.
+const NODE_HUNTRESS_RECEIVED_AT: &str = "2026-10-09T10:00:00.000Z";

@@ -1,5 +1,7 @@
 //! The Runner's HTTP port, against Node's `packages/Runner/API/Metrics.ts`:
-//! the queue size KEDA scales the code-fix lane by.
+//! the queue size KEDA scales the code-fix lane by; and against Node's
+//! `StatusAPI` and `Utils/RunnerReadiness.ts`: the probes the Helm chart and
+//! the Compose healthcheck ask.
 
 use axum::body::Body;
 use axum::extract::State;
@@ -162,5 +164,56 @@ async fn a_runner_with_no_code_fix_client_reports_an_empty_queue() -> TestResult
         queue_size(&router).await?,
         (StatusCode::OK, json!({"queueSize": 0}))
     );
+    Ok(())
+}
+
+/// What Node's `RunnerReadiness.checkReady` says at each step (recorded from
+/// Node's own code), and the status its `ServerException` answers with.
+const NODE_NOT_REGISTERED: &str = "Runner is not registered with the OneUptime server yet.";
+const NODE_THREE_FAILURES: &str = "Runner has failed 3 consecutive heartbeats (HTTP 502).";
+const NODE_FOUR_FAILURES: &str = "Runner has failed 4 consecutive heartbeats (HTTP 401).";
+
+async fn ready(router: &Router) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
+    let (status, body) = get(router, "/status/ready").await?;
+    Ok((status, serde_json::from_str(&body)?))
+}
+
+#[tokio::test]
+async fn the_runner_is_live_at_once_and_ready_as_nodes_runner_is() -> TestResult {
+    let state = Arc::new(RunnerMetricsState::new(TAKES_CODE_FIXES, None));
+    let router = build_metrics_router(state.clone());
+    let ok = (StatusCode::OK, json!({"status": "ok"}));
+    let not_ready = |why: &str| (StatusCode::INTERNAL_SERVER_ERROR, json!({ "message": why }));
+
+    for path in ["/status", "/status/live", "/health"] {
+        let (status, body) = get(&router, path).await?;
+        assert_eq!(
+            (status, serde_json::from_str::<Value>(&body)?),
+            ok,
+            "{path}"
+        );
+    }
+    assert_eq!(ready(&router).await?, not_ready(NODE_NOT_REGISTERED));
+
+    // Heartbeats that fail before OneUptime answered one leave it unregistered.
+    for _ in 0..3 {
+        state.note_heartbeat_failed("HTTP 503");
+    }
+    assert_eq!(ready(&router).await?, not_ready(NODE_NOT_REGISTERED));
+
+    state.note_heartbeat_answered();
+    assert_eq!(ready(&router).await?, ok);
+    state.note_heartbeat_failed("HTTP 503");
+    state.note_heartbeat_failed("connect ECONNREFUSED 127.0.0.1:9");
+    assert_eq!(ready(&router).await?, ok);
+    state.note_heartbeat_failed("HTTP 502");
+    assert_eq!(ready(&router).await?, not_ready(NODE_THREE_FAILURES));
+    state.note_heartbeat_failed("HTTP 401");
+    assert_eq!(ready(&router).await?, not_ready(NODE_FOUR_FAILURES));
+    state.note_heartbeat_answered();
+    assert_eq!(ready(&router).await?, ok);
+
+    // Live whatever the heartbeats say.
+    assert_eq!(get(&router, "/status/live").await?.0, StatusCode::OK);
     Ok(())
 }

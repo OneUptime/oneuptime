@@ -24,20 +24,6 @@ pub const MIN_CARRIED_PIECE_LENGTH: usize = 32;
 /// shorter ones are matched (`LONG_REDACTED_VALUE_LENGTH`).
 pub const LONG_REDACTED_VALUE_LENGTH: usize = 256;
 
-/// The start of `text` within `units` UTF-16 units, ending on a whole
-/// character.
-fn utf16_prefix(text: &str, units: usize) -> &str {
-    let end = text
-        .char_indices()
-        .scan(0, |count, (index, c)| {
-            *count += c.len_utf16();
-            Some((index, *count))
-        })
-        .find(|(_, count)| *count > units)
-        .map_or(text.len(), |(index, _)| index);
-    &text[..end]
-}
-
 /// `text` from UTF-16 unit `start` on, starting on a whole character.
 fn utf16_suffix(text: &str, start: usize) -> &str {
     let begin = text
@@ -69,7 +55,7 @@ pub fn cap_workflow_logs_text(logs_text: &str, max_chars: usize) -> String {
         format!("\n... [truncated {omitted} characters to fit workflow log size limit] ...\n");
     let marker_len = marker.len();
     if max_chars <= marker_len + 16 {
-        return utf16_prefix(logs_text, max_chars).to_string();
+        return js::utf16_prefix(logs_text, max_chars).to_string();
     }
 
     let available = max_chars - marker_len;
@@ -77,7 +63,7 @@ pub fn cap_workflow_logs_text(logs_text: &str, max_chars: usize) -> String {
     let tail = available - head;
     format!(
         "{}{marker}{}",
-        utf16_prefix(logs_text, head),
+        js::utf16_prefix(logs_text, head),
         utf16_suffix(logs_text, total - tail)
     )
 }

@@ -2,7 +2,7 @@
 //! and bounded response reading (`WEBHOOK_MAX_RESPONSE_BYTES = 1 MiB`).
 
 use crate::ssrf::{PinnedDnsResolver, SsrfError, SsrfPolicy};
-use crate::tls::{self, web_pki_roots, CertificateCheck, CertificateProblem};
+use crate::tls::{self, web_pki_roots, CertificateCheck, CertificateProblem, NameMismatch};
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
 use http::{HeaderMap, Method, StatusCode};
@@ -419,6 +419,39 @@ fn dial_order(ips: &[IpAddr], port: u16) -> Vec<SocketAddr> {
         })
         .map(|ip| SocketAddr::new(*ip, port))
         .collect()
+}
+
+/// The certificate refusal `error`, or one of its causes, is: one a client
+/// made with [`crate::tls::node_tls_config`] refused, in Node's words.
+pub fn certificate_problem(error: &(dyn StdError + 'static)) -> Option<CertificateProblem> {
+    causes(error).find_map(|cause| {
+        cause
+            .downcast_ref::<rustls::Error>()
+            .and_then(CertificateProblem::of)
+    })
+}
+
+/// The name mismatch `error`, or one of its causes, is: a certificate that does
+/// not name the host it was asked for, in Node's words.
+pub fn certificate_name_mismatch(error: &(dyn StdError + 'static)) -> Option<NameMismatch> {
+    causes(error).find_map(|cause| {
+        cause
+            .downcast_ref::<rustls::Error>()
+            .and_then(NameMismatch::of)
+    })
+}
+
+/// Why a request of a client of the caller's own got no response, as Node
+/// tells it, `dialled` being the addresses it tried in Node's order
+/// ([`node_dial_order`]).
+pub fn unanswered_reason(error: &reqwest::Error, dialled: &[SocketAddr]) -> Unanswered {
+    unanswered(error, dialled)
+}
+
+/// The addresses a request to `ips` on `port` dials, in the order Node dials
+/// them.
+pub fn node_dial_order(ips: &[IpAddr], port: u16) -> Vec<SocketAddr> {
+    dial_order(ips, port)
 }
 
 /// Why a request that got no response failed, from the causes reqwest's error

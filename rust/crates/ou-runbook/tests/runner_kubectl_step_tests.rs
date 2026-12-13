@@ -308,6 +308,10 @@ async fn a_kubectl_step_reaches_the_cluster_its_credential_names_with_nothing_of
         })),
         ..kubectl(json!(["get", "pods", "-n", "web"]), 10_000)
     };
+    // A kubeconfig directory a permissive umask left open is made private.
+    let parent = dir.path().join("work").join("oneuptime-kubectl");
+    std::fs::create_dir(&parent)?;
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755))?;
     let result = runner.execute(&job).await;
     assert_eq!(
         result,
@@ -320,8 +324,13 @@ async fn a_kubectl_step_reaches_the_cluster_its_credential_names_with_nothing_of
     );
     let home = PathBuf::from(recorded(&record, "cwd")?.trim());
     let step_dir = home.parent().ok_or("kubectl ran in no step directory")?;
+    // A directory of its own (Node's "job-..."), in the Runner's kubeconfig
+    // directory.
+    assert_eq!(step_dir.parent(), Some(parent.as_path()));
     assert!(
-        step_dir.starts_with(dir.path().join("work")),
+        step_dir
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with("job-")),
         "{step_dir:?}"
     );
     let at = |name: &str| step_dir.join(name).display().to_string();
@@ -358,7 +367,11 @@ async fn a_kubectl_step_reaches_the_cluster_its_credential_names_with_nothing_of
     // The token is in no argv, and is gone from disk once the step is done.
     assert!(!recorded(&record, "argv")?.contains(&token));
     assert!(!step_dir.exists());
-    assert_eq!(std::fs::read_dir(dir.path().join("work"))?.count(), 0);
+    assert_eq!(std::fs::read_dir(&parent)?.count(), 0);
+    assert_eq!(
+        std::fs::metadata(&parent)?.permissions().mode() & 0o777,
+        0o700
+    );
     Ok(())
 }
 
@@ -605,7 +618,10 @@ async fn a_kubeconfig_that_cannot_be_written_is_said_so() -> TestResult {
     let dir = TempDir::new()?;
     let record = dir.path().join("record");
     let mut runner = in_cluster_runner(dir.path(), &record)?;
-    runner.work_dir = Some(dir.path().join("not-a-directory"));
+    // A temporary directory that is a file: no directory can be made in it.
+    let file = dir.path().join("a-file");
+    std::fs::write(&file, "")?;
+    runner.work_dir = Some(file);
     let with_credential = runner
         .execute(&kubectl(json!(["get", "pods"]), 10_000))
         .await;
@@ -626,6 +642,27 @@ async fn a_kubeconfig_that_cannot_be_written_is_said_so() -> TestResult {
                 .starts_with("Could not prepare the in-cluster kubeconfig for kubectl: ")),
         "{in_cluster:?}"
     );
+
+    // A link where the Runner's kubeconfig directory belongs: nothing is
+    // written where it leads, and kubectl never runs (Node's words).
+    let work = dir.path().join("linked");
+    let elsewhere = dir.path().join("elsewhere");
+    std::fs::create_dir(&work)?;
+    std::fs::create_dir(&elsewhere)?;
+    std::os::unix::fs::symlink(&elsewhere, work.join("oneuptime-kubectl"))?;
+    runner.work_dir = Some(work.clone());
+    let linked = runner
+        .execute(&kubectl(json!(["get", "pods"]), 10_000))
+        .await;
+    assert_eq!(
+        linked.error_message,
+        Some(format!(
+            "Could not prepare the Kubernetes credential: {}/oneuptime-kubectl exists but is not a directory (a symlink or file is in its place).",
+            work.display()
+        ))
+    );
+    assert_eq!(std::fs::read_dir(&elsewhere)?.count(), 0);
+    assert!(!record.join("argv").exists());
     Ok(())
 }
 

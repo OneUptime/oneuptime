@@ -16,6 +16,9 @@ use std::sync::LazyLock;
 use thiserror::Error;
 use uuid::Uuid;
 
+use crate::kubectl_policy::{self, js_trim, KubectlCommandTier, KubectlPolicyResult};
+use crate::kubectl_write_scope::{self, KubectlWriteScopeInput, KubectlWriteScopeRefusalCode};
+
 // ============================================================================
 // Constants
 // ============================================================================
@@ -306,8 +309,8 @@ pub enum GovernanceError {
     /// Command policy refused the command.
     #[error("command denied by policy: {0}")]
     CommandDenied(String),
-    /// Kubectl argv or posture refused the command.
-    #[error("kubectl command refused: {0}")]
+    /// The Runner refused a kubectl argv, in Node's words.
+    #[error("{0}")]
     KubectlRefused(String),
     /// Input JSON validation failed.
     #[error("invalid runbook inputs: {0:?}")]
@@ -847,9 +850,6 @@ pub struct KubectlArgvGuard;
 impl KubectlArgvGuard {
     /// Returns a refusal reason if `args` contains any forbidden kubectl flag, or `None`.
     pub fn get_refusal_reason(args: &[String]) -> Option<String> {
-        if args.is_empty() {
-            return Some("kubectl argv must not be empty".to_string());
-        }
         let verb = Self::get_certain_verb(args);
 
         for (i, token) in args.iter().enumerate() {
@@ -998,8 +998,9 @@ fn describe_file_backed_output(value: &str) -> String {
     )
 }
 
+/// Node's `normalizeLongFlagName`: JavaScript's lower case, `_` as `-`.
 fn normalize_kubectl_long_flag(name: &str) -> String {
-    name.to_ascii_lowercase().replace('_', "-")
+    name.to_lowercase().replace('_', "-")
 }
 
 fn is_negative_number_token(token: &str) -> bool {
@@ -1007,208 +1008,135 @@ fn is_negative_number_token(token: &str) -> bool {
     bytes.len() >= 2 && bytes[0] == b'-' && bytes[1].is_ascii_digit()
 }
 
+/// Node's `isFileBackedOutputFormat`.
 fn is_file_backed_output_format(value: &str) -> bool {
-    let format = value
-        .split('=')
-        .next()
-        .unwrap_or(value)
-        .to_ascii_lowercase();
+    let format = value.split('=').next().unwrap_or_default().to_lowercase();
     format.contains("file")
 }
 
-/// Runner host posture governing kubectl execution.
+/// Runner host posture governing kubectl execution (Node's
+/// `KubernetesPosture` and `KubernetesAgentMode`, from `Runner/Config.ts`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KubectlPosture {
-    /// `KUBECTL_ALLOW_WRITES` — allows write verbs (`rollout`, `scale`, `delete`, `patch`, etc.).
+    /// `ONEUPTIME_KUBECTL_ALLOW_WRITES`: whether AI-composed writes may run.
     pub allow_writes: bool,
-    /// `KUBECTL_ALLOW_NODE_OPERATIONS` — allows `cordon`, `uncordon`, `drain`, `taint`, or node writes.
+    /// `ONEUPTIME_KUBECTL_ALLOW_NODE_OPERATIONS`: whether AI-composed node
+    /// operations may run.
     pub allow_node_operations: bool,
-    /// `KUBECTL_WRITE_NAMESPACES` — when non-empty, restricts writes strictly to these namespaces.
+    /// `ONEUPTIME_KUBECTL_WRITE_NAMESPACES`: when non-empty, the only
+    /// namespaces a write may change.
     pub write_namespaces: Vec<String>,
-    /// `RUNNER_POD_NAMESPACE` — writes into the Runner's own namespace are ALWAYS forbidden.
+    /// The namespace the Runner's pod runs in, which a write never changes.
     pub runner_pod_namespace: Option<String>,
+    /// The two switches as set, for the refusal's words.
+    #[serde(default)]
+    pub allow_writes_setting: Option<String>,
+    #[serde(default)]
+    pub allow_node_operations_setting: Option<String>,
+    /// Whether this is the Kubernetes agent's in-cluster Runner.
+    #[serde(default)]
+    pub kubernetes_agent_mode: bool,
 }
 
-/// Classification tier of a kubectl command.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum KubectlCommandTier {
-    /// Strictly read-only inspection (`get`, `describe`, `logs`, `top`, `events`, `explain`, `version`).
-    Read,
-    /// Cluster write (`rollout`, `scale`, `patch`, `annotate`, `label`, `delete` pod, `set`, `apply`).
-    Write,
-    /// Cluster-scoped node operation (`cordon`, `uncordon`, `drain`, `taint`, or write on `node`/`nodes`).
-    NodeOperation,
+const KUBECTL_ALLOW_WRITES_ENV: &str = "ONEUPTIME_KUBECTL_ALLOW_WRITES";
+const KUBECTL_ALLOW_NODE_OPERATIONS_ENV: &str = "ONEUPTIME_KUBECTL_ALLOW_NODE_OPERATIONS";
+
+/// How a switch is set, for a refusal: `NAME="value"`, or that it is not.
+fn describe_switch_setting(name: &str, setting: Option<&str>) -> String {
+    match setting.filter(|value| !js_trim(value).is_empty()) {
+        Some(value) => format!("{name}=\"{value}\""),
+        None => format!("{name} is not set"),
+    }
 }
 
-/// Evaluates kubectl argv against `KubectlArgvGuard`, origin rules, and
-/// `KubectlPosture`. `uses_credential`: the command reaches its cluster
-/// through the job's credential, whose kubeconfig names no namespace, so a
-/// write without `-n` lands in "default"; otherwise it runs with the pod's
-/// own ServiceAccount, and lands in the pod's own namespace.
+/// Node's `KubectlExecutor.describeWritesRefused`.
+fn describe_writes_refused(posture: &KubectlPosture) -> String {
+    let current = describe_switch_setting(
+        KUBECTL_ALLOW_WRITES_ENV,
+        posture.allow_writes_setting.as_deref(),
+    );
+    if posture.kubernetes_agent_mode {
+        return format!("Refused by the Runner: this Runner was installed read-only ({current}; only \"true\" allows writes). Upgrade the Kubernetes agent chart — the Kubernetes AI agent replaces this Runner — with --set aiAgent.remediation.enabled=true to allow OneUptime AI to change this cluster.");
+    }
+    format!("Refused by the Runner: this Runner host does not allow AI-composed kubectl writes ({current}; when it is set, only \"true\" allows them). Set {KUBECTL_ALLOW_WRITES_ENV}=true in this Runner's environment (or remove it) and restart it to let OneUptime AI change clusters through it; the Kubernetes credential's RBAC still bounds what it can do.")
+}
+
+/// Node's `KubectlExecutor.describeNodeOperationsRefused`.
+fn describe_node_operations_refused(
+    posture: &KubectlPosture,
+    display_command: &str,
+    uncertainty: Option<&str>,
+) -> String {
+    let current = describe_switch_setting(
+        KUBECTL_ALLOW_NODE_OPERATIONS_ENV,
+        posture.allow_node_operations_setting.as_deref(),
+    );
+    let what = match uncertainty {
+        None => format!("\"{display_command}\" is a node operation (cordon, uncordon, drain, taint, or a change to a Node object)"),
+        Some(uncertainty) => format!("this Runner cannot tell for certain whether \"{display_command}\" changes a node ({uncertainty})"),
+    };
+    if posture.kubernetes_agent_mode {
+        return format!("Refused by the Runner: {what}, and this Runner was installed without node operations ({current}; only \"true\" allows them). Upgrade the Kubernetes agent chart — the Kubernetes AI agent replaces this Runner — with --set aiAgent.remediation.nodeOperations=true to let OneUptime AI change nodes; other fixes are unaffected.");
+    }
+    format!("Refused by the Runner: {what}, and this Runner host does not allow AI-composed node operations ({current}; when it is set, only \"true\" allows them). Set {KUBECTL_ALLOW_NODE_OPERATIONS_ENV}=true in this Runner's environment (or remove it) and restart it to let OneUptime AI change nodes through it; the Kubernetes credential's RBAC still bounds what it can do.")
+}
+
+/// The Runner's checks before it runs a kubectl argv, in the order and
+/// words of Node's `KubectlExecutor.execute`: its own argv guard, the
+/// kubectl policy (a Denied command never runs), an investigation's
+/// read-only rule, the host's write switch, and the write scope (the
+/// namespaces it may change, its own namespace, its node switch). On
+/// success, the policy's reading of the command. `uses_credential`: the
+/// command reaches its cluster through the job's credential, whose
+/// kubeconfig names no namespace, so a write without `-n` lands in
+/// "default"; otherwise it runs with the pod's own ServiceAccount, in the
+/// pod's own namespace.
 pub fn evaluate_kubectl_argv(
     args: &[String],
     origin: RunnerJobOrigin,
     posture: &KubectlPosture,
     uses_credential: bool,
-) -> Result<KubectlCommandTier, GovernanceError> {
+) -> Result<KubectlPolicyResult, GovernanceError> {
+    let refuse = |message: String| Err(GovernanceError::KubectlRefused(message));
     if let Some(reason) = KubectlArgvGuard::get_refusal_reason(args) {
-        return Err(GovernanceError::KubectlRefused(reason));
+        return refuse(format!("Refused by the Runner: {reason}."));
     }
-
-    let verb = KubectlArgvGuard::get_certain_verb(args).ok_or_else(|| {
-        GovernanceError::KubectlRefused(
-            "unable to determine kubectl verb unambiguously".to_string(),
-        )
-    })?;
-    let verb_lc = verb.to_ascii_lowercase();
-
-    // Refuse dangerous cluster-level deletes via CommandPolicy as well.
-    let joined = format!("kubectl {}", args.join(" "));
-    if let Some(deny) = CommandPolicy::get_deny_reason(&joined) {
-        return Err(GovernanceError::KubectlRefused(deny));
+    let policy = kubectl_policy::evaluate_args(args);
+    if policy.tier == KubectlCommandTier::Denied {
+        return refuse(format!(
+            "Refused by the Runner's kubectl policy: {}.",
+            policy.reason
+        ));
     }
-
-    // Node's KubectlPolicy: pflag keeps the LAST value of a repeated flag,
-    // so `-n web ... -n kube-system` runs in kube-system while a reader saw
-    // web first. A namespace set twice is refused outright.
-    let namespaces = kubectl_namespace_values(args);
-    if namespaces.len() > 1 {
-        let listed: Vec<String> = namespaces.iter().map(|ns| format!("\"{ns}\"")).collect();
-        return Err(GovernanceError::KubectlRefused(format!(
-            "the namespace is set more than once ({}); kubectl silently uses the last one, so set -n once",
-            listed.join(", ")
-        )));
+    if origin == RunnerJobOrigin::AiInvestigation && policy.tier != KubectlCommandTier::Read {
+        return refuse(format!(
+            "Refused by the Runner: an investigation may only run read-only kubectl, and \"{}\" is {}.",
+            policy.display_command,
+            policy.tier.as_str()
+        ));
     }
-
-    let tier = classify_kubectl_tier(&verb_lc, args)?;
-
-    // AI Investigation is strictly read-only.
-    if origin == RunnerJobOrigin::AiInvestigation && tier != KubectlCommandTier::Read {
-        return Err(GovernanceError::KubectlRefused(format!(
-            "AI investigation kubectl commands must be read-only; verb `{verb_lc}` is {tier:?}"
-        )));
+    if policy.tier != KubectlCommandTier::Read && !posture.allow_writes {
+        return refuse(describe_writes_refused(posture));
     }
-
-    match tier {
-        KubectlCommandTier::Read => Ok(tier),
-        KubectlCommandTier::NodeOperation => {
-            if !posture.allow_node_operations {
-                return Err(GovernanceError::KubectlRefused(
-                    "node operations are disabled (KUBECTL_ALLOW_NODE_OPERATIONS=false)"
-                        .to_string(),
-                ));
-            }
-            if !posture.allow_writes {
-                return Err(GovernanceError::KubectlRefused(
-                    "kubectl writes are disabled (KUBECTL_ALLOW_WRITES=false)".to_string(),
-                ));
-            }
-            Ok(tier)
+    let scope = kubectl_write_scope::get_refusal(&KubectlWriteScopeInput {
+        command: &policy,
+        write_namespaces: &posture.write_namespaces,
+        pod_namespace: posture.runner_pod_namespace.as_deref(),
+        allow_node_operations: posture.allow_node_operations,
+        uses_credential,
+    });
+    match scope {
+        Some(refusal) if refusal.code == KubectlWriteScopeRefusalCode::NodeOperations => {
+            refuse(describe_node_operations_refused(
+                posture,
+                &policy.display_command,
+                refusal.uncertainty.as_deref(),
+            ))
         }
-        KubectlCommandTier::Write => {
-            if !posture.allow_writes {
-                return Err(GovernanceError::KubectlRefused(
-                    "kubectl writes are disabled (KUBECTL_ALLOW_WRITES=false)".to_string(),
-                ));
-            }
-            // Node's KubectlWriteScope: where the write lands, judged
-            // against the namespaces this Runner may change.
-            let write_namespaces: Vec<String> = posture
-                .write_namespaces
-                .iter()
-                .map(|ns| normalize_kubectl_namespace(ns))
-                .filter(|ns| !ns.is_empty())
-                .collect();
-            let pod_namespace = posture
-                .runner_pod_namespace
-                .as_deref()
-                .map(normalize_kubectl_namespace)
-                .unwrap_or_default();
-            if let Some(reason) = crate::kubectl_write_scope::write_scope_refusal(
-                args,
-                &write_namespaces,
-                &pod_namespace,
-                uses_credential,
-            ) {
-                return Err(GovernanceError::KubectlRefused(reason));
-            }
-            Ok(tier)
-        }
+        Some(refusal) => refuse(format!("Refused by the Runner: {}", refusal.reason)),
+        None => Ok(policy),
     }
-}
-
-/// Node's `normalizeNamespace`: trimmed and lower-case.
-fn normalize_kubectl_namespace(namespace: &str) -> String {
-    namespace.trim().to_lowercase()
-}
-
-fn classify_kubectl_tier(
-    verb_lc: &str,
-    args: &[String],
-) -> Result<KubectlCommandTier, GovernanceError> {
-    match verb_lc {
-        "get" | "describe" | "logs" | "top" | "events" | "explain" | "version"
-        | "api-resources" | "api-versions" => Ok(KubectlCommandTier::Read),
-        "cordon" | "uncordon" | "drain" | "taint" => Ok(KubectlCommandTier::NodeOperation),
-        "rollout" => {
-            let sub = args
-                .iter()
-                .skip_while(|a| !a.eq_ignore_ascii_case("rollout"))
-                .nth(1)
-                .map(|s| s.to_ascii_lowercase());
-            if matches!(sub.as_deref(), Some("status" | "history")) {
-                Ok(KubectlCommandTier::Read)
-            } else {
-                Ok(KubectlCommandTier::Write)
-            }
-        }
-        "scale" | "patch" | "annotate" | "label" | "delete" | "set" | "apply" | "create"
-        | "replace" | "autoscale" | "expose" => {
-            let targets_node = args.iter().any(|a| {
-                let base = a.split('/').next().unwrap_or(a);
-                base.eq_ignore_ascii_case("node")
-                    || base.eq_ignore_ascii_case("nodes")
-                    || base.eq_ignore_ascii_case("no")
-            });
-            if targets_node {
-                Ok(KubectlCommandTier::NodeOperation)
-            } else {
-                Ok(KubectlCommandTier::Write)
-            }
-        }
-        other => Err(GovernanceError::KubectlRefused(format!(
-            "unsupported or disallowed kubectl verb `{other}`"
-        ))),
-    }
-}
-
-/// Extracts the target namespace from `-n <ns>`, `-n<ns>`, `-n=<ns>`, `--namespace <ns>`, or `--namespace=<ns>`.
-///
-/// The last one given, which is the one kubectl uses; `evaluate_kubectl_argv`
-/// refuses a namespace given twice.
-pub fn extract_kubectl_namespace(args: &[String]) -> Option<String> {
-    kubectl_namespace_values(args).pop()
-}
-
-/// Every namespace value the argv gives, in order, up to a `--` (after which
-/// kubectl reads nothing as a flag). A `-n` or `--namespace` with nothing
-/// after it gives "".
-fn kubectl_namespace_values(args: &[String]) -> Vec<String> {
-    let mut values = Vec::new();
-    let mut tokens = args.iter().take_while(|token| token.as_str() != "--");
-    while let Some(token) = tokens.next() {
-        if token == "-n" || token == "--namespace" {
-            values.push(tokens.next().cloned().unwrap_or_default());
-        } else if let Some(value) = token
-            .strip_prefix("--namespace=")
-            .or_else(|| token.strip_prefix("-n="))
-            .or_else(|| token.strip_prefix("-n"))
-        {
-            values.push(value.to_string());
-        }
-    }
-    values
 }
 
 // ============================================================================

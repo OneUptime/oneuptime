@@ -11,7 +11,8 @@ use http_body_util::BodyExt as _;
 use ou_runbook::{
     build_router, AiCommandQuotaKind, InMemoryRunbookQueue, RegisteredRunner,
     RunbookExecutionEngine, RunbookServerState, RunbookStepType, RunnerCapabilitySet,
-    RunnerConnectionStatus, RunnerJobOrigin,
+    RunnerConnectionStatus, RunnerJobOrigin, RunnerJobStatus, KUBECTL_SCRIPT_NEEDS_NEWER_RUNNER,
+    SSH_HOST_KEY_NEEDS_NEWER_RUNNER,
 };
 use serde_json::{json, Value};
 use std::error::Error;
@@ -109,6 +110,42 @@ impl Ingress {
             Utc::now(),
         )?;
         Ok(job.job_id)
+    }
+
+    /// A job of `origin` and `step_type` for `runner`, with `payload`.
+    fn job_with(
+        &self,
+        runner: Uuid,
+        origin: RunnerJobOrigin,
+        step_type: RunbookStepType,
+        payload: Value,
+    ) -> Result<Uuid, Box<dyn Error>> {
+        let job = self.engine.enqueue_ai_job(
+            self.project_id,
+            origin,
+            step_type,
+            AiCommandQuotaKind::AiRemediation,
+            "s1".to_string(),
+            String::new(),
+            payload,
+            Some(runner),
+            None,
+            None,
+            None,
+            None,
+            30_000,
+            Utc::now(),
+        )?;
+        Ok(job.job_id)
+    }
+
+    /// Why job `id` failed, once it has.
+    fn failure(&self, id: Uuid) -> Option<String> {
+        self.engine
+            .get_job(id)
+            .filter(|job| job.status == RunnerJobStatus::Failed)
+            .and_then(|job| job.result)
+            .and_then(|result| result.error_message)
     }
 
     /// What `/runner-ingest/claim-next-job` answers Runner `id` asking with `body`.
@@ -487,5 +524,177 @@ async fn a_heartbeat_tells_a_runner_what_node_tells_it() -> TestResult {
     assert_eq!((status, body), (StatusCode::OK, global_answer));
     let (status, body) = heartbeat(project, "rk").await?;
     assert_eq!((status, body), (StatusCode::OK, project_answer));
+    Ok(())
+}
+
+/// An SSH step that names the machine's host keys (its Host key field) is
+/// never handed to a Runner that does not say it checks them: Node's
+/// `RunnerIngress` fails it, saying to update the Runner, as an older one
+/// would sign in without checking. One that names none, a step OneUptime AI
+/// composed, or one with a runbook credential is not gated.
+#[tokio::test]
+async fn a_pinned_ssh_step_is_handed_only_to_a_runner_that_checks_host_keys() -> TestResult {
+    let ingress = Ingress::new();
+    let old = ingress.runner("old-runner-key", false, caps(true, false, true));
+    let new = ingress.runner("new-runner-key", false, caps(true, false, true));
+    let old_features = json!({ "features": ["kubectl-script", "mcp-proxy"] });
+    let new_features = json!({ "features": ["kubectl-script", "ssh-host-key", "mcp-proxy"] });
+    let pinned = |host_key: Value| {
+        json!({
+            "host": "db.internal",
+            "username": "ops",
+            "signIn": "{{global.variables.DB_KEY}}",
+            "script": "uptime",
+            "hostKey": host_key,
+        })
+    };
+    let fingerprint = json!("SHA256:nThbg6kXUpJWGl7E1IGOCspRomTxdCARLviKw6E5SY8");
+
+    // An older Runner: the step is failed with Node's words, not handed.
+    let job = ingress.job_with(
+        old,
+        RunnerJobOrigin::Runbook,
+        RunbookStepType::Ssh,
+        pinned(fingerprint.clone()),
+    )?;
+    let (status, body) = ingress
+        .claim(old, "old-runner-key", old_features.clone())
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!({ "job": null }));
+    assert_eq!(
+        ingress.failure(job).as_deref(),
+        Some(SSH_HOST_KEY_NEEDS_NEWER_RUNNER)
+    );
+    assert_eq!(
+        SSH_HOST_KEY_NEEDS_NEWER_RUNNER,
+        "This SSH step checks the machine's host key, and this Runner is too old to check one, so it was not run. Update the Runner to your server's version (pull its image again and restart it), then run the runbook again."
+    );
+
+    // A Runner that checks host keys is handed the same step.
+    let job = ingress.job_with(
+        new,
+        RunnerJobOrigin::Runbook,
+        RunbookStepType::Ssh,
+        pinned(fingerprint.clone()),
+    )?;
+    let (_, body) = ingress
+        .claim(new, "new-runner-key", new_features.clone())
+        .await?;
+    assert_eq!(body["job"]["jobId"], json!(job.to_string()));
+    assert_eq!(body["job"]["payload"]["hostKey"], fingerprint);
+
+    // What Node's `hasSshHostKeys(String(hostKey || ""))` reads as pinning
+    // keys, and what it does not.
+    for (host_key, gated) in [
+        (json!("\u{85}"), true),
+        (json!(5), true),
+        (json!(true), true),
+        (json!({ "a": 1 }), true),
+        (json!(["", null]), true),
+        (json!("  \n"), false),
+        (json!("\u{feff}"), false),
+        (json!(0), false),
+        (json!(false), false),
+        (json!([]), false),
+        (json!([null]), false),
+        (Value::Null, false),
+    ] {
+        let job = ingress.job_with(
+            old,
+            RunnerJobOrigin::Runbook,
+            RunbookStepType::Ssh,
+            pinned(host_key.clone()),
+        )?;
+        let (_, body) = ingress
+            .claim(old, "old-runner-key", old_features.clone())
+            .await?;
+        if gated {
+            assert_eq!(body, json!({ "job": null }), "{host_key}");
+            assert_eq!(
+                ingress.failure(job).as_deref(),
+                Some(SSH_HOST_KEY_NEEDS_NEWER_RUNNER),
+                "{host_key}"
+            );
+        } else {
+            assert_eq!(body["job"]["jobId"], json!(job.to_string()), "{host_key}");
+        }
+    }
+
+    // Not a runbook's step that takes variables: not gated.
+    let mut with_credential = pinned(fingerprint.clone());
+    with_credential["credentialId"] = json!("4c7f0a52-0000-4000-8000-000000000000");
+    for (origin, payload) in [
+        (RunnerJobOrigin::AiRemediation, pinned(fingerprint.clone())),
+        (RunnerJobOrigin::Runbook, with_credential),
+    ] {
+        let job = ingress.job_with(old, origin, RunbookStepType::Ssh, payload)?;
+        let (_, body) = ingress
+            .claim(old, "old-runner-key", old_features.clone())
+            .await?;
+        assert_eq!(body["job"]["jobId"], json!(job.to_string()), "{origin:?}");
+    }
+    // A credential id that is not text is no runbook credential to Node's
+    // `jobUsesRunbookVariables`: gated.
+    let mut numbered = pinned(fingerprint);
+    numbered["credentialId"] = json!(5);
+    let job = ingress.job_with(
+        old,
+        RunnerJobOrigin::Runbook,
+        RunbookStepType::Ssh,
+        numbered,
+    )?;
+    let (_, body) = ingress.claim(old, "old-runner-key", old_features).await?;
+    assert_eq!(body, json!({ "job": null }));
+    assert_eq!(
+        ingress.failure(job).as_deref(),
+        Some(SSH_HOST_KEY_NEEDS_NEWER_RUNNER)
+    );
+    Ok(())
+}
+
+/// A kubectl step that runs a script (`Kubernetes`) is failed on a Runner
+/// that does not say it runs one, in Node's words; the Kubernetes agent's
+/// in-cluster kubectl (`Kubectl`) is not gated.
+#[tokio::test]
+async fn a_kubectl_script_step_is_handed_only_to_a_runner_that_runs_one() -> TestResult {
+    let ingress = Ingress::new();
+    let runner = ingress.runner("old-runner-key", false, caps(true, false, true));
+    let job = ingress.job_with(
+        runner,
+        RunnerJobOrigin::Runbook,
+        RunbookStepType::Kubernetes,
+        json!({ "script": "kubectl get pods", "kubeconfig": "{{global.variables.KUBECONFIG}}" }),
+    )?;
+    let (_, body) = ingress
+        .claim(
+            runner,
+            "old-runner-key",
+            json!({ "features": ["ssh-host-key"] }),
+        )
+        .await?;
+    assert_eq!(body, json!({ "job": null }));
+    assert_eq!(
+        ingress.failure(job).as_deref(),
+        Some(KUBECTL_SCRIPT_NEEDS_NEWER_RUNNER)
+    );
+    assert_eq!(
+        KUBECTL_SCRIPT_NEEDS_NEWER_RUNNER,
+        "This kubectl step runs a script, and this Runner is too old to run one, so it was not run. Update the Runner to your server's version (pull its image again and restart it), then run the runbook again."
+    );
+    let job = ingress.job_with(
+        runner,
+        RunnerJobOrigin::Runbook,
+        RunbookStepType::Kubernetes,
+        json!({ "script": "kubectl get pods" }),
+    )?;
+    let (_, body) = ingress
+        .claim(
+            runner,
+            "old-runner-key",
+            json!({ "features": ["kubectl-script"] }),
+        )
+        .await?;
+    assert_eq!(body["job"]["jobId"], json!(job.to_string()));
     Ok(())
 }

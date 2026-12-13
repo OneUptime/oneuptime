@@ -10,7 +10,6 @@ use axum::{
 use chrono::{Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt as _;
 use ou_config::EnvSource;
-use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_runbook::{
     build_metrics_router, build_router, is_retryable_ingest_status, resolve_effective_capabilities,
     result_submit_backoff, run_claimed_job_lifecycle, truncate_bytes, ClaimedRunnerJob,
@@ -33,12 +32,21 @@ use tokio::sync::watch;
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
+/// A port nothing listens on now, for a Runner's own server (`PORT`): Node's
+/// Runner reads `PORT=0` as no port and keeps its default, 3875.
+fn free_port() -> Result<String, Box<dyn std::error::Error>> {
+    Ok(std::net::TcpListener::bind("0.0.0.0:0")?
+        .local_addr()?
+        .port()
+        .to_string())
+}
+
 #[test]
 fn runner_config_parsing_and_narrow_only_capability_intersection(
 ) -> Result<(), Box<dyn std::error::Error>> {
     // Defaults
     let def = RunnerConfig::from_env(&EnvSource::new())?;
-    assert_eq!(def.oneuptime_url, "http://localhost");
+    assert_eq!(def.oneuptime_url, "");
     assert_eq!(def.concurrency, 1);
     assert_eq!(def.metrics_port, 3875);
     assert_eq!(def.poll_interval_ms, 5_000);
@@ -46,7 +54,7 @@ fn runner_config_parsing_and_narrow_only_capability_intersection(
     assert_eq!(def.job_heartbeat_interval_ms, 10_000);
     assert!(def.mcp_stdio_allowlist.is_empty()); // fail-closed empty default!
     assert_eq!(def.sandbox_mode, SandboxRuntimeMode::Host);
-    assert!(def.takes_code_fixes());
+    assert!(!def.takes_code_fixes());
     assert!(def.validate_for_run().is_err());
 
     // Full overrides
@@ -95,14 +103,10 @@ fn runner_config_parsing_and_narrow_only_capability_intersection(
     assert_eq!(rid.to_string(), "22222222-2222-2222-2222-222222222222");
     assert_eq!(rkey, "secret-runner-key");
 
-    // Invalid URL & invalid sandbox mode rejected
+    // Invalid URL rejected
     let mut bad_env = EnvSource::new();
     bad_env.set("ONEUPTIME_URL", "not a url");
     assert!(RunnerConfig::from_env(&bad_env).is_err());
-
-    let mut bad_sb = EnvSource::new();
-    bad_sb.set("ONEUPTIME_RUNNER_SANDBOX_MODE", "unknown");
-    assert!(RunnerConfig::from_env(&bad_sb).is_err());
 
     // Narrow-only capability intersection: local true can NEVER widen server false!
     let server_restricted = RunnerCapabilitySet {
@@ -201,6 +205,7 @@ async fn step_executors_bash_js_kubectl_and_mcp_proxy() -> Result<(), Box<dyn st
         allow_node_operations: false,
         write_namespaces: vec!["payments".to_string()],
         runner_pod_namespace: Some("oneuptime-agent".to_string()),
+        ..KubectlPosture::default()
     };
 
     let mut base_env = BTreeMap::new();
@@ -390,33 +395,23 @@ async fn step_executors_bash_js_kubectl_and_mcp_proxy() -> Result<(), Box<dyn st
         .unwrap_or("")
         .contains("template file"));
 
-    // 5. McpProxy: fail-closed stdio allowlist, refused on k8s-agent Runners, SSRF guard on HTTP
+    // 5. McpProxy: Node's framing (runner_mcp_proxy_tests), refused on the
+    // Kubernetes agent's Runner before anything runs.
     let mcp_stdio_job = ClaimedRunnerJob {
         origin: RunnerJobOrigin::Runbook,
         step_type: RunbookStepType::McpProxy,
-        credential: Some(json!({
-            "transport": "stdio",
-            "endpoint": "my-mcp-bin",
-        })),
+        payload: json!({
+            "version": 1, "requestId": "r", "serverId": "s", "transportMode": "Stdio",
+            "operation": "Ping", "timeoutMs": 5000, "maxResponseBytes": 4096,
+            "stdio": {"command": "my-mcp-bin"},
+        }),
         ..bash_job.clone()
     };
-    // Empty allowlist -> refused!
-    assert!(!exec.execute(&mcp_stdio_job).await.success);
-
-    // An allowlisted stdio server is not run by this Runner, and it says so
-    // rather than report a call it never made.
-    exec.config.mcp_stdio_allowlist = vec!["my-mcp-bin".to_string()];
-    let stdio = exec.execute(&mcp_stdio_job).await;
+    let disabled = exec.execute(&mcp_stdio_job).await;
     assert_eq!(
-        (stdio.success, stdio.output.as_str(), stdio.exit_code),
-        (false, "", None)
+        disabled.error_message.as_deref(),
+        Some("Stdio MCP execution is disabled on this Runner. Set ONEUPTIME_RUNNER_MCP_STDIO_ALLOWLIST to allowlist approved executables.")
     );
-    assert_eq!(
-        stdio.error_message.as_deref(),
-        Some("This Runner does not run stdio MCP servers yet, so the call was not made. Reach the MCP server over HTTP, or use a Runner that runs stdio servers.")
-    );
-
-    // The Kubernetes agent's Runner refuses it before anything runs.
     let mut k8s_cfg = cfg.clone();
     k8s_cfg.is_kubernetes_agent_mode = true;
     k8s_cfg.mcp_stdio_allowlist = vec!["my-mcp-bin".to_string()];
@@ -430,16 +425,6 @@ async fn step_executors_bash_js_kubectl_and_mcp_proxy() -> Result<(), Box<dyn st
                 .starts_with("This Runner is the Kubernetes agent's in-cluster Runner")),
         "{k8s_refused:?}"
     );
-
-    // HTTP MCP proxy refuses metadata IP via SsrfPolicy
-    let mcp_ssrf = ClaimedRunnerJob {
-        credential: Some(json!({
-            "transport": "http",
-            "endpoint": "http://169.254.169.254/mcp",
-        })),
-        ..mcp_stdio_job.clone()
-    };
-    assert!(!exec.execute(&mcp_ssrf).await.success);
     Ok(())
 }
 
@@ -682,7 +667,7 @@ async fn live_runner_ingest_client_backoff_lease_renewal_and_metrics_server(
     env.set("ONEUPTIME_RUNNER_POLL_INTERVAL_MS", "100");
     env.set("ONEUPTIME_RUNNER_HEARTBEAT_INTERVAL_MS", "1000");
     env.set("ONEUPTIME_RUNNER_JOB_HEARTBEAT_INTERVAL_MS", "500");
-    env.set("PORT", "0");
+    env.set("PORT", free_port()?);
 
     let cfg = RunnerConfig::from_env(&env)?;
     let runtime = RunnerRuntime::from_config(cfg.clone())?;
@@ -815,17 +800,8 @@ async fn live_runner_ingest_client_backoff_lease_renewal_and_metrics_server(
 #[tokio::test]
 async fn runner_runtime_edge_paths_mid_run_stop_http_mcp_and_metrics_cache(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    // Step executor edge paths: Bash fail + timeout, JS empty,
-    // HTTP McpProxy success + 500 + bad URL
+    // Step executor edge paths: Bash fail + timeout, JS empty
     let mcp_app = Router::new()
-        .route(
-            "/mcp-ok",
-            post(|| async { (StatusCode::OK, Json(json!({"result": "ok"}))) }),
-        )
-        .route(
-            "/mcp-err",
-            post(|| async { (StatusCode::BAD_GATEWAY, "bad") }),
-        )
         .route(
             "/api/ai-agent-task/get-pending-task-count",
             post(|| async { (StatusCode::OK, Json(json!({"count": "12"}))) }),
@@ -862,11 +838,7 @@ async fn runner_runtime_edge_paths_mid_run_stop_http_mcp_and_metrics_cache(
     });
 
     let cfg = RunnerConfig::from_env(&EnvSource::new())?;
-    let mut exec = RunnerStepExecutor::new(cfg.clone(), "rk-edge");
-    exec.mcp_ssrf_policy = SsrfPolicy {
-        allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
-        ..SsrfPolicy::default()
-    };
+    let exec = RunnerStepExecutor::new(cfg.clone(), "rk-edge");
 
     let base_job = ClaimedRunnerJob {
         job_id: Uuid::new_v4(),
@@ -908,55 +880,6 @@ async fn runner_runtime_edge_paths_mid_run_stop_http_mcp_and_metrics_cache(
         !exec
             .execute(&ClaimedRunnerJob {
                 step_type: RunbookStepType::Manual,
-                ..base_job.clone()
-            })
-            .await
-            .success
-    );
-
-    // McpProxy HTTP success, HTTP 502 error, missing endpoint, invalid URL
-    let mcp_ok = exec
-        .execute(&ClaimedRunnerJob {
-            step_type: RunbookStepType::McpProxy,
-            credential: Some(json!({
-                "transport": "http",
-                "endpoint": format!("http://127.0.0.1:{mcp_port}/mcp-ok"),
-                "headers": { "x-mcp-auth": "tok" },
-            })),
-            ..base_job.clone()
-        })
-        .await;
-    assert!(mcp_ok.success, "{mcp_ok:?}");
-
-    assert!(
-        !exec
-            .execute(&ClaimedRunnerJob {
-                step_type: RunbookStepType::McpProxy,
-                credential: Some(json!({
-                    "transport": "http",
-                    "endpoint": format!("http://127.0.0.1:{mcp_port}/mcp-err"),
-                })),
-                ..base_job.clone()
-            })
-            .await
-            .success
-    );
-    assert!(
-        !exec
-            .execute(&ClaimedRunnerJob {
-                step_type: RunbookStepType::McpProxy,
-                credential: None,
-                payload: json!({}),
-                ..base_job.clone()
-            })
-            .await
-            .success
-    );
-    assert!(
-        !exec
-            .execute(&ClaimedRunnerJob {
-                step_type: RunbookStepType::McpProxy,
-                credential: Some(json!({ "transport": "http", "endpoint": "not-a-url" })),
                 ..base_job.clone()
             })
             .await
@@ -1101,7 +1024,7 @@ async fn a_runner_stopped_during_a_heartbeat_claims_nothing_after_the_stop(
     env.set("ONEUPTIME_RUNNER_ID", Uuid::new_v4().to_string());
     env.set("ONEUPTIME_RUNNER_KEY", "stopped-runner-key");
     env.set("ONEUPTIME_RUNNER_POLL_INTERVAL_MS", "10");
-    env.set("PORT", "0");
+    env.set("PORT", free_port()?);
     let cfg = RunnerConfig::from_env(&env)?;
     // Unbiased, the stop lost to the due poll once in two runs.
     const RUNS: usize = 20;
