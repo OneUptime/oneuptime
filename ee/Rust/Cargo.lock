@@ -1443,6 +1443,45 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
+name = "ou-auth"
+version = "18.7.0"
+dependencies = [
+ "async-trait",
+ "aws-lc-rs",
+ "axum",
+ "base64 0.22.1",
+ "bytes",
+ "chrono",
+ "data-encoding",
+ "flate2",
+ "hex",
+ "hmac",
+ "http",
+ "ou-cache",
+ "ou-config",
+ "ou-crypto",
+ "ou-http-kit",
+ "ou-security",
+ "ou-wire",
+ "parking_lot",
+ "percent-encoding",
+ "quick-xml",
+ "rand 0.8.8",
+ "reqwest",
+ "scrypt",
+ "serde",
+ "serde_json",
+ "sha1",
+ "sha2",
+ "subtle",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "ou-base-api"
 version = "18.7.0"
 dependencies = [
@@ -1545,6 +1584,7 @@ dependencies = [
  "hmac",
  "http",
  "http-body-util",
+ "ou-auth",
  "ou-base-api",
  "ou-cache",
  "ou-config",
@@ -1781,6 +1821,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "quick-xml"
+version = "0.37.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "331e97a1af0bf59823e6eadffe373d7b27f485be8748f71471c662c1f269b7fb"
+dependencies = [
+ "memchr",
 ]
 
 [[package]]

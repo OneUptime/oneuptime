@@ -12,9 +12,9 @@ use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Extension, Json, Router};
-use base64::engine::general_purpose::URL_SAFE_NO_PAD as BASE64_URL;
-use base64::Engine as _;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Utc};
+use ou_auth::crypto_tokens::{DecodeOptions, JsonWebToken, TokenSigningKey};
+use ou_auth::AuthError;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{DatabaseRequestType, DbError, RbacEngine};
 use parking_lot::RwLock;
@@ -30,8 +30,20 @@ use uuid::Uuid;
 /// Hard length limit for SCIM `filter` query parameters (bytes).
 pub const MAX_SCIM_FILTER_LENGTH: usize = 4096;
 
-/// OAuth 2.0 SCIM access token TTL (`3600` seconds = 1 hour).
+/// How long a SCIM access token lasts (`SCIM_ACCESS_TOKEN_EXPIRES_IN_SECONDS`):
+/// an hour, as Microsoft Entra ID requires one to live 60 minutes to 6 hours.
 pub const SCIM_OAUTH_TOKEN_TTL_SECS: i64 = 3600;
+
+/// What a SCIM access token says it is for (`SCIM_ACCESS_TOKEN_PURPOSE`), so it
+/// is never any other kind of token, and nothing else is ever one.
+pub const SCIM_ACCESS_TOKEN_PURPOSE: &str = "scim-access-token";
+
+/// How long a client secret works (`SCIM_CLIENT_SECRET_LIFETIME_IN_DAYS`):
+/// Microsoft Entra ID requires one to expire after one to three years.
+pub const SCIM_CLIENT_SECRET_LIFETIME_DAYS: i64 = 365;
+
+/// No token OneUptime signs is anywhere near this long (`MAX_TOKEN_LENGTH`).
+const MAX_ACCESS_TOKEN_LENGTH: usize = 4096;
 
 /// RFC 7644 SCIM error schema URN.
 pub const SCIM_ERROR_SCHEMA: &str = "urn:ietf:params:scim:api:messages:2.0:Error";
@@ -484,7 +496,8 @@ pub fn should_be_in_unassigned_team(real_group_ids: &BTreeSet<String>) -> bool {
 /// Stored SCIM connection credentials with dual-secret rotation support (Entra ID zero-downtime).
 #[derive(Debug, Clone)]
 pub struct ScimConnectionConfig {
-    /// SCIM connection UUID.
+    /// SCIM connection UUID, which is also its OAuth 2.0 client ID, as in Node
+    /// (`SCIMOAuthToken.ts`, `findClient`).
     pub id: Uuid,
     /// Owning project ID. A status page's connection names its status page's
     /// project, as Node's `StatusPageSCIM.projectId` does: only that project's
@@ -494,12 +507,16 @@ pub struct ScimConnectionConfig {
     pub below_plan: bool,
     /// Hashed legacy bearer token (`SHA-256 hex`).
     pub bearer_token_hash: Option<String>,
-    /// OAuth 2.0 client ID.
-    pub oauth_client_id: Option<String>,
-    /// Current hashed OAuth client secret (`SHA-256 hex`).
+    /// Current hashed OAuth client secret (`SHA-256 hex`, `oauthClientSecretHash`).
     pub oauth_client_secret_hash: Option<String>,
+    /// When the current client secret stops working (`oauthClientSecretExpiresAt`).
+    /// A secret without one never works, as in Node.
+    pub oauth_client_secret_expires_at: Option<DateTime<Utc>>,
     /// Previous hashed OAuth client secret kept during rotation window (`DELETE .../previous` revokes immediately).
     pub oauth_previous_client_secret_hash: Option<String>,
+    /// When the previous client secret stops working
+    /// (`oauthPreviousClientSecretExpiresAt`).
+    pub oauth_previous_client_secret_expires_at: Option<DateTime<Utc>>,
 }
 
 impl ScimConnectionConfig {
@@ -523,112 +540,202 @@ impl ScimConnectionConfig {
         bool::from(candidate.as_bytes().ct_eq(stored_hash.as_bytes()))
     }
 
-    /// Verifies an OAuth client secret against current OR previous secret hash, returning the
-    /// matched secret fingerprint (bound into issued 1h access tokens for instant revocation).
-    pub fn verify_oauth_client_secret(&self, presented: &str) -> Option<String> {
-        let candidate = Self::hash_secret(presented);
-        if let Some(ref curr) = self.oauth_client_secret_hash {
-            if bool::from(candidate.as_bytes().ct_eq(curr.as_bytes())) {
-                return Some(curr[..16].to_string());
-            }
-        }
-        if let Some(ref prev) = self.oauth_previous_client_secret_hash {
-            if bool::from(candidate.as_bytes().ct_eq(prev.as_bytes())) {
-                return Some(prev[..16].to_string());
-            }
-        }
-        None
+    /// The hashes of the connection's client secrets that have not expired at
+    /// `now`, current first (`getLiveSecretHashes`).
+    fn live_secret_hashes(&self, now: DateTime<Utc>) -> Vec<&str> {
+        [
+            (
+                &self.oauth_client_secret_hash,
+                self.oauth_client_secret_expires_at,
+            ),
+            (
+                &self.oauth_previous_client_secret_hash,
+                self.oauth_previous_client_secret_expires_at,
+            ),
+        ]
+        .into_iter()
+        .filter(|(_, expires_at)| expires_at.is_some_and(|at| at > now))
+        .filter_map(|(hash, _)| hash.as_deref())
+        .collect()
     }
 
-    /// Rotates current OAuth secret -> previous and stores new secret hash.
-    pub fn rotate_oauth_secret(&mut self, new_plain_secret: &str) {
-        self.oauth_previous_client_secret_hash = self.oauth_client_secret_hash.take();
+    /// The current client secret's hash and expiry, while it has not expired.
+    fn live_current_secret(&self, now: DateTime<Utc>) -> Option<(String, DateTime<Utc>)> {
+        let hash = self.oauth_client_secret_hash.clone()?;
+        let expires_at = self.oauth_client_secret_expires_at.filter(|at| *at > now)?;
+        Some((hash, expires_at))
+    }
+
+    /// The hash of the connection's client secret `presented` is, when it is
+    /// one of its secrets and has not expired at `now` - or `None`
+    /// (`matchScimClientSecret`). An expired secret gets no access token, and
+    /// neither does a deleted or an empty one.
+    pub fn match_oauth_client_secret(&self, presented: &str, now: DateTime<Utc>) -> Option<String> {
+        if presented.is_empty() {
+            return None;
+        }
+        let candidate = Self::hash_secret(presented);
+        self.live_secret_hashes(now)
+            .into_iter()
+            .find(|live| bool::from(candidate.as_bytes().ct_eq(live.as_bytes())))
+            .map(str::to_string)
+    }
+
+    /// Whether an access token's secret `fingerprint` is still one of the
+    /// connection's live secrets at `now`, current or previous
+    /// (`isLiveScimClientSecretFingerprint`): deleted, expired, or pushed out
+    /// by two newer secrets, a secret ends the tokens it gave.
+    pub fn is_live_secret_fingerprint(&self, fingerprint: &str, now: DateTime<Utc>) -> bool {
+        self.live_secret_hashes(now).into_iter().any(|hash| {
+            bool::from(
+                scim_client_secret_fingerprint(hash)
+                    .as_bytes()
+                    .ct_eq(fingerprint.as_bytes()),
+            )
+        })
+    }
+
+    /// Makes `new_plain_secret` the current client secret at `now`, for
+    /// `SCIM_CLIENT_SECRET_LIFETIME_DAYS` (`SCIMOAuthClientSecret.ts`). The
+    /// current secret, while it still works, stays on as the previous one until
+    /// it expires or is deleted, so the identity provider can be moved to the
+    /// new one without a gap; an expired one is dropped.
+    pub fn rotate_oauth_secret(&mut self, new_plain_secret: &str, now: DateTime<Utc>) {
+        let previous = self.live_current_secret(now);
+        self.oauth_previous_client_secret_hash = previous.as_ref().map(|(hash, _)| hash.clone());
+        self.oauth_previous_client_secret_expires_at = previous.map(|(_, at)| at);
         self.oauth_client_secret_hash = Some(Self::hash_secret(new_plain_secret));
+        self.oauth_client_secret_expires_at =
+            Some(now + Duration::days(SCIM_CLIENT_SECRET_LIFETIME_DAYS));
     }
 
     /// Immediately revokes the previous OAuth secret (invalidating tokens bound to its fingerprint).
     pub fn clear_previous_oauth_secret(&mut self) {
         self.oauth_previous_client_secret_hash = None;
-    }
-
-    /// Returns `true` iff `fingerprint` still matches either live current or previous secret hash.
-    pub fn is_fingerprint_live(&self, fingerprint: &str) -> bool {
-        let matches_curr = self.oauth_client_secret_hash.as_deref().is_some_and(|h| {
-            h.len() >= 16 && bool::from(h.as_bytes()[..16].ct_eq(fingerprint.as_bytes()))
-        });
-        let matches_prev = self
-            .oauth_previous_client_secret_hash
-            .as_deref()
-            .is_some_and(|h| {
-                h.len() >= 16 && bool::from(h.as_bytes()[..16].ct_eq(fingerprint.as_bytes()))
-            });
-        matches_curr || matches_prev
+        self.oauth_previous_client_secret_expires_at = None;
     }
 }
 
-/// The key SCIM access tokens are signed and checked with: HMAC-SHA256, which
-/// takes a key of any length.
-fn access_token_key(signing_key: &[u8]) -> aws_lc_rs::hmac::Key {
-    aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA256, signing_key)
+/// Which kind of connection a SCIM access token was issued to
+/// (`ScimConnectionType`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScimConnectionType {
+    /// A project's connection (`ProjectSCIM`), served under `/scim/v2`.
+    Project,
+    /// A status page's connection (`StatusPageSCIM`), served under
+    /// `/status-page-scim/v2`.
+    StatusPage,
 }
 
-/// Issues a 1-hour HMAC-SHA256 signed OAuth access token bound to `scim_id` and live secret `fingerprint`.
-pub fn issue_scim_oauth_access_token(
-    signing_key: &[u8],
-    scim_id: Uuid,
-    fingerprint: &str,
-    now_unix: i64,
-) -> String {
-    let payload = serde_json::json!({
-        "sub": scim_id.to_string(),
-        "fp": fingerprint,
-        "exp": now_unix + SCIM_OAUTH_TOKEN_TTL_SECS
-    });
-    let payload_b64 = BASE64_URL.encode(payload.to_string());
-    let signature = aws_lc_rs::hmac::sign(&access_token_key(signing_key), payload_b64.as_bytes());
-    format!(
-        "ou_scim.{payload_b64}.{}",
-        BASE64_URL.encode(signature.as_ref())
-    )
+impl ScimConnectionType {
+    /// The token's `scimConnectionType` claim.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Project => "project",
+            Self::StatusPage => "status-page",
+        }
+    }
+
+    /// The type a `scimConnectionType` claim names, when it names one.
+    fn of_claim(claim: &serde_json::Value) -> Option<Self> {
+        [Self::Project, Self::StatusPage]
+            .into_iter()
+            .find(|connection_type| *claim == connection_type.as_str())
+    }
 }
 
-/// The secret fingerprint of an access token `signing_key` signed for
-/// connection `scim_id` that has not expired, or `None` when `token` is no such
-/// token (Node's `readScimAccessToken`).
-fn read_scim_access_token(
-    signing_key: &[u8],
+/// What a SCIM access token says (`ScimAccessTokenClaims`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScimAccessTokenClaims {
+    /// The kind of connection it was issued to.
+    pub connection_type: ScimConnectionType,
+    /// `scim_client_secret_fingerprint` of the secret it was issued with.
+    pub secret_fingerprint: String,
+}
+
+/// What an access token says of the secret it was issued with
+/// (`getScimClientSecretFingerprint`): a digest of the secret's hash, so a
+/// token, which travels with every SCIM request, carries nothing the hash
+/// could be read from.
+pub fn scim_client_secret_fingerprint(secret_hash: &str) -> String {
+    hex::encode(Sha256::digest(format!("scim-access-token:{secret_hash}")))
+}
+
+/// An access token for the connection `connection_id` of `connection_type`,
+/// issued at `now` with the secret whose hash is `secret_hash`
+/// (`signScimAccessToken`). It is signed as every other token OneUptime signs
+/// is (`JsonWebToken::sign_json_payload`, with the installation's
+/// `TokenSigningKey`), lasts an hour, and names its purpose, its connection,
+/// lowercased, the connection's type and the secret's fingerprint, so a token
+/// Node issued works here and one issued here works in Node.
+pub fn sign_scim_access_token(
+    key: &TokenSigningKey,
+    connection_id: &str,
+    connection_type: ScimConnectionType,
+    secret_hash: &str,
+    now: DateTime<Utc>,
+) -> Result<String, AuthError> {
+    let claims = serde_json::Map::from_iter([
+        ("purpose".to_string(), SCIM_ACCESS_TOKEN_PURPOSE.into()),
+        (
+            "scimConnectionId".to_string(),
+            connection_id.to_lowercase().into(),
+        ),
+        (
+            "scimConnectionType".to_string(),
+            connection_type.as_str().into(),
+        ),
+        (
+            "secret".to_string(),
+            scim_client_secret_fingerprint(secret_hash).into(),
+        ),
+    ]);
+    JsonWebToken::sign_json_payload(key, claims, SCIM_OAUTH_TOKEN_TTL_SECS, Some(now))
+}
+
+/// What `token` says, when OneUptime signed it as a SCIM access token for the
+/// connection `connection_id` and it has not expired at `now` - or `None`
+/// (`readScimAccessToken`). A token longer than any OneUptime signs or not
+/// in three parts, one that does not verify, one for another purpose, for
+/// another connection or for a type of connection there is not, and one whose
+/// secret is not text are none.
+pub fn read_scim_access_token(
+    key: &TokenSigningKey,
     token: &str,
-    scim_id: Uuid,
-    now_unix: i64,
-) -> Option<String> {
-    let (payload_b64, sig_b64) = token.strip_prefix("ou_scim.")?.split_once('.')?;
-    let signature = BASE64_URL.decode(sig_b64).ok()?;
-    // Compares the signatures in constant time.
-    aws_lc_rs::hmac::verify(
-        &access_token_key(signing_key),
-        payload_b64.as_bytes(),
-        &signature,
-    )
-    .ok()?;
-    let claims: serde_json::Value =
-        serde_json::from_slice(&BASE64_URL.decode(payload_b64).ok()?).ok()?;
-    let for_connection = claims["sub"].as_str() == Some(scim_id.to_string().as_str());
-    let unexpired = claims["exp"].as_i64().is_some_and(|exp| now_unix < exp);
-    let fingerprint = claims["fp"]
-        .as_str()
-        .filter(|_| for_connection && unexpired)?;
-    Some(fingerprint.to_string())
+    connection_id: &str,
+    now: DateTime<Utc>,
+) -> Option<ScimAccessTokenClaims> {
+    // `isSignedTokenShaped`. Every token that verifies is ASCII, so its bytes
+    // count as Node counts its length.
+    if token.len() > MAX_ACCESS_TOKEN_LENGTH || token.split('.').count() != 3 {
+        return None;
+    }
+    let options = DecodeOptions {
+        accept_expired: false,
+        now: Some(now),
+    };
+    let claims =
+        serde_json::Value::Object(JsonWebToken::decode_json_payload(key, token, options).ok()?);
+    let connection_type = ScimConnectionType::of_claim(&claims["scimConnectionType"])?;
+    let secret_fingerprint = claims["secret"].as_str()?.to_string();
+    (claims["purpose"] == SCIM_ACCESS_TOKEN_PURPOSE
+        && claims["scimConnectionId"] == connection_id.to_lowercase().as_str())
+    .then_some(ScimAccessTokenClaims {
+        connection_type,
+        secret_fingerprint,
+    })
 }
 
-/// Verifies a signed SCIM OAuth access token against `signing_key`, `conn` live secret hashes, and expiry.
-pub fn verify_scim_oauth_access_token(
-    signing_key: &[u8],
-    token: &str,
-    conn: &ScimConnectionConfig,
-    now_unix: i64,
-) -> bool {
-    read_scim_access_token(signing_key, token, conn.id, now_unix)
-        .is_some_and(|fingerprint| conn.is_fingerprint_live(&fingerprint))
+/// `ObjectID.isValidUUID` takes a UUID only in its hyphenated form.
+const HYPHENATED_UUID_LENGTH: usize = 36;
+
+/// The UUID `raw` is, written as `ObjectID.isValidUUID` takes one: hyphenated,
+/// in either case. The bare, braced and `urn:uuid:` forms `Uuid` also reads
+/// name no connection in Node.
+fn hyphenated_uuid(raw: &str) -> Option<Uuid> {
+    Uuid::try_parse(raw)
+        .ok()
+        .filter(|_| raw.len() == HYPHENATED_UUID_LENGTH)
 }
 
 // ============================================================================
@@ -667,8 +774,9 @@ pub struct ScimGroupRecord {
 pub struct ScimApiState {
     /// Enterprise license provider checked FIRST on every SCIM route (`LicensedFeatureGate.forScim`).
     pub license: Arc<LicenseProvider>,
-    /// HMAC signing key for 1h SCIM OAuth access tokens.
-    pub oauth_signing_key: Vec<u8>,
+    /// The key OneUptime signs its own tokens with (`TokenSigningKey`): SCIM
+    /// access tokens are signed and read with it, as in Node.
+    pub token_signing_key: TokenSigningKey,
     /// Project SCIM connections (`uuid -> config`).
     pub project_connections: RwLock<HashMap<Uuid, ScimConnectionConfig>>,
     /// StatusPage SCIM connections (`uuid -> config`).
@@ -838,20 +946,34 @@ async fn gate_and_auth_scim(
     else {
         return Err(scim_unauthorized(BEARER_REQUIRED));
     };
-    let connections = if is_status_page {
-        &state.status_page_connections
+    let (connections, route_type) = if is_status_page {
+        (
+            &state.status_page_connections,
+            ScimConnectionType::StatusPage,
+        )
     } else {
-        &state.project_connections
+        (&state.project_connections, ScimConnectionType::Project)
     };
-    let conn = Uuid::parse_str(scim_id_raw)
-        .ok()
-        .and_then(|scim_id| connections.read().get(&scim_id).cloned())
-        .ok_or_else(|| scim_unauthorized(NO_CONNECTION_TAKES_THEM))?;
-    match read_scim_access_token(&state.oauth_signing_key, bearer, conn.id, now.timestamp()) {
-        Some(fingerprint) if conn.is_fingerprint_live(&fingerprint) => Ok(conn),
-        Some(_) => Err(scim_unauthorized(ACCESS_TOKEN_SECRET_ENDED)),
-        None if conn.verify_bearer_token(bearer) => Ok(conn),
-        None => Err(scim_unauthorized(NO_CONNECTION_TAKES_THEM)),
+    // Connection ids are UUIDs: anything else names no connection.
+    let connection = hyphenated_uuid(scim_id_raw)
+        .ok_or_else(|| scim_unauthorized(NO_CONNECTION_TAKES_THEM))
+        .map(|scim_id| connections.read().get(&scim_id).cloned())?;
+    // An access token names its connection, the connection's type and the
+    // secret it was issued with: the connection is found by id alone, only as
+    // a connection of that type, and held to that secret still being one of its
+    // own. Anything else, a token shaped like an access token that is not one
+    // included, is tried as the connection's own bearer token.
+    match read_scim_access_token(&state.token_signing_key, bearer, scim_id_raw, now) {
+        Some(claims) => match connection.filter(|_| claims.connection_type == route_type) {
+            Some(conn) if conn.is_live_secret_fingerprint(&claims.secret_fingerprint, now) => {
+                Ok(conn)
+            }
+            Some(_) => Err(scim_unauthorized(ACCESS_TOKEN_SECRET_ENDED)),
+            None => Err(scim_unauthorized(NO_CONNECTION_TAKES_THEM)),
+        },
+        None => connection
+            .filter(|conn| conn.verify_bearer_token(bearer))
+            .ok_or_else(|| scim_unauthorized(NO_CONNECTION_TAKES_THEM)),
     }
 }
 
@@ -889,61 +1011,95 @@ async fn scim_oauth_token_handler(
     token_response(grant_scim_access_token(&state, &headers, &params))
 }
 
-/// Why a token request is refused (RFC 6749 §5.2), as Node's `TokenRequestError`.
+/// Why a token request is refused (RFC 6749 §5.2), as Node's `TokenRequestError`,
+/// and with which status: `401` for a client that is not one, `400` for a
+/// request that is not one.
 #[derive(Debug)]
 struct TokenRefusal {
+    status: StatusCode,
     error: &'static str,
     description: &'static str,
 }
 
+/// A request that is not one (`400`).
+const fn bad_token_request(error: &'static str, description: &'static str) -> TokenRefusal {
+    TokenRefusal {
+        status: StatusCode::BAD_REQUEST,
+        error,
+        description,
+    }
+}
+
 /// One description for every client that is not one: it tells a guesser nothing.
 const INVALID_CLIENT: TokenRefusal = TokenRefusal {
+    status: StatusCode::UNAUTHORIZED,
     error: "invalid_client",
     description: "The client ID is not a SCIM connection's, or the client secret is not one of its secrets, or that secret has expired.",
 };
 
+/// What Node answers when issuing the token itself fails (`500`).
+const SERVER_ERROR: TokenRefusal = TokenRefusal {
+    status: StatusCode::INTERNAL_SERVER_ERROR,
+    error: "server_error",
+    description: "OneUptime could not issue an access token. Try again.",
+};
+
 /// Issues an access token to the client a token request authenticates, or says
-/// why not and whether the client used HTTP Basic (`SCIMOAuthToken.ts`).
+/// why not and whether the client used HTTP Basic (`SCIMOAuthToken.ts`). The
+/// client ID is the connection's id: a project's connection first, as the
+/// routes look, then a status page's.
 fn grant_scim_access_token(
     state: &ScimApiState,
     headers: &HeaderMap,
     params: &HashMap<String, String>,
 ) -> Result<String, (TokenRefusal, bool)> {
-    let refused = |error, description| Err((TokenRefusal { error, description }, false));
     match params.get("grant_type").map(String::as_str) {
         None | Some("") => {
-            return refused(
-                "invalid_request",
-                "grant_type is required: client_credentials.",
-            )
+            return Err((
+                bad_token_request(
+                    "invalid_request",
+                    "grant_type is required: client_credentials.",
+                ),
+                false,
+            ))
         }
         Some("client_credentials") => {}
         Some(_) => {
-            return refused(
-                "unsupported_grant_type",
-                "SCIM connections take the client_credentials grant only.",
-            )
+            return Err((
+                bad_token_request(
+                    "unsupported_grant_type",
+                    "SCIM connections take the client_credentials grant only.",
+                ),
+                false,
+            ))
         }
     }
     let (client_id, client_secret, via_basic) =
         token_client_credentials(headers, params).map_err(|refusal| (refusal, false))?;
-    let projects = state.project_connections.read();
-    let status_pages = state.status_page_connections.read();
-    let connection = projects
-        .values()
-        .chain(status_pages.values())
-        .find(|c| c.oauth_client_id.as_deref() == Some(client_id.as_str()));
-    let Some((scim_id, fingerprint)) =
-        connection.and_then(|c| Some((c.id, c.verify_oauth_client_secret(&client_secret)?)))
-    else {
+    let now = Utc::now();
+    let client = hyphenated_uuid(&client_id).and_then(|id| {
+        let project = state.project_connections.read().get(&id).cloned();
+        project
+            .map(|conn| (ScimConnectionType::Project, conn))
+            .or_else(|| {
+                let status_page = state.status_page_connections.read().get(&id).cloned();
+                status_page.map(|conn| (ScimConnectionType::StatusPage, conn))
+            })
+    });
+    let Some((connection_type, conn, secret_hash)) = client.and_then(|(connection_type, conn)| {
+        let secret_hash = conn.match_oauth_client_secret(&client_secret, now)?;
+        Some((connection_type, conn, secret_hash))
+    }) else {
         return Err((INVALID_CLIENT, via_basic));
     };
-    Ok(issue_scim_oauth_access_token(
-        &state.oauth_signing_key,
-        scim_id,
-        &fingerprint,
-        Utc::now().timestamp(),
-    ))
+    sign_scim_access_token(
+        &state.token_signing_key,
+        &conn.id.to_string(),
+        connection_type,
+        &secret_hash,
+        now,
+    )
+    .or(Err((SERVER_ERROR, false)))
 }
 
 /// The client's credentials, and whether they came by HTTP Basic, read as
@@ -969,16 +1125,17 @@ fn token_client_credentials(
                 Ok((client_id.clone(), client_secret.clone(), false))
             }
             _ => Err(TokenRefusal {
+                status: StatusCode::UNAUTHORIZED,
                 error: "invalid_client",
                 description: "Authenticate the client: HTTP Basic with the client ID and secret, or client_id and client_secret in the body.",
             }),
         };
     };
     if body_client_secret.is_some() {
-        return Err(TokenRefusal {
-            error: "invalid_request",
-            description: "Authenticate the client with HTTP Basic or with client_id and client_secret in the body, not both.",
-        });
+        return Err(bad_token_request(
+            "invalid_request",
+            "Authenticate the client with HTTP Basic or with client_id and client_secret in the body, not both.",
+        ));
     }
     let decoded = String::from_utf8_lossy(&node_base64_decode(encoded)).into_owned();
     let (client_id, client_secret) = decoded
@@ -986,10 +1143,10 @@ fn token_client_credentials(
         .and_then(|(id, secret)| Some((form_decode(id)?, form_decode(secret)?)))
         .ok_or(INVALID_CLIENT)?;
     if body_client_id.is_some_and(|id| *id != client_id) {
-        return Err(TokenRefusal {
-            error: "invalid_request",
-            description: "The client_id in the body is not the one HTTP Basic names.",
-        });
+        return Err(bad_token_request(
+            "invalid_request",
+            "The client_id in the body is not the one HTTP Basic names.",
+        ));
     }
     Ok((client_id, client_secret, true))
 }
@@ -1042,8 +1199,8 @@ fn form_decode(value: &str) -> Option<String> {
 }
 
 /// A token response (RFC 6749 §5.1, §5.2), never cached: the token, or the
-/// refusal's error and why, `invalid_client` as a `401` that names the Basic
-/// scheme to a client that authenticated with it.
+/// refusal's error and why, a `401` naming the Basic scheme to a client that
+/// authenticated with it.
 fn token_response(result: Result<String, (TokenRefusal, bool)>) -> Response {
     let (status, body, basic_challenge) = match result {
         Ok(token) => (
@@ -1055,21 +1212,14 @@ fn token_response(result: Result<String, (TokenRefusal, bool)>) -> Response {
             }),
             false,
         ),
-        Err((refusal, via_basic)) => {
-            let status = if refusal.error == INVALID_CLIENT.error {
-                StatusCode::UNAUTHORIZED
-            } else {
-                StatusCode::BAD_REQUEST
-            };
-            (
-                status,
-                serde_json::json!({
-                    "error": refusal.error,
-                    "error_description": refusal.description
-                }),
-                via_basic && status == StatusCode::UNAUTHORIZED,
-            )
-        }
+        Err((refusal, via_basic)) => (
+            refusal.status,
+            serde_json::json!({
+                "error": refusal.error,
+                "error_description": refusal.description
+            }),
+            via_basic && refusal.status == StatusCode::UNAUTHORIZED,
+        ),
     };
     let mut response = (status, Json(body)).into_response();
     let headers = response.headers_mut();
@@ -1768,16 +1918,11 @@ fn callers_connection<'a>(
     id: &str,
     project: &str,
 ) -> Result<&'a mut ScimConnectionConfig, Response> {
-    Uuid::try_parse(id)
-        .ok()
-        .filter(|_| id.len() == HYPHENATED_UUID_LENGTH)
+    hyphenated_uuid(id)
         .and_then(|uuid| connections.get_mut(&uuid))
         .filter(|conn| conn.scope_id.eq_ignore_ascii_case(project))
         .ok_or_else(|| thrown(StatusCode::UNPROCESSABLE_ENTITY, NOT_YOUR_PROJECTS_DATA))
 }
-
-/// `ObjectID.isValidUUID` takes a UUID only in its hyphenated form.
-const HYPHENATED_UUID_LENGTH: usize = 36;
 
 /// What writing `columns` to connection `id` takes of the caller: Node's route
 /// writes through the connection's service with the caller's props
@@ -1821,11 +1966,12 @@ fn may_update(
 }
 
 /// The columns a rotation writes as the person (`SCIMOAuthClientSecret.ts`): the new
-/// secret's hash, and the current one's as the previous. When each stops working is
-/// OneUptime's to write (`ServerSetColumns`), so not asked of the person.
+/// secret's hash, and the current one's as the previous while it still works. When
+/// each stops working is OneUptime's to write (`ServerSetColumns`), so not asked of
+/// the person.
 fn rotated_secret_columns(
     new_hash: &str,
-    current_hash: Option<&String>,
+    live_current_hash: Option<String>,
 ) -> serde_json::Map<String, serde_json::Value> {
     serde_json::Map::from_iter([
         (
@@ -1834,9 +1980,7 @@ fn rotated_secret_columns(
         ),
         (
             "oauthPreviousClientSecretHash".to_string(),
-            current_hash.map_or(serde_json::Value::Null, |hash| {
-                serde_json::Value::String(hash.clone())
-            }),
+            live_current_hash.map_or(serde_json::Value::Null, serde_json::Value::String),
         ),
     ])
 }
@@ -1861,14 +2005,15 @@ async fn rotate_secret_inner(
         Ok(conn) => conn,
         Err(resp) => return resp,
     };
+    let now = Utc::now();
     let columns = rotated_secret_columns(
         &ScimConnectionConfig::hash_secret(&new_secret),
-        conn.oauth_client_secret_hash.as_ref(),
+        conn.live_current_secret(now).map(|(hash, _)| hash),
     );
     if let Err(refusal) = may_update(&session, is_status_page, conn.id, columns) {
         return refusal;
     }
-    conn.rotate_oauth_secret(&new_secret);
+    conn.rotate_oauth_secret(&new_secret, now);
     (
         StatusCode::OK,
         [(header::CACHE_CONTROL, "no-store")],

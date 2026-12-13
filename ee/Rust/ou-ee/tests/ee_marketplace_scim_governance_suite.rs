@@ -14,6 +14,7 @@ use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt;
 use identity::Identities;
+use ou_auth::crypto_tokens::TokenSigningKey;
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_ee::governance::{
@@ -760,19 +761,20 @@ async fn scim_filter_oauth_rotation_below_plan_402_and_cross_tenant_isolation() 
         scope_id: scim_project.to_string(),
         below_plan: false,
         bearer_token_hash: Some(bearer_hash.clone()),
-        oauth_client_id: Some("scim-client-1".to_string()),
         oauth_client_secret_hash: Some(ScimConnectionConfig::hash_secret("sec-v1")),
+        oauth_client_secret_expires_at: Some(Utc::now() + ChronoDuration::days(30)),
         oauth_previous_client_secret_hash: None,
+        oauth_previous_client_secret_expires_at: None,
     };
     // Reject presented raw stored hash!
     assert!(!conn.verify_bearer_token(&bearer_hash));
     assert!(conn.verify_bearer_token(bearer_plain));
-    conn.rotate_oauth_secret("sec-v2");
+    conn.rotate_oauth_secret("sec-v2", Utc::now());
 
     let lic_provider = make_verified_license_provider(false, 30)?;
     let scim_state = Arc::new(ScimApiState {
         license: lic_provider,
-        oauth_signing_key: b"scim-hmac-signing-key-32-bytes!!".to_vec(),
+        token_signing_key: TokenSigningKey::from_encryption_secret(Some("scim-signing-key")),
         project_connections: RwLock::new(HashMap::from([(scim_id, conn)])),
         status_page_connections: RwLock::new(HashMap::new()),
         users: RwLock::new(HashMap::new()),
@@ -782,7 +784,7 @@ async fn scim_filter_oauth_rotation_below_plan_402_and_cross_tenant_isolation() 
     let scim_api = build_scim_api_router(Arc::clone(&scim_state), scim_ids.auth());
 
     // OAuth token: reject Basic + Form simultaneously (RFC 6749 §4.4)
-    let basic_v1 = format!("Basic {}", BASE64_STD.encode("scim-client-1:sec-v1"));
+    let basic_v1 = format!("Basic {}", BASE64_STD.encode(format!("{scim_id}:sec-v1")));
     assert_eq!(
         scim_ident
             .clone()
@@ -791,9 +793,9 @@ async fn scim_filter_oauth_rotation_below_plan_402_and_cross_tenant_isolation() 
                     .method(Method::POST)
                     .uri("/scim/oauth/token")
                     .header(header::AUTHORIZATION, &basic_v1)
-                    .body(Body::from(
-                        "grant_type=client_credentials&client_id=scim-client-1&client_secret=sec-v1"
-                    ))?
+                    .body(Body::from(format!(
+                        "grant_type=client_credentials&client_id={scim_id}&client_secret=sec-v1"
+                    )))?
             )
             .await?
             .status(),
@@ -1542,7 +1544,7 @@ async fn governance_stealth_branding_audit_export_compliance_and_16_area_assembl
     });
     let scim_api = Arc::new(ScimApiState {
         license: ok_lic,
-        oauth_signing_key: b"key".to_vec(),
+        token_signing_key: TokenSigningKey::from_encryption_secret(Some("key")),
         project_connections: RwLock::new(HashMap::new()),
         status_page_connections: RwLock::new(HashMap::new()),
         users: RwLock::new(HashMap::new()),
