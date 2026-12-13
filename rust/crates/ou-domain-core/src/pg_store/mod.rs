@@ -7,9 +7,12 @@
 //! (`ProjectRecord::new`, `UserRecord::new`) and is not written: each area's
 //! module says which.
 
+mod channels;
 mod global_config;
 mod monitors;
+mod network;
 mod projects;
+mod settings;
 mod users;
 
 pub use projects::{
@@ -20,11 +23,14 @@ pub use users::{
     API_KEY_WITHOUT_END_MS, REAUTHENTICATION_FAILED_REASON, SIGNED_IN_WITHOUT_SSO_REASON,
 };
 
+use crate::state::GitHubConnectStateRecord;
 use crate::DomainError;
 use chrono::{DateTime, Utc};
 use ou_db_pg::AuditEmitter;
+use parking_lot::Mutex;
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
+use std::collections::HashMap;
 use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -49,8 +55,9 @@ const FOREIGN_KEY_VIOLATION: &str = "23503";
 /// The actor type Node records on a row OneUptime itself wrote.
 const SYSTEM_ACTOR: &str = "System";
 
-/// Projects, teams, users, the server's settings and monitors, kept in
-/// Node's tables.
+/// Projects, teams, users, the server's settings, notification channels,
+/// files and domains, monitors and the network inventory, kept in Node's
+/// tables: every area of a `CoreStore`.
 #[derive(Clone)]
 pub struct PgCoreStore {
     pool: PgPool,
@@ -59,6 +66,12 @@ pub struct PgCoreStore {
     audit: Option<Arc<dyn AuditEmitter>>,
     /// How many audited changes this store has recorded.
     audited: Arc<AtomicU64>,
+    /// The secret Node encrypts some columns at rest with (a webhook's
+    /// address, say): none, and those read as empty.
+    encryption_secret: Option<Arc<str>>,
+    /// The GitHub connections started on this server and not yet finished,
+    /// by the hash of their state (Node keeps them in its cache).
+    github_connect_states: Arc<Mutex<HashMap<String, GitHubConnectStateRecord>>>,
 }
 
 impl std::fmt::Debug for PgCoreStore {
@@ -75,7 +88,17 @@ impl PgCoreStore {
             pool,
             audit: None,
             audited: Arc::new(AtomicU64::new(0)),
+            encryption_secret: None,
+            github_connect_states: Arc::default(),
         }
+    }
+
+    /// This store, reading what Node encrypts at rest with `secret`: the
+    /// server's `ENCRYPTION_SECRET`, as Node's is.
+    #[must_use]
+    pub fn with_encryption_secret(mut self, secret: &str) -> Self {
+        self.encryption_secret = Some(Arc::from(secret));
+        self
     }
 
     /// This store, recording audited changes (a packet capture downloaded or

@@ -1,0 +1,375 @@
+//! A person's notification channels and the server's custom channels, on
+//! PostgreSQL through `PgCoreStore` (see `twin.rs`).
+//!
+//! What a test seeds is written as Node keeps it: a channel a code verifies
+//! and a Telegram row through the store, with as many rules naming a
+//! channel as its record counts; a workspace or webhook channel, and a
+//! custom channel, by the statements below, a webhook's address encrypted
+//! as Node encrypts it. Kept here and laid over what the database answers:
+//! a push device's critical alert preferences, which Node keeps only as a
+//! sound and a whole-percent volume.
+
+use super::{key, sql, TwinStore};
+use ou_domain_core::pg_store::PgCoreStore;
+use ou_domain_core::{
+    ChannelStore, CustomNotificationChannelRecord, DomainError, FailedAttemptIncrement,
+    InMemoryCoreStore, NotificationChannelRecord, PushDeviceRecord, TelegramChannelRecord,
+    TestableChannelRecord, VerificationChannelKind,
+};
+use serde_json::Value;
+use sqlx::PgPool;
+use std::collections::HashMap;
+use uuid::Uuid;
+
+/// A channel-area record written before the store was next read.
+pub(super) enum ChannelSeed {
+    Verifiable(NotificationChannelRecord),
+    Telegram(TelegramChannelRecord),
+    Testable(TestableChannelRecord),
+    Custom(CustomNotificationChannelRecord),
+}
+
+/// What a test last wrote of each push device, for the preferences Node
+/// keeps in no column.
+#[derive(Default)]
+pub(super) struct ChannelsWritten {
+    preferences: HashMap<String, Value>,
+}
+
+impl ChannelSeed {
+    /// After users and projects, which every channel names.
+    pub(super) const fn rank(&self) -> u8 {
+        3
+    }
+
+    pub(super) fn into_memory(self, memory: &InMemoryCoreStore) {
+        match self {
+            Self::Verifiable(record) => memory.insert_notification_channel(record),
+            Self::Telegram(record) => memory.insert_telegram_channel(record),
+            Self::Testable(record) => memory.insert_testable_channel(record),
+            Self::Custom(record) => memory.insert_custom_notification_channel(record),
+        }
+    }
+
+    pub(super) async fn into_postgres(
+        self,
+        store: &PgCoreStore,
+        secret: &str,
+    ) -> Result<(), DomainError> {
+        match self {
+            Self::Verifiable(record) => {
+                let (kind, id, rules) = (
+                    record.kind,
+                    record.id.clone(),
+                    record.referenced_by_rules_count,
+                );
+                store.upsert_notification_channel(record).await?;
+                seed_rules(store.pool(), kind, &id, rules).await
+            }
+            Self::Telegram(record) => store.upsert_telegram_channel(record).await,
+            Self::Testable(record) => seed_testable(store.pool(), &record, secret).await,
+            Self::Custom(record) => seed_custom(store.pool(), &record).await,
+        }
+    }
+}
+
+/// A UUID, or a refusal like the store's of a record that names none.
+fn uuid(id: &str) -> Result<Uuid, DomainError> {
+    Uuid::parse_str(id.trim()).map_err(|e| DomainError::BadData(e.to_string()))
+}
+
+/// The table of a channel of `kind`, and the column of a rule naming one;
+/// the incoming-call number is named by no rule.
+const fn rule_target(kind: VerificationChannelKind) -> Option<(&'static str, &'static str)> {
+    match kind {
+        VerificationChannelKind::Email => Some(("UserEmail", "userEmailId")),
+        VerificationChannelKind::Sms => Some(("UserSMS", "userSmsId")),
+        VerificationChannelKind::Call => Some(("UserCall", "userCallId")),
+        VerificationChannelKind::WhatsApp => Some(("UserWhatsApp", "userWhatsAppId")),
+        VerificationChannelKind::IncomingCallNumber => None,
+    }
+}
+
+/// Rules of the channel's owner naming channel `id` of `kind`, until there
+/// are `count`, as a person's on-call rules name their channels.
+async fn seed_rules(
+    pool: &PgPool,
+    kind: VerificationChannelKind,
+    id: &str,
+    count: u32,
+) -> Result<(), DomainError> {
+    let Some((table, column)) = rule_target(kind) else {
+        return Ok(());
+    };
+    sqlx::query(&format!(
+        r#"INSERT INTO "UserNotificationRule" ("projectId", "userId", "{column}", "ruleType",
+           "notifyAfterMinutes", "repeatEveryMinutes", "version", "createdAt", "updatedAt")
+           SELECT c."projectId", c."userId", c."_id",
+           'When incident on-call policy is executed', 0, 0, 1, now(), now()
+           FROM "{table}" c, generate_series(1, $2 - (SELECT COUNT(*) FROM "UserNotificationRule"
+             r WHERE r."{column}" = $1))
+           WHERE c."_id" = $1"#
+    ))
+    .bind(uuid(id)?)
+    .bind(i64::from(count))
+    .execute(pool)
+    .await
+    .map_err(sql)?;
+    Ok(())
+}
+
+/// A workspace or webhook channel as its CRUD writes one: its target the
+/// workspace user, or the webhook's address, encrypted at rest.
+async fn seed_testable(
+    pool: &PgPool,
+    record: &TestableChannelRecord,
+    secret: &str,
+) -> Result<(), DomainError> {
+    let (id, project, user) = (
+        uuid(&record.id)?,
+        uuid(&record.project_id)?,
+        uuid(&record.user_id)?,
+    );
+    let statement = match record.kind.as_str() {
+        "slack" => {
+            r#"INSERT INTO "UserSlack" ("_id", "projectId", "userId", "slackUserId",
+               "slackUserName", "isVerified", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, $4, true, 1, now(), now())
+               ON CONFLICT ("_id") DO UPDATE SET "slackUserId" = EXCLUDED."slackUserId""#
+        }
+        "microsoft-teams" => {
+            r#"INSERT INTO "UserMicrosoftTeams" ("_id", "projectId", "userId",
+               "microsoftTeamsUserId", "microsoftTeamsUserName", "isVerified", "version",
+               "createdAt", "updatedAt") VALUES ($1, $2, $3, $4, $4, true, 1, now(), now())
+               ON CONFLICT ("_id") DO UPDATE SET
+               "microsoftTeamsUserId" = EXCLUDED."microsoftTeamsUserId""#
+        }
+        "mattermost" => {
+            r#"INSERT INTO "UserMattermost" ("_id", "projectId", "userId", "mattermostUserId",
+               "mattermostUserName", "isVerified", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, $4, true, 1, now(), now())
+               ON CONFLICT ("_id") DO UPDATE SET "mattermostUserId" = EXCLUDED."mattermostUserId""#
+        }
+        "webhook" => {
+            r#"INSERT INTO "UserWebhook" ("_id", "projectId", "userId", "name", "webhookUrl",
+               "version", "createdAt", "updatedAt") VALUES ($1, $2, $3, 'Webhook', $5, 1, now(),
+               now()) ON CONFLICT ("_id") DO UPDATE SET "webhookUrl" = EXCLUDED."webhookUrl""#
+        }
+        _ => return Err(DomainError::BadData(format!("no {} channels", record.kind))),
+    };
+    sqlx::query(statement)
+        .bind(id)
+        .bind(project)
+        .bind(user)
+        .bind(&record.target)
+        .bind(ou_crypto::encrypt(&record.target, secret))
+        .execute(pool)
+        .await
+        .map_err(sql)?;
+    Ok(())
+}
+
+/// A custom channel as a master admin sets one up: through HTTP, with a
+/// secret of its own.
+async fn seed_custom(
+    pool: &PgPool,
+    record: &CustomNotificationChannelRecord,
+) -> Result<(), DomainError> {
+    sqlx::query(
+        r#"INSERT INTO "CustomNotificationChannel" ("_id", "name", "transport", "webhookUrl",
+           "secret", "isEnabled", "pageEveryoneByDefault", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, $3, 'encrypted-url', 'encrypted-secret', $4, $5, 1,
+           clock_timestamp(), clock_timestamp())
+           ON CONFLICT ("_id") DO UPDATE SET "name" = EXCLUDED."name",
+           "transport" = EXCLUDED."transport", "isEnabled" = EXCLUDED."isEnabled",
+           "pageEveryoneByDefault" = EXCLUDED."pageEveryoneByDefault""#,
+    )
+    .bind(uuid(&record.id)?)
+    .bind(&record.name)
+    .bind(&record.channel_type)
+    .bind(record.enabled)
+    .bind(record.page_everyone_by_default)
+    .execute(pool)
+    .await
+    .map_err(sql)?;
+    Ok(())
+}
+
+impl TwinStore {
+    pub fn insert_notification_channel(&self, record: NotificationChannelRecord) {
+        self.seed(super::Seed::Channels(ChannelSeed::Verifiable(record)));
+    }
+
+    pub fn insert_telegram_channel(&self, record: TelegramChannelRecord) {
+        self.seed(super::Seed::Channels(ChannelSeed::Telegram(record)));
+    }
+
+    pub fn insert_testable_channel(&self, record: TestableChannelRecord) {
+        self.seed(super::Seed::Channels(ChannelSeed::Testable(record)));
+    }
+
+    pub fn insert_custom_notification_channel(&self, record: CustomNotificationChannelRecord) {
+        self.seed(super::Seed::Channels(ChannelSeed::Custom(record)));
+    }
+
+    /// A push device with the preferences last written for it.
+    fn overlay_push(&self, mut device: PushDeviceRecord) -> PushDeviceRecord {
+        if let Some(preferences) = self
+            .written()
+            .and_then(|w| w.channels.preferences.get(&key(&device.id)).cloned())
+        {
+            device.critical_alert_preferences = preferences;
+        }
+        device
+    }
+}
+
+#[async_trait::async_trait]
+impl ChannelStore for TwinStore {
+    async fn get_notification_channel(
+        &self,
+        kind: VerificationChannelKind,
+        id: &str,
+    ) -> Result<Option<NotificationChannelRecord>, DomainError> {
+        match self.pg().await? {
+            Some(pg) => pg.get_notification_channel(kind, id).await,
+            None => self.memory().get_notification_channel(kind, id).await,
+        }
+    }
+
+    async fn list_notification_channels_for_user(
+        &self,
+        project_id: &str,
+        user_id: &str,
+    ) -> Result<Vec<NotificationChannelRecord>, DomainError> {
+        match self.pg().await? {
+            Some(pg) => {
+                pg.list_notification_channels_for_user(project_id, user_id)
+                    .await
+            }
+            None => {
+                self.memory()
+                    .list_notification_channels_for_user(project_id, user_id)
+                    .await
+            }
+        }
+    }
+
+    async fn upsert_notification_channel(
+        &self,
+        record: NotificationChannelRecord,
+    ) -> Result<(), DomainError> {
+        match self.pg().await? {
+            Some(pg) => pg.upsert_notification_channel(record).await,
+            None => self.memory().upsert_notification_channel(record).await,
+        }
+    }
+
+    async fn delete_notification_channel(
+        &self,
+        kind: VerificationChannelKind,
+        id: &str,
+    ) -> Result<bool, DomainError> {
+        match self.pg().await? {
+            Some(pg) => pg.delete_notification_channel(kind, id).await,
+            None => self.memory().delete_notification_channel(kind, id).await,
+        }
+    }
+
+    async fn atomic_record_failed_verification_attempt(
+        &self,
+        kind: VerificationChannelKind,
+        id: &str,
+        max_attempts: u32,
+    ) -> Result<FailedAttemptIncrement, DomainError> {
+        match self.pg().await? {
+            Some(pg) => {
+                pg.atomic_record_failed_verification_attempt(kind, id, max_attempts)
+                    .await
+            }
+            None => {
+                self.memory()
+                    .atomic_record_failed_verification_attempt(kind, id, max_attempts)
+                    .await
+            }
+        }
+    }
+
+    async fn get_telegram_channel(
+        &self,
+        id: &str,
+    ) -> Result<Option<TelegramChannelRecord>, DomainError> {
+        match self.pg().await? {
+            Some(pg) => pg.get_telegram_channel(id).await,
+            None => self.memory().get_telegram_channel(id).await,
+        }
+    }
+
+    async fn upsert_telegram_channel(
+        &self,
+        record: TelegramChannelRecord,
+    ) -> Result<(), DomainError> {
+        match self.pg().await? {
+            Some(pg) => pg.upsert_telegram_channel(record).await,
+            None => self.memory().upsert_telegram_channel(record).await,
+        }
+    }
+
+    async fn get_testable_channel(
+        &self,
+        kind: &str,
+        id: &str,
+    ) -> Result<Option<TestableChannelRecord>, DomainError> {
+        match self.pg().await? {
+            Some(pg) => pg.get_testable_channel(kind, id).await,
+            None => self.memory().get_testable_channel(kind, id).await,
+        }
+    }
+
+    async fn get_push_device(&self, id: &str) -> Result<Option<PushDeviceRecord>, DomainError> {
+        let Some(pg) = self.pg().await? else {
+            return self.memory().get_push_device(id).await;
+        };
+        Ok(pg.get_push_device(id).await?.map(|d| self.overlay_push(d)))
+    }
+
+    async fn list_push_devices_for_user(
+        &self,
+        user_id: &str,
+    ) -> Result<Vec<PushDeviceRecord>, DomainError> {
+        let Some(pg) = self.pg().await? else {
+            return self.memory().list_push_devices_for_user(user_id).await;
+        };
+        let devices = pg.list_push_devices_for_user(user_id).await?;
+        Ok(devices.into_iter().map(|d| self.overlay_push(d)).collect())
+    }
+
+    async fn upsert_push_device(&self, device: PushDeviceRecord) -> Result<(), DomainError> {
+        let Some(pg) = self.pg().await? else {
+            return self.memory().upsert_push_device(device).await;
+        };
+        if let Some(mut written) = self.written() {
+            written
+                .channels
+                .preferences
+                .insert(key(&device.id), device.critical_alert_preferences.clone());
+        }
+        pg.upsert_push_device(device).await
+    }
+
+    async fn delete_push_device(&self, id: &str) -> Result<bool, DomainError> {
+        match self.pg().await? {
+            Some(pg) => pg.delete_push_device(id).await,
+            None => self.memory().delete_push_device(id).await,
+        }
+    }
+
+    async fn list_custom_notification_channels(
+        &self,
+    ) -> Result<Vec<CustomNotificationChannelRecord>, DomainError> {
+        match self.pg().await? {
+            Some(pg) => pg.list_custom_notification_channels().await,
+            None => self.memory().list_custom_notification_channels().await,
+        }
+    }
+}

@@ -27,9 +27,9 @@
 
 use ou_domain_core::pg_store::PgCoreStore;
 use ou_domain_core::{
-    ApiKeyRecord, DomainError, GlobalConfigState, GlobalConfigStore, InMemoryCoreStore,
-    MemberOnboardingState, ProjectRecord, ProjectStore, TeamMemberRecord, TeamRecord, UserRecord,
-    UserStore, UserTotpAuthenticator,
+    ApiKeyRecord, CoreDomainConfig, DomainError, GlobalConfigState, GlobalConfigStore,
+    InMemoryCoreStore, MemberOnboardingState, ProjectRecord, ProjectStore, TeamMemberRecord,
+    TeamRecord, UserRecord, UserStore, UserTotpAuthenticator,
 };
 use ou_testkit::TestPgDatabase;
 use parking_lot::Mutex;
@@ -53,7 +53,42 @@ const COPY_WAIT_SECONDS: u64 = 240;
 
 /// Every table the store and the seeds write, rows that refer to others
 /// first: what a test leaves behind.
-const WRITTEN_TABLES: [&str; 27] = [
+const WRITTEN_TABLES: [&str; 62] = [
+    "UserNotificationRule",
+    "UserEmail",
+    "UserSMS",
+    "UserCall",
+    "UserWhatsApp",
+    "UserIncomingCallNumber",
+    "UserTelegram",
+    "UserSlack",
+    "UserMicrosoftTeams",
+    "UserMattermost",
+    "UserWebhook",
+    "UserPush",
+    "CustomNotificationChannel",
+    "StatusPageDomain",
+    "DashboardDomain",
+    "FormDomain",
+    "Domain",
+    "StatusPage",
+    "Dashboard",
+    "Form",
+    "Incident",
+    "IncidentState",
+    "IncidentSeverity",
+    "IncidentCustomField",
+    "AlertCustomField",
+    "ScheduledMaintenanceCustomField",
+    "MonitorCustomField",
+    "StatusPageCustomField",
+    "OnCallDutyPolicyCustomField",
+    "TeamCustomField",
+    "TeamMemberCustomField",
+    "InventoryItemCustomField",
+    "SecurityCaseCustomField",
+    "ServiceCustomField",
+    "AcmeChallenge",
     "MonitorStatusTimeline",
     "MonitorProbe",
     "MonitorLabel",
@@ -118,6 +153,8 @@ enum Seed {
     Team(TeamRecord),
     TeamMember(TeamMemberRecord),
     Monitors(monitors::MonitorSeed),
+    Channels(channels::ChannelSeed),
+    Settings(settings::SettingsSeed),
 }
 
 impl Seed {
@@ -130,6 +167,8 @@ impl Seed {
             Self::ApiKey(_) | Self::Team(_) => 3,
             Self::TeamMember(_) => 4,
             Self::Monitors(seed) => seed.rank(),
+            Self::Channels(seed) => seed.rank(),
+            Self::Settings(seed) => seed.rank(),
         }
     }
 }
@@ -143,6 +182,8 @@ struct Written {
     members: HashMap<String, TeamMemberRecord>,
     global: Option<GlobalConfigState>,
     monitors: monitors::MonitorsWritten,
+    channels: channels::ChannelsWritten,
+    settings: settings::SettingsWritten,
 }
 
 struct Postgres {
@@ -203,7 +244,8 @@ impl TwinStore {
                 written.members.insert(key(&member.id), member.clone());
             }
             Seed::Monitors(seed) => seed.note(&mut written.monitors),
-            Seed::ApiKey(_) | Seed::Team(_) => {}
+            Seed::Settings(seed) => seed.note(&mut written.settings),
+            Seed::ApiKey(_) | Seed::Team(_) | Seed::Channels(_) => {}
         }
         postgres.pending.lock().push(seed);
     }
@@ -372,7 +414,7 @@ async fn open_database() -> Result<Option<(Lease, PgCoreStore)>, DomainError> {
         }
         Lease::Copy(db) => db.connect().await.map_err(fixture_failed)?,
     };
-    let store = PgCoreStore::new(pool);
+    let store = PgCoreStore::new(pool).with_encryption_secret(&encryption_secret());
     store
         .set_global_config(GlobalConfigState::default())
         .await?;
@@ -527,6 +569,8 @@ fn seed_memory(memory: &InMemoryCoreStore, seed: Seed) {
         Seed::Team(team) => memory.insert_team(team),
         Seed::TeamMember(member) => memory.insert_team_member(member),
         Seed::Monitors(seed) => seed.into_memory(memory),
+        Seed::Channels(seed) => seed.into_memory(memory),
+        Seed::Settings(seed) => seed.into_memory(memory),
     }
 }
 
@@ -561,7 +605,15 @@ async fn seed_postgres(store: &PgCoreStore, seed: Seed) -> Result<(), DomainErro
         Seed::Team(team) => seed_team(store.pool(), &team).await,
         Seed::TeamMember(member) => store.upsert_team_member(member).await,
         Seed::Monitors(seed) => seed.into_postgres(store).await,
+        Seed::Channels(seed) => seed.into_postgres(store, &encryption_secret()).await,
+        Seed::Settings(seed) => seed.into_postgres(store).await,
     }
+}
+
+/// The secret the fixture's server encrypts with, which the store reads what
+/// Node encrypts at rest with.
+fn encryption_secret() -> String {
+    CoreDomainConfig::default().encryption_secret
 }
 
 /// `user`'s live sessions made with a password, as ou-auth's
@@ -963,6 +1015,13 @@ impl GlobalConfigStore for TwinStore {
     }
 }
 
+/// A person's notification channels and the server's custom channels on
+/// PostgreSQL.
+#[path = "twin_channels.rs"]
+mod channels;
 /// Monitors, probes and packet captures on PostgreSQL.
 #[path = "twin_monitors.rs"]
 mod monitors;
+/// Stored files, custom fields and domains on PostgreSQL.
+#[path = "twin_settings.rs"]
+mod settings;

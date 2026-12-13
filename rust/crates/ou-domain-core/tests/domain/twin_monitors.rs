@@ -10,8 +10,8 @@
 //! what Node keeps in no table (a monitor's suggested cloud resources, when a
 //! template last synced, how often a change was retried, what a probe tells
 //! Valkey), and a name of a record still kept in memory (a monitor's or
-//! capture's network device, a capture's file, and its probe when no probe
-//! row was seeded). Audited changes go to the store and are kept here too, as
+//! capture's network device, and a capture's probe when no probe row was
+//! seeded). Audited changes go to the store and are kept here too, as
 //! Node keeps its audit log in ClickHouse, not in these tables.
 
 use super::{key, sql, Seed, TwinStore};
@@ -324,19 +324,21 @@ async fn write_monitor(store: &PgCoreStore, monitor: MonitorRecord) -> Result<()
         .await
 }
 
-/// A capture as Node's services leave one, without its file and network
-/// device, which are kept in memory, and without a probe that has no row.
+/// A capture as Node's services leave one, without its network device,
+/// which is kept in memory, and without a probe or a file that has no row.
 async fn seed_capture(pool: &PgPool, capture: &PacketCaptureRecord) -> Result<(), DomainError> {
     sqlx::query(
         r#"INSERT INTO "PacketCapture" ("_id", "projectId", "name", "interfaceName", "bpfFilter",
-           "probeId", "status", "packetCount", "stopRequestedAt", "version", "createdAt",
-           "updatedAt")
+           "probeId", "status", "packetCount", "stopRequestedAt", "fileId", "version",
+           "createdAt", "updatedAt")
            VALUES ($1, $2, NULLIF($3, ''), $4, NULLIF($5, ''),
-           (SELECT "_id" FROM "Probe" WHERE "_id" = $6), $7, $8, $9, 1, now(), now())
+           (SELECT "_id" FROM "Probe" WHERE "_id" = $6), $7, $8, $9,
+           (SELECT "_id" FROM "File" WHERE "_id" = $10), 1, now(), now())
            ON CONFLICT ("_id") DO UPDATE SET "name" = EXCLUDED."name",
            "interfaceName" = EXCLUDED."interfaceName", "bpfFilter" = EXCLUDED."bpfFilter",
            "probeId" = EXCLUDED."probeId", "status" = EXCLUDED."status",
-           "packetCount" = EXCLUDED."packetCount", "stopRequestedAt" = EXCLUDED."stopRequestedAt""#,
+           "packetCount" = EXCLUDED."packetCount", "stopRequestedAt" = EXCLUDED."stopRequestedAt",
+           "fileId" = EXCLUDED."fileId""#,
     )
     .bind(uuid(&capture.id)?)
     .bind(uuid(&capture.project_id)?)
@@ -351,6 +353,7 @@ async fn seed_capture(pool: &PgPool, capture: &PacketCaptureRecord) -> Result<()
             .stop_requested_at_ms
             .and_then(chrono::DateTime::<chrono::Utc>::from_timestamp_millis),
     )
+    .bind(capture.file_id.as_deref().and_then(|file| uuid(file).ok()))
     .execute(pool)
     .await
     .map_err(sql)?;
@@ -443,7 +446,6 @@ impl TwinStore {
             .and_then(|w| w.monitors.captures.get(&key(&capture.id)).cloned())
         {
             capture.probe_id = seeded.probe_id;
-            capture.file_id = seeded.file_id;
             capture.network_device_id = seeded.network_device_id;
         }
         capture

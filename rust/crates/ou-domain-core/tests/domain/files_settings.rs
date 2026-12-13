@@ -340,15 +340,17 @@ async fn a_custom_fields_file_always_downloads() -> TestResult {
 /// `Response.getContentDisposition`): as ASCII, every other character an
 /// underscore, for old clients; and whole, percent-encoded, so a non-Latin
 /// name downloads under its own name. Neither can close the quoted string
-/// or split the header. A name is cut at 100 characters, and a file with
-/// none is "download".
+/// or split the header. A name is cut at 100 UTF-16 units, as JavaScript
+/// counts them: a name Node's column holds (100 characters at most) is cut
+/// when its characters take two units each. A file with no name is
+/// "download".
 #[tokio::test]
 async fn a_files_name_is_sent_safely_and_whole() -> TestResult {
     let fx = Fixture::new()?;
     fx.store
         .insert_custom_field_record(incident_holding(&[FILE]));
-    let long = format!("{}.png", "a".repeat(120));
-    let cut = "a".repeat(100);
+    let long = format!("{}.png", "😀".repeat(52));
+    let cut = ("_".repeat(100), "%F0%9F%98%80".repeat(50));
     for (name, header) in [
         (
             "Q3 \"final\" (v2)!.pdf".to_string(),
@@ -372,7 +374,7 @@ async fn a_files_name_is_sent_safely_and_whole() -> TestResult {
         ),
         (
             long,
-            format!("attachment; filename=\"{cut}\"; filename*=UTF-8''{cut}"),
+            format!("attachment; filename=\"{}\"; filename*=UTF-8''{}", cut.0, cut.1),
         ),
     ] {
         fx.store.insert_file(public_file(FILE, &name, "application/pdf"));
@@ -2612,7 +2614,8 @@ fn apex(id: &str, project: &str) -> DomainRecord {
         id: id.to_string(),
         project_id: project.to_string(),
         domain: "acme.test".to_string(),
-        verification_token: "oneuptime-verification-1234".to_string(),
+        // Node keeps each domain's token unique.
+        verification_token: format!("oneuptime-verification-{id}"),
         is_verified: false,
     }
 }

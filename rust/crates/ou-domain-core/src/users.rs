@@ -6,16 +6,15 @@
 use crate::projects::remove_user_memberships_in_project;
 use crate::reauthentication::{self, session_of, Proof, ReauthenticationPurpose};
 use crate::state::{
-    ApiKeyRecord, CoreDomainState, NotificationChannelRecord, PushDeviceRecord, UserRecord,
-    UserWebAuthnCredential, VerificationChannelKind,
+    ApiKeyRecord, CoreDomainState, CustomNotificationChannelRecord, NotificationChannelRecord,
+    PushDeviceRecord, UserRecord, UserWebAuthnCredential, VerificationChannelKind,
 };
 use crate::{
-    assert_authenticated_project_member, assert_authenticated_project_principal,
-    assert_authenticated_user, assert_credential_can_write, assert_credentials_present,
-    assert_master_admin, assert_master_admin_or_master_api_key, assert_permitted_in_project,
-    assert_tenant_scoped, authenticate, client_ip, generate_random_secret_uuid, keyed_secret_hash,
-    no_cache_json, no_store_json, parse_json_object, parse_uuid, secret_hint, ClientPeer,
-    DomainError,
+    assert_authenticated_project_member, assert_authenticated_user, assert_credential_can_write,
+    assert_credentials_present, assert_master_admin, assert_master_admin_or_master_api_key,
+    assert_permitted_in_project, assert_tenant_scoped, authenticate, client_ip,
+    generate_random_secret_uuid, no_cache_json, no_store_json, parse_json_object, parse_uuid,
+    secret_hint, ClientPeer, DomainError,
 };
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -23,6 +22,8 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
 use ou_auth::account_links::{hash_link_token, RESET_PASSWORD_LINK_EXPIRY_DAYS};
 use ou_auth::account_mail::{AccountMail, AccountMailKind, PRODUCT_NAME};
 use ou_auth::crypto_tokens::{
@@ -285,19 +286,84 @@ pub fn generate_six_digit_code() -> String {
     format!("{n:06}")
 }
 
-/// Computes the keyed HMAC-SHA256 digest stored for a 6-digit channel verification code.
+/// The digest a row keeps of its 6-digit verification code, as Node's
+/// `VerificationCode.hashCode` makes it, so a code either release sent is
+/// checked by the other: HMAC-SHA256 under the encryption secret of the
+/// scheme version, the row's ID and the code, each prefixed with its length.
 pub fn compute_verification_code_digest(
     encryption_secret: &str,
-    kind: VerificationChannelKind,
     item_id: &str,
     code: &str,
 ) -> String {
-    let purpose = format!(
-        "channel-verification:{}:{}",
-        kind.route_prefix(),
-        item_id.to_ascii_lowercase()
-    );
-    keyed_secret_hash(encryption_secret, &purpose, code.trim())
+    let message: String = [
+        VERIFICATION_CODE_HASH_SCHEME,
+        &item_id.to_ascii_lowercase(),
+        code.trim(),
+    ]
+    .iter()
+    .map(|part| format!("{}:{part}", part.encode_utf16().count()))
+    .collect();
+    hex::encode(ou_crypto::derive_purpose_key(encryption_secret, &message))
+}
+
+/// The version of the construction a code's digest is made with (Node's
+/// `HASH_SCHEME_VERSION`).
+const VERIFICATION_CODE_HASH_SCHEME: &str = "v1";
+
+/// How long the issue time at the head of a Telegram token is, in base 36.
+const TELEGRAM_TOKEN_TIME_LENGTH: usize = 8;
+
+/// How long the random part of a Telegram token is: 32 bytes in unpadded
+/// base64url.
+const TELEGRAM_TOKEN_RANDOM_LENGTH: usize = 43;
+
+/// A token a person sends the Telegram bot to verify their chat, as Node's
+/// `TelegramVerificationToken.mint` makes one: the second it was issued in
+/// base 36, eight characters long, then 32 random bytes in base64url.
+pub fn mint_telegram_verification_token(now_ms: i64) -> String {
+    let issued_at = u64::try_from(now_ms.div_euclid(1_000)).unwrap_or(0);
+    let mut random = [0u8; 32];
+    rand::thread_rng().fill(&mut random[..]);
+    format!(
+        "{:0>width$}_{}",
+        base36(issued_at),
+        URL_SAFE_NO_PAD.encode(random),
+        width = TELEGRAM_TOKEN_TIME_LENGTH
+    )
+}
+
+/// When a Telegram token was issued, in milliseconds since the epoch, read
+/// from the token as Node's `TelegramVerificationToken.getIssuedAt` reads it;
+/// `None` for a token of another shape (one minted before tokens said when).
+pub fn telegram_token_issued_at_ms(token: &str) -> Option<i64> {
+    let (time, random) = token.split_once('_')?;
+    let well_formed = time.len() == TELEGRAM_TOKEN_TIME_LENGTH
+        && time
+            .bytes()
+            .all(|b| b.is_ascii_digit() || b.is_ascii_lowercase())
+        && random.len() == TELEGRAM_TOKEN_RANDOM_LENGTH
+        && random
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    if !well_formed {
+        return None;
+    }
+    let seconds = i64::from_str_radix(time, 36).ok().filter(|s| *s > 0)?;
+    seconds.checked_mul(1_000)
+}
+
+/// `value` written in base 36, lowercase.
+fn base36(mut value: u64) -> String {
+    let mut digits = Vec::new();
+    loop {
+        let digit = u32::try_from(value % 36).unwrap_or(0);
+        digits.push(char::from_digit(digit, 36).unwrap_or('0'));
+        value /= 36;
+        if value == 0 {
+            break;
+        }
+    }
+    digits.iter().rev().collect()
 }
 
 /// Issues a fresh 6-digit verification challenge for `channel`, enforcing the 60s resend cooldown.
@@ -334,12 +400,8 @@ pub async fn issue_channel_verification_code(
     }
 
     let code = generate_six_digit_code();
-    let digest = compute_verification_code_digest(
-        &state.config.encryption_secret,
-        channel.kind,
-        &channel.id,
-        &code,
-    );
+    let digest =
+        compute_verification_code_digest(&state.config.encryption_secret, &channel.id, &code);
     let expiry_ms = state
         .config
         .verification_code_expiry_minutes
@@ -472,7 +534,7 @@ async fn handle_channel_verify(
         .atomic_record_failed_verification_attempt(kind, &channel.id, max_attempts)
         .await?;
     let candidate_digest =
-        compute_verification_code_digest(&state.config.encryption_secret, kind, &channel.id, code);
+        compute_verification_code_digest(&state.config.encryption_secret, &channel.id, code);
     let code_matches = channel
         .verification_code_digest
         .as_deref()
@@ -1501,6 +1563,7 @@ async fn admin_add_notification_method(
         user_id: target_uid,
         address: address.to_string(),
         is_verified: false,
+        is_added_by_admin: true,
         verification_code_digest: None,
         verification_code_expires_at_ms: None,
         verification_failed_attempts: 0,
@@ -1677,22 +1740,38 @@ async fn admin_delete_notification_method(
     Ok(Json(json!({ "deleted": true, "methodId": mid })))
 }
 
+/// The server's custom channels that are on, for anybody signed in: what
+/// their notification methods and on-call rules may offer, by ID and name
+/// only (Node's `CustomNotificationChannelService.getChannelsThatAreOn`).
+/// Custom channels belong to the server, not to a project. Node lists none
+/// while its Enterprise license leaves the feature off, which no setting of
+/// this crate says.
 async fn custom_channel_available(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
-    let project_id = assert_tenant_scoped(&props)?;
-    assert_authenticated_project_principal(&props, &project_id)?;
-    let channels = state
+    assert_authenticated_user(&props)?;
+    let mut channels: Vec<CustomNotificationChannelRecord> = state
         .store
-        .list_custom_notification_channels(Some(&project_id))
-        .await?;
-    Ok(Json(json!({
-        "channels": channels,
-        "count": channels.len(),
-    })))
+        .list_custom_notification_channels()
+        .await?
+        .into_iter()
+        .filter(|channel| channel.enabled)
+        .collect();
+    channels.sort_by(|a, b| a.name.cmp(&b.name));
+    let channels: Vec<Value> = channels
+        .iter()
+        .map(|channel| {
+            json!({
+                "_id": channel.id,
+                "name": channel.name,
+                "pageEveryoneByDefault": channel.page_everyone_by_default,
+            })
+        })
+        .collect();
+    Ok(Json(json!({ "channels": channels })))
 }
 
 async fn custom_channel_test(
@@ -1933,11 +2012,12 @@ async fn telegram_resend_verification_code(
     {
         return Err(DomainError::BadData(CHANNEL_NOT_FOUND_MESSAGE.to_string()));
     }
-    // The cooldown runs from the current token's issue; a token issued in the
-    // future has expired in Node's reading and may be replaced at once.
+    // The cooldown runs from the current token's issue, which the token says;
+    // a token issued in the future has expired in Node's reading and may be
+    // replaced at once.
     let now_ms = state.now_ms();
     let retry_after = resend_retry_after_seconds(
-        rec.sent_at_ms.filter(|sent| *sent <= now_ms),
+        telegram_token_issued_at_ms(&rec.verification_token).filter(|sent| *sent <= now_ms),
         now_ms,
         state.config.verification_resend_cooldown_seconds,
     );
@@ -1946,8 +2026,7 @@ async fn telegram_resend_verification_code(
             "Please wait {retry_after} seconds before rotating the Telegram verification code."
         )));
     }
-    rec.verification_token = generate_random_secret_uuid();
-    rec.sent_at_ms = Some(state.now_ms());
+    rec.verification_token = mint_telegram_verification_token(now_ms);
     state.store.upsert_telegram_channel(rec.clone()).await?;
     Ok(Json(json!({
         "sent": true,
@@ -2250,5 +2329,54 @@ mod tests {
             answer(judge_attempt(5, 5, false)),
             Err(CHANNEL_INCORRECT_CODE_MESSAGE.to_string())
         );
+    }
+
+    /// The digest Node's `VerificationCode.hashCode` makes of code 123456 on
+    /// this row under this secret, worked out with Node's construction
+    /// (`2:v1` `36:<row>` `6:<code>`, HMAC-SHA256, hex): a code either
+    /// release sent is checked by the other.
+    #[test]
+    fn a_codes_digest_is_the_one_node_keeps() {
+        let row = "5e000000-0000-4000-8000-000000000001";
+        let node = "cafcc3c007f4be39f1170064b4da2c88064986d28e2ca057e962cbea2f3ebeb6";
+        assert_eq!(
+            compute_verification_code_digest("a node secret", row, "123456"),
+            node
+        );
+        assert_eq!(
+            compute_verification_code_digest("a node secret", &row.to_uppercase(), " 123456 "),
+            node
+        );
+        assert_ne!(
+            compute_verification_code_digest("another secret", row, "123456"),
+            node
+        );
+    }
+
+    /// A Telegram token says when it was issued, to the second, as Node's
+    /// does; a token of another shape says nothing.
+    #[test]
+    fn a_telegram_token_says_when_it_was_issued() {
+        let now_ms = 1_767_225_600_789;
+        let token = mint_telegram_verification_token(now_ms);
+        assert_eq!(token.len(), 52);
+        assert_eq!(token.get(..9), Some("00t85s00_"));
+        assert_eq!(telegram_token_issued_at_ms(&token), Some(1_767_225_600_000));
+        assert_ne!(token, mint_telegram_verification_token(now_ms));
+
+        // Node's own token, minted at 2026-01-01T00:00:00Z.
+        let node = concat!("00t85s00_", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
+        assert_eq!(telegram_token_issued_at_ms(node), Some(1_767_225_600_000));
+        for other in [
+            "first-token",
+            "123456",
+            concat!("00T85S00_", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"),
+            concat!("00t85s00_", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"),
+            concat!("00t85s00_", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA+"),
+            concat!("00000000_", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"),
+        ] {
+            assert_eq!(telegram_token_issued_at_ms(other), None, "{other}");
+        }
+        assert_eq!(base36(0), "0");
     }
 }

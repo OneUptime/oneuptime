@@ -7,6 +7,7 @@ use crate::support::*;
 use axum::http::StatusCode;
 use ou_domain_core::users::CHANNEL_NOT_FOUND_MESSAGE;
 use ou_domain_core::users::CHANNEL_NO_ITEM_MESSAGE;
+use ou_domain_core::users::{mint_telegram_verification_token, telegram_token_issued_at_ms};
 use ou_domain_core::{
     CustomNotificationChannelRecord, PushDeviceRecord, TelegramChannelRecord,
     TestableChannelRecord, VerificationChannelKind,
@@ -150,8 +151,14 @@ async fn a_method_type_is_read_in_either_spelling() -> TestResult {
         ),
     ];
     for (kind, names) in spellings {
+        // No rule names an incoming-call number.
+        let rules = if kind == VerificationChannelKind::IncomingCallNumber {
+            0
+        } else {
+            3
+        };
         let mut method = channel(kind, ROW, MEMBER);
-        method.referenced_by_rules_count = 3;
+        method.referenced_by_rules_count = rules;
         fx.store.insert_notification_channel(method);
         for name in names {
             let reply = fx
@@ -165,7 +172,7 @@ async fn a_method_type_is_read_in_either_spelling() -> TestResult {
             reply.assert_ok();
             assert_eq!(
                 reply.json,
-                json!({ "methodId": ROW, "referencedByRulesCount": 3 }),
+                json!({ "methodId": ROW, "referencedByRulesCount": rules }),
                 "{name}"
             );
         }
@@ -350,42 +357,63 @@ async fn an_update_without_an_address_changes_nothing() -> TestResult {
     Ok(())
 }
 
+/// The server's custom channels that are on, by name, for anybody signed
+/// in - by ID, name and whether they page everyone, nothing else (Node's
+/// `getChannelsThatAreOn`). A channel is the server's, not a project's.
 #[tokio::test]
-async fn the_custom_channels_a_project_can_use_are_its_own_and_the_instances() -> TestResult {
+async fn the_custom_channels_anybody_may_pick_are_the_servers_that_are_on() -> TestResult {
     let fx = Fixture::new()?;
-    let custom = |id: &str, project: Option<&str>, name: &str| CustomNotificationChannelRecord {
+    let custom = |id: &str, name: &str, enabled: bool| CustomNotificationChannelRecord {
         id: id.to_string(),
-        project_id: project.map(str::to_string),
         name: name.to_string(),
-        channel_type: "webhook".to_string(),
-        enabled: true,
+        channel_type: "http".to_string(),
+        enabled,
+        page_everyone_by_default: name != "Pager",
     };
-    fx.store
-        .insert_custom_notification_channel(custom("c1", Some(PROJECT), "Ours"));
-    fx.store
-        .insert_custom_notification_channel(custom("c2", None, "Instance"));
-    fx.store
-        .insert_custom_notification_channel(custom("c3", Some(OTHER_PROJECT), "Theirs"));
+    fx.store.insert_custom_notification_channel(custom(
+        "c1000000-0000-4000-8000-000000000001",
+        "Pager",
+        true,
+    ));
+    fx.store.insert_custom_notification_channel(custom(
+        "c1000000-0000-4000-8000-000000000002",
+        "Off",
+        false,
+    ));
+    fx.store.insert_custom_notification_channel(custom(
+        "c1000000-0000-4000-8000-000000000003",
+        "Bridge",
+        true,
+    ));
 
-    let reply = fx
-        .post("/api/custom-notification-channel/available")
-        .by_member()
-        .send()
-        .await?;
-    reply.assert_ok();
-    assert_eq!(reply.json["count"], 2);
-    let mut names: Vec<&str> = reply.json["channels"]
-        .as_array()
-        .map(|a| a.iter().filter_map(|c| c["name"].as_str()).collect())
-        .unwrap_or_default();
-    names.sort_unstable();
-    assert_eq!(names, ["Instance", "Ours"]);
-
-    // The instance itself sees only its own channels.
-    let instance = fx.store.list_custom_notification_channels(None).await?;
+    for call in [
+        fx.post("/api/custom-notification-channel/available")
+            .by_member(),
+        fx.post("/api/custom-notification-channel/available")
+            .by_outsider(),
+    ] {
+        let reply = call.send().await?;
+        reply.assert_ok();
+        assert_eq!(
+            reply.json,
+            json!({ "channels": [
+                {
+                    "_id": "c1000000-0000-4000-8000-000000000003",
+                    "name": "Bridge",
+                    "pageEveryoneByDefault": true,
+                },
+                {
+                    "_id": "c1000000-0000-4000-8000-000000000001",
+                    "name": "Pager",
+                    "pageEveryoneByDefault": false,
+                },
+            ] })
+        );
+    }
+    let all = fx.store.list_custom_notification_channels().await?;
     assert_eq!(
-        instance.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
-        ["Instance"]
+        all.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+        ["Pager", "Off", "Bridge"]
     );
     Ok(())
 }
@@ -597,7 +625,6 @@ fn telegram(id: &str, user: &str) -> TelegramChannelRecord {
         chat_id: "424242".to_string(),
         verification_token: "first-token".to_string(),
         is_verified: false,
-        sent_at_ms: None,
     }
 }
 
@@ -657,7 +684,10 @@ async fn a_telegram_resend_rotates_the_token() -> TestResult {
         .await?
         .ok_or("the row is gone")?;
     assert_ne!(rotated.verification_token, "first-token");
-    assert_eq!(rotated.sent_at_ms, Some(fx.now_ms()));
+    assert_eq!(
+        telegram_token_issued_at_ms(&rotated.verification_token),
+        Some(fx.now_ms())
+    );
 
     for (body, message) in [
         (json!({ "itemId": OTHER_ROW }), CHANNEL_NOT_FOUND_MESSAGE),
@@ -1275,7 +1305,7 @@ async fn a_telegram_token_is_rotated_at_most_once_a_minute() -> TestResult {
     rotate().await?.assert_ok();
 
     let mut skewed = telegram(ROW, OWNER);
-    skewed.sent_at_ms = Some(fx.now_ms() + 10_000);
+    skewed.verification_token = mint_telegram_verification_token(fx.now_ms() + 10_000);
     fx.store.insert_telegram_channel(skewed);
     rotate().await?.assert_ok();
     Ok(())

@@ -1,0 +1,1303 @@
+//! The network inventory, in the tables Node keeps it in: network devices
+//! (`NetworkDevice`), the links between them (`NetworkDeviceLink`) and their
+//! sites (`NetworkSite`, with the maintenance events naming a site in
+//! `ScheduledMaintenanceNetworkSite`); the devices the network's own tables
+//! saw (`NetworkEndpoint`), each hidden from the map by a
+//! `NetworkTopologySuppression` of its node; discovery imports
+//! (`NetworkDeviceDiscoveryImport`); the appliance a device is (the serial
+//! number Node writes on the device); hosts and their log sessions (`Host`,
+//! `HostLogSession`); OpenStack project notices; cloud connections, the
+//! stream keys they keep the hashes of, and the metrics added to the
+//! resources they read (`CloudConnection.addedMetrics`); and the AI agents
+//! of resources (`ResourceAiAgent`, and `KubernetesAiAgent` for a cluster).
+//!
+//! A device's status is whether it answered its last poll (`isReachable`):
+//! up, down, or unknown until it is polled. A cloud connection streams from
+//! when its current stream key was made until its streams are stopped. A site's active maintenance
+//! windows are the maintenance events naming it that are not over, as Node
+//! counts what keeps a site in use. A notice is named by the OpenStack
+//! project it is for.
+//!
+//! Kept in no column, so read as nothing and not written: a device's
+//! latency (Node reads its probe's metrics); the scan a discovered device
+//! was found by (an endpoint is what a device's tables saw); how often an
+//! import was retried in place (Node retries one as a new import naming
+//! it); the cloud machine a host is and whether it needs attention (Node
+//! works both out as each page asks, from what the host and the cloud's
+//! inventory report); a log session's lines (sent to the browser as they
+//! come); the hint of a stream key or an agent key; and how often an agent
+//! was reset. Node's to set, so only read: a cloud connection's provider, a
+//! notice's cloud and project, and what an endpoint is. Which serial numbers
+//! are appliances Node reads from the traffic it stores in ClickHouse: here
+//! a device holding a serial number is the appliance it names.
+
+use super::{failed, id_of, required_id, text, uuid_text, PgCoreStore, SYSTEM_ACTOR};
+use crate::state::{
+    CloudConnectionRecord, HostLogSessionRecord, HostRecord, NetworkDeviceRecord,
+    NetworkDiscoveredDeviceRecord, NetworkDiscoveryImportRecord, NetworkInventoryStore,
+    NetworkSiteRecord, OpenStackNoticeRecord, ResourceAiAgentRecord,
+};
+use crate::DomainError;
+use async_trait::async_trait;
+use chrono::{DateTime, Duration, SecondsFormat, Utc};
+use serde_json::{json, Value};
+use sqlx::postgres::PgRow;
+use sqlx::Row;
+use uuid::Uuid;
+
+/// A device that answered its last poll.
+const UP: &str = "Up";
+/// A device that did not.
+const DOWN: &str = "Down";
+/// A device not polled yet.
+const UNKNOWN: &str = "Unknown";
+
+/// What a suppression hiding a discovered device says (Node's
+/// `HIDDEN_FROM_LIST_REASON`).
+const HIDDEN_FROM_LIST_REASON: &str = "Hidden from the map on the Discovered Devices list.";
+
+/// The most of a name a suppression's `nodeName` keeps.
+const MAX_NODE_NAME_LENGTH: usize = 100;
+
+/// The longest serial number Node takes (`MAX_SERIAL_LENGTH`).
+const MAX_SERIAL_LENGTH: usize = 64;
+
+/// What Node says of an appliance serial number it cannot take.
+const NOT_A_SERIAL_MESSAGE: &str = "deviceSerial is not a serial number";
+
+/// The resource type whose agent is a Kubernetes cluster's.
+const KUBERNETES_CLUSTER: &str = "kubernetes-cluster";
+
+/// Every other resource an AI agent is for (Node's `AiResourceType`), with
+/// the name its agent calls it by (`agentAlias`).
+const AI_RESOURCE_TYPES: [(&str, &str); 13] = [
+    ("DockerHost", "docker"),
+    ("PodmanHost", "podman"),
+    ("DockerSwarmCluster", "docker-swarm"),
+    ("ProxmoxCluster", "proxmox"),
+    ("VMwareVCenter", "vmware"),
+    ("CephCluster", "ceph"),
+    ("DatabaseServer", "database"),
+    ("Host", "host"),
+    ("AwsAccount", "aws"),
+    ("AzureSubscription", "azure"),
+    ("GoogleCloudProject", "gcp"),
+    ("OpenStackCloud", "openstack"),
+    ("XcpNgPool", "xcp-ng"),
+];
+
+/// Other names Node takes for a resource type (`EXTRA_AGENT_ALIASES`).
+const EXTRA_AGENT_ALIASES: [(&str, &str); 6] = [
+    ("swarm", "DockerSwarmCluster"),
+    ("vcenter", "VMwareVCenter"),
+    ("db", "DatabaseServer"),
+    ("google-cloud", "GoogleCloudProject"),
+    ("xcpng", "XcpNgPool"),
+    ("xen-orchestra", "XcpNgPool"),
+];
+
+/// An agent that registered and has not signed off.
+const CONNECTED: &str = "connected";
+/// Any other.
+const DISCONNECTED: &str = "disconnected";
+
+/// How long a replaced stream key keeps working, in hours (Node's
+/// `CLOUD_STREAM_PREVIOUS_KEY_GRACE_MS`).
+const REPLACED_STREAM_KEY_HOURS: i64 = 24;
+
+/// The most replaced stream keys kept working
+/// (`CLOUD_STREAM_MAX_PREVIOUS_KEYS`).
+const MAX_REPLACED_STREAM_KEYS: usize = 3;
+
+/// A metric added to one resource (`CloudAddedMetricScope.Resource`).
+const RESOURCE_SCOPE: &str = "resource";
+
+/// A device, with the devices its links run to, oldest link first.
+const DEVICES: &str = r#"
+    SELECT d."_id", d."projectId", d."name", d."hostname", d."siteId", d."isReachable",
+      ARRAY(SELECT l."toDeviceId" FROM "NetworkDeviceLink" l
+        JOIN "NetworkDevice" n ON n."_id" = l."toDeviceId" AND n."deletedAt" IS NULL
+        WHERE l."fromDeviceId" = d."_id" AND l."deletedAt" IS NULL
+        ORDER BY l."createdAt", l."_id") AS "neighborDeviceIds"
+    FROM "NetworkDevice" d
+    WHERE d."projectId" = $1 AND d."deletedAt" IS NULL"#;
+
+const UPSERT_DEVICE: &str = r#"
+    INSERT INTO "NetworkDevice" AS d ("_id", "projectId", "name", "hostname", "siteId",
+      "isReachable", "slug", "createdByActorType", "version", "createdAt", "updatedAt")
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1, now(), now())
+    ON CONFLICT ("_id") DO UPDATE SET "name" = EXCLUDED."name",
+      "hostname" = EXCLUDED."hostname", "siteId" = EXCLUDED."siteId",
+      "isReachable" = EXCLUDED."isReachable", "version" = d."version" + 1, "updatedAt" = now()
+    WHERE d."projectId" = EXCLUDED."projectId" AND d."deletedAt" IS NULL
+      AND (d."name", d."hostname", d."siteId", d."isReachable")
+        IS DISTINCT FROM (EXCLUDED."name", EXCLUDED."hostname", EXCLUDED."siteId",
+        EXCLUDED."isReachable")"#;
+
+const IS_THE_PROJECTS_DEVICE: &str = r#"
+    SELECT EXISTS (SELECT 1 FROM "NetworkDevice"
+      WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL)"#;
+
+/// The links from a device to live devices it no longer names.
+const UNLINK_NEIGHBORS: &str = r#"
+    DELETE FROM "NetworkDeviceLink" l
+    WHERE l."fromDeviceId" = $1 AND l."deletedAt" IS NULL AND NOT (l."toDeviceId" = ANY($2))
+      AND EXISTS (SELECT 1 FROM "NetworkDevice" n
+        WHERE n."_id" = l."toDeviceId" AND n."deletedAt" IS NULL)"#;
+
+/// A link from a device to each device of its project it names and has
+/// none to yet, made in the order they are named.
+const LINK_NEIGHBORS: &str = r#"
+    INSERT INTO "NetworkDeviceLink" ("_id", "projectId", "fromDeviceId", "toDeviceId",
+      "createdByActorType", "version", "createdAt", "updatedAt")
+    SELECT gen_random_uuid(), $2, $1, n."_id", $4, 1,
+      now() + o."at" * interval '1 microsecond', now()
+    FROM unnest($3::uuid[]) WITH ORDINALITY AS o("id", "at")
+    JOIN "NetworkDevice" n ON n."_id" = o."id" AND n."projectId" = $2 AND n."deletedAt" IS NULL
+    WHERE NOT EXISTS (SELECT 1 FROM "NetworkDeviceLink" l
+      WHERE l."fromDeviceId" = $1 AND l."toDeviceId" = n."_id" AND l."deletedAt" IS NULL)"#;
+
+/// A site, with the maintenance events naming it that are not over.
+const SITES: &str = r#"
+    SELECT s."_id", s."projectId", s."name", s."parentSiteId",
+      s."latitude"::float8 AS "latitude", s."longitude"::float8 AS "longitude",
+      (SELECT count(*) FROM "ScheduledMaintenanceNetworkSite" j
+        JOIN "ScheduledMaintenance" m ON m."_id" = j."scheduledMaintenanceId"
+          AND m."projectId" = s."projectId" AND m."deletedAt" IS NULL
+          AND (m."endsAt" IS NULL OR m."endsAt" > now())
+        WHERE j."networkSiteId" = s."_id") AS "maintenanceWindows"
+    FROM "NetworkSite" s
+    WHERE s."projectId" = $1 AND s."deletedAt" IS NULL
+    ORDER BY s."createdAt" DESC, s."_id""#;
+
+/// A site, unless a site names it as its parent, deleted or not: Node
+/// refuses to delete that one, and so would the foreign key.
+const DELETE_SITE: &str = r#"
+    DELETE FROM "NetworkSite" s
+    WHERE s."_id" = $1 AND s."projectId" = $2 AND s."deletedAt" IS NULL
+      AND NOT EXISTS (SELECT 1 FROM "NetworkSite" c WHERE c."parentSiteId" = s."_id")"#;
+
+/// A discovered device, by the name Node's list shows short of what it is
+/// classified as, and whether its node is hidden from the map.
+const ENDPOINTS: &str = r#"
+    SELECT e."_id", e."projectId",
+      COALESCE(NULLIF(e."hostname", ''), NULLIF(e."ipAddress", ''), e."macAddress") AS "name",
+      e."ipAddress",
+      EXISTS (SELECT 1 FROM "NetworkTopologySuppression" s
+        WHERE s."projectId" = e."projectId" AND s."nodeKey" = 'endpoint:' || e."_id"::text
+          AND s."deletedAt" IS NULL) AS "isHidden"
+    FROM "NetworkEndpoint" e
+    WHERE e."projectId" = $1 AND e."deletedAt" IS NULL
+    ORDER BY e."lastSeenAt" DESC NULLS LAST, e."_id""#;
+
+const IS_THE_PROJECTS_ENDPOINT: &str = r#"
+    SELECT EXISTS (SELECT 1 FROM "NetworkEndpoint"
+      WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL)"#;
+
+/// Node's `DiscoveredDevices.writeSuppressions`, for one endpoint.
+const HIDE_ENDPOINT: &str = r#"
+    INSERT INTO "NetworkTopologySuppression" ("_id", "createdAt", "updatedAt", "version",
+      "projectId", "nodeKey", "nodeName", "reason", "createdByActorType")
+    SELECT gen_random_uuid(), now(), now(), 1, $1, $2, $3, $4, $5
+    WHERE NOT EXISTS (SELECT 1 FROM "NetworkTopologySuppression" s
+      WHERE s."projectId" = $1 AND s."nodeKey" = $2 AND s."deletedAt" IS NULL)"#;
+
+/// Node's `DiscoveredDevices.removeSuppressions`, for one endpoint.
+const SHOW_ENDPOINT: &str =
+    r#"DELETE FROM "NetworkTopologySuppression" WHERE "projectId" = $1 AND "nodeKey" = $2"#;
+
+/// An import, and whether it gives monitors to devices the project has
+/// already: with no scan, its results or hosts name such a device (Node's
+/// `DiscoveryImportRunner.sourceOf`).
+const IMPORTS: &str = r#"
+    SELECT i."_id", i."projectId", i."networkDeviceDiscoveryScanId", i."status",
+      i."progress", i."createdAt",
+      (i."networkDeviceDiscoveryScanId" IS NULL AND (
+        EXISTS (SELECT 1 FROM jsonb_array_elements(CASE jsonb_typeof(i."results")
+            WHEN 'array' THEN i."results" ELSE '[]'::jsonb END) r
+          WHERE jsonb_typeof(r -> 'ipAddress') = 'string' AND r ->> 'ipAddress' <> ''
+            AND jsonb_typeof(r -> 'existingDeviceId') = 'string'
+            AND r ->> 'existingDeviceId' <> '')
+        OR EXISTS (SELECT 1 FROM jsonb_array_elements(CASE jsonb_typeof(i."hosts")
+            WHEN 'array' THEN i."hosts" ELSE '[]'::jsonb END) h
+          WHERE jsonb_typeof(h -> 'existingDevice' -> 'deviceId') = 'string'
+            AND h -> 'existingDevice' ->> 'deviceId'
+              ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')))
+        AS "isOfDevices"
+    FROM "NetworkDeviceDiscoveryImport" i
+    WHERE i."deletedAt" IS NULL"#;
+
+/// An import as Node's runner makes one, with no hosts yet; an import
+/// already there keeps its hosts, results and settings, and changes its
+/// scan, status and count of devices created.
+const UPSERT_IMPORT: &str = r#"
+    INSERT INTO "NetworkDeviceDiscoveryImport" AS i ("_id", "projectId",
+      "networkDeviceDiscoveryScanId", "status", "hosts", "results", "progress", "settings",
+      "resumeCount", "createdByActorType", "version", "createdAt", "updatedAt")
+    VALUES ($1, $2, $3, $4, '[]'::jsonb, '[]'::jsonb, $5, $6, 0, $7, 1, $8, now())
+    ON CONFLICT ("_id") DO UPDATE SET
+      "networkDeviceDiscoveryScanId" = EXCLUDED."networkDeviceDiscoveryScanId",
+      "status" = EXCLUDED."status",
+      "progress" = jsonb_set(CASE jsonb_typeof(i."progress") WHEN 'object' THEN i."progress"
+        ELSE '{}'::jsonb END, '{devicesCreated}', EXCLUDED."progress" -> 'devicesCreated'),
+      "version" = i."version" + 1, "updatedAt" = now()
+    WHERE i."projectId" = EXCLUDED."projectId" AND i."deletedAt" IS NULL
+      AND (i."networkDeviceDiscoveryScanId", i."status", i."progress" -> 'devicesCreated')
+        IS DISTINCT FROM (EXCLUDED."networkDeviceDiscoveryScanId", EXCLUDED."status",
+        EXCLUDED."progress" -> 'devicesCreated')"#;
+
+const IS_THE_PROJECTS_IMPORT: &str = r#"
+    SELECT EXISTS (SELECT 1 FROM "NetworkDeviceDiscoveryImport"
+      WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL)"#;
+
+/// Each device holding a serial number, as the appliance it is.
+const APPLIANCES: &str = r#"
+    SELECT "_id", UPPER(TRIM("serialNumber")) AS "serial" FROM "NetworkDevice"
+    WHERE "projectId" = $1 AND "deletedAt" IS NULL AND TRIM(COALESCE("serialNumber", '')) <> ''
+    ORDER BY UPPER(TRIM("serialNumber")), "_id""#;
+
+/// Node's `NetworkControllerApplianceLink.serialNumberWrite` of a serial.
+const LINK_APPLIANCE: &str = r#"
+    UPDATE "NetworkDevice" SET "serialNumber" = $3, "version" = "version" + 1,
+      "updatedAt" = now()
+    WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
+      AND "serialNumber" IS DISTINCT FROM $3"#;
+
+/// The serial number cleared from the project's devices holding it, but
+/// the one named.
+const UNLINK_APPLIANCE: &str = r#"
+    UPDATE "NetworkDevice" SET "serialNumber" = NULL, "version" = "version" + 1,
+      "updatedAt" = now()
+    WHERE "projectId" = $1 AND "deletedAt" IS NULL AND UPPER(TRIM("serialNumber")) = $2
+      AND "_id" IS DISTINCT FROM $3"#;
+
+const HOSTS: &str = r#"
+    SELECT "_id", "projectId", "hostIdentifier" FROM "Host"
+    WHERE "projectId" = $1 AND "deletedAt" IS NULL"#;
+
+const HOST_LOG_SESSION: &str = r#"
+    SELECT "_id", "projectId", "hostId" FROM "HostLogSession"
+    WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#;
+
+const NOTICE: &str = r#"
+    SELECT "_id", "projectId", "openStackCloudId", "openStackProjectId", "isEnabled"
+    FROM "OpenStackProjectNotice"
+    WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#;
+
+/// A notice turned on or off; a new version only when that changes it.
+const TURN_NOTICE: &str = r#"
+    UPDATE "OpenStackProjectNotice" SET "isEnabled" = $3,
+      "version" = "version" + CASE WHEN "isEnabled" IS DISTINCT FROM $3 THEN 1 ELSE 0 END,
+      "updatedAt" = CASE WHEN "isEnabled" IS DISTINCT FROM $3 THEN now() ELSE "updatedAt" END
+    WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#;
+
+const CONNECTION: &str = r#"
+    SELECT "_id", "projectId", "provider", "streamKeyHashes", "streamKeyCreatedAt"
+    FROM "CloudConnection"
+    WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#;
+
+const STREAM: &str = r#"
+    UPDATE "CloudConnection" SET "streamKeyHashes" = $2, "streamKeyCreatedAt" = $3,
+      "version" = "version" + 1, "updatedAt" = now()
+    WHERE "_id" = $1
+      AND ("streamKeyHashes", "streamKeyCreatedAt") IS DISTINCT FROM ($2::jsonb, $3)"#;
+
+/// A resource of the project, with the connection that reads it.
+const RESOURCE_CONNECTION: &str = r#"
+    SELECT c."_id", c."provider", c."addedMetrics",
+      COALESCE(r."cloudResourceType", '') AS "resourceType"
+    FROM "CloudResource" r
+    JOIN "CloudConnection" c ON c."_id" = r."cloudConnectionId" AND c."deletedAt" IS NULL
+    WHERE r."_id" = $1 AND r."projectId" = $2 AND r."deletedAt" IS NULL"#;
+
+const ADDED_METRICS: &str = r#"
+    UPDATE "CloudConnection" SET "addedMetrics" = $2, "version" = "version" + 1,
+      "updatedAt" = now()
+    WHERE "_id" = $1 AND "addedMetrics" IS DISTINCT FROM $2"#;
+
+/// Whether `status` is up, down or neither, as Node keeps it.
+fn reachable_of(status: &str) -> Option<bool> {
+    match status {
+        UP => Some(true),
+        DOWN => Some(false),
+        _ => None,
+    }
+}
+
+fn status_of(reachable: Option<bool>) -> &'static str {
+    match reachable {
+        Some(true) => UP,
+        Some(false) => DOWN,
+        None => UNKNOWN,
+    }
+}
+
+fn device_of(row: &PgRow) -> Result<NetworkDeviceRecord, sqlx::Error> {
+    Ok(NetworkDeviceRecord {
+        id: row.try_get::<Uuid, _>("_id")?.to_string(),
+        project_id: row.try_get::<Uuid, _>("projectId")?.to_string(),
+        name: text(row, "name")?,
+        ip_address: text(row, "hostname")?,
+        site_id: uuid_text(row, "siteId")?,
+        status: status_of(row.try_get("isReachable")?).to_string(),
+        latency_ms: 0.0,
+        neighbor_device_ids: row
+            .try_get::<Vec<Uuid>, _>("neighborDeviceIds")?
+            .iter()
+            .map(Uuid::to_string)
+            .collect(),
+    })
+}
+
+fn site_of(row: &PgRow) -> Result<NetworkSiteRecord, sqlx::Error> {
+    let windows = row.try_get::<i64, _>("maintenanceWindows")?;
+    Ok(NetworkSiteRecord {
+        id: row.try_get::<Uuid, _>("_id")?.to_string(),
+        project_id: row.try_get::<Uuid, _>("projectId")?.to_string(),
+        name: text(row, "name")?,
+        parent_site_id: uuid_text(row, "parentSiteId")?,
+        latitude: row.try_get("latitude")?,
+        longitude: row.try_get("longitude")?,
+        active_maintenance_windows: u32::try_from(windows).unwrap_or(u32::MAX),
+    })
+}
+
+fn endpoint_of(row: &PgRow) -> Result<NetworkDiscoveredDeviceRecord, sqlx::Error> {
+    Ok(NetworkDiscoveredDeviceRecord {
+        id: row.try_get::<Uuid, _>("_id")?.to_string(),
+        project_id: row.try_get::<Uuid, _>("projectId")?.to_string(),
+        scan_id: String::new(),
+        hostname: text(row, "name")?,
+        ip_address: text(row, "ipAddress")?,
+        hidden_from_map: row.try_get("isHidden")?,
+    })
+}
+
+fn import_of(row: &PgRow) -> Result<NetworkDiscoveryImportRecord, sqlx::Error> {
+    let progress = row.try_get::<Value, _>("progress")?;
+    let imported = progress
+        .get("devicesCreated")
+        .and_then(Value::as_u64)
+        .map_or(0, |count| u32::try_from(count).unwrap_or(u32::MAX));
+    Ok(NetworkDiscoveryImportRecord {
+        id: row.try_get::<Uuid, _>("_id")?.to_string(),
+        project_id: row.try_get::<Uuid, _>("projectId")?.to_string(),
+        scan_id: uuid_text(row, "networkDeviceDiscoveryScanId")?,
+        is_of_devices: row.try_get("isOfDevices")?,
+        status: text(row, "status")?,
+        imported_count: imported,
+        retry_count: 0,
+        created_at_ms: row
+            .try_get::<DateTime<Utc>, _>("createdAt")?
+            .timestamp_millis(),
+    })
+}
+
+/// What an import Node's runner has not started reports, with `imported`
+/// devices created.
+fn progress_of(imported: u32) -> Value {
+    json!({
+        "hosts": 0,
+        "hostsDone": 0,
+        "devicesCreated": imported,
+        "devicesAlreadyAdded": 0,
+        "devicesFailed": 0,
+        "devicesNotReached": 0,
+        "monitorsRequested": 0,
+        "monitorsCreated": 0,
+        "monitorsAlreadyThere": 0,
+        "monitorsFailed": 0,
+        "monitorsSkipped": 0,
+    })
+}
+
+/// An import's settings when nobody chose any (Node's
+/// `DEFAULT_DISCOVERY_IMPORT_SETTINGS`).
+fn default_import_settings() -> Value {
+    json!({
+        "pollingIntervalInMinutes": 5,
+        "applyVendorTemplates": true,
+        "alerting": "None",
+    })
+}
+
+/// A serial number as Meraki prints one, as Node takes it
+/// (`readApplianceSerial`): letters, digits and "-", in capitals.
+fn serial_key(serial: &str) -> Result<String, DomainError> {
+    let serial = serial.trim();
+    let is_serial = !serial.is_empty()
+        && serial.len() <= MAX_SERIAL_LENGTH
+        && serial
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    if !is_serial {
+        return Err(DomainError::BadData(NOT_A_SERIAL_MESSAGE.to_string()));
+    }
+    Ok(serial.to_ascii_uppercase())
+}
+
+fn host_of(row: &PgRow) -> Result<HostRecord, sqlx::Error> {
+    Ok(HostRecord {
+        id: row.try_get::<Uuid, _>("_id")?.to_string(),
+        project_id: row.try_get::<Uuid, _>("projectId")?.to_string(),
+        hostname: text(row, "hostIdentifier")?,
+        cloud_resource_id: None,
+        needs_attention: false,
+        attention_reason: None,
+    })
+}
+
+/// The hash of a connection's current stream key.
+fn current_stream_key(hashes: Option<&Value>) -> Option<&str> {
+    hashes?.get("current")?.get("hash")?.as_str()
+}
+
+/// Whether `hash` is a SHA-256 as Node keeps one (`isSha256Hex`).
+fn is_sha256_hex(hash: &str) -> bool {
+    hash.len() == 64 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// A connection's stream key hashes once `hash` is its key, made `now`: the
+/// key it replaces works on for a day, and those replaced before it until
+/// theirs end (Node's `rotateCloudStreamKeyHashes`).
+fn rotated_stream_keys(hashes: Option<&Value>, hash: &str, now: DateTime<Utc>) -> Value {
+    let replaced_until = (now + Duration::hours(REPLACED_STREAM_KEY_HOURS))
+        .to_rfc3339_opts(SecondsFormat::Millis, true);
+    let replaced = current_stream_key(hashes)
+        .filter(|current| is_sha256_hex(current))
+        .map(|current| json!({ "hash": current, "expiresAt": replaced_until }));
+    let still_working = hashes
+        .and_then(|h| h.get("previous"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|previous| {
+            let hash = previous.get("hash").and_then(Value::as_str);
+            let until = previous
+                .get("expiresAt")
+                .and_then(Value::as_str)
+                .and_then(|at| DateTime::parse_from_rfc3339(at).ok());
+            hash.is_some_and(is_sha256_hex) && until.is_some_and(|until| until > now)
+        })
+        .cloned();
+    let previous: Vec<Value> = replaced
+        .into_iter()
+        .chain(still_working)
+        .take(MAX_REPLACED_STREAM_KEYS)
+        .collect();
+    let mut rotated = json!({
+        "current": { "hash": hash, "createdAt": now.to_rfc3339_opts(SecondsFormat::Millis, true) },
+    });
+    if !previous.is_empty() {
+        rotated["previous"] = Value::Array(previous);
+    }
+    if let Some(account) = hashes
+        .and_then(|h| h.get("pushServiceAccount"))
+        .and_then(Value::as_str)
+        .filter(|account| !account.is_empty())
+    {
+        rotated["pushServiceAccount"] = json!(account);
+    }
+    rotated
+}
+
+/// The metrics a connection added, as Node reads `addedMetrics`: the list
+/// it keeps, or one kept bare.
+fn added_metrics(added: Option<&Value>) -> Vec<Value> {
+    let list = added.and_then(|a| a.get("metrics")).or(added);
+    list.and_then(Value::as_array).cloned().unwrap_or_default()
+}
+
+/// The name of a metric `addition` adds to `resource` alone; `None` for any
+/// other addition.
+fn added_to<'a>(addition: &'a Value, resource: &Uuid) -> Option<&'a str> {
+    let scope = addition.get("scope").and_then(Value::as_str);
+    let added_to = addition
+        .get("cloudResourceId")
+        .and_then(Value::as_str)
+        .and_then(id_of);
+    let name = addition.get("name").and_then(Value::as_str);
+    (scope == Some(RESOURCE_SCOPE) && added_to.as_ref() == Some(resource))
+        .then_some(name)
+        .flatten()
+        .filter(|name| !name.trim().is_empty())
+}
+
+/// The names of the metrics added to `resource` alone, each once.
+fn metric_names(additions: &[Value], resource: &Uuid) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for name in additions.iter().filter_map(|a| added_to(a, resource)) {
+        if !names.iter().any(|known| known == name) {
+            names.push(name.to_string());
+        }
+    }
+    names
+}
+
+/// Where a resource type's agent is kept.
+#[derive(Clone, Copy)]
+enum AgentTable {
+    Kubernetes,
+    Resource(&'static str),
+}
+
+impl AgentTable {
+    /// The table of `resource_type`'s agents: a Kubernetes cluster's, or a
+    /// resource type Node takes by its name or its agent's (Node's
+    /// `parseAiResourceType`).
+    fn of(resource_type: &str) -> Option<Self> {
+        let folded = resource_type.trim().to_lowercase();
+        if folded == KUBERNETES_CLUSTER {
+            return Some(Self::Kubernetes);
+        }
+        let alias = folded.replace('_', "-");
+        AI_RESOURCE_TYPES
+            .iter()
+            .find(|(name, agent)| name.to_lowercase() == folded || *agent == alias)
+            .map(|(name, _)| *name)
+            .or_else(|| {
+                EXTRA_AGENT_ALIASES
+                    .iter()
+                    .find(|(extra, _)| *extra == alias)
+                    .map(|(_, name)| *name)
+            })
+            .map(Self::Resource)
+    }
+
+    /// The table, what picks the agent of resource `$2` of project `$1`,
+    /// and the columns and values an agent's row names its resource by.
+    fn row(self) -> (&'static str, String, &'static str, String) {
+        match self {
+            Self::Kubernetes => (
+                "KubernetesAiAgent",
+                r#""kubernetesClusterId" = $2"#.to_string(),
+                r#""kubernetesClusterId""#,
+                "$2".to_string(),
+            ),
+            Self::Resource(name) => (
+                "ResourceAiAgent",
+                format!(r#""resourceId" = $2 AND "resourceType" = '{name}'"#),
+                r#""resourceType", "resourceId""#,
+                format!("'{name}', $2"),
+            ),
+        }
+    }
+}
+
+/// Node's refusal of a resource type it does not know.
+fn unknown_resource_type() -> DomainError {
+    let names: Vec<&str> = AI_RESOURCE_TYPES.iter().map(|(name, _)| *name).collect();
+    DomainError::BadData(format!(
+        "resourceType is required and must be one of {}.",
+        names.join(", ")
+    ))
+}
+
+#[async_trait]
+impl NetworkInventoryStore for PgCoreStore {
+    async fn list_network_devices(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<NetworkDeviceRecord>, DomainError> {
+        let rows = sqlx::query(&format!(
+            r#"{DEVICES} ORDER BY d."createdAt" DESC, d."_id""#
+        ))
+        .bind(id_of(project_id))
+        .fetch_all(self.pool())
+        .await
+        .map_err(failed)?;
+        rows.iter()
+            .map(device_of)
+            .collect::<Result<_, _>>()
+            .map_err(failed)
+    }
+
+    async fn get_network_device(
+        &self,
+        project_id: &str,
+        device_id: &str,
+    ) -> Result<Option<NetworkDeviceRecord>, DomainError> {
+        let row = sqlx::query(&format!(r#"{DEVICES} AND d."_id" = $2"#))
+            .bind(id_of(project_id))
+            .bind(id_of(device_id))
+            .fetch_optional(self.pool())
+            .await
+            .map_err(failed)?;
+        row.as_ref().map(device_of).transpose().map_err(failed)
+    }
+
+    async fn upsert_network_device(&self, device: NetworkDeviceRecord) -> Result<(), DomainError> {
+        let id = required_id(&device.id)?;
+        let project = required_id(&device.project_id)?;
+        let site = device.site_id.as_deref().map(required_id).transpose()?;
+        let mut neighbors: Vec<Uuid> = Vec::new();
+        for neighbor in &device.neighbor_device_ids {
+            let neighbor = required_id(neighbor)?;
+            if !neighbors.contains(&neighbor) {
+                neighbors.push(neighbor);
+            }
+        }
+        let name = device.name.trim();
+        let slug = ou_db_pg::Slug::get_slug(
+            if name.is_empty() {
+                "network-device"
+            } else {
+                name
+            },
+            Some(100),
+        );
+        let mut tx = self.pool().begin().await.map_err(failed)?;
+        sqlx::query(UPSERT_DEVICE)
+            .bind(id)
+            .bind(project)
+            .bind(&device.name)
+            .bind(&device.ip_address)
+            .bind(site)
+            .bind(reachable_of(&device.status))
+            .bind(slug)
+            .bind(SYSTEM_ACTOR)
+            .execute(&mut *tx)
+            .await
+            .map_err(failed)?;
+        let is_the_projects: bool = sqlx::query_scalar(IS_THE_PROJECTS_DEVICE)
+            .bind(id)
+            .bind(project)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(failed)?;
+        if !is_the_projects {
+            return Err(DomainError::NotFound(
+                "Network device not found.".to_string(),
+            ));
+        }
+        sqlx::query(UNLINK_NEIGHBORS)
+            .bind(id)
+            .bind(&neighbors)
+            .execute(&mut *tx)
+            .await
+            .map_err(failed)?;
+        sqlx::query(LINK_NEIGHBORS)
+            .bind(id)
+            .bind(project)
+            .bind(&neighbors)
+            .bind(SYSTEM_ACTOR)
+            .execute(&mut *tx)
+            .await
+            .map_err(failed)?;
+        tx.commit().await.map_err(failed)
+    }
+
+    async fn list_network_sites(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<NetworkSiteRecord>, DomainError> {
+        let rows = sqlx::query(SITES)
+            .bind(id_of(project_id))
+            .fetch_all(self.pool())
+            .await
+            .map_err(failed)?;
+        rows.iter()
+            .map(site_of)
+            .collect::<Result<_, _>>()
+            .map_err(failed)
+    }
+
+    async fn delete_network_site(
+        &self,
+        project_id: &str,
+        site_id: &str,
+    ) -> Result<bool, DomainError> {
+        let deleted = sqlx::query(DELETE_SITE)
+            .bind(id_of(site_id))
+            .bind(id_of(project_id))
+            .execute(self.pool())
+            .await
+            .map_err(failed)?;
+        Ok(deleted.rows_affected() > 0)
+    }
+
+    async fn list_discovered_devices(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<NetworkDiscoveredDeviceRecord>, DomainError> {
+        let rows = sqlx::query(ENDPOINTS)
+            .bind(id_of(project_id))
+            .fetch_all(self.pool())
+            .await
+            .map_err(failed)?;
+        rows.iter()
+            .map(endpoint_of)
+            .collect::<Result<_, _>>()
+            .map_err(failed)
+    }
+
+    async fn upsert_discovered_device(
+        &self,
+        device: NetworkDiscoveredDeviceRecord,
+    ) -> Result<(), DomainError> {
+        let id = required_id(&device.id)?;
+        let project = required_id(&device.project_id)?;
+        let node = format!("endpoint:{id}");
+        let mut tx = self.pool().begin().await.map_err(failed)?;
+        let is_the_projects: bool = sqlx::query_scalar(IS_THE_PROJECTS_ENDPOINT)
+            .bind(id)
+            .bind(project)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(failed)?;
+        if !is_the_projects {
+            return Err(DomainError::NotFound(
+                "Discovered device not found.".to_string(),
+            ));
+        }
+        if device.hidden_from_map {
+            let name = if device.hostname.trim().is_empty() {
+                &device.ip_address
+            } else {
+                &device.hostname
+            };
+            sqlx::query(HIDE_ENDPOINT)
+                .bind(project)
+                .bind(&node)
+                .bind(name.chars().take(MAX_NODE_NAME_LENGTH).collect::<String>())
+                .bind(HIDDEN_FROM_LIST_REASON)
+                .bind(SYSTEM_ACTOR)
+                .execute(&mut *tx)
+                .await
+                .map_err(failed)?;
+        } else {
+            sqlx::query(SHOW_ENDPOINT)
+                .bind(project)
+                .bind(&node)
+                .execute(&mut *tx)
+                .await
+                .map_err(failed)?;
+        }
+        tx.commit().await.map_err(failed)
+    }
+
+    async fn get_discovery_import(
+        &self,
+        import_id: &str,
+    ) -> Result<Option<NetworkDiscoveryImportRecord>, DomainError> {
+        let row = sqlx::query(&format!(r#"{IMPORTS} AND i."_id" = $1"#))
+            .bind(id_of(import_id))
+            .fetch_optional(self.pool())
+            .await
+            .map_err(failed)?;
+        row.as_ref().map(import_of).transpose().map_err(failed)
+    }
+
+    async fn list_discovery_imports(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<NetworkDiscoveryImportRecord>, DomainError> {
+        let rows = sqlx::query(&format!(
+            r#"{IMPORTS} AND i."projectId" = $1 ORDER BY i."createdAt" DESC, i."_id""#
+        ))
+        .bind(id_of(project_id))
+        .fetch_all(self.pool())
+        .await
+        .map_err(failed)?;
+        rows.iter()
+            .map(import_of)
+            .collect::<Result<_, _>>()
+            .map_err(failed)
+    }
+
+    async fn upsert_discovery_import(
+        &self,
+        job: NetworkDiscoveryImportRecord,
+    ) -> Result<(), DomainError> {
+        let id = required_id(&job.id)?;
+        let project = required_id(&job.project_id)?;
+        let scan = job.scan_id.as_deref().map(required_id).transpose()?;
+        let created_at = DateTime::from_timestamp_millis(job.created_at_ms)
+            .ok_or_else(|| DomainError::BadData("createdAtMs is out of range.".to_string()))?;
+        let mut tx = self.pool().begin().await.map_err(failed)?;
+        sqlx::query(UPSERT_IMPORT)
+            .bind(id)
+            .bind(project)
+            .bind(scan)
+            .bind(&job.status)
+            .bind(progress_of(job.imported_count))
+            .bind(default_import_settings())
+            .bind(SYSTEM_ACTOR)
+            .bind(created_at)
+            .execute(&mut *tx)
+            .await
+            .map_err(failed)?;
+        let is_the_projects: bool = sqlx::query_scalar(IS_THE_PROJECTS_IMPORT)
+            .bind(id)
+            .bind(project)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(failed)?;
+        if !is_the_projects {
+            return Err(DomainError::NotFound(
+                "Discovery import not found.".to_string(),
+            ));
+        }
+        tx.commit().await.map_err(failed)
+    }
+
+    async fn list_linked_appliances(&self, project_id: &str) -> Result<Vec<Value>, DomainError> {
+        let rows = sqlx::query(APPLIANCES)
+            .bind(id_of(project_id))
+            .fetch_all(self.pool())
+            .await
+            .map_err(failed)?;
+        rows.iter()
+            .map(|row| -> Result<Value, sqlx::Error> {
+                Ok(json!({
+                    "applianceId": text(row, "serial")?,
+                    "networkDeviceId": row.try_get::<Uuid, _>("_id")?.to_string(),
+                }))
+            })
+            .collect::<Result<_, _>>()
+            .map_err(failed)
+    }
+
+    async fn set_linked_appliance(
+        &self,
+        project_id: &str,
+        appliance_id: &str,
+        device_id: Option<String>,
+    ) -> Result<(), DomainError> {
+        let project = required_id(project_id)?;
+        let device = device_id.as_deref().map(required_id).transpose()?;
+        let serial = serial_key(appliance_id)?;
+        let mut tx = self.pool().begin().await.map_err(failed)?;
+        if let Some(device) = device {
+            let is_the_projects: bool = sqlx::query_scalar(IS_THE_PROJECTS_DEVICE)
+                .bind(device)
+                .bind(project)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(failed)?;
+            if !is_the_projects {
+                return Err(DomainError::NotFound(
+                    "Network device not found.".to_string(),
+                ));
+            }
+        }
+        // One appliance is one device.
+        sqlx::query(UNLINK_APPLIANCE)
+            .bind(project)
+            .bind(&serial)
+            .bind(device)
+            .execute(&mut *tx)
+            .await
+            .map_err(failed)?;
+        if let Some(device) = device {
+            sqlx::query(LINK_APPLIANCE)
+                .bind(device)
+                .bind(project)
+                .bind(&serial)
+                .execute(&mut *tx)
+                .await
+                .map_err(failed)?;
+        }
+        tx.commit().await.map_err(failed)
+    }
+
+    async fn list_hosts(&self, project_id: &str) -> Result<Vec<HostRecord>, DomainError> {
+        let rows = sqlx::query(&format!(r#"{HOSTS} ORDER BY "createdAt" DESC, "_id""#))
+            .bind(id_of(project_id))
+            .fetch_all(self.pool())
+            .await
+            .map_err(failed)?;
+        rows.iter()
+            .map(host_of)
+            .collect::<Result<_, _>>()
+            .map_err(failed)
+    }
+
+    async fn get_host(
+        &self,
+        project_id: &str,
+        host_id: &str,
+    ) -> Result<Option<HostRecord>, DomainError> {
+        let row = sqlx::query(&format!(r#"{HOSTS} AND "_id" = $2"#))
+            .bind(id_of(project_id))
+            .bind(id_of(host_id))
+            .fetch_optional(self.pool())
+            .await
+            .map_err(failed)?;
+        row.as_ref().map(host_of).transpose().map_err(failed)
+    }
+
+    async fn get_host_log_session(
+        &self,
+        project_id: &str,
+        session_id: &str,
+    ) -> Result<Option<HostLogSessionRecord>, DomainError> {
+        let row = sqlx::query(HOST_LOG_SESSION)
+            .bind(id_of(session_id))
+            .bind(id_of(project_id))
+            .fetch_optional(self.pool())
+            .await
+            .map_err(failed)?;
+        row.map(|row| -> Result<HostLogSessionRecord, sqlx::Error> {
+            Ok(HostLogSessionRecord {
+                id: row.try_get::<Uuid, _>("_id")?.to_string(),
+                project_id: row.try_get::<Uuid, _>("projectId")?.to_string(),
+                host_id: row.try_get::<Uuid, _>("hostId")?.to_string(),
+                lines: Vec::new(),
+            })
+        })
+        .transpose()
+        .map_err(failed)
+    }
+
+    async fn get_openstack_notice(
+        &self,
+        project_id: &str,
+        notice_id: &str,
+    ) -> Result<Option<OpenStackNoticeRecord>, DomainError> {
+        let row = sqlx::query(NOTICE)
+            .bind(id_of(notice_id))
+            .bind(id_of(project_id))
+            .fetch_optional(self.pool())
+            .await
+            .map_err(failed)?;
+        row.map(|row| -> Result<OpenStackNoticeRecord, sqlx::Error> {
+            Ok(OpenStackNoticeRecord {
+                id: row.try_get::<Uuid, _>("_id")?.to_string(),
+                project_id: row.try_get::<Uuid, _>("projectId")?.to_string(),
+                cloud_id: row.try_get::<Uuid, _>("openStackCloudId")?.to_string(),
+                title: text(&row, "openStackProjectId")?,
+                enabled: row.try_get("isEnabled")?,
+            })
+        })
+        .transpose()
+        .map_err(failed)
+    }
+
+    async fn upsert_openstack_notice(
+        &self,
+        notice: OpenStackNoticeRecord,
+    ) -> Result<(), DomainError> {
+        let turned = sqlx::query(TURN_NOTICE)
+            .bind(required_id(&notice.id)?)
+            .bind(required_id(&notice.project_id)?)
+            .bind(notice.enabled)
+            .execute(self.pool())
+            .await
+            .map_err(failed)?;
+        if turned.rows_affected() == 0 {
+            return Err(DomainError::NotFound(
+                "OpenStack project notice not found.".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    async fn get_cloud_connection(
+        &self,
+        project_id: &str,
+        connection_id: &str,
+    ) -> Result<Option<CloudConnectionRecord>, DomainError> {
+        let row = sqlx::query(CONNECTION)
+            .bind(id_of(connection_id))
+            .bind(id_of(project_id))
+            .fetch_optional(self.pool())
+            .await
+            .map_err(failed)?;
+        row.map(|row| -> Result<CloudConnectionRecord, sqlx::Error> {
+            let hashes = row.try_get::<Option<Value>, _>("streamKeyHashes")?;
+            Ok(CloudConnectionRecord {
+                id: row.try_get::<Uuid, _>("_id")?.to_string(),
+                project_id: row.try_get::<Uuid, _>("projectId")?.to_string(),
+                provider: text(&row, "provider")?,
+                is_streaming: row
+                    .try_get::<Option<DateTime<Utc>>, _>("streamKeyCreatedAt")?
+                    .is_some(),
+                stream_key_hash: current_stream_key(hashes.as_ref()).map(str::to_string),
+                stream_key_hint: None,
+            })
+        })
+        .transpose()
+        .map_err(failed)
+    }
+
+    async fn upsert_cloud_connection(
+        &self,
+        conn: CloudConnectionRecord,
+    ) -> Result<(), DomainError> {
+        let id = required_id(&conn.id)?;
+        let project = required_id(&conn.project_id)?;
+        let mut tx = self.pool().begin().await.map_err(failed)?;
+        let row = sqlx::query(&format!("{CONNECTION} FOR UPDATE"))
+            .bind(id)
+            .bind(project)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(failed)?
+            .ok_or_else(|| DomainError::NotFound("Cloud connection not found.".to_string()))?;
+        let hashes = row
+            .try_get::<Option<Value>, _>("streamKeyHashes")
+            .map_err(failed)?;
+        let streaming_since = row
+            .try_get::<Option<DateTime<Utc>>, _>("streamKeyCreatedAt")
+            .map_err(failed)?;
+        let now = Utc::now();
+        // Stopping a connection's streams stops its keys working, as Node's
+        // `stopStreaming` does; otherwise a new key replaces the current one,
+        // and streams from when it is made, as Node's `createStreamKey`
+        // writes it.
+        let stopping = streaming_since.is_some() && !conn.is_streaming;
+        let (next_hashes, key_made) = match conn.stream_key_hash.as_deref() {
+            Some(_) if stopping => (None, false),
+            None => (None, false),
+            Some(hash) if current_stream_key(hashes.as_ref()) == Some(hash) => {
+                (hashes.clone(), false)
+            }
+            Some(hash) => (Some(rotated_stream_keys(hashes.as_ref(), hash, now)), true),
+        };
+        let next_since = if key_made {
+            Some(now)
+        } else {
+            conn.is_streaming.then(|| streaming_since.unwrap_or(now))
+        };
+        sqlx::query(STREAM)
+            .bind(id)
+            .bind(next_hashes)
+            .bind(next_since)
+            .execute(&mut *tx)
+            .await
+            .map_err(failed)?;
+        tx.commit().await.map_err(failed)
+    }
+
+    async fn get_cloud_resource_metrics(
+        &self,
+        project_id: &str,
+        resource_id: &str,
+    ) -> Result<Vec<String>, DomainError> {
+        let Some(resource) = id_of(resource_id) else {
+            return Ok(Vec::new());
+        };
+        let added: Option<Option<Value>> = sqlx::query_scalar(&format!(
+            r#"SELECT "addedMetrics" FROM ({RESOURCE_CONNECTION}) AS "read""#
+        ))
+        .bind(resource)
+        .bind(id_of(project_id))
+        .fetch_optional(self.pool())
+        .await
+        .map_err(failed)?;
+        Ok(metric_names(
+            &added_metrics(added.flatten().as_ref()),
+            &resource,
+        ))
+    }
+
+    async fn set_cloud_resource_metrics(
+        &self,
+        project_id: &str,
+        resource_id: &str,
+        metrics: Vec<String>,
+    ) -> Result<(), DomainError> {
+        let resource = required_id(resource_id)?;
+        let project = required_id(project_id)?;
+        let mut tx = self.pool().begin().await.map_err(failed)?;
+        let row = sqlx::query(&format!(r#"{RESOURCE_CONNECTION} FOR UPDATE OF c"#))
+            .bind(resource)
+            .bind(project)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(failed)?
+            .ok_or_else(|| DomainError::NotFound("Cloud resource not found.".to_string()))?;
+        let read = || -> Result<(Uuid, String, Option<Value>, String), sqlx::Error> {
+            Ok((
+                row.try_get("_id")?,
+                text(&row, "provider")?,
+                row.try_get("addedMetrics")?,
+                text(&row, "resourceType")?,
+            ))
+        };
+        let (connection, provider, added, resource_type) = read().map_err(failed)?;
+        let additions = added_metrics(added.as_ref());
+        let now = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+        let mut kept: Vec<Value> = additions
+            .iter()
+            .filter(|a| added_to(a, &resource).is_none())
+            .cloned()
+            .collect();
+        let mut named: Vec<&str> = Vec::new();
+        for name in &metrics {
+            if named.contains(&name.as_str()) {
+                continue;
+            }
+            named.push(name);
+            let addition = additions
+                .iter()
+                .find(|a| added_to(a, &resource) == Some(name.as_str()))
+                .cloned()
+                .unwrap_or_else(|| {
+                    // Only what the Rust release knows of it: Node reads no
+                    // addition without its aggregation, so it skips this one.
+                    json!({
+                        "key": format!(
+                            "{RESOURCE_SCOPE}|{}|{resource}||{}",
+                            resource_type.trim().to_lowercase(),
+                            name.trim().to_lowercase()
+                        ),
+                        "provider": provider,
+                        "scope": RESOURCE_SCOPE,
+                        "resourceType": resource_type,
+                        "cloudResourceId": resource.to_string(),
+                        "name": name,
+                        "unit": "",
+                        "addedAt": now,
+                    })
+                });
+            kept.push(addition);
+        }
+        sqlx::query(ADDED_METRICS)
+            .bind(connection)
+            .bind(json!({ "metrics": kept }))
+            .execute(&mut *tx)
+            .await
+            .map_err(failed)?;
+        tx.commit().await.map_err(failed)
+    }
+
+    async fn get_resource_ai_agent(
+        &self,
+        project_id: &str,
+        resource_type: &str,
+        resource_id: &str,
+    ) -> Result<Option<ResourceAiAgentRecord>, DomainError> {
+        let Some(agents) = AgentTable::of(resource_type) else {
+            return Ok(None);
+        };
+        let (table, pick, _, _) = agents.row();
+        let row = sqlx::query(&format!(
+            r#"SELECT "_id", "keyHash", "connectionStatus" FROM "{table}"
+               WHERE "projectId" = $1 AND {pick} AND "deletedAt" IS NULL"#
+        ))
+        .bind(id_of(project_id))
+        .bind(id_of(resource_id))
+        .fetch_optional(self.pool())
+        .await
+        .map_err(failed)?;
+        row.map(|row| -> Result<ResourceAiAgentRecord, sqlx::Error> {
+            Ok(ResourceAiAgentRecord {
+                project_id: project_id.to_string(),
+                resource_type: resource_type.to_string(),
+                resource_id: resource_id.to_string(),
+                connected: text(&row, "connectionStatus")? == CONNECTED,
+                agent_key_hash: row.try_get("keyHash")?,
+                agent_key_hint: None,
+                reset_count: 0,
+            })
+        })
+        .transpose()
+        .map_err(failed)
+    }
+
+    async fn upsert_resource_ai_agent(
+        &self,
+        record: ResourceAiAgentRecord,
+    ) -> Result<(), DomainError> {
+        let agents = AgentTable::of(&record.resource_type).ok_or_else(unknown_resource_type)?;
+        let project = required_id(&record.project_id)?;
+        let resource = required_id(&record.resource_id)?;
+        let status = if record.connected {
+            CONNECTED
+        } else {
+            DISCONNECTED
+        };
+        let (table, pick, columns, values) = agents.row();
+        let mut tx = self.pool().begin().await.map_err(failed)?;
+        let changed = sqlx::query(&format!(
+            r#"UPDATE "{table}" SET "keyHash" = $3, "connectionStatus" = $4,
+               "version" = "version" + CASE WHEN ("keyHash", "connectionStatus")
+                 IS DISTINCT FROM ($3, $4) THEN 1 ELSE 0 END,
+               "updatedAt" = CASE WHEN ("keyHash", "connectionStatus")
+                 IS DISTINCT FROM ($3, $4) THEN now() ELSE "updatedAt" END
+               WHERE "projectId" = $1 AND {pick} AND "deletedAt" IS NULL"#
+        ))
+        .bind(project)
+        .bind(resource)
+        .bind(record.agent_key_hash.as_deref())
+        .bind(status)
+        .execute(&mut *tx)
+        .await
+        .map_err(failed)?;
+        if changed.rows_affected() == 0 {
+            sqlx::query(&format!(
+                r#"INSERT INTO "{table}" ("_id", "projectId", {columns}, "keyHash",
+                   "connectionStatus", "createdByActorType", "version", "createdAt", "updatedAt")
+                   VALUES (gen_random_uuid(), $1, {values}, $3, $4, $5, 1, now(), now())"#
+            ))
+            .bind(project)
+            .bind(resource)
+            .bind(record.agent_key_hash.as_deref())
+            .bind(status)
+            .bind(SYSTEM_ACTOR)
+            .execute(&mut *tx)
+            .await
+            .map_err(failed)?;
+        }
+        tx.commit().await.map_err(failed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_resource_type_is_taken_by_its_name_or_its_agents() {
+        for (asked, table) in [
+            ("kubernetes-cluster", "KubernetesAiAgent"),
+            ("host", "Host"),
+            (" AwsAccount ", "AwsAccount"),
+            ("docker_swarm", "DockerSwarmCluster"),
+            ("xen-orchestra", "XcpNgPool"),
+        ] {
+            let named = AgentTable::of(asked).map(|agents| match agents {
+                AgentTable::Kubernetes => "KubernetesAiAgent",
+                AgentTable::Resource(name) => name,
+            });
+            assert_eq!(named, Some(table), "{asked}");
+        }
+        assert!(AgentTable::of("mainframe").is_none());
+    }
+
+    #[test]
+    fn a_new_stream_key_keeps_the_ones_it_replaces_working_for_a_day() {
+        let now = DateTime::from_timestamp_millis(1_767_225_600_000).unwrap_or_default();
+        let old = "a".repeat(64);
+        let older = "b".repeat(64);
+        let oldest = "c".repeat(64);
+        let hashes = json!({
+            "current": { "hash": old, "createdAt": "2025-12-30T00:00:00.000Z" },
+            "previous": [
+                { "hash": older, "expiresAt": "2026-01-01T12:00:00.000Z" },
+                { "hash": oldest, "expiresAt": "2025-12-31T00:00:00.000Z" },
+                { "hash": "not a hash", "expiresAt": "2026-01-01T12:00:00.000Z" },
+                { "hash": "d".repeat(64), "expiresAt": "not a time" },
+            ],
+            "pushServiceAccount": "push@example.iam.gserviceaccount.com",
+        });
+        let new = "e".repeat(64);
+        assert_eq!(
+            rotated_stream_keys(Some(&hashes), &new, now),
+            json!({
+                "current": { "hash": new, "createdAt": "2026-01-01T00:00:00.000Z" },
+                "previous": [
+                    { "hash": old, "expiresAt": "2026-01-02T00:00:00.000Z" },
+                    { "hash": older, "expiresAt": "2026-01-01T12:00:00.000Z" },
+                ],
+                "pushServiceAccount": "push@example.iam.gserviceaccount.com",
+            })
+        );
+        assert_eq!(
+            rotated_stream_keys(None, &new, now),
+            json!({ "current": { "hash": new, "createdAt": "2026-01-01T00:00:00.000Z" } })
+        );
+    }
+}
