@@ -4,14 +4,12 @@
 //! Docker Swarm, Proxmox, VMware, Ceph, Storage Array, XCP-ng & IoT Device inventory summaries;
 //! `CloudResourceAPI`, `CloudConnectionAPI`, and `ResourceAiAccessAPI`.
 
-use crate::state::{
-    CoreDomainState, NetworkDeviceRecord, NetworkDiscoveryImportRecord, ResourceAiAgentRecord,
-};
+use crate::state::{CoreDomainState, NetworkDiscoveryImportRecord, ResourceAiAgentRecord};
 use crate::{
     assert_authenticated_project_member, assert_authenticated_project_principal,
     assert_authenticated_user, assert_credential_can_write, assert_permitted_in_project,
-    assert_tenant_scoped, authenticate, generate_random_secret_uuid, keyed_secret_hash,
-    no_store_json, parse_json_object, parse_uuid, refused_as, secret_hint, DomainError,
+    assert_tenant_scoped, authenticate, generate_random_secret_uuid, no_store_json,
+    parse_json_object, parse_uuid, refused_as, secret_hint, DomainError,
 };
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -28,7 +26,6 @@ use ou_db_pg::{DatabaseRequestType, InteractionProps};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use uuid::Uuid;
 
 /// Cloud-scoped OpenStack resource actions (`POST /openstack-resource/<action>/{cloudId}`).
 pub const OPENSTACK_CLOUD_ACTIONS: &[&str] = &[
@@ -558,6 +555,44 @@ pub const OPERATE_CLOUD_REFUSED_MESSAGE: &str =
 pub const CHANGE_CLOUD_READS_REFUSED_MESSAGE: &str =
     "Project Owners and Project Admins can change what a cloud connection reads.";
 
+/// Node's refusal of a person who may not connect, test or read the
+/// project's Meraki organizations
+/// (`NetworkControllerConnectionAPI.assertCanOperate`).
+pub const OPERATE_CONTROLLERS_REFUSED_MESSAGE: &str =
+    "Project Owners and Project Admins can connect, test and read Meraki organizations.";
+
+/// Node's refusal of a person who may not create network devices asking
+/// for a Meraki organization's devices
+/// (`NetworkControllerDeviceAddRunner.DEVICE_ADD_MAY_NOT_CREATE_DEVICES`).
+pub const ADD_CONTROLLER_DEVICES_REFUSED_MESSAGE: &str = "You may not create network devices in this project, so you cannot add Meraki's devices. Ask a Project Owner or Project Admin.";
+
+/// Node's refusal of a stream key for a connection that streams without
+/// one (`CloudConnectionAPI.readStreamConnection`).
+pub const STREAMS_WITHOUT_A_KEY_MESSAGE: &str = "Only AWS, Azure and Google Cloud connections stream, and only AWS and Google Cloud with a stream key.";
+
+/// The providers whose connections stream with a stream key.
+const STREAM_KEY_PROVIDERS: [&str; 2] = ["aws", "gcp"];
+
+/// What asking for a cloud connection's stream key answers: this server
+/// does not make one yet.
+pub const STREAM_KEY_NOT_SERVED_MESSAGE: &str =
+    "Making a cloud connection's stream key is not served by this OneUptime server yet.";
+
+/// What asking for a resource's AI agent key answers: this server does not
+/// issue one yet.
+pub const AGENT_KEY_NOT_SERVED_MESSAGE: &str =
+    "Issuing an AI agent key is not served by this OneUptime server yet.";
+
+/// What asking for a Meraki organization's devices answers: this server
+/// does not add them yet.
+pub const ADD_CONTROLLER_DEVICES_NOT_SERVED_MESSAGE: &str =
+    "Adding a Meraki organization's devices is not served by this OneUptime server yet.";
+
+/// What starting a discovery import answers: this server does not start
+/// one yet.
+pub const DISCOVERY_IMPORT_NOT_SERVED_MESSAGE: &str =
+    "Starting a discovery import is not served by this OneUptime server yet.";
+
 fn assert_can_see_imports(props: &InteractionProps) -> Result<(), DomainError> {
     let read = DatabaseRequestType::Read;
     refused_as(
@@ -1010,12 +1045,11 @@ async fn create_discovery_import(
     body: Bytes,
     source: &str,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, props, payload) =
-        auth_person_request(&state, &headers, qp, &body, true).await?;
-    // Node's `DiscoveryImportRunner.start`, `startFromDiscoveredDevices` and
-    // `startFromDevices`, with what their routes ask first.
-    let is_of_devices = source == "devices";
-    if is_of_devices {
+    let (_, props, payload) = auth_person_request(&state, &headers, qp, &body, true).await?;
+    // What Node's `DiscoveryImportRunner.start`, `startFromDiscoveredDevices`
+    // and `startFromDevices` and their routes ask first. Starting the import
+    // itself is not served yet.
+    if source == "devices" {
         assert_can_read_devices(&props)?;
         assert_can_create_monitors(&props)?;
     } else {
@@ -1029,22 +1063,9 @@ async fn create_discovery_import(
             assert_can_create_monitors(&props)?;
         }
     }
-    let scan_id = payload
-        .get("scanId")
-        .and_then(Value::as_str)
-        .map(ToString::to_string);
-    let job = NetworkDiscoveryImportRecord {
-        id: Uuid::new_v4().to_string(),
-        project_id,
-        scan_id,
-        is_of_devices,
-        status: "Running".to_string(),
-        imported_count: 0,
-        retry_count: 0,
-        created_at_ms: state.now_ms(),
-    };
-    state.store.upsert_discovery_import(job.clone()).await?;
-    Ok(Json(json!({ "source": source, "import": job })))
+    Err(DomainError::BadData(
+        DISCOVERY_IMPORT_NOT_SERVED_MESSAGE.to_string(),
+    ))
 }
 
 async fn discovery_import_start(
@@ -1403,6 +1424,10 @@ async fn controller_connection_read_now(
     Ok(Json(res))
 }
 
+/// Asking for a Meraki organization's devices to be added: refused as Node
+/// refuses whoever may not ask (`NetworkControllerConnectionAPI`'s
+/// `assertCanOperate` and `NetworkControllerDeviceAddRunner.assertMayAdd`),
+/// and otherwise not served yet.
 async fn controller_connection_add_devices(
     State(state): State<Arc<CoreDomainState>>,
     Path(connection_id): Path<String>,
@@ -1410,37 +1435,22 @@ async fn controller_connection_add_devices(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let cid = parse_uuid(&connection_id, "Invalid connectionId.")?;
-    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, true).await?;
-    let names: Vec<String> = payload
-        .get("deviceNames")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .map(ToString::to_string)
-                .collect()
-        })
-        .unwrap_or_default();
-    for name in &names {
-        state
-            .store
-            .upsert_network_device(NetworkDeviceRecord {
-                id: Uuid::new_v4().to_string(),
-                project_id: project_id.clone(),
-                name: name.clone(),
-                ip_address: "10.0.0.1".to_string(),
-                site_id: None,
-                status: "Up".to_string(),
-                latency_ms: 1.5,
-                neighbor_device_ids: Vec::new(),
-            })
-            .await?;
-    }
-    Ok(Json(json!({
-        "connectionId": cid,
-        "addedCount": names.len(),
-    })))
+    parse_uuid(&connection_id, "Invalid connectionId.")?;
+    let (project_id, props, _) = auth_person_request(&state, &headers, qp, &body, true).await?;
+    assert_permitted_in_project(
+        &props,
+        &project_id,
+        &["ProjectOwner", "ProjectAdmin"],
+        OPERATE_CONTROLLERS_REFUSED_MESSAGE,
+    )?;
+    let create = DatabaseRequestType::Create;
+    refused_as(
+        check_model_permissions(&NETWORK_DEVICE, &props, create),
+        ADD_CONTROLLER_DEVICES_REFUSED_MESSAGE,
+    )?;
+    Err(DomainError::BadData(
+        ADD_CONTROLLER_DEVICES_NOT_SERVED_MESSAGE.to_string(),
+    ))
 }
 
 async fn traffic_summary(
@@ -2318,6 +2328,8 @@ async fn cloud_connection_read_now(
     Ok(Json(res))
 }
 
+/// Asking for a cloud connection's stream key: refused as Node's
+/// `readStreamConnection` refuses it, and otherwise not served yet.
 async fn cloud_connection_stream_key(
     State(state): State<Arc<CoreDomainState>>,
     Path(connection_id): Path<String>,
@@ -2328,28 +2340,18 @@ async fn cloud_connection_stream_key(
     let cid = parse_uuid(&connection_id, "Invalid connectionId.")?;
     let (project_id, props, _) = auth_person_request(&state, &headers, qp, &body, true).await?;
     assert_can_operate_cloud(&props, &project_id)?;
-    let mut conn = state
+    let conn = state
         .store
         .get_cloud_connection(&project_id, &cid)
         .await?
         .ok_or_else(|| DomainError::NotFound("Cloud connection not found.".to_string()))?;
-    let plaintext = generate_random_secret_uuid();
-    let hash = keyed_secret_hash(
-        &state.config.encryption_secret,
-        "cloud-stream-key",
-        &plaintext,
-    );
-    let hint = secret_hint(&plaintext);
-    conn.stream_key_hash = Some(hash);
-    conn.stream_key_hint = Some(hint.clone());
-    state.store.upsert_cloud_connection(conn).await?;
-    Ok(no_store_json(
-        StatusCode::OK,
-        json!({
-            "connectionId": cid,
-            "streamKey": plaintext,
-            "streamKeyHint": hint,
-        }),
+    if !STREAM_KEY_PROVIDERS.contains(&conn.provider.as_str()) {
+        return Err(DomainError::BadData(
+            STREAMS_WITHOUT_A_KEY_MESSAGE.to_string(),
+        ));
+    }
+    Err(DomainError::BadData(
+        STREAM_KEY_NOT_SERVED_MESSAGE.to_string(),
     ))
 }
 
@@ -2705,6 +2707,8 @@ async fn resource_ai_reset_agent(
     })))
 }
 
+/// Asking for a resource's AI agent key: refused as Node refuses whoever
+/// may not ask, and otherwise not served yet.
 async fn resource_ai_agent_key(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
@@ -2721,38 +2725,9 @@ async fn resource_ai_agent_key(
         &["ProjectOwner", "ProjectAdmin"],
         "Only Project Owners or Admins can issue a Cloud AI agent key.",
     )?;
-    let (rtype, rid) = extract_resource_ai_target(&payload)?;
-    let plaintext = generate_random_secret_uuid();
-    let hash = keyed_secret_hash(
-        &state.config.encryption_secret,
-        "resource-ai-agent-key",
-        &plaintext,
-    );
-    let hint = secret_hint(&plaintext);
-    let mut agent = state
-        .store
-        .get_resource_ai_agent(&project_id, &rtype, &rid)
-        .await?
-        .unwrap_or(ResourceAiAgentRecord {
-            project_id: project_id.clone(),
-            resource_type: rtype.clone(),
-            resource_id: rid.clone(),
-            connected: false,
-            agent_key_hash: None,
-            agent_key_hint: None,
-            reset_count: 0,
-        });
-    agent.agent_key_hash = Some(hash);
-    agent.agent_key_hint = Some(hint.clone());
-    state.store.upsert_resource_ai_agent(agent).await?;
-    Ok(no_store_json(
-        StatusCode::OK,
-        json!({
-            "resourceType": rtype,
-            "resourceId": rid,
-            "agentKey": plaintext,
-            "agentKeyHint": hint,
-        }),
+    extract_resource_ai_target(&payload)?;
+    Err(DomainError::BadData(
+        AGENT_KEY_NOT_SERVED_MESSAGE.to_string(),
     ))
 }
 

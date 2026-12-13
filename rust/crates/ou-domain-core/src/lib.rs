@@ -46,7 +46,7 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 use ou_base_api::{authenticate_request, AuthRequestInput, MASTER_API_KEY_AUDIT_NAME};
-use ou_crypto::{derive_purpose_key, legacy_hash_bare, timing_safe_equal};
+use ou_crypto::{legacy_hash_bare, timing_safe_equal};
 use ou_db_pg::{DbError, InteractionProps, UserType};
 use ou_wire::{build_error_response, ErrorField, ExceptionCode, HEADER_API_KEY};
 use serde_json::{Map, Value};
@@ -617,16 +617,6 @@ pub(crate) fn no_cache_json(value: Value) -> Response {
     headers.insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
     headers.insert(header::EXPIRES, HeaderValue::from_static("0"));
     resp
-}
-
-/// Computes a keyed HMAC-SHA256 hex digest using `encryption_secret` + domain `purpose`.
-pub(crate) fn keyed_secret_hash(
-    encryption_secret: &str,
-    purpose: &str,
-    secret_value: &str,
-) -> String {
-    let label = format!("{purpose}:{secret_value}");
-    hex::encode(derive_purpose_key(encryption_secret, &label))
 }
 
 /// Extracts the last 4 characters of a generated secret as its non-sensitive display hint

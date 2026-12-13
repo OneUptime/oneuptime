@@ -1762,38 +1762,23 @@ fn option_usage(table_path: &str, field: &str) -> String {
     format!("/api{table_path}/{field}/option-usage")
 }
 
-/// How many records hold each option of a field, and which fields of other
-/// resources copy it, asked with GET or POST by whoever may open the
-/// field's project - read-only credentials too - and never cached (Node's
-/// `CustomFieldDefinitionAPI`).
+const OPTION_USAGE_NOT_SERVED: &str =
+    "Counting how often a custom field's options are used is not served by this OneUptime server yet.";
+
+/// Counting how often a field's options are used is not served yet:
+/// whoever may open the field's project - with GET or POST, read-only
+/// credentials too - is told so, for a field of every table.
 #[tokio::test]
-async fn a_fields_option_usage_is_read_by_whoever_may_open_its_project() -> TestResult {
+async fn a_fields_option_usage_is_not_served_yet() -> TestResult {
     let fx = Fixture::new()?;
-    let usage = json!({
-        "values": [{ "value": "High", "count": 3 }, { "value": "Low", "count": 0 }],
-        "copiedBy": [{ "resource": "Alert", "fieldName": "Priority" }],
-    });
     for table_path in OPTION_USAGE_TABLES {
         fx.store
             .insert_custom_field_definition(definition(table_path, PROJECT));
         let uri = option_usage(table_path, FIELD);
         for call in [fx.get(&uri).by_owner(), fx.post(&uri).by_member()] {
-            let reply = call.send().await?;
-            reply.assert_ok();
-            assert_eq!(reply.json, usage, "{uri}");
-            // The three headers Node's Response.setNoCacheHeaders sends.
-            assert_eq!(
-                (
-                    reply.header("cache-control"),
-                    reply.header("pragma"),
-                    reply.header("expires")
-                ),
-                (
-                    Some("no-store, no-cache, must-revalidate"),
-                    Some("no-cache"),
-                    Some("0")
-                )
-            );
+            call.send()
+                .await?
+                .assert_error(StatusCode::BAD_REQUEST, OPTION_USAGE_NOT_SERVED);
         }
     }
     let uri = option_usage("/incident-custom-field", &FIELD.to_uppercase());
@@ -1804,9 +1789,9 @@ async fn a_fields_option_usage_is_read_by_whoever_may_open_its_project() -> Test
         fx.get(&uri).with_read_only_api_key(),
         fx.get(&uri).through_read_only_mcp(),
     ] {
-        let reply = call.send().await?;
-        reply.assert_ok();
-        assert_eq!(reply.json, usage);
+        call.send()
+            .await?
+            .assert_error(StatusCode::BAD_REQUEST, OPTION_USAGE_NOT_SERVED);
     }
     Ok(())
 }
@@ -2758,15 +2743,31 @@ async fn an_acme_challenge_is_answered_as_plain_text_to_anybody() -> TestResult 
 }
 
 const GITHUB_CALLBACK: &str = "/api/github/auth/callback";
+const GITHUB_CONNECT_NOT_SERVED: &str =
+    "Connecting GitHub is not served by this OneUptime server yet.";
+/// How long a started GitHub connection may be finished.
+const GITHUB_CONNECT_LIFETIME_MS: i64 = 15 * 60 * 1000;
 
-/// Starts connecting GitHub as `call`'s caller, and answers the one-use
-/// state the address carries back.
-async fn start_github_connection(call: Call<'_>) -> Res<String> {
-    let reply = call.send().await?;
-    reply.assert_ok();
-    let url = reply.json["url"].as_str().unwrap_or_default();
-    let state = url.split("state=").nth(1).unwrap_or_default();
-    Ok(state.split('&').next().unwrap_or_default().to_string())
+/// A GitHub connection `user` started in `project`, kept as a start keeps
+/// it, with `lifetime_ms` to run: answers the state the browser brings back.
+async fn started_github_connection(
+    fx: &Fixture,
+    user: &str,
+    project: &str,
+    lifetime_ms: i64,
+) -> Res<String> {
+    let state = format!("{user}-{project}-{}", uuid::Uuid::new_v4().simple());
+    fx.store
+        .save_github_connect_state(
+            &hex::encode(Sha256::digest(state.as_bytes())),
+            GitHubConnectStateRecord {
+                project_id: project.to_string(),
+                user_id: user.to_string(),
+                expires_at_ms: fx.now_ms() + lifetime_ms,
+            },
+        )
+        .await?;
+    Ok(state)
 }
 
 /// Brings `state` back from GitHub with a code.
@@ -2777,22 +2778,17 @@ async fn finish_github_connection(fx: &Fixture, state: &str) -> Res<Reply> {
 }
 
 /// GitHub sends a person back here with the code of the app they installed,
-/// which is exchanged for the project the state names - the state the start
-/// kept, spent once and within fifteen minutes, never what the redirect says.
+/// for the project and the person the state names - the state the start
+/// kept, spent once and within fifteen minutes, never what the redirect
+/// says. Connecting is not served yet, so a state that may be spent says so.
 #[tokio::test]
-async fn githubs_sign_in_callback_exchanges_the_code_it_brings() -> TestResult {
+async fn githubs_sign_in_callback_spends_its_state_and_connects_nothing_yet() -> TestResult {
     let fx = Fixture::new()?;
-    let start = || fx.get("/api/github/install-url").by_member();
-    let state = start_github_connection(start()).await?;
-    assert_eq!(state.len(), 43);
-    let reply = finish_github_connection(&fx, &state).await?;
-    reply.assert_ok();
-    assert_eq!(
-        reply.json,
-        json!({
-            "connected": true, "code": "gh-code", "projectId": PROJECT, "installationId": "10042",
-        })
-    );
+    let started = || started_github_connection(&fx, MEMBER, PROJECT, GITHUB_CONNECT_LIFETIME_MS);
+    let state = started().await?;
+    finish_github_connection(&fx, &state)
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, GITHUB_CONNECT_NOT_SERVED);
     // Spent: it finishes nothing again.
     finish_github_connection(&fx, &state)
         .await?
@@ -2806,13 +2802,13 @@ async fn githubs_sign_in_callback_exchanges_the_code_it_brings() -> TestResult {
             .await?
             .assert_error(StatusCode::BAD_REQUEST, GITHUB_CONNECT_LINK_INVALID_MESSAGE);
     }
-    let late = start_github_connection(start()).await?;
+    let late = started().await?;
     fx.advance_ms(15 * 60 * 1000);
     finish_github_connection(&fx, &late)
         .await?
         .assert_error(StatusCode::BAD_REQUEST, GITHUB_CONNECT_LINK_INVALID_MESSAGE);
     for code in ["", "code=%20&"] {
-        let state = start_github_connection(start()).await?;
+        let state = started().await?;
         fx.get(&format!("{GITHUB_CALLBACK}?{code}state={state}"))
             .send()
             .await?
@@ -2825,22 +2821,23 @@ async fn githubs_sign_in_callback_exchanges_the_code_it_brings() -> TestResult {
 /// browser back, as they are now (Node's `GitHubConnectAccess.assertMayFinish`):
 /// still a member who may add code repositories, held with no team blocking
 /// it, neither they nor the project blocked, the project still on the plan.
-/// Nothing is connected for anybody who may no longer.
+/// Anybody who may no longer is refused; anybody who still may is told
+/// connecting is not served yet.
 #[tokio::test]
 async fn finishing_a_github_connection_asks_whoever_started_it_again() -> TestResult {
     let fx = Fixture::new()?;
-    let start = || fx.get("/api/github/connect-existing-url").by_member();
+    let started = || started_github_connection(&fx, MEMBER, PROJECT, GITHUB_CONNECT_LIFETIME_MS);
     let refused = |reply: Reply| {
         reply.assert_error(
             StatusCode::UNPROCESSABLE_ENTITY,
             GITHUB_CONNECT_PERMISSION_MESSAGE,
         )
     };
-    let state = start_github_connection(start()).await?;
+    let state = started().await?;
     grant(&fx.resolver, MEMBER, PROJECT, &["Viewer"]);
     refused(finish_github_connection(&fx, &state).await?);
     grant(&fx.resolver, MEMBER, PROJECT, &["ProjectMember"]);
-    let state = start_github_connection(start()).await?;
+    let state = started().await?;
     grant_rows(
         &fx.resolver,
         MEMBER,
@@ -2885,7 +2882,7 @@ async fn finishing_a_github_connection_asks_whoever_started_it_again() -> TestRe
     ] {
         fx.resolver
             .add_project(project(false, Some(PlanType::Growth), false));
-        let state = start_github_connection(start()).await?;
+        let state = started().await?;
         fx.resolver.add_project(now);
         finish_github_connection(&fx, &state)
             .await?
@@ -2897,54 +2894,44 @@ async fn finishing_a_github_connection_asks_whoever_started_it_again() -> TestRe
     // A master admin who started it is held to no plan and holds every
     // permission, as when they started.
     grant(&fx.resolver, MASTER, PROJECT, &["Viewer"]);
-    let state = start_github_connection(fx.get("/api/github/install-url").by_master()).await?;
-    finish_github_connection(&fx, &state).await?.assert_ok();
+    let state = started_github_connection(&fx, MASTER, PROJECT, GITHUB_CONNECT_LIFETIME_MS).await?;
+    finish_github_connection(&fx, &state)
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, GITHUB_CONNECT_NOT_SERVED);
 
     // Somebody who left the project, or whose project is gone.
     for (project_id, user_id) in [(PROJECT, OUTSIDER), (UNKNOWN_PROJECT, MEMBER)] {
-        let state = format!("left-{user_id}-{project_id}");
-        fx.store
-            .save_github_connect_state(
-                &hex::encode(Sha256::digest(state.as_bytes())),
-                GitHubConnectStateRecord {
-                    project_id: project_id.to_string(),
-                    user_id: user_id.to_string(),
-                    expires_at_ms: fx.now_ms() + 60_000,
-                },
-            )
-            .await?;
+        let state = started_github_connection(&fx, user_id, project_id, 60_000).await?;
         refused(finish_github_connection(&fx, &state).await?);
     }
 
     fx.resolver
         .add_project(project(false, Some(PlanType::Growth), false));
-    let state = start_github_connection(start()).await?;
+    let state = started().await?;
     fx.resolver.block_user(MEMBER);
     refused(finish_github_connection(&fx, &state).await?);
     Ok(())
 }
 
 /// The addresses that install the GitHub app for a project, or connect an
-/// installation it already has, go to a member of the project who may add
+/// installation it already has, are for a member of the project who may add
 /// code repositories to it, with a credential that may write, on a plan
 /// that has them (Node's `GitHubConnectAccess.assertMayStart`). Whoever
-/// may not is told the one thing, whichever check refused them.
+/// may not is told the one thing, whichever check refused them; whoever
+/// may is told connecting GitHub is not served yet.
 #[tokio::test]
-async fn a_projects_members_get_the_addresses_that_connect_github() -> TestResult {
+async fn connecting_github_is_not_served_to_whoever_may_start_it_yet() -> TestResult {
     let fx = Fixture::new()?;
-    for (uri, mode) in [
-        ("/api/github/install-url", "install"),
-        ("/api/github/connect-existing-url", "connect-existing"),
+    for uri in [
+        "/api/github/install-url",
+        "/api/github/connect-existing-url",
     ] {
-        let reply = fx.get(uri).by_member().send().await?;
-        reply.assert_ok();
-        let url = reply.json["url"].as_str().unwrap_or_default();
-        let state = start_github_connection(fx.get(uri).by_member()).await?;
-        assert!(url.starts_with("https://github.com/apps/oneuptime/installations/new?state="));
-        assert!(url.ends_with(&format!("&mode={mode}")));
-        assert!(!url.contains(PROJECT) && !url.contains(&state));
-        finish_github_connection(&fx, &state).await?.assert_ok();
         for (call, status, message) in [
+            (
+                fx.get(uri).by_member(),
+                StatusCode::BAD_REQUEST,
+                GITHUB_CONNECT_NOT_SERVED,
+            ),
             (fx.get(uri), StatusCode::UNAUTHORIZED, SIGN_IN_FIRST),
             (
                 fx.get(uri).bearer(&fx.member),
@@ -2981,6 +2968,7 @@ async fn a_projects_members_get_the_addresses_that_connect_github() -> TestResul
 /// Adding code repositories takes a role that may create them, held with no
 /// team blocking it - a master admin who is a member holds every one - and
 /// the Growth plan or above, read as Node's `BillingPermissions` reads it.
+/// Whoever has all that is told connecting GitHub is not served yet.
 #[tokio::test]
 async fn connecting_github_takes_a_role_that_adds_code_repositories_on_the_growth_plan(
 ) -> TestResult {
@@ -2992,6 +2980,8 @@ async fn connecting_github_takes_a_role_that_adds_code_repositories_on_the_growt
             GITHUB_CONNECT_PERMISSION_MESSAGE,
         )
     };
+    let not_served =
+        |reply: Reply| reply.assert_error(StatusCode::BAD_REQUEST, GITHUB_CONNECT_NOT_SERVED);
     grant(&fx.resolver, MEMBER, PROJECT, &["Viewer"]);
     refused(fx.get(uri).by_member().send().await?);
     grant_rows(
@@ -3005,9 +2995,9 @@ async fn connecting_github_takes_a_role_that_adds_code_repositories_on_the_growt
     );
     refused(fx.get(uri).by_member().send().await?);
     grant(&fx.resolver, MEMBER, PROJECT, &["CreateCodeRepository"]);
-    fx.get(uri).by_member().send().await?.assert_ok();
+    not_served(fx.get(uri).by_member().send().await?);
     grant(&fx.resolver, MASTER, PROJECT, &["Viewer"]);
-    fx.get(uri).by_master().send().await?.assert_ok();
+    not_served(fx.get(uri).by_master().send().await?);
 
     let plan = |current_plan: Option<PlanType>, is_subscription_unpaid: bool| ProjectAuthState {
         project_id: PROJECT.to_string(),
@@ -3040,10 +3030,10 @@ async fn connecting_github_takes_a_role_that_adds_code_repositories_on_the_growt
             .await?
             .assert_error(status, message);
         // A master admin is held to no plan.
-        fx.get(uri).by_master().send().await?.assert_ok();
+        not_served(fx.get(uri).by_master().send().await?);
     }
     fx.resolver.add_project(plan(Some(PlanType::Growth), false));
-    fx.get(uri).by_member().send().await?.assert_ok();
+    not_served(fx.get(uri).by_member().send().await?);
 
     // With billing off, no plan is asked about.
     let free = Fixture::build(
@@ -3054,7 +3044,7 @@ async fn connecting_github_takes_a_role_that_adds_code_repositories_on_the_growt
         |_| {},
     )?;
     free.resolver.add_project(plan(Some(PlanType::Free), true));
-    free.get(uri).by_member().send().await?.assert_ok();
+    not_served(free.get(uri).by_member().send().await?);
     Ok(())
 }
 

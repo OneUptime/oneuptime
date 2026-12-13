@@ -20,6 +20,14 @@ const READ_ONLY: &str = "This credential is read-only and cannot perform write o
 /// Node's refusal of a write through a read-only MCP grant.
 const READ_ONLY_MCP: &str = "This MCP client was connected with read-only access, so it cannot make changes. Connect it again and allow read and write access.";
 const NO_ACCESS: &str = "You are not authorized to access this project's data.";
+const IMPORT_NOT_SERVED: &str =
+    "Starting a discovery import is not served by this OneUptime server yet.";
+const ADD_DEVICES_NOT_SERVED: &str =
+    "Adding a Meraki organization's devices is not served by this OneUptime server yet.";
+const STREAM_KEY_NOT_SERVED: &str =
+    "Making a cloud connection's stream key is not served by this OneUptime server yet.";
+const AGENT_KEY_NOT_SERVED: &str =
+    "Issuing an AI agent key is not served by this OneUptime server yet.";
 
 const DEVICE_CORE: &str = "0d000000-0000-4000-8000-000000000001";
 const DEVICE_EDGE: &str = "0d000000-0000-4000-8000-000000000002";
@@ -364,8 +372,9 @@ impl Route {
 }
 
 /// Whether a route acts as the person who asks, as Node's discovery
-/// imports, naming and cloud connection routes do: a project API key is
-/// refused like somebody outside the project.
+/// imports, naming and cloud connection routes and its request for a
+/// Meraki organization's devices do: a project API key is refused like
+/// somebody outside the project.
 fn is_for_persons(uri: &str) -> bool {
     [
         "/api/network-device-discovery-import/",
@@ -374,6 +383,7 @@ fn is_for_persons(uri: &str) -> bool {
     ]
     .iter()
     .any(|prefix| uri.starts_with(prefix))
+        || uri.ends_with("/add-devices")
 }
 
 /// Whether a route takes a Project Owner or Admin (the cloud connection's
@@ -1467,50 +1477,27 @@ async fn a_discovery_scan_run_is_queued() -> TestResult {
     Ok(())
 }
 
-/// Each way to start an import records a running import of the project,
-/// naming the scan when the body names one.
+/// Starting an import from any source is not served yet: whoever may start
+/// one is told so, and no import is recorded.
 #[tokio::test]
-async fn an_import_starts_running_from_each_source() -> TestResult {
+async fn starting_an_import_is_not_served_yet() -> TestResult {
     let fx = Fixture::new()?;
-    for (route, source, body, scan) in [
-        ("start", "scan", json!({ "scanId": SCAN }), json!(SCAN)),
+    for (route, body) in [
+        ("start", json!({ "scanId": SCAN })),
         (
             "start-from-discovered-devices",
-            "discovered-devices",
             json!({ "endpointIds": [SPOTTED_PRINTER] }),
-            Value::Null,
         ),
-        (
-            "start-from-devices",
-            "devices",
-            json!({ "scanId": 7 }),
-            Value::Null,
-        ),
+        ("start-from-devices", json!({ "scanId": 7 })),
     ] {
-        let reply = fx
-            .post(&format!("/api/network-device-discovery-import/{route}"))
+        fx.post(&format!("/api/network-device-discovery-import/{route}"))
             .by_owner()
             .json(body)
             .send()
-            .await?;
-        reply.assert_ok();
-        let id = text(&reply.json["import"], "id")?;
-        assert!(Uuid::parse_str(&id).is_ok(), "{id}");
-        assert_eq!(
-            reply.json,
-            json!({ "source": source, "import": {
-                "id": id,
-                "projectId": PROJECT,
-                "scanId": scan,
-                "status": "Running",
-                "importedCount": 0,
-                "retryCount": 0,
-                "createdAtMs": fx.now_ms(),
-            } })
-        );
-        let stored = stored_import(&fx, &id).await?;
-        assert_eq!(serde_json::to_value(stored)?, reply.json["import"]);
+            .await?
+            .assert_error(StatusCode::BAD_REQUEST, IMPORT_NOT_SERVED);
     }
+    assert!(fx.store.list_discovery_imports(PROJECT).await?.is_empty());
     Ok(())
 }
 
@@ -1631,13 +1618,16 @@ async fn a_scans_latest_import_is_the_one_started_last() -> TestResult {
         let mut started = Vec::new();
         for scan in [SCAN, SCAN, SCAN, SCAN, OTHER_SCAN] {
             fx.advance_ms(60_000);
-            let reply = fx
-                .post("/api/network-device-discovery-import/start")
-                .by_owner()
-                .json(json!({ "scanId": scan }))
-                .send()
+            let id = Uuid::new_v4().to_string();
+            fx.store
+                .upsert_discovery_import(NetworkDiscoveryImportRecord {
+                    scan_id: Some(scan.to_string()),
+                    imported_count: 0,
+                    created_at_ms: fx.now_ms(),
+                    ..import(&id, PROJECT, "Running")
+                })
                 .await?;
-            started.push((text(&reply.json["import"], "id")?, fx.now_ms()));
+            started.push((id, fx.now_ms()));
         }
         let (newest, at) = started.get(3).ok_or("no fourth import")?;
         let reply = fx
@@ -1998,36 +1988,43 @@ async fn reading_a_controller_connection_now_answers_the_probers_read() -> TestR
     Ok(())
 }
 
-/// Adding a connection's devices adds an "Up" device for each name given.
+/// Adding a Meraki organization's devices is not served yet: a Project
+/// Owner or Admin who may create network devices is told so, and nothing
+/// is added. Whoever may not ask is refused first, in Node's words.
 #[tokio::test]
-async fn adding_a_connections_devices_adds_one_per_name() -> TestResult {
+async fn adding_a_connections_devices_is_not_served_yet() -> TestResult {
     let fx = Fixture::new()?;
     let uri = format!("/api/network-controller-connection/{CONNECTION}/add-devices");
-    let reply = fx
-        .post(&uri)
+    let body = json!({ "productTypes": ["switch"] });
+    fx.post(&uri)
         .by_owner()
-        .json(json!({ "deviceNames": ["mx-hq", "ms-floor-2", 9] }))
+        .json(body.clone())
         .send()
-        .await?;
-    reply.assert_ok();
-    assert_eq!(
-        reply.json,
-        json!({ "connectionId": CONNECTION, "addedCount": 2 })
-    );
-    let mut added = fx.store.list_network_devices(PROJECT).await?;
-    added.sort_by(|a, b| a.name.cmp(&b.name));
-    assert_eq!(added.len(), 2);
-    for (record, name) in added.iter().zip(["ms-floor-2", "mx-hq"]) {
-        assert!(Uuid::parse_str(&record.id).is_ok());
-        let mut expected = serde_json::to_value(device(&record.id, PROJECT, name, "10.0.0.1"))?;
-        expected["latencyMs"] = json!(1.5);
-        assert_eq!(serde_json::to_value(record)?, expected);
-    }
-    let none = fx.post(&uri).by_owner().send().await?;
-    assert_eq!(
-        none.json,
-        json!({ "connectionId": CONNECTION, "addedCount": 0 })
-    );
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, ADD_DEVICES_NOT_SERVED);
+    assert!(fx.store.list_network_devices(PROJECT).await?.is_empty());
+    fx.post(&uri)
+        .by_member()
+        .json(body.clone())
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Project Owners and Project Admins can connect, test and read Meraki organizations.",
+        );
+    fx.make_member_rows(vec![
+        UserPermission::allow("ProjectAdmin"),
+        UserPermission::block("CreateNetworkDevice"),
+    ]);
+    fx.post(&uri)
+        .by_member()
+        .json(body)
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "You may not create network devices in this project, so you cannot add Meraki's devices. Ask a Project Owner or Project Admin.",
+        );
     Ok(())
 }
 
@@ -3037,57 +3034,67 @@ fn hint_of(secret: &str) -> String {
     chars[chars.len().saturating_sub(4)..].iter().collect()
 }
 
-/// The keyed hash a secret is stored as, for `purpose`.
-fn hash_of(fx: &Fixture, purpose: &str, secret: &str) -> String {
-    hex::encode(ou_crypto::derive_purpose_key(
-        &fx.state.config.encryption_secret,
-        &format!("{purpose}:{secret}"),
-    ))
-}
-
-/// A stream key is shown once, never cached, and kept only as a keyed hash
-/// with its last four characters as the hint.
+/// Making a stream key is not served yet: the project's AWS and Google
+/// Cloud connections are told so and keep no key. Node's refusals come
+/// first: an Azure connection streams without one, and another project's
+/// connection is not found.
 #[tokio::test]
-async fn a_stream_key_is_shown_once_and_stored_as_a_hash() -> TestResult {
+async fn a_stream_key_is_not_served_yet() -> TestResult {
+    const GCP: &str = "44000000-0000-4000-8000-000000000002";
+    const AZURE: &str = "44000000-0000-4000-8000-000000000003";
     let fx = Fixture::new()?;
     seed_clouds(&fx);
-    let reply = fx
-        .post(&format!("/api/cloud-connection/{CLOUD}/stream-key"))
-        .by_owner()
-        .send()
-        .await?;
-    reply.assert_ok();
-    assert_eq!(reply.header("cache-control"), Some("no-store"));
-    let key = text(&reply.json, "streamKey")?;
-    assert!(Uuid::parse_str(&key).is_ok());
-    assert_eq!(
-        reply.json,
-        json!({ "connectionId": CLOUD, "streamKey": key, "streamKeyHint": hint_of(&key) })
-    );
-    let stored = fx
-        .store
-        .get_cloud_connection(PROJECT, CLOUD)
-        .await?
-        .ok_or("the connection is gone")?;
-    assert_eq!(
-        stored.stream_key_hash,
-        Some(hash_of(&fx, "cloud-stream-key", &key))
-    );
-    assert_eq!(stored.stream_key_hint, Some(hint_of(&key)));
-    assert!(!stored.is_streaming);
-    fx.post(&format!(
-        "/api/cloud-connection/{CLOUD_ELSEWHERE}/stream-key"
-    ))
-    .by_owner()
-    .send()
-    .await?
-    .assert_error(StatusCode::NOT_FOUND, "Cloud connection not found.");
-    let elsewhere = fx
-        .store
-        .get_cloud_connection(OTHER_PROJECT, CLOUD_ELSEWHERE)
-        .await?
-        .ok_or("the other connection is gone")?;
-    assert_eq!(elsewhere.stream_key_hash, None);
+    for (id, provider) in [(GCP, "gcp"), (AZURE, "azure")] {
+        fx.store.insert_cloud_connection(CloudConnectionRecord {
+            id: id.to_string(),
+            project_id: PROJECT.to_string(),
+            provider: provider.to_string(),
+            is_streaming: false,
+            stream_key_hash: None,
+            stream_key_hint: None,
+        });
+    }
+    for (id, status, message) in [
+        (CLOUD, StatusCode::BAD_REQUEST, STREAM_KEY_NOT_SERVED),
+        (GCP, StatusCode::BAD_REQUEST, STREAM_KEY_NOT_SERVED),
+        (
+            AZURE,
+            StatusCode::BAD_REQUEST,
+            "Only AWS, Azure and Google Cloud connections stream, and only AWS and Google Cloud with a stream key.",
+        ),
+        (
+            CLOUD_ELSEWHERE,
+            StatusCode::NOT_FOUND,
+            "Cloud connection not found.",
+        ),
+    ] {
+        fx.post(&format!("/api/cloud-connection/{id}/stream-key"))
+            .by_owner()
+            .send()
+            .await?
+            .assert_error(status, message);
+    }
+    for (project, id) in [
+        (PROJECT, CLOUD),
+        (PROJECT, GCP),
+        (PROJECT, AZURE),
+        (OTHER_PROJECT, CLOUD_ELSEWHERE),
+    ] {
+        let stored = fx
+            .store
+            .get_cloud_connection(project, id)
+            .await?
+            .ok_or("the connection is gone")?;
+        assert_eq!(
+            (
+                stored.stream_key_hash,
+                stored.stream_key_hint,
+                stored.is_streaming
+            ),
+            (None, None, false),
+            "{id}"
+        );
+    }
     Ok(())
 }
 
@@ -3328,48 +3335,41 @@ async fn resetting_a_resources_agent_forgets_its_key() -> TestResult {
     Ok(())
 }
 
-/// An agent key is shown once, never cached, and kept as a keyed hash with
-/// its hint on the resource's agent, which keeps its other state.
+/// Issuing an AI agent key is not served yet: a Project Owner or Admin is
+/// told so, and the resource's agent keeps its key and state. Whoever may
+/// not issue one is refused first, in Node's words.
 #[tokio::test]
-async fn an_agent_key_is_shown_once_and_stored_as_a_hash() -> TestResult {
+async fn an_agent_key_is_not_served_yet() -> TestResult {
     let fx = Fixture::new()?;
     fx.store
         .insert_resource_ai_agent(agent("awsaccount", AWS_ACCOUNT_WITH_AGENT));
-    for (id, connected, resets) in [(AWS_ACCOUNT, false, 0), (AWS_ACCOUNT_WITH_AGENT, true, 2)] {
-        let reply = fx
-            .post("/api/resource-ai-access/agent-key")
+    for id in [AWS_ACCOUNT, AWS_ACCOUNT_WITH_AGENT] {
+        fx.post("/api/resource-ai-access/agent-key")
             .by_owner()
             .json(json!({ "resourceType": "AwsAccount", "resourceId": id }))
             .send()
-            .await?;
-        reply.assert_ok();
-        assert_eq!(reply.header("cache-control"), Some("no-store"));
-        let key = text(&reply.json, "agentKey")?;
-        assert!(Uuid::parse_str(&key).is_ok());
-        assert_eq!(
-            reply.json,
-            json!({ "resourceType": "awsaccount", "resourceId": id, "agentKey": key, "agentKeyHint": hint_of(&key) })
-        );
-        let stored = fx
-            .store
-            .get_resource_ai_agent(PROJECT, "awsaccount", id)
             .await?
-            .ok_or("no agent")?;
-        assert_eq!(
-            (
-                stored.agent_key_hash,
-                stored.agent_key_hint,
-                stored.connected,
-                stored.reset_count
-            ),
-            (
-                Some(hash_of(&fx, "resource-ai-agent-key", &key)),
-                Some(hint_of(&key)),
-                connected,
-                resets
-            )
-        );
+            .assert_error(StatusCode::BAD_REQUEST, AGENT_KEY_NOT_SERVED);
     }
+    assert!(fx
+        .store
+        .get_resource_ai_agent(PROJECT, "awsaccount", AWS_ACCOUNT)
+        .await?
+        .is_none());
+    let kept = fx
+        .store
+        .get_resource_ai_agent(PROJECT, "awsaccount", AWS_ACCOUNT_WITH_AGENT)
+        .await?
+        .ok_or("no agent")?;
+    assert_eq!(
+        (
+            kept.agent_key_hash.as_deref(),
+            kept.agent_key_hint.as_deref(),
+            kept.connected,
+            kept.reset_count
+        ),
+        (Some("stored-hash"), Some("9f3c"), true, 2)
+    );
     fx.post("/api/resource-ai-access/agent-key")
         .by_member()
         .json(json!({ "resourceType": "AwsAccount", "resourceId": AWS_ACCOUNT }))
@@ -3545,7 +3545,7 @@ async fn an_import_asks_the_person_what_its_source_needs() -> TestResult {
         .json(json!({ "scanId": SCAN }))
         .send()
         .await?
-        .assert_ok();
+        .assert_error(StatusCode::BAD_REQUEST, IMPORT_NOT_SERVED);
 
     // Nothing of the scans, the discovered devices or the devices to read.
     fx.make_member(&["ReadProjectIncident"]);

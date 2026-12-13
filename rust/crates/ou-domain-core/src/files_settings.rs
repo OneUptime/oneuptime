@@ -13,8 +13,7 @@ use crate::{
     assert_credentials_present, assert_master_admin, assert_master_admin_or_master_api_key,
     assert_permitted_in_project, assert_reads_project_records, assert_tenant_scoped, authenticate,
     generate_random_secret_uuid, holds_any_of, holds_any_project_permission, is_project_member,
-    master_api_key_hash, no_cache_json, no_store_json, parse_json_object, parse_uuid, secret_hint,
-    DomainError,
+    master_api_key_hash, no_store_json, parse_json_object, parse_uuid, secret_hint, DomainError,
 };
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -22,8 +21,6 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use base64::Engine as _;
 use ou_base_api::HEADER_PROJECT_ID;
 use ou_db_pg::{plan_required_message, InteractionProps, PlanType, UserType};
 use ou_http_kit::verify_sha256_signature;
@@ -1319,6 +1316,8 @@ async fn get_ip_whitelist(
     Ok(Json(json!({ "ipWhitelist": list })))
 }
 
+/// Asking how often a custom field's options are used: whoever may not ask
+/// is refused first, and the counts are not served yet.
 async fn handle_option_usage(
     state: Arc<CoreDomainState>,
     table_path: &'static str,
@@ -1331,18 +1330,21 @@ async fn handle_option_usage(
     let project_id = assert_tenant_scoped(&props)?;
     assert_reads_project_records(&props, &project_id)?;
 
-    let def = state
+    state
         .store
         .get_custom_field_definition(table_path, &field_id)
         .await?
         .filter(|d| d.project_id.eq_ignore_ascii_case(&project_id))
         .ok_or_else(|| DomainError::NotFound("Custom field definition not found.".to_string()))?;
-
-    Ok(no_cache_json(json!({
-        "values": def.values,
-        "copiedBy": def.copied_by,
-    })))
+    Err(DomainError::BadData(
+        OPTION_USAGE_NOT_SERVED_MESSAGE.to_string(),
+    ))
 }
+
+/// What asking how often a custom field's options are used answers: this
+/// server does not count them yet.
+pub const OPTION_USAGE_NOT_SERVED_MESSAGE: &str =
+    "Counting how often a custom field's options are used is not served by this OneUptime server yet.";
 
 // ============================================================================
 // NotificationAPI (Recharge bounds 20..=1000 & Auto-Recharge State)
@@ -1750,8 +1752,8 @@ async fn get_acme_challenge(
 
 /// GitHub sends the browser back here. The project and the person come
 /// from the state the start kept, spent once and within its lifetime, never
-/// from the redirect; and whoever started is asked again, as they are now,
-/// before anything is connected (Node's `ConnectCallback`).
+/// from the redirect; and whoever started is asked again, as they are now
+/// (Node's `ConnectCallback`). Connecting itself is not served yet.
 async fn github_auth_callback(
     State(state): State<Arc<CoreDomainState>>,
     Query(qp): Query<HashMap<String, String>>,
@@ -1764,24 +1766,25 @@ async fn github_auth_callback(
         .filter(|record| record.expires_at_ms > state.now_ms())
         .ok_or_else(|| DomainError::BadData(GITHUB_CONNECT_LINK_INVALID_MESSAGE.to_string()))?;
     assert_may_finish_github_connect(&state, &started).await?;
-    let code = qp
-        .get("code")
-        .map(String::as_str)
-        .filter(|s| !s.trim().is_empty())
+    qp.get("code")
+        .filter(|code| !code.trim().is_empty())
         .ok_or_else(|| DomainError::BadData("OAuth code is required.".to_string()))?;
-    let res = state
-        .github_client
-        .exchange_oauth_code(code, &started.project_id)
-        .await?;
-    Ok(Json(res))
+    Err(DomainError::BadData(
+        GITHUB_CONNECT_NOT_SERVED_MESSAGE.to_string(),
+    ))
 }
+
+/// What connecting GitHub answers once the person may: this server does
+/// not connect it yet.
+pub const GITHUB_CONNECT_NOT_SERVED_MESSAGE: &str =
+    "Connecting GitHub is not served by this OneUptime server yet.";
 
 async fn github_install_url(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
-    github_connect_url(&state, &headers, qp, false).await
+    github_connect_url(&state, &headers, qp).await
 }
 
 async fn github_connect_existing_url(
@@ -1789,42 +1792,23 @@ async fn github_connect_existing_url(
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
-    github_connect_url(&state, &headers, qp, true).await
+    github_connect_url(&state, &headers, qp).await
 }
 
-/// The address that starts connecting GitHub, for whoever may start it,
-/// with a one-use state that names them and the project (Node's
-/// `WorkspaceOAuthState.issue`).
+/// Starting to connect GitHub: refused as Node refuses whoever may not
+/// start it (`GitHubConnectAccess.assertMayStart`), and otherwise not
+/// served yet.
 async fn github_connect_url(
     state: &CoreDomainState,
     headers: &HeaderMap,
     qp: HashMap<String, String>,
-    connect_existing: bool,
 ) -> Result<Json<Value>, DomainError> {
     let props = authenticate(state, headers, HashMap::new(), qp, None).await?;
-    let (project_id, user_id) = assert_may_start_github_connect(state, &props)?;
-    let connect_state = URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>());
-    state
-        .store
-        .save_github_connect_state(
-            &github_connect_state_hash(&connect_state),
-            GitHubConnectStateRecord {
-                project_id,
-                user_id,
-                expires_at_ms: state.now_ms() + GITHUB_CONNECT_STATE_LIFETIME_MS,
-            },
-        )
-        .await?;
-    let url = state
-        .github_client
-        .build_install_url(&connect_state, connect_existing)
-        .await?;
-    Ok(Json(json!({ "url": url })))
+    assert_may_start_github_connect(state, &props)?;
+    Err(DomainError::BadData(
+        GITHUB_CONNECT_NOT_SERVED_MESSAGE.to_string(),
+    ))
 }
-
-/// How long a started GitHub connection may be finished (Node's
-/// `WorkspaceOAuthState.EXPIRES_IN_SECONDS`).
-const GITHUB_CONNECT_STATE_LIFETIME_MS: i64 = 15 * 60 * 1000;
 
 /// What a callback whose state cannot be spent is told (Node's
 /// `ConnectCallbackError.LinkInvalid` refusal).
