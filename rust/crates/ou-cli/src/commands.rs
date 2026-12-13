@@ -382,13 +382,13 @@ pub enum DbtSubcommand {
     Upload {
         /// dbt target directory (default `target`).
         #[arg(long = "target-path", default_value = "target")]
-        target_path: PathBuf,
+        target_path: String,
         /// Explicit path to `manifest.json`.
         #[arg(long)]
-        manifest: Option<PathBuf>,
+        manifest: Option<String>,
         /// Explicit path to `run_results.json`.
         #[arg(long = "run-results")]
-        run_results: Option<PathBuf>,
+        run_results: Option<String>,
         /// Optional dbt project name override.
         #[arg(long)]
         project: Option<String>,
@@ -1555,6 +1555,9 @@ async fn cmd_deploy(
     Ok((msg, CliExitCode::Success))
 }
 
+/// `oneuptime dbt upload`, as `DbtCommands.ts` runs it: the instance and the ingestion key
+/// first, then the artifacts, each read as `readDbtArtifact` reads it, then the upload and the
+/// summary of what OneUptime matched and recorded.
 async fn cmd_dbt(
     action: DbtSubcommand,
     cred_flags: &CredentialFlags,
@@ -1569,34 +1572,24 @@ async fn cmd_dbt(
         ingestion_key,
     } = action;
 
-    let read_artifact =
-        |explicit: Option<&PathBuf>, default_name: &str| -> Result<Option<Value>, CliError> {
-            if let Some(p) = explicit {
-                let raw = fs::read_to_string(p)
-                    .map_err(|e| CliError::new(format!("Failed reading {}: {e}", p.display())))?;
-                let val = serde_json::from_str(&raw)
-                    .map_err(|e| CliError::new(format!("Invalid JSON in {}: {e}", p.display())))?;
-                return Ok(Some(val));
-            }
-            let default_path = target_path.join(default_name);
-            if !default_path.exists() {
-                return Ok(None);
-            }
-            let raw = fs::read_to_string(&default_path).map_err(|e| {
-                CliError::new(format!("Failed reading {}: {e}", default_path.display()))
-            })?;
-            let val = serde_json::from_str(&raw).map_err(|e| {
-                CliError::new(format!("Invalid JSON in {}: {e}", default_path.display()))
-            })?;
-            Ok(Some(val))
-        };
+    let base_url = runtime
+        .config
+        .resolve_instance_url(cred_flags, &runtime.env)
+        .map_err(CliError::new)?;
+    let key = ConfigManager::resolve_ingestion_key(ingestion_key.as_deref(), &runtime.env)
+        .map_err(CliError::new)?;
 
-    let manifest_val = read_artifact(manifest.as_ref(), "manifest.json")?;
-    let run_results_val = read_artifact(run_results.as_ref(), "run_results.json")?;
+    // `options.targetPath || "target"`, and a named file only when its name is not empty.
+    let target_path = Some(target_path)
+        .filter(|path| !path.is_empty())
+        .unwrap_or_else(|| "target".to_string());
+    let named = |path: Option<String>| path.filter(|path| !path.is_empty());
+    let manifest_val = read_dbt_artifact(&target_path, named(manifest), "manifest.json")?;
+    let run_results_val = read_dbt_artifact(&target_path, named(run_results), "run_results.json")?;
     if manifest_val.is_none() && run_results_val.is_none() {
-        return Err(CliError::new(
-            "Neither manifest.json nor run_results.json was found. Pass --manifest, --run-results, or --target-path.",
-        ));
+        return Err(CliError::new(format!(
+            "There are no dbt artifacts in {target_path}: run dbt build first, or name them with --manifest and --run-results."
+        )));
     }
 
     let mut payload = Map::new();
@@ -1606,16 +1599,13 @@ async fn cmd_dbt(
     if let Some(r) = run_results_val {
         payload.insert("run_results".to_string(), trim_dbt_run_results(&r));
     }
-    if let Some(ref proj) = project {
-        payload.insert("project".to_string(), Value::String(proj.clone()));
+    let project = project
+        .as_deref()
+        .map(ou_config::js::trim)
+        .unwrap_or_default();
+    if !project.is_empty() {
+        payload.insert("project".to_string(), Value::String(project.to_string()));
     }
-
-    let base_url = runtime
-        .config
-        .resolve_instance_url(cred_flags, &runtime.env)
-        .map_err(CliError::new)?;
-    let key = ConfigManager::resolve_ingestion_key(ingestion_key.as_deref(), &runtime.env)
-        .map_err(CliError::new)?;
 
     let resp = ApiClient::post_ingest(
         &base_url,
@@ -1628,16 +1618,199 @@ async fn cmd_dbt(
     if display.is_json_requested() {
         return Ok((format_json(&resp.body), CliExitCode::Success));
     }
-    let proj_name = resp
-        .body
-        .get("projectName")
-        .and_then(Value::as_str)
-        .or(project.as_deref())
-        .unwrap_or("dbt");
     Ok((
-        format!("Uploaded dbt project {proj_name}."),
+        crate::color::success(&describe_dbt_upload(&resp.body), display.use_color),
         CliExitCode::Success,
     ))
+}
+
+/// `readDbtArtifact`: the file named by its flag, else `default_name` in the target folder
+/// (`path.join`), which may be missing. What is read must be a JSON object.
+fn read_dbt_artifact(
+    target_path: &str,
+    named: Option<String>,
+    default_name: &str,
+) -> Result<Option<Value>, CliError> {
+    let is_named = named.is_some();
+    let file_path = named.unwrap_or_else(|| node_path_join(target_path, default_name));
+    if !std::path::Path::new(&file_path).exists() {
+        if is_named {
+            return Err(CliError::new(format!("There is no file at {file_path}.")));
+        }
+        return Ok(None);
+    }
+    fs::read(&file_path)
+        .ok()
+        .and_then(|bytes| serde_json::from_str::<Value>(&String::from_utf8_lossy(&bytes)).ok())
+        .filter(Value::is_object)
+        .map(Some)
+        .ok_or_else(|| CliError::new(format!("{file_path} is not a JSON file dbt wrote.")))
+}
+
+/// Node's `path.join(dir, file)` on POSIX: the parts joined with `/`, then normalized: empty
+/// and `.` segments dropped, `..` taking the segment before it away.
+fn node_path_join(dir: &str, file: &str) -> String {
+    let joined = format!("{dir}/{file}");
+    let absolute = joined.starts_with('/');
+    let mut segments: Vec<&str> = Vec::new();
+    for segment in joined.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." if segments.last().is_some_and(|last| *last != "..") => {
+                segments.pop();
+            }
+            ".." if absolute => {}
+            other => segments.push(other),
+        }
+    }
+    let path = segments.join("/");
+    if absolute {
+        format!("/{path}")
+    } else {
+        path
+    }
+}
+
+/// `describeDbtUpload`: what OneUptime matched and recorded, as its summary says.
+fn describe_dbt_upload(summary: &Value) -> String {
+    let count = |key: &str| js_number_or_zero(summary.get(key));
+    let mut parts = Vec::new();
+    if count("tables") > 0.0 {
+        parts.push(format!(
+            "{} of {} models, seeds, snapshots and sources matched watched tables",
+            js_number_text(count("matchedTables")),
+            js_number_text(count("tables"))
+        ));
+    }
+    if count("tests") > 0.0 {
+        parts.push(format!(
+            "{} of {} tests are on them",
+            js_number_text(count("matchedTests")),
+            js_number_text(count("tests"))
+        ));
+    }
+    if count("testResults") > 0.0 {
+        parts.push(format!(
+            "{} test results recorded",
+            js_number_text(count("testResults"))
+        ));
+    }
+    if let Some(run) = summary.get("run").filter(|run| js_truthy(run)) {
+        parts.push(
+            if run == "FAIL" {
+                "the build is recorded as failed"
+            } else {
+                "the build is recorded"
+            }
+            .to_string(),
+        );
+    }
+    let project = match summary.get("projectName").filter(|name| js_truthy(name)) {
+        Some(name) => js_string(name),
+        None => "the project".to_string(),
+    };
+    if parts.is_empty() {
+        format!("Uploaded dbt project {project}.")
+    } else {
+        format!("Uploaded dbt project {project}: {}.", parts.join(", "))
+    }
+}
+
+/// Whether JavaScript reads a JSON value as true: all but `null`, `false`, `0` and `""`.
+fn js_truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(flag) => *flag,
+        Value::Number(number) => number.as_f64() != Some(0.0),
+        Value::String(text) => !text.is_empty(),
+        Value::Array(_) | Value::Object(_) => true,
+    }
+}
+
+/// `Number(value || 0)`: a number as it is, `true` as 1, text (and an array, as its text) as
+/// `Number` reads it, and an object as not a number.
+fn js_number_or_zero(value: Option<&Value>) -> f64 {
+    match value.filter(|value| js_truthy(value)) {
+        None => 0.0,
+        Some(Value::Number(number)) => number.as_f64().unwrap_or(f64::NAN),
+        Some(Value::Bool(_)) => 1.0,
+        Some(Value::Object(_)) => f64::NAN,
+        Some(text_or_list) => js_text_to_number(&js_string(text_or_list)),
+    }
+}
+
+/// `Number(text)`: nothing but white space is 0; `0x`, `0o` and `0b` numbers unsigned;
+/// `Infinity` and decimal numbers with a sign; anything else not a number.
+fn js_text_to_number(text: &str) -> f64 {
+    let text = ou_config::js::trim(text);
+    if text.is_empty() {
+        return 0.0;
+    }
+    let radixes = [
+        ("0x", 16),
+        ("0X", 16),
+        ("0o", 8),
+        ("0O", 8),
+        ("0b", 2),
+        ("0B", 2),
+    ];
+    if let Some((digits, radix)) = radixes
+        .into_iter()
+        .find_map(|(prefix, radix)| Some((text.strip_prefix(prefix)?, radix)))
+    {
+        return match digits
+            .chars()
+            .map(|ch| ch.to_digit(radix))
+            .collect::<Option<Vec<u32>>>()
+        {
+            Some(values) if !values.is_empty() => values.into_iter().fold(0.0, |number, digit| {
+                number * f64::from(radix) + f64::from(digit)
+            }),
+            _ => f64::NAN,
+        };
+    }
+    match text.strip_prefix(['+', '-']).unwrap_or(text) {
+        "Infinity" if text.starts_with('-') => f64::NEG_INFINITY,
+        "Infinity" => f64::INFINITY,
+        unsigned
+            if unsigned
+                .bytes()
+                .all(|b| b.is_ascii_digit() || b".eE+-".contains(&b)) =>
+        {
+            text.parse().unwrap_or(f64::NAN)
+        }
+        _ => f64::NAN,
+    }
+}
+
+/// A number as JavaScript writes it in a template: whole numbers without a fraction, and
+/// `NaN`, `Infinity` and exponents with their sign as JavaScript spells them.
+fn js_number_text(number: f64) -> String {
+    if number.is_nan() {
+        return "NaN".to_string();
+    }
+    if number.is_infinite() {
+        return if number > 0.0 {
+            "Infinity"
+        } else {
+            "-Infinity"
+        }
+        .to_string();
+    }
+    if number == 0.0 {
+        return "0".to_string();
+    }
+    let magnitude = number.abs();
+    if !(1e-6..1e21).contains(&magnitude) {
+        let text = format!("{number:e}");
+        return match text.split_once('e') {
+            Some((mantissa, exponent)) if !exponent.starts_with('-') => {
+                format!("{mantissa}e+{exponent}")
+            }
+            _ => text,
+        };
+    }
+    format!("{number}")
 }
 
 async fn cmd_dsym(
@@ -5654,77 +5827,139 @@ mod tests {
     async fn dbt_upload_reports_unreadable_artifacts() -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempdir()?;
         let rt = env_runtime(dir.path(), UNREACHABLE_URL)?;
+        let path_of = |name: &str| -> Result<String, Box<dyn std::error::Error>> {
+            Ok(dir
+                .path()
+                .join(name)
+                .to_str()
+                .ok_or("temp dir path is not UTF-8")?
+                .to_string())
+        };
+        fs::create_dir_all(dir.path().join("folder").join("manifest.json"))?;
+        fs::create_dir_all(dir.path().join("empty"))?;
+        fs::write(dir.path().join("broken.json"), "{\"nodes\":")?;
+        fs::write(dir.path().join("list.json"), "[]")?;
+        let folder = path_of("folder")?;
+        let empty = path_of("empty")?;
+        let broken = path_of("broken.json")?;
+        let list = path_of("list.json")?;
+        let folder_dot = format!("{folder}/./");
+        let cases: Vec<(Vec<&str>, String)> = vec![
+            // A named file that is not there; one that is not a JSON object.
+            (
+                vec!["--manifest", "no-such-manifest.json"],
+                "Error: There is no file at no-such-manifest.json.".to_string(),
+            ),
+            (
+                vec!["--run-results", &broken],
+                format!("Error: {broken} is not a JSON file dbt wrote."),
+            ),
+            (
+                vec!["--manifest", &list],
+                format!("Error: {list} is not a JSON file dbt wrote."),
+            ),
+            // A manifest.json in the target folder that cannot be read; the path as
+            // `path.join` writes it.
+            (
+                vec!["--target-path", &folder_dot],
+                format!("Error: {folder}/manifest.json is not a JSON file dbt wrote."),
+            ),
+            // Neither artifact: an empty name is none.
+            (
+                vec!["--target-path", &empty, "--manifest", ""],
+                format!("Error: There are no dbt artifacts in {empty}: run dbt build first, or name them with --manifest and --run-results."),
+            ),
+        ];
+        for (flags, stderr) in &cases {
+            let mut tokens = vec!["dbt", "upload"];
+            tokens.extend(flags.iter().copied());
+            assert_fails(&rt, &tokens, CliExitCode::GeneralError, stderr).await;
+        }
 
-        // An explicit --manifest that does not exist, or is not JSON.
+        // The instance and the key come first.
+        let no_key = CliRuntime {
+            env: EnvSource::from_pairs([("ONEUPTIME_URL", "https://oneuptime.example")]),
+            ..rt.clone()
+        };
         assert_fails(
-            &rt,
+            &no_key,
             &["dbt", "upload", "--manifest", "no-such-manifest.json"],
             CliExitCode::GeneralError,
-            "Error: Failed reading no-such-manifest.json: No such file or directory (os error 2)",
+            "Error: No telemetry ingestion key found. Pass --ingestion-key or set ONEUPTIME_TELEMETRY_INGESTION_KEY; create one under Project Settings → Telemetry & APM → Ingestion Keys.",
         )
         .await;
-        let explicit = run_cli(
-            &args(&["oneuptime", "dbt", "upload", "--manifest", "Cargo.toml"]),
-            &rt,
-        )
-        .await;
-        assert_eq!(explicit.exit_code, CliExitCode::GeneralError);
-        assert!(
-            explicit
-                .stderr
-                .starts_with("Error: Invalid JSON in Cargo.toml: "),
-            "{}",
-            explicit.stderr
-        );
-
-        // A manifest.json under --target-path that cannot be read, or is not JSON.
-        let unreadable = dir.path().join("unreadable");
-        fs::create_dir_all(unreadable.join("manifest.json"))?;
-        let out = run_cli(
-            &args(&[
-                "oneuptime",
-                "dbt",
-                "upload",
-                "--target-path",
-                unreadable.to_str().ok_or("temp dir path is not UTF-8")?,
-            ]),
-            &rt,
-        )
-        .await;
-        assert_ne!(out.exit_code, CliExitCode::Success);
-        assert!(
-            out.stderr.contains(&format!(
-                "Failed reading {}: ",
-                unreadable.join("manifest.json").display()
-            )),
-            "{}",
-            out.stderr
-        );
-
-        let invalid = dir.path().join("invalid");
-        fs::create_dir_all(&invalid)?;
-        fs::write(invalid.join("manifest.json"), "{\"nodes\":")?;
-        let out = run_cli(
-            &args(&[
-                "oneuptime",
-                "dbt",
-                "upload",
-                "--target-path",
-                invalid.to_str().ok_or("temp dir path is not UTF-8")?,
-            ]),
-            &rt,
-        )
-        .await;
-        assert_ne!(out.exit_code, CliExitCode::Success);
-        assert!(
-            out.stderr.contains(&format!(
-                "Invalid JSON in {}: ",
-                invalid.join("manifest.json").display()
-            )),
-            "{}",
-            out.stderr
-        );
         Ok(())
+    }
+
+    /// `describeDbtUpload`'s cases from `DbtCommands.test.ts`, and the summary's numbers and
+    /// names as JavaScript reads them.
+    #[test]
+    fn dbt_upload_summaries_say_what_oneuptime_matched_and_recorded() {
+        let cases = [
+            (
+                json!({
+                    "projectName": "jaffle_shop",
+                    "tables": 15,
+                    "matchedTables": 12,
+                    "tests": 34,
+                    "matchedTests": 30,
+                    "testResults": 30,
+                    "run": "FAIL",
+                }),
+                "Uploaded dbt project jaffle_shop: 12 of 15 models, seeds, snapshots and sources matched watched tables, 30 of 34 tests are on them, 30 test results recorded, the build is recorded as failed.",
+            ),
+            (
+                json!({ "projectName": "jaffle_shop", "tables": 0 }),
+                "Uploaded dbt project jaffle_shop.",
+            ),
+            (
+                json!({ "tables": "3", "tests": true, "run": "SUCCESS", "projectName": "" }),
+                "Uploaded dbt project the project: 0 of 3 models, seeds, snapshots and sources matched watched tables, 0 of 1 tests are on them, the build is recorded.",
+            ),
+            (
+                json!({ "testResults": 2.5, "run": 0, "projectName": 7 }),
+                "Uploaded dbt project 7: 2.5 test results recorded.",
+            ),
+            (
+                json!({ "tables": " -Infinity ", "tests": "Infinity", "matchedTests": "0x1", "testResults": [1] }),
+                "Uploaded dbt project the project: 1 of Infinity tests are on them, 1 test results recorded.",
+            ),
+            (
+                json!({ "tables": 1e21, "matchedTables": 1.5e-7, "tests": "+12", "matchedTests": " ", "testResults": "1e3" }),
+                "Uploaded dbt project the project: 1.5e-7 of 1e+21 models, seeds, snapshots and sources matched watched tables, 0 of 12 tests are on them, 1000 test results recorded.",
+            ),
+            (
+                json!({ "tests": 2, "matchedTests": "0b11", "testResults": "0o7", "tables": "-0x1" }),
+                "Uploaded dbt project the project: 3 of 2 tests are on them, 7 test results recorded.",
+            ),
+            (
+                json!({ "tests": "1_000", "testResults": ".5", "tables": "5." }),
+                "Uploaded dbt project the project: 0 of 5 models, seeds, snapshots and sources matched watched tables, 0.5 test results recorded.",
+            ),
+            (
+                json!({ "testResults": [2] }),
+                "Uploaded dbt project the project: 2 test results recorded.",
+            ),
+            (json!({ "testResults": [] }), "Uploaded dbt project the project."),
+            (json!({ "projectName": [] }), "Uploaded dbt project ."),
+            (json!({ "projectName": ["a", null, 1] }), "Uploaded dbt project a,,1."),
+            (json!(null), "Uploaded dbt project the project."),
+        ];
+        for (summary, sentence) in cases {
+            assert_eq!(describe_dbt_upload(&summary), sentence, "{summary}");
+        }
+        assert_eq!(js_number_text(-2.0), "-2");
+        assert_eq!(js_number_text(f64::NEG_INFINITY), "-Infinity");
+        assert_eq!(
+            js_number_or_zero(Some(&json!({ "a": 1 }))).to_string(),
+            "NaN"
+        );
+        assert_eq!(js_number_or_zero(Some(&json!("1x"))).to_string(), "NaN");
+        assert_eq!(js_number_or_zero(Some(&json!("0x"))).to_string(), "NaN");
+        assert_eq!(js_number_or_zero(Some(&json!("--1"))).to_string(), "NaN");
+        assert_eq!(node_path_join("/a/../../b", "c.json"), "/b/c.json");
+        assert_eq!(node_path_join("../x/..//y", "c.json"), "../y/c.json");
+        assert_eq!(node_path_join("..", "c.json"), "../c.json");
     }
 
     #[tokio::test]
@@ -5762,10 +5997,35 @@ mod tests {
         .await;
         assert_eq!(out.exit_code, CliExitCode::Success, "{}", out.stderr);
         assert_eq!(out.stdout, "Uploaded dbt project shop.");
+
+        // A project named with spaces around it is sent trimmed; one of spaces is not sent.
+        for (flag, sent) in [(" shop ", Some("shop")), ("  ", None)] {
+            let out = run_cli(
+                &args(&[
+                    "oneuptime",
+                    "dbt",
+                    "upload",
+                    "--target-path",
+                    target.to_str().ok_or("temp dir path is not UTF-8")?,
+                    "--project",
+                    flag,
+                ]),
+                &rt,
+            )
+            .await;
+            assert_eq!(out.exit_code, CliExitCode::Success, "{}", out.stderr);
+            let bodies = fake
+                .bodies(Method::POST, "/telemetry/dbt/v1/artifacts")
+                .await;
+            assert_eq!(
+                bodies.last().and_then(|body| body.get("project")),
+                sent.map(|name| json!(name)).as_ref()
+            );
+        }
         let bodies = fake
             .bodies(Method::POST, "/telemetry/dbt/v1/artifacts")
             .await;
-        assert_eq!(bodies.len(), 1);
+        assert_eq!(bodies.len(), 3);
         assert_eq!(
             bodies[0]["run_results"]["results"],
             json!([{ "unique_id": "model.shop.orders", "status": "success" }])
