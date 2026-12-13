@@ -1,13 +1,19 @@
 //! The rows both releases share. A row written as Node's services write it
 //! (`ProjectService`, `ProjectUserPreferenceService`, `TeamMemberService`,
-//! `UserService`, `UserSessionService`, `ApiKeyService`, and in `monitors`
-//! `MonitorService` and the services of what hangs off a monitor; the
-//! columns of their entities in `Common/Models/DatabaseModels`) is read by
+//! `UserService`, `UserSessionService`, `ApiKeyService`; in `monitors`
+//! `MonitorService` and the services of what hangs off a monitor; in
+//! `channels` the services of a person's notification channels; in
+//! `settings` those of files, custom fields and domains; in `network`
+//! those of the network inventory, hosts and clouds; the columns of
+//! their entities in `Common/Models/DatabaseModels`) is read by
 //! `PgCoreStore`, and what `PgCoreStore` writes is in the columns, and the
 //! JSON shapes, Node reads; the `User` table ou-auth's `PgIdentityStore`
 //! keeps too.
 
+mod channels;
 mod monitors;
+mod network;
+mod settings;
 
 use chrono::{DateTime, Utc};
 use ou_auth::account_links::hash_link_token;

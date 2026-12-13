@@ -163,6 +163,7 @@ fn setup_wave1() -> Result<TestFixture, Box<dyn std::error::Error>> {
         user_id: USER_ADMIN.to_string(),
         address: "alice-alerts@acme.test".to_string(),
         is_verified: false,
+        is_added_by_admin: false,
         verification_code_digest: None,
         verification_code_expires_at_ms: None,
         verification_failed_attempts: 0,
@@ -177,7 +178,6 @@ fn setup_wave1() -> Result<TestFixture, Box<dyn std::error::Error>> {
         chat_id: "123456".to_string(),
         is_verified: false,
         verification_token: "TG-123".to_string(),
-        sent_at_ms: None,
     });
     store.insert_testable_channel(TestableChannelRecord {
         id: CH_SLACK.to_string(),
@@ -188,10 +188,10 @@ fn setup_wave1() -> Result<TestFixture, Box<dyn std::error::Error>> {
     });
     store.insert_custom_notification_channel(CustomNotificationChannelRecord {
         id: CH_CUSTOM.to_string(),
-        project_id: Some(PROJ_ID.to_string()),
         name: "PagerBridge".to_string(),
-        channel_type: "webhook".to_string(),
+        channel_type: "http".to_string(),
         enabled: true,
+        page_everyone_by_default: true,
     });
 
     store.insert_file(StoredFileRecord {

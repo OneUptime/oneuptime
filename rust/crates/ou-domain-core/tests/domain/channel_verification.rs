@@ -40,7 +40,6 @@ pub fn live_row(
     let mut row = channel(kind, id, user);
     row.verification_code_digest = Some(compute_verification_code_digest(
         &fx.state.config.encryption_secret,
-        kind,
         id,
         code,
     ));

@@ -1,0 +1,763 @@
+//! Stored files, custom fields, custom domains, a project's own domains, ACME
+//! challenges and what GitHub tells the server, in the tables Node keeps
+//! them in: `File`; the custom field definition tables and the `customFields`
+//! of the records holding their values; `StatusPageDomain`,
+//! `DashboardDomain` and `FormDomain`; `Domain`; `AcmeChallenge`; and the
+//! GitHub App installation a `Project` and a `CodeRepository` hold.
+//!
+//! What Node decides per request, as the person asking, no row says, so the
+//! store says the least it can: whether a record that person may read shows
+//! a private image (Node reads every record showing it as them,
+//! `ShownImageAccess`) reads as no record, and who may read a record's
+//! custom field files (Node reads the record as them) as nobody, so only a
+//! master admin downloads one. Kept in no column, so read as nothing: a
+//! custom domain's certificate status, and its labels (Node's domains carry
+//! none). A GitHub connection someone started Node keeps in its cache,
+//! bound to their browser (`WorkspaceOAuthState`); this store keeps it in
+//! this server's memory, so it is finished on the server that started it.
+
+use super::{
+    failed, flag, id_of, nonempty, required_id, text, uuid_text, PgCoreStore, SYSTEM_ACTOR,
+};
+use crate::state::{
+    AcmeChallengeRecord, CustomDomainKind, CustomDomainRecord, CustomFieldCopier,
+    CustomFieldDefinitionEntry, CustomFieldOptionCount, CustomFieldRecordEntry, DomainRecord,
+    GitHubConnectStateRecord, SettingsStore, StoredFileRecord,
+};
+use crate::DomainError;
+use async_trait::async_trait;
+use serde_json::Value;
+use sqlx::postgres::PgRow;
+use sqlx::Row;
+use uuid::Uuid;
+
+/// Each kind of record a custom field file's address names (Node's
+/// `CUSTOM_FIELD_RECORD_KINDS`): its route name, the table its records are
+/// kept in, and the table its fields are defined in.
+const RECORD_KINDS: [(&str, &str, &str); 14] = [
+    ("incident", "Incident", "IncidentCustomField"),
+    (
+        "incident-template",
+        "IncidentTemplate",
+        "IncidentCustomField",
+    ),
+    ("alert", "Alert", "AlertCustomField"),
+    ("monitor", "Monitor", "MonitorCustomField"),
+    ("monitor-template", "MonitorTemplate", "MonitorCustomField"),
+    (
+        "scheduled-maintenance",
+        "ScheduledMaintenance",
+        "ScheduledMaintenanceCustomField",
+    ),
+    (
+        "scheduled-maintenance-template",
+        "ScheduledMaintenanceTemplate",
+        "ScheduledMaintenanceCustomField",
+    ),
+    ("status-page", "StatusPage", "StatusPageCustomField"),
+    (
+        "on-call-duty-policy",
+        "OnCallDutyPolicy",
+        "OnCallDutyPolicyCustomField",
+    ),
+    ("team", "Team", "TeamCustomField"),
+    ("team-member", "ProjectUserProfile", "TeamMemberCustomField"),
+    (
+        "inventory-item",
+        "InventoryItem",
+        "InventoryItemCustomField",
+    ),
+    ("security-case", "SecurityCase", "SecurityCaseCustomField"),
+    ("service", "Service", "ServiceCustomField"),
+];
+
+/// Each custom field definition table by the path of its API, with the
+/// table of the records whose values its option editor counts (Node's
+/// custom field value stores: `getRecordService`).
+const DEFINITION_TABLES: [(&str, &str, &str); 11] = [
+    ("/incident-custom-field", "IncidentCustomField", "Incident"),
+    ("/alert-custom-field", "AlertCustomField", "Alert"),
+    (
+        "/scheduled-maintenance-custom-field",
+        "ScheduledMaintenanceCustomField",
+        "ScheduledMaintenance",
+    ),
+    ("/monitor-custom-field", "MonitorCustomField", "Monitor"),
+    (
+        "/status-page-custom-field",
+        "StatusPageCustomField",
+        "StatusPage",
+    ),
+    (
+        "/on-call-duty-policy-custom-field",
+        "OnCallDutyPolicyCustomField",
+        "OnCallDutyPolicy",
+    ),
+    ("/team-custom-field", "TeamCustomField", "Team"),
+    (
+        "/team-member-custom-field",
+        "TeamMemberCustomField",
+        "ProjectUserProfile",
+    ),
+    (
+        "/inventory-item-custom-field",
+        "InventoryItemCustomField",
+        "InventoryItem",
+    ),
+    (
+        "/security-case-custom-field",
+        "SecurityCaseCustomField",
+        "SecurityCase",
+    ),
+    ("/service-custom-field", "ServiceCustomField", "Service"),
+];
+
+/// The fields whose values other resources' fields copy (Node's
+/// `CustomFieldMappingRegistry`): a monitor's, copied by the alerts,
+/// incidents and scheduled maintenance events made from the monitor, each
+/// named by its resource.
+const MAPPING_SOURCE: &str = "MonitorCustomField";
+const MAPPING_TARGETS: [(&str, &str); 3] = [
+    ("Alert", "AlertCustomField"),
+    ("Incident", "IncidentCustomField"),
+    ("Scheduled Maintenance", "ScheduledMaintenanceCustomField"),
+];
+
+/// How many different values of a field the option editor counts (Node's
+/// `MAX_COUNTED_CUSTOM_FIELD_VALUES`), and how many copying fields of a
+/// resource it names (`LIMIT_PER_PROJECT`).
+const COUNTED_VALUES: i64 = 1000;
+const LISTED_COPIERS: i64 = 10_000;
+
+/// How many GitHub connections this server keeps started at once: when
+/// full, the one that runs out soonest gives way.
+const STARTED_GITHUB_CONNECTIONS: usize = 10_000;
+
+/// A stored file's columns, bytes and all.
+const FILE_COLUMNS: &str = r#"SELECT "_id", "projectId", "createdByUserId", "imageAccessToken",
+    "isPublic", "name", "fileType", "file" FROM "File" WHERE "deletedAt" IS NULL AND "#;
+
+/// How many of a project's records hold each value of a field, the most
+/// held first: Node's `countCustomFieldOptionValues`, word for word but for
+/// the table, which is one of `DEFINITION_TABLES`' own.
+const COUNT_VALUES: &str = r#"SELECT "held"."value" AS "value", COUNT(*)::int AS "count"
+  FROM (
+    SELECT DISTINCT
+      "record"."_id" AS "recordId",
+      CASE
+        WHEN jsonb_typeof(("record"."customFields" -> $2::text)) = 'array'
+          THEN "element"."entry" #>> '{}'
+        ELSE ("record"."customFields" -> $2::text) #>> '{}'
+      END AS "value"
+    FROM "{table}" AS "record"
+    LEFT JOIN LATERAL jsonb_array_elements(
+      CASE WHEN jsonb_typeof(("record"."customFields" -> $2::text)) = 'array'
+        THEN ("record"."customFields" -> $2::text) ELSE '[]'::jsonb END
+    ) AS "element"("entry") ON TRUE
+    WHERE "record"."projectId" = $1
+      AND "record"."deletedAt" IS NULL
+      AND jsonb_typeof("record"."customFields") = 'object'
+      AND jsonb_typeof(("record"."customFields" -> $2::text))
+        IN ('string', 'number', 'boolean', 'array')
+      AND (
+        "element"."entry" IS NULL
+        OR jsonb_typeof("element"."entry") IN ('string', 'number', 'boolean')
+      )
+  ) AS "held"
+  WHERE "held"."value" IS NOT NULL AND "held"."value" <> ''
+  GROUP BY "held"."value"
+  ORDER BY COUNT(*) DESC, "held"."value" ASC
+  LIMIT $3"#;
+
+/// A custom domain written as given, but for its project, its page and its
+/// apex domain, which a domain never changes; nothing when nothing changed.
+const UPDATE_CUSTOM_DOMAIN: &str = r#"UPDATE "{table}" AS d SET "fullDomain" = $2,
+    "cnameVerificationToken" = $3, "isCnameVerified" = $4, "isSslProvisioned" = $5,
+    "isCustomCertificate" = $6, "version" = d."version" + 1, "updatedAt" = now()
+    WHERE d."_id" = $1 AND d."deletedAt" IS NULL"#;
+
+/// A project's domain written as given, a new one with Node's slug; nothing
+/// when nothing changed.
+const UPSERT_DOMAIN: &str = r#"
+    INSERT INTO "Domain" AS d ("_id", "projectId", "domain", "domainVerificationText",
+      "isVerified", "slug", "createdByActorType", "version", "createdAt", "updatedAt")
+    VALUES ($1, $2, $3, $4, $5, $6, $7, 1, now(), now())
+    ON CONFLICT ("_id") DO UPDATE SET "domain" = EXCLUDED."domain",
+      "domainVerificationText" = EXCLUDED."domainVerificationText",
+      "isVerified" = EXCLUDED."isVerified", "version" = d."version" + 1, "updatedAt" = now()
+    WHERE (d."domain", d."domainVerificationText", d."isVerified")
+      IS DISTINCT FROM (EXCLUDED."domain", EXCLUDED."domainVerificationText",
+      EXCLUDED."isVerified")"#;
+
+/// `text` as Node's `ObjectID.isValidUUID` takes an ID a value holds: the
+/// hyphenated form only, trimmed and lowercased.
+fn node_uuid(text: &str) -> Option<String> {
+    let id = text.trim().to_ascii_lowercase();
+    let shaped = id.len() == 36
+        && id.char_indices().all(|(at, c)| {
+            if matches!(at, 8 | 13 | 18 | 23) {
+                c == '-'
+            } else {
+                c.is_ascii_hexdigit()
+            }
+        });
+    shaped.then_some(id)
+}
+
+/// The files a record's file fields hold, each once, in order (Node's
+/// `readCustomFieldFiles` of each field's value): an entry is a file only
+/// as an object with the file's ID and a name.
+fn held_files(custom_fields: &Value, file_fields: &[String]) -> Vec<String> {
+    let mut held: Vec<String> = Vec::new();
+    for field in file_fields {
+        let entries: Vec<&Value> = match custom_fields.get(field) {
+            Some(Value::Array(entries)) => entries.iter().collect(),
+            Some(value) => vec![value],
+            None => Vec::new(),
+        };
+        for entry in entries {
+            let Some(object) = entry.as_object() else {
+                continue;
+            };
+            if !object.get("name").is_some_and(Value::is_string) {
+                continue;
+            }
+            let Some(file) = object
+                .get("fileId")
+                .and_then(Value::as_str)
+                .and_then(node_uuid)
+            else {
+                continue;
+            };
+            if !held.contains(&file) {
+                held.push(file);
+            }
+        }
+    }
+    held
+}
+
+/// A stored file as its row holds it; whether a record shows it to anyone
+/// is Node's to decide as each person asks (see the top of this file).
+fn stored_file(row: &PgRow) -> Result<StoredFileRecord, sqlx::Error> {
+    Ok(StoredFileRecord {
+        id: row.try_get::<Uuid, _>("_id")?.to_string(),
+        project_id: uuid_text(row, "projectId")?,
+        uploader_user_id: uuid_text(row, "createdByUserId")?,
+        image_access_token: row.try_get("imageAccessToken")?,
+        is_public: flag(row, "isPublic")?,
+        is_icon: false,
+        name: text(row, "name")?,
+        mime_type: text(row, "fileType")?,
+        bytes: row
+            .try_get::<Option<Vec<u8>>, _>("file")?
+            .unwrap_or_default(),
+        readable_record_project_ids: Vec::new(),
+    })
+}
+
+/// Where one kind of custom domain is kept: its table, and the column
+/// naming the page it serves.
+const fn domain_table(kind: CustomDomainKind) -> (&'static str, &'static str) {
+    (
+        match kind {
+            CustomDomainKind::StatusPage => "StatusPageDomain",
+            CustomDomainKind::Dashboard => "DashboardDomain",
+            CustomDomainKind::Form => "FormDomain",
+        },
+        kind.parent_column(),
+    )
+}
+
+/// The custom domains of `kind` the statement `filter` picks.
+fn custom_domains_query(kind: CustomDomainKind, filter: &str) -> String {
+    let (table, parent) = domain_table(kind);
+    format!(
+        r#"SELECT "_id", "projectId", "{parent}" AS "parentId", "fullDomain",
+           "cnameVerificationToken", "isCnameVerified", "isSslProvisioned",
+           "isCustomCertificate" FROM "{table}" WHERE "deletedAt" IS NULL AND {filter}"#
+    )
+}
+
+fn custom_domain(kind: CustomDomainKind, row: &PgRow) -> Result<CustomDomainRecord, sqlx::Error> {
+    Ok(CustomDomainRecord {
+        id: row.try_get::<Uuid, _>("_id")?.to_string(),
+        kind,
+        project_id: uuid_text(row, "projectId")?.unwrap_or_default(),
+        parent_id: uuid_text(row, "parentId")?.unwrap_or_default(),
+        full_domain: text(row, "fullDomain")?,
+        cname_verification_token: text(row, "cnameVerificationToken")?,
+        is_cname_verified: flag(row, "isCnameVerified")?,
+        is_ssl_provisioned: flag(row, "isSslProvisioned")?,
+        is_custom_certificate: flag(row, "isCustomCertificate")?,
+        label_ids: Vec::new(),
+        certificate_status: String::new(),
+    })
+}
+
+/// The GitHub App installation an event says was uninstalled, as Node's
+/// webhook reads it: `installation.id`, for an `installation` event whose
+/// action is `deleted`.
+fn uninstalled_installation(event_name: &str, payload: &Value) -> Option<String> {
+    let action = payload.get("action").and_then(Value::as_str);
+    if event_name != "installation" || action != Some("deleted") {
+        return None;
+    }
+    let installation = match payload.get("installation").and_then(|i| i.get("id")) {
+        Some(Value::Number(id)) => id.to_string(),
+        Some(Value::String(id)) => id.clone(),
+        _ => return None,
+    };
+    nonempty(&installation).map(str::to_string)
+}
+
+impl PgCoreStore {
+    /// The files `field` of `definition`'s records holds on the one record
+    /// of `table` that `record` names in `project`, or `None` for none.
+    async fn custom_field_record(
+        &self,
+        (route_name, table, definition): (&str, &str, &str),
+        project: Uuid,
+        record: Uuid,
+    ) -> Result<Option<CustomFieldRecordEntry>, DomainError> {
+        let row = sqlx::query(&format!(
+            r#"SELECT r."customFields", ARRAY(
+                 SELECT f."name"::text FROM "{definition}" f
+                 WHERE f."projectId" = r."projectId" AND f."deletedAt" IS NULL
+                   AND f."customFieldType" IN ('File', 'MultipleFiles') AND f."name" <> ''
+               ) AS "fileFields"
+               FROM "{table}" r
+               WHERE r."_id" = $1 AND r."projectId" = $2 AND r."deletedAt" IS NULL"#
+        ))
+        .bind(record)
+        .bind(project)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(failed)?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let custom_fields: Option<Value> = row.try_get("customFields").map_err(failed)?;
+        let file_fields: Vec<String> = row.try_get("fileFields").map_err(failed)?;
+        Ok(Some(CustomFieldRecordEntry {
+            project_id: project.to_string(),
+            record_kind: route_name.to_string(),
+            record_id: record.to_string(),
+            allowed_reader_user_ids: Some(Vec::new()),
+            custom_fields_readable: true,
+            held_file_ids: held_files(&custom_fields.unwrap_or(Value::Null), &file_fields),
+        }))
+    }
+
+    /// How many of `project`'s records of `table` hold each value of the
+    /// dropdown field `name`, the most held first.
+    async fn option_counts(
+        &self,
+        table: &str,
+        project: Uuid,
+        name: &str,
+    ) -> Result<Vec<CustomFieldOptionCount>, DomainError> {
+        let rows = sqlx::query(&COUNT_VALUES.replace("{table}", table))
+            .bind(project)
+            .bind(name)
+            .bind(COUNTED_VALUES)
+            .fetch_all(self.pool())
+            .await
+            .map_err(failed)?;
+        let counts = rows
+            .iter()
+            .map(|row| {
+                Ok(CustomFieldOptionCount {
+                    value: row.try_get("value")?,
+                    count: u64::try_from(row.try_get::<i32, _>("count")?).unwrap_or(0),
+                })
+            })
+            .collect::<Result<Vec<_>, sqlx::Error>>()
+            .map_err(failed)?;
+        Ok(counts.into_iter().filter(|held| held.count > 0).collect())
+    }
+
+    /// The fields of `project` that copy the monitor field `name`: each
+    /// resource's, newest first, as Node lists them.
+    async fn copying_fields(
+        &self,
+        project: Uuid,
+        name: &str,
+    ) -> Result<Vec<CustomFieldCopier>, DomainError> {
+        let mut copiers = Vec::new();
+        for (resource, table) in MAPPING_TARGETS {
+            let names: Vec<String> = sqlx::query_scalar(&format!(
+                r#"SELECT "name" FROM "{table}" WHERE "projectId" = $1 AND "deletedAt" IS NULL
+                   AND "mapFromResourceType" = 'Monitor' AND "mapFromCustomFieldName" = $2
+                   AND "name" <> '' ORDER BY "createdAt" DESC LIMIT $3"#
+            ))
+            .bind(project)
+            .bind(name)
+            .bind(LISTED_COPIERS)
+            .fetch_all(self.pool())
+            .await
+            .map_err(failed)?;
+            copiers.extend(names.into_iter().map(|field_name| CustomFieldCopier {
+                resource: resource.to_string(),
+                field_name,
+            }));
+        }
+        Ok(copiers)
+    }
+}
+
+#[async_trait]
+impl SettingsStore for PgCoreStore {
+    async fn get_file_by_id(&self, id: &str) -> Result<Option<StoredFileRecord>, DomainError> {
+        let Some(id) = id_of(id) else {
+            return Ok(None);
+        };
+        let row = sqlx::query(&format!(r#"{FILE_COLUMNS}"_id" = $1"#))
+            .bind(id)
+            .fetch_optional(self.pool())
+            .await
+            .map_err(failed)?;
+        row.as_ref().map(stored_file).transpose().map_err(failed)
+    }
+
+    async fn get_file_by_access_token(
+        &self,
+        token: &str,
+    ) -> Result<Option<StoredFileRecord>, DomainError> {
+        let row = sqlx::query(&format!(r#"{FILE_COLUMNS}"imageAccessToken" = $1"#))
+            .bind(token)
+            .fetch_optional(self.pool())
+            .await
+            .map_err(failed)?;
+        row.as_ref().map(stored_file).transpose().map_err(failed)
+    }
+
+    async fn get_custom_field_record(
+        &self,
+        project_id: &str,
+        record_kind: &str,
+        record_id: &str,
+    ) -> Result<Option<CustomFieldRecordEntry>, DomainError> {
+        let kind = RECORD_KINDS
+            .into_iter()
+            .find(|(route_name, ..)| route_name.eq_ignore_ascii_case(record_kind));
+        let (Some(kind), Some(project), Some(record)) = (kind, id_of(project_id), id_of(record_id))
+        else {
+            return Ok(None);
+        };
+        self.custom_field_record(kind, project, record).await
+    }
+
+    async fn get_custom_field_definition(
+        &self,
+        table_path: &str,
+        field_id: &str,
+    ) -> Result<Option<CustomFieldDefinitionEntry>, DomainError> {
+        let tables = DEFINITION_TABLES
+            .into_iter()
+            .find(|(path, ..)| path.eq_ignore_ascii_case(table_path));
+        let (Some((path, definition, records)), Some(field)) = (tables, id_of(field_id)) else {
+            return Ok(None);
+        };
+        let row = sqlx::query(&format!(
+            r#"SELECT "name", "customFieldType", "projectId" FROM "{definition}"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#
+        ))
+        .bind(field)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(failed)?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let name = text(&row, "name").map_err(failed)?;
+        let field_type = text(&row, "customFieldType").map_err(failed)?;
+        let project: Uuid = row.try_get("projectId").map_err(failed)?;
+        if name.is_empty() {
+            return Ok(None);
+        }
+        let mut entry = CustomFieldDefinitionEntry {
+            id: field.to_string(),
+            project_id: project.to_string(),
+            table_path: path.to_string(),
+            values: Vec::new(),
+            copied_by: Vec::new(),
+        };
+        // Only a dropdown's options are counted and copied (Node's
+        // `getCustomFieldOptionUsage`).
+        if !matches!(field_type.as_str(), "Dropdown" | "MultiSelectDropdown") {
+            return Ok(Some(entry));
+        }
+        entry.values = self.option_counts(records, project, &name).await?;
+        if definition == MAPPING_SOURCE {
+            entry.copied_by = self.copying_fields(project, &name).await?;
+        }
+        Ok(Some(entry))
+    }
+
+    async fn get_custom_domain(
+        &self,
+        kind: CustomDomainKind,
+        id: &str,
+    ) -> Result<Option<CustomDomainRecord>, DomainError> {
+        let Some(id) = id_of(id) else {
+            return Ok(None);
+        };
+        let row = sqlx::query(&custom_domains_query(kind, r#""_id" = $1"#))
+            .bind(id)
+            .fetch_optional(self.pool())
+            .await
+            .map_err(failed)?;
+        row.map(|row| custom_domain(kind, &row))
+            .transpose()
+            .map_err(failed)
+    }
+
+    async fn list_custom_domains_for_parent(
+        &self,
+        kind: CustomDomainKind,
+        parent_id: &str,
+    ) -> Result<Vec<CustomDomainRecord>, DomainError> {
+        let Some(parent) = id_of(parent_id) else {
+            return Ok(Vec::new());
+        };
+        let (_, column) = domain_table(kind);
+        let rows = sqlx::query(&custom_domains_query(
+            kind,
+            &format!(r#""{column}" = $1 ORDER BY "createdAt" DESC, "_id""#),
+        ))
+        .bind(parent)
+        .fetch_all(self.pool())
+        .await
+        .map_err(failed)?;
+        rows.iter()
+            .map(|row| custom_domain(kind, row))
+            .collect::<Result<_, _>>()
+            .map_err(failed)
+    }
+
+    async fn upsert_custom_domain(&self, domain: CustomDomainRecord) -> Result<(), DomainError> {
+        let (table, _) = domain_table(domain.kind);
+        let sql = format!(
+            r#"{} AND ("fullDomain", "cnameVerificationToken", "isCnameVerified",
+               "isSslProvisioned", "isCustomCertificate") IS DISTINCT FROM ($2, $3, $4, $5, $6)
+               RETURNING 1"#,
+            UPDATE_CUSTOM_DOMAIN.replace("{table}", table)
+        );
+        let changed = sqlx::query(&sql)
+            .bind(required_id(&domain.id)?)
+            .bind(&domain.full_domain)
+            .bind(&domain.cname_verification_token)
+            .bind(domain.is_cname_verified)
+            .bind(domain.is_ssl_provisioned)
+            .bind(domain.is_custom_certificate)
+            .fetch_optional(self.pool())
+            .await
+            .map_err(failed)?;
+        if changed.is_some()
+            || self
+                .get_custom_domain(domain.kind, &domain.id)
+                .await?
+                .is_some()
+        {
+            return Ok(());
+        }
+        // A custom domain is made through its CRUD API, under a domain of
+        // its project; this store only changes one.
+        Err(DomainError::NotFound(
+            "Custom domain not found.".to_string(),
+        ))
+    }
+
+    async fn get_domain(&self, id: &str) -> Result<Option<DomainRecord>, DomainError> {
+        let Some(id) = id_of(id) else {
+            return Ok(None);
+        };
+        let row = sqlx::query(
+            r#"SELECT "_id", "projectId", "domain", "domainVerificationText", "isVerified"
+               FROM "Domain" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(id)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(failed)?;
+        row.map(|row| {
+            Ok(DomainRecord {
+                id: row.try_get::<Uuid, _>("_id")?.to_string(),
+                project_id: uuid_text(&row, "projectId")?.unwrap_or_default(),
+                domain: text(&row, "domain")?,
+                verification_token: text(&row, "domainVerificationText")?,
+                is_verified: flag(&row, "isVerified")?,
+            })
+        })
+        .transpose()
+        .map_err(failed)
+    }
+
+    async fn upsert_domain(&self, domain: DomainRecord) -> Result<(), DomainError> {
+        sqlx::query(UPSERT_DOMAIN)
+            .bind(required_id(&domain.id)?)
+            .bind(required_id(&domain.project_id)?)
+            .bind(&domain.domain)
+            .bind(&domain.verification_token)
+            .bind(domain.is_verified)
+            .bind(ou_db_pg::Slug::get_slug(
+                nonempty(domain.domain.trim()).unwrap_or("domain"),
+                Some(100),
+            ))
+            .bind(SYSTEM_ACTOR)
+            .execute(self.pool())
+            .await
+            .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn get_acme_challenge(
+        &self,
+        token: &str,
+    ) -> Result<Option<AcmeChallengeRecord>, DomainError> {
+        let row = sqlx::query(
+            r#"SELECT "token", "challenge" FROM "AcmeChallenge"
+               WHERE "token" = $1 AND "deletedAt" IS NULL ORDER BY "createdAt" DESC LIMIT 1"#,
+        )
+        .bind(token)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(failed)?;
+        row.map(|row| {
+            Ok(AcmeChallengeRecord {
+                token: text(&row, "token")?,
+                challenge: text(&row, "challenge")?,
+            })
+        })
+        .transpose()
+        .map_err(failed)
+    }
+
+    /// Node keeps no record of a webhook: it acts on it. Of what it does, the
+    /// store does what is done to rows alone: an installation of the GitHub
+    /// App that was uninstalled is cleared from the projects and the code
+    /// repositories that held it.
+    async fn record_github_webhook(
+        &self,
+        event_name: &str,
+        payload: Value,
+    ) -> Result<(), DomainError> {
+        let Some(installation) = uninstalled_installation(event_name, &payload) else {
+            return Ok(());
+        };
+        for table in ["Project", "CodeRepository"] {
+            sqlx::query(&format!(
+                r#"UPDATE "{table}" SET "gitHubAppInstallationId" = NULL,
+                   "version" = "version" + 1, "updatedAt" = now()
+                   WHERE "gitHubAppInstallationId" = $1 AND "deletedAt" IS NULL"#
+            ))
+            .bind(&installation)
+            .execute(self.pool())
+            .await
+            .map_err(failed)?;
+        }
+        Ok(())
+    }
+
+    async fn save_github_connect_state(
+        &self,
+        state_hash: &str,
+        record: GitHubConnectStateRecord,
+    ) -> Result<(), DomainError> {
+        let mut started = self.github_connect_states.lock();
+        if started.len() >= STARTED_GITHUB_CONNECTIONS && !started.contains_key(state_hash) {
+            let soonest = started
+                .iter()
+                .min_by_key(|(_, kept)| kept.expires_at_ms)
+                .map(|(hash, _)| hash.clone());
+            if let Some(soonest) = soonest {
+                started.remove(&soonest);
+            }
+        }
+        started.insert(state_hash.to_string(), record);
+        Ok(())
+    }
+
+    async fn take_github_connect_state(
+        &self,
+        state_hash: &str,
+    ) -> Result<Option<GitHubConnectStateRecord>, DomainError> {
+        Ok(self.github_connect_states.lock().remove(state_hash))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn an_id_a_value_holds_is_nodes_hyphenated_uuid() {
+        let id = "5E000000-0000-4000-8000-0000000000E1";
+        assert_eq!(
+            node_uuid(&format!(" {id} ")).as_deref(),
+            Some("5e000000-0000-4000-8000-0000000000e1")
+        );
+        for refused in [
+            "5e0000000000400080000000000000e1",
+            "{5e000000-0000-4000-8000-0000000000e1}",
+            "5e000000-0000-4000-8000-0000000000g1",
+            "5e000000+0000-4000-8000-0000000000e1",
+            "",
+        ] {
+            assert_eq!(node_uuid(refused), None, "{refused}");
+        }
+    }
+
+    #[test]
+    fn a_file_field_holds_the_files_its_entries_name_each_once() {
+        const A: &str = "f1000000-0000-4000-8000-000000000001";
+        const B: &str = "f1000000-0000-4000-8000-000000000002";
+        const C: &str = "f1000000-0000-4000-8000-000000000003";
+        let fields = json!({
+            "Contract": { "fileId": A.to_uppercase(), "name": "contract.pdf" },
+            "Evidence": [
+                { "fileId": B, "name": "one.png" },
+                { "fileId": A, "name": "again.pdf" },
+                { "fileId": C },
+                { "fileId": "not-a-file", "name": "x" },
+                { "fileId": 7, "name": "x" },
+                C,
+                null,
+            ],
+            "Notes": { "fileId": C, "name": "not a file field" },
+        });
+        let file_fields = [
+            "Contract".to_string(),
+            "Evidence".to_string(),
+            "Gone".to_string(),
+        ];
+        assert_eq!(held_files(&fields, &file_fields), [A, B]);
+        assert!(held_files(&Value::Null, &file_fields).is_empty());
+    }
+
+    #[test]
+    fn only_an_uninstalled_installation_is_cleared() {
+        let deleted = |id: Value| json!({ "action": "deleted", "installation": { "id": id } });
+        assert_eq!(
+            uninstalled_installation("installation", &deleted(json!(4242))).as_deref(),
+            Some("4242")
+        );
+        assert_eq!(
+            uninstalled_installation("installation", &deleted(json!("77"))).as_deref(),
+            Some("77")
+        );
+        for (event, payload) in [
+            ("installation", deleted(json!(""))),
+            ("installation", deleted(json!(true))),
+            (
+                "installation",
+                json!({ "action": "created", "installation": { "id": 1 } }),
+            ),
+            ("installation_repositories", deleted(json!(1))),
+        ] {
+            assert_eq!(uninstalled_installation(event, &payload), None, "{payload}");
+        }
+    }
+}

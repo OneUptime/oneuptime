@@ -356,6 +356,7 @@ pub fn channel(kind: VerificationChannelKind, id: &str, user: &str) -> Notificat
         user_id: user.to_string(),
         address: "+15551230100".to_string(),
         is_verified: false,
+        is_added_by_admin: false,
         verification_code_digest: None,
         verification_code_expires_at_ms: None,
         verification_failed_attempts: 0,

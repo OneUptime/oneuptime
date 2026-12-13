@@ -572,6 +572,10 @@ pub struct NotificationChannelRecord {
     pub address: String,
     /// Whether this channel is verified.
     pub is_verified: bool,
+    /// Whether a project administrator added it for its owner (Node's
+    /// `isAddedByAdmin`; the incoming-call number has no such column).
+    #[serde(default)]
+    pub is_added_by_admin: bool,
     /// Keyed HMAC-SHA256 digest of the 6-digit code (`None` when burned or verified).
     pub verification_code_digest: Option<String>,
     /// Expiration timestamp ms (`None` treated as expired).
@@ -598,12 +602,11 @@ pub struct TelegramChannelRecord {
     pub user_id: String,
     /// Chat ID or username.
     pub chat_id: String,
-    /// Verification token/link info.
+    /// The token the person sends the bot, which says when it was issued
+    /// (Node's `TelegramVerificationToken`).
     pub verification_token: String,
     /// Whether verified.
     pub is_verified: bool,
-    /// Timestamp ms when last sent.
-    pub sent_at_ms: Option<i64>,
 }
 
 /// Testable workspace/webhook notification channel (`Slack`, `MicrosoftTeams`, `Mattermost`, `Webhook`).
@@ -644,20 +647,21 @@ pub struct PushDeviceRecord {
     pub critical_alert_preferences: Value,
 }
 
-/// Custom notification channel record.
+/// A custom notification channel: the server's own, which a master admin
+/// sets up and no project owns (Node's `CustomNotificationChannel`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CustomNotificationChannelRecord {
     /// Channel UUID.
     pub id: String,
-    /// Project UUID (or `None` for instance-level).
-    pub project_id: Option<String>,
     /// Display name.
     pub name: String,
-    /// Channel type.
+    /// How a page goes out (Node's `transport`: `http` or `mqtt`).
     pub channel_type: String,
     /// Whether enabled.
     pub enabled: bool,
+    /// Whether everyone's on-call rules page through it unless they opt out.
+    pub page_everyone_by_default: bool,
 }
 
 /// Stored file record for `FileAPI`, `CustomFieldFileAPI`, and `PacketCaptureAPI`.
@@ -696,7 +700,8 @@ pub struct CustomFieldRecordEntry {
     pub record_kind: String,
     /// Record UUID.
     pub record_id: String,
-    /// Users allowed to read this record and its custom fields (empty = any project member with read permission).
+    /// The people who may read this record and its custom fields, besides
+    /// master admins: `None` for anyone who reads the project's records.
     pub allowed_reader_user_ids: Option<Vec<String>>,
     /// Whether caller can read custom fields on this record.
     pub custom_fields_readable: bool,
@@ -1952,10 +1957,9 @@ pub trait ChannelStore: Send + Sync {
     async fn upsert_push_device(&self, device: PushDeviceRecord) -> Result<(), DomainError>;
     /// Deletes a push device by ID.
     async fn delete_push_device(&self, id: &str) -> Result<bool, DomainError>;
-    /// Lists custom notification channels for a project (or instance-level when `None`).
+    /// Lists the server's custom notification channels, oldest first.
     async fn list_custom_notification_channels(
         &self,
-        project_id: Option<&str>,
     ) -> Result<Vec<CustomNotificationChannelRecord>, DomainError>;
 }
 
@@ -3065,21 +3069,8 @@ impl ChannelStore for InMemoryCoreStore {
 
     async fn list_custom_notification_channels(
         &self,
-        project_id: Option<&str>,
     ) -> Result<Vec<CustomNotificationChannelRecord>, DomainError> {
-        Ok(self
-            .inner
-            .read()
-            .custom_notification_channels
-            .iter()
-            .filter(|c| match (project_id, c.project_id.as_deref()) {
-                (Some(pid), Some(cid)) => cid.eq_ignore_ascii_case(pid),
-                (None, None) => true,
-                (Some(_), None) => true,
-                (None, Some(_)) => false,
-            })
-            .cloned()
-            .collect())
+        Ok(self.inner.read().custom_notification_channels.clone())
     }
 }
 
