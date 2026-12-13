@@ -2678,7 +2678,16 @@ dependencies = [
 name = "ou-model-hooks"
 version = "18.7.0"
 dependencies = [
+ "async-trait",
+ "chrono",
+ "chrono-tz",
  "ou-db-pg",
+ "ou-schema-ir",
+ "ou-testkit",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]

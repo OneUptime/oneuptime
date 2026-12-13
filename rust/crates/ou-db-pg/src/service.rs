@@ -12,6 +12,7 @@ use crate::metadata::{
     join_table_columns, list_order_spec, list_relation_columns, table_name_to_join_fk,
     target_table_of, OwnerTableRegistry,
 };
+use crate::project_references;
 use crate::props::{DatabaseRequestType, DbError, InteractionProps};
 use crate::query::{
     compile_capped_count, compile_count_by_group, compile_delete, compile_insert,
@@ -3088,6 +3089,21 @@ fn page_size(count: usize) -> u32 {
     u32::try_from(count).unwrap_or(u32::MAX)
 }
 
+/// Holds a write's `query` to `rows`, by their ids (none: the write reaches no row), and
+/// returns the size of the window that covers just them.
+fn hold_query_to_rows(query: &mut Map<String, Value>, rows: &[PgRow]) -> u32 {
+    let ids: Vec<Uuid> = rows
+        .iter()
+        .filter_map(|row| row.get("_id").and_then(|id| extract_uuid(id).ok()))
+        .collect();
+    let held = match ids.as_slice() {
+        [only] => Value::String(only.to_string()),
+        _ => ids_condition(&ids),
+    };
+    query.insert("_id".to_string(), held);
+    page_size(ids.len().max(1))
+}
+
 impl PgService {
     /// Creates a new `PgService` over `executor` and `config`, running the hooks
     /// `config.hooks` holds.
@@ -3198,15 +3214,20 @@ impl PgService {
                 .rbac
                 .check_create_permission(table, &raw_data, &props, fields_left_out)?;
         let hooks = hooks.filter(|_| !props.ignore_hooks);
-        let create_by = CreateBy {
+        let mut create_by = CreateBy {
             data: rbac_res.data,
             misc_data_props,
             props,
             fields_left_out: rbac_res.fields_left_out,
         };
-        let on_create = match hooks {
-            Some(hooks) => {
-                let checked = create_by.data.clone();
+        let checked = hooks.map(|_| create_by.data.clone());
+        // Node's ProjectReferencesService.onBeforeCreate, which each of its services runs
+        // before its own: the records the create names are its project's.
+        if !create_by.props.ignore_hooks {
+            project_references::check_create(ctx, hooks, &mut create_by).await?;
+        }
+        let on_create = match hooks.zip(checked) {
+            Some((hooks, checked)) => {
                 let on_create = handed_back.insert(hooks.on_before_create(ctx, create_by).await?);
                 self.check_columns_hook_wrote(table, &checked, &on_create.create_by)?;
                 on_create
@@ -3799,6 +3820,87 @@ impl PgService {
             .collect())
     }
 
+    /// Node's `findRowsAndHoldUpdateToThem`, for a hook that checks the rows an update
+    /// writes: the rows `update_by` is about to write - those its props may write that its
+    /// query names, in its window - read with `select` and their ids, and the update held to
+    /// those very rows, so it writes no row the check did not see. With none read, it writes
+    /// none.
+    pub async fn find_rows_and_hold_update_to_them(
+        &self,
+        table: &'static PgTableDescriptor,
+        update_by: &mut UpdateBy,
+        select: &Map<String, Value>,
+    ) -> Result<Vec<PgRow>, DbError> {
+        let checked = self.config.rbac.check_query_permissions(
+            table,
+            &update_by.query,
+            None,
+            None,
+            &update_by.props,
+            DatabaseRequestType::Update,
+            Some(&update_by.data),
+        )?;
+        let page = (update_by.skip, update_by.limit);
+        let rows = self
+            .read_rows_of_write(table, checked.branches, select, page, &update_by.props)
+            .await?;
+        update_by.limit = hold_query_to_rows(&mut update_by.query, &rows);
+        update_by.skip = 0;
+        Ok(rows)
+    }
+
+    /// Node's `findRowsAndHoldDeleteToThem`: as `find_rows_and_hold_update_to_them`, for the
+    /// rows a delete is about to remove, which its props may delete.
+    pub async fn find_rows_and_hold_delete_to_them(
+        &self,
+        table: &'static PgTableDescriptor,
+        delete_by: &mut DeleteBy,
+        select: &Map<String, Value>,
+    ) -> Result<Vec<PgRow>, DbError> {
+        let checked = self.config.rbac.check_query_permissions(
+            table,
+            &delete_by.query,
+            None,
+            None,
+            &delete_by.props,
+            DatabaseRequestType::Delete,
+            None,
+        )?;
+        let page = (delete_by.skip, delete_by.limit);
+        let rows = self
+            .read_rows_of_write(table, checked.branches, select, page, &delete_by.props)
+            .await?;
+        delete_by.limit = hold_query_to_rows(&mut delete_by.query, &rows);
+        delete_by.skip = 0;
+        Ok(rows)
+    }
+
+    /// The rows of a write `branches` reach, a page of them, with `select` and their ids.
+    async fn read_rows_of_write(
+        &self,
+        table: &'static PgTableDescriptor,
+        branches: Vec<ScopedQueryBranch>,
+        select: &Map<String, Value>,
+        page: (u64, u32),
+        props: &InteractionProps,
+    ) -> Result<Vec<PgRow>, DbError> {
+        let mut select = select.clone();
+        select.insert("_id".to_string(), Value::Bool(true));
+        let (rows, _) = self
+            .read_rows(
+                table,
+                branches,
+                Some(&select),
+                None,
+                page,
+                props,
+                false,
+                false,
+            )
+            .await?;
+        Ok(rows)
+    }
+
     /// Updates a single record by `_id` with `UpdatePermission`, optional `ListChanges`,
     /// `MONOTONIC_UPDATED_AT_SQL`, `UserAttribution`, encryption/hashing, hooks, and emitters.
     pub async fn update_one_by_id(
@@ -3811,6 +3913,23 @@ impl PgService {
     ) -> Result<u64, DbError> {
         let mut update_by = UpdateBy::by_id(id, raw_data, props.clone());
         update_by.list_changes = list_changes;
+        self.update_by(table, update_by).await
+    }
+
+    /// Node's `updateOneBy`: a conditional update of the first row `query` names - its equality
+    /// conditions held in the row's `UPDATE`, a soft-deleted row never matching - with the
+    /// table's hooks run as `update_by` runs them. Returns how many rows it wrote: none when no
+    /// row matches, or when the row moved on (a `version` the query names, say) before its write
+    /// could hold it there; the success hooks then run for no row.
+    pub async fn update_one_by(
+        &self,
+        table: &'static PgTableDescriptor,
+        query: Map<String, Value>,
+        data: PgRow,
+        props: &InteractionProps,
+    ) -> Result<u64, DbError> {
+        let mut update_by = UpdateBy::new(query, data, props.clone());
+        update_by.limit = 1;
         self.update_by(table, update_by).await
     }
 
@@ -3850,54 +3969,81 @@ impl PgService {
     ) -> Result<u64, DbError> {
         let table = ctx.table;
         let hooks = hooks.filter(|_| !update_by.props.ignore_hooks);
+        // Node's ProjectReferencesService.onBeforeUpdate runs as the table's hooks do.
+        let checks_references =
+            !update_by.props.ignore_hooks && project_references::checks_references(table);
         let checked = self.config.rbac.check_update_permission(
             table,
             &update_by.query,
             &update_by.data,
             &update_by.props,
         )?;
-        let (on_update, checked) = match hooks {
-            Some(hooks) => {
-                // Node's keepRowsCallerMayWrite: the hooks run for the rows the caller may
-                // write, and for none when there are none.
-                if !writes_any_row(&update_by.props) {
-                    let page = (update_by.skip, update_by.limit);
-                    let ids = self
-                        .read_ids(table, &checked.branches, &update_by.props, page)
-                        .await?;
-                    if ids.is_empty() {
-                        return Ok(0);
-                    }
-                    if pin_query_to_rows(table, &mut update_by.query, &ids, &update_by.props) {
-                        update_by.skip = 0;
-                        update_by.limit = page_size(ids.len());
-                    }
+        let (on_update, checked) = if hooks.is_some() || checks_references {
+            // Node's keepRowsCallerMayWrite: the hooks run for the rows the caller may
+            // write, and for none when there are none.
+            if !writes_any_row(&update_by.props) {
+                let page = (update_by.skip, update_by.limit);
+                let ids = self
+                    .read_ids(table, &checked.branches, &update_by.props, page)
+                    .await?;
+                if ids.is_empty() {
+                    return Ok(0);
                 }
-                let on_update = handed_back.insert(hooks.on_before_update(ctx, update_by).await?);
-                // Node's checkUpdateQueryPermissions: the update as the hook leaves it.
-                let update_by = &on_update.update_by;
-                let checked = self.config.rbac.check_update_permission(
-                    table,
-                    &update_by.query,
-                    &update_by.data,
-                    &update_by.props,
-                )?;
-                (on_update, checked)
+                if pin_query_to_rows(table, &mut update_by.query, &ids, &update_by.props) {
+                    update_by.skip = 0;
+                    update_by.limit = page_size(ids.len());
+                }
             }
-            None => (handed_back.insert(OnUpdate::new(update_by)), checked),
+            // The records the update names are the project's, before the table's own hook.
+            project_references::check_update(ctx, hooks, &mut update_by).await?;
+            let on_update = match hooks {
+                Some(hooks) => handed_back.insert(hooks.on_before_update(ctx, update_by).await?),
+                None => handed_back.insert(OnUpdate::new(update_by)),
+            };
+            // Node's checkUpdateQueryPermissions: the update as the hooks leave it.
+            let update_by = &on_update.update_by;
+            let checked = self.config.rbac.check_update_permission(
+                table,
+                &update_by.query,
+                &update_by.data,
+                &update_by.props,
+            )?;
+            (on_update, checked)
+        } else {
+            (handed_back.insert(OnUpdate::new(update_by)), checked)
         };
         on_update.update_by.data = checked.data;
+        let mut branches = checked.branches;
         if let Some(hooks) = hooks {
+            let checked_query = on_update.update_by.query.clone();
             hooks
                 .on_before_update_unique_check(ctx, &mut on_update.update_by)
                 .await?;
             hooks
                 .on_update_permitted(ctx, &mut on_update.update_by)
                 .await?;
+            // A hook that held the update to the rows it read (find_rows_and_hold_update_to_them)
+            // holds the write to them too.
+            if on_update.update_by.query != checked_query {
+                let update_by = &on_update.update_by;
+                branches = self
+                    .config
+                    .rbac
+                    .check_query_permissions(
+                        table,
+                        &update_by.query,
+                        None,
+                        None,
+                        &update_by.props,
+                        DatabaseRequestType::Update,
+                        Some(&update_by.data),
+                    )?
+                    .branches;
+            }
         }
 
         let updated_ids = self
-            .write_update(table, &checked.branches, &on_update.update_by, statement)
+            .write_update(table, &branches, &on_update.update_by, statement)
             .await?;
 
         if let Some(hooks) = hooks {
@@ -5887,6 +6033,12 @@ mod tests {
 
         // 9. MoveInList ascending (1..=n) & descending (n..=1)
         let policy_id = Uuid::new_v4().to_string();
+        // The policy the rules are of, the project's own: a rule names no other.
+        let policy = json!({"_id": policy_id, "projectId": P1, "name": "Primary"});
+        exec.seed_row(
+            "OnCallDutyPolicy",
+            policy.as_object().cloned().ok_or("obj")?,
+        );
         let r1 = service
             .create(
                 esc_rule,
@@ -6137,6 +6289,11 @@ mod tests {
                 .cloned()
                 .ok_or("obj")?,
         );
+        // The labels the incidents link to, the project's own: an incident names no other.
+        for label in [L1, L2] {
+            let row = json!({"_id": label, "projectId": P1, "name": label});
+            exec.seed_row("Label", row.as_object().cloned().ok_or("obj")?);
+        }
 
         // Create 2 incidents (as root so computed incidentNumber is preserved)
         let c1 = service
@@ -7409,7 +7566,12 @@ mod tests {
             1
         );
 
-        // A hook that sends a list the caller changes by entry.
+        // A hook that sends a list the caller changes by entry. The entry is a label of the
+        // project, so the check of the records the update names lets it through.
+        exec.seed_row(
+            "Label",
+            row_of(json!({"_id": L1, "projectId": P1, "name": "Teal"})),
+        );
         let svc = service
             .create(
                 service_tbl,

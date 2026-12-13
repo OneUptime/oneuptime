@@ -1373,6 +1373,12 @@ mod tests {
             exec,
             auth,
         } = build_test_app()?;
+        // The labels the incidents name are the project's own: Rust CRUD, as Node's, refuses
+        // a label of no project or another.
+        for label in [L1, L2] {
+            let row = json!({"_id": label, "projectId": P1, "name": label});
+            exec.seed_row("Label", row.as_object().cloned().ok_or("obj")?);
+        }
         assert_eq!(summary.total_pg_models, 707);
         assert_eq!(summary.mounted_crud_models, 659);
         assert_eq!(summary.markdown_files_models, 73);
@@ -1583,6 +1589,9 @@ mod tests {
 
         // 8. Conditional: POST /api/status-page-group/{id}/move (MoveInList)
         let sp_id = Uuid::new_v4().to_string();
+        // The status page the groups are of, the project's own.
+        let page = json!({"_id": sp_id, "projectId": P1, "name": "Status", "slug": "status"});
+        exec.seed_row("StatusPage", page.as_object().cloned().ok_or("obj")?);
         let (_, _, r1) = send_req(
             &app,
             Method::POST,

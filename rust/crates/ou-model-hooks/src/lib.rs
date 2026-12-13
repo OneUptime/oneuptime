@@ -4,19 +4,60 @@
 //! [`register_model_hooks`] registers every one of them; the server calls it, as it calls
 //! each crate's, into the one `PgHookRegistry` it hands every `PgService`.
 
-use ou_db_pg::{HookRegistryError, PgHookRegistry};
+pub mod budgets;
+pub mod js;
+pub mod line_items;
+pub mod off_hours;
+pub mod recommendation;
+pub mod required_tags;
+pub mod settings;
+pub mod views;
+
+use ou_db_pg::{HookRegistryError, ModelHooks, PgHookRegistry};
+use std::sync::Arc;
 
 /// What these hooks need beside the service each write runs through.
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
 pub struct ModelHookDeps {}
 
+/// The tables whose hooks this crate holds, each with them.
+fn model_hooks() -> [(&'static str, Arc<dyn ModelHooks>); 7] {
+    [
+        (
+            "CloudCostLineItem",
+            Arc::new(line_items::CloudCostLineItemHooks),
+        ),
+        (
+            "CloudCostSetting",
+            Arc::new(settings::CloudCostSettingHooks),
+        ),
+        ("CloudCostView", Arc::new(views::CloudCostViewHooks)),
+        (
+            "CloudOffHoursSchedule",
+            Arc::new(off_hours::CloudOffHoursScheduleHooks),
+        ),
+        (
+            "CloudRequiredTag",
+            Arc::new(required_tags::CloudRequiredTagHooks),
+        ),
+        ("OpenStackBudget", Arc::new(budgets::OpenStackBudgetHooks)),
+        (
+            "RecommendationDismissal",
+            Arc::new(recommendation::RecommendationDismissalHooks),
+        ),
+    ]
+}
+
 /// Registers the hooks of every model this crate owns into `registry`.
 pub fn register_model_hooks(
     registry: &mut PgHookRegistry,
     deps: &ModelHookDeps,
 ) -> Result<(), HookRegistryError> {
-    let _ = (registry, deps);
+    let ModelHookDeps {} = deps;
+    for (table, hooks) in model_hooks() {
+        registry.register(table, hooks)?;
+    }
     Ok(())
 }
 
@@ -28,7 +69,22 @@ mod tests {
     fn every_hook_registers_once() -> Result<(), HookRegistryError> {
         let mut registry = PgHookRegistry::new();
         register_model_hooks(&mut registry, &ModelHookDeps::default())?;
-        assert!(registry.is_empty());
+        assert_eq!(
+            registry.table_names(),
+            vec![
+                "CloudCostLineItem",
+                "CloudCostSetting",
+                "CloudCostView",
+                "CloudOffHoursSchedule",
+                "CloudRequiredTag",
+                "OpenStackBudget",
+                "RecommendationDismissal",
+            ]
+        );
+        assert_eq!(
+            register_model_hooks(&mut registry, &ModelHookDeps::default()),
+            Err(HookRegistryError::AlreadyRegistered("CloudCostLineItem"))
+        );
         Ok(())
     }
 }

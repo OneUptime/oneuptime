@@ -676,8 +676,23 @@ async fn http_security_matrix_cross_tenant_labels_owned_billing_edition_and_auth
     security_matrix(&InMemory::new("matrix-secret")).await
 }
 
+/// The labels a test's records name, `project`'s own: Rust CRUD, as Node's, refuses a label of
+/// no project or another.
+fn seed_labels(
+    exec: &InMemoryPgExecutor,
+    project: &str,
+    labels: &[&str],
+) -> Result<(), Box<dyn std::error::Error>> {
+    for label in labels {
+        let row = json!({"_id": label, "projectId": project, "name": label});
+        exec.seed_row("Label", row.as_object().cloned().ok_or("obj")?);
+    }
+    Ok(())
+}
+
 async fn security_matrix(ids: &dyn Identities) -> Result<(), Box<dyn std::error::Error>> {
     let exec = Arc::new(InMemoryPgExecutor::new());
+    seed_labels(&exec, P1, &[L1, L2])?;
 
     for (pid, plan, unpaid, sso) in [
         (P1, PlanType::Enterprise, false, false),
@@ -2125,9 +2140,14 @@ async fn move_in_list_endpoint_renumbers_siblings(
     ids: &dyn Identities,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let Harness {
-        app, key: key_s, ..
+        app,
+        exec,
+        key: key_s,
     } = harness(ids).await?;
     let sp_id = Uuid::new_v4().to_string();
+    // The status page the groups are of, the project's own.
+    let page = json!({"_id": sp_id, "projectId": P1, "name": "Status", "slug": "status"});
+    exec.seed_row("StatusPage", page.as_object().cloned().ok_or("obj")?);
     let (_, g1) = req_json(
         &app,
         Method::POST,
@@ -2174,6 +2194,7 @@ async fn record_ownership_endpoint_masks_unreadable_records(
         exec,
         key: key_s,
     } = harness(ids).await?;
+    seed_labels(&exec, P1, &[L1, L2])?;
     let (_, c1) = req_json(
         &app,
         Method::POST,
@@ -2241,8 +2262,11 @@ async fn unwritten_by_id_distinguishes_404_from_422(
     ids: &dyn Identities,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let Harness {
-        app, key: key_s, ..
+        app,
+        exec,
+        key: key_s,
     } = harness(ids).await?;
+    seed_labels(&exec, P1, &[L1, L2])?;
     let (_, c) = req_json(
         &app,
         Method::POST,

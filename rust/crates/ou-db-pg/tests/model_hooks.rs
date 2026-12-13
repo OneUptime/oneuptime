@@ -1088,7 +1088,9 @@ async fn an_update_by_query_is_held_to_the_rows_the_caller_may_write() -> TestRe
     *hooks.query.lock() = None;
     log.take();
 
-    // A list sent whole and by its entries at once is refused, after the hooks.
+    // A list sent whole and by its entries at once is refused, after the hooks. The label is
+    // the project's, so the check of the records it names lets it through.
+    exec.seed_row("Label", row(json!({"_id": S1, "projectId": P1})));
     let lists = ou_db_pg::parse_list_changes(
         monitor,
         json!({"addToList": {"labels": [S1]}})
@@ -1393,6 +1395,32 @@ struct Plain;
 
 impl ModelHooks for Plain {}
 
+/// A table with no hooks whose Node service checks the records its writes name: an update goes
+/// the way a hooked one does, held to the caller's rows and checked, with no hook to run.
+#[tokio::test]
+async fn an_update_of_a_table_with_no_hooks_is_checked_as_a_hooked_one() -> TestResult {
+    let monitor = table("Monitor")?;
+    let exec = Arc::new(InMemoryPgExecutor::new());
+    let service = PgService::new(exec.clone(), PgServiceConfig::default());
+    exec.seed_row("Label", row(json!({"_id": S1, "projectId": P2})));
+    let created = service
+        .create(monitor, row(json!({"name": "Bare"})), &owner(), vec![])
+        .await?;
+    let id = id_of(&created.record)?;
+    let renamed = service
+        .update_one_by_id(monitor, id, row(json!({"name": "Barer"})), None, &owner())
+        .await?;
+    assert_eq!(renamed, 1);
+    let labelled = service
+        .update_one_by_id(monitor, id, row(json!({"labels": [S1]})), None, &owner())
+        .await;
+    assert_eq!(
+        labelled.err(),
+        Some(DbError::BadData(format!("This monitor references records that are not in this project: Labels \"{S1}\". Please pick values from this project and try again.")))
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn hooks_that_override_nothing_change_nothing() -> TestResult {
     let monitor = table("Monitor")?;
@@ -1593,5 +1621,175 @@ async fn hooks_of_before_still_run_where_they_ran() -> TestResult {
         1
     );
     assert_eq!(log.take(), vec![format!("delete_success:{}:1", ids[1])]);
+    Ok(())
+}
+
+/// Hooks that read the rows a write reaches and hold the write to them, as Node's
+/// hooks that call `findRowsAndHoldUpdateToThem` and `findRowsAndHoldDeleteToThem` do.
+#[derive(Default)]
+struct Holding {
+    /// Where an update is held: in `on_before_update` (`"before"`) or in
+    /// `on_update_permitted` (`"permitted"`).
+    at: Mutex<&'static str>,
+    /// The query `on_update_permitted` moves the update to before it holds it.
+    moved_to: Mutex<Option<PgRow>>,
+    /// The names of the rows each hold read.
+    read: Mutex<Vec<Vec<String>>>,
+}
+
+impl Holding {
+    fn heard(&self, rows: &[PgRow]) {
+        let names = rows
+            .iter()
+            .filter_map(|row| row.get("name").and_then(Value::as_str))
+            .map(str::to_string)
+            .collect();
+        self.read.lock().push(names);
+    }
+
+    fn last_read(&self) -> Option<Vec<String>> {
+        self.read.lock().pop()
+    }
+}
+
+fn names(names: &[&str]) -> Option<Vec<String>> {
+    Some(names.iter().map(|name| name.to_string()).collect())
+}
+
+#[async_trait]
+impl ModelHooks for Holding {
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        let at = *self.at.lock();
+        if at == "before" {
+            let select = row(json!({"name": true}));
+            let rows = ctx
+                .service
+                .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
+                .await?;
+            self.heard(&rows);
+        }
+        Ok(OnUpdate::new(update_by))
+    }
+
+    async fn on_update_permitted(
+        &self,
+        ctx: HookContext<'_>,
+        update_by: &mut UpdateBy,
+    ) -> Result<(), DbError> {
+        let at = *self.at.lock();
+        if at == "permitted" {
+            let moved_to = self.moved_to.lock().clone();
+            if let Some(query) = moved_to {
+                update_by.query = query;
+            }
+            let select = row(json!({"name": true}));
+            let rows = ctx
+                .service
+                .find_rows_and_hold_update_to_them(ctx.table, update_by, &select)
+                .await?;
+            self.heard(&rows);
+        }
+        Ok(())
+    }
+
+    async fn on_before_delete(
+        &self,
+        ctx: HookContext<'_>,
+        mut delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        let select = row(json!({"name": true}));
+        let rows = ctx
+            .service
+            .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
+            .await?;
+        self.heard(&rows);
+        Ok(OnDelete::new(delete_by))
+    }
+}
+
+#[tokio::test]
+async fn a_hook_holds_a_write_to_the_rows_it_read() -> TestResult {
+    let monitor = table("Monitor")?;
+    let log = Arc::new(Log::default());
+    let hooks = Arc::new(Holding::default());
+    let (service, exec) = service_with("Monitor", hooks.clone(), &log)?;
+    for (name, project) in [("cpu", P1), ("cpu", P1), ("cpu", P2), ("disk", P1)] {
+        exec.seed_row(
+            "Monitor",
+            row(json!({"_id": Uuid::new_v4().to_string(), "projectId": project, "name": name})),
+        );
+    }
+    let described = |text: &str| -> Vec<(String, String)> {
+        exec.all_rows("Monitor")
+            .iter()
+            .filter(|monitor| monitor.get("description") == Some(&json!(text)))
+            .filter_map(|monitor| {
+                Some((
+                    monitor.get("name")?.as_str()?.to_string(),
+                    monitor.get("projectId")?.as_str()?.to_string(),
+                ))
+            })
+            .collect()
+    };
+
+    // Read where onBeforeUpdate reads: the rows the caller may write, and written alone.
+    *hooks.at.lock() = "before";
+    let update_by = UpdateBy::new(
+        row(json!({"name": "cpu"})),
+        row(json!({"description": "busy"})),
+        owner(),
+    );
+    assert_eq!(service.update_by(monitor, update_by).await?, 2);
+    assert_eq!(hooks.last_read(), names(&["cpu", "cpu"]));
+    let ours = (String::from("cpu"), P1.to_string());
+    assert_eq!(described("busy"), vec![ours.clone(), ours.clone()]);
+
+    // One row read is held to by its id; none read, the update writes none.
+    let update_by = UpdateBy::new(
+        row(json!({"name": "disk"})),
+        row(json!({"description": "full"})),
+        root(),
+    );
+    assert_eq!(service.update_by(monitor, update_by).await?, 1);
+    assert_eq!(hooks.last_read(), names(&["disk"]));
+    let update_by = UpdateBy::new(
+        row(json!({"name": "memory"})),
+        row(json!({"description": "none"})),
+        root(),
+    );
+    assert_eq!(service.update_by(monitor, update_by).await?, 0);
+    assert_eq!(hooks.last_read(), names(&[]));
+    assert_eq!(described("none"), vec![]);
+
+    // Held in onUpdatePermitted, to rows another query names: the write follows the hold.
+    *hooks.at.lock() = "permitted";
+    *hooks.moved_to.lock() = Some(row(json!({"name": "disk"})));
+    let update_by = UpdateBy::new(
+        row(json!({"name": "cpu"})),
+        row(json!({"description": "moved"})),
+        root(),
+    );
+    assert_eq!(service.update_by(monitor, update_by).await?, 1);
+    assert_eq!(hooks.last_read(), names(&["disk"]));
+    assert_eq!(
+        described("moved"),
+        vec![(String::from("disk"), P1.to_string())]
+    );
+
+    // Read where onBeforeDelete reads: the rows the caller may delete, and deleted alone.
+    let delete_by = DeleteBy::new(row(json!({"name": "cpu"})), owner());
+    assert_eq!(service.delete_by(monitor, delete_by).await?, 2);
+    assert_eq!(hooks.last_read(), names(&["cpu", "cpu"]));
+    let left: Vec<Value> = exec
+        .all_rows("Monitor")
+        .into_iter()
+        .filter(|monitor| monitor.get("deletedAt").is_none_or(Value::is_null))
+        .filter_map(|monitor| monitor.get("projectId").cloned())
+        .collect();
+    assert_eq!(left, vec![json!(P2), json!(P1)]);
     Ok(())
 }
