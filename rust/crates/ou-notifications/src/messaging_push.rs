@@ -26,7 +26,7 @@ use ou_markdown::{
 use reqwest::{redirect, Client, RequestBuilder, Response};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -202,6 +202,23 @@ pub fn scrub_telegram_bot_token(text: &str, bot_token: &str) -> String {
         .replace(trimmed, "[REDACTED]")
 }
 
+/// A Telegram message as Node's `TelegramMessage` holds it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TelegramMessage {
+    /// The chat it goes to (`chat_id`).
+    pub to: String,
+    /// What it says.
+    pub body: String,
+    /// `HTML` or `MarkdownV2`, when its text is marked up.
+    #[serde(default)]
+    pub parse_mode: Option<String>,
+    /// Whether Telegram leaves out the preview of a link in it; Telegram's own
+    /// choice when not given. Node's pages and tests send `true`.
+    #[serde(default)]
+    pub disable_web_page_preview: Option<bool>,
+}
+
 /// Thin async Telegram Bot API client.
 #[derive(Debug, Clone)]
 pub struct TelegramClient {
@@ -239,7 +256,25 @@ impl TelegramClient {
         text: &str,
         parse_mode: Option<&str>,
     ) -> Result<i64, MessagingError> {
-        let fitted = fit_telegram_message(text, parse_mode);
+        let message = TelegramMessage {
+            to: chat_id.to_owned(),
+            body: text.to_owned(),
+            parse_mode: parse_mode.map(str::to_owned),
+            disable_web_page_preview: None,
+        };
+        self.send(bot_token, &message).await
+    }
+
+    /// Sends `message` as Node's `TelegramService` sends it (`sendMessage` with
+    /// `chat_id`, the fitted `text`, its `parse_mode` and, when given,
+    /// `disable_web_page_preview`), answering the id Telegram gave it.
+    pub async fn send(
+        &self,
+        bot_token: &str,
+        message: &TelegramMessage,
+    ) -> Result<i64, MessagingError> {
+        let (chat_id, parse_mode) = (message.to.as_str(), message.parse_mode.as_deref());
+        let fitted = fit_telegram_message(&message.body, parse_mode);
         let url = format!(
             "{}/bot{}/sendMessage",
             self.base_url.trim_end_matches('/'),
@@ -250,6 +285,9 @@ impl TelegramClient {
         payload.insert("text".to_owned(), Value::from(fitted.text));
         if let Some(pm) = fitted.parse_mode {
             payload.insert("parse_mode".to_owned(), Value::from(pm));
+        }
+        if let Some(disable) = message.disable_web_page_preview {
+            payload.insert("disable_web_page_preview".to_owned(), Value::from(disable));
         }
 
         let resp = self
@@ -526,6 +564,10 @@ pub fn verify_whatsapp_signature(
     verify_sha256_signature(app_secret, raw_body, signature_header)
 }
 
+/// The templates Meta approved as authentication templates, whose copy-code button
+/// is sent the code (Node `WhatsAppTemplates.ts` `AuthenticationTemplates`).
+pub const WHATSAPP_AUTHENTICATION_TEMPLATES: [&str; 1] = ["oneuptime_verification_code"];
+
 /// WhatsApp Cloud API `v23.0` client.
 #[derive(Debug, Clone)]
 pub struct WhatsAppClient {
@@ -558,7 +600,12 @@ impl WhatsAppClient {
     /// The payload is Node's (`WhatsAppService.ts`): an `individual` recipient, the
     /// template's language (`en` when none is given), and a `body` component with one
     /// named (`parameter_name`) text parameter for each of `ordered_param_names` that
-    /// has a variable — no `components` at all when none has.
+    /// has a variable — no `components` at all when none has. Node names every
+    /// variable it is given, in JavaScript's order of an object's keys: those that
+    /// are whole numbers first, from the smallest, then the rest as given. An
+    /// authentication template ([`WHATSAPP_AUTHENTICATION_TEMPLATES`]) is sent its
+    /// code (variable `1`, `otp` or `code`, the first that is not empty) once more
+    /// for its copy-code button.
     #[allow(clippy::too_many_arguments)]
     pub async fn send_template_message(
         &self,
@@ -587,11 +634,25 @@ impl WhatsAppClient {
         let mut template = Map::new();
         template.insert("name".to_owned(), Value::from(template_name));
         template.insert("language".to_owned(), json!({ "code": language }));
+        let mut components: Vec<Value> = Vec::new();
         if !parameters.is_empty() {
-            template.insert(
-                "components".to_owned(),
-                json!([{ "type": "body", "parameters": parameters }]),
-            );
+            components.push(json!({ "type": "body", "parameters": parameters }));
+        }
+        let code = ["1", "otp", "code"]
+            .iter()
+            .find_map(|name| variables.get(*name).filter(|code| !code.is_empty()));
+        if let Some(code) =
+            code.filter(|_| WHATSAPP_AUTHENTICATION_TEMPLATES.contains(&template_name))
+        {
+            components.push(json!({
+                "type": "button",
+                "sub_type": "url",
+                "index": 0,
+                "parameters": [{ "type": "text", "text": code }]
+            }));
+        }
+        if !components.is_empty() {
+            template.insert("components".to_owned(), Value::Array(components));
         }
 
         let url = format!(
@@ -710,6 +771,24 @@ pub enum PushDeliveryLevel {
     Critical,
 }
 
+/// The kind of device an Expo push goes to (Node `PushDeviceType`): Android reads
+/// the channel a push names, iOS has none.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ExpoPlatform {
+    /// An Android device (`android`).
+    #[default]
+    Android,
+    /// An iPhone or iPad (`ios`).
+    Ios,
+}
+
+/// The categories of push the On-Call app draws actions under, and so the only ones
+/// a push names (Node `PushNotificationCategory.ts`): an on-call page's
+/// Acknowledge and Escalate, an observer's page and a test page.
+pub const PUSH_NOTIFICATION_CATEGORIES: [&str; 3] =
+    ["ON_CALL_PAGE", "ON_CALL_OBSERVER_PAGE", "ON_CALL_TEST_PAGE"];
+
 /// Single push message addressed to one Expo token.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExpoPushTarget {
@@ -728,9 +807,20 @@ pub struct ExpoPushTarget {
     /// `digital`, `smoke_alarm`, `rising`); any other value is the system default.
     #[serde(default)]
     pub sound_name: Option<String>,
-    /// Critical volume (`0.1..=1.0`, default `1.0`).
+    /// Critical volume (`0.1..=1.0`, default `1.0`), sent in whole percent.
     #[serde(default)]
     pub volume: Option<f32>,
+    /// The device's kind: an iPhone is sent no Android channel.
+    #[serde(default)]
+    pub platform: ExpoPlatform,
+    /// The actions the app draws under the push (one of
+    /// [`PUSH_NOTIFICATION_CATEGORIES`]); any other is left out.
+    #[serde(default)]
+    pub category_id: Option<String>,
+    /// What the app is handed with the push (Node `PushNotificationMessage.data`):
+    /// the record it is about and where it opens. `url` is added to it.
+    #[serde(default)]
+    pub data: BTreeMap<String, String>,
 }
 
 /// Ticket returned by Expo Push API or Push Relay for one device.
@@ -889,70 +979,91 @@ pub(crate) fn is_push_address(value: &str) -> bool {
 /// (`AndroidNotificationChannel.High`).
 const ANDROID_HIGH_CHANNEL: &str = "oncall_high";
 
+/// The volume of a critical page as iOS takes it (Node `toCriticalAlertSoundVolume`):
+/// in whole percent from 10 to 100, full when none is given; full volume is `1`, as
+/// JavaScript writes it.
+fn critical_alert_volume(volume: Option<f32>) -> Value {
+    let percent = volume
+        .filter(|v| v.is_finite())
+        .map_or(100.0, |v| (f64::from(v) * 100.0).round().clamp(10.0, 100.0));
+    if percent >= 100.0 {
+        Value::from(1)
+    } else {
+        Value::from(percent / 100.0)
+    }
+}
+
 /// Builds the Expo push JSON payload as Node's `PushNotificationService`
-/// (`getExpoDeliveryOptions`, `buildExpoDataPayload`) does: a critical page plays its
-/// alarm sound at its volume, breaks through Focus (`interruptionLevel: critical`) and
-/// goes on the Android channel of that sound; any other push plays the default sound
-/// on the `oncall_high` channel. `channelId` names the app's Android channels, which
-/// iOS ignores.
+/// (`fitMessage`, `getExpoDeliveryOptions`, `buildExpoDataPayload` and
+/// `sendExpoPushBatch`) does: a critical page plays its alarm sound at its volume,
+/// breaks through Focus (`interruptionLevel: critical`) and goes on the Android
+/// channel of that sound; any other push plays the default sound on the
+/// `oncall_high` channel. An iPhone has no channels and is sent `default`. The push
+/// names its category when it is one the app knows, and hands the app its data with
+/// the address it opens as `url`.
 pub fn build_expo_message_json(target: &ExpoPushTarget) -> Value {
     // Node `fitMessage`: the title, the body and the data's texts are held to
     // MAX_PUSH_TEXT_BYTES together, less what the rest of the data takes as JSON; an
-    // address the push opens is never cut.
-    let link_text = target.url.as_deref().filter(|url| !is_push_address(url));
+    // address in the data is never cut.
+    let text_keys: Vec<&String> = target
+        .data
+        .iter()
+        .filter(|(_, value)| !is_push_address(value))
+        .map(|(key, _)| key)
+        .collect();
     let mut texts = vec![target.title.clone(), target.body.clone()];
-    texts.extend(link_text.map(str::to_owned));
-    let other_data = match target.url.as_deref() {
-        Some(url) => json!({ "url": if link_text.is_some() { "" } else { url } }),
-        None => json!({}),
-    };
-    let budget = MAX_PUSH_TEXT_BYTES.saturating_sub(other_data.to_string().len());
-    let fitted = fit_push_texts(&texts, budget);
-    let data = match target.url.as_deref() {
-        Some(url) => json!({ "url": fitted.get(2).map_or(url, String::as_str) }),
-        None => json!({}),
-    };
-    // The volume as it reads (`0.3`), as Node's number is, not the `f32` nearest to it
-    // widened (`0.30000001192092896`).
-    let volume: f64 = target
-        .volume
-        .unwrap_or(1.0)
-        .clamp(0.1, 1.0)
-        .to_string()
-        .parse()
-        .unwrap_or(1.0);
-    match target.level {
-        PushDeliveryLevel::Critical => {
-            let (_, ios_sound_name, android_channel_id) = CRITICAL_ALERT_SOUNDS
-                .iter()
-                .copied()
-                .find(|(sound, _, _)| Some(*sound) == target.sound_name.as_deref())
-                .unwrap_or(CRITICAL_ALERT_SOUNDS[0]);
-            json!({
-                "to": target.to,
-                "title": fitted[0],
-                "body": fitted[1],
-                "data": data,
-                "sound": {
-                    "critical": true,
-                    "name": ios_sound_name,
-                    "volume": volume
-                },
-                "priority": "high",
-                "channelId": android_channel_id,
-                "interruptionLevel": "critical"
-            })
+    let mut other_data = Map::new();
+    for (key, value) in &target.data {
+        if text_keys.contains(&key) {
+            texts.push(value.clone());
+            other_data.insert(key.clone(), Value::from(""));
+        } else {
+            other_data.insert(key.clone(), Value::from(value.as_str()));
         }
-        PushDeliveryLevel::Standard => json!({
-            "to": target.to,
-            "title": fitted[0],
-            "body": fitted[1],
-            "data": data,
-            "sound": "default",
-            "priority": "high",
-            "channelId": ANDROID_HIGH_CHANNEL
-        }),
     }
+    let budget = MAX_PUSH_TEXT_BYTES.saturating_sub(Value::Object(other_data).to_string().len());
+    let fitted = fit_push_texts(&texts, budget);
+    let mut data = Map::new();
+    for (key, value) in &target.data {
+        let at = text_keys.iter().position(|k| *k == key);
+        let value = at.and_then(|i| fitted.get(i + 2)).unwrap_or(value);
+        data.insert(key.clone(), Value::from(value.as_str()));
+    }
+    if let Some(url) = target.url.as_deref().filter(|url| !url.is_empty()) {
+        data.insert("url".to_owned(), Value::from(url));
+    }
+    let ios = target.platform == ExpoPlatform::Ios;
+    let mut message = json!({
+        "to": target.to,
+        "title": fitted[0],
+        "body": fitted[1],
+        "data": data,
+        "sound": "default",
+        "priority": "high",
+        "channelId": if ios { "default" } else { ANDROID_HIGH_CHANNEL },
+    });
+    if target.level == PushDeliveryLevel::Critical {
+        let (_, ios_sound_name, android_channel_id) = CRITICAL_ALERT_SOUNDS
+            .iter()
+            .copied()
+            .find(|(sound, _, _)| Some(*sound) == target.sound_name.as_deref())
+            .unwrap_or(CRITICAL_ALERT_SOUNDS[0]);
+        message["sound"] = json!({
+            "critical": true,
+            "name": ios_sound_name,
+            "volume": critical_alert_volume(target.volume)
+        });
+        message["channelId"] = json!(if ios { "default" } else { android_channel_id });
+        message["interruptionLevel"] = json!("critical");
+    }
+    if let Some(category) = target
+        .category_id
+        .as_deref()
+        .filter(|c| PUSH_NOTIFICATION_CATEGORIES.contains(c))
+    {
+        message["categoryId"] = json!(category);
+    }
+    message
 }
 
 /// A transport failure talking to Expo, with every push token in it scrubbed.

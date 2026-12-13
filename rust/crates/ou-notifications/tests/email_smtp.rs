@@ -9,7 +9,7 @@ use email_support::{accept_all, closed_port, message, one_shot_server, smtp_serv
 use ou_cache::LocalCacheBackend;
 use ou_notifications::email::{
     EmailError, MailTransport, SmtpAuth, SmtpOAuthConfig, SmtpOAuthGrant, SmtpOAuthService,
-    SmtpTimeouts, SmtpTlsMode, SmtpTransport,
+    SmtpRetries, SmtpTimeouts, SmtpTlsMode, SmtpTransport,
 };
 use std::sync::Arc;
 
@@ -22,6 +22,10 @@ fn smtp(host: &str, port: u16, tls_mode: SmtpTlsMode, auth: SmtpAuth) -> SmtpTra
         ehlo_domain: "oneuptime.local".to_owned(),
         oauth_service: None,
         timeouts: SmtpTimeouts::default(),
+        retries: SmtpRetries {
+            attempts: 1,
+            base_delay: std::time::Duration::ZERO,
+        },
     }
 }
 
@@ -41,7 +45,8 @@ async fn a_session_without_auth_sends_the_message_dot_stuffed() -> TestResult {
     let (port, lines) = smtp_server("220 mock ESMTP\r\n", accept_all).await?;
     let mut email = message("<p>Hi</p>");
     // A header line that starts with a dot must be sent with the dot doubled,
-    // or the server would read the dot as part of the end-of-data mark.
+    // or the server would read the dot as part of the end-of-data mark. The name
+    // is cased as nodemailer cases it: `.x-Dot`.
     email.headers.insert(".X-Dot".to_owned(), "1".to_owned());
     let reply = plain(port).send_mail(&email).await?;
     assert_eq!(reply.as_deref(), Some("MOCK42"));
@@ -66,7 +71,7 @@ async fn a_session_without_auth_sends_the_message_dot_stuffed() -> TestResult {
             "QUIT"
         ]
     );
-    assert!(lines.iter().any(|l| l == "..X-Dot: 1"), "{lines:?}");
+    assert!(lines.iter().any(|l| l == "..x-Dot: 1"), "{lines:?}");
     assert!(lines.iter().any(|l| l == "."));
     Ok(())
 }

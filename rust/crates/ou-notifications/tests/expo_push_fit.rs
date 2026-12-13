@@ -4,12 +4,14 @@
 //! takes as JSON (`{}`, or the address the push opens, which is never cut).
 
 use ou_markdown::TRUNCATED_TEXT_NOTE;
-use ou_notifications::{build_expo_message_json, ExpoPushTarget, PushDeliveryLevel};
+use ou_notifications::{build_expo_message_json, ExpoPlatform, ExpoPushTarget, PushDeliveryLevel};
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 const LINK: &str = "https://oneuptime.example/incidents/7";
 
-/// A push titled "Incident #7" (13 bytes as JSON) whose body is `body_len` bytes.
+/// A push titled "Incident #7" (13 bytes as JSON) whose body is `body_len` bytes,
+/// opening `url`, which its data carries too, as Node's pages carry it.
 fn push(body_len: usize, url: Option<&str>) -> Value {
     build_expo_message_json(&ExpoPushTarget {
         to: "ExponentPushToken[abc]".to_owned(),
@@ -19,6 +21,11 @@ fn push(body_len: usize, url: Option<&str>) -> Value {
         level: PushDeliveryLevel::Standard,
         sound_name: None,
         volume: None,
+        platform: ExpoPlatform::Android,
+        category_id: None,
+        data: url
+            .map(|url| BTreeMap::from([("url".to_owned(), url.to_owned())]))
+            .unwrap_or_default(),
     })
 }
 

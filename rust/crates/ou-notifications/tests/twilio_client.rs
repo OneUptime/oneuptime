@@ -57,14 +57,15 @@ async fn sms_is_posted_to_the_accounts_messages_with_basic_auth() -> TestResult 
     );
     assert_eq!(
         request.form(),
+        // In the order twilio-node writes them.
         vec![
             ("To".to_owned(), "+15551112222".to_owned()),
-            ("From".to_owned(), "+15550000000".to_owned()),
-            ("Body".to_owned(), "Monitor API is down.".to_owned()),
             (
                 "StatusCallback".to_owned(),
                 "https://cb.example/sms#rc=3&rp=ct,5xx".to_owned()
             ),
+            ("From".to_owned(), "+15550000000".to_owned()),
+            ("Body".to_owned(), "Monitor API is down.".to_owned()),
         ]
     );
     Ok(())
@@ -99,7 +100,7 @@ async fn call_is_placed_with_fitted_twiml_and_machine_detection() -> TestResult 
             "en-US",
             None,
             Some("https://cb.example/call"),
-            true,
+            Some("https://cb.example/amd"),
         )
         .await?;
     assert_eq!(sid, "CA1");
@@ -113,6 +114,11 @@ async fn call_is_placed_with_fitted_twiml_and_machine_detection() -> TestResult 
         r#"<?xml version="1.0" encoding="UTF-8"?><Response><Say voice="Polly.Joanna" language="en-US">Incident #42 is open.</Say><Hangup/></Response>"#
     );
     assert_eq!(request.form_field("MachineDetection"), "DetectMessageEnd");
+    assert_eq!(request.form_field("AsyncAmd"), "true");
+    assert_eq!(
+        request.form_field("AsyncAmdStatusCallback"),
+        "https://cb.example/amd#rc=3&rp=ct,5xx"
+    );
     assert_eq!(
         request.form_field("StatusCallback"),
         "https://cb.example/call#rc=3&rp=ct,5xx"
@@ -124,7 +130,7 @@ async fn call_is_placed_with_fitted_twiml_and_machine_detection() -> TestResult 
 async fn call_without_machine_detection_does_not_ask_for_it() -> TestResult {
     let server = FakeServer::start(vec![created("CA2")]).await?;
     twilio(&server.base)
-        .make_call("+1555", &[TwimlStep::Hangup], "en-US", None, None, false)
+        .make_call("+1555", &[TwimlStep::Hangup], "en-US", None, None, None)
         .await?;
     let form = server.request(0)?.form();
     assert!(form

@@ -7,11 +7,11 @@ mod email_support;
 use axum::http::Uri;
 use axum::Router;
 use chrono::{TimeZone, Utc};
-use email_support::{html_with_image, message, serve, TestResult};
+use email_support::{message, message_with_inline_image, serve, TestResult};
 use http::{HeaderMap, StatusCode};
 use ou_notifications::email::{
     format_mailbox, sign_aws_sigv4, AmazonSesTransport, EmailError, HttpMailApi, MailTransport,
-    MailgunTransport, MicrosoftGraphTransport, PostmarkTransport, ResendTransport,
+    MailgunRegion, MailgunTransport, MicrosoftGraphTransport, PostmarkTransport, ResendTransport,
     SendGridTransport,
 };
 use parking_lot::Mutex;
@@ -79,6 +79,7 @@ async fn a_credential_with_a_line_break_is_refused_before_anything_is_sent() -> 
 
     let graph = MicrosoftGraphTransport {
         access_token: broken.clone(),
+        oauth: None,
         base_url: origin.clone(),
         api: one_attempt(),
     };
@@ -98,6 +99,7 @@ async fn a_credential_with_a_line_break_is_refused_before_anything_is_sent() -> 
     let sendgrid = SendGridTransport {
         api_key: broken.clone(),
         base_url: origin.clone(),
+        is_project_config: false,
         api: one_attempt(),
     };
     assert!(is_validation(&sendgrid.send_mail(&email).await));
@@ -131,6 +133,7 @@ async fn microsoft_graph_reports_no_message_id() -> TestResult {
     let (origin, received) = provider(202, &[("request-id", "graph-req-7")], String::new()).await?;
     let graph = MicrosoftGraphTransport {
         access_token: "graph-token".to_owned(),
+        oauth: None,
         base_url: origin,
         api: one_attempt(),
     };
@@ -138,7 +141,7 @@ async fn microsoft_graph_reports_no_message_id() -> TestResult {
     let received = received.lock();
     assert_eq!(
         received[0].0,
-        "/v1.0/users/alerts%40oneuptime%2Elocal/sendMail"
+        "/v1.0/users/alerts%40oneuptime.local/sendMail"
     );
     Ok(())
 }
@@ -155,7 +158,7 @@ async fn amazon_ses_reads_an_error_message_under_either_key() -> TestResult {
     )
     .await?;
     let err = ses("us-east-1", &origin)
-        .send_mail(&message(&html_with_image()))
+        .send_mail(&message_with_inline_image())
         .await;
     let Err(EmailError::Provider {
         message,
@@ -166,7 +169,10 @@ async fn amazon_ses_reads_an_error_message_under_either_key() -> TestResult {
     else {
         return Err(format!("expected a provider refusal, got {err:?}").into());
     };
-    assert_eq!(message, "Message length exceeds the limit");
+    assert_eq!(
+        message,
+        "Amazon SES rejected the email (HTTP 400 MessageRejected). Amazon SES said: MessageRejected: Message length exceeds the limit"
+    );
     assert!(refused_inline_images);
     assert!(!is_retryable);
     Ok(())
@@ -366,9 +372,10 @@ async fn sendgrid_finds_an_attachments_error_after_500_characters_of_others() ->
     let sendgrid = SendGridTransport {
         api_key: "SG.secret-key".to_owned(),
         base_url: origin,
+        is_project_config: false,
         api: one_attempt(),
     };
-    let err = sendgrid.send_mail(&message(&html_with_image())).await;
+    let err = sendgrid.send_mail(&message_with_inline_image()).await;
     assert!(
         matches!(&err, Err(e) if e.refused_inline_images()),
         "{err:?}"
@@ -382,6 +389,7 @@ async fn a_mailgun_refusal_is_reported_with_its_status() -> TestResult {
     let mailgun = MailgunTransport {
         domain: "mg.example.com".to_owned(),
         api_key: "key-secret".to_owned(),
+        region: MailgunRegion::Us,
         base_url: origin.clone(),
         api: one_attempt(),
     };
@@ -477,5 +485,25 @@ fn sigv4_refuses_a_url_without_a_host() -> TestResult {
         );
         assert!(matches!(err, Err(EmailError::Validation(_))), "{url}");
     }
+    Ok(())
+}
+
+#[test]
+fn a_session_token_that_cannot_be_a_header_is_refused() -> TestResult {
+    let signed = sign_aws_sigv4(
+        "POST",
+        "https://sns.us-east-1.amazonaws.com/",
+        "us-east-1",
+        "sns",
+        "AKIDEXAMPLE",
+        "secret",
+        Some("token\nwith a line break"),
+        b"",
+        fixed_time()?,
+    );
+    assert!(
+        matches!(signed, Err(EmailError::Validation(_))),
+        "{signed:?}"
+    );
     Ok(())
 }

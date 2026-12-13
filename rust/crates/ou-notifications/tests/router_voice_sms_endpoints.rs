@@ -139,7 +139,8 @@ async fn make_call_places_the_call_with_answering_machine_detection_by_default()
         &json!({
             "to": "+15557654321",
             "steps": [{ "type": "say", "message": "Checkout API is down" }, { "type": "hangup" }],
-            "status_callback_url": "https://oneuptime.example.com/notification/call/status-callback/t2"
+            "status_callback_url": "https://oneuptime.example.com/notification/call/status-callback/t2",
+            "voicemail_callback_url": "https://oneuptime.example.com/notification/call/amd-callback/l2/t2"
         }),
     )
     .await?;
@@ -149,7 +150,7 @@ async fn make_call_places_the_call_with_answering_machine_detection_by_default()
     let without_amd = post_json(
         &app,
         "/call/make-call",
-        &json!({ "to": "+15557654321", "steps": [{ "type": "hangup" }], "enable_amd": false }),
+        &json!({ "to": "+15557654321", "steps": [{ "type": "hangup" }] }),
     )
     .await?;
     assert_eq!(without_amd.status, StatusCode::OK);

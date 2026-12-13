@@ -6,7 +6,7 @@ use crate::email::{
 use crate::messaging_push::{
     can_transition_whatsapp_status, is_valid_telegram_secret_token, send_signed_webhook,
     verify_whatsapp_signature, whatsapp_unknown_id_http_status, ExpoPushClient, TelegramClient,
-    WhatsAppClient, WhatsAppDeliveryStatus, WhatsAppSendsOnTheirWay,
+    TelegramMessage, WhatsAppClient, WhatsAppDeliveryStatus, WhatsAppSendsOnTheirWay,
 };
 use crate::rules::js_number;
 use crate::slack::{build_slack_blocks, SlackBlockInput, SlackClient};
@@ -376,6 +376,7 @@ async fn handle_email_send(
     };
     let msg = EmailMessage {
         to: req.to,
+        cc: Vec::new(),
         from_email: req.from_email,
         from_name: req.from_name,
         reply_to: None,
@@ -410,6 +411,7 @@ async fn handle_smtp_config_test(
     };
     let msg = EmailMessage {
         to: req.to,
+        cc: Vec::new(),
         from_email: req.from_email,
         from_name: req.from_name,
         reply_to: None,
@@ -450,6 +452,7 @@ async fn handle_broadcast_email_send(
     };
     let template = EmailMessage {
         to: String::new(),
+        cc: Vec::new(),
         from_email: req.from_email,
         from_name: req.from_name,
         reply_to: None,
@@ -625,7 +628,8 @@ struct MakeCallRequest {
     language: Option<String>,
     voice: Option<String>,
     status_callback_url: Option<String>,
-    enable_amd: Option<bool>,
+    /// Where Twilio posts whether a machine answered; no detection without it.
+    voicemail_callback_url: Option<String>,
 }
 
 async fn handle_call_make(
@@ -646,7 +650,7 @@ async fn handle_call_make(
             req.language.as_deref().unwrap_or("en"),
             req.voice.as_deref(),
             req.status_callback_url.as_deref(),
-            req.enable_amd.unwrap_or(true),
+            req.voicemail_callback_url.as_deref(),
         )
         .await
     {
@@ -961,6 +965,8 @@ struct TelegramSendRequest {
     chat_id: String,
     text: String,
     parse_mode: Option<String>,
+    #[serde(default)]
+    disable_web_page_preview: Option<bool>,
 }
 
 async fn handle_telegram_send(
@@ -975,11 +981,14 @@ async fn handle_telegram_send(
         );
     };
     match client
-        .send_message(
+        .send(
             &req.bot_token,
-            &req.chat_id,
-            &req.text,
-            req.parse_mode.as_deref(),
+            &TelegramMessage {
+                to: req.chat_id,
+                body: req.text,
+                parse_mode: req.parse_mode,
+                disable_web_page_preview: req.disable_web_page_preview,
+            },
         )
         .await
     {
@@ -1284,6 +1293,7 @@ async fn handle_server_test_send(
             };
             let msg = EmailMessage {
                 to: req.to,
+                cc: Vec::new(),
                 from_email: req
                     .from
                     .unwrap_or_else(|| "noreply@oneuptime.local".to_owned()),

@@ -6,10 +6,11 @@
 mod support;
 
 use ou_notifications::{
-    build_expo_message_json, ExpoPushClient, ExpoPushTarget, ExpoRelayOutcome, MessagingError,
-    PushDeliveryLevel,
+    build_expo_message_json, ExpoPlatform, ExpoPushClient, ExpoPushTarget, ExpoRelayOutcome,
+    MessagingError, PushDeliveryLevel,
 };
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use support::{refused_url, Answer, FakeServer, TestResult};
 
 const TOKEN: &str = "ExponentPushToken[abcDEF123]";
@@ -23,6 +24,9 @@ fn target(level: PushDeliveryLevel) -> ExpoPushTarget {
         level,
         sound_name: None,
         volume: None,
+        platform: ExpoPlatform::Android,
+        category_id: None,
+        data: BTreeMap::new(),
     }
 }
 
@@ -70,7 +74,7 @@ fn critical_push_breaks_through_focus_with_its_alarm_sound() {
             "title": "Incident #7",
             "body": "API is down",
             "data": { "url": "https://oneuptime.example/incidents/7" },
-            "sound": { "critical": true, "name": "default", "volume": 1.0 },
+            "sound": { "critical": true, "name": "default", "volume": 1 },
             "priority": "high",
             "channelId": "oncall_critical",
             "interruptionLevel": "critical"
@@ -114,18 +118,17 @@ fn critical_volume_is_a_tenth_to_full() {
         critical_with(None, Some(0.3))["sound"]["volume"],
         json!(0.3)
     );
-    assert_eq!(
-        critical_with(None, Some(7.5))["sound"]["volume"],
-        json!(1.0)
-    );
+    assert_eq!(critical_with(None, Some(7.5))["sound"]["volume"], json!(1));
 }
 
 #[test]
 fn push_texts_are_fitted_keeping_the_link_whole() {
     let link = "https://oneuptime.example/incidents/7";
+    // Node's pages carry the address in their data too, where it counts.
     let message = build_expo_message_json(&ExpoPushTarget {
         title: "T".repeat(3_000),
         body: "B".repeat(3_000),
+        data: BTreeMap::from([("url".to_owned(), link.to_owned())]),
         ..target(PushDeliveryLevel::Standard)
     });
     let size = |field: &str| message[field].as_str().map_or(0, str::len);

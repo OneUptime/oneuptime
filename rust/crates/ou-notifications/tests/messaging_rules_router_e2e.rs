@@ -19,19 +19,20 @@ use ou_notifications::messaging_push::{
     encrypt_rfc8291_aes128gcm, is_allowed_web_push_endpoint, is_valid_discord_webhook_url,
     is_valid_telegram_secret_token, parse_unified_push_subscription, scrub_expo_push_tokens,
     scrub_telegram_bot_token, send_discord_webhook, send_signed_webhook, send_unified_push,
-    send_web_push, verify_whatsapp_signature, whatsapp_unknown_id_http_status, ExpoPushClient,
-    ExpoPushTarget, ExpoRelayOutcome, PushDeliveryLevel, PushEndpointOutcome, TelegramClient,
-    UnifiedPushDeviceKeys, WhatsAppClient, WhatsAppDeliveryStatus, WhatsAppSending,
+    send_web_push, verify_whatsapp_signature, whatsapp_unknown_id_http_status, ExpoPlatform,
+    ExpoPushClient, ExpoPushTarget, ExpoRelayOutcome, PushDeliveryLevel, PushEndpointOutcome,
+    TelegramClient, UnifiedPushDeviceKeys, WhatsAppClient, WhatsAppDeliveryStatus, WhatsAppSending,
 };
 use ou_notifications::router::{EmailEventSecrets, NotificationRouterState};
 use ou_notifications::rules::{
-    does_condition_match, evaluate_merged_page_standing, find_cover_page, get_due_repeat_number,
-    get_first_owed_rule_execution, get_on_call_page_merge_taken_over_message,
-    get_on_call_page_merged_line, get_repeat_claim_key, get_rule_execution_due_after_minutes,
-    is_critical_push_notification, is_method_eligible_for_delivery, is_on_call_page_a_cover,
-    is_on_call_page_mergeable, is_opted_out, is_rule_fully_executed, take_over_merged_page,
+    does_condition_match, does_condition_value_match, evaluate_merged_page_standing,
+    find_cover_page, get_due_repeat_number, get_first_owed_rule_execution,
+    get_on_call_page_merge_taken_over_message, get_on_call_page_merged_line, get_repeat_claim_key,
+    get_rule_execution_due_after_minutes, is_critical_push_notification,
+    is_method_eligible_for_delivery, is_on_call_page_a_cover, is_on_call_page_mergeable,
+    is_opted_out, is_rule_fully_executed, take_over_merged_page,
     validate_membership_and_method_owner, validate_repeat_for_channel, ConditionField,
-    ConditionType, FilterMatchMode, NotificationChannel, OnCallMergedPageStanding,
+    ConditionType, ConditionValue, FilterMatchMode, NotificationChannel, OnCallMergedPageStanding,
     OnCallPageCoverKind, OnCallPageCoverName, OnCallRuleClaimInFlight, OnCallRuleClaimSettlement,
     OnCallRuleClaimStore, OnCallRunDescriptor, PolicyRunStatus, PushNotificationLevel,
     RestrictionTimes, RestrictionTimesJson, RestrictionType, RuleCondition,
@@ -149,6 +150,9 @@ async fn telegram_whatsapp_discord_expo_webpush_unifiedpush_and_signed_webhooks(
         url: Some("https://oneuptime.local/inc/1".to_owned()),
         sound_name: None,
         volume: None,
+        platform: ExpoPlatform::Android,
+        category_id: None,
+        data: BTreeMap::new(),
     });
     assert_eq!(crit["priority"], "high");
     assert_eq!(crit["interruptionLevel"], "critical");
@@ -161,6 +165,9 @@ async fn telegram_whatsapp_discord_expo_webpush_unifiedpush_and_signed_webhooks(
         url: None,
         sound_name: None,
         volume: None,
+        platform: ExpoPlatform::Android,
+        category_id: None,
+        data: BTreeMap::new(),
     });
     assert_eq!(std_msg["channelId"], "oncall_high");
 
@@ -401,6 +408,9 @@ async fn telegram_whatsapp_discord_expo_webpush_unifiedpush_and_signed_webhooks(
             url: None,
             sound_name: None,
             volume: None,
+            platform: ExpoPlatform::Android,
+            category_id: None,
+            data: BTreeMap::new(),
         })
         .collect();
     let batch_res = expo.send_batch(&targets).await?;
@@ -1084,15 +1094,21 @@ async fn user_and_workspace_notification_rule_engines_all_invariants() -> TestRe
         ConditionType::IsNotEmpty,
         &[]
     ));
-    assert!(does_condition_match(
+    // As in Node, only the text `true` (`false`) is true (false): a list never is.
+    assert!(!does_condition_match(
         &["true".to_owned()],
         ConditionType::True,
         &[]
     ));
-    assert!(does_condition_match(
-        &["false".to_owned()],
+    assert!(does_condition_value_match(
+        Some(&ConditionValue::Text("true".to_owned())),
+        ConditionType::True,
+        Some(&ConditionValue::List(Vec::new()))
+    ));
+    assert!(does_condition_value_match(
+        Some(&ConditionValue::Text("false".to_owned())),
         ConditionType::False,
-        &[]
+        Some(&ConditionValue::List(Vec::new()))
     ));
 
     let ws_rules = vec![
