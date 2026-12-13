@@ -145,16 +145,22 @@ where
 {
     tokio::spawn(async move {
         let outcome = runtime.run(settings, shutdown).await;
-        match &outcome {
-            Ok(report) => tracing::info!(
-                jobs_taken = report.jobs_taken,
-                runs_queued = report.runs_queued,
-                "the background jobs stopped"
-            ),
-            Err(error) => tracing::error!(%error, "the background jobs stopped"),
-        }
+        log_how_they_stopped(&outcome);
         outcome
     })
+}
+
+/// Logs how the background jobs stopped: what they did, from numbers read
+/// before the event, or why they could not go on. One function for every
+/// `drive`, so each outcome is counted where the other is.
+fn log_how_they_stopped(outcome: &Result<WorkerRunReport, WorkerError>) {
+    match outcome {
+        Ok(report) => {
+            let (jobs_taken, runs_queued) = (report.jobs_taken, report.runs_queued);
+            tracing::info!(jobs_taken, runs_queued, "the background jobs stopped");
+        }
+        Err(error) => tracing::error!(%error, "the background jobs stopped"),
+    }
 }
 
 /// Resolves once the server has begun to shut down: the binary turns the

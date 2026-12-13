@@ -2148,6 +2148,7 @@ dependencies = [
  "ou-notifications",
  "ou-realtime",
  "ou-runtime",
+ "ou-schema-ir",
  "ou-security",
  "ou-telemetry",
  "ou-testkit",

@@ -17,6 +17,7 @@ mod healthcheck;
 mod http;
 mod identity;
 mod keys;
+mod not_served;
 mod probes;
 mod public_pages;
 mod realtime;
