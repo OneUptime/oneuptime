@@ -541,13 +541,13 @@ impl ScheduleLayersSaveUtil {
 
 /// An id as `normalizeId` reads it: `String.prototype.trim` (which trims a byte-order
 /// mark but not U+0085, unlike `str::trim`), then lower-cased.
-fn normalize_id(id: &str) -> String {
+pub(crate) fn normalize_id(id: &str) -> String {
     id.trim_matches(|c: char| c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}'))
         .to_lowercase()
 }
 
 /// Two texts compared as JavaScript's `<` compares them: by UTF-16 code unit.
-fn compare_text(a: &str, b: &str) -> std::cmp::Ordering {
+pub(crate) fn compare_text(a: &str, b: &str) -> std::cmp::Ordering {
     a.encode_utf16().cmp(b.encode_utf16())
 }
 

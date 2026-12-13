@@ -23,32 +23,42 @@
 //!   - `GET|POST /on-call-test-page/acknowledge/:userOnCallLogTimelineId`
 //!   - `GET /on-call-test-page/result/:executionLogId`
 //! - `UserOnCallLogTimelineAPI` (`/user-notification-log-timeline`):
-//!   - `POST .../call/gather-input/:itemId` (Twilio's keypad callback: it cannot tell that
-//!     Twilio signed a press, so it takes none)
+//!   - `POST .../call/gather-input/:itemId` (Twilio's keypad callback, signed by Twilio with
+//!     an account of the project's or the server's: `call_keypad`)
 //!   - `GET .../acknowledge-page/:itemId` and `GET .../acknowledge/:itemId` (the page, which
 //!     acknowledges nothing), `POST .../acknowledge/:itemId` (with the page's own token)
 //!   - `GET .../pass-on-page/:itemId`, `POST .../pass-on/:itemId` (with the page's own token)
 //! - `PagingLadderAPI`: `POST /paging-ladder/{apply-default,apply}`
 //! - `HolidayCalendarAPI`: `POST /holiday-calendar/:id/read-now`
 
+use crate::call_keypad::{answer_keypad_press, KeypadPress};
 use crate::escalation::{
     ExecutionLogRecord, OnCallDutyPolicyStatus, PassOnOutcome, PassOnRefusal,
     StartExecutionRequest, TriggeredRecordKind, UserNotificationExecutionStatus,
     UserOnCallLogRecord, UserOnCallLogTimelineRecord,
 };
-use crate::incidents_api::{TableAccess, MONITOR_READ};
-use crate::page_links::{decode_signed_claims, is_valid_page_link_token, PAGE_LINK_TOKEN_PARAM};
+use crate::fire_drill::{
+    read_fire_drill_event_key, read_object_id, ON_CALL_FIRE_DRILL_EVENT_KEY_MISSING_MESSAGE,
+    ON_CALL_FIRE_DRILL_NOT_ALLOWED_MESSAGE,
+};
+use crate::incidents_api::{is_uuid_text, TableAccess, MONITOR_READ};
+use crate::page_links::{is_valid_page_link_token, PAGE_LINK_TOKEN_PARAM};
+use crate::schedule_layers_save::{
+    parse_save_layers_request, plan_save_layers, unchanged_request, ScheduleLayersSavePlan,
+};
 use crate::schedule_math::{
     ScheduleLayersSaveUtil, ScheduleResolution, SimulationCaps, UserOverrideRecord,
 };
 use crate::state::{
     assert_authenticated_project_member, assert_authenticated_project_principal,
-    assert_credential_can_write, authenticate_http, holds_any_permission, json_no_cache,
-    parse_uuid, schedule_layers_state_of, DomainError, FireDrillRecord, IncidentsDomainState,
-    OnCallPolicyRecord, PagingLadderStep, StoredScheduleLayer,
+    assert_credential_can_write, assert_credentials_present, assert_tenant_scoped,
+    authenticate_http, holds_any_of, holds_any_permission, json_no_cache, parse_uuid,
+    schedule_layers_state_of, DomainError, FireDrillRecord, IncidentsDomainState,
+    OnCallPolicyRecord, OnCallScheduleRecord, PagingLadderStep, StoredScheduleLayer,
+    StoredScheduleLayerUser, SCHEDULE_LAYERS_CONFLICT_MESSAGE,
 };
 use axum::body::Bytes;
-use axum::extract::{Path, Query, State};
+use axum::extract::{OriginalUri, Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -73,20 +83,6 @@ const TIME_LOG_READ_PERMS: &[&str] = &[
     "OnCallMember",
     "OnCallViewer",
     "ReadOnCallDutyPolicyTimeLog",
-];
-
-/// Who may change a schedule's layers: the edit permissions of `OnCallDutyPolicyScheduleLayer`
-/// (`Models/DatabaseModels/OnCallDutyPolicyScheduleLayer.ts`). Node asks each change of a save
-/// its own permission - a layer deleted its delete, a person added their create
-/// (`ScheduleLayersSave.checkPermissions`); a save here replaces the layers whole, so it asks
-/// the layers' edit permission of all of it.
-const SCHEDULE_LAYER_EDIT_PERMS: &[&str] = &[
-    "ProjectOwner",
-    "ProjectAdmin",
-    "ProjectMember",
-    "OnCallAdmin",
-    "OnCallMember",
-    "EditOnCallDutyPolicyScheduleLayer",
 ];
 
 /// Who may act on another member: send them a test page or a setup reminder
@@ -132,9 +128,6 @@ const HOLIDAY_CALENDAR_UPDATE_PERMS: &[&str] = &[
 /// `OnCallTestPageAPI.ts`, `ON_CALL_TEST_POLICY_NOT_ALLOWED_MESSAGE`.
 const TEST_POLICY_NOT_ALLOWED: &str =
     "You can test an on-call policy you can edit. Ask a Project Admin, or an owner of the policy.";
-
-/// `OnCallFireDrill.ts`, `ON_CALL_FIRE_DRILL_NOT_ALLOWED_MESSAGE`.
-const FIRE_DRILL_NOT_ALLOWED: &str = "A fire drill tests every on-call policy this failure pages, so it needs you to be able to test each of them: that is, to edit them. Ask a Project Admin, or the policies' owners.";
 
 /// `PagingLadderService.ts`, `PAGING_LADDER_NOT_ALLOWED_MESSAGE`.
 const PAGING_LADDER_NOT_ALLOWED: &str = "You can change your own ladder. To change a member's, ask a Project Admin, or someone who may edit members' notification rules.";
@@ -414,16 +407,6 @@ async fn current_on_duty_escalation_policies(
 // 2. OnCallDutyPolicyScheduleAPI (`layers` & `save-layers` w/ 409 Conflict)
 // ============================================================================
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SaveLayersRequest {
-    /// The version of the layers the changes were made to (`ScheduleLayersSaveRequest`'s
-    /// `basedOnVersion`). `version`, which this route read before, is read as it too.
-    #[serde(default, alias = "version")]
-    based_on_version: Option<String>,
-    layers: Vec<StoredScheduleLayer>,
-}
-
 /// `OnCallDutyPolicySchedule` read permissions.
 const ONCALL_SCHEDULE_READ: TableAccess = TableAccess {
     records: "on-call schedules",
@@ -461,112 +444,363 @@ const ONCALL_SCHEDULE_LAYER_READ: TableAccess = TableAccess {
     ],
 };
 
-/// `ScheduleLayersSave.CONFLICT_MESSAGE`: the layers changed after the caller read them.
-const LAYERS_CONFLICT: &str = "Someone else changed the layers of this schedule after you opened it, so your changes were not saved. Reload to see their changes, then make yours again.";
+/// `OnCallDutyPolicyScheduleLayer` delete permissions.
+const ONCALL_SCHEDULE_LAYER_DELETE: TableAccess = TableAccess {
+    records: "on-call schedule layers",
+    permissions: &[
+        ("ProjectOwner", "Project Owner"),
+        ("ProjectAdmin", "Project Admin"),
+        ("ProjectMember", "Project Member"),
+        ("OnCallAdmin", "On-Call Admin"),
+        ("OnCallMember", "On-Call Member"),
+        (
+            "DeleteOnCallDutyPolicyScheduleLayer",
+            "Delete On-Call Schedule Layer",
+        ),
+    ],
+};
 
+/// `OnCallDutyPolicyScheduleLayer` update permissions, which its `order` column takes too.
+const ONCALL_SCHEDULE_LAYER_UPDATE: TableAccess = TableAccess {
+    records: "on-call schedule layers",
+    permissions: &[
+        ("ProjectOwner", "Project Owner"),
+        ("ProjectAdmin", "Project Admin"),
+        ("ProjectMember", "Project Member"),
+        ("OnCallAdmin", "On-Call Admin"),
+        ("OnCallMember", "On-Call Member"),
+        (
+            "EditOnCallDutyPolicyScheduleLayer",
+            "Edit On-Call Schedule Layer",
+        ),
+    ],
+};
+
+/// `OnCallDutyPolicyScheduleLayerUser` delete permissions: a layer's.
+const ONCALL_SCHEDULE_LAYER_USER_DELETE: TableAccess = TableAccess {
+    records: "on-call schedule layer users",
+    permissions: ONCALL_SCHEDULE_LAYER_DELETE.permissions,
+};
+
+/// `OnCallDutyPolicyScheduleLayerUser` update permissions: a layer's.
+const ONCALL_SCHEDULE_LAYER_USER_UPDATE: TableAccess = TableAccess {
+    records: "on-call schedule layer users",
+    permissions: ONCALL_SCHEDULE_LAYER_UPDATE.permissions,
+};
+
+/// `OnCallDutyPolicyScheduleLayerUser` create permissions, which each column it writes takes
+/// too.
+const ONCALL_SCHEDULE_LAYER_USER_CREATE: TableAccess = TableAccess {
+    records: "on-call schedule layer users",
+    permissions: &[
+        ("ProjectOwner", "Project Owner"),
+        ("ProjectAdmin", "Project Admin"),
+        ("ProjectMember", "Project Member"),
+        ("OnCallAdmin", "On-Call Admin"),
+        ("OnCallMember", "On-Call Member"),
+        (
+            "CreateOnCallDutyPolicyScheduleLayer",
+            "Create On-Call Schedule Layer",
+        ),
+    ],
+};
+
+/// What a schedule that is not there, or not the caller's to read, is answered with
+/// (`${singularName} not found.`).
+const SCHEDULE_NOT_FOUND: &str = "On-Call Schedule not found.";
+
+/// As much of a refused value as a refusal repeats (`refusedValue`): its first 80 UTF-16
+/// units, never half of a character, then "…".
+fn refused_value(text: &str) -> String {
+    const MAX_REFUSED_VALUE_LENGTH: usize = 80;
+    if text.encode_utf16().count() <= MAX_REFUSED_VALUE_LENGTH {
+        return text.to_string();
+    }
+    let mut units = 0;
+    let mut cut: String = text
+        .chars()
+        .take_while(|c| {
+            units += c.len_utf16();
+            units <= MAX_REFUSED_VALUE_LENGTH
+        })
+        .collect();
+    cut.push('\u{2026}');
+    cut
+}
+
+/// The id a route names, lower-cased (`ObjectID.validateUUID`): a UUID as it was sent, or a
+/// 400 that repeats what was.
+fn validate_route_id(id: &str) -> Result<String, DomainError> {
+    if is_uuid_text(id) {
+        return Ok(id.to_lowercase());
+    }
+    Err(DomainError::BadData(format!(
+        "Invalid ID format: \"{}\". Expected a valid UUID (e.g., \"550e8400-e29b-41d4-a716-446655440000\").",
+        refused_value(id)
+    )))
+}
+
+/// The schedule `id` of the caller's project, as the caller reads it.
+async fn read_schedule_of_project(
+    state: &IncidentsDomainState,
+    sched_id: &str,
+    project_id: &str,
+) -> Result<OnCallScheduleRecord, DomainError> {
+    state
+        .oncall_store
+        .get_schedule(sched_id)
+        .await?
+        .filter(|s| s.project_id.eq_ignore_ascii_case(project_id))
+        .ok_or_else(|| DomainError::NotFound(SCHEDULE_NOT_FOUND.to_string()))
+}
+
+/// `GET /on-call-duty-policy-schedule/:id/layers` (`ScheduleLayersSave.read`): the layers as
+/// a save that changes nothing, with the version they are at - what an API caller or
+/// Terraform changes and sends back to `save-layers`.
 async fn get_schedule_layers(
     State(state): State<Arc<IncidentsDomainState>>,
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
-    let project_id = assert_authenticated_project_principal(&props)?;
-    let sched_id = parse_uuid(&id, "Invalid schedule ID.")?;
-    // `ScheduleLayersSave.read`: the schedule, its layers and their people are read with the
-    // caller's props.
+    let project_id = assert_tenant_scoped(&props)?;
+    let sched_id = validate_route_id(&id)?;
+    // `ScheduleLayersSave.read`: the schedule, then its layers and their people, read with
+    // the caller's props.
     ONCALL_SCHEDULE_READ.assert_held(&props, &project_id, "read")?;
+    let sched = read_schedule_of_project(&state, &sched_id, &project_id).await?;
     ONCALL_SCHEDULE_LAYER_READ.assert_held(&props, &project_id, "read")?;
-    let sched = state
-        .oncall_store
-        .get_schedule(&sched_id)
-        .await?
-        .filter(|s| s.project_id.eq_ignore_ascii_case(&project_id))
-        .ok_or_else(|| DomainError::NotFound("On-call schedule not found.".to_string()))?;
-
-    let snapshot = schedule_layers_state_of(&sched);
-    let version = ScheduleLayersSaveUtil::get_version(&snapshot);
-
-    Ok(json_no_cache(&json!({
-        "scheduleId": sched.id,
-        "version": version,
-        "layers": sched.layers,
-    })))
+    Ok(json_no_cache(&unchanged_request(
+        &schedule_layers_state_of(&sched),
+    )))
 }
 
+/// A change of a save, checked as it is when made on its own (`assertCallerReaches`): the
+/// caller holds a permission to make it (`access`, refused in its table's words), and one
+/// that reaches every record of the project (`refusal`).
+///
+/// Node narrows a grant limited to some records - the schedules its holder or their teams
+/// own, or records with some labels - to the records it reaches, and a block with labels
+/// refuses the records that carry them. This store keeps no schedule's owners or labels, so
+/// such a grant reaches no layer here, and such a block refuses every one: refused, as Node
+/// refuses a change it does not reach, rather than allowed where Node would refuse.
+fn assert_change_reached(
+    props: &InteractionProps,
+    project_id: &str,
+    access: &TableAccess,
+    operation: &str,
+    refusal: &str,
+) -> Result<(), DomainError> {
+    access.assert_held(props, project_id, operation)?;
+    if props.is_root || props.is_master_admin {
+        return Ok(());
+    }
+    let permissions: Vec<&str> = access.permissions.iter().map(|(name, _)| *name).collect();
+    let is_blocked_by_labels = props
+        .user_tenant_access_permission
+        .iter()
+        .find(|(tenant, _)| tenant.eq_ignore_ascii_case(project_id))
+        .is_some_and(|(_, held)| {
+            held.permissions.iter().any(|row| {
+                row.is_block_permission && permissions.contains(&row.permission.as_str())
+            })
+        });
+    if !is_blocked_by_labels && holds_any_of(props, project_id, &permissions, true) {
+        return Ok(());
+    }
+    Err(DomainError::NotAuthorized(refusal.to_string()))
+}
+
+/// The permission each change of a save takes, as `ScheduleLayersSave.checkPermissions`
+/// checks it - a caller refused any of them saves none of them - and that everyone added is
+/// a member of the project (`ProjectReferenceCheck.validateCreate`).
+async fn check_layers_save(
+    state: &IncidentsDomainState,
+    props: &InteractionProps,
+    project_id: &str,
+    plan: &ScheduleLayersSavePlan,
+) -> Result<(), DomainError> {
+    assert_credential_can_write(props)?;
+    if !plan.layer_deletes.is_empty() {
+        assert_change_reached(
+            props,
+            project_id,
+            &ONCALL_SCHEDULE_LAYER_DELETE,
+            "delete",
+            "You do not have permission to delete the layers of this schedule.",
+        )?;
+    }
+    if plan.layer_order_updates_are_moves && !plan.layer_order_updates.is_empty() {
+        assert_change_reached(
+            props,
+            project_id,
+            &ONCALL_SCHEDULE_LAYER_UPDATE,
+            "update",
+            "You do not have permission to change the priority of this schedule's layers.",
+        )?;
+    }
+    if !plan.layer_user_deletes.is_empty() {
+        assert_change_reached(
+            props,
+            project_id,
+            &ONCALL_SCHEDULE_LAYER_USER_DELETE,
+            "delete",
+            "You do not have permission to take people out of this schedule's layers.",
+        )?;
+    }
+    if !plan.layer_user_moves.is_empty() {
+        assert_change_reached(
+            props,
+            project_id,
+            &ONCALL_SCHEDULE_LAYER_USER_UPDATE,
+            "update",
+            "You do not have permission to change the turn order of this schedule's layers.",
+        )?;
+    }
+    // People added: as an addition of each - the caller may create the row, and the person
+    // is a member of the project. Someone added twice to one layer is asked about once.
+    let mut asked: HashSet<(&str, &str)> = HashSet::new();
+    for create in &plan.layer_user_creates {
+        if !asked.insert((&create.layer_id, &create.user_id)) {
+            continue;
+        }
+        assert_change_reached(
+            props,
+            project_id,
+            &ONCALL_SCHEDULE_LAYER_USER_CREATE,
+            "create",
+            "Your access lets you create On-Call Schedule Layer Users only for the On-Call Schedules you or your teams own.",
+        )?;
+        let members = state
+            .oncall_store
+            .find_project_member_ids(project_id, std::slice::from_ref(&create.user_id))
+            .await?;
+        if !members.contains(&create.user_id) {
+            return Err(DomainError::BadData(format!(
+                "This on-call schedule layer user references records that are not in this project: User \"{}\". Please pick values from this project and try again.",
+                create.user_id
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// The layers of `schedule` once `plan` is written: the layers deleted gone with their
+/// people, the people taken out gone, the places and turns it writes written, and the people
+/// added - each by a row of their own - at theirs. A list is read by its places and turns
+/// (`build_layer_inputs`, `getVersion`), so rows keep where they are stored.
+fn layers_after_save(
+    schedule: &OnCallScheduleRecord,
+    plan: &ScheduleLayersSavePlan,
+) -> Vec<StoredScheduleLayer> {
+    let deleted_layers: HashSet<&str> = plan
+        .layer_deletes
+        .iter()
+        .map(|layer| layer.id.as_str())
+        .collect();
+    let deleted_rows: HashSet<&str> = plan
+        .layer_user_deletes
+        .iter()
+        .map(|row| row.id.as_str())
+        .collect();
+    let layer_places: HashMap<&str, i32> = plan
+        .layer_order_updates
+        .iter()
+        .map(|write| (write.layer.id.as_str(), write.order))
+        .collect();
+    let row_turns: HashMap<&str, i32> = plan
+        .layer_user_order_updates
+        .iter()
+        .map(|write| (write.layer_user.id.as_str(), write.order))
+        .collect();
+    let mut layers: Vec<StoredScheduleLayer> = Vec::with_capacity(schedule.layers.len());
+    for stored in &schedule.layers {
+        let layer_id = stored.id.to_lowercase();
+        if deleted_layers.contains(layer_id.as_str()) {
+            continue;
+        }
+        let mut layer = stored.clone();
+        layer.order = layer_places
+            .get(layer_id.as_str())
+            .copied()
+            .unwrap_or(layer.order);
+        layer
+            .layer_users
+            .retain(|row| !deleted_rows.contains(row.id.to_lowercase().as_str()));
+        for row in &mut layer.layer_users {
+            row.order = row_turns
+                .get(row.id.to_lowercase().as_str())
+                .copied()
+                .unwrap_or(row.order);
+        }
+        layer.layer_users.extend(
+            plan.layer_user_creates
+                .iter()
+                .filter(|create| create.layer_id == layer_id)
+                .map(|create| StoredScheduleLayerUser {
+                    id: Uuid::new_v4().to_string(),
+                    user_id: create.user_id.clone(),
+                    order: create.order,
+                }),
+        );
+        layers.push(layer);
+    }
+    layers
+}
+
+/// `POST /on-call-duty-policy-schedule/:id/save-layers` (`ScheduleLayersSave.save`): the
+/// changes made on a schedule's Layers page - who takes turns in each layer and in what order,
+/// the layers' priority, the layers deleted - saved at once, to the version they were made
+/// to (409 once the layers changed since).
 async fn save_schedule_layers(
     State(state): State<Arc<IncidentsDomainState>>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    Json(body): Json<SaveLayersRequest>,
+    body: Option<Json<Value>>,
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
-    let project_id = assert_authenticated_project_principal(&props)?;
-    assert_credential_can_write(&props)?;
-    // `ScheduleLayersSaveUtil.parseRequest`: a version, of at most 200 characters as
-    // JavaScript counts them (UTF-16 units).
-    let based_on_version = body
-        .based_on_version
-        .filter(|version| !version.trim().is_empty() && version.encode_utf16().count() <= 200)
-        .ok_or_else(|| {
-            DomainError::BadData(
-                "Send basedOnVersion: the version of the layers your changes were made to. Read the layers again and send the version they are at."
-                    .to_string(),
-            )
-        })?;
-    let sched_id = parse_uuid(&id, "Invalid schedule ID.")?;
-    let existing = state
-        .oncall_store
-        .get_schedule(&sched_id)
-        .await?
-        .filter(|s| s.project_id.eq_ignore_ascii_case(&project_id))
-        .ok_or_else(|| DomainError::NotFound("On-call schedule not found.".to_string()))?;
+    assert_credentials_present(&props)?;
+    state.assert_product_enabled(None, "OnCall").await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    let sched_id = validate_route_id(&id)?;
+    let body = body.map_or_else(|| Value::Object(serde_json::Map::new()), |Json(body)| body);
+    let request = parse_save_layers_request(&body).map_err(DomainError::BadData)?;
 
-    // A save made to layers that changed since is refused before what it changes is asked
-    // of the caller (`ScheduleLayersSave.save`: assertVersion, then checkPermissions).
-    if ScheduleLayersSaveUtil::get_version(&schedule_layers_state_of(&existing)) != based_on_version
-    {
-        return Err(DomainError::Conflict(LAYERS_CONFLICT.to_string()));
-    }
-    if !holds_any_permission(&props, &project_id, SCHEDULE_LAYER_EDIT_PERMS) {
-        return Err(DomainError::NotAuthorized(
-            "You do not have permission to edit schedule layers.".to_string(),
+    // 1. The schedule, as the caller reads it.
+    ONCALL_SCHEDULE_READ.assert_held(&props, &project_id, "read")?;
+    let existing = read_schedule_of_project(&state, &sched_id, &project_id).await?;
+
+    // 2. The layers and their people as they are saved, at the version the save was made to:
+    // a save made to layers that changed since is refused before what it changes is asked of
+    // the caller.
+    let stored = schedule_layers_state_of(&existing);
+    if ScheduleLayersSaveUtil::get_version(&stored) != request.based_on_version {
+        return Err(DomainError::Conflict(
+            SCHEDULE_LAYERS_CONFLICT_MESSAGE.to_string(),
         ));
     }
 
-    // `ScheduleLayersSaveUtil.plan`: a save names layers the schedule has, and changes their
-    // order and who takes turns in them - never what a layer is (its name, rotation, hours
-    // or holiday calendar), which only the layer's own edit changes.
-    let mut layers = Vec::with_capacity(body.layers.len());
-    for mut layer in body.layers {
-        let layer_id = layer.id.trim().to_lowercase();
-        let stored = existing
-            .layers
-            .iter()
-            .find(|stored| stored.id.eq_ignore_ascii_case(&layer_id))
-            .ok_or_else(|| {
-                DomainError::BadData(format!(
-                    "{layer_id} is not a layer of this schedule. Read its layers again and save your changes to them."
-                ))
-            })?;
-        layer.id = stored.id.clone();
-        layer.name = stored.name.clone();
-        layer.config = stored.config.clone();
-        layer.holiday_calendar_id = stored.holiday_calendar_id.clone();
-        layers.push(layer);
+    // 3. What the save writes: nothing, for a save that changes nothing.
+    let plan = plan_save_layers(&stored, &request).map_err(DomainError::BadData)?;
+    if plan.is_empty() {
+        let version = ScheduleLayersSaveUtil::get_version(&stored);
+        return Ok(json_no_cache(&plan.result(version)));
     }
 
-    let updated_state = state
-        .oncall_store
-        .compare_and_save_schedule_layers(&existing.id, &based_on_version, layers)
-        .await?;
-    let new_version = ScheduleLayersSaveUtil::get_version(&updated_state);
+    // 4. The permission each change takes.
+    check_layers_save(&state, &props, &project_id, &plan).await?;
 
-    Ok(json_no_cache(&json!({
-        "scheduleId": existing.id,
-        "version": new_version,
-        "layerCount": updated_state.layers.len(),
-        "layerUserCount": updated_state.layer_users.len(),
-    })))
+    // 5. Written at once, held to the version.
+    let saved = state
+        .oncall_store
+        .compare_and_save_schedule_layers(
+            &existing.id,
+            &request.based_on_version,
+            layers_after_save(&existing, &plan),
+        )
+        .await?;
+    let version = ScheduleLayersSaveUtil::get_version(&saved);
+    Ok(json_no_cache(&plan.result(version)))
 }
 
 // ============================================================================
@@ -1631,24 +1865,50 @@ async fn fire_drill_preview(
     })))
 }
 
+/// `POST /on-call-test-page/fire-drill/start`: refused while On-Call is off, for a member who
+/// may make changes, with the monitor and the failure to drill (`eventKey`) read as Node reads
+/// them.
+///
+/// Node pages the policies the failure pages, read afresh from "When this goes down"
+/// (`OnCallFireDrillService.start`, `fire_drill`); that is not ported, so the policies are
+/// still the ones the request names (`onCallDutyPolicyIds`), each one the caller may test,
+/// and each policy's test pages its first level (`walksEscalation` is not read).
 async fn fire_drill_start(
     State(state): State<Arc<IncidentsDomainState>>,
     headers: HeaderMap,
-    Json(body): Json<FireDrillRequest>,
+    body: Option<Json<Value>>,
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
+    assert_credentials_present(&props)?;
+    state.assert_product_enabled(None, "OnCall").await?;
     let (project_id, caller_id) = assert_authenticated_project_member(&props)?;
     assert_credential_can_write(&props)?;
+    let body = body.map_or(Value::Null, |Json(body)| body);
+    let mid = read_object_id(body.get("monitorId"), "monitorId")?;
+    let event_key = read_fire_drill_event_key(body.get("eventKey")).ok_or_else(|| {
+        DomainError::BadData(ON_CALL_FIRE_DRILL_EVENT_KEY_MISSING_MESSAGE.to_string())
+    })?;
     MONITOR_READ.assert_held(&props, &project_id, "read")?;
-    let mid = parse_uuid(&body.monitor_id, "Invalid monitor ID.")?;
-    let event_key = body.event_key.unwrap_or_else(|| "monitor-down".to_string());
     // Every policy may be tested before any is: a drill never pages some of its policies and
     // is refused the rest.
     let mut policies = Vec::new();
-    for raw_pid in &body.on_call_duty_policy_ids {
-        let pid = parse_uuid(raw_pid, "Invalid policy ID.")?;
-        policies
-            .push(policy_to_test(&state, &props, &project_id, &pid, FIRE_DRILL_NOT_ALLOWED).await?);
+    for raw_pid in body
+        .get("onCallDutyPolicyIds")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let pid = parse_uuid(raw_pid.as_str().unwrap_or(""), "Invalid policy ID.")?;
+        policies.push(
+            policy_to_test(
+                &state,
+                &props,
+                &project_id,
+                &pid,
+                ON_CALL_FIRE_DRILL_NOT_ALLOWED_MESSAGE,
+            )
+            .await?,
+        );
     }
     let mut exec_ids = Vec::new();
     for pol in policies {
@@ -1831,10 +2091,6 @@ async fn test_page_result(
 // 9. UserOnCallLogTimelineAPI (DTMF keypad ack/escalate + web pages)
 // ============================================================================
 
-/// `ON_CALL_LINK_PAGE_NOT_AVAILABLE_MESSAGE`: what a call's key is answered when the
-/// notification it names is not there (`getOnCallLinkRefusalWords(NotAvailable)`).
-const PAGE_NOT_AVAILABLE: &str = "This page is not available: it was removed, or the link is not right. Use the link in the newest message you were paged with, or open OneUptime to see what is paging you.";
-
 /// `getOnCallAcknowledgeLinkRefusedSentence`: a link without the page's own token.
 const ACKNOWLEDGE_LINK_REFUSED: &str = "This link cannot acknowledge the page: it is not valid, or it has expired. Use the link in the newest message you were paged with.";
 
@@ -1842,9 +2098,9 @@ const ACKNOWLEDGE_LINK_REFUSED: &str = "This link cannot acknowledge the page: i
 const PASS_ON_LINK_REFUSED: &str = "This link cannot escalate the page: it is not valid, or it has expired. Use the link in the newest message you were paged with.";
 
 /// What a key press and a link's button post, as Express reads either body: a form - as
-/// Twilio and a page's button send it - or JSON. Only text values count; any other body is
-/// no fields at all.
-fn posted_fields(headers: &HeaderMap, body: &[u8]) -> HashMap<String, String> {
+/// Twilio and a page's button send it, each value as posted - or JSON. Only text values
+/// count; any other body is no fields at all.
+fn posted_params(headers: &HeaderMap, body: &[u8]) -> Vec<(String, String)> {
     let is_form = headers
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
@@ -1855,16 +2111,12 @@ fn posted_fields(headers: &HeaderMap, body: &[u8]) -> HashMap<String, String> {
                 .starts_with("application/x-www-form-urlencoded")
         });
     if is_form {
-        let mut fields = HashMap::new();
-        for (name, value) in url::form_urlencoded::parse(body) {
-            fields
-                .entry(name.into_owned())
-                .or_insert_with(|| value.into_owned());
-        }
-        return fields;
+        return url::form_urlencoded::parse(body)
+            .map(|(name, value)| (name.into_owned(), value.into_owned()))
+            .collect();
     }
     let Ok(Value::Object(object)) = serde_json::from_slice::<Value>(body) else {
-        return HashMap::new();
+        return Vec::new();
     };
     object
         .into_iter()
@@ -1875,51 +2127,38 @@ fn posted_fields(headers: &HeaderMap, body: &[u8]) -> HashMap<String, String> {
         .collect()
 }
 
+/// The fields a page's form or a JSON body posted, the first value of each.
+fn posted_fields(headers: &HeaderMap, body: &[u8]) -> HashMap<String, String> {
+    let mut fields = HashMap::new();
+    for (name, value) in posted_params(headers, body) {
+        fields.entry(name).or_insert(value);
+    }
+    fields
+}
+
 /// `POST /user-notification-log-timeline/call/gather-input/:itemId`: the key a person
 /// pressed on an on-call call, as Twilio posts it.
 ///
-/// Node takes a key only with a call token this server signed (`token`,
-/// `NotificationMiddleware.isValidCallNotificationRequest`: `Invalid input`, `Invalid
-/// token`), on a request Twilio signed with the auth token of the account that placed the
-/// call - the project's own Twilio config, or the server's (`findTwilioAccountThatSigned`) -
-/// and only when that call token names this notification (`OnCallKeypadToken.read`). This
-/// crate is given neither the projects' Twilio configs nor the public address Twilio signs,
-/// so it cannot tell a request Twilio signed: it refuses every key press as Node refuses an
-/// unsigned one (`403 Forbidden`), and acknowledges and escalates nothing.
+/// It takes a key only with a call token this server signed, on a request Twilio signed with
+/// the auth token of the account that placed the call, and only when that call token names
+/// this notification (`call_keypad::answer_keypad_press`).
 async fn timeline_call_gather_input(
     State(state): State<Arc<IncidentsDomainState>>,
     Path(item_id): Path<String>,
-    Query(query): Query<HashMap<String, String>>,
+    OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, DomainError> {
-    let fields = posted_fields(&headers, &body);
-    if fields.get("Digits").is_none_or(String::is_empty) {
-        return Err(DomainError::BadData("Invalid input".to_string()));
-    }
-    let now = state.clock.now();
-    let call_token_verifies = query
-        .get("token")
-        .zip(state.token_signing_key())
-        .is_some_and(|(token, key)| decode_signed_claims(token, key, now).is_some());
-    if !call_token_verifies {
-        return Err(DomainError::BadData("Invalid token".to_string()));
-    }
-    let tid = parse_uuid(&item_id, PAGE_NOT_AVAILABLE)?;
-    if state
-        .oncall_store
-        .get_user_on_call_log_timeline(&tid)
-        .await?
-        .is_none()
-    {
-        return Err(DomainError::BadData(PAGE_NOT_AVAILABLE.to_string()));
-    }
-    // Why, for the server's log (`TwilioCallbackRefusalLog`): never a token.
-    let refusal = format!(
-        "On-call keypad press refused: the keypad callback for on-call notification {tid}. This server does not check Twilio's signature, so it cannot tell that Twilio sent it. Nothing was acknowledged or escalated."
-    );
-    tracing::warn!("{refusal}");
-    Ok((StatusCode::FORBIDDEN, "Forbidden").into_response())
+    let press = KeypadPress {
+        item_id,
+        original_url: uri
+            .path_and_query()
+            .map_or("", |path| path.as_str())
+            .to_string(),
+        params: posted_params(&headers, &body),
+        headers,
+    };
+    Ok(answer_keypad_press(&state, &press).await?.into_response())
 }
 
 /// The notification a page link names (`UserOnCallLogTimelineAPI.readNotification`).

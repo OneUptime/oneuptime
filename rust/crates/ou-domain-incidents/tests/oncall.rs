@@ -11,6 +11,7 @@ use ou_base_api::{
     HEADER_MCP_DELEGATION, HEADER_PROJECT_ID,
 };
 use ou_db_pg::{PlanType, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
+use ou_domain_incidents::call_keypad::{sign_keypad_token, CallKeypadPrompt};
 use ou_domain_incidents::escalation::{EscalationEngine, ExecutionLogTimelineRecord};
 use ou_domain_incidents::escalation::{
     ExecutionLogRecord, OnCallDutyPolicyStatus, PassOnOutcome, PassOnOutcomeKind, PassOnRefusal,
@@ -18,6 +19,7 @@ use ou_domain_incidents::escalation::{
     UserOnCallLogRecord, UserOnCallLogTimelineRecord,
 };
 use ou_domain_incidents::page_links::{is_valid_page_link_token, sign_page_link_token};
+use ou_domain_incidents::schedule_layers_save::unchanged_request;
 use ou_domain_incidents::schedule_math::ScheduleLayersState;
 use ou_domain_incidents::schedule_math::{
     DailyRestriction, HolidayDates, LayerConfig, RestrictionTimes, RestrictionType,
@@ -31,6 +33,10 @@ use ou_domain_incidents::state::{
     UserReadinessProfile, READ_ONLY_CREDENTIAL_MESSAGE,
 };
 use ou_domain_incidents::state::{DomainClock, DomainError, FireDrillRecord, PagingLadderStep};
+use ou_domain_incidents::twilio::{
+    expected_twilio_signature, InMemoryTwilioAccounts, TwilioAccount, KEYPAD_CALLBACK,
+    TWILIO_SIGNATURE_HEADER,
+};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -73,6 +79,26 @@ const LAYER: &str = "44444444-4444-4444-8444-444444444441";
 const CALENDAR: &str = "77777777-7777-4777-8777-777777777771";
 const FOREIGN_POLICY: &str = "22222222-2222-4222-8222-222222222299";
 const MONITOR: &str = "88888888-8888-4888-8888-888888888881";
+/// A failure of `MONITOR` a drill is asked for (`getOnCallFireDrillEventKey`).
+const DRILL_KEY: &str = "c1c1c1c1-0000-4000-8000-000000000001:Incident::0";
+
+/// The auth token of the project's Twilio config.
+const TWILIO_TOKEN: &str = "twilio-auth-token-of-the-project";
+
+/// The SID of the project's Twilio account, made at run time.
+fn twilio_sid() -> String {
+    concat!("AC", "0123456789abcdef", "0123456789abcdef").to_string()
+}
+
+/// TwiML that says `sentence`, in `voice` (its value and language) when one is given.
+fn said(sentence: &str, voice: Option<(&str, &str)>) -> String {
+    let attributes = voice.map_or(String::new(), |(value, language)| {
+        format!(" voice=\"{value}\" language=\"{language}\"")
+    });
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Say{attributes}>{sentence}</Say></Response>"
+    )
+}
 
 /// CommonAPI.assertAuthenticatedProjectMember's refusal, of a caller who is not a member
 /// of the project and of a project API key alike: the routes it guards are a person's.
@@ -123,6 +149,11 @@ fn access(permissions: &[&str]) -> UserTenantAccessPermission {
 }
 
 async fn world() -> Result<World, Box<dyn std::error::Error>> {
+    world_on("enc-secret").await
+}
+
+/// The world of a server whose `ENCRYPTION_SECRET` is `encryption_secret`.
+async fn world_on(encryption_secret: &str) -> Result<World, Box<dyn std::error::Error>> {
     let auth = Arc::new(InMemoryAuthResolver::new("oncall-test-secret"));
     for project in [PROJ, OTHER_PROJ] {
         auth.add_project(ProjectAuthState {
@@ -190,7 +221,7 @@ async fn world() -> Result<World, Box<dyn std::error::Error>> {
         },
     );
     let (state, _incidents, store, dispatcher, _transcripts, clock) =
-        IncidentsDomainState::in_memory(auth, "enc-secret");
+        IncidentsDomainState::in_memory(auth, encryption_secret);
     clock.set(t0());
     let app = ou_domain_incidents::build_router(Arc::clone(&state));
     Ok(World {
@@ -499,6 +530,110 @@ impl World {
         .await
     }
 
+    /// Gives the project a Twilio config, which signs the key presses of its calls.
+    fn twilio(&self) {
+        let accounts = Arc::new(InMemoryTwilioAccounts::new());
+        accounts.add_project_account(
+            PROJ,
+            TwilioAccount {
+                account_sid: twilio_sid(),
+                auth_token: TWILIO_TOKEN.to_string(),
+            },
+        );
+        self.state.set_twilio_accounts(accounts);
+    }
+
+    /// The keypad token of a call about notification `item`, as the call was placed: what
+    /// 1, 2 and # answer, and what any other key does - with a prompt to ask again with when
+    /// `prompt`, in `voice`.
+    fn call_token(
+        &self,
+        item: &str,
+        prompt: bool,
+        voice: Option<&str>,
+    ) -> Result<String, Box<dyn std::error::Error>> {
+        let key = self.state.token_signing_key().ok_or("no signing key")?;
+        let answers = json!({
+            "1": { "sayMessage": "Thank you for acknowledging. Good bye." },
+            "2": { "sayMessage": "Escalating." },
+            "#": { "sayMessage": "Hash." },
+            "default": { "sayMessage": "Invalid input. Good bye." },
+        });
+        let prompt = prompt.then(|| CallKeypadPrompt {
+            say_message: "Press 1 to acknowledge, or 2 to escalate.".to_string(),
+            no_input_message: "You did not press a key. Good bye.".to_string(),
+            timeout_in_seconds: 7,
+        });
+        Ok(sign_keypad_token(
+            key,
+            Some(item),
+            answers.as_object().ok_or("no answers")?,
+            prompt.as_ref(),
+            voice,
+            self.clock.now(),
+        )
+        .ok_or("not signed")?)
+    }
+
+    /// Presses `digits` on the call about `item`, posted to its keypad address with `query`
+    /// as Twilio posts it - signed with `auth_token` at the public URL it was given, or not
+    /// signed - and answers the status, the content type and the body.
+    async fn press(
+        &self,
+        item: &str,
+        query: &str,
+        digits: &[&str],
+        auth_token: Option<&str>,
+    ) -> Result<(StatusCode, String, String), Box<dyn std::error::Error>> {
+        let uri = format!("/user-notification-log-timeline/call/gather-input/{item}?{query}");
+        let mut params = vec![
+            ("AccountSid".to_string(), twilio_sid()),
+            ("CallSid".to_string(), "CA42".to_string()),
+        ];
+        params.extend(
+            digits
+                .iter()
+                .map(|digit| ("Digits".to_string(), digit.to_string())),
+        );
+        let body = url::form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(&params)
+            .finish();
+        let mut request = Request::builder()
+            .method(Method::POST)
+            .uri(&uri)
+            .header("host", "oneuptime.example.com")
+            .header("x-forwarded-proto", "https")
+            .header("content-type", "application/x-www-form-urlencoded");
+        if let Some(auth_token) = auth_token {
+            request = request.header(
+                TWILIO_SIGNATURE_HEADER,
+                expected_twilio_signature(
+                    auth_token,
+                    &format!("https://oneuptime.example.com{uri}"),
+                    &params,
+                ),
+            );
+        }
+        let response = self
+            .app
+            .clone()
+            .oneshot(request.body(Body::from(body))?)
+            .await?;
+        let status = response.status();
+        let content_type = response
+            .headers()
+            .get("content-type")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_string();
+        let bytes = response.into_body().collect().await?.to_bytes();
+        Ok((
+            status,
+            content_type,
+            String::from_utf8_lossy(&bytes).into_owned(),
+        ))
+    }
+
     /// Sends a test page to `user_id` as ADMIN, and answers its run and its one message.
     async fn test_page_to(
         &self,
@@ -523,6 +658,11 @@ impl World {
 
 fn message_of(body: &Value) -> &str {
     body["message"].as_str().unwrap_or_default()
+}
+
+/// A save of `schedule`'s layers that changes nothing (`requestToJSON(getUnchangedRequest)`).
+fn unchanged_layers(schedule: &OnCallScheduleRecord) -> Result<Value, serde_json::Error> {
+    serde_json::to_value(unchanged_request(&schedule_layers_state_of(schedule)))
 }
 
 // ============================================================================
@@ -753,19 +893,23 @@ async fn time_logs_and_schedule_layers_ask_their_tables_permissions() -> TestRes
         "You do not have permission to read this project's on-call time logs."
     );
 
-    // A project member edits a schedule's layers; who may only edit policies does not.
+    // A project member changes the turn order of a schedule's layer; who may only edit
+    // policies may not even read the schedule.
     let schedule = w.schedule(&[ADMIN, MEMBER]).await?;
-    let version = ScheduleLayersSaveUtil::get_version(&schedule_layers_state_of(&schedule));
-    let save = json!({ "version": version, "layers": schedule.layers });
+    let mut save = unchanged_layers(&schedule)?;
+    if let Some(users) = save["layers"][0]["users"].as_array_mut() {
+        users.reverse();
+    }
     let uri = format!("/on-call-duty-policy-schedule/{SCHEDULE}/save-layers");
     let (status, body) = w.post(&uri, Who::Editor, save.clone()).await?;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(
         message_of(&body),
-        "You do not have permission to edit schedule layers."
+        "You do not have permission to read on-call schedules. Ask a Project Owner or Project Admin to give you one of these permissions: Project Owner, Project Admin, Project Member, Viewer, On-Call Admin, On-Call Member, On-Call Viewer, Read On-Call Schedule."
     );
     let (status, body) = w.post(&uri, Who::Member, save).await?;
     assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["movedLayerUsers"], 2);
     Ok(())
 }
 
@@ -862,7 +1006,8 @@ async fn a_policy_is_tested_by_who_may_edit_it_and_only_in_its_project() -> Test
         .await?;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(message_of(&body), TEST_POLICY_NOT_ALLOWED);
-    let drill = json!({ "monitorId": MONITOR, "onCallDutyPolicyIds": [POLICY] });
+    let drill =
+        json!({ "monitorId": MONITOR, "eventKey": DRILL_KEY, "onCallDutyPolicyIds": [POLICY] });
     let (status, body) = w
         .post(
             "/on-call-test-page/fire-drill/start",
@@ -893,7 +1038,7 @@ async fn a_policy_is_tested_by_who_may_edit_it_and_only_in_its_project() -> Test
         .post(
             "/on-call-test-page/fire-drill/start",
             Who::Admin,
-            json!({ "monitorId": MONITOR, "onCallDutyPolicyIds": [POLICY, FOREIGN_POLICY] }),
+            json!({ "monitorId": MONITOR, "eventKey": DRILL_KEY, "onCallDutyPolicyIds": [POLICY, FOREIGN_POLICY] }),
         )
         .await?;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
@@ -2078,7 +2223,7 @@ async fn a_page_merges_only_into_another_run_s_open_page_and_never_a_test_s() ->
         .post(
             "/on-call-test-page/fire-drill/start",
             Who::Admin,
-            json!({ "monitorId": MONITOR, "onCallDutyPolicyIds": [POLICY, FOREIGN_POLICY] }),
+            json!({ "monitorId": MONITOR, "eventKey": DRILL_KEY, "onCallDutyPolicyIds": [POLICY, FOREIGN_POLICY] }),
         )
         .await?;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -2239,58 +2384,40 @@ async fn layers_are_saved_on_the_version_they_were_read_at() -> TestResult {
     let schedule = w.schedule(&[ADMIN, MEMBER]).await?;
     let version = ScheduleLayersSaveUtil::get_version(&schedule_layers_state_of(&schedule));
     let uri = format!("/on-call-duty-policy-schedule/{SCHEDULE}/save-layers");
+    let made_to = |based_on: Value| -> Result<Value, Box<dyn std::error::Error>> {
+        let mut save = unchanged_layers(&schedule)?;
+        save["basedOnVersion"] = based_on;
+        Ok(save)
+    };
 
     // Saved changes are sent with the version they were made to, as Node names it.
-    let (status, body) = w
-        .post(
-            &uri,
-            Who::Member,
-            json!({ "basedOnVersion": version, "layers": schedule.layers }),
-        )
-        .await?;
+    let (status, body) = w.post(&uri, Who::Member, made_to(json!(version))?).await?;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let (status, body) = w
-        .post(&uri, Who::Member, json!({ "layers": schedule.layers }))
-        .await?;
+    let mut unversioned = made_to(Value::Null)?;
+    if let Some(save) = unversioned.as_object_mut() {
+        save.remove("basedOnVersion");
+    }
+    let (status, body) = w.post(&uri, Who::Member, unversioned).await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(
         message_of(&body),
         "Send basedOnVersion: the version of the layers your changes were made to. Read the layers again and send the version they are at."
     );
-    let (status, _) = w
-        .post(
-            &uri,
-            Who::Member,
-            json!({ "basedOnVersion": "  ", "layers": schedule.layers }),
-        )
-        .await?;
+    let (status, _) = w.post(&uri, Who::Member, made_to(json!("  "))?).await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     let (status, _) = w
-        .post(
-            &uri,
-            Who::Member,
-            json!({ "basedOnVersion": "v".repeat(201), "layers": schedule.layers }),
-        )
+        .post(&uri, Who::Member, made_to(json!("v".repeat(201)))?)
         .await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     // 200 characters as JavaScript counts them, though more bytes: a version, if not this one.
     let (status, _) = w
-        .post(
-            &uri,
-            Who::Member,
-            json!({ "basedOnVersion": "\u{e9}".repeat(200), "layers": schedule.layers }),
-        )
+        .post(&uri, Who::Member, made_to(json!("\u{e9}".repeat(200)))?)
         .await?;
     assert_eq!(status, StatusCode::CONFLICT);
 
-    // Changes made to layers that changed since are refused first, whoever sends them.
-    let (status, body) = w
-        .post(
-            &uri,
-            Who::Editor,
-            json!({ "basedOnVersion": "stale", "layers": schedule.layers }),
-        )
-        .await?;
+    // Changes made to layers that changed since are refused before what they change is asked
+    // of the caller - once the caller has read the schedule.
+    let (status, body) = w.post(&uri, Who::Viewer, made_to(json!("stale"))?).await?;
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(
         message_of(&body),
@@ -2304,7 +2431,7 @@ async fn layers_are_saved_on_the_version_they_were_read_at() -> TestResult {
         )
         .await?;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    assert_eq!(message_of(&body), "On-call schedule not found.");
+    assert_eq!(message_of(&body), "On-Call Schedule not found.");
     Ok(())
 }
 
@@ -2963,7 +3090,7 @@ async fn the_schedule_reads_refuse_a_range_or_schedule_they_cannot_read() -> Tes
         )
         .await?;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    assert_eq!(message_of(&body), "On-call schedule not found.");
+    assert_eq!(message_of(&body), "On-Call Schedule not found.");
     Ok(())
 }
 
@@ -3172,6 +3299,15 @@ impl OnCallStore for RacedStore {
     ) -> Result<ScheduleLayersState, DomainError> {
         self.inner
             .compare_and_save_schedule_layers(schedule_id, expected_version, new_layers)
+            .await
+    }
+    async fn find_project_member_ids(
+        &self,
+        project_id: &str,
+        user_ids: &[String],
+    ) -> Result<std::collections::HashSet<String>, DomainError> {
+        self.inner
+            .find_project_member_ids(project_id, user_ids)
             .await
     }
     async fn list_overrides(
@@ -3623,6 +3759,401 @@ async fn previews_read_who_a_page_or_drill_would_reach() -> TestResult {
     Ok(())
 }
 
+/// The first notification of `user` in `run`.
+async fn first_message(
+    w: &World,
+    run: &str,
+    user: &str,
+) -> Result<UserOnCallLogTimelineRecord, Box<dyn std::error::Error>> {
+    Ok(w.messages(run, user)
+        .await?
+        .into_iter()
+        .next()
+        .ok_or("no message")?)
+}
+
+/// What the call says to a key, posted with `query` and signed by the project's account.
+async fn call_says(
+    w: &World,
+    item: &str,
+    query: &str,
+    digits: &[&str],
+) -> Result<String, Box<dyn std::error::Error>> {
+    let (status, content_type, body) = w.press(item, query, digits, Some(TWILIO_TOKEN)).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(content_type, "text/xml");
+    Ok(body)
+}
+
+/// A key pressed on the call that pages a person acknowledges the page once the callback is
+/// checked as Twilio's and its keypad token as the call's, as Node checks both (#13872).
+#[tokio::test]
+async fn a_key_press_acknowledges_a_page_only_when_twilio_signed_it() -> TestResult {
+    let w = world().await?;
+    w.policy(0).await?;
+    w.rule(RULE_1, 1, 10, &[MEMBER]).await?;
+    w.rule(RULE_2, 2, 10, &[THIRD]).await?;
+    let run = w.start(INCIDENT).await?;
+    let member = first_message(&w, &run.id, MEMBER).await?;
+    let query = format!("token={}", w.call_token(&member.id, true, None)?);
+    let forbidden = (
+        StatusCode::FORBIDDEN,
+        "text/html; charset=utf-8".to_string(),
+        "Forbidden".to_string(),
+    );
+
+    // Signed by an account that is neither the project's nor the server's; not signed; signed
+    // with another auth token than the account's: refused, and nothing changes.
+    assert_eq!(
+        w.press(&member.id, &query, &["1"], Some(TWILIO_TOKEN))
+            .await?,
+        forbidden
+    );
+    w.twilio();
+    for auth_token in [None, Some("another-auth-token")] {
+        assert_eq!(
+            w.press(&member.id, &query, &["1"], auth_token).await?,
+            forbidden
+        );
+    }
+    // The first refusal was logged as the operator's notice; those since are counted for the
+    // next one.
+    assert_eq!(
+        w.state
+            .twilio_callback_refusals
+            .unlogged_count(KEYPAD_CALLBACK),
+        2
+    );
+    assert!(w.run(&run.id).await?.acknowledged_at.is_none());
+    let unchanged = first_message(&w, &run.id, MEMBER).await?;
+    assert_eq!(unchanged.status, member.status);
+    assert!(unchanged.acknowledged_at.is_none());
+
+    // Signed: the page is acknowledged, and the call says what its key 1 says.
+    w.clock.advance(Duration::minutes(1));
+    assert_eq!(
+        call_says(&w, &member.id, &query, &["1"]).await?,
+        said("Thank you for acknowledging. Good bye.", None)
+    );
+    let acknowledged = first_message(&w, &run.id, MEMBER).await?;
+    assert_eq!(acknowledged.status, "Acknowledged");
+    assert_eq!(acknowledged.status_message, "Notification Acknowledged");
+    assert_eq!(
+        acknowledged.acknowledged_at,
+        Some(t0() + Duration::minutes(1))
+    );
+    let taken = w.run(&run.id).await?;
+    assert_eq!(taken.status, OnCallDutyPolicyStatus::ExecutionCompleted);
+    assert_eq!(taken.acknowledged_by_user_id.as_deref(), Some(MEMBER));
+    // Pressed again, it is acknowledged still: said again.
+    assert_eq!(
+        call_says(&w, &member.id, &query, &["1"]).await?,
+        said("Thank you for acknowledging. Good bye.", None)
+    );
+    // And 2 escalates nothing now that somebody took it.
+    assert_eq!(
+        call_says(&w, &member.id, &query, &["2"]).await?,
+        said(
+            "This incident is already acknowledged, so there is nothing to escalate. Good bye.",
+            None
+        )
+    );
+
+    // A notification that cannot be acknowledged - skipped - is not said to be.
+    let mut skipped = first_message(&w, &run.id, MEMBER).await?;
+    skipped.id = Uuid::new_v4().to_string();
+    skipped.status = "Skipped".to_string();
+    skipped.acknowledged_at = None;
+    w.store
+        .upsert_user_on_call_log_timeline(skipped.clone())
+        .await?;
+    let query = format!("token={}", w.call_token(&skipped.id, true, None)?);
+    assert_eq!(
+        call_says(&w, &skipped.id, &query, &["1"]).await?,
+        said(
+            "This page could not be acknowledged just now. Please acknowledge it from the dashboard. Good bye.",
+            None
+        )
+    );
+    let still_skipped = w
+        .store
+        .get_user_on_call_log_timeline(&skipped.id)
+        .await?
+        .ok_or("no message")?;
+    assert_eq!(still_skipped.status, "Skipped");
+    Ok(())
+}
+
+/// The keypad token must be the call's: signed for this notification, or - for a call placed
+/// before keypad tokens named one - carried with the notification's page token.
+#[tokio::test]
+async fn a_key_press_is_refused_with_a_keypad_token_of_another_call() -> TestResult {
+    let w = world().await?;
+    w.policy(0).await?;
+    w.rule(RULE_1, 1, 10, &[MEMBER, THIRD]).await?;
+    let run = w.start(INCIDENT).await?;
+    let member = first_message(&w, &run.id, MEMBER).await?;
+    let third = first_message(&w, &run.id, THIRD).await?;
+    w.twilio();
+    let key = w.state.token_signing_key().ok_or("no signing key")?;
+    let forbidden = (
+        StatusCode::FORBIDDEN,
+        "text/html; charset=utf-8".to_string(),
+        "Forbidden".to_string(),
+    );
+
+    // Signed for THIRD's notification, pressed on MEMBER's.
+    let query = format!("token={}", w.call_token(&third.id, true, None)?);
+    assert_eq!(
+        w.press(&member.id, &query, &["1"], Some(TWILIO_TOKEN))
+            .await?,
+        forbidden
+    );
+    // Not a keypad token: a page link's.
+    let query = format!("token={}", w.page_token(&member.id)?);
+    assert_eq!(
+        w.press(&member.id, &query, &["1"], Some(TWILIO_TOKEN))
+            .await?,
+        forbidden
+    );
+    // A call placed before: its token names no notification, so the page token must.
+    let earlier = ou_crypto::sign_hs256_jwt(
+        &json!({
+            "1": { "sayMessage": "Thank you. Good bye." },
+            "default": { "sayMessage": "Invalid input. Good bye." },
+            "iat": t0().timestamp(),
+            "exp": (t0() + Duration::days(1)).timestamp(),
+        }),
+        key,
+    )?;
+    assert_eq!(
+        w.press(
+            &member.id,
+            &format!("token={earlier}"),
+            &["1"],
+            Some(TWILIO_TOKEN)
+        )
+        .await?,
+        forbidden
+    );
+    let third_page_token = w.page_token(&third.id)?;
+    assert_eq!(
+        w.press(
+            &member.id,
+            &format!("token={earlier}&pageToken={third_page_token}"),
+            &["1"],
+            Some(TWILIO_TOKEN)
+        )
+        .await?,
+        forbidden
+    );
+    assert!(w.run(&run.id).await?.acknowledged_at.is_none());
+    let page_token = w.page_token(&member.id)?;
+    assert_eq!(
+        call_says(
+            &w,
+            &member.id,
+            &format!("token={earlier}&pageToken={page_token}"),
+            &["1"]
+        )
+        .await?,
+        said("Thank you. Good bye.", None)
+    );
+    assert!(w.run(&run.id).await?.acknowledged_at.is_some());
+    Ok(())
+}
+
+/// A key the call did not offer is answered as Node answers it: the call says so and asks
+/// again, twice, then says what it said it would (#10949).
+#[tokio::test]
+async fn a_wrong_key_is_asked_again_twice_then_answered() -> TestResult {
+    let w = world().await?;
+    w.policy(0).await?;
+    w.rule(RULE_1, 1, 10, &[MEMBER]).await?;
+    let run = w.start(INCIDENT).await?;
+    let member = first_message(&w, &run.id, MEMBER).await?;
+    w.twilio();
+    let token = w.call_token(&member.id, true, None)?;
+    let ask_again = |base: &str, wrong_keys: u32| {
+        format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Gather input=\"dtmf\" numDigits=\"1\" timeout=\"7\" action=\"{base}/api/user-notification-log-timeline/call/gather-input/{}?token={token}&amp;wrongKeys={wrong_keys}\" method=\"POST\" finishOnKey=\"\"><Say>That key does nothing.</Say><Say>Press 1 to acknowledge, or 2 to escalate.</Say></Gather><Say>You did not press a key. Good bye.</Say><Hangup/></Response>",
+            member.id
+        )
+    };
+
+    // On a server whose address is not set, the call posts the next key to localhost.
+    assert_eq!(
+        call_says(&w, &member.id, &format!("token={token}"), &["5"]).await?,
+        ask_again("http://localhost", 1)
+    );
+    w.state
+        .set_public_base_url(" https://oneuptime.example.com/ ");
+    assert_eq!(
+        w.state.public_base_url().as_deref(),
+        Some("https://oneuptime.example.com")
+    );
+    assert_eq!(
+        call_says(
+            &w,
+            &member.id,
+            &format!("token={token}&wrongKeys=1"),
+            &["*"]
+        )
+        .await?,
+        ask_again("https://oneuptime.example.com", 2)
+    );
+    // Asked twice: the call's own answer to any other key.
+    assert_eq!(
+        call_says(
+            &w,
+            &member.id,
+            &format!("token={token}&wrongKeys=2"),
+            &["5"]
+        )
+        .await?,
+        said("Invalid input. Good bye.", None)
+    );
+    // Two keys at once are no key the call offered.
+    assert_eq!(
+        call_says(
+            &w,
+            &member.id,
+            &format!("token={token}&wrongKeys=2"),
+            &["1", "1"]
+        )
+        .await?,
+        said("Invalid input. Good bye.", None)
+    );
+    // A key the call offered is answered as it said.
+    assert_eq!(
+        call_says(&w, &member.id, &format!("token={token}"), &["#"]).await?,
+        said("Hash.", None)
+    );
+    // A call with no prompt to say again ends on the first wrong key.
+    let without_prompt = w.call_token(&member.id, false, None)?;
+    assert_eq!(
+        call_says(&w, &member.id, &format!("token={without_prompt}"), &["5"]).await?,
+        said("Invalid input. Good bye.", None)
+    );
+    // In the call's voice, in its language.
+    let in_german = w.call_token(&member.id, true, Some("Polly.Vicki-Neural"))?;
+    let asked = call_says(&w, &member.id, &format!("token={in_german}"), &["5"]).await?;
+    assert!(asked.contains(
+        "<Say voice=\"Polly.Vicki-Neural\" language=\"de-DE\">Diese Taste hat keine Funktion.</Say>"
+    ));
+    assert!(asked.contains("&amp;wrongKeys=1\""));
+    // None of it acknowledged or escalated anything.
+    let still = w.run(&run.id).await?;
+    assert!(still.acknowledged_at.is_none());
+    assert_eq!(
+        still.last_executed_escalation_rule_id.as_deref(),
+        Some(RULE_1)
+    );
+    w.state.set_public_base_url("  ");
+    assert_eq!(w.state.public_base_url(), None);
+    Ok(())
+}
+
+/// Key 2 escalates the page from the call, and the call says what came of it in the words
+/// Node's call says, about the record the page is for.
+#[tokio::test]
+async fn a_key_press_of_2_escalates_the_page_from_the_call() -> TestResult {
+    let w = world().await?;
+    w.policy(0).await?;
+    w.rule(RULE_1, 1, 10, &[MEMBER]).await?;
+    w.rule(RULE_2, 2, 10, &[THIRD]).await?;
+    w.twilio();
+    let kinds = [
+        (TriggeredRecordKind::Incident, "incident"),
+        (TriggeredRecordKind::Alert, "alert"),
+        (TriggeredRecordKind::IncidentEpisode, "incident episode"),
+        (TriggeredRecordKind::AlertEpisode, "alert episode"),
+    ];
+    for (kind, noun) in kinds {
+        let (run, _) = w
+            .state
+            .escalation_engine
+            .start_execution(StartExecutionRequest {
+                project_id: PROJ.to_string(),
+                on_call_duty_policy_id: POLICY.to_string(),
+                record_kind: kind,
+                record_id: Uuid::new_v4().to_string(),
+                trigger_title: "Checkout is down".to_string(),
+                is_test_page: false,
+            })
+            .await?;
+        let member = first_message(&w, &run.id, MEMBER).await?;
+        let query = format!("token={}", w.call_token(&member.id, true, None)?);
+        assert_eq!(
+            call_says(&w, &member.id, &query, &["2"]).await?,
+            said(
+                &format!(
+                    "You escalated this {noun}. The policy is now paging the next level. Good bye."
+                ),
+                None
+            )
+        );
+        assert_eq!(
+            w.run(&run.id)
+                .await?
+                .last_executed_escalation_rule_id
+                .as_deref(),
+            Some(RULE_2)
+        );
+        // Pressed again: escalated already.
+        assert_eq!(
+            call_says(&w, &member.id, &query, &["2"]).await?,
+            said(
+                "You escalated it already, so you will not be paged again for it. Good bye.",
+                None
+            )
+        );
+    }
+
+    // In German, for a call that speaks it.
+    let run = w.start(INCIDENT).await?;
+    let member = first_message(&w, &run.id, MEMBER).await?;
+    let query = format!(
+        "token={}",
+        w.call_token(&member.id, true, Some("Polly.Vicki-Neural"))?
+    );
+    assert_eq!(
+        call_says(&w, &member.id, &query, &["2"]).await?,
+        said(
+            "Sie haben diesen Vorfall eskaliert. Die Richtlinie alarmiert jetzt die nächste Stufe. Auf Wiederhören.",
+            Some(("Polly.Vicki-Neural", "de-DE"))
+        )
+    );
+
+    // A test page is acknowledged, never escalated.
+    let (_, message) = w.test_page_to(MEMBER).await?;
+    let query = format!("token={}", w.call_token(&message, true, None)?);
+    assert_eq!(
+        call_says(&w, &message, &query, &["2"]).await?,
+        said(
+            "This page is over: the on-call policy has stopped paging. Good bye.",
+            None
+        )
+    );
+
+    // A notification whose run is gone: nobody is paged about it.
+    let mut orphan = first_message(&w, &run.id, MEMBER).await?;
+    orphan.id = Uuid::new_v4().to_string();
+    orphan.execution_log_id = Uuid::new_v4().to_string();
+    w.store
+        .upsert_user_on_call_log_timeline(orphan.clone())
+        .await?;
+    let query = format!("token={}", w.call_token(&orphan.id, true, None)?);
+    assert_eq!(
+        call_says(&w, &orphan.id, &query, &["2"]).await?,
+        said(
+            "You are not being paged about this right now. Good bye.",
+            None
+        )
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn page_links_answer_an_unknown_item_and_pass_on_by_keypad_or_button() -> TestResult {
     let w = world().await?;
@@ -3751,8 +4282,8 @@ async fn page_links_answer_an_unknown_item_and_pass_on_by_keypad_or_button() -> 
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(message_of(&body), "Invalid input");
 
-    // This server cannot tell that Twilio sent a key press, so it takes none, as Node takes
-    // no unsigned one: pressing 2 escalates nothing.
+    // A key press Twilio did not sign is refused, as Node refuses one: pressing 2 escalates
+    // nothing, and 1 acknowledges nothing.
     let (status, body) = w
         .post_form(
             &keypad(&member.id, Some(&call_token)),
@@ -3876,27 +4407,78 @@ async fn a_ladder_applies_the_project_s_default_and_needs_a_step() -> TestResult
     Ok(())
 }
 
+/// A server still on a shipped `ENCRYPTION_SECRET` takes no token signed with it - anybody can
+/// sign with a key this repository ships - but signs and checks with the installation's own
+/// key once the composing binary passes it (`TokenSigningKey`, `InstanceTokenSigningKey`): the
+/// links and the call keypad of its pages answer.
 #[tokio::test]
-async fn a_server_on_a_shipped_secret_takes_no_page_token() -> TestResult {
-    let auth = Arc::new(InMemoryAuthResolver::new("oncall-test-secret"));
+async fn a_server_on_a_shipped_secret_signs_its_pages_with_its_own_key() -> TestResult {
     let shipped = "please-change-this-to-random-value";
-    let (state, ..) = IncidentsDomainState::in_memory(auth, shipped);
-    // Anybody can sign with a key this repository ships, so no token signed with it is
-    // taken (`TokenSigningKey`): the key is not this server's own.
-    assert_eq!(state.token_signing_key(), None);
-    let token = sign_page_link_token(shipped, MEMBER, t0()).ok_or("not signed")?;
-    assert!(!is_valid_page_link_token(
-        Some(&token),
-        MEMBER,
-        state.token_signing_key(),
-        t0()
-    ));
+    let w = world_on(shipped).await?;
+    w.policy(0).await?;
+    w.rule(RULE_1, 1, 10, &[MEMBER]).await?;
+    let run = w.start(INCIDENT).await?;
+    let item = first_message(&w, &run.id, MEMBER).await?;
+    let uri = format!("/user-notification-log-timeline/acknowledge/{}", item.id);
+    let signed_with_shipped = sign_page_link_token(shipped, &item.id, t0()).ok_or("not signed")?;
     assert!(is_valid_page_link_token(
-        Some(&token),
-        MEMBER,
+        Some(&signed_with_shipped),
+        &item.id,
         Some(shipped),
         t0()
     ));
+
+    // With no key of its own yet, it takes no token.
+    assert_eq!(w.state.token_signing_key(), None);
+    let (status, _) = w
+        .post_form(&uri, format!("pageToken={signed_with_shipped}"))
+        .await?;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // The installation's own key, set once as the server starts.
+    let own_key = "a1".repeat(32);
+    w.state.set_token_signing_key(own_key.clone())?;
+    assert_eq!(w.state.token_signing_key(), Some(own_key.as_str()));
+    assert_eq!(
+        w.state.set_token_signing_key("b2".repeat(32)),
+        Err(DomainError::Conflict(
+            "This server's token signing key is set once, as it starts.".to_string()
+        ))
+    );
+    assert_eq!(w.state.token_signing_key(), Some(own_key.as_str()));
+
+    // A token signed with the shipped secret is still refused; one signed with its own key
+    // acknowledges - from the call's keypad too.
+    let (status, _) = w
+        .post_form(&uri, format!("pageToken={signed_with_shipped}"))
+        .await?;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, page) = w
+        .get(
+            &format!("{uri}?pageToken={}", w.page_token(&item.id)?),
+            Who::Anonymous,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        page.as_str().unwrap_or_default().contains("<form"),
+        "{page}"
+    );
+    w.twilio();
+    let query = format!("token={}", w.call_token(&item.id, false, None)?);
+    let (status, _, said) = w
+        .press(&item.id, &query, &["1"], Some(TWILIO_TOKEN))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{said}");
+    assert_eq!(
+        w.run(&run.id).await?.acknowledged_by_user_id.as_deref(),
+        Some(MEMBER)
+    );
+
+    // A shipped placeholder passed as the key signs nothing either.
+    let placeholder = world_on(shipped).await?;
+    placeholder.state.set_token_signing_key("secret")?;
+    assert_eq!(placeholder.state.token_signing_key(), None);
     Ok(())
 }
 
@@ -3987,43 +4569,33 @@ async fn the_timeline_serves_a_window_it_can_read() -> TestResult {
 }
 
 /// A save of a schedule's layers changes their order and who takes turns in them, as Node's
-/// does - never what a layer is: a layer the schedule does not have is refused, and the
-/// rotation, hours and holiday calendar sent with one are not what is kept.
+/// does - never what a layer is: a layer the schedule does not have is refused, and a name,
+/// rotation or holiday calendar sent with one is not read.
 #[tokio::test]
 async fn saving_layers_keeps_what_each_layer_is() -> TestResult {
     let w = world().await?;
     let schedule = w.schedule(&[ADMIN, MEMBER]).await?;
-    let version = ScheduleLayersSaveUtil::get_version(&schedule_layers_state_of(&schedule));
     let uri = format!("/on-call-duty-policy-schedule/{SCHEDULE}/save-layers");
 
-    let mut unknown = schedule.layers.clone();
-    unknown[0].id = MISSING.to_uppercase();
-    let (status, body) = w
-        .post(
-            &uri,
-            Who::Member,
-            json!({ "basedOnVersion": version, "layers": unknown }),
-        )
-        .await?;
+    let mut unknown = unchanged_layers(&schedule)?;
+    unknown["layers"][0]["layerId"] = json!(MISSING.to_uppercase());
+    let (status, body) = w.post(&uri, Who::Member, unknown).await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(
         message_of(&body),
         format!("{MISSING} is not a layer of this schedule. Read its layers again and save your changes to them.")
     );
 
-    let mut changed = schedule.layers.clone();
-    changed[0].id = LAYER.to_uppercase();
-    changed[0].name = "Renamed".to_string();
-    changed[0].config.rotation = RotationInterval::new(RotationUnit::Year, 300_000);
-    changed[0].holiday_calendar_id = Some(CALENDAR.to_string());
-    changed[0].layer_users.reverse();
-    let (status, body) = w
-        .post(
-            &uri,
-            Who::Member,
-            json!({ "basedOnVersion": version, "layers": changed }),
-        )
-        .await?;
+    let mut changed = unchanged_layers(&schedule)?;
+    let layer = &mut changed["layers"][0];
+    layer["layerId"] = json!(LAYER.to_uppercase());
+    layer["name"] = json!("Renamed");
+    layer["rotation"] = json!({ "intervalType": "Year", "intervalCount": 300_000 });
+    layer["holidayCalendarId"] = json!(CALENDAR);
+    if let Some(users) = layer["users"].as_array_mut() {
+        users.reverse();
+    }
+    let (status, body) = w.post(&uri, Who::Member, changed).await?;
     assert_eq!(status, StatusCode::OK, "{body}");
     let saved = w.store.get_schedule(SCHEDULE).await?.ok_or("no schedule")?;
     let layer = saved.layers.first().ok_or("no layer")?;
@@ -4036,7 +4608,14 @@ async fn saving_layers_keeps_what_each_layer_is() -> TestResult {
         ),
         (LAYER, "Layer", &schedule.layers[0].config, &None)
     );
-    assert_eq!(layer.layer_users, changed[0].layer_users);
+    let mut turns = schedule.layers[0].layer_users.clone();
+    turns.reverse();
+    for (turn, row) in (1..).zip(turns.iter_mut()) {
+        row.order = turn;
+    }
+    let mut saved_turns = layer.layer_users.clone();
+    saved_turns.sort_by_key(|row| row.order);
+    assert_eq!(saved_turns, turns);
     Ok(())
 }
 
@@ -4091,7 +4670,8 @@ async fn a_fire_drill_takes_the_permission_to_read_its_monitor() -> TestResult {
     let w = world().await?;
     w.policy(0).await?;
     w.rule(RULE_1, 1, 10, &[MEMBER]).await?;
-    let drill = json!({ "monitorId": MONITOR, "onCallDutyPolicyIds": [POLICY] });
+    let drill =
+        json!({ "monitorId": MONITOR, "eventKey": DRILL_KEY, "onCallDutyPolicyIds": [POLICY] });
     for uri in [
         "/on-call-test-page/fire-drill/preview",
         "/on-call-test-page/fire-drill/start",
@@ -4104,5 +4684,72 @@ async fn a_fire_drill_takes_the_permission_to_read_its_monitor() -> TestResult {
         );
     }
     assert!(w.store.list_execution_logs(PROJ).await?.is_empty());
+    Ok(())
+}
+
+/// A drill starts only for a monitor and a failure named as Node reads them
+/// (`readObjectId`, `readFireDrillEventKey`), and not while On-Call is switched off.
+#[tokio::test]
+async fn a_fire_drill_starts_for_a_failure_named_as_node_reads_it() -> TestResult {
+    let w = world().await?;
+    w.policy(0).await?;
+    w.rule(RULE_1, 1, 10, &[MEMBER]).await?;
+    let start = "/on-call-test-page/fire-drill/start";
+    let drill = |monitor: Value, key: Value| json!({ "monitorId": monitor, "eventKey": key, "onCallDutyPolicyIds": [POLICY] });
+    for monitor in [json!(null), json!(""), json!("not-an-id"), json!(7)] {
+        let (status, body) = w
+            .post(start, Who::Admin, drill(monitor, json!(DRILL_KEY)))
+            .await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(message_of(&body), "monitorId is required.");
+    }
+    let too_long = "k".repeat(201);
+    for key in [json!(null), json!("  "), json!(too_long), json!(["k"])] {
+        let (status, body) = w
+            .post(start, Who::Admin, drill(json!(MONITOR), key))
+            .await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(message_of(&body), "Say which failure to drill: eventKey.");
+    }
+    let (status, body) = w.send(Method::POST, start, Who::Admin, None).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(message_of(&body), "monitorId is required.");
+    // A policy named by something other than its id is none.
+    let (status, body) = w
+        .post(
+            start,
+            Who::Admin,
+            json!({ "monitorId": MONITOR, "eventKey": DRILL_KEY, "onCallDutyPolicyIds": [7] }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(message_of(&body), "Invalid policy ID.");
+    assert!(w.store.list_execution_logs(PROJ).await?.is_empty());
+
+    // The key and the monitor's id trimmed.
+    let monitor = format!(" {} ", MONITOR.to_uppercase());
+    let (status, body) = w
+        .post(
+            start,
+            Who::Admin,
+            drill(json!(monitor), json!(format!(" {DRILL_KEY} "))),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["monitorId"], MONITOR);
+    assert_eq!(body["eventKey"], DRILL_KEY);
+
+    w.state
+        .server_disabled_products
+        .write()
+        .insert("OnCall".to_string());
+    let (status, body) = w
+        .post(start, Who::Admin, drill(json!(MONITOR), json!(DRILL_KEY)))
+        .await?;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(
+        message_of(&body),
+        "On-Call is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted."
+    );
     Ok(())
 }

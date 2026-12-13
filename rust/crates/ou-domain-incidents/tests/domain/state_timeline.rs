@@ -1117,8 +1117,10 @@ async fn a_row_without_an_end_is_over_from_its_start() -> TestResult {
     Ok(())
 }
 
+/// A record's lock is kept while it is held, and let go after: the locks of the records a
+/// server has touched do not pile up (#13875).
 #[tokio::test]
-async fn the_engine_says_how_many_records_it_holds_locks_for() -> TestResult {
+async fn the_engine_holds_no_lock_for_a_record_nobody_is_changing() -> TestResult {
     let (domain, store, ..) = in_memory();
     let engine = StateTimelineEngine::new(store.clone(), domain.clock.clone());
     assert_eq!(
@@ -1136,7 +1138,7 @@ async fn the_engine_says_how_many_records_it_holds_locks_for() -> TestResult {
         .await?;
     assert_eq!(
         format!("{engine:?}"),
-        "StateTimelineEngine { active_locks: 2 }"
+        "StateTimelineEngine { active_locks: 0 }"
     );
     let _ = Arc::clone(&store);
     Ok(())

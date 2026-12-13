@@ -5,7 +5,11 @@
 
 use crate::common::{at, in_memory, incident, user_in, AnyError, TestResult, PROJ, USER_A, USER_B};
 use chrono::{DateTime, Duration, Utc};
-use ou_domain_incidents::postmortem::{create_state_change_feed_items, POSTMORTEM_NOT_JOINED};
+use ou_domain_incidents::postmortem::{
+    create_state_change_feed_items, MAX_POSTMORTEM_DOCUMENT_BYTES,
+    MAX_POSTMORTEM_DOCUMENT_UPDATE_BYTES, POSTMORTEM_DOCUMENT_TOO_LARGE, POSTMORTEM_EDIT_TOO_LARGE,
+    POSTMORTEM_NOT_JOINED, POSTMORTEM_SEEN_UPDATES_KEPT,
+};
 use ou_domain_incidents::state::{
     DomainError, InMemoryIncidentsBundle, IncidentsStore, NoteKind, WriteSource,
 };
@@ -87,7 +91,10 @@ async fn a_postmortem_opens_from_the_incident_note_the_first_time() -> TestResul
     assert_eq!(doc.written_markdown.as_deref(), Some("# Root cause"));
     assert!(!doc.is_write_back_pending);
     assert_eq!(doc.version, 1);
-    assert!(format!("{engine:?}").contains("open_docs: 1"));
+    assert_eq!(
+        format!("{engine:?}"),
+        "PostmortemDocumentEngine { open_docs: 1, row_locks: 0 }"
+    );
     Ok(())
 }
 
@@ -440,6 +447,192 @@ async fn a_session_whose_edits_cancel_out_closes_without_a_feed_item() -> TestRe
     assert_eq!(closed.markdown_before, closed.markdown_after);
     assert!(!closed.feed_emitted);
     assert!(bundle.1.list_feed_items("Incident", INC).await?.is_empty());
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// What a document keeps, and for how long (#13875)
+// ---------------------------------------------------------------------------
+
+/// Keeps an edit by `USER_A` of `update`, leaving the document saying "# A": whether it
+/// changed the document.
+async fn edit_bytes(
+    bundle: &InMemoryIncidentsBundle,
+    update: Vec<u8>,
+) -> Result<bool, DomainError> {
+    bundle
+        .0
+        .postmortem_engine
+        .apply_edit(
+            INC,
+            update,
+            Some("# A".to_string()),
+            Some(USER_A.to_string()),
+            Vec::new(),
+        )
+        .await
+        .map(|kept| kept.is_changed)
+}
+
+/// What `applyUpdate` refuses for its size, `PostmortemDocumentRefusal.TooLarge`.
+fn too_large(message: &str) -> DomainError {
+    DomainError::BadData(message.to_string())
+}
+
+#[tokio::test]
+async fn an_edit_over_four_mib_is_refused_before_anything_else() -> TestResult {
+    assert_eq!(MAX_POSTMORTEM_DOCUMENT_UPDATE_BYTES, 4 * 1024 * 1024);
+    assert_eq!(
+        POSTMORTEM_EDIT_TOO_LARGE,
+        "This edit is too large to keep. Paste less at once, then try again."
+    );
+    let bundle = with_note("# A").await?;
+    let over = vec![b'y'; MAX_POSTMORTEM_DOCUMENT_UPDATE_BYTES + 1];
+    // Before the document is looked for: as Node, too large, not "not joined".
+    let refused = edit_bytes(&bundle, over.clone())
+        .await
+        .err()
+        .ok_or("too large")?;
+    assert_eq!(refused.to_string(), POSTMORTEM_EDIT_TOO_LARGE);
+
+    bundle.0.postmortem_engine.open_document(INC).await?;
+    let refused = bundle
+        .0
+        .postmortem_engine
+        .apply_edit(INC, over, None, None, Vec::new())
+        .await
+        .err()
+        .ok_or("too large")?;
+    assert_eq!(refused, too_large(POSTMORTEM_EDIT_TOO_LARGE));
+    assert!(edit_bytes(&bundle, vec![b'y'; MAX_POSTMORTEM_DOCUMENT_UPDATE_BYTES]).await?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_edit_that_would_take_the_document_over_sixteen_mib_is_refused() -> TestResult {
+    assert_eq!(MAX_POSTMORTEM_DOCUMENT_BYTES, 16 * 1024 * 1024);
+    assert_eq!(
+        POSTMORTEM_DOCUMENT_TOO_LARGE,
+        "This postmortem is too large to keep editing. Remove some of it, or move long logs to attachments."
+    );
+    let note = "x".repeat(MAX_POSTMORTEM_DOCUMENT_BYTES - MAX_POSTMORTEM_DOCUMENT_UPDATE_BYTES - 2);
+    let bundle = with_note(&note).await?;
+    let engine = &bundle.0.postmortem_engine;
+    engine.open_document(INC).await?;
+    assert!(edit_bytes(&bundle, b"+a".to_vec()).await?);
+    // The document with its log and the edit at the limit: kept.
+    assert!(edit_bytes(&bundle, vec![b'y'; MAX_POSTMORTEM_DOCUMENT_UPDATE_BYTES]).await?);
+
+    let refused = edit_bytes(&bundle, b"+b".to_vec())
+        .await
+        .err()
+        .ok_or("over")?;
+    assert_eq!(refused, too_large(POSTMORTEM_DOCUMENT_TOO_LARGE));
+    // The log is folded all the same, as Node keeps its fold.
+    let doc = engine.get_document(INC).ok_or("document")?;
+    assert!(doc.edit_log.is_empty());
+    assert_eq!((doc.pending_edit_count, doc.pending_edit_bytes), (0, 0));
+    assert_eq!(doc.state.len(), MAX_POSTMORTEM_DOCUMENT_BYTES);
+    assert_eq!(doc.version, 2);
+    assert_eq!(doc.seen_update_digests.len(), 2);
+
+    // A note written elsewhere replaces the document: the edit refused was never kept.
+    write_note_elsewhere(&bundle, "# B").await?;
+    engine.open_document(INC).await?;
+    assert!(edit_bytes(&bundle, b"+b".to_vec()).await?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_same_edit_is_told_among_the_latest_thousand_only() -> TestResult {
+    assert_eq!(POSTMORTEM_SEEN_UPDATES_KEPT, 1000);
+    let bundle = with_note("# A").await?;
+    let engine = &bundle.0.postmortem_engine;
+    engine.open_document(INC).await?;
+    for n in 0..=POSTMORTEM_SEEN_UPDATES_KEPT {
+        assert!(edit_bytes(&bundle, format!("e{n}").into_bytes()).await?);
+    }
+    let doc = engine.get_document(INC).ok_or("document")?;
+    assert_eq!(doc.seen_update_digests.len(), POSTMORTEM_SEEN_UPDATES_KEPT);
+    assert!(!edit_bytes(&bundle, b"e1000".to_vec()).await?);
+    assert!(!edit_bytes(&bundle, b"e1".to_vec()).await?);
+    // The first fell out of the latest thousand.
+    assert!(edit_bytes(&bundle, b"e0".to_vec()).await?);
+    Ok(())
+}
+
+/// The documents the engine holds, and the row locks.
+fn held(engine: &impl std::fmt::Debug, docs: usize) -> bool {
+    format!("{engine:?}")
+        == format!("PostmortemDocumentEngine {{ open_docs: {docs}, row_locks: 0 }}")
+}
+
+#[tokio::test]
+async fn a_postmortem_nobody_is_in_is_let_go_as_another_is_opened() -> TestResult {
+    let bundle = with_note("# A").await?;
+    let engine = &bundle.0.postmortem_engine;
+    engine.open_document(INC).await?;
+    bundle.5.set(t0()? + Duration::milliseconds(119_999));
+    engine.open_document(OTHER_INC).await?;
+    assert!(held(engine.as_ref(), 2));
+
+    // Two minutes since it was opened, with nothing waiting in it.
+    bundle.5.set(t0()? + Duration::minutes(2));
+    engine.open_document(OTHER_INC).await?;
+    assert!(held(engine.as_ref(), 1));
+    assert!(engine.get_document(INC).is_none());
+    let refused = edit_bytes(&bundle, b"+b".to_vec())
+        .await
+        .err()
+        .ok_or("let go")?;
+    assert_eq!(
+        refused,
+        DomainError::BadData(POSTMORTEM_NOT_JOINED.to_string())
+    );
+    // Opened again from the incident's note, as the first time.
+    write_note_elsewhere(&bundle, "# B").await?;
+    let opened = engine.open_document(INC).await?.ok_or("opened")?;
+    assert!(!opened.merged_external_note);
+    assert_eq!(opened.markdown, "# B");
+    assert_eq!(engine.get_document(INC).ok_or("document")?.version, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_postmortem_with_edits_or_a_session_open_is_kept() -> TestResult {
+    let bundle = with_note("# A").await?;
+    let engine = &bundle.0.postmortem_engine;
+    engine.open_document(INC).await?;
+    bundle.5.set(t0()? + Duration::minutes(1));
+    assert!(edit(&bundle, "+b", "# A\nb", USER_A).await?);
+
+    // Edits not written back yet.
+    bundle.5.set(t0()? + Duration::minutes(10));
+    engine.open_document(OTHER_INC).await?;
+    assert!(held(engine.as_ref(), 2));
+    // Written back, but the editing session still open.
+    engine.write_back(INC).await?;
+    engine.open_document(OTHER_INC).await?;
+    assert!(held(engine.as_ref(), 2));
+
+    // Closed: let go two minutes after the last edit or open, whichever came later.
+    bundle.5.set(t0()? + Duration::minutes(20));
+    engine.open_document(INC).await?;
+    bundle.5.set(t0()? + Duration::minutes(21));
+    assert!(edit(&bundle, "+c", "# A\nbc", USER_A).await?);
+    engine
+        .close_editing_session(INC, true)
+        .await?
+        .ok_or("closed")?;
+    bundle
+        .5
+        .set(t0()? + Duration::minutes(23) - Duration::milliseconds(1));
+    engine.open_document(OTHER_INC).await?;
+    assert!(held(engine.as_ref(), 2));
+    bundle.5.set(t0()? + Duration::minutes(23));
+    engine.open_document(OTHER_INC).await?;
+    assert!(held(engine.as_ref(), 1));
+    assert_eq!(note_of(&bundle).await?, "# A\nbc");
     Ok(())
 }
 

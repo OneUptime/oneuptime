@@ -7,10 +7,11 @@ use crate::incidents_api::{
     INCIDENT_PUBLIC_NOTE_READ, INCIDENT_PUBLIC_NOTE_UPDATE, SCHEDULED_MAINTENANCE_PUBLIC_NOTE_READ,
     SCHEDULED_MAINTENANCE_PUBLIC_NOTE_UPDATE,
 };
+use crate::record_locks::{RecordLockGuard, RecordLocks};
 use crate::state::{
     assert_authenticated_project_member, assert_authenticated_project_principal,
     assert_authenticated_user, assert_credential_can_write, DomainClock, DomainError, EpisodeKind,
-    FeedItemRecord, FileRecord, IncidentsStore, NoteKind, NoteRecord, PrivacyScope,
+    FeedItemRecord, FileRecord, IncidentRecord, IncidentsStore, NoteKind, NoteRecord, PrivacyScope,
     PublicNoteApprovalPolicy, PublicNoteApprovalPolicyStep, PublicNoteApprovalRequestRecord,
     PublicNoteApprovalStatus, PublicNoteApprovalStepRecord, WriteSource,
 };
@@ -20,10 +21,9 @@ use ou_db_pg::InteractionProps;
 use parking_lot::{Mutex as SyncMutex, RwLock};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
 use std::sync::Arc;
-use tokio::sync::Mutex as AsyncMutex;
 use uuid::Uuid;
 
 // ============================================================================
@@ -39,6 +39,21 @@ pub const POSTMORTEM_EDITING_SESSION_IDLE_MS: i64 = 2 * 60 * 1000;
 /// Why an edit to a document nobody opened is refused (`PostmortemDocumentRefusal.NotJoined`).
 pub const POSTMORTEM_NOT_JOINED: &str =
     "This postmortem is not open for editing. Reload it, then try again.";
+/// The largest edit kept, in bytes (`MAX_POSTMORTEM_DOCUMENT_UPDATE_BYTES`, 4 MiB).
+pub const MAX_POSTMORTEM_DOCUMENT_UPDATE_BYTES: usize = 4 * 1024 * 1024;
+/// The largest a document may grow to with its edits, in bytes (`MAX_POSTMORTEM_DOCUMENT_BYTES`,
+/// 16 MiB).
+pub const MAX_POSTMORTEM_DOCUMENT_BYTES: usize = 16 * 1024 * 1024;
+/// Why an edit over [`MAX_POSTMORTEM_DOCUMENT_UPDATE_BYTES`] is refused
+/// (`PostmortemDocumentRefusal.TooLarge`).
+pub const POSTMORTEM_EDIT_TOO_LARGE: &str =
+    "This edit is too large to keep. Paste less at once, then try again.";
+/// Why an edit that would take the document over [`MAX_POSTMORTEM_DOCUMENT_BYTES`] is refused
+/// (`PostmortemDocumentRefusal.TooLarge`).
+pub const POSTMORTEM_DOCUMENT_TOO_LARGE: &str = "This postmortem is too large to keep editing. Remove some of it, or move long logs to attachments.";
+/// How many of the latest edits a document tells again by their bytes: as many as its log
+/// holds before it is due to be folded.
+pub const POSTMORTEM_SEEN_UPDATES_KEPT: usize = POSTMORTEM_EDIT_LOG_FOLD_EDITS;
 /// Max length of approval comment / rejection reason text.
 pub const PUBLIC_NOTE_APPROVAL_TEXT_MAX_LENGTH: usize = 2000;
 /// Max notes queried in a single `approval/notes` request.
@@ -96,8 +111,9 @@ pub struct PostmortemDocumentState {
     pub pending_edit_count: usize,
     /// Total byte length of pending edits in `edit_log`.
     pub pending_edit_bytes: usize,
-    /// Content hashes of already-applied updates for idempotent deduplication.
-    pub seen_update_digests: HashSet<String>,
+    /// Content hashes of the latest [`POSTMORTEM_SEEN_UPDATES_KEPT`] updates kept, oldest
+    /// first: the same update sent again is not kept twice.
+    pub seen_update_digests: VecDeque<String>,
     /// Optimistic concurrency version incremented on compaction/write-back.
     pub version: u64,
 }
@@ -162,9 +178,13 @@ pub struct ClosedPostmortemSession {
 /// (`PostmortemCollaboration`) are ported. Where that shows (follow-ups):
 /// - An edit is not decoded: it brings its markdown along. Node refuses an edit it cannot
 ///   read (`InvalidRequest`), where an empty edit here changes nothing, and it tells an edit
-///   already held by what the document holds (`isKnownToDocument`), not by its bytes.
-/// - Node refuses an edit over 4 MiB, or one that would take the document over 16 MiB
-///   (`TooLarge`); nothing is refused for its size here.
+///   already held by what the document holds (`isKnownToDocument`), not by its bytes; here
+///   the same bytes are told only among the latest [`POSTMORTEM_SEEN_UPDATES_KEPT`] edits.
+/// - A document's size is its state's and its log's bytes; Node's is its Yjs state's, which
+///   a fold makes smaller, so an edit refused as too large here is not kept once folded.
+/// - Node keeps a document in its table for good; here one done with (nothing to write
+///   back, no session open, nobody in it for an editing session's idle time) is let go as
+///   another is opened, and opened from its incident's note again the next time.
 /// - A note written elsewhere is put in front of the edits not written back yet, and the
 ///   session's starting point moves to it; Node merges both three ways (`mergeNoteIntoState`,
 ///   `rebaseEditingStartedMarkdown`).
@@ -182,16 +202,40 @@ pub struct ClosedPostmortemSession {
 pub struct PostmortemDocumentEngine {
     store: Arc<dyn IncidentsStore>,
     clock: Arc<dyn DomainClock>,
-    row_locks: SyncMutex<HashMap<String, Arc<AsyncMutex<()>>>>,
-    /// Each document opened, behind its own lock: a call finds its document once and holds
-    /// on to it, so a document it found cannot be missing later in the same call.
-    docs: RwLock<HashMap<String, Arc<SyncMutex<PostmortemDocumentState>>>>,
+    /// Each incident's row lock, while it is held or waited for: every call that reads or
+    /// changes a document holds it first.
+    row_locks: RecordLocks<String>,
+    /// Each document opened and not let go yet, behind its own lock: a call finds its
+    /// document once and holds on to it, so a document it found cannot be missing later in
+    /// the same call.
+    docs: RwLock<HashMap<String, OpenPostmortemDocument>>,
+}
+
+/// A document opened, and when it was last opened.
+struct OpenPostmortemDocument {
+    doc: Arc<SyncMutex<PostmortemDocumentState>>,
+    opened_at: DateTime<Utc>,
+}
+
+impl OpenPostmortemDocument {
+    /// Whether the document is done with at `now`: nothing to write back, no editing session
+    /// open, and nobody opened or edited it for an editing session's idle time.
+    fn is_done_with(&self, now: DateTime<Utc>) -> bool {
+        let doc = self.doc.lock();
+        let last_used = doc
+            .last_edited_at
+            .map_or(self.opened_at, |edited_at| edited_at.max(self.opened_at));
+        !doc.is_write_back_pending
+            && doc.editing_started_at.is_none()
+            && now >= last_used + Duration::milliseconds(POSTMORTEM_EDITING_SESSION_IDLE_MS)
+    }
 }
 
 impl fmt::Debug for PostmortemDocumentEngine {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PostmortemDocumentEngine")
             .field("open_docs", &self.docs.read().len())
+            .field("row_locks", &self.row_locks.len())
             .finish()
     }
 }
@@ -202,23 +246,36 @@ impl PostmortemDocumentEngine {
         Self {
             store,
             clock,
-            row_locks: SyncMutex::new(HashMap::new()),
+            row_locks: RecordLocks::new(),
             docs: RwLock::new(HashMap::new()),
         }
     }
 
-    fn row_lock(&self, incident_id: &str) -> Arc<AsyncMutex<()>> {
-        let mut guard = self.row_locks.lock();
-        Arc::clone(
-            guard
-                .entry(incident_id.to_lowercase())
-                .or_insert_with(|| Arc::new(AsyncMutex::new(()))),
-        )
+    /// Waits for the incident's row lock, held until the guard is dropped.
+    async fn row_lock(&self, incident_id: &str) -> RecordLockGuard<'_, String> {
+        self.row_locks.lock(incident_id.to_lowercase()).await
     }
 
-    /// The incident's document, if it was opened.
+    /// The incident's document, if it was opened and not let go since.
     fn document(&self, incident_id: &str) -> Option<Arc<SyncMutex<PostmortemDocumentState>>> {
-        self.docs.read().get(&incident_id.to_lowercase()).cloned()
+        self.docs
+            .read()
+            .get(&incident_id.to_lowercase())
+            .map(|open| Arc::clone(&open.doc))
+    }
+
+    /// Lets go of the documents done with at `now` (see `is_done_with`), so documents do not
+    /// pile up for as long as the server runs. The next to open one opens it from its
+    /// incident's note again, as the first did; a page that edits one in the meantime is told
+    /// it has not joined it (`NotJoined`), and joins again, as Node's pages do.
+    ///
+    /// A document whose row lock somebody holds or waits for is theirs, and kept. Every call
+    /// that changes a document finds it under its row lock, and finds it in `docs`, which is
+    /// held here: a call that takes the row lock as this runs finds the document gone.
+    fn let_go_of_documents_done_with(&self, now: DateTime<Utc>) {
+        self.docs.write().retain(|incident_id, open| {
+            self.row_locks.is_held(incident_id) || !open.is_done_with(now)
+        });
     }
 
     /// Reads the current snapshot of a document (if opened).
@@ -235,36 +292,21 @@ impl PostmortemDocumentEngine {
         let Some(incident) = self.store.get_incident(incident_id).await? else {
             return Ok(None);
         };
-        let lock = self.row_lock(incident_id);
-        let _guard = lock.lock().await;
+        let _row = self.row_lock(incident_id).await;
+        let now = self.clock.now();
+        self.let_go_of_documents_done_with(now);
 
-        let handle = Arc::clone(
-            self.docs
-                .write()
-                .entry(incident.id.to_lowercase())
-                .or_insert_with(|| {
-                    Arc::new(SyncMutex::new(PostmortemDocumentState {
-                        project_id: incident.project_id.clone(),
-                        incident_id: incident.id.clone(),
-                        state: incident.postmortem_note.as_bytes().to_vec(),
-                        current_markdown: incident.postmortem_note.clone(),
-                        written_markdown: Some(incident.postmortem_note.clone()),
-                        is_write_back_pending: false,
-                        last_edited_at: None,
-                        last_edited_by_user_id: None,
-                        editing_started_at: None,
-                        editing_started_markdown: None,
-                        editing_user_ids: Vec::new(),
-                        mentioned_user_ids: Vec::new(),
-                        mentioned_by_user_ids: BTreeMap::new(),
-                        edit_log: Vec::new(),
-                        pending_edit_count: 0,
-                        pending_edit_bytes: 0,
-                        seen_update_digests: HashSet::new(),
-                        version: 1,
-                    }))
-                }),
-        );
+        let handle = {
+            let mut docs = self.docs.write();
+            let open =
+                docs.entry(incident.id.to_lowercase())
+                    .or_insert_with(|| OpenPostmortemDocument {
+                        doc: Arc::new(SyncMutex::new(Self::document_of_note(&incident))),
+                        opened_at: now,
+                    });
+            open.opened_at = now;
+            Arc::clone(&open.doc)
+        };
         let mut doc = handle.lock();
         let merged_external_note =
             Self::merge_note_written_elsewhere(&mut doc, &incident.postmortem_note);
@@ -280,6 +322,30 @@ impl PostmortemDocumentEngine {
             markdown: doc.current_markdown.clone(),
             merged_external_note,
         }))
+    }
+
+    /// A document opened for the first time: the incident's note, as written back.
+    fn document_of_note(incident: &IncidentRecord) -> PostmortemDocumentState {
+        PostmortemDocumentState {
+            project_id: incident.project_id.clone(),
+            incident_id: incident.id.clone(),
+            state: incident.postmortem_note.as_bytes().to_vec(),
+            current_markdown: incident.postmortem_note.clone(),
+            written_markdown: Some(incident.postmortem_note.clone()),
+            is_write_back_pending: false,
+            last_edited_at: None,
+            last_edited_by_user_id: None,
+            editing_started_at: None,
+            editing_started_markdown: None,
+            editing_user_ids: Vec::new(),
+            mentioned_user_ids: Vec::new(),
+            mentioned_by_user_ids: BTreeMap::new(),
+            edit_log: Vec::new(),
+            pending_edit_count: 0,
+            pending_edit_bytes: 0,
+            seen_update_digests: VecDeque::new(),
+            version: 1,
+        }
     }
 
     /// Merges a note written somewhere else since the document was last written back: the
@@ -311,6 +377,11 @@ impl PostmortemDocumentEngine {
 
     /// Appends one CRDT update to the incident's edit log without rewriting the base state
     /// until compaction (`1000` edits or `2 MiB`) or write-back.
+    ///
+    /// As `applyUpdate` does, refuses an edit over [`MAX_POSTMORTEM_DOCUMENT_UPDATE_BYTES`]
+    /// before anything else ([`POSTMORTEM_EDIT_TOO_LARGE`]), and one that would take the
+    /// document with its log over [`MAX_POSTMORTEM_DOCUMENT_BYTES`]
+    /// ([`POSTMORTEM_DOCUMENT_TOO_LARGE`]), its log folded all the same.
     pub async fn apply_edit(
         &self,
         incident_id: &str,
@@ -325,8 +396,10 @@ impl PostmortemDocumentEngine {
                 is_fold_due: false,
             });
         }
-        let lock = self.row_lock(incident_id);
-        let _guard = lock.lock().await;
+        if update_bytes.len() > MAX_POSTMORTEM_DOCUMENT_UPDATE_BYTES {
+            return Err(DomainError::BadData(POSTMORTEM_EDIT_TOO_LARGE.to_string()));
+        }
+        let _row = self.row_lock(incident_id).await;
         let now = self.clock.now();
 
         // `applyUpdate` keeps edits of a document a page opened, and opens none itself.
@@ -337,12 +410,29 @@ impl PostmortemDocumentEngine {
 
         // Deduplicate identical update payloads.
         let digest = hex::encode(Sha256::digest(&update_bytes));
-        if !doc.seen_update_digests.insert(digest) {
+        if doc.seen_update_digests.contains(&digest) {
             return Ok(KeptPostmortemEdit {
                 is_changed: false,
                 is_fold_due: Self::is_fold_due(doc.pending_edit_count, doc.pending_edit_bytes),
             });
         }
+
+        // `addEdit` keeps the edit only while the document with its log and the edit stays
+        // within the limit; otherwise `applyUpdate` folds the log, which makes room in a Yjs
+        // document, and refuses the edit if there is still none. Folded here, the log's
+        // bytes join the state's, so no room is made: the edit is refused, the fold kept.
+        if doc.state.len() + doc.pending_edit_bytes + update_bytes.len()
+            > MAX_POSTMORTEM_DOCUMENT_BYTES
+        {
+            Self::fold_log_in_place(&mut doc);
+            return Err(DomainError::BadData(
+                POSTMORTEM_DOCUMENT_TOO_LARGE.to_string(),
+            ));
+        }
+        if doc.seen_update_digests.len() == POSTMORTEM_SEEN_UPDATES_KEPT {
+            doc.seen_update_digests.pop_front();
+        }
+        doc.seen_update_digests.push_back(digest);
 
         if doc.editing_started_at.is_none() {
             doc.editing_started_at = Some(now);
@@ -392,8 +482,7 @@ impl PostmortemDocumentEngine {
     /// Deterministically compacts the pending edit log into `state`, clearing the edit log
     /// and incrementing `version`. Returns the number of edits folded.
     pub async fn compact(&self, incident_id: &str) -> Result<usize, DomainError> {
-        let lock = self.row_lock(incident_id);
-        let _guard = lock.lock().await;
+        let _row = self.row_lock(incident_id).await;
 
         // `compact`: a document nobody opened has nothing to fold.
         let Some(handle) = self.document(incident_id) else {
@@ -409,8 +498,7 @@ impl PostmortemDocumentEngine {
         &self,
         incident_id: &str,
     ) -> Result<PostmortemWriteBackResult, DomainError> {
-        let lock = self.row_lock(incident_id);
-        let _guard = lock.lock().await;
+        let _row = self.row_lock(incident_id).await;
 
         // `writeBack`: a document nobody opened has nothing to write back.
         let Some(handle) = self.document(incident_id) else {
@@ -473,8 +561,7 @@ impl PostmortemDocumentEngine {
         // Ensure settled markdown is written back first.
         let _ = self.write_back(incident_id).await?;
 
-        let lock = self.row_lock(incident_id);
-        let _guard = lock.lock().await;
+        let _row = self.row_lock(incident_id).await;
 
         let Some(handle) = self.document(incident_id) else {
             return Ok(None);

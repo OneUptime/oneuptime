@@ -1,0 +1,895 @@
+//! `GET /on-call-duty-policy-schedule/:id/layers` and `POST .../save-layers`, pinned to
+//! Node's `OnCallDutyPolicyScheduleAPI` and `Utils/OnCall/ScheduleLayersSave.ts`: the layers
+//! read as a save that changes nothing, and a save that asks each change its own permission
+//! and adds only the project's members. The refusals are the Node code's own
+//! (`fixtures/golden_save_layers.json`).
+
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode};
+use chrono::{TimeZone, Utc};
+use http_body_util::BodyExt;
+use ou_base_api::{
+    InMemoryAuthResolver, McpDelegationClaims, ProjectAuthState, UserSessionClaims,
+    HEADER_MCP_DELEGATION, HEADER_PROJECT_ID,
+};
+use ou_db_pg::{
+    PermissionScope, PlanType, UserGlobalAccessPermission, UserPermission,
+    UserTenantAccessPermission,
+};
+use ou_domain_incidents::schedule_math::{
+    LayerConfig, RestrictionTimes, RotationInterval, RotationUnit, ScheduleLayersSaveUtil,
+};
+use ou_domain_incidents::state::{
+    schedule_layers_state_of, InMemoryOnCallStore, IncidentsDomainState, OnCallScheduleRecord,
+    OnCallStore, StoredScheduleLayer, StoredScheduleLayerUser, READ_ONLY_CREDENTIAL_MESSAGE,
+};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::Arc;
+use tower::ServiceExt;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+type Answer = Result<(StatusCode, Value), Box<dyn std::error::Error>>;
+
+const PROJ: &str = "11111111-1111-4111-8111-111111111111";
+const OTHER_PROJ: &str = "12121212-1212-4212-8212-121212121212";
+const SCHEDULE: &str = "33333333-3333-4333-8333-333333333333";
+const MISSING: &str = "00000000-0000-4000-8000-000000000000";
+const LAYER_1: &str = "44444444-4444-4444-8444-444444444441";
+const LAYER_2: &str = "44444444-4444-4444-8444-444444444442";
+const ROW_1: &str = "66666666-6666-4666-8666-666666666601";
+const ROW_2: &str = "66666666-6666-4666-8666-666666666602";
+const ROW_3: &str = "66666666-6666-4666-8666-666666666603";
+/// People in the layers, members of the project.
+const ALICE: &str = "a1a1a1a1-a1a1-4a1a-8a1a-a1a1a1a1a1a1";
+const BOB: &str = "b2b2b2b2-b2b2-4b2b-8b2b-b2b2b2b2b2b2";
+const CAROL: &str = "c3c3c3c3-c3c3-4c3c-8c3c-c3c3c3c3c3c3";
+/// A member of the project in no layer.
+const DAVE: &str = "d4d4d4d4-d4d4-4d4d-8d4d-d4d4d4d4d4d4";
+/// Someone who is not a member of the project.
+const STRANGER: &str = "e5e5e5e5-e5e5-4e5e-8e5e-e5e5e5e5e5e5";
+const LABEL: &str = "77777777-7777-4777-8777-777777777777";
+const READ_ONLY_MCP: &str = "read-only-mcp-delegation";
+
+/// What a schedule that is not there is answered with (`${singularName} not found.`).
+const NOT_FOUND: &str = "On-Call Schedule not found.";
+/// `ScheduleLayersSave.CONFLICT_MESSAGE`.
+const CONFLICT: &str = "Someone else changed the layers of this schedule after you opened it, so your changes were not saved. Reload to see their changes, then make yours again.";
+
+/// Who sends a request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Who {
+    Anonymous,
+    /// Project Owner, with no project named.
+    OwnerWithoutProject,
+    Owner,
+    Viewer,
+    /// A member of another project only.
+    Outsider,
+    /// Reads schedules and edits their layers.
+    LayerEditor,
+    /// Reads schedules and deletes their layers.
+    LayerDeleter,
+    /// Reads schedules and adds to their layers.
+    LayerCreator,
+    /// Reads schedules, but not their layers.
+    ScheduleReader,
+    /// An On-Call Member of the schedules they or their teams own.
+    OwnedMember,
+    /// A Project Member whose permission to delete layers is blocked for a label.
+    BlockedMember,
+    MasterAdmin,
+    /// The owner, through an MCP client that may not write.
+    ReadOnlyMcp,
+}
+
+struct World {
+    app: axum::Router,
+    state: Arc<IncidentsDomainState>,
+    store: Arc<InMemoryOnCallStore>,
+    sessions: HashMap<Who, String>,
+}
+
+/// A row of `permission` that reaches every record of the project.
+fn allow(permission: &str) -> UserPermission {
+    UserPermission::allow(permission)
+}
+
+async fn world() -> Result<World, Box<dyn std::error::Error>> {
+    let auth = Arc::new(InMemoryAuthResolver::new("layers-test-secret"));
+    for project in [PROJ, OTHER_PROJ] {
+        auth.add_project(ProjectAuthState {
+            project_id: project.to_string(),
+            is_blocked: false,
+            current_plan: Some(PlanType::Enterprise),
+            is_subscription_unpaid: false,
+            requires_sso: false,
+        });
+    }
+    let owned_member = UserPermission {
+        scope: Some(PermissionScope::Owned),
+        ..allow("OnCallMember")
+    };
+    let roles: Vec<(Who, &str, &str, Vec<UserPermission>)> = vec![
+        (
+            Who::Owner,
+            "f0f0f0f0-f0f0-4f0f-8f0f-f0f0f0f0f001",
+            PROJ,
+            vec![allow("ProjectOwner")],
+        ),
+        (
+            Who::Viewer,
+            "f0f0f0f0-f0f0-4f0f-8f0f-f0f0f0f0f002",
+            PROJ,
+            vec![allow("Viewer")],
+        ),
+        (
+            Who::Outsider,
+            "f0f0f0f0-f0f0-4f0f-8f0f-f0f0f0f0f003",
+            OTHER_PROJ,
+            vec![allow("ProjectOwner")],
+        ),
+        (
+            Who::LayerEditor,
+            "f0f0f0f0-f0f0-4f0f-8f0f-f0f0f0f0f004",
+            PROJ,
+            vec![
+                allow("ReadProjectOnCallDutyPolicySchedule"),
+                allow("EditOnCallDutyPolicyScheduleLayer"),
+            ],
+        ),
+        (
+            Who::LayerDeleter,
+            "f0f0f0f0-f0f0-4f0f-8f0f-f0f0f0f0f005",
+            PROJ,
+            vec![
+                allow("ReadProjectOnCallDutyPolicySchedule"),
+                allow("DeleteOnCallDutyPolicyScheduleLayer"),
+            ],
+        ),
+        (
+            Who::LayerCreator,
+            "f0f0f0f0-f0f0-4f0f-8f0f-f0f0f0f0f006",
+            PROJ,
+            vec![
+                allow("ReadProjectOnCallDutyPolicySchedule"),
+                allow("CreateOnCallDutyPolicyScheduleLayer"),
+            ],
+        ),
+        (
+            Who::ScheduleReader,
+            "f0f0f0f0-f0f0-4f0f-8f0f-f0f0f0f0f007",
+            PROJ,
+            vec![allow("ReadProjectOnCallDutyPolicySchedule")],
+        ),
+        (
+            Who::OwnedMember,
+            "f0f0f0f0-f0f0-4f0f-8f0f-f0f0f0f0f008",
+            PROJ,
+            vec![owned_member],
+        ),
+        (
+            Who::BlockedMember,
+            "f0f0f0f0-f0f0-4f0f-8f0f-f0f0f0f0f009",
+            PROJ,
+            vec![
+                allow("ProjectMember"),
+                UserPermission::block("DeleteOnCallDutyPolicyScheduleLayer").with_labels([LABEL]),
+            ],
+        ),
+    ];
+    let mut sessions = HashMap::new();
+    for (who, user, project, permissions) in roles {
+        auth.set_user_global_permissions(
+            user,
+            UserGlobalAccessPermission {
+                project_ids: vec![project.to_string()],
+                global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
+            },
+        );
+        auth.set_user_tenant_permissions(
+            user,
+            project,
+            UserTenantAccessPermission {
+                permissions,
+                is_sso_sign_in_awaited: false,
+            },
+            Vec::new(),
+        );
+        let jwt = auth.sign_user_jwt(&UserSessionClaims {
+            user_id: user.to_string(),
+            session_id: Some(format!("session-{user}")),
+            is_master_admin: false,
+            exp: None,
+        })?;
+        sessions.insert(who, jwt);
+    }
+    let owner_jwt = sessions.get(&Who::Owner).cloned().ok_or("no owner")?;
+    sessions.insert(Who::OwnerWithoutProject, owner_jwt);
+    let master_admin = auth.sign_user_jwt(&UserSessionClaims {
+        user_id: "f0f0f0f0-f0f0-4f0f-8f0f-f0f0f0f0f010".to_string(),
+        session_id: None,
+        is_master_admin: true,
+        exp: None,
+    })?;
+    sessions.insert(Who::MasterAdmin, master_admin);
+    auth.set_mcp_oauth_enabled(true);
+    auth.add_mcp_token(
+        READ_ONLY_MCP,
+        McpDelegationClaims {
+            grant_id: "grant-1".to_string(),
+            client_id: "client-1".to_string(),
+            client_name: "Client".to_string(),
+            user_id: "f0f0f0f0-f0f0-4f0f-8f0f-f0f0f0f0f001".to_string(),
+            project_id: PROJ.to_string(),
+            can_write: false,
+        },
+    );
+    let (state, _incidents, store, _dispatcher, _transcripts, _clock) =
+        IncidentsDomainState::in_memory(auth, "enc-secret");
+    for member in [ALICE, BOB, CAROL, DAVE] {
+        store.add_project_member(PROJ, member);
+    }
+    store.add_project_member(OTHER_PROJ, STRANGER);
+    store.upsert_schedule(schedule()).await?;
+    let app = ou_domain_incidents::build_router(Arc::clone(&state));
+    Ok(World {
+        app,
+        state,
+        store,
+        sessions,
+    })
+}
+
+/// A layer of the schedule, with its people in turn order.
+fn layer(id: &str, order: i32, people: &[(&str, &str)]) -> StoredScheduleLayer {
+    let start = Utc
+        .with_ymd_and_hms(2026, 6, 1, 0, 0, 0)
+        .single()
+        .unwrap_or_default();
+    StoredScheduleLayer {
+        id: id.to_string(),
+        name: format!("Layer {order}"),
+        order,
+        config: LayerConfig {
+            start_date_time_of_layer: start,
+            hand_off_time: start,
+            rotation: RotationInterval::new(RotationUnit::Day, 1),
+            restriction_times: RestrictionTimes::default(),
+            timezone: Some("UTC".to_string()),
+        },
+        layer_users: (1..)
+            .zip(people)
+            .map(|(turn, (row, user))| StoredScheduleLayerUser {
+                id: row.to_string(),
+                user_id: user.to_string(),
+                order: turn,
+            })
+            .collect(),
+        holiday_calendar_id: None,
+    }
+}
+
+/// The schedule: Alice then Bob in its first layer, Carol in its second.
+fn schedule() -> OnCallScheduleRecord {
+    OnCallScheduleRecord {
+        id: SCHEDULE.to_string(),
+        project_id: PROJ.to_string(),
+        name: "Primary".to_string(),
+        timezone: Some("UTC".to_string()),
+        layers: vec![
+            layer(LAYER_1, 1, &[(ROW_1, ALICE), (ROW_2, BOB)]),
+            layer(LAYER_2, 2, &[(ROW_3, CAROL)]),
+        ],
+        owner_team_ids: Vec::new(),
+        covers_only_active_hours: false,
+        roster_off_hours_until: None,
+    }
+}
+
+/// A person of a save: someone in the layer by their row, or someone added.
+fn person(row: Option<&str>, user: &str) -> Value {
+    match row {
+        Some(row) => json!({ "layerUserId": row, "userId": user }),
+        None => json!({ "userId": user }),
+    }
+}
+
+/// A save of `layers` (each with its people), deleting `deleted`, made to `version`.
+fn save(version: &str, layers: &[(&str, Vec<Value>)], deleted: &[&str]) -> Value {
+    let layers: Vec<Value> = layers
+        .iter()
+        .map(|(id, users)| json!({ "layerId": id, "users": users }))
+        .collect();
+    json!({ "basedOnVersion": version, "layers": layers, "deletedLayerIds": deleted })
+}
+
+/// The people of the schedule's first layer as they are: Alice then Bob.
+fn alice_and_bob() -> Vec<Value> {
+    vec![person(Some(ROW_1), ALICE), person(Some(ROW_2), BOB)]
+}
+
+/// The schedule's second layer as it is: Carol.
+fn carol() -> Vec<Value> {
+    vec![person(Some(ROW_3), CAROL)]
+}
+
+/// What a save did (`resultToJSON`).
+fn result(version: &str, counts: [u64; 5]) -> Value {
+    json!({
+        "version": version,
+        "deletedLayers": counts[0],
+        "movedLayers": counts[1],
+        "addedLayerUsers": counts[2],
+        "removedLayerUsers": counts[3],
+        "movedLayerUsers": counts[4],
+    })
+}
+
+/// A refusal the Node code gave (`fixtures/golden_save_layers.json`).
+fn node_refusal(name: &str) -> Result<String, Box<dyn std::error::Error>> {
+    let golden: Value = serde_json::from_str(include_str!("../fixtures/golden_save_layers.json"))?;
+    Ok(golden["refusals"][name]
+        .as_str()
+        .ok_or_else(|| format!("no {name} refusal in the fixture"))?
+        .to_string())
+}
+
+fn message_of(body: &Value) -> &str {
+    body["message"].as_str().unwrap_or_default()
+}
+
+const SAVE: &str = "/on-call-duty-policy-schedule/33333333-3333-4333-8333-333333333333/save-layers";
+const READ: &str = "/on-call-duty-policy-schedule/33333333-3333-4333-8333-333333333333/layers";
+
+impl World {
+    async fn send(&self, method: Method, uri: &str, who: Who, body: Option<Value>) -> Answer {
+        let mut builder = Request::builder().method(method).uri(uri);
+        match who {
+            Who::Anonymous => {}
+            Who::ReadOnlyMcp => {
+                builder = builder
+                    .header(HEADER_MCP_DELEGATION, READ_ONLY_MCP)
+                    .header(HEADER_PROJECT_ID, PROJ)
+            }
+            Who::OwnerWithoutProject => {
+                let jwt = self.sessions.get(&who).ok_or("no session")?;
+                builder = builder.header("authorization", format!("Bearer {jwt}"));
+            }
+            person => {
+                let jwt = self.sessions.get(&person).ok_or("no session")?;
+                builder = builder
+                    .header("authorization", format!("Bearer {jwt}"))
+                    .header(HEADER_PROJECT_ID, PROJ);
+            }
+        }
+        let request = match body {
+            Some(json_body) => builder
+                .header("content-type", "application/json")
+                .body(Body::from(serde_json::to_vec(&json_body)?))?,
+            None => builder.body(Body::empty())?,
+        };
+        let response = self.app.clone().oneshot(request).await?;
+        let status = response.status();
+        let bytes = response.into_body().collect().await?.to_bytes();
+        let value = if bytes.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&bytes)?
+        };
+        Ok((status, value))
+    }
+
+    async fn get(&self, uri: &str, who: Who) -> Answer {
+        self.send(Method::GET, uri, who, None).await
+    }
+
+    async fn post(&self, uri: &str, who: Who, body: Value) -> Answer {
+        self.send(Method::POST, uri, who, Some(body)).await
+    }
+
+    /// The version the schedule's layers are at.
+    async fn version(&self) -> Result<String, Box<dyn std::error::Error>> {
+        let schedule = self
+            .store
+            .get_schedule(SCHEDULE)
+            .await?
+            .ok_or("no schedule")?;
+        Ok(ScheduleLayersSaveUtil::get_version(
+            &schedule_layers_state_of(&schedule),
+        ))
+    }
+}
+
+#[tokio::test]
+async fn the_layers_are_read_as_a_save_that_changes_nothing() -> TestResult {
+    let w = world().await?;
+    let version = w.version().await?;
+    let (status, body) = w.get(READ, Who::Viewer).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body,
+        save(
+            &version,
+            &[(LAYER_1, alice_and_bob()), (LAYER_2, carol())],
+            &[]
+        )
+    );
+
+    // The schedule, then its layers, as the caller reads them.
+    let (status, body) = w.get(READ, Who::ScheduleReader).await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(message_of(&body), node_refusal("layerRead")?);
+    let (status, body) = w
+        .get(
+            &format!("/on-call-duty-policy-schedule/{MISSING}/layers"),
+            Who::ScheduleReader,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(message_of(&body), NOT_FOUND);
+    let (status, body) = w.get(READ, Who::Outsider).await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(message_of(&body), node_refusal("scheduleRead")?);
+    let (status, body) = w
+        .get(
+            &format!("/on-call-duty-policy-schedule/{MISSING}/layers"),
+            Who::Viewer,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(message_of(&body), NOT_FOUND);
+
+    // Asked of a caller signed in, in a project, about a schedule named by its id.
+    let (status, _) = w.get(READ, Who::Anonymous).await?;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, body) = w.get(READ, Who::OwnerWithoutProject).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        message_of(&body),
+        "Project ID is required. Please pass the project ID in the 'tenantid' header."
+    );
+    let (status, body) = w
+        .get("/on-call-duty-policy-schedule/nope/layers", Who::Viewer)
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        message_of(&body),
+        "Invalid ID format: \"nope\". Expected a valid UUID (e.g., \"550e8400-e29b-41d4-a716-446655440000\")."
+    );
+    // A long one is repeated as `refusedValue` cuts it: 80 UTF-16 units, no half character.
+    let long = format!("{}{}", "x".repeat(79), "%F0%9F%98%80".repeat(3));
+    let (status, body) = w
+        .get(
+            &format!("/on-call-duty-policy-schedule/{long}/layers"),
+            Who::Viewer,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        message_of(&body),
+        format!(
+            "Invalid ID format: \"{}\u{2026}\". Expected a valid UUID (e.g., \"550e8400-e29b-41d4-a716-446655440000\").",
+            "x".repeat(79)
+        )
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_save_that_changes_nothing_asks_no_permission_to_change_the_layers() -> TestResult {
+    let w = world().await?;
+    let version = w.version().await?;
+    let (_, unchanged) = w.get(READ, Who::Viewer).await?;
+    for who in [Who::Viewer, Who::ReadOnlyMcp] {
+        let (status, body) = w.post(SAVE, who, unchanged.clone()).await?;
+        assert_eq!(status, StatusCode::OK, "{who:?}: {body}");
+        assert_eq!(body, result(&version, [0, 0, 0, 0, 0]));
+    }
+    assert_eq!(w.version().await?, version);
+    Ok(())
+}
+
+#[tokio::test]
+async fn layers_moved_and_deleted_take_the_permissions_to_edit_and_delete_layers() -> TestResult {
+    let w = world().await?;
+    // Moved: an edit of each layer's order.
+    let moved = save(
+        &w.version().await?,
+        &[(LAYER_2, carol()), (LAYER_1, alice_and_bob())],
+        &[],
+    );
+    for who in [Who::Viewer, Who::LayerDeleter] {
+        let (status, body) = w.post(SAVE, who, moved.clone()).await?;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{who:?}");
+        assert_eq!(message_of(&body), node_refusal("layerUpdate")?);
+    }
+    let (status, body) = w.post(SAVE, Who::LayerEditor, moved).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let version = w.version().await?;
+    assert_eq!(body, result(&version, [0, 2, 0, 0, 0]));
+    let (_, read) = w.get(READ, Who::Viewer).await?;
+    assert_eq!(
+        read,
+        save(
+            &version,
+            &[(LAYER_2, carol()), (LAYER_1, alice_and_bob())],
+            &[]
+        )
+    );
+
+    // Deleted: a delete of the layer, which moves the one after it up without asking.
+    let deleted = save(&version, &[(LAYER_1, alice_and_bob())], &[LAYER_2]);
+    let (status, body) = w.post(SAVE, Who::LayerEditor, deleted.clone()).await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(message_of(&body), node_refusal("layerDelete")?);
+    let (status, body) = w.post(SAVE, Who::LayerDeleter, deleted).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let version = w.version().await?;
+    assert_eq!(body, result(&version, [1, 0, 0, 0, 0]));
+    let (_, read) = w.get(READ, Who::Viewer).await?;
+    assert_eq!(read, save(&version, &[(LAYER_1, alice_and_bob())], &[]));
+    Ok(())
+}
+
+#[tokio::test]
+async fn people_taken_out_and_moved_take_the_permissions_to_delete_and_edit_them() -> TestResult {
+    let w = world().await?;
+    // Taken out: a delete of their row.
+    let removed = save(
+        &w.version().await?,
+        &[
+            (LAYER_1, vec![person(Some(ROW_2), BOB)]),
+            (LAYER_2, carol()),
+        ],
+        &[],
+    );
+    let (status, body) = w.post(SAVE, Who::LayerEditor, removed.clone()).await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(message_of(&body), node_refusal("layerUserDelete")?);
+    let (status, body) = w.post(SAVE, Who::LayerDeleter, removed).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let version = w.version().await?;
+    // Bob moves up to the first turn with Alice gone: no move of anyone's.
+    assert_eq!(body, result(&version, [0, 0, 0, 1, 0]));
+
+    // Put in another turn order: an edit of each one's order.
+    let w = world().await?;
+    let swapped = save(
+        &w.version().await?,
+        &[
+            (
+                LAYER_1,
+                vec![person(Some(ROW_2), BOB), person(Some(ROW_1), ALICE)],
+            ),
+            (LAYER_2, carol()),
+        ],
+        &[],
+    );
+    let (status, body) = w.post(SAVE, Who::LayerDeleter, swapped.clone()).await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(message_of(&body), node_refusal("layerUserUpdate")?);
+    let (status, body) = w.post(SAVE, Who::LayerEditor, swapped).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let version = w.version().await?;
+    assert_eq!(body, result(&version, [0, 0, 0, 0, 2]));
+    let (_, read) = w.get(READ, Who::Viewer).await?;
+    assert_eq!(
+        read,
+        save(
+            &version,
+            &[
+                (
+                    LAYER_1,
+                    vec![person(Some(ROW_2), BOB), person(Some(ROW_1), ALICE)]
+                ),
+                (LAYER_2, carol()),
+            ],
+            &[]
+        )
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn people_added_take_the_permission_to_add_them_and_are_members_of_the_project() -> TestResult
+{
+    let w = world().await?;
+    let version = w.version().await?;
+    let adding = |user: &str| {
+        save(
+            &version,
+            &[
+                (LAYER_1, alice_and_bob()),
+                (
+                    LAYER_2,
+                    vec![person(Some(ROW_3), CAROL), person(None, user)],
+                ),
+            ],
+            &[],
+        )
+    };
+    let (status, body) = w.post(SAVE, Who::LayerEditor, adding(DAVE)).await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(message_of(&body), node_refusal("layerUserCreate")?);
+
+    // Someone of another project only, or of none, is no one to add.
+    let upper = STRANGER.to_uppercase();
+    for (user, refused) in [
+        (STRANGER, STRANGER),
+        (upper.as_str(), STRANGER),
+        (
+            "aaaaaaaa-0000-4000-8000-000000000003",
+            "aaaaaaaa-0000-4000-8000-000000000003",
+        ),
+    ] {
+        let (status, body) = w.post(SAVE, Who::LayerCreator, adding(user)).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{user}");
+        assert_eq!(
+            message_of(&body),
+            node_refusal("notMember")?.replace("aaaaaaaa-0000-4000-8000-000000000003", refused)
+        );
+    }
+    assert_eq!(w.version().await?, version);
+
+    let (status, body) = w.post(SAVE, Who::LayerCreator, adding(DAVE)).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let version = w.version().await?;
+    assert_eq!(body, result(&version, [0, 0, 1, 0, 0]));
+    let (_, read) = w.get(READ, Who::Viewer).await?;
+    let added = &read["layers"][1]["users"][1];
+    assert_eq!(added["userId"], DAVE);
+    let row = added["layerUserId"].as_str().unwrap_or_default();
+    assert!(uuid::Uuid::parse_str(row).is_ok(), "{read}");
+    assert_ne!(row, ROW_3);
+    assert_eq!(
+        read,
+        save(
+            &version,
+            &[
+                (LAYER_1, alice_and_bob()),
+                (
+                    LAYER_2,
+                    vec![person(Some(ROW_3), CAROL), person(Some(row), DAVE)]
+                ),
+            ],
+            &[]
+        )
+    );
+
+    // Someone added twice to a layer is asked about once; the server's admin is asked
+    // nothing but whether they are a member.
+    let twice = save(
+        &version,
+        &[
+            (
+                LAYER_1,
+                vec![
+                    person(Some(ROW_1), ALICE),
+                    person(Some(ROW_2), BOB),
+                    person(None, CAROL),
+                    person(None, CAROL),
+                ],
+            ),
+            (
+                LAYER_2,
+                vec![person(Some(ROW_3), CAROL), person(Some(row), DAVE)],
+            ),
+        ],
+        &[],
+    );
+    let (status, body) = w.post(SAVE, Who::MasterAdmin, twice).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, result(&w.version().await?, [0, 0, 2, 0, 0]));
+    let (status, body) = w
+        .post(
+            SAVE,
+            Who::MasterAdmin,
+            save(
+                &w.version().await?,
+                &[(LAYER_1, vec![person(None, STRANGER)])],
+                &[LAYER_2],
+            ),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        message_of(&body),
+        node_refusal("notMember")?.replace("aaaaaaaa-0000-4000-8000-000000000003", STRANGER)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_grant_limited_to_some_schedules_reaches_no_layer_here() -> TestResult {
+    let w = world().await?;
+    let version = w.version().await?;
+    // This store keeps no schedule's owners or labels: a grant of the schedules one owns
+    // reaches none of them, as Node's reaches none one does not own.
+    let added = save(
+        &version,
+        &[
+            (LAYER_1, alice_and_bob()),
+            (
+                LAYER_2,
+                vec![person(Some(ROW_3), CAROL), person(None, DAVE)],
+            ),
+        ],
+        &[],
+    );
+    let (status, body) = w.post(SAVE, Who::OwnedMember, added).await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(message_of(&body), node_refusal("ownedCreate")?);
+    for (change, refusal) in [
+        (
+            save(
+                &version,
+                &[(LAYER_2, carol()), (LAYER_1, alice_and_bob())],
+                &[],
+            ),
+            "You do not have permission to change the priority of this schedule's layers.",
+        ),
+        (
+            save(&version, &[(LAYER_1, alice_and_bob())], &[LAYER_2]),
+            "You do not have permission to delete the layers of this schedule.",
+        ),
+        (
+            save(
+                &version,
+                &[
+                    (LAYER_1, vec![person(Some(ROW_1), ALICE)]),
+                    (LAYER_2, carol()),
+                ],
+                &[],
+            ),
+            "You do not have permission to take people out of this schedule's layers.",
+        ),
+        (
+            save(
+                &version,
+                &[
+                    (
+                        LAYER_1,
+                        vec![person(Some(ROW_2), BOB), person(Some(ROW_1), ALICE)],
+                    ),
+                    (LAYER_2, carol()),
+                ],
+                &[],
+            ),
+            "You do not have permission to change the turn order of this schedule's layers.",
+        ),
+    ] {
+        let (status, body) = w.post(SAVE, Who::OwnedMember, change).await?;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refusal}");
+        assert_eq!(message_of(&body), refusal);
+    }
+
+    // A block of a label refuses the layers it could be on, and nothing else.
+    let (status, body) = w
+        .post(
+            SAVE,
+            Who::BlockedMember,
+            save(&version, &[(LAYER_1, alice_and_bob())], &[LAYER_2]),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        message_of(&body),
+        "You do not have permission to delete the layers of this schedule."
+    );
+    let (status, body) = w
+        .post(
+            SAVE,
+            Who::BlockedMember,
+            save(
+                &version,
+                &[(LAYER_2, carol()), (LAYER_1, alice_and_bob())],
+                &[],
+            ),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_save_is_refused_before_anything_is_written() -> TestResult {
+    let w = world().await?;
+    let version = w.version().await?;
+    let moved = save(
+        &version,
+        &[(LAYER_2, carol()), (LAYER_1, alice_and_bob())],
+        &[],
+    );
+
+    // Not a save Node reads.
+    let (status, body) = w.post(SAVE, Who::Owner, json!({})).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        message_of(&body),
+        "Send basedOnVersion: the version of the layers your changes were made to. Read the layers again and send the version they are at."
+    );
+    let (status, body) = w.send(Method::POST, SAVE, Who::Owner, None).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        message_of(&body),
+        "Send basedOnVersion: the version of the layers your changes were made to. Read the layers again and send the version they are at."
+    );
+    // Not a save of these layers.
+    let (status, body) = w
+        .post(
+            SAVE,
+            Who::Owner,
+            save(&version, &[(LAYER_1, alice_and_bob())], &[]),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        message_of(&body),
+        format!("Name every layer of the schedule, in layers or in deletedLayerIds: layer {LAYER_2} is not named.")
+    );
+    // Made to layers that changed since.
+    let stale = save(
+        "1-2-3-stale",
+        &[(LAYER_2, carol()), (LAYER_1, alice_and_bob())],
+        &[],
+    );
+    let (status, body) = w.post(SAVE, Who::Viewer, stale).await?;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(message_of(&body), CONFLICT);
+    // Of no schedule the caller reads.
+    let (status, body) = w
+        .post(
+            &format!("/on-call-duty-policy-schedule/{MISSING}/save-layers"),
+            Who::Owner,
+            moved.clone(),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(message_of(&body), NOT_FOUND);
+    let (status, body) = w.post(SAVE, Who::Outsider, moved.clone()).await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(message_of(&body), node_refusal("scheduleRead")?);
+    let (status, body) = w
+        .post(
+            "/on-call-duty-policy-schedule/nope/save-layers",
+            Who::Owner,
+            moved.clone(),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(message_of(&body).starts_with("Invalid ID format: \"nope\"."));
+    // With a credential that may not write.
+    let (status, body) = w.post(SAVE, Who::ReadOnlyMcp, moved.clone()).await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(message_of(&body), READ_ONLY_CREDENTIAL_MESSAGE);
+    // By nobody, or with no project named.
+    let (status, _) = w.post(SAVE, Who::Anonymous, moved.clone()).await?;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, body) = w
+        .post(SAVE, Who::OwnerWithoutProject, moved.clone())
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        message_of(&body),
+        "Project ID is required. Please pass the project ID in the 'tenantid' header."
+    );
+    // While On-Call is switched off on the server - to anyone signed in.
+    w.state
+        .server_disabled_products
+        .write()
+        .insert("OnCall".to_string());
+    let (status, body) = w.post(SAVE, Who::Owner, moved.clone()).await?;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        message_of(&body),
+        "On-Call is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted."
+    );
+    let (status, _) = w.post(SAVE, Who::Anonymous, moved.clone()).await?;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    // The layers are still read.
+    let (status, _) = w.get(READ, Who::Viewer).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(w.version().await?, version);
+    Ok(())
+}

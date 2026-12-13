@@ -2,6 +2,7 @@
 //! single-row & bulk/retention delete guards, private record privacy filter, and atomic
 //! project numbering (`take_next_number`, `NumberPrefixUtil`).
 
+use crate::record_locks::{RecordLockGuard, RecordLocks};
 use crate::state::{
     holds_any_of, holds_any_permission, is_resolved_among, DomainClock, DomainError, EpisodeKind,
     IncidentsStore, NumberKind, PrivacyScope, StateDefinition, StateTimelineRecordKind,
@@ -9,12 +10,9 @@ use crate::state::{
 };
 use chrono::{DateTime, Utc};
 use ou_db_pg::{InteractionProps, UserType};
-use parking_lot::Mutex as SyncMutex;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
-use tokio::sync::Mutex as AsyncMutex;
 use uuid::Uuid;
 
 // ============================================================================
@@ -565,20 +563,19 @@ pub struct StateTransitionRequest {
     pub side_effects: StateTransitionSideEffects,
 }
 
-type RecordLockMap = HashMap<(StateTimelineRecordKind, String), Arc<AsyncMutex<()>>>;
-
 /// Concurrency-safe state timeline engine enforcing per-record serialization,
 /// forward-only monotonicity, `endsAt` chaining, and safe deletion rules.
 pub struct StateTimelineEngine {
     store: Arc<dyn IncidentsStore>,
     clock: Arc<dyn DomainClock>,
-    locks: SyncMutex<RecordLockMap>,
+    /// Each record's `StateChangeLock`, while it is held or waited for.
+    locks: RecordLocks<(StateTimelineRecordKind, String)>,
 }
 
 impl fmt::Debug for StateTimelineEngine {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("StateTimelineEngine")
-            .field("active_locks", &self.locks.lock().len())
+            .field("active_locks", &self.locks.len())
             .finish()
     }
 }
@@ -589,17 +586,17 @@ impl StateTimelineEngine {
         Self {
             store,
             clock,
-            locks: SyncMutex::new(HashMap::new()),
+            locks: RecordLocks::new(),
         }
     }
 
-    fn record_lock(&self, kind: StateTimelineRecordKind, record_id: &str) -> Arc<AsyncMutex<()>> {
-        let mut guard = self.locks.lock();
-        Arc::clone(
-            guard
-                .entry((kind, record_id.to_lowercase()))
-                .or_insert_with(|| Arc::new(AsyncMutex::new(()))),
-        )
+    /// Waits for the record's `StateChangeLock`, held until the guard is dropped.
+    async fn record_lock(
+        &self,
+        kind: StateTimelineRecordKind,
+        record_id: &str,
+    ) -> RecordLockGuard<'_, (StateTimelineRecordKind, String)> {
+        self.locks.lock((kind, record_id.to_lowercase())).await
     }
 
     /// Atomically allocates and formats the next project number for `kind`.
@@ -684,8 +681,7 @@ impl StateTimelineEngine {
         let is_reopen = req.is_grouping_rule_reopen && props.is_root;
 
         // 2. Acquire per-record StateChangeLock.
-        let lock = self.record_lock(req.record_kind, &req.record_id);
-        let _guard = lock.lock().await;
+        let _guard = self.record_lock(req.record_kind, &req.record_id).await;
 
         let states = self
             .store
@@ -790,8 +786,7 @@ impl StateTimelineEngine {
         record_id: &str,
         row_id: &str,
     ) -> Result<StateRowDeleteEffect, DomainError> {
-        let lock = self.record_lock(record_kind, record_id);
-        let _guard = lock.lock().await;
+        let _guard = self.record_lock(record_kind, record_id).await;
 
         let rows = self
             .store
@@ -888,8 +883,7 @@ impl StateTimelineEngine {
         record_id: &str,
         cutoff: DateTime<Utc>,
     ) -> Result<usize, DomainError> {
-        let lock = self.record_lock(record_kind, record_id);
-        let _guard = lock.lock().await;
+        let _guard = self.record_lock(record_kind, record_id).await;
 
         let rows = self
             .store

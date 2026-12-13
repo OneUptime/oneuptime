@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -255,6 +255,10 @@ pub const AUTHENTICATION_REQUIRED_MESSAGE: &str =
 /// What refusing a read-only credential's write says (`DatabaseCommonInteractionPropsUtil`):
 /// in Node only an MCP client connected with read-only access holds one.
 pub const READ_ONLY_CREDENTIAL_MESSAGE: &str = "This MCP client was connected with read-only access, so it cannot make changes. Connect it again and allow read and write access.";
+
+/// `ScheduleLayersSave.CONFLICT_MESSAGE`: a save of a schedule's layers made to layers that
+/// changed after the caller read them.
+pub const SCHEDULE_LAYERS_CONFLICT_MESSAGE: &str = "Someone else changed the layers of this schedule after you opened it, so your changes were not saved. Reload to see their changes, then make yours again.";
 
 /// What refusing a caller with no rights in the request's project says (`CommonAPI`).
 const NOT_AUTHORIZED_IN_PROJECT_MESSAGE: &str =
@@ -2671,6 +2675,16 @@ pub trait OnCallStore: Send + Sync + fmt::Debug {
         new_layers: Vec<StoredScheduleLayer>,
     ) -> Result<ScheduleLayersState, DomainError>;
 
+    /// The users among `user_ids` who are members of `project_id`, lower-cased
+    /// (`ProjectScopedReferenceValidator.findProjectMemberIds`): a membership in any of its
+    /// teams makes one, an invitation still pending included - the people the dashboard's
+    /// pickers offer.
+    async fn find_project_member_ids(
+        &self,
+        project_id: &str,
+        user_ids: &[String],
+    ) -> Result<HashSet<String>, DomainError>;
+
     /// Lists overrides in `project_id`.
     async fn list_overrides(
         &self,
@@ -2855,12 +2869,23 @@ pub struct InMemoryOnCallStore {
     execution_timelines: RwLock<Vec<crate::escalation::ExecutionLogTimelineRecord>>,
     user_on_call_logs: RwLock<HashMap<String, crate::escalation::UserOnCallLogRecord>>,
     user_on_call_timelines: RwLock<HashMap<String, crate::escalation::UserOnCallLogTimelineRecord>>,
+    /// The members of each project, by project id.
+    project_members: RwLock<HashMap<String, HashSet<String>>>,
 }
 
 impl InMemoryOnCallStore {
     /// Creates an empty in-memory on-call store.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Makes `user_id` a member of `project_id`, as a membership of one of its teams does.
+    pub fn add_project_member(&self, project_id: &str, user_id: &str) {
+        self.project_members
+            .write()
+            .entry(project_id.to_lowercase())
+            .or_default()
+            .insert(user_id.to_lowercase());
     }
 }
 
@@ -3014,11 +3039,25 @@ impl OnCallStore for InMemoryOnCallStore {
             crate::schedule_math::ScheduleLayersSaveUtil::get_version(&current_state);
         if current_version != expected_version {
             return Err(DomainError::Conflict(
-                "Someone else changed these schedule layers after you loaded them. Reload the layers and save your changes again.".to_string(),
+                SCHEDULE_LAYERS_CONFLICT_MESSAGE.to_string(),
             ));
         }
         sched.layers = new_layers;
         Ok(schedule_layers_state_of(sched))
+    }
+
+    async fn find_project_member_ids(
+        &self,
+        project_id: &str,
+        user_ids: &[String],
+    ) -> Result<HashSet<String>, DomainError> {
+        let members = self.project_members.read();
+        let project = members.get(&project_id.to_lowercase());
+        Ok(user_ids
+            .iter()
+            .map(|user_id| user_id.to_lowercase())
+            .filter(|user_id| project.is_some_and(|members| members.contains(user_id)))
+            .collect())
     }
 
     async fn list_overrides(
@@ -3452,10 +3491,19 @@ pub struct IncidentsDomainState {
     pub transcript_provider: Arc<dyn TranscriptProvider>,
     /// Outbound notification & holiday refresh dispatcher.
     pub notification_dispatcher: Arc<dyn NotificationDispatcher>,
-    /// `ENCRYPTION_SECRET` used for private title HMAC grouping keys and link/keypad tokens.
+    /// `ENCRYPTION_SECRET`, which keys private title HMAC grouping keys - and signs page links
+    /// and call keypad tokens when it is the operator's own and no token signing key is set.
     pub encryption_secret: String,
-    /// Optional Twilio webhook auth token for DTMF `call/gather-input` verification.
-    pub twilio_auth_token: Option<String>,
+    /// The key this server signs its own tokens with, as the composing binary passes it
+    /// (`set_token_signing_key`).
+    token_signing_key: OnceLock<String>,
+    /// The Twilio accounts a key press on a page's call may be signed with: the projects'
+    /// Twilio configs and the server's own account (`set_twilio_accounts`).
+    twilio_accounts: RwLock<Arc<dyn crate::twilio::TwilioAccountSource>>,
+    /// Where this server is reached, `HTTP_PROTOCOL` and `HOST` (`set_public_base_url`).
+    public_base_url: RwLock<Option<String>>,
+    /// The Twilio callbacks this server refused, logged at most once a minute for each kind.
+    pub twilio_callback_refusals: crate::twilio::TwilioCallbackRefusalLog,
     /// UTC clock.
     pub clock: Arc<dyn DomainClock>,
     /// State timeline engine (per-record mutex + monotonicity + privacy + numbering).
@@ -3479,8 +3527,9 @@ impl fmt::Debug for IncidentsDomainState {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("IncidentsDomainState")
             .field("clock", &self.clock)
-            .field("has_twilio_auth_token", &self.twilio_auth_token.is_some())
-            .finish()
+            .field("twilio_accounts", &self.twilio_accounts.read())
+            .field("public_base_url", &self.public_base_url.read())
+            .finish_non_exhaustive()
     }
 }
 
@@ -3539,7 +3588,10 @@ impl IncidentsDomainState {
             transcript_provider,
             notification_dispatcher,
             encryption_secret: secret,
-            twilio_auth_token: None,
+            token_signing_key: OnceLock::new(),
+            twilio_accounts: RwLock::new(Arc::new(crate::twilio::InMemoryTwilioAccounts::new())),
+            public_base_url: RwLock::new(None),
+            twilio_callback_refusals: crate::twilio::TwilioCallbackRefusalLog::default(),
             clock,
             timeline_engine,
             grouping_engine,
@@ -3581,13 +3633,53 @@ impl IncidentsDomainState {
         )
     }
 
+    /// Signs and checks this server's own tokens - its page links, its calls' keypad tokens -
+    /// with `key`: the installation's token signing key (Node `TokenSigningKey.get`, ou-auth's
+    /// `TokenSigningKey::active_key`). That is `ENCRYPTION_SECRET` when the operator set one,
+    /// and on an installation still on a shipped placeholder its own key, kept in Postgres
+    /// (`InstanceTokenSigningKey`), so every process signs and checks with the same one. Set
+    /// once, as the server starts and before it serves a route, as Node loads it.
+    pub fn set_token_signing_key(&self, key: impl Into<String>) -> Result<(), DomainError> {
+        self.token_signing_key.set(key.into()).map_err(|_| {
+            DomainError::Conflict(
+                "This server's token signing key is set once, as it starts.".to_string(),
+            )
+        })
+    }
+
     /// The key this server signs and checks its own tokens with (Node `TokenSigningKey.get`):
-    /// `ENCRYPTION_SECRET` when the operator set one, never a value this repository ships. An
-    /// installation still on a shipped placeholder signs with a key of its own kept in Postgres
-    /// (`InstanceTokenSigningKey`), which this crate is not given: there it takes no token.
+    /// the one the composing binary set (`set_token_signing_key`), or until then
+    /// `ENCRYPTION_SECRET` - never a value this repository ships, which anybody could sign a
+    /// token with: with none, no token is taken.
     pub fn token_signing_key(&self) -> Option<&str> {
-        (!ou_crypto::is_encryption_secret_insecure(Some(&self.encryption_secret)))
-            .then_some(self.encryption_secret.as_str())
+        let key = self
+            .token_signing_key
+            .get()
+            .map_or(self.encryption_secret.as_str(), String::as_str);
+        (!ou_crypto::is_encryption_secret_insecure(Some(key))).then_some(key)
+    }
+
+    /// Where the Twilio accounts a request Twilio posted may be signed with are read from:
+    /// the projects' Twilio configs and the server's own account. None until it is set.
+    pub fn set_twilio_accounts(&self, accounts: Arc<dyn crate::twilio::TwilioAccountSource>) {
+        *self.twilio_accounts.write() = accounts;
+    }
+
+    /// The Twilio accounts a request Twilio posted may be signed with.
+    pub fn twilio_accounts(&self) -> Arc<dyn crate::twilio::TwilioAccountSource> {
+        Arc::clone(&self.twilio_accounts.read())
+    }
+
+    /// Where this server is reached - `HTTP_PROTOCOL` and `HOST`, `https://oneuptime.example.com`
+    /// - the address it gives Twilio, which Twilio signs its requests at. "" for none.
+    pub fn set_public_base_url(&self, url: &str) {
+        let url = url.trim().trim_end_matches('/');
+        *self.public_base_url.write() = (!url.is_empty()).then(|| url.to_string());
+    }
+
+    /// Where this server is reached, when it is set.
+    pub fn public_base_url(&self) -> Option<String> {
+        self.public_base_url.read().clone()
     }
 
     /// Refuses what cannot be done while `product` (`"Incidents"`, `"Alerts"`, `"OnCall"`,

@@ -18,20 +18,23 @@ use ou_db_pg::{
 use ou_domain_incidents::escalation::{
     ExecutionLogRecord, OnCallDutyPolicyStatus, TriggeredRecordKind,
 };
-use ou_domain_incidents::schedule_math::UserOverrideRecord;
+use ou_domain_incidents::schedule_math::{ScheduleLayersSaveUtil, UserOverrideRecord};
 use ou_domain_incidents::state::{
     assert_authenticated_project_member, assert_authenticated_project_principal,
     assert_authenticated_user, assert_credential_can_write, assert_credentials_present,
     assert_tenant_scoped, get_openable_project_ids, has_project_access, holds_any_permission,
-    is_resolved_among, json_no_cache, parse_uuid, AffectedResourceEntry, AiActivityLogEntry,
-    CallSummaryStatus, DomainClock, DomainError, EpisodeKind, EscalationRuleRecord,
-    IncidentVideoCallRecord, IncidentsDomainState, IncidentsStore, ManualClock, MonitorSummary,
-    NotificationDispatcher, OnCallPolicyRecord, OnCallScheduleRecord, OnCallStore,
-    PagingLadderStep, PostmortemActionItemRecord, ProjectRecord, ProviderTranscriptResult,
-    RecordingNotificationDispatcher, ReferenceAiDraftProvider, ReferenceTranscriptProvider,
-    StateTimelineRecordKind as Kind, StateTimelineRow, StoredUserOverride, SystemClock, TeamRecord,
-    TranscriptProvider, AUTHENTICATION_REQUIRED_MESSAGE, READ_ONLY_CREDENTIAL_MESSAGE,
+    is_resolved_among, json_no_cache, parse_uuid, schedule_layers_state_of, AffectedResourceEntry,
+    AiActivityLogEntry, CallSummaryStatus, DomainClock, DomainError, EpisodeKind,
+    EscalationRuleRecord, IncidentVideoCallRecord, IncidentsDomainState, IncidentsStore,
+    ManualClock, MonitorSummary, NotificationDispatcher, OnCallPolicyRecord, OnCallScheduleRecord,
+    OnCallStore, PagingLadderStep, PostmortemActionItemRecord, ProjectRecord,
+    ProviderTranscriptResult, RecordingNotificationDispatcher, ReferenceAiDraftProvider,
+    ReferenceTranscriptProvider, StateTimelineRecordKind as Kind, StateTimelineRow,
+    StoredUserOverride, SystemClock, TeamRecord, TranscriptProvider,
+    AUTHENTICATION_REQUIRED_MESSAGE, READ_ONLY_CREDENTIAL_MESSAGE,
+    SCHEDULE_LAYERS_CONFLICT_MESSAGE,
 };
+use ou_domain_incidents::twilio::{InMemoryTwilioAccounts, TwilioAccount};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
@@ -1085,6 +1088,30 @@ async fn policies_and_schedules_are_listed_by_name_then_id() -> TestResult {
     Ok(())
 }
 
+/// Layers saved to a version they are no longer at are refused in Node's words
+/// (`ScheduleLayersSave.CONFLICT_MESSAGE`), as a save another one beat to the lock is.
+#[tokio::test]
+async fn layers_saved_to_a_version_they_left_are_refused_as_node_refuses_them() -> TestResult {
+    let (_, _, oncall, ..) = in_memory();
+    let schedule = schedule("e0000009-0000-4000-8000-000000000009", "Primary");
+    oncall.upsert_schedule(schedule.clone()).await?;
+    let version = ScheduleLayersSaveUtil::get_version(&schedule_layers_state_of(&schedule));
+    assert_eq!(
+        oncall
+            .compare_and_save_schedule_layers(&schedule.id, &format!("{version}-old"), Vec::new())
+            .await
+            .map(|_| ()),
+        Err(DomainError::Conflict(
+            SCHEDULE_LAYERS_CONFLICT_MESSAGE.to_string()
+        ))
+    );
+    assert!(oncall
+        .compare_and_save_schedule_layers(&schedule.id, &version, Vec::new())
+        .await
+        .is_ok());
+    Ok(())
+}
+
 fn execution_log(id: &str, created_at: chrono::DateTime<Utc>) -> ExecutionLogRecord {
     ExecutionLogRecord {
         id: id.to_uppercase(),
@@ -1364,10 +1391,22 @@ fn the_domain_state_debug_names_its_clock_and_no_secret() -> TestResult {
         "a-very-secret-key",
         Arc::new(ManualClock::new(t0)),
     );
+    let accounts = InMemoryTwilioAccounts::new();
+    let account = TwilioAccount {
+        account_sid: concat!("AC", "0123456789abcdef", "0123456789abcdef").to_string(),
+        auth_token: "a-very-secret-auth-token".to_string(),
+    };
+    accounts.add_project_account(PROJ, account.clone());
+    accounts.set_server_account(Some(account));
+    domain.set_twilio_accounts(Arc::new(accounts));
+    domain.set_public_base_url("https://oneuptime.example.com/");
     let debug = format!("{domain:?}");
     assert!(debug.starts_with("IncidentsDomainState { clock: ManualClock"));
-    assert!(debug.ends_with("has_twilio_auth_token: false }"));
+    assert!(debug.contains("Twilio account AC…cdef"));
+    assert!(debug.ends_with("public_base_url: Some(\"https://oneuptime.example.com\"), .. }"));
     assert!(!debug.contains("a-very-secret-key"));
+    assert!(!debug.contains("a-very-secret-auth-token"));
+    assert!(!debug.contains("0123456789abcdef0123456789abcdef"));
     Ok(())
 }
 
