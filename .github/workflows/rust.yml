@@ -123,13 +123,23 @@ jobs:
           docker run -d --name ou-test-valkey -p 127.0.0.1:6379:6379 \
             mirror.gcr.io/valkey/valkey:9.1-alpine
 
-      # postgresql-client: pg_dump, pg_restore and psql, which ou-ops' tests
-      # run oneuptime backup and restore with (OU_TEST_PG_TOOLS).
+      # pg_dump, pg_restore and psql, which ou-ops' tests run oneuptime
+      # backup and restore with (OU_TEST_PG_TOOLS): the ones in the image of
+      # the PostgreSQL above, as backup.sh and restore.sh run them, so they
+      # are its version. The runner's own client is newer (18), and a newer
+      # pg_restore does not restore into an older server: from 17 it sets
+      # transaction_timeout, which PostgreSQL 15 does not know.
       - name: Install native linker and Rust components
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq mold pkg-config libssl-dev postgresql-client
-          echo "OU_TEST_PG_TOOLS=$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1)" >> "$GITHUB_ENV"
+          sudo apt-get install -y -qq mold pkg-config libssl-dev
+          tools="$RUNNER_TEMP/postgres-tools"
+          mkdir -p "$tools"
+          for tool in pg_dump pg_restore psql; do
+            printf '#!/bin/sh\nexec docker run --rm --net=host --user "$(id -u):$(id -g)" -e PGPASSWORD --volume=/tmp:/tmp mirror.gcr.io/library/postgres:15 /usr/bin/%s "$@"\n' "$tool" > "$tools/$tool"
+            chmod +x "$tools/$tool"
+          done
+          echo "OU_TEST_PG_TOOLS=$tools" >> "$GITHUB_ENV"
           rustup toolchain install stable --component llvm-tools-preview
           rustup default stable
 
