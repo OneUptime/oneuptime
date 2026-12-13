@@ -390,8 +390,13 @@ fn a_marketplace_secret_matches_only_itself() {
 // Self-hosted marketplace configuration (SelfHostedMarketplaceConfig.ts)
 // ---------------------------------------------------------------------------
 
-/// A Google service account key as the reporting secret holds it (not a real key).
-const GCP_REPORTING_KEY: &str = r#"{"type":"service_account","client_email":"reporter@acme-prod.iam.gserviceaccount.com","private_key":"-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC-not-a-real-key\n-----END PRIVATE KEY-----\n","token_uri":"https://oauth2.googleapis.com/token"}"#;
+/// A Google service account key as the reporting secret holds it (not a real key). Its PEM
+/// markers are put together here, so no scan of the source takes it for a private key.
+const GCP_REPORTING_KEY: &str = concat!(
+    r#"{"type":"service_account","client_email":"reporter@acme-prod.iam.gserviceaccount.com","private_key":"-----BEGIN "#,
+    r#"PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC-not-a-real-key\n-----END "#,
+    r#"PRIVATE KEY-----\n","token_uri":"https://oauth2.googleapis.com/token"}"#
+);
 
 /// The environment of a GKE deployment, with `overrides` set over it
 /// (an empty value removes the variable).
@@ -732,8 +737,14 @@ fn the_google_reporting_key_must_be_a_service_account_key() -> TestResult {
         "%%%",
         "{not json",
         "{}",
-        r#"{"client_email":"","private_key":"-----BEGIN PRIVATE KEY-----"}"#,
-        r#"{"client_email":7,"private_key":"-----BEGIN PRIVATE KEY-----"}"#,
+        concat!(
+            r#"{"client_email":"","private_key":"-----BEGIN "#,
+            r#"PRIVATE KEY-----"}"#
+        ),
+        concat!(
+            r#"{"client_email":7,"private_key":"-----BEGIN "#,
+            r#"PRIVATE KEY-----"}"#
+        ),
         r#"{"client_email":"reporter@acme-prod.iam.gserviceaccount.com","private_key":"hunter2"}"#,
         r#"{"client_email":"reporter@acme-prod.iam.gserviceaccount.com"}"#,
         &array,

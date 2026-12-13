@@ -283,7 +283,10 @@ async fn cloud_and_self_hosted_marketplaces_vercel_and_claim_before_send() -> Te
         ),
         (
             "ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_REPORTING_KEY",
-            r#"{"client_email":"rk@p.iam.gserviceaccount.com","private_key":"-----BEGIN PRIVATE KEY-----"}"#,
+            concat!(
+                r#"{"client_email":"rk@p.iam.gserviceaccount.com","private_key":"-----BEGIN "#,
+                r#"PRIVATE KEY-----"}"#
+            ),
         ),
         (
             "ENTERPRISE_MARKETPLACE_GOOGLE_CLOUD_ENTITLEMENT_ID",
