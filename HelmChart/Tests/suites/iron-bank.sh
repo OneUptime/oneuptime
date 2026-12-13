@@ -59,6 +59,8 @@ assert_eq "a stock install runs PostgreSQL as its image's default user" "" \
     "$(field_of "${WORK_DIR}/stock.d/StatefulSet@oneuptime-postgresql" runAsUser)"
 assert_eq "a stock install says the App is the Community Edition" "false" \
     "$(env_value_of "${WORK_DIR}/stock.d/Deployment@oneuptime-app" IS_ENTERPRISE_EDITION)"
+assert_present "a stock install's ingress offers post-quantum ML-KEM key exchange" \
+    "$(env_value_of "${WORK_DIR}/stock.d/Deployment@oneuptime-nginx" NGINX_SSL_ECDH_CURVE)" "MLKEM"
 
 # ---------------------------------------------------------------------------
 # 2. With the values, workload by workload.
@@ -132,6 +134,12 @@ assert_present "the ingress is Iron Bank's ingress project" "$(override nginx)" 
 
 assert_eq "the chart says the App is the Enterprise Edition its image is" "true" \
     "$(env_value_of "${WORK_DIR}/iron-bank.d/Deployment@oneuptime-app" IS_ENTERPRISE_EDITION)"
+# Iron Bank's nginx-alpine links an OpenSSL without ML-KEM, which refuses a
+# list with an ML-KEM group in it, and nginx does not start: the ingress
+# offers the classical groups only.
+assert_eq "the ingress offers the key-exchange groups Iron Bank's OpenSSL has" \
+    "X25519:prime256v1:secp384r1:secp521r1" \
+    "$(env_value_of "${WORK_DIR}/iron-bank.d/Deployment@oneuptime-nginx" NGINX_SSL_ECDH_CURVE)"
 
 # ---------------------------------------------------------------------------
 # 3. Each datastore runs as the user its Iron Bank image was built for
