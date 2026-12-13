@@ -510,18 +510,11 @@ replace_config_env() {
     mv -f "$1" "$(config_env_file)" || config_env_not_written "$1"
 }
 
+# Sets KEY ($1) to VALUE ($2) in config.env, as typed. It wrote with sed's
+# s#KEY=.*#KEY=VALUE#, which read the value as sed's: an & in an email
+# became the whole line, and a # or \1 stopped sed (#14014).
 set_config_value() {
-    local key="$1"
-    local value="$2"
-    local draft
-
-    draft=$(config_env_draft) || exit 1
-    if grep -Eq "^${key}=" config.env; then
-        sed "s#^${key}=.*#${key}=${value}#" config.env > "$draft" || config_env_not_written "$draft"
-    else
-        { cat config.env && printf '\n%s=%s\n' "$key" "$value"; } > "$draft" || config_env_not_written "$draft"
-    fi
-    replace_config_env "$draft"
+    set_config_literal "$1" "$2"
 }
 
 set_host() {
@@ -600,8 +593,7 @@ config_env_with_literal() {
     fi
 }
 
-# Sets KEY ($1) to VALUE ($2) in config.env exactly as given, which
-# set_config_value's sed does not do for every character: for a password.
+# Sets KEY ($1) to VALUE ($2) in config.env exactly as given.
 set_config_literal() {
     local draft
 
