@@ -1,36 +1,57 @@
 //! Phase 3.4 (#13718): Session Replay Ingest, Exact Envelope Parser (wire v1 /
 //! schema v1), Config/Validate/Recorder Endpoints, and `ou-blob` Large Chunk
 //! Offload with Transparent Legacy ClickHouse/Inline Base64 Fallback.
+//!
+//! The routes answer as Node's `SessionReplayIngest` does: a chunk's key is
+//! checked before its body is read, the applications' policies are
+//! Node's `RumApplication` rows (`replay_policy`), and the recorder is the
+//! BrowserRecorder build the image carries (`replay_artifacts`).
 
 use crate::auth::{
     authenticate_telemetry_token, read_oneuptime_token, stamp_key_use, thrown_refusal, KeyType,
     TelemetryIngestSurface, TelemetryKeyStore,
 };
+use crate::replay_artifacts::{
+    not_found_no_store, requested_recorder_hash, send_artifact, RecorderArtifacts,
+    DEFAULT_RECORDER_PUBLIC_DIR, IMMUTABLE_RECORDER_CACHE_CONTROL, LOADER_CACHE_CONTROL,
+    RECORDER_CACHE_CONTROL,
+};
+use crate::replay_liveness::{ApplicationLiveness, InMemoryApplicationLiveness};
+use crate::replay_policy::{
+    frustration_signals_config, is_origin_allowed, is_sampled, normalize_frustration_settings,
+    FrustrationSignalsConfig, InMemorySessionReplayPolicySource, SessionReplayGate,
+    SessionReplayGatePolicy, SessionReplayPageRules, SessionReplayPolicyRefusal,
+};
+use crate::replay_valkey::{
+    consume_target, daily_project_byte_key, decode_uri_component, monthly_application_byte_key,
+    read_byte_counter, ReplayValkey,
+};
 use crate::wire::{gunzip_bounded, header_str, write_ch_rows, WireCodecError};
-use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Path, State};
+use axum::body::{Body, Bytes};
+use axum::extract::{Path, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use base64::engine::general_purpose::{STANDARD as BASE64_STD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
-use chrono::Utc;
+use chrono::{DateTime, Datelike, NaiveDate, NaiveTime, Utc};
+use http_body_util::BodyExt;
 use ou_blob::{BlobError, BlobStore};
+use ou_config::{ConfigWarning, EnvSource};
 use ou_db_ch::IngestBuffer;
 use ou_telemetry::auth::{
     extract_ingestion_token, is_mobile_key_pinned_to_app, parse_session_replay_recorder_kind,
-    OriginAllowList, DISABLED_INGESTION_KEY_MESSAGE, EXPIRED_INGESTION_KEY_MESSAGE,
-    HEADER_SESSION_REPLAY_APP_ID, HEADER_SESSION_REPLAY_MOBILE_APP_ID,
-    HEADER_SESSION_REPLAY_RECORDER_KIND, MOBILE_KEY_SESSION_REPLAY_OTHER_APP_MESSAGE,
+    resolve_telemetry_client_origin, OriginAllowList, DISABLED_INGESTION_KEY_MESSAGE,
+    EXPIRED_INGESTION_KEY_MESSAGE, HEADER_SESSION_REPLAY_APP_ID,
+    HEADER_SESSION_REPLAY_MOBILE_APP_ID, HEADER_SESSION_REPLAY_RECORDER_KIND,
+    MOBILE_KEY_SESSION_REPLAY_OTHER_APP_MESSAGE,
 };
-use parking_lot::{Mutex, RwLock};
+use ou_telemetry::ttl_cache::SystemClock;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
 use std::sync::Arc;
-use uuid::Uuid;
 
 /// Supported session replay wire protocol version.
 pub const SESSION_REPLAY_WIRE_VERSION: u32 = 1;
@@ -142,6 +163,9 @@ pub struct SessionReplayChunkEnvelope {
     pub schema_version: u32,
     /// Consent state (`"Granted"`, `"NotRequired"`, `"Unknown"`).
     pub consent_state: String,
+    /// Why the recorder uploads (`"error"`, `"frustration"`, `"manual"`,
+    /// `"performance"`, else `"sampled"`).
+    pub trigger_reason: String,
     /// Payload encoding (`"gzip"` or `"identity"`).
     pub payload_encoding: String,
     /// Exact payload byte length following the `\n`.
@@ -381,6 +405,15 @@ impl SessionReplayEnvelopeParser {
                 Some("NotRequired") => "NotRequired".to_string(),
                 _ => "Unknown".to_string(),
             };
+            // `readTriggerReason`: anything else was sampled.
+            let trigger_reason = obj
+                .get("triggerReason")
+                .and_then(Value::as_str)
+                .filter(|reason| {
+                    matches!(*reason, "error" | "frustration" | "manual" | "performance")
+                })
+                .unwrap_or("sampled")
+                .to_string();
 
             let envelope = SessionReplayChunkEnvelope {
                 v: wire_v as u32,
@@ -417,6 +450,7 @@ impl SessionReplayEnvelopeParser {
                     .and_then(|v| u32::try_from(v).ok())
                     .unwrap_or(1),
                 consent_state,
+                trigger_reason,
                 payload_encoding,
                 payload_bytes: declared_bytes,
                 url: read_trimmed_str(obj.get("url"), 2048),
@@ -617,49 +651,111 @@ impl SessionReplayChunkStorage {
 }
 
 // ============================================================================
-// 3. Session Replay Gate Policy, State & Axum Router
+// 3. Settings, State & Axum Router
 // ============================================================================
 
-/// Per-application session replay recording policy.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionReplayAppPolicy {
-    /// Owning project ID.
-    pub project_id: String,
-    /// Application identifier.
-    pub app_identifier: String,
-    /// Whether replay recording is enabled.
-    pub enabled: bool,
-    /// Monotonic policy epoch returned to recorders.
-    pub config_epoch: u64,
-    /// Sampling rate (`0.0..=1.0`; `0.0` -> unsampled 204 stop).
-    pub sample_rate: f64,
-    /// Whether daily storage budget is exhausted (true -> 204 stop).
-    pub budget_exhausted: bool,
-    /// Whether user consent is required (Unknown -> 204 continue).
-    pub require_consent: bool,
-    /// Allowed browser origins (empty allows all).
-    pub allowed_origins: Vec<String>,
-    /// Per-minute request limit for rate limiting (0 = unlimited).
-    pub max_requests_per_minute: u32,
-    /// Masking mode advertised in `/config`.
-    pub masking_mode: String,
+/// A project's daily replay bytes when the instance sets none
+/// (`DEFAULT_SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY`).
+pub const DEFAULT_SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY: i64 = 1024 * 1024 * 1024;
+/// The header a recorder names its user by (`SESSION_REPLAY_USER_REF_HEADER`).
+pub const SESSION_REPLAY_USER_REF_HEADER: &str = "x-oneuptime-user-ref";
+/// A config a browser may keep (`SESSION_REPLAY_CONFIG_CACHE_CONTROL`).
+pub const SESSION_REPLAY_CONFIG_CACHE_CONTROL: &str = "private, max-age=60";
+/// A config no one keeps (`SESSION_REPLAY_CONFIG_NO_STORE`).
+pub const SESSION_REPLAY_CONFIG_NO_STORE: &str = "no-store";
+/// The config's pause for a spent budget (`SESSION_REPLAY_BUDGET_EXHAUSTED_DISABLED_REASON`).
+const BUDGET_EXHAUSTED_DISABLED_REASON: &str = "budget-exhausted";
+/// JavaScript's largest exact integer: a setting past it is not taken.
+const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
+
+/// The instance's session replay settings, as Node's App reads them
+/// (`FeatureSet/Telemetry/Config.ts`, `DISABLE_TELEMETRY_INGESTION`).
+#[derive(Clone)]
+pub struct SessionReplaySettings {
+    /// `DISABLE_TELEMETRY_INGESTION`: chunks are answered `200 {}` and dropped.
+    pub telemetry_ingestion_disabled: bool,
+    /// `SESSION_REPLAY_INGEST_ENABLED`: whether this instance takes replays.
+    pub ingest_enabled: bool,
+    /// `SESSION_REPLAY_ENABLED_BY_DEFAULT`: whether this instance offers
+    /// replay at all.
+    pub enabled_by_default: bool,
+    /// `SESSION_REPLAY_DEBUG`: whether recorders are told to say what they do.
+    pub debug: bool,
+    /// `SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY`.
+    pub max_bytes_per_project_per_day: i64,
+    /// `ENCRYPTION_SECRET`: what targets' keys are signed with.
+    pub encryption_secret: String,
 }
 
-impl SessionReplayAppPolicy {
-    /// Creates an enabled default replay policy.
-    pub fn enabled(project_id: impl Into<String>, app_identifier: impl Into<String>) -> Self {
+impl std::fmt::Debug for SessionReplaySettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionReplaySettings")
+            .field(
+                "telemetry_ingestion_disabled",
+                &self.telemetry_ingestion_disabled,
+            )
+            .field("ingest_enabled", &self.ingest_enabled)
+            .field("enabled_by_default", &self.enabled_by_default)
+            .field("debug", &self.debug)
+            .field(
+                "max_bytes_per_project_per_day",
+                &self.max_bytes_per_project_per_day,
+            )
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for SessionReplaySettings {
+    /// Node's defaults: ingest on, replay not offered, no debug, 1 GiB a
+    /// project a day, and no secret.
+    fn default() -> Self {
         Self {
-            project_id: project_id.into(),
-            app_identifier: app_identifier.into(),
-            enabled: true,
-            config_epoch: 1,
-            sample_rate: 1.0,
-            budget_exhausted: false,
-            require_consent: false,
-            allowed_origins: Vec::new(),
-            max_requests_per_minute: 0,
-            masking_mode: "Balanced".to_string(),
+            telemetry_ingestion_disabled: false,
+            ingest_enabled: true,
+            enabled_by_default: false,
+            debug: false,
+            max_bytes_per_project_per_day: DEFAULT_SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY,
+            encryption_secret: String::new(),
+        }
+    }
+}
+
+impl SessionReplaySettings {
+    /// The settings `env` gives, with Node's defaults and its warnings for
+    /// values it does not take; targets signed with `encryption_secret`.
+    pub fn from_env(
+        env: &EnvSource,
+        encryption_secret: &str,
+        warnings: &mut Vec<ConfigWarning>,
+    ) -> Self {
+        Self {
+            telemetry_ingestion_disabled: env.parse_switch(
+                "DISABLE_TELEMETRY_INGESTION",
+                false,
+                false,
+                warnings,
+            ),
+            ingest_enabled: env.parse_switch(
+                "SESSION_REPLAY_INGEST_ENABLED",
+                true,
+                false,
+                warnings,
+            ),
+            enabled_by_default: env.parse_switch(
+                "SESSION_REPLAY_ENABLED_BY_DEFAULT",
+                false,
+                false,
+                warnings,
+            ),
+            debug: env.parse_switch("SESSION_REPLAY_DEBUG", false, false, warnings),
+            max_bytes_per_project_per_day: env.parse_int(
+                "SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY",
+                DEFAULT_SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY,
+                Some(1),
+                Some(MAX_SAFE_INTEGER),
+                warnings,
+            ),
+            encryption_secret: encryption_secret.to_string(),
         }
     }
 }
@@ -671,69 +767,88 @@ pub struct SessionReplayState {
     pub key_store: Arc<dyn TelemetryKeyStore>,
     /// Chunk storage (`ou-blob` + ClickHouse metadata buffer).
     pub chunk_storage: SessionReplayChunkStorage,
-    /// Per-application policies keyed by lowercase `appIdentifier`.
-    pub policies: Arc<RwLock<HashMap<String, SessionReplayAppPolicy>>>,
-    /// Per-project/app rate-limit counter windows `(window_start, count)`.
-    rate_windows: Arc<Mutex<HashMap<(String, i64), u32>>>,
-    /// Loader script served at `GET /session-replay/v1/recorder.js`.
-    pub loader_js: String,
-    /// Versioned recorder script served at `/session-replay/latest/recorder.{hash}.js` and `recorder.js`.
-    pub recorder_js: String,
-    /// Content hash for the immutable recorder artifact.
-    pub recorder_hash: String,
+    /// The applications' policies.
+    pub gate: Arc<SessionReplayGate>,
+    /// Where an application seen alive is recorded.
+    pub liveness: Arc<dyn ApplicationLiveness>,
+    /// The shared Valkey: byte counters and targets. None without Valkey.
+    pub valkey: Option<Arc<dyn ReplayValkey>>,
+    /// The recorder build served.
+    pub artifacts: Arc<RecorderArtifacts>,
+    /// The instance's settings.
+    pub settings: Arc<SessionReplaySettings>,
 }
 
 impl SessionReplayState {
-    /// Constructs a `SessionReplayState`.
+    /// The routes' state: keys checked in `key_store`, chunks kept in
+    /// `chunk_storage`, policies read through `gate`, applications seen
+    /// alive written to `liveness`, counters and targets read in `valkey`,
+    /// the recorder in `artifacts`, under `settings`.
+    ///
+    /// `ou-app` builds it from its datastores:
+    /// `SessionReplayGate::new(Arc::new(PgSessionReplayPolicySource::new(pool)),
+    /// valkey, clock)`, `RumApplicationLiveness::new(pool, valkey, clock)`,
+    /// `ValkeyReplay::new(cache.client().clone())`,
+    /// `RecorderArtifacts::new(DEFAULT_RECORDER_PUBLIC_DIR)` and
+    /// `SessionReplaySettings::from_env(env, encryption_secret, warnings)`.
     pub fn new(
         key_store: Arc<dyn TelemetryKeyStore>,
         chunk_storage: SessionReplayChunkStorage,
+        gate: SessionReplayGate,
+        liveness: Arc<dyn ApplicationLiveness>,
+        valkey: Option<Arc<dyn ReplayValkey>>,
+        artifacts: RecorderArtifacts,
+        settings: SessionReplaySettings,
     ) -> Self {
-        let recorder_js =
-            "/* OneUptime Session Replay Recorder v1 */\nwindow.__ouRecorder=true;\n".to_string();
-        let hash = hex::encode(&Sha256::digest(recorder_js.as_bytes())[..8]);
         Self {
             key_store,
             chunk_storage,
-            policies: Arc::new(RwLock::new(HashMap::new())),
-            rate_windows: Arc::new(Mutex::new(HashMap::new())),
-            loader_js: "/* OneUptime Session Replay Loader v1 */\nwindow.__ouLoader=true;\n"
-                .to_string(),
-            recorder_js,
-            recorder_hash: hash,
+            gate: Arc::new(gate),
+            liveness,
+            valkey,
+            artifacts: Arc::new(artifacts),
+            settings: Arc::new(settings),
         }
     }
 
-    /// Registers or updates an application's replay policy.
-    pub fn upsert_policy(&self, policy: SessionReplayAppPolicy) {
-        self.policies
-            .write()
-            .insert(policy.app_identifier.to_ascii_lowercase(), policy);
+    /// The routes over in-memory policies and liveness, with Node's default
+    /// settings, no Valkey, and the recorder where the image puts it; the
+    /// policies and liveness are returned to be filled and read.
+    pub fn in_memory(
+        key_store: Arc<dyn TelemetryKeyStore>,
+        chunk_storage: SessionReplayChunkStorage,
+    ) -> (
+        Self,
+        Arc<InMemorySessionReplayPolicySource>,
+        Arc<InMemoryApplicationLiveness>,
+    ) {
+        let policies = Arc::new(InMemorySessionReplayPolicySource::new());
+        let liveness = Arc::new(InMemoryApplicationLiveness::new());
+        let state = Self::new(
+            key_store,
+            chunk_storage,
+            SessionReplayGate::new(policies.clone(), None, Arc::new(SystemClock)),
+            liveness.clone(),
+            None,
+            RecorderArtifacts::new(DEFAULT_RECORDER_PUBLIC_DIR),
+            SessionReplaySettings::default(),
+        );
+        (state, policies, liveness)
     }
 
-    /// Counts a chunk request against `limit` per wall-clock minute, as
-    /// Node's SessionReplayRateLimiter counts, and answers the seconds to
-    /// wait when it is over: the rest of the minute plus 0-14 s of jitter, so
-    /// refused recorders do not all return on the minute. (Node counts
-    /// chunks per project against SESSION_REPLAY_MAX_CHUNKS_PER_PROJECT_PER_MINUTE
-    /// in Valkey, with daily and monthly byte budgets; this counts requests
-    /// per application against its policy, in this process.)
-    fn consume_rate_limit(&self, key: &str, limit: u32) -> Option<u64> {
-        if limit == 0 {
-            return None;
-        }
-        let now_ms = Utc::now().timestamp_millis();
-        let minute = now_ms.div_euclid(60_000);
-        let mut guard = self.rate_windows.lock();
-        guard.retain(|(_, counted), _| *counted == minute);
-        let count = guard.entry((key.to_string(), minute)).or_insert(0);
-        if *count >= limit {
-            let seconds_into_window = now_ms.rem_euclid(60_000) / 1000;
-            let jitter = u64::from(Uuid::new_v4().as_bytes()[0] % 15);
-            return Some((60 - seconds_into_window).max(1).unsigned_abs() + jitter);
-        }
-        *count += 1;
-        None
+    /// Records the application seen alive, without waiting for the write
+    /// (`markApplicationAlive`).
+    fn mark_application_alive(&self, rum_application_id: &str) {
+        let liveness = self.liveness.clone();
+        let id = rum_application_id.to_string();
+        tokio::spawn(async move {
+            if let Err(err) = liveness.update_last_seen(&id).await {
+                let message = format!(
+                    "Could not refresh RUM application liveness from session replay: {err}"
+                );
+                tracing::warn!("{message}");
+            }
+        });
     }
 }
 
@@ -760,54 +875,259 @@ pub fn router(state: SessionReplayState) -> Router {
             state.key_store,
             stamp_key_use,
         ))
-        .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
 }
 
-fn replay_204(directive: &'static str, config_epoch: u64, reason: &'static str) -> Response {
-    let mut resp = StatusCode::NO_CONTENT.into_response();
-    let headers = resp.headers_mut();
-    headers.insert(
-        "x-oneuptime-replay-directive",
-        HeaderValue::from_static(directive),
-    );
-    headers.insert(
-        "x-oneuptime-replay-config-epoch",
-        HeaderValue::from(config_epoch),
-    );
-    headers.insert(
-        "x-oneuptime-replay-reason",
-        HeaderValue::from_static(reason),
-    );
-    resp
+// ============================================================================
+// 4. The Chunk Route
+// ============================================================================
+
+/// What the chunk gate decided (`SessionReplayGateOutcome`).
+#[derive(Clone, Copy)]
+enum GateOutcome {
+    Accepted,
+    Stop,
+    Refused,
+    OriginRefused,
+    StorageUnavailable,
 }
 
-/// Node's sendChunkDirective for a chunk to send again later: the
-/// "throttle" directive, why, and when, in the body and in Retry-After.
-fn replay_throttle(
-    status: StatusCode,
-    config_epoch: u64,
-    reason: &str,
-    retry_after_seconds: u64,
-) -> Response {
-    let body = json!({
-        "directive": "throttle",
-        "configEpoch": config_epoch,
-        "reason": reason,
-        "retryAfterSeconds": retry_after_seconds,
+/// The chunk gate's decision (`SessionReplayGateDecision`).
+#[derive(Clone)]
+struct GateDecision {
+    outcome: GateOutcome,
+    directive: &'static str,
+    config_epoch: i64,
+    retry_after_seconds: Option<u64>,
+    reason: &'static str,
+    policy: Option<Arc<SessionReplayGatePolicy>>,
+}
+
+impl GateDecision {
+    fn stop(reason: &'static str, policy: Option<Arc<SessionReplayGatePolicy>>) -> Self {
+        Self {
+            outcome: GateOutcome::Stop,
+            directive: "stop",
+            config_epoch: policy.as_ref().map_or(0, |p| p.config_epoch),
+            retry_after_seconds: None,
+            reason,
+            policy,
+        }
+    }
+}
+
+/// The frames a chunk request is judged by (`SessionReplayGateInput`).
+struct GateInput<'a> {
+    project_id: &'a str,
+    app_identifier: &'a str,
+    origin: Option<String>,
+    session_ids: Vec<&'a str>,
+    trigger_reasons: Vec<&'a str>,
+    consent_states: Vec<&'a str>,
+    max_chunk_index: u32,
+    over_cap_chunk_count: usize,
+}
+
+/// Node's `decideChunkRequest`, before its rate and budget limits: whether
+/// this instance and the application take the chunks, from where, and of
+/// which sessions.
+async fn decide_chunk_request(state: &SessionReplayState, input: &GateInput<'_>) -> GateDecision {
+    let settings = &state.settings;
+    if !settings.ingest_enabled {
+        return GateDecision::stop("ingest-disabled", None);
+    }
+    if !settings.enabled_by_default {
+        return GateDecision::stop("instance-not-offering-replay", None);
+    }
+    let resolution = match state
+        .gate
+        .resolve_policy(input.project_id, input.app_identifier)
+        .await
+    {
+        Ok(resolution) => resolution,
+        Err(err) => {
+            tracing::error!("SessionReplayIngestService: policy lookup failed: {err}");
+            return GateDecision {
+                outcome: GateOutcome::StorageUnavailable,
+                directive: "throttle",
+                config_epoch: 0,
+                retry_after_seconds: Some(30),
+                reason: "policy-unavailable",
+                policy: None,
+            };
+        }
+    };
+    let Some(policy) = resolution.policy else {
+        return GateDecision::stop("not-enabled", None);
+    };
+    if !is_origin_allowed(&policy, input.origin.as_deref()) {
+        return GateDecision {
+            outcome: GateOutcome::OriginRefused,
+            ..GateDecision::stop("origin-not-allowed", Some(policy))
+        };
+    }
+    if input.max_chunk_index >= MAX_SESSION_REPLAY_CHUNKS_PER_SESSION {
+        return GateDecision::stop("session-chunk-cap", Some(policy));
+    }
+    if policy.consent_mode == "RequireExplicit" && !input.consent_states.contains(&"Granted") {
+        return GateDecision {
+            outcome: GateOutcome::Refused,
+            directive: "continue",
+            ..GateDecision::stop("consent-required", Some(policy))
+        };
+    }
+    let sample_triggered = input
+        .trigger_reasons
+        .iter()
+        .all(|reason| *reason == "sampled");
+    if !input.session_ids.is_empty()
+        && sample_triggered
+        && policy.sample_percentage < 100.0
+        && !input
+            .session_ids
+            .iter()
+            .any(|session_id| is_sampled(session_id, policy.sample_percentage))
+    {
+        return GateDecision::stop("not-sampled", Some(policy));
+    }
+    if input.over_cap_chunk_count > 0 {
+        return GateDecision {
+            outcome: GateOutcome::Accepted,
+            ..GateDecision::stop("session-chunk-cap", Some(policy))
+        };
+    }
+    GateDecision {
+        outcome: GateOutcome::Accepted,
+        directive: "continue",
+        ..GateDecision::stop("accepted", Some(policy))
+    }
+}
+
+/// A chunk request's answer (`sendChunkDirective`): a 204's in headers,
+/// any other's in a body.
+fn send_chunk_directive(status: StatusCode, decision: &GateDecision) -> Response {
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct ChunkResponse<'a> {
+        directive: &'a str,
+        config_epoch: i64,
+        reason: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        retry_after_seconds: Option<u64>,
+    }
+    let mut response = if status == StatusCode::NO_CONTENT {
+        let mut response = StatusCode::NO_CONTENT.into_response();
+        let headers = response.headers_mut();
+        headers.insert(
+            "x-oneuptime-replay-directive",
+            HeaderValue::from_static(decision.directive),
+        );
+        headers.insert(
+            "x-oneuptime-replay-config-epoch",
+            HeaderValue::from(decision.config_epoch),
+        );
+        headers.insert(
+            "x-oneuptime-replay-reason",
+            HeaderValue::from_static(decision.reason),
+        );
+        response
+    } else {
+        (
+            status,
+            Json(ChunkResponse {
+                directive: decision.directive,
+                config_epoch: decision.config_epoch,
+                reason: decision.reason,
+                retry_after_seconds: decision.retry_after_seconds,
+            }),
+        )
+            .into_response()
+    };
+    if let Some(retry_after) = decision.retry_after_seconds {
+        response
+            .headers_mut()
+            .insert(header::RETRY_AFTER, HeaderValue::from(retry_after));
+    }
+    response
+}
+
+/// A chunk request too big to take (`rejectTooLarge`).
+fn payload_too_large(bytes: u64) -> Response {
+    (
+        StatusCode::PAYLOAD_TOO_LARGE,
+        Json(json!({
+            "error": "payload-too-large",
+            "message": format!(
+                "A session replay chunk request may not exceed {MAX_SESSION_REPLAY_CHUNK_BYTES} bytes. Received at least {bytes}."
+            ),
+        })),
+    )
+        .into_response()
+}
+
+/// The chunk request's body, read only once its key was taken
+/// (`SessionReplayRequestMiddleware.parseBody`): refused by its declared
+/// length, or as soon as more arrives than a request may carry.
+async fn read_replay_body(headers: &HeaderMap, mut body: Body) -> Result<Vec<u8>, Response> {
+    let cap = MAX_SESSION_REPLAY_CHUNK_BYTES as u64;
+    if let Some(declared) = header_str(headers, "content-length").and_then(parse_int_prefix) {
+        if declared > cap {
+            drain_in_background(body);
+            return Err(payload_too_large(declared));
+        }
+    }
+    let mut received: Vec<u8> = Vec::new();
+    while let Some(frame) = body.frame().await {
+        let Ok(frame) = frame else {
+            // A request that broke off goes to Node's error handler; its
+            // client is not there to read the answer.
+            return Err(StatusCode::BAD_REQUEST.into_response());
+        };
+        if let Ok(data) = frame.into_data() {
+            received.extend_from_slice(&data);
+            if received.len() as u64 > cap {
+                drain_in_background(body);
+                return Err(payload_too_large(received.len() as u64));
+            }
+        }
+    }
+    Ok(received)
+}
+
+/// How long the rest of a refused body is read for: as long as Node's
+/// server waits for a request (`requestTimeout`).
+const REFUSED_BODY_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// Reads what is left of a refused body and drops it, as Node's
+/// `req.resume()` does once its 413 is sent: the connection stays usable,
+/// and the recorder reads the 413 rather than a reset it would retry.
+fn drain_in_background(mut body: Body) {
+    tokio::spawn(async move {
+        let drain = async { while let Some(Ok(_)) = body.frame().await {} };
+        let _ = tokio::time::timeout(REFUSED_BODY_DRAIN_TIMEOUT, drain).await;
     });
-    let mut resp = (status, Json(body)).into_response();
-    resp.headers_mut()
-        .insert(header::RETRY_AFTER, HeaderValue::from(retry_after_seconds));
-    resp
+}
+
+/// `parseInt(value, 10)` of a length: its leading digits, when it has any.
+fn parse_int_prefix(value: &str) -> Option<u64> {
+    let trimmed = ou_config::js::trim(value);
+    let digits: String = trimmed
+        .strip_prefix('+')
+        .unwrap_or(trimmed)
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    (!digits.is_empty()).then(|| digits.parse::<u64>().unwrap_or(u64::MAX))
 }
 
 async fn session_replay_chunk(
     State(state): State<SessionReplayState>,
     headers: HeaderMap,
-    body: Bytes,
+    body: Body,
 ) -> Response {
+    if state.settings.telemetry_ingestion_disabled {
+        return (StatusCode::OK, Json(json!({}))).into_response();
+    }
     let token = read_oneuptime_token(&headers);
-    let origin = header_str(&headers, "origin");
     let key_policy = match authenticate_telemetry_token(
         state.key_store.as_ref(),
         &headers,
@@ -819,70 +1139,15 @@ async fn session_replay_chunk(
         Ok(p) => p,
         Err(refusal) => return refusal.into_response(),
     };
-
-    if body.len() > MAX_SESSION_REPLAY_CHUNK_BYTES {
-        return (
-            StatusCode::PAYLOAD_TOO_LARGE,
-            Json(json!({
-                "error": "payload-too-large",
-                "message": format!(
-                    "A session replay chunk request may not exceed {MAX_SESSION_REPLAY_CHUNK_BYTES} bytes. Received at least {}.",
-                    body.len()
-                ),
-            })),
-        )
-            .into_response();
-    }
+    let body = match read_replay_body(&headers, body).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
 
     let (app_id, recorder_kind) = match read_replay_headers(&headers) {
         Ok(read) => read,
         Err((error, message)) => return deterministic_rejection(error, &message),
     };
-
-    let app_policy = state
-        .policies
-        .read()
-        .get(&app_id.to_ascii_lowercase())
-        .cloned()
-        .unwrap_or_else(|| SessionReplayAppPolicy::enabled(&key_policy.project_id, app_id));
-
-    if !app_policy.allowed_origins.is_empty() {
-        if let Some(req_origin) = origin.map(str::trim).filter(|o| !o.is_empty()) {
-            if !app_policy
-                .allowed_origins
-                .iter()
-                .any(|o| o.eq_ignore_ascii_case(req_origin) || o == "*")
-            {
-                return (
-                    StatusCode::FORBIDDEN,
-                    Json(json!({ "directive": "stop", "reason": "origin-refused" })),
-                )
-                    .into_response();
-            }
-        }
-    }
-
-    if let Some(retry_after) = state.consume_rate_limit(
-        &format!("{}:{app_id}", key_policy.project_id),
-        app_policy.max_requests_per_minute,
-    ) {
-        return replay_throttle(
-            StatusCode::TOO_MANY_REQUESTS,
-            app_policy.config_epoch,
-            "rate-limited",
-            retry_after,
-        );
-    }
-
-    if !app_policy.enabled {
-        return replay_204("stop", app_policy.config_epoch, "disabled");
-    }
-    if app_policy.budget_exhausted {
-        return replay_204("stop", app_policy.config_epoch, "budget-exhausted");
-    }
-    if app_policy.sample_rate <= 0.0 {
-        return replay_204("stop", app_policy.config_epoch, "not-sampled");
-    }
 
     let parsed = match SessionReplayEnvelopeParser::parse(&body, app_id) {
         Ok(ok) => ok,
@@ -912,59 +1177,331 @@ async fn session_replay_chunk(
         );
     }
 
-    if app_policy.require_consent
-        && parsed
-            .frames
-            .iter()
-            .any(|f| f.envelope.consent_state == "Unknown")
-    {
-        return replay_204("continue", app_policy.config_epoch, "consent-required");
-    }
-
-    let mut hit_cap = false;
-    let mut stored_count = 0usize;
-    for frame in &parsed.frames {
-        if frame.envelope.chunk_index >= MAX_SESSION_REPLAY_CHUNKS_PER_SESSION {
-            hit_cap = true;
-            continue;
-        }
-        let stored = state
-            .chunk_storage
-            .store_frame(&key_policy.project_id, frame)
-            .await;
-        if stored.is_err() {
-            // Node stages the chunk on a queue and a worker stores it; here it
-            // is stored before answering, and a chunk that could not be is
-            // answered as Node answers one it could not stage.
-            return replay_throttle(
-                StatusCode::SERVICE_UNAVAILABLE,
-                app_policy.config_epoch,
-                "staging-failed",
-                30,
-            );
-        }
-        stored_count += 1;
-    }
-
-    if stored_count == 0 && hit_cap {
-        return replay_204("stop", app_policy.config_epoch, "session-chunk-cap");
-    }
-
-    let (directive, reason) = if hit_cap {
-        ("stop", "session-chunk-cap")
+    // Frames past a session's last chunk are not kept; a request of only
+    // those is judged by them.
+    let (staged, over_cap): (Vec<_>, Vec<_>) = parsed
+        .frames
+        .iter()
+        .partition(|frame| frame.envelope.chunk_index < MAX_SESSION_REPLAY_CHUNKS_PER_SESSION);
+    let gated = if staged.is_empty() {
+        &over_cap
     } else {
-        ("continue", "accepted")
+        &staged
+    };
+    let mut session_ids: Vec<&str> = Vec::new();
+    for frame in gated {
+        if !session_ids.contains(&frame.envelope.session_id.as_str()) {
+            session_ids.push(&frame.envelope.session_id);
+        }
+    }
+    // Node falls back to the Origin header when no origin was resolved;
+    // one is resolved whenever there is an Origin header.
+    let origin = resolve_telemetry_client_origin(
+        &headers,
+        TelemetryIngestSurface::SessionReplay,
+        key_policy.key_type != KeyType::Server,
+    );
+    let decision = decide_chunk_request(
+        &state,
+        &GateInput {
+            project_id: &key_policy.project_id,
+            app_identifier: app_id,
+            origin,
+            session_ids,
+            trigger_reasons: gated
+                .iter()
+                .map(|f| f.envelope.trigger_reason.as_str())
+                .collect(),
+            consent_states: gated
+                .iter()
+                .map(|f| f.envelope.consent_state.as_str())
+                .collect(),
+            max_chunk_index: gated
+                .iter()
+                .map(|f| f.envelope.chunk_index)
+                .max()
+                .unwrap_or(0),
+            over_cap_chunk_count: over_cap.len(),
+        },
+    )
+    .await;
+
+    // An accepted decision always holds its application's policy.
+    let accepted = match (decision.outcome, &decision.policy) {
+        (GateOutcome::Accepted, Some(policy)) => policy.clone(),
+        (GateOutcome::OriginRefused, _) => {
+            return send_chunk_directive(StatusCode::FORBIDDEN, &decision)
+        }
+        (GateOutcome::StorageUnavailable, _) => {
+            return send_chunk_directive(StatusCode::SERVICE_UNAVAILABLE, &decision)
+        }
+        _ => return send_chunk_directive(StatusCode::NO_CONTENT, &decision),
     };
 
-    (
-        StatusCode::ACCEPTED,
-        Json(json!({
-            "directive": directive,
-            "configEpoch": app_policy.config_epoch,
-            "reason": reason,
-        })),
+    for frame in &staged {
+        if state
+            .chunk_storage
+            .store_frame(&key_policy.project_id, frame)
+            .await
+            .is_err()
+        {
+            return send_chunk_directive(
+                StatusCode::SERVICE_UNAVAILABLE,
+                &GateDecision {
+                    outcome: GateOutcome::StorageUnavailable,
+                    directive: "throttle",
+                    retry_after_seconds: Some(30),
+                    reason: "staging-failed",
+                    ..decision.clone()
+                },
+            );
+        }
+    }
+
+    state.mark_application_alive(&accepted.rum_application_id);
+    send_chunk_directive(StatusCode::ACCEPTED, &decision)
+}
+
+// ============================================================================
+// 5. The Config and Validate Routes
+// ============================================================================
+
+/// A number as JavaScript writes it in JSON: a whole one without a point.
+fn js_json_number<S: serde::Serializer>(value: &f64, serializer: S) -> Result<S::Ok, S::Error> {
+    if value.fract() == 0.0 && value.abs() < 9_007_199_254_740_992.0 {
+        serializer.serialize_i64(*value as i64)
+    } else {
+        serializer.serialize_f64(*value)
+    }
+}
+
+/// What product analytics a recorder runs.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProductAnalyticsConfig<'a> {
+    enabled: bool,
+    user_property_keys: &'a [String],
+}
+
+/// The config of a recorder told to record (`SessionReplayConfigResponse`),
+/// its keys in Node's order: its ETag is a digest of these bytes.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EnabledConfig<'a> {
+    enabled: bool,
+    recorder_version: &'a str,
+    masking_mode: &'a str,
+    capture_trigger: &'a str,
+    consent_mode: &'a str,
+    #[serde(serialize_with = "js_json_number")]
+    sample_percentage: f64,
+    mask_selectors: &'a [String],
+    block_selectors: &'a [String],
+    url_allowlist: [&'a str; 0],
+    ignore_error_patterns: &'a [String],
+    trace_propagation_origins: &'a [String],
+    same_origin_trace_propagation: bool,
+    #[serde(serialize_with = "js_json_number")]
+    lcp_budget_ms: f64,
+    #[serde(serialize_with = "js_json_number")]
+    long_task_budget_ms: f64,
+    #[serde(serialize_with = "js_json_number")]
+    slow_request_budget_ms: f64,
+    is_targeted: bool,
+    frustration_signals: &'a FrustrationSignalsConfig,
+    product_analytics: ProductAnalyticsConfig<'a>,
+    page_rules: &'a SessionReplayPageRules,
+    readable_event_property_keys: &'a [String],
+    record_canvas: bool,
+    capture_user_identity: bool,
+    respect_do_not_track: bool,
+    config_epoch: i64,
+    directive: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    debug: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recorder_integrity: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recorder_artifact_hash: Option<&'a str>,
+}
+
+/// The config of a recorder told to stop, and why (`sendDisabledConfig`).
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DisabledConfig<'a> {
+    enabled: bool,
+    recorder_version: &'a str,
+    masking_mode: &'a str,
+    capture_trigger: &'a str,
+    consent_mode: &'a str,
+    sample_percentage: i64,
+    mask_selectors: [&'a str; 0],
+    block_selectors: [&'a str; 0],
+    url_allowlist: [&'a str; 0],
+    ignore_error_patterns: [&'a str; 0],
+    trace_propagation_origins: [&'a str; 0],
+    same_origin_trace_propagation: bool,
+    lcp_budget_ms: i64,
+    long_task_budget_ms: i64,
+    slow_request_budget_ms: i64,
+    is_targeted: bool,
+    frustration_signals: FrustrationSignalsConfig,
+    record_canvas: bool,
+    capture_user_identity: bool,
+    respect_do_not_track: bool,
+    config_epoch: i64,
+    directive: &'a str,
+    disabled_reason: &'a str,
+    debug: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    disabled_detail: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    budget_resets_at: Option<String>,
+}
+
+impl<'a> DisabledConfig<'a> {
+    fn new(recorder_version: &'a str, reason: &'a str, debug: bool) -> Self {
+        Self {
+            enabled: false,
+            recorder_version,
+            masking_mode: "MaskAllText",
+            capture_trigger: "OnErrorOrFrustration",
+            consent_mode: "RequireExplicit",
+            sample_percentage: 0,
+            mask_selectors: [],
+            block_selectors: [],
+            url_allowlist: [],
+            ignore_error_patterns: [],
+            trace_propagation_origins: [],
+            same_origin_trace_propagation: false,
+            lcp_budget_ms: 0,
+            long_task_budget_ms: 0,
+            slow_request_budget_ms: 0,
+            is_targeted: false,
+            frustration_signals: frustration_signals_config(&normalize_frustration_settings(None)),
+            record_canvas: false,
+            capture_user_identity: false,
+            respect_do_not_track: true,
+            config_epoch: 0,
+            directive: "stop",
+            disabled_reason: reason,
+            debug,
+            disabled_detail: None,
+            budget_resets_at: None,
+        }
+    }
+}
+
+/// A spent budget a config is paused for (`SessionReplayBudgetPause`).
+struct BudgetPause {
+    detail: &'static str,
+    resets_at: DateTime<Utc>,
+}
+
+/// Whether the project's day or the application's month has used its
+/// bytes (`resolveBudgetPause`): counters that cannot be read pause nothing.
+async fn resolve_budget_pause(
+    state: &SessionReplayState,
+    project_id: &str,
+    policy: &SessionReplayGatePolicy,
+) -> Option<BudgetPause> {
+    let now = Utc::now();
+    let valkey = state.valkey.as_deref();
+    let daily_limit = state.settings.max_bytes_per_project_per_day;
+    let used_today = read_byte_counter(valkey, &daily_project_byte_key(project_id, now)).await;
+    if used_today.is_some_and(|used| used >= daily_limit) {
+        return Some(BudgetPause {
+            detail: "project-daily-budget-exhausted",
+            resets_at: (now.date_naive() + chrono::Days::new(1))
+                .and_time(NaiveTime::MIN)
+                .and_utc(),
+        });
+    }
+    let monthly_budget = policy.monthly_budget_in_gb.filter(|gb| *gb > 0.0)?;
+    let key = monthly_application_byte_key(project_id, &policy.rum_application_id, now);
+    let used_this_month = read_byte_counter(valkey, &key).await?;
+    let monthly_limit = (monthly_budget * 1024.0 * 1024.0 * 1024.0).floor();
+    if (used_this_month as f64) < monthly_limit {
+        return None;
+    }
+    let next_month = now.year() * 12 + now.month0() as i32 + 1;
+    let resets_at = NaiveDate::from_ymd_opt(
+        next_month.div_euclid(12),
+        next_month.rem_euclid(12) as u32 + 1,
+        1,
     )
-        .into_response()
+    .map_or(now, |first| first.and_time(NaiveTime::MIN).and_utc());
+    Some(BudgetPause {
+        detail: "app-monthly-budget-exhausted",
+        resets_at,
+    })
+}
+
+/// A header's value as Node reads it: its bytes, each a character.
+fn latin1_header(headers: &HeaderMap, name: &str) -> String {
+    headers
+        .get(name)
+        .map(|value| value.as_bytes().iter().map(|&b| char::from(b)).collect())
+        .unwrap_or_default()
+}
+
+/// Whether a target waited for the user the request names
+/// (`resolveIsTargeted`), consuming it.
+async fn resolve_is_targeted(
+    state: &SessionReplayState,
+    headers: &HeaderMap,
+    project_id: &str,
+    app_identifier: &str,
+) -> bool {
+    let raw = latin1_header(headers, SESSION_REPLAY_USER_REF_HEADER);
+    if raw.is_empty() {
+        return false;
+    }
+    let user_ref = decode_uri_component(&raw).unwrap_or(raw);
+    consume_target(
+        state.valkey.as_deref(),
+        &state.settings.encryption_secret,
+        project_id,
+        app_identifier,
+        &user_ref,
+    )
+    .await
+}
+
+/// Whether the request's copy of a config is current (`isETagMatched`).
+fn is_etag_matched(headers: &HeaderMap, etag: &str) -> bool {
+    let value = latin1_header(headers, "if-none-match");
+    let value = ou_config::js::trim(&value);
+    if value.is_empty() {
+        return false;
+    }
+    if value == "*" {
+        return true;
+    }
+    let opaque = |tag: &str| -> String {
+        let trimmed = ou_config::js::trim(tag);
+        match trimmed.strip_prefix("W/") {
+            Some(rest) => ou_config::js::trim(rest).to_string(),
+            None => trimmed.to_string(),
+        }
+    };
+    let wanted = opaque(etag);
+    value.split(',').any(|tag| opaque(tag) == wanted)
+}
+
+/// A JSON answer of the config route: never kept, varied by who asks.
+fn config_response(status: StatusCode, body: impl Serialize) -> Response {
+    let mut response = (status, Json(body)).into_response();
+    let headers = response.headers_mut();
+    headers.insert(
+        header::VARY,
+        HeaderValue::from_static(SESSION_REPLAY_CONFIG_VARY),
+    );
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(SESSION_REPLAY_CONFIG_NO_STORE),
+    );
+    response
 }
 
 async fn session_replay_config(
@@ -983,67 +1520,153 @@ async fn session_replay_config(
         Ok(p) => p,
         Err(refusal) => return refusal.into_response(),
     };
+    let project_id = key_policy.project_id.as_str();
 
-    let (app_id, _) = match read_replay_headers(&headers) {
+    let (app_id, recorder_kind) = match read_replay_headers(&headers) {
         Ok(read) => read,
         Err((error, message)) => {
-            return (
+            return config_response(
                 StatusCode::BAD_REQUEST,
-                Json(json!({ "error": error, "message": message })),
+                json!({ "error": error, "message": message }),
             )
-                .into_response()
         }
     };
 
-    let app_policy = state
-        .policies
-        .read()
-        .get(&app_id.to_ascii_lowercase())
-        .cloned()
-        .unwrap_or_else(|| SessionReplayAppPolicy::enabled(&key_policy.project_id, app_id));
-
-    let config_body = json!({
-        "enabled": app_policy.enabled && !app_policy.budget_exhausted,
-        "configEpoch": app_policy.config_epoch,
-        "sampleRate": app_policy.sample_rate,
-        "maskingMode": app_policy.masking_mode,
-        "requireConsent": app_policy.require_consent,
-        "recorderUrl": format!("/session-replay/latest/recorder.{}.js", state.recorder_hash),
-    });
-
-    let serialized = config_body.to_string();
-    let digest = Sha256::digest(serialized.as_bytes());
-    let etag = format!("W/\"{}\"", URL_SAFE_NO_PAD.encode(digest));
-    // Base64url text in quotes: always a valid header value.
-    let etag_header = HeaderValue::from_str(&etag).ok().map(|v| (header::ETAG, v));
-
-    let if_none_match = header_str(&headers, "if-none-match").unwrap_or("").trim();
-    if !if_none_match.is_empty()
-        && if_none_match
-            .split(',')
-            .map(str::trim)
-            .any(|tag| tag == etag || tag == "*")
-    {
-        let mut resp = StatusCode::NOT_MODIFIED.into_response();
-        resp.headers_mut().extend(etag_header.clone());
-        resp.headers_mut().insert(
-            header::VARY,
-            HeaderValue::from_static(SESSION_REPLAY_CONFIG_VARY),
-        );
-        return resp;
+    let settings = &state.settings;
+    let published = if recorder_kind == "dom" {
+        state.artifacts.recorder_version()
+    } else {
+        None
+    };
+    let recorder_version = published.unwrap_or("");
+    let disabled =
+        |reason: &'static str| DisabledConfig::new(recorder_version, reason, settings.debug);
+    if !settings.ingest_enabled {
+        return config_response(StatusCode::OK, disabled("ingest-disabled"));
+    }
+    if !settings.enabled_by_default {
+        return config_response(StatusCode::OK, disabled("disabled-by-default"));
+    }
+    if recorder_kind == "dom" && published.is_none() {
+        return config_response(StatusCode::OK, disabled("recorder-not-built"));
     }
 
-    let mut resp = (StatusCode::OK, Json(config_body)).into_response();
-    resp.headers_mut().extend(etag_header);
-    resp.headers_mut().insert(
-        header::VARY,
-        HeaderValue::from_static(SESSION_REPLAY_CONFIG_VARY),
-    );
-    resp.headers_mut().insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("private, max-age=60"),
-    );
-    resp
+    let resolution = match state.gate.resolve_policy(project_id, app_id).await {
+        Ok(resolution) => resolution,
+        Err(err) => {
+            tracing::error!("Error resolving the session replay config policy: {err}");
+            return config_response(StatusCode::OK, disabled("policy-unavailable"));
+        }
+    };
+    let Some(policy) = resolution.policy else {
+        let refusal = resolution
+            .refusal
+            .unwrap_or(SessionReplayPolicyRefusal::ApplicationUnknown);
+        return config_response(
+            StatusCode::OK,
+            DisabledConfig {
+                disabled_detail: Some(refusal.as_str()),
+                ..disabled("not-enabled-for-application")
+            },
+        );
+    };
+
+    state.mark_application_alive(&policy.rum_application_id);
+
+    if let Some(pause) = resolve_budget_pause(&state, project_id, &policy).await {
+        return config_response(
+            StatusCode::OK,
+            DisabledConfig {
+                disabled_detail: Some(pause.detail),
+                budget_resets_at: Some(
+                    pause.resets_at.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
+                ),
+                ..disabled(BUDGET_EXHAUSTED_DISABLED_REASON)
+            },
+        );
+    }
+
+    let is_targeted = resolve_is_targeted(&state, &headers, project_id, app_id).await;
+    let is_dom = recorder_kind == "dom";
+    let artifact_hash = if is_dom {
+        state.artifacts.recorder_content_hash()
+    } else {
+        None
+    };
+    let empty: [String; 0] = [];
+    let config = EnabledConfig {
+        enabled: true,
+        recorder_version,
+        masking_mode: policy.masking_mode,
+        capture_trigger: policy.capture_trigger,
+        consent_mode: policy.consent_mode,
+        sample_percentage: policy.sample_percentage,
+        mask_selectors: &policy.mask_selectors,
+        block_selectors: &policy.block_selectors,
+        url_allowlist: [],
+        ignore_error_patterns: &policy.ignore_error_patterns,
+        trace_propagation_origins: &policy.trace_propagation_origins,
+        same_origin_trace_propagation: policy.same_origin_trace_propagation,
+        lcp_budget_ms: policy.lcp_budget_ms,
+        long_task_budget_ms: policy.long_task_budget_ms,
+        slow_request_budget_ms: policy.slow_request_budget_ms,
+        is_targeted,
+        frustration_signals: &policy.frustration_signals,
+        product_analytics: ProductAnalyticsConfig {
+            enabled: policy.is_product_analytics_enabled,
+            user_property_keys: if policy.capture_user_identity {
+                &policy.product_analytics_user_property_keys
+            } else {
+                &empty
+            },
+        },
+        page_rules: &policy.page_rules,
+        readable_event_property_keys: &policy.readable_event_property_keys,
+        record_canvas: policy.record_canvas,
+        capture_user_identity: policy.capture_user_identity,
+        respect_do_not_track: true,
+        config_epoch: policy.config_epoch,
+        directive: "continue",
+        debug: settings.debug.then_some(true),
+        recorder_integrity: if is_dom {
+            state.artifacts.recorder_integrity()
+        } else {
+            None
+        },
+        recorder_artifact_hash: artifact_hash.as_deref(),
+    };
+
+    // `getSessionReplayConfigCacheControl`: only a DOM recorder's config,
+    // the same for every visitor of the application, may be kept a minute.
+    let kept = is_dom
+        && latin1_header(&headers, SESSION_REPLAY_USER_REF_HEADER).is_empty()
+        && !is_targeted
+        && artifact_hash.is_some();
+    let mut response = config_response(StatusCode::OK, &config);
+    if kept {
+        let digest = Sha256::digest(
+            serde_json::to_string(&config)
+                .unwrap_or_default()
+                .as_bytes(),
+        );
+        let etag = format!("W/\"{}\"", URL_SAFE_NO_PAD.encode(digest));
+        let matched = is_etag_matched(&headers, &etag);
+        if matched {
+            response = StatusCode::NOT_MODIFIED.into_response();
+            response.headers_mut().insert(
+                header::VARY,
+                HeaderValue::from_static(SESSION_REPLAY_CONFIG_VARY),
+            );
+        }
+        let headers = response.headers_mut();
+        headers.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static(SESSION_REPLAY_CONFIG_CACHE_CONTROL),
+        );
+        // Base64url text in quotes: always a valid header value.
+        headers.extend(HeaderValue::from_str(&etag).ok().map(|v| (header::ETAG, v)));
+    }
+    response
 }
 
 /// Node's key-validity probe, mirroring `/otlp/v1/validate`: whether the
@@ -1108,29 +1731,48 @@ async fn session_replay_validate(
         }));
     }
 
-    // An application is made on first sight, so only one switched off has
-    // replay off.
-    let enabled = !app_id.is_empty()
-        && state
-            .policies
-            .read()
-            .get(&app_id.to_ascii_lowercase())
-            .is_none_or(|p| p.enabled);
-    let disabled_detail = (!app_id.is_empty() && !enabled).then_some("application-not-enabled");
+    let mut is_enabled = false;
+    let mut disabled_detail: Option<&'static str> = None;
+    if !app_id.is_empty() {
+        match state.gate.resolve_policy(&key.project_id, app_id).await {
+            Ok(resolution) => {
+                is_enabled = resolution.policy.is_some();
+                disabled_detail = resolution.refusal.map(SessionReplayPolicyRefusal::as_str);
+            }
+            Err(err) => {
+                let message =
+                    format!("Error resolving the session replay policy during validation: {err}");
+                tracing::warn!("{message}");
+            }
+        }
+    }
 
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Valid<'a> {
+        token_provided: bool,
+        valid: bool,
+        project_id: &'a str,
+        app_identifier_provided: bool,
+        is_session_replay_enabled: bool,
+        session_replay_disabled_detail: Option<&'a str>,
+        is_ingest_enabled_on_this_instance: bool,
+        key_type: KeyType,
+        message: &'a str,
+    }
     (
         StatusCode::OK,
-        Json(json!({
-            "tokenProvided": true,
-            "valid": true,
-            "projectId": key.project_id,
-            "appIdentifierProvided": !app_id.is_empty(),
-            "isSessionReplayEnabled": enabled,
-            "sessionReplayDisabledDetail": disabled_detail,
-            "isIngestEnabledOnThisInstance": true,
-            "keyType": key.key_type,
-            "message": "Ingestion token is valid.",
-        })),
+        Json(Valid {
+            token_provided: true,
+            valid: true,
+            project_id: &key.project_id,
+            app_identifier_provided: !app_id.is_empty(),
+            is_session_replay_enabled: is_enabled,
+            session_replay_disabled_detail: disabled_detail,
+            is_ingest_enabled_on_this_instance: state.settings.ingest_enabled,
+            key_type: key.key_type,
+            message: "Ingestion token is valid.",
+        }),
     )
         .into_response()
 }
@@ -1138,16 +1780,25 @@ async fn session_replay_validate(
 /// A request the recorder should give up on (Node's
 /// `sendDeterministicRejection`): 400, with a stop and why.
 fn deterministic_rejection(error: &str, message: &str) -> Response {
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Rejection<'a> {
+        error: &'a str,
+        message: &'a str,
+        directive: &'a str,
+        reason: &'a str,
+        config_epoch: i64,
+    }
     (
         StatusCode::BAD_REQUEST,
-        Json(json!({
-            "error": error,
-            "message": message,
-            "directive": "stop",
-            "reason": error,
+        Json(Rejection {
+            error,
+            message,
+            directive: "stop",
+            reason: error,
             // No policy was resolved; 0 is "unknown" to the recorder.
-            "configEpoch": 0,
-        })),
+            config_epoch: 0,
+        }),
     )
         .into_response()
 }
@@ -1191,55 +1842,41 @@ pub(crate) fn read_replay_headers(
     Ok((app_id, recorder_kind))
 }
 
-async fn session_replay_loader_js(State(state): State<SessionReplayState>) -> Response {
-    (
-        StatusCode::OK,
-        [
-            (
-                header::CONTENT_TYPE,
-                "application/javascript; charset=utf-8",
-            ),
-            (header::CACHE_CONTROL, "public, max-age=300"),
-        ],
-        state.loader_js,
-    )
-        .into_response()
+// ============================================================================
+// 6. The Recorder Artifacts
+// ============================================================================
+
+async fn session_replay_loader_js(
+    State(state): State<SessionReplayState>,
+    headers: HeaderMap,
+) -> Response {
+    match state.artifacts.artifact_file_path("loader.js") {
+        Some(path) => send_artifact(&headers, &path, LOADER_CACHE_CONTROL).await,
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 async fn session_replay_latest_asset(
     State(state): State<SessionReplayState>,
     Path(filename): Path<String>,
+    headers: HeaderMap,
 ) -> Response {
-    if filename == "recorder.js" {
-        return (
-            StatusCode::OK,
-            [
-                (
-                    header::CONTENT_TYPE,
-                    "application/javascript; charset=utf-8",
-                ),
-                (header::CACHE_CONTROL, "no-store"),
-            ],
-            state.recorder_js,
+    let (path, cache_control) = if filename == "recorder.js" {
+        (
+            state.artifacts.artifact_file_path("recorder.js"),
+            RECORDER_CACHE_CONTROL,
         )
-            .into_response();
-    }
-
-    let expected_immutable = format!("recorder.{}.js", state.recorder_hash);
-    if filename == expected_immutable {
-        return (
-            StatusCode::OK,
-            [
-                (
-                    header::CONTENT_TYPE,
-                    "application/javascript; charset=utf-8",
-                ),
-                (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
-            ],
-            state.recorder_js,
+    } else if let Some(hash) = requested_recorder_hash(&filename) {
+        (
+            state.artifacts.immutable_recorder_path(hash),
+            IMMUTABLE_RECORDER_CACHE_CONTROL,
         )
-            .into_response();
+    } else {
+        // No route of Node's is named so.
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    match path {
+        Some(path) => send_artifact(&headers, &path, cache_control).await,
+        None => not_found_no_store(),
     }
-
-    StatusCode::NOT_FOUND.into_response()
 }

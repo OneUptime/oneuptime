@@ -18,6 +18,7 @@ use ou_ingest::auth::{
     TelemetryKeyStore, TelemetryState,
 };
 use ou_ingest::pg_key_store::PgTelemetryKeyStore;
+use ou_ingest::replay_policy::{new_application_view, RumApplicationRow};
 use ou_ingest::session_replay::{self, SessionReplayChunkStorage, SessionReplayState};
 use ou_ingest::source_maps::{self, SourceMapState};
 use ou_ingest::wire::hmac_sha256_hex;
@@ -314,13 +315,24 @@ async fn ingest(backend: Backend) -> Result<Option<Ingest>, Box<dyn std::error::
     old.expired = true;
     keys.add(old).await?;
 
-    let replay = SessionReplayState::new(
+    // The project records replays of its web app.
+    let (replay, policies, _) = SessionReplayState::in_memory(
         store.clone(),
         SessionReplayChunkStorage::new(
             BlobStore::from_config(&BlobBackendConfig::Memory)?,
             Arc::new(MemoryIngestBuffer::new()),
             false,
         ),
+    );
+    policies.put_project(PROJECT, true);
+    policies.put_application(
+        PROJECT,
+        "web",
+        RumApplicationRow {
+            id: id_of(9),
+            updated_at_ms: Some(1),
+            view: new_application_view(),
+        },
     );
     let maps = SourceMapState::new(store, BlobStore::from_config(&BlobBackendConfig::Memory)?);
     let app = axum::Router::new()

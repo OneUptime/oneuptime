@@ -983,7 +983,7 @@ async fn server_monitor_and_incoming_request_ingest_with_all_5_handshakes_and_sa
     // 5. Combined router smoke test: proves ZERO Axum route conflicts across all 6 modules!
     let (tel_state, tel_store, tel_buf, _, _) = TelemetryState::in_memory();
     let blob = BlobStore::from_config(&BlobBackendConfig::Memory)?;
-    let replay_state = SessionReplayState::new(
+    let (replay_state, ..) = SessionReplayState::in_memory(
         tel_store.clone(),
         SessionReplayChunkStorage::new(blob.clone(), tel_buf, false),
     );

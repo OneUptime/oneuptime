@@ -1,0 +1,2904 @@
+{
+ "numbers": [
+  {
+   "text": "",
+   "number": 0
+  },
+  {
+   "text": "  ",
+   "number": 0
+  },
+  {
+   "text": "12",
+   "number": 12
+  },
+  {
+   "text": " 12 ",
+   "number": 12
+  },
+  {
+   "text": "-12.5",
+   "number": -12.5
+  },
+  {
+   "text": "+3",
+   "number": 3
+  },
+  {
+   "text": "1e3",
+   "number": 1000
+  },
+  {
+   "text": "1E-2",
+   "number": 0.01
+  },
+  {
+   "text": ".5",
+   "number": 0.5
+  },
+  {
+   "text": "5.",
+   "number": 5
+  },
+  {
+   "text": "0x1F",
+   "number": 31
+  },
+  {
+   "text": "0X1f",
+   "number": 31
+  },
+  {
+   "text": "0o17",
+   "number": 15
+  },
+  {
+   "text": "0b101",
+   "number": 5
+  },
+  {
+   "text": "0x",
+   "number": "NaN"
+  },
+  {
+   "text": "0xg",
+   "number": "NaN"
+  },
+  {
+   "text": "-0x10",
+   "number": "NaN"
+  },
+  {
+   "text": "Infinity",
+   "number": "Infinity"
+  },
+  {
+   "text": "-Infinity",
+   "number": "-Infinity"
+  },
+  {
+   "text": "+Infinity",
+   "number": "Infinity"
+  },
+  {
+   "text": "--Infinity",
+   "number": "NaN"
+  },
+  {
+   "text": "+-1",
+   "number": "NaN"
+  },
+  {
+   "text": "infinity",
+   "number": "NaN"
+  },
+  {
+   "text": "inf",
+   "number": "NaN"
+  },
+  {
+   "text": "NaN",
+   "number": "NaN"
+  },
+  {
+   "text": "abc",
+   "number": "NaN"
+  },
+  {
+   "text": "12abc",
+   "number": "NaN"
+  },
+  {
+   "text": "1_000",
+   "number": "NaN"
+  },
+  {
+   "text": " 12 ",
+   "number": 12
+  },
+  {
+   "text": "\n7\t",
+   "number": 7
+  },
+  {
+   "text": "1e400",
+   "number": "Infinity"
+  }
+ ],
+ "counters": [
+  {
+   "text": null,
+   "counter": 0
+  },
+  {
+   "text": "",
+   "counter": 0
+  },
+  {
+   "text": "0",
+   "counter": 0
+  },
+  {
+   "text": "12",
+   "counter": 12
+  },
+  {
+   "text": " 12",
+   "counter": 12
+  },
+  {
+   "text": "+12",
+   "counter": 12
+  },
+  {
+   "text": "-12",
+   "counter": -12
+  },
+  {
+   "text": "12.9",
+   "counter": 12
+  },
+  {
+   "text": "12abc",
+   "counter": 12
+  },
+  {
+   "text": "abc",
+   "counter": 0
+  },
+  {
+   "text": " 12",
+   "counter": 12
+  },
+  {
+   "text": "\n12",
+   "counter": 12
+  },
+  {
+   "text": "1e3",
+   "counter": 1
+  },
+  {
+   "text": "0x10",
+   "counter": 0
+  },
+  {
+   "text": "--1",
+   "counter": 0
+  },
+  {
+   "text": "-",
+   "counter": 0
+  }
+ ],
+ "frustration": [
+  {
+   "input": null,
+   "config": {
+    "rageClick": {
+     "isEnabled": true,
+     "clickCount": 3,
+     "windowMs": 1000,
+     "radiusPx": 30,
+     "ignoreSelectors": []
+    },
+    "deadClick": {
+     "isEnabled": true,
+     "timeoutMs": 3000,
+     "ignoreSelectors": []
+    },
+    "errorClick": {
+     "isEnabled": true,
+     "windowMs": 1000
+    },
+    "refreshRage": {
+     "isEnabled": true,
+     "reloadCount": 3,
+     "windowSeconds": 60
+    },
+    "customSignals": []
+   }
+  },
+  {
+   "input": [],
+   "config": {
+    "rageClick": {
+     "isEnabled": true,
+     "clickCount": 3,
+     "windowMs": 1000,
+     "radiusPx": 30,
+     "ignoreSelectors": []
+    },
+    "deadClick": {
+     "isEnabled": true,
+     "timeoutMs": 3000,
+     "ignoreSelectors": []
+    },
+    "errorClick": {
+     "isEnabled": true,
+     "windowMs": 1000
+    },
+    "refreshRage": {
+     "isEnabled": true,
+     "reloadCount": 3,
+     "windowSeconds": 60
+    },
+    "customSignals": []
+   }
+  },
+  {
+   "input": "on",
+   "config": {
+    "rageClick": {
+     "isEnabled": true,
+     "clickCount": 3,
+     "windowMs": 1000,
+     "radiusPx": 30,
+     "ignoreSelectors": []
+    },
+    "deadClick": {
+     "isEnabled": true,
+     "timeoutMs": 3000,
+     "ignoreSelectors": []
+    },
+    "errorClick": {
+     "isEnabled": true,
+     "windowMs": 1000
+    },
+    "refreshRage": {
+     "isEnabled": true,
+     "reloadCount": 3,
+     "windowSeconds": 60
+    },
+    "customSignals": []
+   }
+  },
+  {
+   "input": {},
+   "config": {
+    "rageClick": {
+     "isEnabled": true,
+     "clickCount": 3,
+     "windowMs": 1000,
+     "radiusPx": 30,
+     "ignoreSelectors": []
+    },
+    "deadClick": {
+     "isEnabled": true,
+     "timeoutMs": 3000,
+     "ignoreSelectors": []
+    },
+    "errorClick": {
+     "isEnabled": true,
+     "windowMs": 1000
+    },
+    "refreshRage": {
+     "isEnabled": true,
+     "reloadCount": 3,
+     "windowSeconds": 60
+    },
+    "customSignals": []
+   }
+  },
+  {
+   "input": {
+    "rageClick": {
+     "isEnabled": false,
+     "clickCount": 5,
+     "windowMs": 2000,
+     "radiusPx": 50,
+     "ignoreSelectors": [
+      " .a ",
+      ".a",
+      "",
+      7,
+      "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"
+     ]
+    },
+    "deadClick": {
+     "isEnabled": "false",
+     "timeoutMs": 600.5,
+     "ignoreSelectors": "nope"
+    },
+    "errorClick": {
+     "isEnabled": true,
+     "windowMs": 99
+    },
+    "refreshRage": {
+     "reloadCount": 2.5,
+     "windowSeconds": 601
+    }
+   },
+   "config": {
+    "rageClick": {
+     "isEnabled": false,
+     "clickCount": 5,
+     "windowMs": 2000,
+     "radiusPx": 50,
+     "ignoreSelectors": [
+      ".a",
+      "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+     ]
+    },
+    "deadClick": {
+     "isEnabled": true,
+     "timeoutMs": 601,
+     "ignoreSelectors": []
+    },
+    "errorClick": {
+     "isEnabled": true,
+     "windowMs": 100
+    },
+    "refreshRage": {
+     "isEnabled": true,
+     "reloadCount": 3,
+     "windowSeconds": 600
+    },
+    "customSignals": []
+   }
+  },
+  {
+   "input": {
+    "rageClick": {
+     "clickCount": "5",
+     "windowMs": -1,
+     "radiusPx": 1000000000
+    },
+    "deadClick": {
+     "timeoutMs": 3.5
+    },
+    "errorClick": [],
+    "refreshRage": {
+     "reloadCount": 1.5,
+     "windowSeconds": 9.5
+    }
+   },
+   "config": {
+    "rageClick": {
+     "isEnabled": true,
+     "clickCount": 3,
+     "windowMs": 300,
+     "radiusPx": 200,
+     "ignoreSelectors": []
+    },
+    "deadClick": {
+     "isEnabled": true,
+     "timeoutMs": 500,
+     "ignoreSelectors": []
+    },
+    "errorClick": {
+     "isEnabled": true,
+     "windowMs": 1000
+    },
+    "refreshRage": {
+     "isEnabled": true,
+     "reloadCount": 2,
+     "windowSeconds": 10
+    },
+    "customSignals": []
+   }
+  },
+  {
+   "input": {
+    "rageClick": {
+     "ignoreSelectors": [
+      ".s0",
+      ".s1",
+      ".s2",
+      ".s3",
+      ".s4",
+      ".s5",
+      ".s6",
+      ".s7",
+      ".s8",
+      ".s9",
+      ".s10",
+      ".s11",
+      ".s12",
+      ".s13",
+      ".s14",
+      ".s15",
+      ".s16",
+      ".s17",
+      ".s18",
+      ".s19",
+      ".s20",
+      ".s21",
+      ".s22",
+      ".s23",
+      ".s24"
+     ]
+    }
+   },
+   "config": {
+    "rageClick": {
+     "isEnabled": true,
+     "clickCount": 3,
+     "windowMs": 1000,
+     "radiusPx": 30,
+     "ignoreSelectors": [
+      ".s0",
+      ".s1",
+      ".s2",
+      ".s3",
+      ".s4",
+      ".s5",
+      ".s6",
+      ".s7",
+      ".s8",
+      ".s9",
+      ".s10",
+      ".s11",
+      ".s12",
+      ".s13",
+      ".s14",
+      ".s15",
+      ".s16",
+      ".s17",
+      ".s18",
+      ".s19"
+     ]
+    },
+    "deadClick": {
+     "isEnabled": true,
+     "timeoutMs": 3000,
+     "ignoreSelectors": []
+    },
+    "errorClick": {
+     "isEnabled": true,
+     "windowMs": 1000
+    },
+    "refreshRage": {
+     "isEnabled": true,
+     "reloadCount": 3,
+     "windowSeconds": 60
+    },
+    "customSignals": []
+   }
+  },
+  {
+   "input": {
+    "customSignals": [
+     {
+      "id": "s1",
+      "name": "Signal",
+      "trigger": "click",
+      "match": "#buy",
+      "isFrustration": true,
+      "isEnabled": true
+     },
+     {
+      "id": "s1",
+      "name": "signal",
+      "trigger": "click",
+      "match": "#other",
+      "isFrustration": true,
+      "isEnabled": true
+     },
+     {
+      "id": "s1",
+      "name": " Tapped ",
+      "trigger": "tap",
+      "match": "checkout-*",
+      "isFrustration": true,
+      "isEnabled": true
+     },
+     {
+      "id": "s1",
+      "name": "Bad tap",
+      "trigger": "tap",
+      "match": "*checkout",
+      "isFrustration": true,
+      "isEnabled": true
+     },
+     {
+      "id": "s1",
+      "name": "Mid tap",
+      "trigger": "tap",
+      "match": "check*out",
+      "isFrustration": true,
+      "isEnabled": true
+     },
+     {
+      "id": "s1",
+      "name": "Page",
+      "trigger": "page",
+      "match": "/pricing/*",
+      "isFrustration": true,
+      "isEnabled": true
+     },
+     {
+      "id": "s1",
+      "name": "Star page",
+      "trigger": "page",
+      "match": "*/pricing",
+      "isFrustration": true,
+      "isEnabled": true
+     },
+     {
+      "id": "s1",
+      "name": "Unanchored",
+      "trigger": "page",
+      "match": "pricing",
+      "isFrustration": true,
+      "isEnabled": true
+     },
+     {
+      "id": "s1",
+      "name": "Event",
+      "trigger": "event",
+      "match": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "isFrustration": true,
+      "isEnabled": true
+     },
+     {
+      "id": "s1",
+      "name": "Long event",
+      "trigger": "event",
+      "match": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "isFrustration": true,
+      "isEnabled": true
+     },
+     {
+      "id": "s1",
+      "name": "Long click",
+      "trigger": "click",
+      "match": "ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "isFrustration": true,
+      "isEnabled": true
+     },
+     {
+      "id": "s1",
+      "name": "Error",
+      "trigger": "error",
+      "match": "TypeError",
+      "isFrustration": true,
+      "isEnabled": true
+     },
+     {
+      "id": "s1",
+      "name": "Other",
+      "trigger": "hover",
+      "match": "#buy",
+      "isFrustration": true,
+      "isEnabled": true
+     },
+     {
+      "id": "s1",
+      "name": "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+      "trigger": "click",
+      "match": "#buy",
+      "isFrustration": true,
+      "isEnabled": true
+     },
+     {
+      "id": "s1",
+      "name": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+      "trigger": "click",
+      "match": "#buy",
+      "isFrustration": true,
+      "isEnabled": true
+     },
+     {
+      "id": "s1",
+      "name": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+      "trigger": "click",
+      "match": "#buy",
+      "isFrustration": true,
+      "isEnabled": true
+     },
+     {
+      "id": "s1",
+      "name": "",
+      "trigger": "click",
+      "match": "#x",
+      "isFrustration": true,
+      "isEnabled": true
+     },
+     {
+      "id": "s1",
+      "name": "No match",
+      "trigger": "click",
+      "match": "  ",
+      "isFrustration": true,
+      "isEnabled": true
+     },
+     {
+      "id": "s1",
+      "name": "Off",
+      "trigger": "click",
+      "match": "#buy",
+      "isFrustration": true,
+      "isEnabled": false
+     },
+     {
+      "id": "iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii",
+      "name": "Calm",
+      "trigger": "click",
+      "match": "#buy",
+      "isFrustration": false,
+      "isEnabled": true
+     },
+     {
+      "id": 7,
+      "name": "Numbered id",
+      "trigger": "click",
+      "match": "#buy",
+      "isFrustration": true,
+      "isEnabled": true
+     },
+     "not a signal"
+    ]
+   },
+   "config": {
+    "rageClick": {
+     "isEnabled": true,
+     "clickCount": 3,
+     "windowMs": 1000,
+     "radiusPx": 30,
+     "ignoreSelectors": []
+    },
+    "deadClick": {
+     "isEnabled": true,
+     "timeoutMs": 3000,
+     "ignoreSelectors": []
+    },
+    "errorClick": {
+     "isEnabled": true,
+     "windowMs": 1000
+    },
+    "refreshRage": {
+     "isEnabled": true,
+     "reloadCount": 3,
+     "windowSeconds": 60
+    },
+    "customSignals": [
+     {
+      "name": "Signal",
+      "trigger": "click",
+      "match": "#buy",
+      "isFrustration": true
+     },
+     {
+      "name": "Tapped",
+      "trigger": "tap",
+      "match": "checkout-*",
+      "isFrustration": true
+     },
+     {
+      "name": "Page",
+      "trigger": "page",
+      "match": "/pricing/*",
+      "isFrustration": true
+     },
+     {
+      "name": "Star page",
+      "trigger": "page",
+      "match": "*/pricing",
+      "isFrustration": true
+     },
+     {
+      "name": "Event",
+      "trigger": "event",
+      "match": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "isFrustration": true
+     },
+     {
+      "name": "Error",
+      "trigger": "error",
+      "match": "TypeError",
+      "isFrustration": true
+     },
+     {
+      "name": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+      "trigger": "click",
+      "match": "#buy",
+      "isFrustration": true
+     },
+     {
+      "name": "Calm",
+      "trigger": "click",
+      "match": "#buy",
+      "isFrustration": false
+     },
+     {
+      "name": "Numbered id",
+      "trigger": "click",
+      "match": "#buy",
+      "isFrustration": true
+     }
+    ]
+   }
+  },
+  {
+   "input": {
+    "customSignals": [
+     {
+      "id": "s1",
+      "name": "S0",
+      "trigger": "click",
+      "match": "#buy",
+      "isFrustration": true,
+      "isEnabled": true
+     },
+     {
+      "id": "s1",
+      "name": "S1",
+      "trigger": "click",
+      "match": "#buy",
+      "isFrustration": true,
+      "isEnabled": true
+     },
+     {
+      "id": "s1",
+      "name": "S2",
+      "trigger": "click",
+      "match": "#buy",
+      "isFrustration": true,
+      "isEnabled": true
+     },
+     {
+      "id": "s1",
+      "name": "S3",
+      "trigger": "click",
+      "match": "#buy",
+      "isFrustration": true,
+      "isEnabled": true
+     },
+     {
+      "id": "s1",
+      "name": "S4",
+      "trigger": "click",
+      "match": "#buy",
+      "isFrustration": true,
+      "isEnabled": true
+     },
+     {
+      "id": "s1",
+      "name": "S5",
+      "trigger": "click",
+      "match": "#buy",
+      "isFrustration": true,
+      "isEnabled": true
+     },
+     {
+      "id": "s1",
+      "name": "S6",
+      "trigger": "click",
+      "match": "#buy",
+      "isFrustration": true,
+      "isEnabled": true
+     },
+     {
+      "id": "s1",
+      "name": "S7",
+      "trigger": "click",
+      "match": "#buy",
+      "isFrustration": true,
+      "isEnabled": true
+     },
+     {
+      "id": "s1",
+      "name": "S8",
+      "trigger": "click",
+      "match": "#buy",
+      "isFrustration": true,
+      "isEnabled": true
+     },
+     {
+      "id": "s1",
+      "name": "S9",
+      "trigger": "click",
+      "match": "#buy",
+      "isFrustration": true,
+      "isEnabled": true
+     },
+     {
+      "id": "s1",
+      "name": "S10",
+      "trigger": "click",
+      "match": "#buy",
+      "isFrustration": true,
+      "isEnabled": true
+     },
+     {
+      "id": "s1",
+      "name": "S11",
+      "trigger": "click",
+      "match": "#buy",
+      "isFrustration": true,
+      "isEnabled": true
+     },
+     {
+      "id": "s1",
+      "name": "S12",
+      "trigger": "click",
+      "match": "#buy",
+      "isFrustration": true,
+      "isEnabled": true
+     },
+     {
+      "id": "s1",
+      "name": "S13",
+      "trigger": "click",
+      "match": "#buy",
+      "isFrustration": true,
+      "isEnabled": true
+     },
+     {
+      "id": "s1",
+      "name": "S14",
+      "trigger": "click",
+      "match": "#buy",
+      "isFrustration": true,
+      "isEnabled": true
+     },
+     {
+      "id": "s1",
+      "name": "S15",
+      "trigger": "click",
+      "match": "#buy",
+      "isFrustration": true,
+      "isEnabled": true
+     },
+     {
+      "id": "s1",
+      "name": "S16",
+      "trigger": "click",
+      "match": "#buy",
+      "isFrustration": true,
+      "isEnabled": true
+     },
+     {
+      "id": "s1",
+      "name": "S17",
+      "trigger": "click",
+      "match": "#buy",
+      "isFrustration": true,
+      "isEnabled": true
+     },
+     {
+      "id": "s1",
+      "name": "S18",
+      "trigger": "click",
+      "match": "#buy",
+      "isFrustration": true,
+      "isEnabled": true
+     },
+     {
+      "id": "s1",
+      "name": "S19",
+      "trigger": "click",
+      "match": "#buy",
+      "isFrustration": true,
+      "isEnabled": true
+     },
+     {
+      "id": "s1",
+      "name": "S20",
+      "trigger": "click",
+      "match": "#buy",
+      "isFrustration": true,
+      "isEnabled": true
+     },
+     {
+      "id": "s1",
+      "name": "S21",
+      "trigger": "click",
+      "match": "#buy",
+      "isFrustration": true,
+      "isEnabled": true
+     },
+     {
+      "id": "s1",
+      "name": "S22",
+      "trigger": "click",
+      "match": "#buy",
+      "isFrustration": true,
+      "isEnabled": true
+     },
+     {
+      "id": "s1",
+      "name": "S23",
+      "trigger": "click",
+      "match": "#buy",
+      "isFrustration": true,
+      "isEnabled": true
+     },
+     {
+      "id": "s1",
+      "name": "S24",
+      "trigger": "click",
+      "match": "#buy",
+      "isFrustration": true,
+      "isEnabled": true
+     }
+    ]
+   },
+   "config": {
+    "rageClick": {
+     "isEnabled": true,
+     "clickCount": 3,
+     "windowMs": 1000,
+     "radiusPx": 30,
+     "ignoreSelectors": []
+    },
+    "deadClick": {
+     "isEnabled": true,
+     "timeoutMs": 3000,
+     "ignoreSelectors": []
+    },
+    "errorClick": {
+     "isEnabled": true,
+     "windowMs": 1000
+    },
+    "refreshRage": {
+     "isEnabled": true,
+     "reloadCount": 3,
+     "windowSeconds": 60
+    },
+    "customSignals": [
+     {
+      "name": "S0",
+      "trigger": "click",
+      "match": "#buy",
+      "isFrustration": true
+     },
+     {
+      "name": "S1",
+      "trigger": "click",
+      "match": "#buy",
+      "isFrustration": true
+     },
+     {
+      "name": "S2",
+      "trigger": "click",
+      "match": "#buy",
+      "isFrustration": true
+     },
+     {
+      "name": "S3",
+      "trigger": "click",
+      "match": "#buy",
+      "isFrustration": true
+     },
+     {
+      "name": "S4",
+      "trigger": "click",
+      "match": "#buy",
+      "isFrustration": true
+     },
+     {
+      "name": "S5",
+      "trigger": "click",
+      "match": "#buy",
+      "isFrustration": true
+     },
+     {
+      "name": "S6",
+      "trigger": "click",
+      "match": "#buy",
+      "isFrustration": true
+     },
+     {
+      "name": "S7",
+      "trigger": "click",
+      "match": "#buy",
+      "isFrustration": true
+     },
+     {
+      "name": "S8",
+      "trigger": "click",
+      "match": "#buy",
+      "isFrustration": true
+     },
+     {
+      "name": "S9",
+      "trigger": "click",
+      "match": "#buy",
+      "isFrustration": true
+     },
+     {
+      "name": "S10",
+      "trigger": "click",
+      "match": "#buy",
+      "isFrustration": true
+     },
+     {
+      "name": "S11",
+      "trigger": "click",
+      "match": "#buy",
+      "isFrustration": true
+     },
+     {
+      "name": "S12",
+      "trigger": "click",
+      "match": "#buy",
+      "isFrustration": true
+     },
+     {
+      "name": "S13",
+      "trigger": "click",
+      "match": "#buy",
+      "isFrustration": true
+     },
+     {
+      "name": "S14",
+      "trigger": "click",
+      "match": "#buy",
+      "isFrustration": true
+     },
+     {
+      "name": "S15",
+      "trigger": "click",
+      "match": "#buy",
+      "isFrustration": true
+     },
+     {
+      "name": "S16",
+      "trigger": "click",
+      "match": "#buy",
+      "isFrustration": true
+     },
+     {
+      "name": "S17",
+      "trigger": "click",
+      "match": "#buy",
+      "isFrustration": true
+     },
+     {
+      "name": "S18",
+      "trigger": "click",
+      "match": "#buy",
+      "isFrustration": true
+     },
+     {
+      "name": "S19",
+      "trigger": "click",
+      "match": "#buy",
+      "isFrustration": true
+     }
+    ]
+   }
+  }
+ ],
+ "defaultFrustration": {
+  "rageClick": {
+   "isEnabled": true,
+   "clickCount": 3,
+   "windowMs": 1000,
+   "radiusPx": 30,
+   "ignoreSelectors": []
+  },
+  "deadClick": {
+   "isEnabled": true,
+   "timeoutMs": 3000,
+   "ignoreSelectors": []
+  },
+  "errorClick": {
+   "isEnabled": true,
+   "windowMs": 1000
+  },
+  "refreshRage": {
+   "isEnabled": true,
+   "reloadCount": 3,
+   "windowSeconds": 60
+  },
+  "customSignals": []
+ },
+ "pageRules": [
+  {
+   "recordOnly": "<missing>",
+   "neverRecord": "<missing>",
+   "rules": {
+    "recordOnly": [],
+    "neverRecord": []
+   }
+  },
+  {
+   "recordOnly": null,
+   "neverRecord": [
+    "/x"
+   ],
+   "rules": {
+    "recordOnly": [],
+    "neverRecord": [
+     "/x"
+    ]
+   }
+  },
+  {
+   "recordOnly": [
+    " /a ",
+    "/a",
+    "",
+    "/b"
+   ],
+   "neverRecord": [
+    "*"
+   ],
+   "rules": {
+    "recordOnly": [
+     "/a",
+     "/b"
+    ],
+    "neverRecord": [
+     "*"
+    ]
+   }
+  },
+  {
+   "recordOnly": "nope",
+   "neverRecord": [],
+   "rules": {
+    "recordOnly": [],
+    "neverRecord": [
+     "*"
+    ]
+   }
+  },
+  {
+   "recordOnly": [],
+   "neverRecord": [
+    1
+   ],
+   "rules": {
+    "recordOnly": [],
+    "neverRecord": [
+     "*"
+    ]
+   }
+  },
+  {
+   "recordOnly": [],
+   "neverRecord": {},
+   "rules": {
+    "recordOnly": [],
+    "neverRecord": [
+     "*"
+    ]
+   }
+  }
+ ],
+ "propertyKeys": [
+  {
+   "input": null,
+   "keys": []
+  },
+  {
+   "input": "plan",
+   "keys": []
+  },
+  {
+   "input": [
+    " plan ",
+    "Plan",
+    "PLAN",
+    "tier",
+    "__proto__",
+    "",
+    5,
+    "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk"
+   ],
+   "keys": [
+    "plan",
+    "tier",
+    "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk"
+   ]
+  },
+  {
+   "input": [
+    "key0",
+    "key1",
+    "key2",
+    "key3",
+    "key4",
+    "key5",
+    "key6",
+    "key7",
+    "key8",
+    "key9",
+    "key10",
+    "key11",
+    "key12",
+    "key13",
+    "key14",
+    "key15",
+    "key16",
+    "key17",
+    "key18",
+    "key19",
+    "key20",
+    "key21",
+    "key22",
+    "key23",
+    "key24"
+   ],
+   "keys": [
+    "key0",
+    "key1",
+    "key2",
+    "key3",
+    "key4",
+    "key5",
+    "key6",
+    "key7",
+    "key8",
+    "key9",
+    "key10",
+    "key11",
+    "key12",
+    "key13",
+    "key14",
+    "key15",
+    "key16",
+    "key17",
+    "key18",
+    "key19"
+   ]
+  }
+ ],
+ "maskingModes": [
+  {
+   "input": "MaskSensitiveInputsOnly",
+   "mode": "MaskSensitiveInputsOnly"
+  },
+  {
+   "input": "MaskInputsOnly",
+   "mode": "MaskInputsOnly"
+  },
+  {
+   "input": "MaskAllText",
+   "mode": "MaskAllText"
+  },
+  {
+   "input": "maskalltext",
+   "mode": "MaskAllText"
+  },
+  {
+   "input": null,
+   "mode": "MaskAllText"
+  },
+  {
+   "input": 5,
+   "mode": "MaskAllText"
+  }
+ ],
+ "retention": [
+  {
+   "input": 0,
+   "days": 7
+  },
+  {
+   "input": -1,
+   "days": 7
+  },
+  {
+   "input": 0.5,
+   "days": 1
+  },
+  {
+   "input": 1,
+   "days": 1
+  },
+  {
+   "input": 2,
+   "days": 7
+  },
+  {
+   "input": 6.9,
+   "days": 7
+  },
+  {
+   "input": 7,
+   "days": 7
+  },
+  {
+   "input": 8,
+   "days": 14
+  },
+  {
+   "input": 14,
+   "days": 14
+  },
+  {
+   "input": 15,
+   "days": 30
+  },
+  {
+   "input": 30,
+   "days": 30
+  },
+  {
+   "input": 31,
+   "days": 90
+  },
+  {
+   "input": 90,
+   "days": 90
+  },
+  {
+   "input": 91,
+   "days": 90
+  },
+  {
+   "input": 1000,
+   "days": 90
+  }
+ ],
+ "sampling": [
+  {
+   "sessionId": "s",
+   "percentage": -5,
+   "bucket": 9362,
+   "sampled": false
+  },
+  {
+   "sessionId": "s",
+   "percentage": 0,
+   "bucket": 9362,
+   "sampled": false
+  },
+  {
+   "sessionId": "s",
+   "percentage": 0.01,
+   "bucket": 9362,
+   "sampled": false
+  },
+  {
+   "sessionId": "s",
+   "percentage": 1,
+   "bucket": 9362,
+   "sampled": false
+  },
+  {
+   "sessionId": "s",
+   "percentage": 33.33,
+   "bucket": 9362,
+   "sampled": false
+  },
+  {
+   "sessionId": "s",
+   "percentage": 50,
+   "bucket": 9362,
+   "sampled": false
+  },
+  {
+   "sessionId": "s",
+   "percentage": 99.99,
+   "bucket": 9362,
+   "sampled": true
+  },
+  {
+   "sessionId": "s",
+   "percentage": 100,
+   "bucket": 9362,
+   "sampled": true
+  },
+  {
+   "sessionId": "s",
+   "percentage": 150,
+   "bucket": 9362,
+   "sampled": true
+  },
+  {
+   "sessionId": "session-1",
+   "percentage": -5,
+   "bucket": 7597,
+   "sampled": false
+  },
+  {
+   "sessionId": "session-1",
+   "percentage": 0,
+   "bucket": 7597,
+   "sampled": false
+  },
+  {
+   "sessionId": "session-1",
+   "percentage": 0.01,
+   "bucket": 7597,
+   "sampled": false
+  },
+  {
+   "sessionId": "session-1",
+   "percentage": 1,
+   "bucket": 7597,
+   "sampled": false
+  },
+  {
+   "sessionId": "session-1",
+   "percentage": 33.33,
+   "bucket": 7597,
+   "sampled": false
+  },
+  {
+   "sessionId": "session-1",
+   "percentage": 50,
+   "bucket": 7597,
+   "sampled": false
+  },
+  {
+   "sessionId": "session-1",
+   "percentage": 99.99,
+   "bucket": 7597,
+   "sampled": true
+  },
+  {
+   "sessionId": "session-1",
+   "percentage": 100,
+   "bucket": 7597,
+   "sampled": true
+  },
+  {
+   "sessionId": "session-1",
+   "percentage": 150,
+   "bucket": 7597,
+   "sampled": true
+  },
+  {
+   "sessionId": "0b3f8c2e-6d5a-4f1e-9a7b-2c4d6e8f0a1b",
+   "percentage": -5,
+   "bucket": 4167,
+   "sampled": false
+  },
+  {
+   "sessionId": "0b3f8c2e-6d5a-4f1e-9a7b-2c4d6e8f0a1b",
+   "percentage": 0,
+   "bucket": 4167,
+   "sampled": false
+  },
+  {
+   "sessionId": "0b3f8c2e-6d5a-4f1e-9a7b-2c4d6e8f0a1b",
+   "percentage": 0.01,
+   "bucket": 4167,
+   "sampled": false
+  },
+  {
+   "sessionId": "0b3f8c2e-6d5a-4f1e-9a7b-2c4d6e8f0a1b",
+   "percentage": 1,
+   "bucket": 4167,
+   "sampled": false
+  },
+  {
+   "sessionId": "0b3f8c2e-6d5a-4f1e-9a7b-2c4d6e8f0a1b",
+   "percentage": 33.33,
+   "bucket": 4167,
+   "sampled": false
+  },
+  {
+   "sessionId": "0b3f8c2e-6d5a-4f1e-9a7b-2c4d6e8f0a1b",
+   "percentage": 50,
+   "bucket": 4167,
+   "sampled": true
+  },
+  {
+   "sessionId": "0b3f8c2e-6d5a-4f1e-9a7b-2c4d6e8f0a1b",
+   "percentage": 99.99,
+   "bucket": 4167,
+   "sampled": true
+  },
+  {
+   "sessionId": "0b3f8c2e-6d5a-4f1e-9a7b-2c4d6e8f0a1b",
+   "percentage": 100,
+   "bucket": 4167,
+   "sampled": true
+  },
+  {
+   "sessionId": "0b3f8c2e-6d5a-4f1e-9a7b-2c4d6e8f0a1b",
+   "percentage": 150,
+   "bucket": 4167,
+   "sampled": true
+  },
+  {
+   "sessionId": "ünïcödé",
+   "percentage": -5,
+   "bucket": 4214,
+   "sampled": false
+  },
+  {
+   "sessionId": "ünïcödé",
+   "percentage": 0,
+   "bucket": 4214,
+   "sampled": false
+  },
+  {
+   "sessionId": "ünïcödé",
+   "percentage": 0.01,
+   "bucket": 4214,
+   "sampled": false
+  },
+  {
+   "sessionId": "ünïcödé",
+   "percentage": 1,
+   "bucket": 4214,
+   "sampled": false
+  },
+  {
+   "sessionId": "ünïcödé",
+   "percentage": 33.33,
+   "bucket": 4214,
+   "sampled": false
+  },
+  {
+   "sessionId": "ünïcödé",
+   "percentage": 50,
+   "bucket": 4214,
+   "sampled": true
+  },
+  {
+   "sessionId": "ünïcödé",
+   "percentage": 99.99,
+   "bucket": 4214,
+   "sampled": true
+  },
+  {
+   "sessionId": "ünïcödé",
+   "percentage": 100,
+   "bucket": 4214,
+   "sampled": true
+  },
+  {
+   "sessionId": "ünïcödé",
+   "percentage": 150,
+   "bucket": 4214,
+   "sampled": true
+  },
+  {
+   "sessionId": "😀-session",
+   "percentage": -5,
+   "bucket": 3049,
+   "sampled": false
+  },
+  {
+   "sessionId": "😀-session",
+   "percentage": 0,
+   "bucket": 3049,
+   "sampled": false
+  },
+  {
+   "sessionId": "😀-session",
+   "percentage": 0.01,
+   "bucket": 3049,
+   "sampled": false
+  },
+  {
+   "sessionId": "😀-session",
+   "percentage": 1,
+   "bucket": 3049,
+   "sampled": false
+  },
+  {
+   "sessionId": "😀-session",
+   "percentage": 33.33,
+   "bucket": 3049,
+   "sampled": true
+  },
+  {
+   "sessionId": "😀-session",
+   "percentage": 50,
+   "bucket": 3049,
+   "sampled": true
+  },
+  {
+   "sessionId": "😀-session",
+   "percentage": 99.99,
+   "bucket": 3049,
+   "sampled": true
+  },
+  {
+   "sessionId": "😀-session",
+   "percentage": 100,
+   "bucket": 3049,
+   "sampled": true
+  },
+  {
+   "sessionId": "😀-session",
+   "percentage": 150,
+   "bucket": 3049,
+   "sampled": true
+  },
+  {
+   "sessionId": "a much longer session identifier with spaces",
+   "percentage": -5,
+   "bucket": 9142,
+   "sampled": false
+  },
+  {
+   "sessionId": "a much longer session identifier with spaces",
+   "percentage": 0,
+   "bucket": 9142,
+   "sampled": false
+  },
+  {
+   "sessionId": "a much longer session identifier with spaces",
+   "percentage": 0.01,
+   "bucket": 9142,
+   "sampled": false
+  },
+  {
+   "sessionId": "a much longer session identifier with spaces",
+   "percentage": 1,
+   "bucket": 9142,
+   "sampled": false
+  },
+  {
+   "sessionId": "a much longer session identifier with spaces",
+   "percentage": 33.33,
+   "bucket": 9142,
+   "sampled": false
+  },
+  {
+   "sessionId": "a much longer session identifier with spaces",
+   "percentage": 50,
+   "bucket": 9142,
+   "sampled": false
+  },
+  {
+   "sessionId": "a much longer session identifier with spaces",
+   "percentage": 99.99,
+   "bucket": 9142,
+   "sampled": true
+  },
+  {
+   "sessionId": "a much longer session identifier with spaces",
+   "percentage": 100,
+   "bucket": 9142,
+   "sampled": true
+  },
+  {
+   "sessionId": "a much longer session identifier with spaces",
+   "percentage": 150,
+   "bucket": 9142,
+   "sampled": true
+  }
+ ],
+ "contentHashes": [
+  {
+   "integrity": "sha384-AAAAAAAAAA+/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+   "hash": "AAAAAAAAAA-_bbbb"
+  },
+  {
+   "integrity": "sha384-9999999999999999999999999999999999999999999999999999999999999999",
+   "hash": "9999999999999999"
+  },
+  {
+   "integrity": "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+   "hash": null
+  },
+  {
+   "integrity": "sha384-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+   "hash": null
+  },
+  {
+   "integrity": "sha384-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+   "hash": null
+  }
+ ],
+ "manifests": [
+  {
+   "manifest": {
+    "recorderVersion": "latest",
+    "rrwebVersion": "2.0.0",
+    "files": {
+     "recorder.js": {
+      "bytes": 1200,
+      "gzipBytes": 400,
+      "integrity": "sha384-AAAAAAAAAA+/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+     },
+     "loader.js": {
+      "bytes": 300.5,
+      "gzipBytes": 100,
+      "integrity": "sha384-9999999999999999999999999999999999999999999999999999999999999999"
+     }
+    }
+   },
+   "valid": true
+  },
+  {
+   "manifest": {
+    "recorderVersion": "1.0.0",
+    "rrwebVersion": "2.0.0",
+    "files": {
+     "recorder.js": {
+      "bytes": 1200,
+      "gzipBytes": 400,
+      "integrity": "sha384-AAAAAAAAAA+/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+     },
+     "loader.js": {
+      "bytes": 300.5,
+      "gzipBytes": 100,
+      "integrity": "sha384-9999999999999999999999999999999999999999999999999999999999999999"
+     }
+    }
+   },
+   "valid": false
+  },
+  {
+   "manifest": {
+    "recorderVersion": "latest",
+    "rrwebVersion": "",
+    "files": {
+     "recorder.js": {
+      "bytes": 1200,
+      "gzipBytes": 400,
+      "integrity": "sha384-AAAAAAAAAA+/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+     },
+     "loader.js": {
+      "bytes": 300.5,
+      "gzipBytes": 100,
+      "integrity": "sha384-9999999999999999999999999999999999999999999999999999999999999999"
+     }
+    }
+   },
+   "valid": false
+  },
+  {
+   "manifest": {
+    "recorderVersion": "latest",
+    "rrwebVersion": 2,
+    "files": {
+     "recorder.js": {
+      "bytes": 1200,
+      "gzipBytes": 400,
+      "integrity": "sha384-AAAAAAAAAA+/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+     },
+     "loader.js": {
+      "bytes": 300.5,
+      "gzipBytes": 100,
+      "integrity": "sha384-9999999999999999999999999999999999999999999999999999999999999999"
+     }
+    }
+   },
+   "valid": false
+  },
+  {
+   "manifest": {
+    "recorderVersion": "latest",
+    "rrwebVersion": "2.0.0",
+    "files": []
+   },
+   "valid": false
+  },
+  {
+   "manifest": {
+    "recorderVersion": "latest",
+    "rrwebVersion": "2.0.0",
+    "files": null
+   },
+   "valid": false
+  },
+  {
+   "manifest": {
+    "recorderVersion": "latest",
+    "rrwebVersion": "2.0.0",
+    "files": {
+     "recorder.js": {
+      "bytes": 1200,
+      "gzipBytes": 400,
+      "integrity": "sha384-AAAAAAAAAA+/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+     },
+     "loader.js": {
+      "bytes": 300.5,
+      "gzipBytes": 100,
+      "integrity": "sha384-9999999999999999999999999999999999999999999999999999999999999999"
+     },
+     "extra.js": {
+      "bytes": 0,
+      "integrity": "sha384-9999999999999999999999999999999999999999999999999999999999999999"
+     }
+    }
+   },
+   "valid": false
+  },
+  {
+   "manifest": {
+    "recorderVersion": "latest",
+    "rrwebVersion": "2.0.0",
+    "files": {
+     "recorder.js": {
+      "bytes": 1200,
+      "gzipBytes": 400,
+      "integrity": "sha384-AAAAAAAAAA+/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+     },
+     "loader.js": {
+      "bytes": 300.5,
+      "gzipBytes": 100,
+      "integrity": "sha384-9999999999999999999999999999999999999999999999999999999999999999"
+     },
+     "extra.js": {
+      "bytes": 5,
+      "integrity": "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+     }
+    }
+   },
+   "valid": false
+  },
+  {
+   "manifest": {
+    "recorderVersion": "latest",
+    "rrwebVersion": "2.0.0",
+    "files": {
+     "recorder.js": {
+      "bytes": 1200,
+      "gzipBytes": 400,
+      "integrity": "sha384-AAAAAAAAAA+/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+     },
+     "loader.js": {
+      "bytes": 300.5,
+      "gzipBytes": 100,
+      "integrity": "sha384-9999999999999999999999999999999999999999999999999999999999999999"
+     },
+     "extra.js": "x"
+    }
+   },
+   "valid": false
+  },
+  {
+   "manifest": {
+    "recorderVersion": "latest",
+    "rrwebVersion": "2.0.0",
+    "files": {
+     "recorder.js": {
+      "bytes": 1200,
+      "gzipBytes": 400,
+      "integrity": "sha384-AAAAAAAAAA+/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+     }
+    }
+   },
+   "valid": false
+  },
+  {
+   "manifest": {
+    "recorderVersion": "latest",
+    "rrwebVersion": "2.0.0",
+    "files": {
+     "recorder.js": {
+      "bytes": 1200,
+      "gzipBytes": 400,
+      "integrity": "sha384-AAAAAAAAAA+/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+     },
+     "loader.js": {
+      "bytes": 300.5,
+      "gzipBytes": 100,
+      "integrity": "sha384-9999999999999999999999999999999999999999999999999999999999999999"
+     },
+     "extra.js": {
+      "bytes": "5",
+      "integrity": "sha384-9999999999999999999999999999999999999999999999999999999999999999"
+     }
+    }
+   },
+   "valid": false
+  },
+  {
+   "manifest": [],
+   "valid": false
+  },
+  {
+   "manifest": "latest",
+   "valid": false
+  }
+ ],
+ "acceptedEncodings": [
+  {
+   "header": null,
+   "encodings": []
+  },
+  {
+   "header": "",
+   "encodings": []
+  },
+  {
+   "header": "gzip",
+   "encodings": [
+    "gzip"
+   ]
+  },
+  {
+   "header": "br",
+   "encodings": [
+    "br"
+   ]
+  },
+  {
+   "header": "gzip, br",
+   "encodings": [
+    "br",
+    "gzip"
+   ]
+  },
+  {
+   "header": "br;q=0.5, gzip",
+   "encodings": [
+    "gzip",
+    "br"
+   ]
+  },
+  {
+   "header": "*",
+   "encodings": [
+    "br",
+    "gzip"
+   ]
+  },
+  {
+   "header": "*;q=0",
+   "encodings": []
+  },
+  {
+   "header": "identity",
+   "encodings": []
+  },
+  {
+   "header": "gzip;q=0.5, identity;q=0.8",
+   "encodings": []
+  },
+  {
+   "header": "x-gzip",
+   "encodings": [
+    "gzip"
+   ]
+  },
+  {
+   "header": "BR;Q=1",
+   "encodings": [
+    "br"
+   ]
+  },
+  {
+   "header": "gzip;q=0x1",
+   "encodings": [
+    "gzip"
+   ]
+  },
+  {
+   "header": "gzip;q=abc",
+   "encodings": []
+  },
+  {
+   "header": "gzip;q=",
+   "encodings": []
+  },
+  {
+   "header": "gzip;q=2",
+   "encodings": [
+    "gzip"
+   ]
+  },
+  {
+   "header": "br;q=0.001, gzip;q=0.001",
+   "encodings": [
+    "br",
+    "gzip"
+   ]
+  },
+  {
+   "header": "br, gzip;q=1, br;q=0",
+   "encodings": [
+    "br",
+    "gzip"
+   ]
+  },
+  {
+   "header": "deflate, *;q=0.5",
+   "encodings": [
+    "br",
+    "gzip"
+   ]
+  },
+  {
+   "header": "gzip;q=-1, br;q=Infinity",
+   "encodings": []
+  },
+  {
+   "header": "br;level=9, gzip",
+   "encodings": [
+    "br",
+    "gzip"
+   ]
+  },
+  {
+   "header": "gzip;level=1;q=0.5, br",
+   "encodings": [
+    "br",
+    "gzip"
+   ]
+  }
+ ],
+ "userRefs": [
+  {
+   "raw": "user%40example.com",
+   "decoded": "user@example.com"
+  },
+  {
+   "raw": "%E4%BD%A0",
+   "decoded": "你"
+  },
+  {
+   "raw": "%",
+   "decoded": null
+  },
+  {
+   "raw": "%4",
+   "decoded": null
+  },
+  {
+   "raw": "%zz",
+   "decoded": null
+  },
+  {
+   "raw": "%C3",
+   "decoded": null
+  },
+  {
+   "raw": "%C3%28",
+   "decoded": null
+  },
+  {
+   "raw": "plain",
+   "decoded": "plain"
+  },
+  {
+   "raw": "a+b",
+   "decoded": "a+b"
+  },
+  {
+   "raw": "%ED%A0%80",
+   "decoded": null
+  },
+  {
+   "raw": "%C0%80",
+   "decoded": null
+  },
+  {
+   "raw": "%F0%9F%98%80",
+   "decoded": "😀"
+  },
+  {
+   "raw": "Ã©",
+   "decoded": "Ã©"
+  },
+  {
+   "raw": "Ã%A9",
+   "decoded": null
+  }
+ ],
+ "usableUserRefs": [
+  {
+   "userRef": "",
+   "usable": false
+  },
+  {
+   "userRef": "   ",
+   "usable": false
+  },
+  {
+   "userRef": "a",
+   "usable": true
+  },
+  {
+   "userRef": "uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu",
+   "usable": true
+  },
+  {
+   "userRef": "uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu",
+   "usable": false
+  },
+  {
+   "userRef": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+   "usable": true
+  },
+  {
+   "userRef": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+   "usable": false
+  }
+ ],
+ "targetKeys": [
+  {
+   "appIdentifier": "Shop",
+   "userRef": "user-1",
+   "projectId": "6b8a5e3c-2f41-4d7e-9c0a-1e2f3a4b5c6d",
+   "key": "session-replay:target:6b8a5e3c-2f41-4d7e-9c0a-1e2f3a4b5c6d:e096b983c0dd99c1a474b9e40d91bca65bd803324f56c7f19ce8456eb99371f8"
+  },
+  {
+   "appIdentifier": " SHOP ",
+   "userRef": " user-1 ",
+   "projectId": "6b8a5e3c-2f41-4d7e-9c0a-1e2f3a4b5c6d",
+   "key": "session-replay:target:6b8a5e3c-2f41-4d7e-9c0a-1e2f3a4b5c6d:e096b983c0dd99c1a474b9e40d91bca65bd803324f56c7f19ce8456eb99371f8"
+  },
+  {
+   "appIdentifier": "shop",
+   "userRef": "user@example.com",
+   "projectId": "6b8a5e3c-2f41-4d7e-9c0a-1e2f3a4b5c6d",
+   "key": "session-replay:target:6b8a5e3c-2f41-4d7e-9c0a-1e2f3a4b5c6d:f3b2a3ad05c75cce42d733d646014dc8a4c8657fda7505301e0230ff4e73f681"
+  },
+  {
+   "appIdentifier": "shop",
+   "userRef": "你",
+   "projectId": "6b8a5e3c-2f41-4d7e-9c0a-1e2f3a4b5c6d",
+   "key": "session-replay:target:6b8a5e3c-2f41-4d7e-9c0a-1e2f3a4b5c6d:aeea47715945022dce30a609aa16fdb70a2f02ef6c78dbc6184022e9dcac9c41"
+  }
+ ],
+ "fresh": [
+  {
+   "headers": {},
+   "etag": "W/\"4b0-18c2a1f3e00\"",
+   "lastModified": "Tue, 12 Dec 2023 10:00:00 GMT",
+   "fresh": false
+  },
+  {
+   "headers": {
+    "if-none-match": "W/\"4b0-18c2a1f3e00\""
+   },
+   "etag": "W/\"4b0-18c2a1f3e00\"",
+   "lastModified": "Tue, 12 Dec 2023 10:00:00 GMT",
+   "fresh": true
+  },
+  {
+   "headers": {
+    "if-none-match": "*"
+   },
+   "etag": "W/\"4b0-18c2a1f3e00\"",
+   "lastModified": "Tue, 12 Dec 2023 10:00:00 GMT",
+   "fresh": true
+  },
+  {
+   "headers": {
+    "if-none-match": "\"4b0-18c2a1f3e00\""
+   },
+   "etag": "W/\"4b0-18c2a1f3e00\"",
+   "lastModified": "Tue, 12 Dec 2023 10:00:00 GMT",
+   "fresh": true
+  },
+  {
+   "headers": {
+    "if-none-match": "W/\"other\", W/\"4b0-18c2a1f3e00\""
+   },
+   "etag": "W/\"4b0-18c2a1f3e00\"",
+   "lastModified": "Tue, 12 Dec 2023 10:00:00 GMT",
+   "fresh": true
+  },
+  {
+   "headers": {
+    "if-none-match": "W/\"other\" W/\"4b0-18c2a1f3e00\""
+   },
+   "etag": "W/\"4b0-18c2a1f3e00\"",
+   "lastModified": "Tue, 12 Dec 2023 10:00:00 GMT",
+   "fresh": false
+  },
+  {
+   "headers": {
+    "if-none-match": "W/\"other\""
+   },
+   "etag": "W/\"4b0-18c2a1f3e00\"",
+   "lastModified": "Tue, 12 Dec 2023 10:00:00 GMT",
+   "fresh": false
+  },
+  {
+   "headers": {
+    "if-none-match": "W/\"4b0-18c2a1f3e00\"",
+    "cache-control": "no-cache"
+   },
+   "etag": "W/\"4b0-18c2a1f3e00\"",
+   "lastModified": "Tue, 12 Dec 2023 10:00:00 GMT",
+   "fresh": false
+  },
+  {
+   "headers": {
+    "if-none-match": "W/\"4b0-18c2a1f3e00\"",
+    "cache-control": "max-age=0, no-cache"
+   },
+   "etag": "W/\"4b0-18c2a1f3e00\"",
+   "lastModified": "Tue, 12 Dec 2023 10:00:00 GMT",
+   "fresh": false
+  },
+  {
+   "headers": {
+    "if-none-match": "W/\"4b0-18c2a1f3e00\"",
+    "cache-control": "no-cache-please"
+   },
+   "etag": "W/\"4b0-18c2a1f3e00\"",
+   "lastModified": "Tue, 12 Dec 2023 10:00:00 GMT",
+   "fresh": true
+  },
+  {
+   "headers": {
+    "if-modified-since": "Tue, 12 Dec 2023 10:00:00 GMT"
+   },
+   "etag": "W/\"4b0-18c2a1f3e00\"",
+   "lastModified": "Tue, 12 Dec 2023 10:00:00 GMT",
+   "fresh": true
+  },
+  {
+   "headers": {
+    "if-modified-since": "Wed, 13 Dec 2023 10:00:00 GMT"
+   },
+   "etag": "W/\"4b0-18c2a1f3e00\"",
+   "lastModified": "Tue, 12 Dec 2023 10:00:00 GMT",
+   "fresh": true
+  },
+  {
+   "headers": {
+    "if-modified-since": "Mon, 11 Dec 2023 10:00:00 GMT"
+   },
+   "etag": "W/\"4b0-18c2a1f3e00\"",
+   "lastModified": "Tue, 12 Dec 2023 10:00:00 GMT",
+   "fresh": false
+  },
+  {
+   "headers": {
+    "if-modified-since": "not a date"
+   },
+   "etag": "W/\"4b0-18c2a1f3e00\"",
+   "lastModified": "Tue, 12 Dec 2023 10:00:00 GMT",
+   "fresh": false
+  },
+  {
+   "headers": {
+    "if-none-match": "W/\"4b0-18c2a1f3e00\"",
+    "if-modified-since": "Mon, 11 Dec 2023 10:00:00 GMT"
+   },
+   "etag": "W/\"4b0-18c2a1f3e00\"",
+   "lastModified": "Tue, 12 Dec 2023 10:00:00 GMT",
+   "fresh": false
+  },
+  {
+   "headers": {
+    "if-none-match": "W/\"4b0-18c2a1f3e00\"",
+    "if-modified-since": "Tue, 12 Dec 2023 10:00:00 GMT"
+   },
+   "etag": "W/\"4b0-18c2a1f3e00\"",
+   "lastModified": "Tue, 12 Dec 2023 10:00:00 GMT",
+   "fresh": true
+  }
+ ],
+ "cacheControl": [
+  {
+   "answer": {
+    "recorderKind": "dom",
+    "hasUserRef": false,
+    "enabled": true,
+    "directive": "continue",
+    "isTargeted": false,
+    "recorderArtifactHash": "h"
+   },
+   "cacheControl": "private, max-age=60"
+  },
+  {
+   "answer": {
+    "recorderKind": "dom",
+    "hasUserRef": true,
+    "enabled": true,
+    "directive": "continue",
+    "isTargeted": false,
+    "recorderArtifactHash": "h"
+   },
+   "cacheControl": "no-store"
+  },
+  {
+   "answer": {
+    "recorderKind": "rn-view-tree",
+    "hasUserRef": false,
+    "enabled": true,
+    "directive": "continue",
+    "isTargeted": false,
+    "recorderArtifactHash": null
+   },
+   "cacheControl": "no-store"
+  },
+  {
+   "answer": {
+    "recorderKind": "dom",
+    "hasUserRef": false,
+    "enabled": true,
+    "directive": "continue",
+    "isTargeted": false,
+    "recorderArtifactHash": null
+   },
+   "cacheControl": "no-store"
+  }
+ ],
+ "configs": [
+  {
+   "view": {
+    "isSessionReplayEnabled": true,
+    "sessionReplayMaskingMode": "MaskAllText",
+    "sessionReplayMaskSelectors": [],
+    "sessionReplayBlockSelectors": [],
+    "sessionReplayRecordOnlyPages": [],
+    "sessionReplayNeverRecordPages": [],
+    "sessionReplayReadableEventProperties": [],
+    "sessionReplayAllowedOrigins": [],
+    "sessionReplayConsentMode": "NotRequired",
+    "sessionReplayCaptureTrigger": "Always",
+    "sessionReplaySamplePercentage": 100,
+    "sessionReplayCaptureUserIdentity": false,
+    "sessionReplayCaptureGeo": false,
+    "sessionReplayRecordCanvas": false,
+    "sessionReplayRetentionInDays": 7,
+    "sessionReplayMonthlyBudgetInGB": null,
+    "sessionReplayIgnoreErrorPatterns": [],
+    "sessionReplayTracePropagationOrigins": [],
+    "sessionReplaySameOriginTracePropagation": true,
+    "sessionReplayLcpBudgetMs": 0,
+    "sessionReplayLongTaskBudgetMs": 0,
+    "sessionReplaySlowRequestBudgetMs": 0,
+    "sessionReplayFrustrationSignals": null,
+    "isProductAnalyticsEnabled": false,
+    "productAnalyticsUserPropertyKeys": []
+   },
+   "updatedAtMs": 1765620000123,
+   "debug": false,
+   "recorderKind": "dom",
+   "recorderIntegrity": "sha384-AAAAAAAAAA+/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+   "memoryOnly": false,
+   "json": "{\"enabled\":true,\"recorderVersion\":\"latest\",\"maskingMode\":\"MaskAllText\",\"captureTrigger\":\"Always\",\"consentMode\":\"NotRequired\",\"samplePercentage\":100,\"maskSelectors\":[],\"blockSelectors\":[],\"urlAllowlist\":[],\"ignoreErrorPatterns\":[],\"tracePropagationOrigins\":[],\"sameOriginTracePropagation\":true,\"lcpBudgetMs\":0,\"longTaskBudgetMs\":0,\"slowRequestBudgetMs\":0,\"isTargeted\":false,\"frustrationSignals\":{\"rageClick\":{\"isEnabled\":true,\"clickCount\":3,\"windowMs\":1000,\"radiusPx\":30,\"ignoreSelectors\":[]},\"deadClick\":{\"isEnabled\":true,\"timeoutMs\":3000,\"ignoreSelectors\":[]},\"errorClick\":{\"isEnabled\":true,\"windowMs\":1000},\"refreshRage\":{\"isEnabled\":true,\"reloadCount\":3,\"windowSeconds\":60},\"customSignals\":[]},\"productAnalytics\":{\"enabled\":false,\"userPropertyKeys\":[]},\"pageRules\":{\"recordOnly\":[],\"neverRecord\":[]},\"readableEventPropertyKeys\":[],\"recordCanvas\":false,\"captureUserIdentity\":false,\"respectDoNotTrack\":true,\"configEpoch\":1765620000123,\"directive\":\"continue\",\"recorderIntegrity\":\"sha384-AAAAAAAAAA+/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"recorderArtifactHash\":\"AAAAAAAAAA-_bbbb\"}",
+   "etag": "W/\"RwBt959xz-wsVhyDYQ_3gcRpEudPsuvKZZf3rc99BCA\""
+  },
+  {
+   "view": {
+    "isSessionReplayEnabled": true,
+    "sessionReplayMaskingMode": "MaskInputsOnly",
+    "sessionReplayMaskSelectors": [
+     " .secret ",
+     ""
+    ],
+    "sessionReplayBlockSelectors": [
+     ".ads"
+    ],
+    "sessionReplayRecordOnlyPages": [
+     "/checkout/*"
+    ],
+    "sessionReplayNeverRecordPages": [
+     "/admin"
+    ],
+    "sessionReplayReadableEventProperties": [
+     "plan",
+     "Plan"
+    ],
+    "sessionReplayAllowedOrigins": [],
+    "sessionReplayConsentMode": "RequireExplicit",
+    "sessionReplayCaptureTrigger": "OnErrorOrFrustration",
+    "sessionReplaySamplePercentage": 25,
+    "sessionReplayCaptureUserIdentity": true,
+    "sessionReplayCaptureGeo": false,
+    "sessionReplayRecordCanvas": true,
+    "sessionReplayRetentionInDays": 7,
+    "sessionReplayMonthlyBudgetInGB": null,
+    "sessionReplayIgnoreErrorPatterns": [
+     "ResizeObserver"
+    ],
+    "sessionReplayTracePropagationOrigins": [
+     "https://api.example.com"
+    ],
+    "sessionReplaySameOriginTracePropagation": false,
+    "sessionReplayLcpBudgetMs": 2500,
+    "sessionReplayLongTaskBudgetMs": 50,
+    "sessionReplaySlowRequestBudgetMs": 1000,
+    "sessionReplayFrustrationSignals": {
+     "customSignals": [
+      {
+       "id": "s1",
+       "name": "Signal",
+       "trigger": "click",
+       "match": "#buy",
+       "isFrustration": true,
+       "isEnabled": true
+      },
+      {
+       "id": "s1",
+       "name": "signal",
+       "trigger": "click",
+       "match": "#other",
+       "isFrustration": true,
+       "isEnabled": true
+      },
+      {
+       "id": "s1",
+       "name": " Tapped ",
+       "trigger": "tap",
+       "match": "checkout-*",
+       "isFrustration": true,
+       "isEnabled": true
+      },
+      {
+       "id": "s1",
+       "name": "Bad tap",
+       "trigger": "tap",
+       "match": "*checkout",
+       "isFrustration": true,
+       "isEnabled": true
+      },
+      {
+       "id": "s1",
+       "name": "Mid tap",
+       "trigger": "tap",
+       "match": "check*out",
+       "isFrustration": true,
+       "isEnabled": true
+      },
+      {
+       "id": "s1",
+       "name": "Page",
+       "trigger": "page",
+       "match": "/pricing/*",
+       "isFrustration": true,
+       "isEnabled": true
+      },
+      {
+       "id": "s1",
+       "name": "Star page",
+       "trigger": "page",
+       "match": "*/pricing",
+       "isFrustration": true,
+       "isEnabled": true
+      },
+      {
+       "id": "s1",
+       "name": "Unanchored",
+       "trigger": "page",
+       "match": "pricing",
+       "isFrustration": true,
+       "isEnabled": true
+      },
+      {
+       "id": "s1",
+       "name": "Event",
+       "trigger": "event",
+       "match": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+       "isFrustration": true,
+       "isEnabled": true
+      },
+      {
+       "id": "s1",
+       "name": "Long event",
+       "trigger": "event",
+       "match": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+       "isFrustration": true,
+       "isEnabled": true
+      },
+      {
+       "id": "s1",
+       "name": "Long click",
+       "trigger": "click",
+       "match": "ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+       "isFrustration": true,
+       "isEnabled": true
+      },
+      {
+       "id": "s1",
+       "name": "Error",
+       "trigger": "error",
+       "match": "TypeError",
+       "isFrustration": true,
+       "isEnabled": true
+      },
+      {
+       "id": "s1",
+       "name": "Other",
+       "trigger": "hover",
+       "match": "#buy",
+       "isFrustration": true,
+       "isEnabled": true
+      },
+      {
+       "id": "s1",
+       "name": "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+       "trigger": "click",
+       "match": "#buy",
+       "isFrustration": true,
+       "isEnabled": true
+      },
+      {
+       "id": "s1",
+       "name": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+       "trigger": "click",
+       "match": "#buy",
+       "isFrustration": true,
+       "isEnabled": true
+      },
+      {
+       "id": "s1",
+       "name": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+       "trigger": "click",
+       "match": "#buy",
+       "isFrustration": true,
+       "isEnabled": true
+      },
+      {
+       "id": "s1",
+       "name": "",
+       "trigger": "click",
+       "match": "#x",
+       "isFrustration": true,
+       "isEnabled": true
+      },
+      {
+       "id": "s1",
+       "name": "No match",
+       "trigger": "click",
+       "match": "  ",
+       "isFrustration": true,
+       "isEnabled": true
+      },
+      {
+       "id": "s1",
+       "name": "Off",
+       "trigger": "click",
+       "match": "#buy",
+       "isFrustration": true,
+       "isEnabled": false
+      },
+      {
+       "id": "iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii",
+       "name": "Calm",
+       "trigger": "click",
+       "match": "#buy",
+       "isFrustration": false,
+       "isEnabled": true
+      },
+      {
+       "id": 7,
+       "name": "Numbered id",
+       "trigger": "click",
+       "match": "#buy",
+       "isFrustration": true,
+       "isEnabled": true
+      },
+      "not a signal"
+     ]
+    },
+    "isProductAnalyticsEnabled": true,
+    "productAnalyticsUserPropertyKeys": [
+     "plan",
+     "tier"
+    ]
+   },
+   "updatedAtMs": 1765620000123,
+   "debug": true,
+   "recorderKind": "dom",
+   "recorderIntegrity": "sha384-AAAAAAAAAA+/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+   "memoryOnly": false,
+   "json": "{\"enabled\":true,\"recorderVersion\":\"latest\",\"maskingMode\":\"MaskInputsOnly\",\"captureTrigger\":\"OnErrorOrFrustration\",\"consentMode\":\"RequireExplicit\",\"samplePercentage\":25,\"maskSelectors\":[\".secret\"],\"blockSelectors\":[\".ads\"],\"urlAllowlist\":[],\"ignoreErrorPatterns\":[\"ResizeObserver\"],\"tracePropagationOrigins\":[\"https://api.example.com\"],\"sameOriginTracePropagation\":false,\"lcpBudgetMs\":2500,\"longTaskBudgetMs\":50,\"slowRequestBudgetMs\":1000,\"isTargeted\":false,\"frustrationSignals\":{\"rageClick\":{\"isEnabled\":true,\"clickCount\":3,\"windowMs\":1000,\"radiusPx\":30,\"ignoreSelectors\":[]},\"deadClick\":{\"isEnabled\":true,\"timeoutMs\":3000,\"ignoreSelectors\":[]},\"errorClick\":{\"isEnabled\":true,\"windowMs\":1000},\"refreshRage\":{\"isEnabled\":true,\"reloadCount\":3,\"windowSeconds\":60},\"customSignals\":[{\"name\":\"Signal\",\"trigger\":\"click\",\"match\":\"#buy\",\"isFrustration\":true},{\"name\":\"Tapped\",\"trigger\":\"tap\",\"match\":\"checkout-*\",\"isFrustration\":true},{\"name\":\"Page\",\"trigger\":\"page\",\"match\":\"/pricing/*\",\"isFrustration\":true},{\"name\":\"Star page\",\"trigger\":\"page\",\"match\":\"*/pricing\",\"isFrustration\":true},{\"name\":\"Event\",\"trigger\":\"event\",\"match\":\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"isFrustration\":true},{\"name\":\"Error\",\"trigger\":\"error\",\"match\":\"TypeError\",\"isFrustration\":true},{\"name\":\"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀\",\"trigger\":\"click\",\"match\":\"#buy\",\"isFrustration\":true},{\"name\":\"Calm\",\"trigger\":\"click\",\"match\":\"#buy\",\"isFrustration\":false},{\"name\":\"Numbered id\",\"trigger\":\"click\",\"match\":\"#buy\",\"isFrustration\":true}]},\"productAnalytics\":{\"enabled\":true,\"userPropertyKeys\":[\"plan\",\"tier\"]},\"pageRules\":{\"recordOnly\":[\"/checkout/*\"],\"neverRecord\":[\"/admin\"]},\"readableEventPropertyKeys\":[\"plan\"],\"recordCanvas\":true,\"captureUserIdentity\":true,\"respectDoNotTrack\":true,\"configEpoch\":1765620000123,\"directive\":\"continue\",\"debug\":true,\"recorderIntegrity\":\"sha384-AAAAAAAAAA+/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"recorderArtifactHash\":\"AAAAAAAAAA-_bbbb\"}",
+   "etag": "W/\"aAIq9UKP9lPI4rKlUL2l2RavZpiEFqT4LgiWCF0OjSM\""
+  },
+  {
+   "view": {
+    "isSessionReplayEnabled": true,
+    "sessionReplayMaskingMode": "MaskSensitiveInputsOnly",
+    "sessionReplayMaskSelectors": [],
+    "sessionReplayBlockSelectors": [],
+    "sessionReplayRecordOnlyPages": "nope",
+    "sessionReplayNeverRecordPages": [
+     "/a",
+     5
+    ],
+    "sessionReplayReadableEventProperties": [],
+    "sessionReplayAllowedOrigins": [],
+    "sessionReplayConsentMode": "Other",
+    "sessionReplayCaptureTrigger": "Other",
+    "sessionReplaySamplePercentage": 0,
+    "sessionReplayCaptureUserIdentity": true,
+    "sessionReplayCaptureGeo": false,
+    "sessionReplayRecordCanvas": false,
+    "sessionReplayRetentionInDays": 7,
+    "sessionReplayMonthlyBudgetInGB": null,
+    "sessionReplayIgnoreErrorPatterns": [],
+    "sessionReplayTracePropagationOrigins": [],
+    "sessionReplaySameOriginTracePropagation": true,
+    "sessionReplayLcpBudgetMs": 0,
+    "sessionReplayLongTaskBudgetMs": 0,
+    "sessionReplaySlowRequestBudgetMs": 0,
+    "sessionReplayFrustrationSignals": "on",
+    "isProductAnalyticsEnabled": false,
+    "productAnalyticsUserPropertyKeys": [
+     "a"
+    ]
+   },
+   "updatedAtMs": 1765620000123,
+   "debug": false,
+   "recorderKind": "dom",
+   "recorderIntegrity": "sha384-AAAAAAAAAA+/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+   "memoryOnly": false,
+   "json": "{\"enabled\":true,\"recorderVersion\":\"latest\",\"maskingMode\":\"MaskSensitiveInputsOnly\",\"captureTrigger\":\"Always\",\"consentMode\":\"NotRequired\",\"samplePercentage\":0,\"maskSelectors\":[],\"blockSelectors\":[],\"urlAllowlist\":[],\"ignoreErrorPatterns\":[],\"tracePropagationOrigins\":[],\"sameOriginTracePropagation\":true,\"lcpBudgetMs\":0,\"longTaskBudgetMs\":0,\"slowRequestBudgetMs\":0,\"isTargeted\":false,\"frustrationSignals\":{\"rageClick\":{\"isEnabled\":true,\"clickCount\":3,\"windowMs\":1000,\"radiusPx\":30,\"ignoreSelectors\":[]},\"deadClick\":{\"isEnabled\":true,\"timeoutMs\":3000,\"ignoreSelectors\":[]},\"errorClick\":{\"isEnabled\":true,\"windowMs\":1000},\"refreshRage\":{\"isEnabled\":true,\"reloadCount\":3,\"windowSeconds\":60},\"customSignals\":[]},\"productAnalytics\":{\"enabled\":false,\"userPropertyKeys\":[\"a\"]},\"pageRules\":{\"recordOnly\":[],\"neverRecord\":[\"*\"]},\"readableEventPropertyKeys\":[],\"recordCanvas\":false,\"captureUserIdentity\":true,\"respectDoNotTrack\":true,\"configEpoch\":1765620000123,\"directive\":\"continue\",\"recorderIntegrity\":\"sha384-AAAAAAAAAA+/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"recorderArtifactHash\":\"AAAAAAAAAA-_bbbb\"}",
+   "etag": "W/\"nPYNpCxOVV13yiXPSy3SIMzULoHusyHcvAICVBHKX3I\""
+  },
+  {
+   "view": {
+    "isSessionReplayEnabled": true,
+    "sessionReplayMaskingMode": "MaskAllText",
+    "sessionReplayMaskSelectors": [],
+    "sessionReplayBlockSelectors": [],
+    "sessionReplayRecordOnlyPages": [],
+    "sessionReplayNeverRecordPages": [],
+    "sessionReplayReadableEventProperties": [],
+    "sessionReplayAllowedOrigins": [],
+    "sessionReplayConsentMode": "NotRequired",
+    "sessionReplayCaptureTrigger": "Always",
+    "sessionReplaySamplePercentage": 100,
+    "sessionReplayCaptureUserIdentity": false,
+    "sessionReplayCaptureGeo": false,
+    "sessionReplayRecordCanvas": false,
+    "sessionReplayRetentionInDays": 7,
+    "sessionReplayMonthlyBudgetInGB": null,
+    "sessionReplayIgnoreErrorPatterns": [],
+    "sessionReplayTracePropagationOrigins": [],
+    "sessionReplaySameOriginTracePropagation": true,
+    "sessionReplayLcpBudgetMs": 0,
+    "sessionReplayLongTaskBudgetMs": 0,
+    "sessionReplaySlowRequestBudgetMs": 0,
+    "sessionReplayFrustrationSignals": {
+     "rageClick": {
+      "clickCount": 4
+     }
+    },
+    "isProductAnalyticsEnabled": true,
+    "productAnalyticsUserPropertyKeys": [
+     "plan"
+    ]
+   },
+   "updatedAtMs": 1765620000123,
+   "debug": false,
+   "recorderKind": "rn-view-tree",
+   "recorderIntegrity": null,
+   "memoryOnly": false,
+   "json": "{\"enabled\":true,\"recorderVersion\":\"\",\"maskingMode\":\"MaskAllText\",\"captureTrigger\":\"Always\",\"consentMode\":\"NotRequired\",\"samplePercentage\":100,\"maskSelectors\":[],\"blockSelectors\":[],\"urlAllowlist\":[],\"ignoreErrorPatterns\":[],\"tracePropagationOrigins\":[],\"sameOriginTracePropagation\":true,\"lcpBudgetMs\":0,\"longTaskBudgetMs\":0,\"slowRequestBudgetMs\":0,\"isTargeted\":false,\"frustrationSignals\":{\"rageClick\":{\"isEnabled\":true,\"clickCount\":4,\"windowMs\":1000,\"radiusPx\":30,\"ignoreSelectors\":[]},\"deadClick\":{\"isEnabled\":true,\"timeoutMs\":3000,\"ignoreSelectors\":[]},\"errorClick\":{\"isEnabled\":true,\"windowMs\":1000},\"refreshRage\":{\"isEnabled\":true,\"reloadCount\":3,\"windowSeconds\":60},\"customSignals\":[]},\"productAnalytics\":{\"enabled\":true,\"userPropertyKeys\":[]},\"pageRules\":{\"recordOnly\":[],\"neverRecord\":[]},\"readableEventPropertyKeys\":[],\"recordCanvas\":false,\"captureUserIdentity\":false,\"respectDoNotTrack\":true,\"configEpoch\":1765620000123,\"directive\":\"continue\"}",
+   "etag": "W/\"WcgtedD0u3E6TMP5RlP0k4VhJFxHe74S4tF7XV6ACWg\""
+  },
+  {
+   "view": {
+    "isSessionReplayEnabled": true,
+    "sessionReplayMaskingMode": "MaskAllText",
+    "sessionReplayMaskSelectors": [],
+    "sessionReplayBlockSelectors": [],
+    "sessionReplayRecordOnlyPages": [],
+    "sessionReplayNeverRecordPages": [],
+    "sessionReplayReadableEventProperties": [],
+    "sessionReplayAllowedOrigins": [],
+    "sessionReplayConsentMode": "NotRequired",
+    "sessionReplayCaptureTrigger": "Always",
+    "sessionReplaySamplePercentage": 12.5,
+    "sessionReplayCaptureUserIdentity": false,
+    "sessionReplayCaptureGeo": false,
+    "sessionReplayRecordCanvas": false,
+    "sessionReplayRetentionInDays": 7,
+    "sessionReplayMonthlyBudgetInGB": null,
+    "sessionReplayIgnoreErrorPatterns": [],
+    "sessionReplayTracePropagationOrigins": [],
+    "sessionReplaySameOriginTracePropagation": true,
+    "sessionReplayLcpBudgetMs": 2500.5,
+    "sessionReplayLongTaskBudgetMs": 0.25,
+    "sessionReplaySlowRequestBudgetMs": "1000.75",
+    "sessionReplayFrustrationSignals": null,
+    "isProductAnalyticsEnabled": false,
+    "productAnalyticsUserPropertyKeys": []
+   },
+   "updatedAtMs": 1765620000123,
+   "debug": false,
+   "recorderKind": "dom",
+   "recorderIntegrity": "sha384-AAAAAAAAAA+/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+   "memoryOnly": true,
+   "json": "{\"enabled\":true,\"recorderVersion\":\"latest\",\"maskingMode\":\"MaskAllText\",\"captureTrigger\":\"Always\",\"consentMode\":\"NotRequired\",\"samplePercentage\":12.5,\"maskSelectors\":[],\"blockSelectors\":[],\"urlAllowlist\":[],\"ignoreErrorPatterns\":[],\"tracePropagationOrigins\":[],\"sameOriginTracePropagation\":true,\"lcpBudgetMs\":2500.5,\"longTaskBudgetMs\":0.25,\"slowRequestBudgetMs\":1000.75,\"isTargeted\":false,\"frustrationSignals\":{\"rageClick\":{\"isEnabled\":true,\"clickCount\":3,\"windowMs\":1000,\"radiusPx\":30,\"ignoreSelectors\":[]},\"deadClick\":{\"isEnabled\":true,\"timeoutMs\":3000,\"ignoreSelectors\":[]},\"errorClick\":{\"isEnabled\":true,\"windowMs\":1000},\"refreshRage\":{\"isEnabled\":true,\"reloadCount\":3,\"windowSeconds\":60},\"customSignals\":[]},\"productAnalytics\":{\"enabled\":false,\"userPropertyKeys\":[]},\"pageRules\":{\"recordOnly\":[],\"neverRecord\":[]},\"readableEventPropertyKeys\":[],\"recordCanvas\":false,\"captureUserIdentity\":false,\"respectDoNotTrack\":true,\"configEpoch\":1765620000123,\"directive\":\"continue\",\"recorderIntegrity\":\"sha384-AAAAAAAAAA+/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"recorderArtifactHash\":\"AAAAAAAAAA-_bbbb\"}",
+   "etag": "W/\"I4GjXNsBRHKTPUNH9cmYclotavhzvABlrjYHLrIRiCI\""
+  }
+ ],
+ "settings": [
+  {
+   "env": {},
+   "settings": {
+    "telemetryIngestionDisabled": false,
+    "ingestEnabled": true,
+    "enabledByDefault": false,
+    "debug": false,
+    "maxBytesPerProjectPerDay": 1073741824
+   },
+   "warnings": []
+  },
+  {
+   "env": {
+    "DISABLE_TELEMETRY_INGESTION": "true",
+    "SESSION_REPLAY_INGEST_ENABLED": "FALSE",
+    "SESSION_REPLAY_ENABLED_BY_DEFAULT": " True ",
+    "SESSION_REPLAY_DEBUG": "true",
+    "SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY": "1048576"
+   },
+   "settings": {
+    "telemetryIngestionDisabled": true,
+    "ingestEnabled": false,
+    "enabledByDefault": true,
+    "debug": true,
+    "maxBytesPerProjectPerDay": 1048576
+   },
+   "warnings": []
+  },
+  {
+   "env": {
+    "DISABLE_TELEMETRY_INGESTION": "yes",
+    "SESSION_REPLAY_INGEST_ENABLED": "0",
+    "SESSION_REPLAY_ENABLED_BY_DEFAULT": "1",
+    "SESSION_REPLAY_DEBUG": "on",
+    "SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY": "0"
+   },
+   "settings": {
+    "telemetryIngestionDisabled": false,
+    "ingestEnabled": true,
+    "enabledByDefault": false,
+    "debug": false,
+    "maxBytesPerProjectPerDay": 1073741824
+   },
+   "warnings": [
+    {
+     "envVar": "DISABLE_TELEMETRY_INGESTION",
+     "message": "Invalid environment variable DISABLE_TELEMETRY_INGESTION=\"yes\" (expected true or false). Falling back to default false. Set DISABLE_TELEMETRY_INGESTION=true or DISABLE_TELEMETRY_INGESTION=false."
+    },
+    {
+     "envVar": "SESSION_REPLAY_INGEST_ENABLED",
+     "message": "Invalid environment variable SESSION_REPLAY_INGEST_ENABLED=\"0\" (expected true or false). Falling back to default true. Set SESSION_REPLAY_INGEST_ENABLED=true or SESSION_REPLAY_INGEST_ENABLED=false."
+    },
+    {
+     "envVar": "SESSION_REPLAY_ENABLED_BY_DEFAULT",
+     "message": "Invalid environment variable SESSION_REPLAY_ENABLED_BY_DEFAULT=\"1\" (expected true or false). Falling back to default false. Set SESSION_REPLAY_ENABLED_BY_DEFAULT=true or SESSION_REPLAY_ENABLED_BY_DEFAULT=false."
+    },
+    {
+     "envVar": "SESSION_REPLAY_DEBUG",
+     "message": "Invalid environment variable SESSION_REPLAY_DEBUG=\"on\" (expected true or false). Falling back to default false. Set SESSION_REPLAY_DEBUG=true or SESSION_REPLAY_DEBUG=false."
+    },
+    {
+     "envVar": "SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY",
+     "message": "Invalid environment variable SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY=\"0\" (must be at least 1). Falling back to default 1073741824."
+    }
+   ]
+  },
+  {
+   "env": {
+    "SESSION_REPLAY_DEBUG": "   ",
+    "SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY": " 42 "
+   },
+   "settings": {
+    "telemetryIngestionDisabled": false,
+    "ingestEnabled": true,
+    "enabledByDefault": false,
+    "debug": false,
+    "maxBytesPerProjectPerDay": 42
+   },
+   "warnings": []
+  },
+  {
+   "env": {
+    "SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY": "12abc"
+   },
+   "settings": {
+    "telemetryIngestionDisabled": false,
+    "ingestEnabled": true,
+    "enabledByDefault": false,
+    "debug": false,
+    "maxBytesPerProjectPerDay": 1073741824
+   },
+   "warnings": [
+    {
+     "envVar": "SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY",
+     "message": "Invalid environment variable SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY=\"12abc\" (expected an integer >= 1). Falling back to default 1073741824."
+    }
+   ]
+  },
+  {
+   "env": {
+    "SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY": "-5"
+   },
+   "settings": {
+    "telemetryIngestionDisabled": false,
+    "ingestEnabled": true,
+    "enabledByDefault": false,
+    "debug": false,
+    "maxBytesPerProjectPerDay": 1073741824
+   },
+   "warnings": [
+    {
+     "envVar": "SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY",
+     "message": "Invalid environment variable SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY=\"-5\" (must be at least 1). Falling back to default 1073741824."
+    }
+   ]
+  },
+  {
+   "env": {
+    "SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY": "1e9"
+   },
+   "settings": {
+    "telemetryIngestionDisabled": false,
+    "ingestEnabled": true,
+    "enabledByDefault": false,
+    "debug": false,
+    "maxBytesPerProjectPerDay": 1073741824
+   },
+   "warnings": [
+    {
+     "envVar": "SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY",
+     "message": "Invalid environment variable SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY=\"1e9\" (expected an integer >= 1). Falling back to default 1073741824."
+    }
+   ]
+  },
+  {
+   "env": {
+    "SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY": "007"
+   },
+   "settings": {
+    "telemetryIngestionDisabled": false,
+    "ingestEnabled": true,
+    "enabledByDefault": false,
+    "debug": false,
+    "maxBytesPerProjectPerDay": 7
+   },
+   "warnings": []
+  },
+  {
+   "env": {
+    "SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY": "9007199254740991"
+   },
+   "settings": {
+    "telemetryIngestionDisabled": false,
+    "ingestEnabled": true,
+    "enabledByDefault": false,
+    "debug": false,
+    "maxBytesPerProjectPerDay": 9007199254740991
+   },
+   "warnings": []
+  },
+  {
+   "env": {
+    "SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY": "9007199254740992"
+   },
+   "settings": {
+    "telemetryIngestionDisabled": false,
+    "ingestEnabled": true,
+    "enabledByDefault": false,
+    "debug": false,
+    "maxBytesPerProjectPerDay": 1073741824
+   },
+   "warnings": [
+    {
+     "envVar": "SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY",
+     "message": "Invalid environment variable SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY=\"9007199254740992\" (integer is out of safe range). Falling back to default 1073741824."
+    }
+   ]
+  },
+  {
+   "env": {
+    "SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY": "99999999999999999999"
+   },
+   "settings": {
+    "telemetryIngestionDisabled": false,
+    "ingestEnabled": true,
+    "enabledByDefault": false,
+    "debug": false,
+    "maxBytesPerProjectPerDay": 1073741824
+   },
+   "warnings": [
+    {
+     "envVar": "SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY",
+     "message": "Invalid environment variable SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY=\"99999999999999999999\" (integer is out of safe range). Falling back to default 1073741824."
+    }
+   ]
+  }
+ ]
+}
