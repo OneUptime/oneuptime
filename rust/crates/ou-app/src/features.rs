@@ -660,6 +660,9 @@ const BASE_API_ROUTER: &str = "ou_base_api::BaseApiRouter (every model's CRUD un
 /// The incidents, alerts and on-call routes' name in the report.
 const INCIDENTS_ROUTER: &str = "ou_domain_incidents::build_router (incidents, alerts, on-call, who is told; under /api) on PgIncidentsStore, PgOnCallStore and PgTwilioAccounts, telling callers apart with the shared PgAuthResolver";
 
+/// The platform's routes' name in the report.
+const PLATFORM_ROUTER: &str = "ou_domain_platform::build_api_router (status pages, dashboards, forms, workspaces, security and data; under /api, the feeds left to the frontends) on PgPlatformStore, its rate limits in Valkey, telling callers apart with the shared PgAuthResolver";
+
 /// The analytics API's name in the report.
 const ANALYTICS_ROUTER: &str = "ou_analytics_api::analytics_router (the ClickHouse models' API, /api/telemetry, PromQL, LogQL) on ClickHouse, telling callers apart with the shared PgAuthResolver";
 
@@ -700,6 +703,18 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
         "its token signing key, set once as the server starts",
     );
     ai(context, builder, Arc::clone(&resolver));
+    match context.datastores.cache.clone() {
+        Some(valkey) => builder.mount(
+            feature_set,
+            PLATFORM_ROUTER,
+            crate::platform::router(context, Arc::clone(&resolver), valkey),
+        ),
+        None => builder.lacks(
+            feature_set,
+            PLATFORM_ROUTER,
+            "a Valkey (VALKEY_HOST): the forms', calendar feeds' and public dashboards' rate limits are counted there, the same for every replica, as Node counts them in Redis",
+        ),
+    }
     analytics(context, builder, resolver);
     for (router, lacks) in [
         (
@@ -723,8 +738,8 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
             "a reader of the server's product switches (#14090): every product is on",
         ),
         (
-            "ou_domain_platform::build_router (status pages, dashboards, forms, workspaces)",
-            "real DataSourceExecutor, OAuthProvider, HealthProbe and ImporterClient (only in-memory ones exist) and a shared store for its rate limits (PlatformDomainState keeps them in an InMemoryRateLimitStore); its PgPlatformStore (#14034) and PlatformAuth on the shared PgAuthResolver are there",
+            "the platform's data source connectors, video call sign-in and tool importers, and the platform routes not ported yet",
+            "ports of them (#14135, #14134, #14136): each refuses, saying this server does not serve it yet",
         ),
     ] {
         builder.lacks(feature_set, router, lacks);

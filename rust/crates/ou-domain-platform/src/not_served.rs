@@ -10,7 +10,8 @@
 //! Zoom's events, where the installation has not set its app up), and
 //! otherwise saying that this server does not serve it yet. Its status
 //! checks are the server's own, and the platform's routes are mounted
-//! without them ([`crate::build_router_without_probes`]).
+//! without them ([`crate::build_api_router`],
+//! [`crate::build_router_without_probes`]).
 
 use crate::state::{
     DataSourceExecutor, DataSourceQueryRequest, DataSourceQueryResult, DataSourceRecord,

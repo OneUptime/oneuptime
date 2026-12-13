@@ -428,17 +428,30 @@ pub fn build_router_without_probes(state: Arc<PlatformDomainState>, auth: Platfo
     routes(state, auth, Router::new)
 }
 
+/// The routes [`build_router_without_probes`] mounts under `/api`, without
+/// the status pages' and public dashboards' feeds at the root (`/rss`,
+/// `/llms.txt`, `/status-page/:statusPageId/rss` and `/llms.txt`,
+/// `/public-dashboard/:dashboardId/llms.txt`): for a server whose frontends
+/// answer those, as ou-app's do.
+pub fn build_api_router(state: Arc<PlatformDomainState>, auth: PlatformAuth) -> Router {
+    caller::with_callers(Router::new().nest("/api", api_routes()), auth).with_state(state)
+}
+
+fn api_routes() -> Router<Arc<PlatformDomainState>> {
+    Router::new()
+        .merge(slo::routes())
+        .merge(status_pages_forms::api_routes())
+        .merge(security_data::routes())
+        .merge(dashboards_integrations::api_routes())
+        .merge(ical_shortlink_import_ops::api_routes())
+}
+
 fn routes(
     state: Arc<PlatformDomainState>,
     auth: PlatformAuth,
     probes: fn() -> Router<Arc<PlatformDomainState>>,
 ) -> Router {
-    let mut api_router = Router::new()
-        .merge(slo::routes())
-        .merge(status_pages_forms::api_routes())
-        .merge(security_data::routes())
-        .merge(dashboards_integrations::api_routes())
-        .merge(ical_shortlink_import_ops::api_routes());
+    let mut api_router = api_routes();
 
     let app_name = state.config.app_name.trim().trim_matches('/').to_string();
     if app_name.is_empty() || app_name == "api" {
