@@ -1,5 +1,6 @@
 import {
   redactForPersistence,
+  redactMonitorSecret,
   stripAgentCredentials,
 } from "../../../../Server/Utils/Monitor/MonitorPayloadRedaction";
 import { REDACTED } from "../../../../Server/Utils/LogRedaction";
@@ -377,5 +378,30 @@ describe("the reproduction in the issue", () => {
     // And the beat is still a usable monitor observation.
     expect(stored["hostname"]).toBe("web-01.internal");
     expect(stored["basicInfrastructureMetrics"]).toBeDefined();
+  });
+});
+
+describe("redactMonitorSecret - a monitor's key in a value", () => {
+  it("the key is redacted wherever it appears, whatever letters come before it", () => {
+    const befores: Array<string> = [
+      "",
+      "Hello ",
+      "İstanbul ",
+      "Straße ",
+      "ΣΊΣΥΦΟΣ ",
+      "İ".repeat(20),
+    ];
+
+    for (const before of befores) {
+      expect(redactMonitorSecret(`${before}${SECRET} İ`, SECRET)).toBe(
+        `${before}${REDACTED} İ`,
+      );
+      expect(
+        redactMonitorSecret(
+          { [`${before}${SECRET.toUpperCase()}`]: [`${before}${SECRET}.`] },
+          SECRET,
+        ),
+      ).toEqual({ [`${before}${REDACTED}`]: [`${before}${REDACTED}.`] });
+    }
   });
 });

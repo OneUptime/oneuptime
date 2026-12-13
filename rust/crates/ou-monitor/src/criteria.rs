@@ -38,10 +38,17 @@ pub mod check_on {
     pub const IS_NOT_A_VALID_CERTIFICATE: &str = "Is Not A Valid Certificate";
     pub const IS_REVOKED_CERTIFICATE: &str = "Is Revoked Certificate";
     pub const SUPPORTS_POST_QUANTUM_KEY_EXCHANGE: &str = "Supports Post-Quantum Key Exchange";
+    pub const INCOMING_REQUEST: &str = "Incoming Request";
+    pub const REQUEST_BODY: &str = "Request Body";
+    pub const REQUEST_HEADER: &str = "Request Header";
+    pub const REQUEST_HEADER_VALUE: &str = "Request Header Value";
 }
 
 /// The monitor type whose checks Node judges with `SSLMonitorCriteria`.
 pub const SSL_CERTIFICATE: &str = "SSL Certificate";
+
+/// The monitor type whose requests Node judges with `IncomingRequestCriteria`.
+pub const INCOMING_REQUEST: &str = crate::incoming_request::INCOMING_REQUEST;
 
 /// How a filter compares (`FilterType`), as Node stores it.
 pub mod filter_type {
@@ -55,6 +62,8 @@ pub mod filter_type {
     pub const LESS_THAN_OR_EQUAL_TO: &str = "Less Than Or Equal To";
     pub const CONTAINS: &str = "Contains";
     pub const NOT_CONTAINS: &str = "Not Contains";
+    pub const RECEIVED_IN_MINUTES: &str = "Recieved In Minutes";
+    pub const NOT_RECEIVED_IN_MINUTES: &str = "Not Recieved In Minutes";
 }
 
 /// A criteria this port cannot judge the way Node does; the reason names it.
@@ -366,6 +375,133 @@ pub fn judge_request_filter(
     Ok(finding)
 }
 
+/// A heartbeat filter's window in minutes, as `IncomingRequestCriteria`
+/// reads it: text through `parseInt`, and no window when it is none or zero.
+pub fn heartbeat_minutes(value: Option<&Value>) -> Option<f64> {
+    if !truthy(value) {
+        return None;
+    }
+    match value? {
+        Value::String(text) => parse_int(text),
+        Value::Number(number) => number.as_f64(),
+        _ => None,
+    }
+    .filter(|minutes| *minutes != 0.0)
+}
+
+/// How many whole minutes passed between two times, either way round
+/// (`OneUptimeDate.getDifferenceInMinutes`).
+pub fn minutes_between(earlier: DateTime<Utc>, later: DateTime<Utc>) -> i64 {
+    (later - earlier).num_milliseconds().abs() / 60_000
+}
+
+/// A request's body as `IncomingRequestCriteria` searches it: an object as
+/// its JSON, nothing as empty text. Node fails on a body that is another
+/// JSON value (a number has no `includes`); it is searched as its text here.
+fn request_body_text(request: &Value) -> String {
+    match request.get("requestBody") {
+        Some(Value::String(text)) => text.clone(),
+        Some(body @ (Value::Object(_) | Value::Array(_))) => body.to_string(),
+        Some(body) if truthy(Some(body)) => js_string(body),
+        _ => String::new(),
+    }
+}
+
+/// One filter on an Incoming Request monitor's request
+/// (`IncomingRequestCriteria`): the finding when met, `None` when not.
+///
+/// When the request was last received is measured as if OneUptime had been
+/// receiving requests all the while: what Node reads of the times it was not
+/// (`ReceivingCoverage`) is not ported, and Node measures the same way when
+/// it cannot read them.
+pub fn judge_incoming_request_filter(
+    request: &Value,
+    filter: &Map<String, Value>,
+    now: DateTime<Utc>,
+) -> Result<Option<String>, NotJudged> {
+    judged_on_the_check(filter)?;
+    let check_on = text_of(filter, "checkOn");
+    let filter_type = text_of(filter, "filterType");
+    let value = filter.get("value");
+    let finding = match check_on {
+        check_on::IS_ONLINE => compare_boolean(check_on, request.get("isOnline"), filter_type),
+        check_on::IS_REQUEST_TIMEOUT => {
+            compare_boolean(check_on, request.get("isTimeout"), filter_type)
+        }
+        check_on::INCOMING_REQUEST => {
+            let received_at = date_at(request.get("incomingRequestReceivedAt"));
+            let checked_at = date_at(request.get("checkedAt")).unwrap_or(now);
+            match (heartbeat_minutes(value), received_at) {
+                (Some(minutes), Some(received_at)) => {
+                    let silence = minutes_between(received_at, checked_at);
+                    let last_received = format!("It was received {silence} minutes ago.");
+                    let window = js_number(minutes);
+                    let silence = silence as f64;
+                    match filter_type {
+                        filter_type::RECEIVED_IN_MINUTES if silence <= minutes => Some(format!(
+                            "Incoming request / heartbeat received in {window} minutes. {last_received}"
+                        )),
+                        filter_type::NOT_RECEIVED_IN_MINUTES if silence > minutes => Some(format!(
+                            "Incoming request / heartbeat not received in {window} minutes. {last_received}"
+                        )),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            }
+        }
+        check_on::REQUEST_BODY => value
+            .filter(|value| truthy(Some(value)))
+            .and_then(|wanted| {
+                let text = js_string(wanted);
+                let has = request_body_text(request).contains(&text);
+                match filter_type {
+                    filter_type::CONTAINS if has => Some(format!("Request body contains {text}.")),
+                    filter_type::NOT_CONTAINS if !has => {
+                        Some(format!("Request body does not contain {text}."))
+                    }
+                    _ => None,
+                }
+            }),
+        check_on::REQUEST_HEADER | check_on::REQUEST_HEADER_VALUE => {
+            let wanted = value
+                .and_then(Value::as_str)
+                .filter(|text| !text.is_empty());
+            wanted.and_then(|text| {
+                let lowered = text.to_lowercase();
+                let names = check_on == check_on::REQUEST_HEADER;
+                let has = request
+                    .get("requestHeaders")
+                    .and_then(Value::as_object)
+                    .into_iter()
+                    .flatten()
+                    .any(|(name, header)| {
+                        let found = if names {
+                            name.clone()
+                        } else {
+                            js_string(header)
+                        };
+                        found.to_lowercase() == lowered
+                    });
+                let what = if names {
+                    "Request header"
+                } else {
+                    "Request header value"
+                };
+                match filter_type {
+                    filter_type::CONTAINS if has => Some(format!("{what} contains {text}.")),
+                    filter_type::NOT_CONTAINS if !has => {
+                        Some(format!("{what} does not contain {text}."))
+                    }
+                    _ => None,
+                }
+            })
+        }
+        _ => None,
+    };
+    Ok(finding)
+}
+
 /// A date as a check carries it: ISO text, or tagged `{"_type": "DateTime", "value"}`.
 fn date_at(value: Option<&Value>) -> Option<DateTime<Utc>> {
     let value = value?;
@@ -518,6 +654,9 @@ pub fn judge_filter(
     }
     if monitor.monitor_type == SSL_CERTIFICATE {
         return judge_certificate_filter(response, filter, monitor.now);
+    }
+    if monitor.monitor_type == INCOMING_REQUEST {
+        return judge_incoming_request_filter(response, filter, monitor.now);
     }
     Err(NotJudged(format!(
         "checks of {} monitors are judged by criteria not ported yet",

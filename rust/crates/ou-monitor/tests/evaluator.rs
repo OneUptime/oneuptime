@@ -303,11 +303,16 @@ async fn a_check_sets_the_status_its_criteria_name_as_node_does() -> TestResult 
     let again = evaluator.evaluate_probe_response(&no_criteria, now).await?;
     assert_eq!(again.status_changed_to, None);
 
-    // A check for a step the monitor no longer has changes nothing.
+    // A check for a step the monitor no longer has is judged against its
+    // first step (`findStepToJudge`).
     let mut stale = check(&row, monitor_id, probe, &offline["probeResponse"]);
     stale["monitorStepId"] = json!(Uuid::new_v4().to_string());
     let evaluation = evaluator.evaluate_probe_response(&stale, now).await?;
-    assert_eq!(evaluation.criteria_met_id, None);
+    assert_eq!(
+        evaluation.criteria_met_id.as_deref(),
+        offline["criteriaMetId"].as_str()
+    );
+    assert_eq!(evaluation.status_changed_to.as_deref(), Some(OFFLINE));
     assert_eq!(evaluation.monitor_id, monitor_id.to_string());
     assert_eq!(evaluation.project_id, PROJECT);
 
@@ -449,6 +454,78 @@ async fn leaves_alone_what_it_cannot_judge_as_node_does() -> TestResult {
     let evaluation = evaluator.evaluate_probe_response(&checked, now).await?;
     assert!(evaluation.criteria_met_id.is_some());
     assert_eq!(evaluation.status_changed_to, None);
+    // Measured for the first time, as of the check (to the microsecond
+    // Postgres keeps).
+    assert!(first_measured(&pool, foreign_id)
+        .await?
+        .is_some_and(|at| (at - now)
+            .num_microseconds()
+            .is_some_and(|gap| gap.abs() < 1)));
+
+    // A monitor without steps: nothing to judge it on.
+    let stepless = seed_monitor(&pool, &json!({ "monitorSteps": null }), "Website").await?;
+    let stepless_probe = seed_probe(&pool, stepless, true).await?;
+    let mut checked = offline["probeResponse"].clone();
+    checked["monitorId"] = json!(stepless.to_string());
+    checked["probeId"] = json!(stepless_probe.to_string());
+    let evaluation = evaluator.evaluate_probe_response(&checked, now).await?;
+    assert_eq!(evaluation.criteria_met_id, None);
+    assert!(store
+        .list_monitor_timeline(&stepless.to_string())
+        .await?
+        .is_empty());
+
+    // A blocked project's monitor: nothing judged, nothing changed
+    // (`ProjectService.isProjectBlocked`).
+    let set_blocked = |blocked: bool| {
+        sqlx::query(r#"UPDATE "Project" SET "isBlocked" = $2 WHERE "_id" = $1"#)
+            .bind(Uuid::parse_str(PROJECT).unwrap_or_default())
+            .bind(blocked)
+            .execute(&pool)
+    };
+    set_blocked(true).await?;
+    let blocked = seed_monitor(&pool, &row, "Website").await?;
+    store.upsert_monitor(monitor_record(blocked)).await?;
+    let blocked_probe = seed_probe(&pool, blocked, true).await?;
+    let checked = check(&row, blocked, blocked_probe, &offline["probeResponse"]);
+    let evaluation = evaluator.evaluate_probe_response(&checked, now).await?;
+    assert_eq!(evaluation.criteria_met_id, None);
+    assert_eq!(evaluation.monitor_id, blocked.to_string());
+    assert_eq!(first_measured(&pool, blocked).await?, None);
+    assert!(store
+        .list_monitor_timeline(&blocked.to_string())
+        .await?
+        .is_empty());
+    set_blocked(false).await?;
+    let evaluation = evaluator.evaluate_probe_response(&checked, now).await?;
+    assert_eq!(evaluation.status_changed_to.as_deref(), Some(OFFLINE));
+
+    // When it was first measured cannot be written down: the check is
+    // judged all the same.
+    sqlx::query(
+        r#"CREATE FUNCTION refuse_first_measure() RETURNS trigger LANGUAGE plpgsql AS $body$
+           BEGIN RAISE EXCEPTION 'the first measure is refused'; END $body$"#,
+    )
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"CREATE TRIGGER refuse_first_measure BEFORE UPDATE OF "firstMeasuredAt" ON "Monitor"
+           FOR EACH ROW EXECUTE FUNCTION refuse_first_measure()"#,
+    )
+    .execute(&pool)
+    .await?;
+    let unmeasured = seed_monitor(&pool, &row, "Website").await?;
+    store.upsert_monitor(monitor_record(unmeasured)).await?;
+    let unmeasured_probe = seed_probe(&pool, unmeasured, true).await?;
+    let checked = check(
+        &row,
+        unmeasured,
+        unmeasured_probe,
+        &offline["probeResponse"],
+    );
+    let evaluation = evaluator.evaluate_probe_response(&checked, now).await?;
+    assert_eq!(evaluation.status_changed_to.as_deref(), Some(OFFLINE));
+    assert_eq!(first_measured(&pool, unmeasured).await?, None);
 
     // The database gone: an error to retry.
     pool.close().await;
@@ -458,6 +535,17 @@ async fn leaves_alone_what_it_cannot_judge_as_node_does() -> TestResult {
         "{result:?}"
     );
     Ok(())
+}
+
+/// When the monitor was first measured.
+async fn first_measured(
+    pool: &PgPool,
+    monitor: Uuid,
+) -> Result<Option<DateTime<Utc>>, sqlx::Error> {
+    sqlx::query_scalar(r#"SELECT "firstMeasuredAt" FROM "Monitor" WHERE "_id" = $1"#)
+        .bind(monitor)
+        .fetch_one(pool)
+        .await
 }
 
 /// A lock nobody can take: Valkey is down.

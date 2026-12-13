@@ -8,7 +8,9 @@
 //! the app's shared PgService ([`crate::records`]).
 
 use crate::criteria::{judge_step, stored_id, JudgedMonitor, MetCriteria, NotJudged};
+use crate::incoming_request::{readers_copy, to_storable_json, INCOMING_REQUEST};
 use crate::json::truthy;
+use crate::monitor_keys::{MonitorKeyColumn, PresentedKey};
 use crate::record_text::MonitorIdentity;
 use crate::records::{
     criteria_of_steps, AutoResolveTemplates, DependencySuppression, MonitorRecords, Opening,
@@ -249,6 +251,55 @@ struct CheckedMonitor {
     identity: MonitorIdentity,
     steps: Value,
     current_status: Option<Uuid>,
+    first_measured_at: Option<DateTime<Utc>>,
+    /// The key column the check came with, as stored, when it came with one.
+    stored_key: Option<String>,
+    /// The flag that keeps the monitor from being checked, when one does.
+    refusal: Option<&'static str>,
+}
+
+impl CheckedMonitor {
+    /// The monitor, unless one of its flags keeps it from being checked.
+    fn unless_paused(self) -> Result<Self, EvaluationError> {
+        match self.refusal {
+            Some(refusal) => Err(EvaluationError::Refused(refusal)),
+            None => Ok(self),
+        }
+    }
+}
+
+/// The step a check is judged against (`findStepToJudge`): the one it was
+/// made for, by its id as written, or the monitor's first step when it was
+/// made for none or for a step the monitor no longer has.
+pub fn find_step_to_judge<'a>(
+    steps: &'a Value,
+    reported_step_id: Option<&str>,
+) -> Option<&'a Map<String, Value>> {
+    let steps: Vec<&Map<String, Value>> = steps
+        .pointer("/value/monitorStepsInstanceArray")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|step| step.get("value").and_then(Value::as_object))
+        .collect();
+    let reported = reported_step_id.filter(|id| !id.is_empty()).and_then(|id| {
+        steps
+            .iter()
+            .find(|step| stored_id(step.get("id")).as_deref() == Some(id))
+    });
+    reported.or(steps.first()).copied()
+}
+
+/// Whether a criteria of the monitor groups its incidents by a value in the
+/// request (`IncomingRequestIncidentGrouping.isGroupingConfigured`).
+fn groups_incidents(steps: &Value) -> bool {
+    criteria_of_steps(steps).into_iter().any(|criteria| {
+        truthy(
+            criteria
+                .get("incidentGrouping")
+                .and_then(|grouping| grouping.get("groupByJSONPath")),
+        )
+    })
 }
 
 fn id_in(response: &Value, key: &str) -> Option<Uuid> {
@@ -338,12 +389,38 @@ impl PgMonitorEvaluator {
             .ok_or(EvaluationError::Refused(refusals::MONITOR_NOT_FOUND))?;
         let lease = self.hold_lock(monitor_id).await?;
         let evaluated = self.evaluate_held(monitor_id, response, now).await;
-        if let Err(error) = self.lock.release(&lease).await {
+        self.release(monitor_id, &lease).await;
+        evaluated
+    }
+
+    /// Applies a request for an Incoming Request monitor (Node's
+    /// `IncomingMonitorRequest`, [`crate::incoming_request`]) to its monitor,
+    /// at `now`: one that arrived, which is written down as the monitor's
+    /// latest, or the heartbeat sweep's check of when one last did
+    /// (`onlyCheckForIncomingRequestReceivedAt`). A request that came with a
+    /// key is refused when the key is no longer the monitor's.
+    pub async fn evaluate_incoming_request(
+        &self,
+        request: &Value,
+        presented_key: Option<PresentedKey<'_>>,
+        now: DateTime<Utc>,
+    ) -> Result<Evaluation, EvaluationError> {
+        let monitor_id = id_in(request, "monitorId")
+            .ok_or(EvaluationError::Refused(refusals::MONITOR_NOT_FOUND))?;
+        let lease = self.hold_lock(monitor_id).await?;
+        let evaluated = self
+            .evaluate_incoming_held(monitor_id, request, presented_key, now)
+            .await;
+        self.release(monitor_id, &lease).await;
+        evaluated
+    }
+
+    async fn release(&self, monitor_id: Uuid, lease: &LockLease) {
+        if let Err(error) = self.lock.release(lease).await {
             tracing::warn!(
                 "{monitor_id} - The monitor's evaluation lock could not be released: {error}"
             );
         }
-        evaluated
     }
 
     /// `MonitorEvaluationLock.acquire`: one evaluation of a monitor at a
@@ -374,15 +451,25 @@ impl PgMonitorEvaluator {
         response: &Value,
         now: DateTime<Utc>,
     ) -> Result<Evaluation, EvaluationError> {
-        let monitor = self.checked_monitor(monitor_id).await?;
+        let monitor = self.checked_monitor(monitor_id, None).await?;
         if !PROBED_MONITOR_TYPES.contains(&monitor.identity.monitor_type.as_str()) {
             return Err(EvaluationError::Refused(refusals::PROBE_NOT_ASSIGNED));
+        }
+        let monitor = monitor.unless_paused()?;
+        let evaluation = Evaluation {
+            monitor_id: monitor_id.to_string(),
+            project_id: monitor.project_id.to_string(),
+            ..Evaluation::default()
+        };
+        if self.is_project_blocked(monitor.project_id).await? {
+            return Ok(evaluation);
         }
         let probes = self.probes_of(monitor_id).await?;
         let reporting = id_in(response, "probeId");
         if !reporting.is_some_and(|reporting| probes.iter().any(|(probe, _)| *probe == reporting)) {
             return Err(EvaluationError::Refused(refusals::PROBE_NOT_ASSIGNED));
         }
+        self.stamp_first_measured(&monitor, monitor_id, now).await;
         let enabled = probes.iter().filter(|(_, enabled)| *enabled).count();
         if enabled > 1 {
             return Err(NotJudged(format!(
@@ -390,25 +477,108 @@ impl PgMonitorEvaluator {
             ))
             .into());
         }
+        let step_id = stored_id(response.get("monitorStepId"));
+        self.judge_check(
+            &monitor,
+            monitor_id,
+            response,
+            step_id.as_deref(),
+            now,
+            evaluation,
+        )
+        .await
+    }
 
-        let step_id = stored_id(response.get("monitorStepId")).unwrap_or_default();
-        let step = monitor
-            .steps
-            .pointer("/value/monitorStepsInstanceArray")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|step| step.get("value").and_then(Value::as_object))
-            .find(|step| {
-                stored_id(step.get("id")).is_some_and(|id| id.eq_ignore_ascii_case(&step_id))
-            });
-        let mut evaluation = Evaluation {
+    async fn evaluate_incoming_held(
+        &self,
+        monitor_id: Uuid,
+        request: &Value,
+        presented_key: Option<PresentedKey<'_>>,
+        now: DateTime<Utc>,
+    ) -> Result<Evaluation, EvaluationError> {
+        let monitor = self
+            .checked_monitor(monitor_id, presented_key.map(|key| key.column))
+            .await?;
+        if let Some(key) = presented_key {
+            if !key.secrets.holds(key.key, monitor.stored_key.as_deref()) {
+                tracing::debug!(
+                    "{monitor_id} - The secret key this result came in with is no longer the monitor's."
+                );
+                return Err(EvaluationError::Refused(refusals::MONITOR_NOT_FOUND));
+            }
+        }
+        let monitor = monitor.unless_paused()?;
+        let evaluation = Evaluation {
             monitor_id: monitor_id.to_string(),
             project_id: monitor.project_id.to_string(),
             ..Evaluation::default()
         };
-        // Node: a check for a step the monitor no longer has changes nothing.
-        let Some(step) = step else {
+        if self.is_project_blocked(monitor.project_id).await? {
+            return Ok(evaluation);
+        }
+        let only_check =
+            request.get("onlyCheckForIncomingRequestReceivedAt") == Some(&Value::Bool(true));
+        if !only_check {
+            self.stamp_first_measured(&monitor, monitor_id, now).await;
+        }
+        let is_incoming = monitor.identity.monitor_type == INCOMING_REQUEST;
+        if is_incoming && !only_check && truthy(request.get("incomingRequestReceivedAt")) {
+            // Before the request is judged, so a monitor whose criteria are
+            // not judged here yet still has its latest request.
+            self.keep_latest_request(monitor_id, request, now).await?;
+        }
+        if is_incoming && groups_incidents(&monitor.steps) {
+            return Err(NotJudged(
+                "a criteria that groups incidents by a value in the request (IncomingRequestIncidentGrouping) is not ported yet"
+                    .to_string(),
+            )
+            .into());
+        }
+        self.judge_check(&monitor, monitor_id, request, None, now, evaluation)
+            .await
+    }
+
+    /// Writes down a request as the monitor's latest
+    /// (`persistLatestMonitorPayload`): when it was checked, the copy the
+    /// monitor's readers see ([`readers_copy`]) and the request as it arrived,
+    /// which the heartbeat sweep judges again. Node writes the same request
+    /// at most every few seconds, which needs its record of arrivals in
+    /// Valkey (`IncomingRequestReceivedAtStore`, not ported): each request
+    /// is written here, as Node writes each when Valkey cannot be reached.
+    async fn keep_latest_request(
+        &self,
+        monitor_id: Uuid,
+        request: &Value,
+        now: DateTime<Utc>,
+    ) -> Result<(), EvaluationError> {
+        let as_received = to_storable_json(request);
+        sqlx::query(
+            r#"UPDATE "Monitor" SET "incomingRequestMonitorHeartbeatCheckedAt" = $2,
+                      "incomingMonitorRequest" = $3, "incomingMonitorRequestAsReceived" = $4,
+                      "updatedAt" = CURRENT_TIMESTAMP
+               WHERE "_id" = $1"#,
+        )
+        .bind(monitor_id)
+        .bind(now)
+        .bind(readers_copy(&as_received))
+        .bind(&as_received)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Judges a check against its step's criteria and acts on what was met.
+    /// A monitor without steps changes nothing.
+    async fn judge_check(
+        &self,
+        monitor: &CheckedMonitor,
+        monitor_id: Uuid,
+        response: &Value,
+        step_id: Option<&str>,
+        now: DateTime<Utc>,
+        mut evaluation: Evaluation,
+    ) -> Result<Evaluation, EvaluationError> {
+        let Some(step) = find_step_to_judge(&monitor.steps, step_id) else {
             return Ok(evaluation);
         };
         let judged = JudgedMonitor {
@@ -422,7 +592,7 @@ impl PgMonitorEvaluator {
             None => monitor.current_status.map(|status| status.to_string()),
         };
         let judged = Judged {
-            monitor: &monitor,
+            monitor,
             monitor_id,
             check: response,
             now,
@@ -584,15 +754,16 @@ impl PgMonitorEvaluator {
         criteria_id: Option<&str>,
         root_cause: &str,
     ) -> Result<Resolution, EvaluationError> {
-        // isSeriesResolvedExplicitly: no monitor a probe checks resolves its
-        // series by itself.
+        // isSeriesResolvedExplicitly: an Incoming Request monitor's series
+        // resolve when a request says so; no monitor a probe checks resolves
+        // its series by itself.
         let resolving = Resolving {
             monitor_id: judged.monitor_id,
             project_id: judged.monitor.project_id,
             templates: &judged.templates,
             criteria_id,
             root_cause,
-            series_resolved_explicitly: false,
+            series_resolved_explicitly: judged.monitor.identity.monitor_type == INCOMING_REQUEST,
         };
         let resolution = self.records.resolve_open(kind, resolving).await?;
         Ok(resolution)
@@ -734,14 +905,24 @@ impl PgMonitorEvaluator {
         }
     }
 
-    async fn checked_monitor(&self, monitor_id: Uuid) -> Result<CheckedMonitor, EvaluationError> {
-        let row = sqlx::query(
+    /// The monitor a check is for, with the key column `key` when the check
+    /// came with a key; a monitor that is not there is refused.
+    async fn checked_monitor(
+        &self,
+        monitor_id: Uuid,
+        key: Option<MonitorKeyColumn>,
+    ) -> Result<CheckedMonitor, EvaluationError> {
+        let key_column = key.map_or("NULL::text".to_string(), |key| {
+            format!(r#""{}""#, key.column())
+        });
+        let row = sqlx::query(&format!(
             r#"SELECT "projectId", "name", "description", "slug", "monitorType", "monitorSteps",
-                      "currentMonitorStatusId", "isArchived", "disableActiveMonitoring",
+                      "currentMonitorStatusId", "firstMeasuredAt", {key_column} AS "storedKey",
+                      "isArchived", "disableActiveMonitoring",
                       "disableActiveMonitoringBecauseOfManualIncident",
                       "disableActiveMonitoringBecauseOfScheduledMaintenanceEvent"
-               FROM "Monitor" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
+               FROM "Monitor" WHERE "_id" = $1 AND "deletedAt" IS NULL"#
+        ))
         .bind(monitor_id)
         .fetch_optional(&self.pool)
         .await?
@@ -750,7 +931,8 @@ impl PgMonitorEvaluator {
             Ok(row.try_get::<Option<bool>, _>(column)?.unwrap_or(false))
         };
         // In the order Node checks them.
-        for (column, refusal) in [
+        let mut refusal = None;
+        for (column, refused) in [
             ("isArchived", refusals::MONITOR_ARCHIVED),
             ("disableActiveMonitoring", refusals::MONITOR_DISABLED),
             (
@@ -762,8 +944,8 @@ impl PgMonitorEvaluator {
                 refusals::MONITOR_DISABLED_BY_MAINTENANCE,
             ),
         ] {
-            if flag(column)? {
-                return Err(EvaluationError::Refused(refusal));
+            if refusal.is_none() && flag(column)? {
+                refusal = Some(refused);
             }
         }
         Ok(CheckedMonitor {
@@ -781,7 +963,49 @@ impl PgMonitorEvaluator {
                 .try_get::<Option<Value>, _>("monitorSteps")?
                 .unwrap_or(Value::Null),
             current_status: row.try_get("currentMonitorStatusId")?,
+            first_measured_at: row.try_get("firstMeasuredAt")?,
+            stored_key: row.try_get("storedKey")?,
+            refusal,
         })
+    }
+
+    /// Whether the monitor's project is blocked, which no check of it is
+    /// judged for (`ProjectService.isProjectBlocked`).
+    async fn is_project_blocked(&self, project_id: Uuid) -> Result<bool, EvaluationError> {
+        let blocked: Option<Option<bool>> = sqlx::query_scalar(
+            r#"SELECT "isBlocked" FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(project_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(blocked.flatten().unwrap_or(false))
+    }
+
+    /// `MonitorFirstMeasured.stampIfFirst`: when the monitor was first
+    /// measured, unless it was before or another writer holds its row. What
+    /// Node then announces to the dashboard is not ported: the page learns
+    /// it with the monitor's next change.
+    async fn stamp_first_measured(
+        &self,
+        monitor: &CheckedMonitor,
+        monitor_id: Uuid,
+        now: DateTime<Utc>,
+    ) {
+        if monitor.first_measured_at.is_some() {
+            return;
+        }
+        let stamped = sqlx::query(
+            r#"UPDATE "Monitor" SET "firstMeasuredAt" = $2 WHERE "_id" IN (
+                 SELECT "_id" FROM "Monitor" WHERE "_id" = $1 AND "firstMeasuredAt" IS NULL
+                 FOR UPDATE SKIP LOCKED)"#,
+        )
+        .bind(monitor_id)
+        .bind(now)
+        .execute(&self.pool)
+        .await;
+        if let Err(error) = stamped {
+            tracing::error!(%error, "Could not record that monitor {monitor_id} has been measured. The next result records it.");
+        }
     }
 
     /// The probes assigned to the monitor (`MonitorProbe`), and whether each is enabled.

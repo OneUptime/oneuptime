@@ -11,7 +11,7 @@
 //! `evaluationDetails`), and the resources a record links to.
 
 use crate::criteria::stored_id;
-use crate::json::{items, truthy};
+use crate::json::{is_uuid, items, truthy};
 use crate::record_text::{js_trim, render_markdown, render_title, storage_map, MonitorIdentity};
 use ou_config::{ConfigWarning, EnvSource};
 use ou_db_pg::{find_table, CreateBy, DbError, InteractionProps, PgRow, PgService};
@@ -405,15 +405,6 @@ fn id_text(value: &Value) -> Option<String> {
     }
 }
 
-/// `ObjectID.isValidUUID`.
-fn is_uuid_text(text: &str) -> bool {
-    let groups: Vec<&str> = text.split('-').collect();
-    groups.len() == 5
-        && groups.iter().zip([8, 4, 4, 4, 12]).all(|(group, length)| {
-            group.len() == length && group.bytes().all(|b| b.is_ascii_hexdigit())
-        })
-}
-
 /// `mergeOwnerIds`: each owner once, as Node hands owners over to a record.
 fn owner_ids(template: &Map<String, Value>, key: &str) -> Vec<Value> {
     let mut seen = HashSet::new();
@@ -448,11 +439,11 @@ fn misc_data_props(
                 let user = role
                     .get("userId")
                     .and_then(id_text)
-                    .filter(|id| is_uuid_text(id))?;
+                    .filter(|id| is_uuid(id))?;
                 let role = role
                     .get("roleId")
                     .and_then(id_text)
-                    .filter(|id| is_uuid_text(id))?;
+                    .filter(|id| is_uuid(id))?;
                 Some(json!({"userId": user, "roleId": role}))
             })
             .collect();
@@ -927,7 +918,7 @@ impl MonitorRecords {
             if key.is_empty() || !seen.insert(key.clone()) {
                 continue;
             }
-            let found = if is_uuid_text(&key) {
+            let found = if is_uuid(&key) {
                 self.usable(table_name, &key, opening.project_id).await?
             } else {
                 None
@@ -1025,9 +1016,9 @@ mod tests {
         assert_eq!(id_text(&Value::Null), None);
         assert_eq!(id_text(&json!(false)), None);
         assert_eq!(id_text(&json!(5)), Some("5".to_string()));
-        assert!(is_uuid_text("6A0F1C2E-3d4a-4b5c-8d6e-7f8091a2b3c4"));
-        assert!(!is_uuid_text("6a0f1c2e3d4a4b5c8d6e7f8091a2b3c4"));
-        assert!(!is_uuid_text("6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3cg"));
+        assert!(is_uuid("6A0F1C2E-3d4a-4b5c-8d6e-7f8091a2b3c4"));
+        assert!(!is_uuid("6a0f1c2e3d4a4b5c8d6e7f8091a2b3c4"));
+        assert!(!is_uuid("6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3cg"));
     }
 
     #[test]

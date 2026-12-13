@@ -837,8 +837,42 @@ async fn server_monitor_and_incoming_request_ingest_with_all_5_handshakes_and_sa
 
     // (e) CloudEvents OPTIONS WebHook-Request-Origin -> WebHook-Allowed-Origin (does NOT enqueue!)
     let jobs_before_opt = jobs.snapshot().len();
-    // Because open-key has coalesce_pending=true, all previous non-OPTIONS posts coalesced to 1 job!
-    assert_eq!(jobs_before_opt, 1);
+    // Each request is a job of its own on MonitorIngest, in Node's fields,
+    // naming the handshake it answered: none is coalesced away.
+    let answered: Vec<Value> = jobs
+        .snapshot()
+        .iter()
+        .map(|job| {
+            assert_eq!(job.queue, "MonitorIngest");
+            assert_eq!(job.payload["jobName"], "incoming-request-ingest");
+            assert_eq!(job.payload["data"]["secretKey"], "open-key");
+            assert!(job.payload["data"]["ingestionTimestamp"].is_string());
+            assert!(job.payload["data"].get("receivedAt").is_none());
+            job.payload["data"]["answeredVerification"].clone()
+        })
+        .collect();
+    assert_eq!(
+        answered,
+        vec![
+            json!("Azure Event Grid"),
+            json!("Slack"),
+            json!("Microsoft Graph"),
+            json!("Okta")
+        ]
+    );
+    // Each handshake is named as Node names it, which the worker reads back.
+    for provider in [
+        VerificationProvider::AzureEventGrid,
+        VerificationProvider::CloudEvents,
+        VerificationProvider::Slack,
+        VerificationProvider::MicrosoftGraph,
+        VerificationProvider::Okta,
+    ] {
+        assert!(
+            ou_monitor::incoming_request::ANSWERED_VERIFICATION_PROVIDERS
+                .contains(&provider.as_str())
+        );
+    }
     let (st, hdrs, _) = send(
         &app,
         Request::builder()
@@ -1908,8 +1942,10 @@ async fn incoming_requests_are_refused_in_nodes_words() -> TestResult {
         .body(Body::from("not json {"))?;
     assert_eq!(send(&app, req).await?.0, StatusCode::OK);
     let job = jobs.snapshot().pop().ok_or("expected a job")?;
-    assert_eq!(job.payload["secretKey"], "no-such-key");
-    assert_eq!(job.payload["requestBody"], "not json {");
+    assert_eq!(job.payload["data"]["secretKey"], "no-such-key");
+    assert_eq!(job.payload["data"]["requestBody"], "not json {");
+    assert_eq!(job.payload["data"]["requestMethod"], "POST");
+    assert!(job.payload["data"].get("answeredVerification").is_none());
     jobs.clear();
 
     // Refused in Node's words: "not recognized" for a wrong secret or a
@@ -2348,7 +2384,10 @@ async fn incoming_request_bodies_are_read_as_node_reads_them() -> TestResult {
         let (status, _, _) = send(&app, req.body(Body::from(body))?).await?;
         assert_eq!(status, StatusCode::OK, "{content_type:?} {body}");
         let job = jobs.snapshot().pop().ok_or("expected a job")?;
-        assert_eq!(job.payload["requestBody"], read, "{content_type:?} {body}");
+        assert_eq!(
+            job.payload["data"]["requestBody"], read,
+            "{content_type:?} {body}"
+        );
     }
     // Node's JSON parser refuses what is not a JSON object or array.
     for body in ["not json", "5"] {

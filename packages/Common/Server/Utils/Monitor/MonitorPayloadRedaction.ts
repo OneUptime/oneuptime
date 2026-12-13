@@ -208,6 +208,56 @@ export type RedactMonitorSecretFunction = <T>(
  */
 const MIN_SWEEPABLE_SECRET_LENGTH: number = 8;
 
+/*
+ * A text in lower case, one character at a time, and where each unit of that
+ * lower case came from: the character it is part of begins at `starts[i]` in
+ * the text and ends at `ends[i]`. A match found in the lower case is cut from
+ * the text through these, so exactly the characters that matched are cut.
+ *
+ * Both are `null` when the lower case is the text's own, place for place:
+ * when the whole text's `toLowerCase` is as long as the text (no character
+ * lower-cases to fewer units than it has, so then none lower-cases to more)
+ * and the text has no `Σ`, the one character that call lower-cases by what
+ * follows it.
+ */
+type LowerCaseText = {
+  text: string;
+  starts: Array<number> | null;
+  ends: Array<number> | null;
+};
+
+type LowerCaseEachCharacterFunction = (text: string) => LowerCaseText;
+
+const lowerCaseEachCharacter: LowerCaseEachCharacterFunction = (
+  text: string,
+): LowerCaseText => {
+  const whole: string = text.toLowerCase();
+
+  if (whole.length === text.length && !text.includes("Σ")) {
+    return { text: whole, starts: null, ends: null };
+  }
+
+  let lowered: string = "";
+  const starts: Array<number> = [];
+  const ends: Array<number> = [];
+  let start: number = 0;
+
+  for (const character of text) {
+    const lower: string = character.toLowerCase();
+    const end: number = start + character.length;
+
+    for (let unit: number = 0; unit < lower.length; unit++) {
+      starts.push(start);
+      ends.push(end);
+    }
+
+    lowered += lower;
+    start = end;
+  }
+
+  return { text: lowered, starts: starts, ends: ends };
+};
+
 type ReplaceAllInsensitiveFunction = (
   haystack: string,
   needle: string,
@@ -216,24 +266,29 @@ type ReplaceAllInsensitiveFunction = (
 /*
  * Case-insensitive replace-all done by scan rather than by `RegExp`, so a
  * secret that happens to contain regex metacharacters needs no escaping and
- * cannot alter the pattern. Compares on lowercased copies but slices from the
- * original, so the surrounding text keeps its own casing.
+ * cannot alter the pattern. Finds the needle case-insensitively and cuts
+ * exactly the characters it matched, so the text around it keeps its own
+ * characters and casing.
  */
 const replaceAllInsensitive: ReplaceAllInsensitiveFunction = (
   haystack: string,
   needle: string,
 ): string => {
-  const lowerHaystack: string = haystack.toLowerCase();
-  const lowerNeedle: string = needle.toLowerCase();
+  const lowered: LowerCaseText = lowerCaseEachCharacter(haystack);
+  const lowerNeedle: string = lowerCaseEachCharacter(needle).text;
 
   let result: string = "";
   let cursor: number = 0;
-  let index: number = lowerHaystack.indexOf(lowerNeedle, cursor);
+  let index: number = lowered.text.indexOf(lowerNeedle);
 
   while (index !== -1) {
-    result += haystack.slice(cursor, index) + REDACTED;
-    cursor = index + lowerNeedle.length;
-    index = lowerHaystack.indexOf(lowerNeedle, cursor);
+    const end: number = index + lowerNeedle.length;
+    // A match may begin in the character the one before it ended in.
+    const start: number = Math.max(lowered.starts?.[index] ?? index, cursor);
+
+    result += haystack.slice(cursor, start) + REDACTED;
+    cursor = lowered.ends?.[end - 1] ?? end;
+    index = lowered.text.indexOf(lowerNeedle, end);
   }
 
   return result + haystack.slice(cursor);
@@ -348,7 +403,7 @@ const LOCAL_PART_CHARACTER: RegExp = /[a-z0-9!#$%&'*+/=?^_`{|}~.-]/i;
 type ReplaceAddressLocalPartFunction = (
   haystack: string,
   needle: string,
-  localPartLength: number,
+  lowerLocalPartLength: number,
 ) => string;
 
 /*
@@ -356,34 +411,40 @@ type ReplaceAddressLocalPartFunction = (
  * (`localPart@domain`, or `localPart@` when the domain is unknown), keeping
  * the `@domain` after it. "Whole" means the match does not start in the middle
  * of a longer local part: with a custom name of `backups`,
- * `nightly-backups@...` is a different mailbox and is left alone.
+ * `nightly-backups@...` is a different mailbox and is left alone. Found
+ * case-insensitively, as `replaceAllInsensitive` finds a key, so exactly the
+ * characters of the local part that matched are masked;
+ * `lowerLocalPartLength` is how long the local part is in lower case.
  */
 const replaceAddressLocalPart: ReplaceAddressLocalPartFunction = (
   haystack: string,
   needle: string,
-  localPartLength: number,
+  lowerLocalPartLength: number,
 ): string => {
-  const lowerHaystack: string = haystack.toLowerCase();
-  const lowerNeedle: string = needle.toLowerCase();
+  const lowered: LowerCaseText = lowerCaseEachCharacter(haystack);
+  const lowerNeedle: string = lowerCaseEachCharacter(needle).text;
 
   let result: string = "";
   let cursor: number = 0;
-  let index: number = lowerHaystack.indexOf(lowerNeedle);
+  let index: number = lowered.text.indexOf(lowerNeedle);
 
   while (index !== -1) {
+    const start: number = lowered.starts?.[index] ?? index;
     const previous: string | undefined =
-      index > 0 ? haystack.charAt(index - 1) : undefined;
+      start > 0 ? haystack.charAt(start - 1) : undefined;
 
     const isWholeAddress: boolean =
       previous === undefined || !LOCAL_PART_CHARACTER.test(previous);
 
-    // `index >= cursor`: never start a match inside one already masked.
-    if (isWholeAddress && index >= cursor) {
-      result += haystack.slice(cursor, index) + REDACTED;
-      cursor = index + localPartLength;
+    // `start >= cursor`: never start a match inside one already masked.
+    if (isWholeAddress && start >= cursor) {
+      const localPartEnd: number = index + lowerLocalPartLength;
+
+      result += haystack.slice(cursor, start) + REDACTED;
+      cursor = lowered.ends?.[localPartEnd - 1] ?? localPartEnd;
     }
 
-    index = lowerHaystack.indexOf(lowerNeedle, index + 1);
+    index = lowered.text.indexOf(lowerNeedle, index + 1);
   }
 
   return result + haystack.slice(cursor);
@@ -428,11 +489,13 @@ export const redactMonitorEmailAddress: RedactMonitorEmailAddressFunction = <T>(
   const needle: string = address.domain
     ? `${localPart}@${address.domain}`
     : `${localPart}@`;
+  const lowerLocalPartLength: number =
+    lowerCaseEachCharacter(localPart).text.length;
 
   return sweep(
     payload as JSONValue,
     (text: string): string => {
-      return replaceAddressLocalPart(text, needle, localPart.length);
+      return replaceAddressLocalPart(text, needle, lowerLocalPartLength);
     },
     0,
   ) as T;
