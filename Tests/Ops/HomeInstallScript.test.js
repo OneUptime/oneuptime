@@ -693,18 +693,23 @@ describe("config.env is written whole or not at all (#13235)", () => {
         existing: "clone",
         answers: null,
         before: (box) => {
-          // sed writes config.env's new text: half of it fits, then the disk is full.
+          /*
+           * cp copies config.env into the draft the change is written to:
+           * half of it fits, then the disk is full.
+           */
           writeStub(
             box.bin,
-            "sed",
+            "cp",
             [
-              'for argument in "$@"; do last="$argument"; done',
-              'if [ "$last" = "config.env" ]; then',
-              `  "${box.tools}/sed" "$@" | "${box.tools}/head" -c 2000`,
-              '  echo "sed: couldn\'t flush stdout: No space left on device" >&2',
-              "  exit 4",
-              "fi",
-              `exec "${box.tools}/sed" "$@"`,
+              'for argument in "$@"; do source="$last"; last="$argument"; done',
+              'case "$last" in',
+              "  *config.env.tmp-*)",
+              `    "${box.tools}/head" -c 2000 "$source" > "$last"`,
+              "    echo \"cp: error writing '$last': No space left on device\" >&2",
+              "    exit 1",
+              "    ;;",
+              "esac",
+              `exec "${box.tools}/cp" "$@"`,
             ].join("\n"),
           );
         },
@@ -1302,6 +1307,42 @@ describe("interactive HTTPS and product profile wizard (#11687)", () => {
       "SERVER_PRODUCTS=monitoring-and-status-pages\n",
     );
   });
+
+  /*
+   * #14014: the email was written with sed's s#KEY=.*#KEY=VALUE#, which read
+   * it as sed's: an & became the whole line, and a # or a \1 stopped sed.
+   */
+  test.each([
+    ["an &", "ops&team@mycompany.io"],
+    ["a #", "ops#1@mycompany.io"],
+    ["a backslash before a digit", "ops\\1@mycompany.io"],
+    ["a /", "ops/team@mycompany.io"],
+  ])(
+    "a notification email with %s is written as typed (#14014)",
+    (_what, email) => {
+      const answered = run({
+        answers: ["oneuptime.mycompany.io", "2", email, "2", ""].join("\n"),
+      });
+      const fromEnvironment = run(
+        { answers: null },
+        {
+          ONEUPTIME_HOST: "oneuptime.mycompany.io",
+          ONEUPTIME_HTTPS_MODE: "letsencrypt",
+          ONEUPTIME_LETS_ENCRYPT_EMAIL: email,
+        },
+      );
+
+      for (const result of [answered, fromEnvironment]) {
+        expect(result.status).toBe(0);
+        const lines = result.config
+          .split("\n")
+          .filter((line) =>
+            line.startsWith("LETS_ENCRYPT_NOTIFICATION_EMAIL="),
+          );
+        expect(lines).toEqual([`LETS_ENCRYPT_NOTIFICATION_EMAIL=${email}`]);
+      }
+    },
+  );
 
   test("environment overrides ONEUPTIME_HTTPS_MODE and ONEUPTIME_PROFILE work non-interactively", () => {
     const result = run(
