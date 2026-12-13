@@ -31,6 +31,10 @@ use tokio::task::JoinHandle;
 pub type Fallible<T> = Result<T, Box<dyn std::error::Error>>;
 pub type TestResult = Fallible<()>;
 
+/// How long a test waits for what a driver does, and for one to stop: far
+/// more than they take on a loaded machine, so that only a fault reaches it.
+pub const WITHIN: Duration = Duration::from_secs(60);
+
 /// A database of the test's own holding the queue's tables; `None` to skip.
 pub async fn queue_db() -> Fallible<Option<(TestPgDatabase, PgPool)>> {
     ou_testkit::trace_everything();

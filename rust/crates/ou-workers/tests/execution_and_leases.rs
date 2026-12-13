@@ -136,10 +136,19 @@ async fn cron_lease_contention_renewal_loss_timeout_and_post_unlock_report(
 
     let store = Arc::new(InMemoryCronLeaseStore::new());
     let recorder = Arc::new(InMemoryRunRecorder::new());
+    // Renewed often, but held for longer than the test runs: a renewal that
+    // comes late on a loaded machine does not lose the lock. Nothing here
+    // waits for a lease to lapse; a test takes the lock away instead.
     let fast_lock = CronLockConfig {
-        lease_duration: Duration::from_millis(80),
+        lease_duration: Duration::from_secs(60),
         renew_interval: Duration::from_millis(20),
         grace_duration: Duration::from_millis(40),
+    };
+    // A grace that a job stopping when asked stops within, however loaded
+    // the machine is.
+    let long_grace = CronLockConfig {
+        grace_duration: Duration::from_secs(60),
+        ..fast_lock
     };
 
     // 1. Contention: while worker-1 holds lease, worker-2 gets Skipped cleanly (no error!)
@@ -198,7 +207,7 @@ async fn cron_lease_contention_renewal_loss_timeout_and_post_unlock_report(
             queue: QueueName::Worker,
             payload: json!({}),
             attempt: 1,
-            timeout: Duration::from_secs(2),
+            timeout: Duration::from_secs(60),
             allow_overlap: false,
             owner_id: "worker-a".to_string(),
             lock_config: fast_lock,
@@ -207,7 +216,10 @@ async fn cron_lease_contention_renewal_loss_timeout_and_post_unlock_report(
             let s = Arc::clone(&store_check);
             async move {
                 assert!(s.is_locked("Job:PartialReport"));
-                tokio::time::sleep(Duration::from_millis(55)).await;
+                // Runs until its lock has been renewed.
+                while s.renewals_for("Job:PartialReport") == 0 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
                 ctx.report
                     .partial("pages", 1, 9, Some("page 3 failed".to_string()));
                 Ok(())
@@ -238,7 +250,7 @@ async fn cron_lease_contention_renewal_loss_timeout_and_post_unlock_report(
             queue: QueueName::Worker,
             payload: json!({}),
             attempt: 1,
-            timeout: Duration::from_secs(5),
+            timeout: Duration::from_secs(60),
             allow_overlap: false,
             owner_id: "worker-b".to_string(),
             lock_config: fast_lock,
@@ -273,7 +285,7 @@ async fn cron_lease_contention_renewal_loss_timeout_and_post_unlock_report(
             timeout: Duration::from_millis(25),
             allow_overlap: false,
             owner_id: "worker-c".to_string(),
-            lock_config: fast_lock,
+            lock_config: long_grace,
         },
         FnJobHandler::new("coop", |ctx| async move {
             ctx.deadline.cancelled().await;
@@ -299,7 +311,7 @@ async fn cron_lease_contention_renewal_loss_timeout_and_post_unlock_report(
             lock_config: fast_lock,
         },
         FnJobHandler::new("hang", |_ctx| async move {
-            tokio::time::sleep(Duration::from_secs(5)).await;
+            std::future::pending::<()>().await;
             Ok(())
         }),
         Arc::clone(&store) as Arc<dyn CronLeaseStore>,
@@ -368,8 +380,13 @@ async fn cron_lease_contention_renewal_loss_timeout_and_post_unlock_report(
     if let CronLockTakeResult::Taken(guard) = take {
         assert!(format!("{guard:?}").contains("CronLockGuard"));
         dl.end(DeadlineReason::Timeout("expired".to_string()));
-        tokio::time::sleep(Duration::from_millis(75)).await;
-        assert!(!store.is_locked("Job:GraceRelease"));
+        // Given back once the grace is over.
+        let given_back = tokio::time::timeout(Duration::from_secs(60), async {
+            while store.is_locked("Job:GraceRelease") {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        });
+        given_back.await?;
         guard.release().await; // idempotent after auto-release
     }
 

@@ -3,12 +3,17 @@
 //! no running server claims; a one-off job is handed back for another release.
 
 use async_trait::async_trait;
-use chrono::{Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_workers::execution::{
     handle_unknown_worker_job, InMemoryProcessRegistry, ProcessRegistry, UnknownJobAction,
+    UNKNOWN_JOB_WARN_EVERY_MS,
 };
 use ou_workers::queues::QueueName;
+use parking_lot::Mutex;
+use std::future::Future;
+use std::sync::Arc;
 use std::time::Duration;
+use tracing::instrument::WithSubscriber;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -198,5 +203,97 @@ async fn a_worker_that_does_not_say_its_release_is_named_as_one() -> TestResult 
             other => return Err(format!("expected a failure, got {other:?}").into()),
         }
     }
+    Ok(())
+}
+
+/// What is logged while `work` runs, one line for each event, as a plain
+/// subscriber writes it.
+async fn logged_while(
+    work: impl Future<Output = ()>,
+) -> Result<Vec<String>, std::string::FromUtf8Error> {
+    #[derive(Clone, Default)]
+    struct Lines(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Lines {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let lines = Lines::default();
+    let writer = lines.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_ansi(false)
+        .without_time()
+        .with_target(false)
+        .finish();
+    work.with_subscriber(subscriber).await;
+    let text = String::from_utf8(lines.0.lock().clone())?;
+    Ok(text.lines().map(str::to_string).collect())
+}
+
+/// Hands back the job named `job_name`, due at `due`, at `now`.
+async fn hand_back(job_name: &str, due: DateTime<Utc>, now: DateTime<Utc>) -> UnknownJobAction {
+    let registry = InMemoryProcessRegistry::new();
+    handle_unknown_worker_job(
+        QueueName::Worker,
+        job_name,
+        false,
+        due,
+        now,
+        "18.7.0",
+        &registry,
+    )
+    .await
+}
+
+/// How many of `lines` warn that the job named `job_name` was handed back.
+fn hand_backs_of(lines: &[String], job_name: &str) -> usize {
+    let warning = format!("Handed a job named \"{job_name}\" back to the Worker queue");
+    lines.iter().filter(|line| line.contains(&warning)).count()
+}
+
+/// `UnknownQueueJob.warn`: a job handed back again and again is warned of
+/// once in 15 minutes, by each process, however often it comes back; each
+/// job on its own. A process remembers the last 5,000 jobs it warned of:
+/// past that, the job it first warned of is forgotten, and warned of again
+/// when it comes back. (One test, as the jobs remembered are the process's.)
+#[tokio::test]
+async fn a_job_handed_back_again_and_again_is_warned_of_once_in_fifteen_minutes() -> TestResult {
+    let due = Utc::now();
+    let every = ChronoDuration::milliseconds(UNKNOWN_JOB_WARN_EVERY_MS);
+    let later = |minutes| due + ChronoDuration::minutes(minutes);
+    let lines = logged_while(async {
+        for at in [due, later(1), due + every - ChronoDuration::milliseconds(1)] {
+            hand_back("Again:DataJob", due, at).await;
+        }
+        hand_back("Other:DataJob", due, later(1)).await;
+        hand_back("Again:DataJob", due, due + every).await;
+        hand_back("Again:DataJob", due, later(16)).await;
+    })
+    .await?;
+    assert_eq!(hand_backs_of(&lines, "Again:DataJob"), 2, "{lines:?}");
+    assert_eq!(hand_backs_of(&lines, "Other:DataJob"), 1, "{lines:?}");
+    // Once its time is up the job fails, which is not a warning held back.
+    match hand_back("Again:DataJob", due, later(31)).await {
+        UnknownJobAction::FailedUnrecoverable { .. } => {}
+        other => return Err(format!("expected a failure, got {other:?}").into()),
+    }
+
+    // 5,000 jobs more than those warned of so far (and a few the other
+    // tests may warn of meanwhile) forget them; the last is remembered.
+    let lines = logged_while(async {
+        for job in 0..5_100 {
+            hand_back(&format!("Many:{job}"), due, due).await;
+        }
+        hand_back("Other:DataJob", due, later(2)).await;
+        hand_back("Many:5099", due, later(2)).await;
+    })
+    .await?;
+    assert_eq!(hand_backs_of(&lines, "Other:DataJob"), 1);
+    assert_eq!(hand_backs_of(&lines, "Many:5099"), 1);
     Ok(())
 }

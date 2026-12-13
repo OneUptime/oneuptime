@@ -440,6 +440,14 @@ impl ValkeyCacheBackend {
         subscriber.init().await?;
         Ok(Self { client, subscriber })
     }
+
+    /// The client the cache's commands go through, connected as it was:
+    /// for what keeps keys of its own on the same Valkey (the workers' run
+    /// history, say) without a connection, or TLS settings, of its own.
+    /// Clones of it share its connection.
+    pub fn client(&self) -> &Client {
+        &self.client
+    }
 }
 
 /// The client configuration for `url`. fred gives a TLS URL a connector made with

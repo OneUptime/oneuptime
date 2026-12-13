@@ -407,6 +407,16 @@ fn job_dictionary_always_registers_metadata_even_when_disabled_or_excluded() {
     assert!(format!("{dict:?}").contains("JobDictionary"));
 }
 
+/// Waits until `check` holds, for at most a minute.
+async fn until(check: impl Fn() -> bool) -> Result<(), tokio::time::error::Elapsed> {
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while !check() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+}
+
 #[tokio::test]
 async fn basic_cron_non_overlap_coalesced_rerun_and_server_alerts_standby(
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -415,15 +425,23 @@ async fn basic_cron_non_overlap_coalesced_rerun_and_server_alerts_standby(
     let registry = BasicCronRegistry::new();
     let runs = Arc::new(AtomicU32::new(0));
     let runs_c = Arc::clone(&runs);
+    let ended = Arc::new(AtomicU32::new(0));
+    let ended_c = Arc::clone(&ended);
+    // The first run holds until let go, so the test finds it in flight
+    // however long a loaded machine takes to start it.
+    let (let_go, held) = tokio::sync::watch::channel(false);
 
     let slow_task: Arc<dyn ou_workers::cron::BasicCronTask> =
         FnBasicCronTask::new("slow", move || {
             let c = Arc::clone(&runs_c);
+            let e = Arc::clone(&ended_c);
+            let mut held = held.clone();
             async move {
                 let n = c.fetch_add(1, Ordering::SeqCst);
                 if n == 0 {
-                    tokio::time::sleep(Duration::from_millis(60)).await;
+                    let _ = held.wait_for(|go| *go).await;
                 }
+                e.fetch_add(1, Ordering::SeqCst);
                 if n == 1 {
                     return Err("transient tick failure".to_string());
                 }
@@ -450,16 +468,19 @@ async fn basic_cron_non_overlap_coalesced_rerun_and_server_alerts_standby(
     assert_eq!(registry.job_names(), vec!["probe:sync".to_string()]);
     assert!(format!("{registry:?}").contains("BasicCronRegistry"));
 
-    // Wait briefly so startup tick is in flight
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    // The startup tick is in flight
+    until(|| runs.load(Ordering::SeqCst) == 1).await?;
     // Overlapping scheduled tick skips cleanly
     assert!(!registry.trigger_scheduled_tick("probe:sync").await);
     // Calling run_now twice while in-flight coalesces into ONE follow-up run
     assert!(!registry.run_now("probe:sync").await);
     assert!(!registry.run_now("probe:sync").await);
 
-    // Wait for first tick + single coalesced follow-up run (which returns Err and recovers)
-    tokio::time::sleep(Duration::from_millis(90)).await;
+    // The first tick, then a single coalesced follow-up run (which returns
+    // Err and recovers), within the startup tick: once both have ended the
+    // job is no longer in flight.
+    let_go.send_replace(true);
+    until(|| ended.load(Ordering::SeqCst) == 2).await?;
     assert_eq!(runs.load(Ordering::SeqCst), 2);
 
     // Subsequent run_now succeeds cleanly
@@ -481,8 +502,7 @@ async fn basic_cron_non_overlap_coalesced_rerun_and_server_alerts_standby(
     let mut live_opts = BasicCronOptions::new("* * * * * *");
     live_opts.jitter_ms = 5;
     registry.schedule("live:every-second", live_opts, live_task)?;
-    tokio::time::sleep(Duration::from_millis(1150)).await;
-    assert!(live_hits.load(Ordering::SeqCst) >= 1);
+    until(|| live_hits.load(Ordering::SeqCst) >= 1).await?;
     registry.shutdown_all();
 
     // ServerAlerts:Standby 7-minute failover checks
