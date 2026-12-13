@@ -735,7 +735,7 @@ impl McpState {
     }
 
     /// Resolves who makes a consent call with `resolver`, as `UserMiddleware` does
-    /// ([`ou_base_api::authenticate_request`]): the `user-token` cookie or an
+    /// ([`ou_base_api::resolve_user_middleware`]): the `user-token` cookie or an
     /// `Authorization: Bearer` session token, an API key, or an MCP delegation token.
     pub fn with_consent_auth(mut self, resolver: Arc<dyn AuthResolver>) -> Self {
         self.consent_auth = Some(resolver);

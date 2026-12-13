@@ -70,7 +70,12 @@ async fn mint_oauth_token(
 
 const CONSENT_SESSION_SECRET: &str = "consent-session-secret";
 
-/// The project user-1 connects a client to on the consent screen: a real one, by its UUID.
+/// The member who connects a client, and the project the grant is for: ids as the API reads them
+/// in a delegation token, which refuses any other.
+const MEMBER: &str = "a0000000-0000-4000-8000-000000000001";
+const PROJECT: &str = "b0000000-0000-4000-8000-000000000001";
+
+/// The project the member connects a client to on the consent screen: a real one, by its UUID.
 const CONSENT_PROJECT: &str = "2b000000-0000-4000-8000-000000000001";
 
 fn build_test_mcp_state(
@@ -85,7 +90,7 @@ fn build_test_mcp_state(
     let rl = Arc::new(McpRateLimiter::new(cache));
     let live = Arc::new(InMemoryLiveAccessChecker::new());
     let alice = LiveUserAccess {
-        user_id: "user-1".to_string(),
+        user_id: MEMBER.to_string(),
         user_email: "alice@example.com".to_string(),
         user_name: "Alice".to_string(),
         user_active: true,
@@ -95,7 +100,7 @@ fn build_test_mcp_state(
         sso_fresh: true,
         permissions: vec!["ProjectOwner".to_string()],
     };
-    live.upsert("proj-1", alice.clone());
+    live.upsert(PROJECT, alice.clone());
     live.upsert(CONSENT_PROJECT, alice);
     let sessions = InMemoryAuthResolver::new(CONSENT_SESSION_SECRET);
     sessions.add_project(ProjectAuthState {
@@ -116,7 +121,7 @@ fn build_test_mcp_state(
     api_keys.insert(
         "ro-api-key-1",
         ApiKeyIdentity {
-            project_id: Some("proj-1".to_string()),
+            project_id: Some(PROJECT.to_string()),
             key_name: "RO Key".to_string(),
             permissions: BTreeSet::from(["ProjectMember".to_string()]),
             can_write: false,
@@ -126,7 +131,7 @@ fn build_test_mcp_state(
     api_keys.insert(
         "rw-api-key-1",
         ApiKeyIdentity {
-            project_id: Some("proj-1".to_string()),
+            project_id: Some(PROJECT.to_string()),
             key_name: "RW Key".to_string(),
             permissions: BTreeSet::from(["ProjectOwner".to_string()]),
             can_write: true,
@@ -329,8 +334,8 @@ async fn mcp_request_gate_crud_audit_toolsets_events_webhooks_and_oauth_routes(
     backend.restrict_column("Incident", "customFields");
     let app = build_router(Arc::clone(&state));
 
-    let ro_tok = mint_oauth_token(&state, "user-1", "proj-1", "mcp:read").await?;
-    let rw_tok = mint_oauth_token(&state, "user-1", "proj-1", "mcp:read mcp:write").await?;
+    let ro_tok = mint_oauth_token(&state, MEMBER, PROJECT, "mcp:read").await?;
+    let rw_tok = mint_oauth_token(&state, MEMBER, PROJECT, "mcp:read mcp:write").await?;
 
     // 1. Unauthenticated pass-through for tools/list and public tools
     let list_resp = app
@@ -589,8 +594,8 @@ async fn mcp_request_gate_crud_audit_toolsets_events_webhooks_and_oauth_routes(
     );
 
     // 6. Live Closed-Loop SSE Events (/mcp/events with Last-Event-ID replay)
-    let ev1 = state.publish_event("proj-1", "incident.created", json!({"id": "i-1"}));
-    let ev2 = state.publish_event("proj-1", "investigation.completed", json!({"id": "inv-1"}));
+    let ev1 = state.publish_event(PROJECT, "incident.created", json!({"id": "i-1"}));
+    let ev2 = state.publish_event(PROJECT, "investigation.completed", json!({"id": "inv-1"}));
     assert_eq!(ev2.id, ev1.id + 1);
     let sse_resp = app
         .clone()
@@ -757,7 +762,7 @@ async fn mcp_request_gate_crud_audit_toolsets_events_webhooks_and_oauth_routes(
     // The consent screen's calls ride on the member's session (ConsentEndpoint.ts).
     let session =
         InMemoryAuthResolver::new(CONSENT_SESSION_SECRET).sign_user_jwt(&UserSessionClaims {
-            user_id: "user-1".to_string(),
+            user_id: MEMBER.to_string(),
             session_id: None,
             is_master_admin: false,
             exp: None,

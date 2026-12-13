@@ -7,10 +7,11 @@
 //! - `deny`: hand back where to send the browser instead.
 //!
 //! A person, signed in, from OneUptime's own page: the session is read as every route reads it
-//! (`UserMiddleware`, here [`authenticate_request`]), an API key and a connected MCP client are
-//! refused, and a request from another origin is refused. Everything the page shows is decided
-//! again on approval. The calls answer in the API's envelope (`{ "message" }` on error), which
-//! the page's API client shows, and whose `401` starts a sign-in.
+//! (`UserMiddleware`, here [`resolve_user_middleware`]), an API key and a connected MCP client
+//! are refused, and a request from another origin is refused. Everything the page shows is
+//! decided again on approval. The calls answer in the API's envelope (`{ "message" }` on error),
+//! which the page's API client shows, and whose `401` starts a sign-in; an API key the middleware
+//! cannot use is refused by the express error handler (`{ "error" }`), as every route's is.
 
 use crate::authorization::{
     error_redirect, redirect_display_target, success_redirect, url_host,
@@ -25,11 +26,12 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use chrono::Utc;
 use http::{header, HeaderMap, HeaderValue, StatusCode};
+use ou_base_api::router::{middleware_error_answer, route_error_answer};
 use ou_base_api::{
-    authenticate_request, extract_user_access_token, render_rows_as_csv, AuthRequestInput,
-    AuthResolver, SsoCheckStatus,
+    extract_user_access_token, render_rows_as_csv, resolve_user_middleware, AuthRefusal,
+    AuthRequestInput, AuthResolver, RefusedBy, SsoCheckStatus,
 };
-use ou_db_pg::{DbError, InteractionProps, PlanType, UserType};
+use ou_db_pg::{InteractionProps, PlanType, UserType};
 use ou_security::SameOriginRequest;
 use ou_wire::{build_error_response, ErrorField, ExceptionCode};
 use parking_lot::RwLock;
@@ -201,9 +203,9 @@ pub(crate) async fn answer(
             headers: headers.clone(),
             body: body.as_object().cloned(),
         };
-        match authenticate_request(resolver, &input).await {
+        match resolve_user_middleware(resolver, &input).await {
             Ok(props) => signed_in = Some((resolver, props)),
-            Err(err) => return db_error_response(&err, request_id),
+            Err(refusal) => return refusal_response(&refusal, request_id),
         }
     }
     let answered = match require_session(state, headers, signed_in) {
@@ -568,9 +570,14 @@ fn sorted(scopes: &[McpOAuthScope]) -> Vec<McpOAuthScope> {
     McpOAuthScope::parse_list(&McpOAuthScope::format_list(scopes)).0
 }
 
-/// A consent call's refusal by `UserMiddleware`, sent as `Response.sendErrorResponse` sends it.
-fn db_error_response(err: &DbError, request_id: &str) -> Response {
-    let wire = err.to_wire_error(ErrorField::Message, Some(request_id));
+/// A consent call's refusal by `UserMiddleware`, answered by whoever refuses it in Node: the
+/// middleware itself (`Response.sendErrorResponse`), or, for an API key it cannot use, the
+/// express error handler its `next(err)` reaches.
+fn refusal_response(refusal: &AuthRefusal, request_id: &str) -> Response {
+    let wire = match refusal.refused_by {
+        RefusedBy::Middleware => middleware_error_answer(&refusal.error, Some(request_id)),
+        RefusedBy::ErrorHandler => route_error_answer(&refusal.error, Some(request_id)),
+    };
     let mut resp = envelope(wire.status, wire.body);
     resp.headers_mut().extend(
         wire.retry_after

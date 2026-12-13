@@ -334,9 +334,13 @@ impl PgAuthResolver {
             AccessChange::ProjectBlockChanged { project_id } => {
                 self.projects.forget(&project_id.to_lowercase());
             }
-            // The lengths are asked of their source on every request; what it keeps of them is
-            // its own (`EnterpriseEdition.forgetUserSessionLengths` in Node).
-            AccessChange::SessionLengthsChanged => {}
+            // The lengths are asked of their source on every request: it forgets what it keeps
+            // of them (`EnterpriseEdition.forgetUserSessionLengths`).
+            AccessChange::SessionLengthsChanged => {
+                if let Some(source) = &self.session_lengths {
+                    source.forget_user_session_lengths();
+                }
+            }
             // What it changes is the live updates' (Node's listener), and the plan read with
             // the project, which is read again within a minute.
             AccessChange::ProjectUsageChanged { .. } => {}
@@ -527,6 +531,8 @@ pub(crate) mod test_support {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_auth::session_length::SessionLengths;
+    use ou_auth::AuthError;
     use serde_json::Map;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -602,6 +608,55 @@ mod tests {
                 "{message}"
             );
         }
+        Ok(())
+    }
+
+    /// Lengths that count how often they were asked, and told to forget what they keep.
+    #[derive(Debug, Default)]
+    struct CountsForgets {
+        asks: std::sync::atomic::AtomicUsize,
+        forgets: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait]
+    impl SessionLengthSource for CountsForgets {
+        async fn user_session_lengths(&self) -> Result<Option<SessionLengths>, AuthError> {
+            self.asks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(None)
+        }
+
+        fn forget_user_session_lengths(&self) {
+            self.forgets
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_change_to_the_session_lengths_is_forgotten_by_their_source() -> TestResult {
+        let heard = r#"{"origin":"another server","change":{"kind":"SessionLengthsChanged"}}"#;
+        let pool = PgPool::connect_lazy("postgres://nobody@localhost:1/none")?;
+        let without = PgAuthResolver::with_signing_key(
+            pool.clone(),
+            PgAuthSettings::default(),
+            "key".to_string(),
+        );
+        assert!(without.apply_access_change(heard));
+        let source = Arc::new(CountsForgets::default());
+        let resolver =
+            PgAuthResolver::with_signing_key(pool, PgAuthSettings::default(), "key".to_string())
+                .with_session_lengths(source.clone());
+        let forgets = || source.forgets.load(std::sync::atomic::Ordering::SeqCst);
+        let asks = || source.asks.load(std::sync::atomic::Ordering::SeqCst);
+        // Heard from another server, as `RealtimeAccessChanges` applies it.
+        assert!(resolver.apply_access_change(heard));
+        assert_eq!(forgets(), 1);
+        // Made here: applied here before it is told to the others.
+        resolver.announce(AccessChange::SessionLengthsChanged).await;
+        assert_eq!(forgets(), 2);
+        // Forgetting reads nothing: the next ask is what reads them again.
+        assert_eq!(asks(), 0);
+        assert_eq!(source.user_session_lengths().await?, None);
+        assert_eq!(asks(), 1);
         Ok(())
     }
 
