@@ -2658,6 +2658,7 @@ dependencies = [
  "ou-security",
  "ou-telemetry",
  "ou-testkit",
+ "ou-workers",
  "parking_lot",
  "percent-encoding",
  "serde",
