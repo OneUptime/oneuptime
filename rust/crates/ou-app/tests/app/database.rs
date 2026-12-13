@@ -23,10 +23,19 @@ fn the_registry_holds_every_crates_hooks_once() -> TestResult {
         &mut each_crates,
         &ou_domain_incidents::hooks::IncidentsHookDeps::new(false),
     )?;
+    ou_ai::hooks::register_model_hooks(&mut each_crates)?;
     assert_eq!(app.table_names(), each_crates.table_names());
-    // The incidents' and the on-call policies' hooks are Node's too.
+    // The incidents', the on-call policies' and the AI models' hooks are
+    // Node's too: a person's AI conversations and runs' events are theirs.
     let tables = app.table_names();
-    for table in ["IncidentMember", "OnCallDutyPolicy"] {
+    for table in [
+        "IncidentMember",
+        "OnCallDutyPolicy",
+        "LlmProvider",
+        "AIConversation",
+        "AIConversationMessage",
+        "AIRunEvent",
+    ] {
         assert!(tables.contains(&table), "{tables:?}");
     }
     // A model's hooks have one owner: registering a crate's again is refused
