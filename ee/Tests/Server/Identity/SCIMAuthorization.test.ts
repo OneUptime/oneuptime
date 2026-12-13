@@ -420,20 +420,29 @@ describe("the lookup itself is the security boundary", () => {
     expectQueryByHashOf(queryOf(spy), " spaced+token/=");
   });
 
-  test("no query ever holds the token itself, once every token is hashed", async () => {
-    const projectSpy: FindSpy = stubProjectLookup(null);
-    const statusPageSpy: FindSpy = stubStatusPageLookup(null);
+  test.each([
+    ["a project's", { projectScimId: SCIM_ID }],
+    ["a status page's", { statusPageScimId: SCIM_ID }],
+  ])(
+    "no query ever holds the token itself, once every token is hashed, on %s route",
+    async (_route: string, params: Record<string, string>) => {
+      const projectSpy: FindSpy = stubProjectLookup(null);
+      const statusPageSpy: FindSpy = stubStatusPageLookup(null);
 
-    expectRefused(
-      await run(buildRequest({ authorization: `Bearer ${TOKEN}` })),
-      401,
-    );
+      expectRefused(
+        await run(
+          buildRequest({ params: params, authorization: `Bearer ${TOKEN}` }),
+        ),
+        401,
+      );
 
-    expect(projectSpy.mock.calls.length).toBe(1);
-    expect(statusPageSpy.mock.calls.length).toBe(1);
-    expect(JSON.stringify(projectSpy.mock.calls)).not.toContain(TOKEN);
-    expect(JSON.stringify(statusPageSpy.mock.calls)).not.toContain(TOKEN);
-  });
+      expect(
+        projectSpy.mock.calls.length + statusPageSpy.mock.calls.length,
+      ).toBe(1);
+      expect(JSON.stringify(projectSpy.mock.calls)).not.toContain(TOKEN);
+      expect(JSON.stringify(statusPageSpy.mock.calls)).not.toContain(TOKEN);
+    },
+  );
 
   /*
    * A token stored as written before it was kept hashed (#9012), until the
@@ -489,7 +498,7 @@ describe("the lookup itself is the security boundary", () => {
     );
 
     expect(projectSpy.mock.calls.length).toBe(1);
-    expect(statusPageSpy.mock.calls.length).toBe(1);
+    expect(statusPageSpy).not.toHaveBeenCalled();
     expectQueryByHashOf(queryOf(projectSpy), storedHash);
   });
 
@@ -591,8 +600,8 @@ describe("a status page SCIM caller that authenticates", () => {
     jest.restoreAllMocks();
   });
 
-  test("is reached only after the project lookup misses", async () => {
-    stubProjectLookup(null);
+  test("is the only lookup a status page's route makes", async () => {
+    const projectSpy: FindSpy = stubProjectLookup(null);
     const statusPageSpy: FindSpy = stubStatusPageLookup(
       buildStatusPageConfig(),
     );
@@ -606,6 +615,7 @@ describe("a status page SCIM caller that authenticates", () => {
 
     expectLetThrough(outcome);
     expect(statusPageSpy.mock.calls.length).toBe(1);
+    expect(projectSpy).not.toHaveBeenCalled();
   });
 
   test("carries its status page and its type onward", async () => {
@@ -659,6 +669,53 @@ describe("a status page SCIM caller that authenticates", () => {
     expect((spy.mock.calls[0]![0] as Record<string, unknown>)["props"]).toEqual(
       { isRoot: true },
     );
+  });
+});
+
+describe("each route family takes its own kind of connection only", () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  /*
+   * A project's handlers act on the project's members with the connection
+   * they are handed: a status page's credential, named on a project's
+   * route, would read and provision them.
+   */
+  test("a project's route refuses a status page's connection and token", async () => {
+    stubProjectLookup(null);
+    const statusPageSpy: FindSpy = stubStatusPageLookup(
+      buildStatusPageConfig(),
+    );
+
+    expectRefused(
+      await run(
+        buildRequest({
+          params: { projectScimId: SCIM_ID },
+          authorization: `Bearer ${TOKEN}`,
+        }),
+      ),
+      401,
+      "Invalid bearer token or SCIM configuration not found",
+    );
+    expect(statusPageSpy).not.toHaveBeenCalled();
+  });
+
+  test("a status page's route refuses a project's connection and token", async () => {
+    const projectSpy: FindSpy = stubProjectLookup(buildProjectConfig());
+    stubStatusPageLookup(null);
+
+    expectRefused(
+      await run(
+        buildRequest({
+          params: { statusPageScimId: SCIM_ID },
+          authorization: `Bearer ${TOKEN}`,
+        }),
+      ),
+      401,
+      "Invalid bearer token or SCIM configuration not found",
+    );
+    expect(projectSpy).not.toHaveBeenCalled();
   });
 });
 

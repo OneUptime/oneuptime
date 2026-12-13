@@ -115,7 +115,13 @@ export default class SCIMMiddleware {
     try {
       const oneuptimeRequest: OneUptimeRequest = req as OneUptimeRequest;
 
-      // Extract SCIM ID from URL path (could be project or status page)
+      /*
+       * The connection the route names: a project's on /scim/v2/..., a
+       * status page's on /status-page-scim/v2/.... Each takes its own kind
+       * of connection only, so a status page's credential never reaches a
+       * project's members, nor a project's a status page's users.
+       */
+      const isProjectRoute: boolean = Boolean(req.params["projectScimId"]);
       const scimId: string | undefined =
         req.params["projectScimId"] || req.params["statusPageScimId"];
       if (!scimId) {
@@ -169,7 +175,8 @@ export default class SCIMMiddleware {
       });
 
       const projectScimConfig: ProjectSCIM | null =
-        !accessToken || accessToken.connectionType === "project"
+        isProjectRoute &&
+        (!accessToken || accessToken.connectionType === "project")
           ? SCIMMiddleware.withLiveSecret(
               accessToken,
               await SCIMMiddleware.findConnection<ProjectSCIM>({
@@ -240,9 +247,10 @@ export default class SCIMMiddleware {
         return next();
       }
 
-      // If not found, try Status Page SCIM configuration
+      // A status page's route: its Status Page SCIM configuration.
       const statusPageScimConfig: StatusPageSCIM | null =
-        !accessToken || accessToken.connectionType === "status-page"
+        !isProjectRoute &&
+        (!accessToken || accessToken.connectionType === "status-page")
           ? SCIMMiddleware.withLiveSecret(
               accessToken,
               await SCIMMiddleware.findConnection<StatusPageSCIM>({
