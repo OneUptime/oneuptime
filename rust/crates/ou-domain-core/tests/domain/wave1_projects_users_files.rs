@@ -785,14 +785,27 @@ async fn wave1_users_channels_2fa_files_global_config_and_domains() -> TestResul
             format!("/api/status-page-domain/certificates/{SP_1}").as_str(),
             None,
         ),
-        (Method::GET, "/api/github/install-url", None),
-        (Method::GET, "/api/github/connect-existing-url", None),
         (Method::GET, "/api/github/installation-choices", None),
     ] {
         let (st, _) = send_req(&fx.app, method, path, admin, body).await?;
         assert!(
             st.is_success(),
             "expected 2xx for settings/domain route {path}, got {st}"
+        );
+    }
+    // Connecting GitHub is not served yet.
+    for path in [
+        "/api/github/install-url",
+        "/api/github/connect-existing-url",
+    ] {
+        let (st, reply) = send_req(&fx.app, Method::GET, path, admin, None).await?;
+        assert_eq!(
+            (st, reply["message"].as_str()),
+            (
+                StatusCode::BAD_REQUEST,
+                Some("Connecting GitHub is not served by this OneUptime server yet.")
+            ),
+            "{path}"
         );
     }
 

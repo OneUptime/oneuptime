@@ -1607,19 +1607,9 @@ impl ProbeNotifier for InMemoryProbeNotifier {
     }
 }
 
-/// Pluggable GitHub App OAuth & installation client.
+/// Pluggable GitHub App installation client.
 #[async_trait]
 pub trait GitHubClient: Send + Sync + std::fmt::Debug {
-    /// Exchanges an OAuth callback `code` for the installation it connects
-    /// to `project_id`.
-    async fn exchange_oauth_code(&self, code: &str, project_id: &str)
-        -> Result<Value, DomainError>;
-    /// Builds the GitHub App installation URL, which brings `state` back.
-    async fn build_install_url(
-        &self,
-        state: &str,
-        connect_existing: bool,
-    ) -> Result<String, DomainError>;
     /// Lists GitHub installations available to `user_id`.
     async fn list_installation_choices(&self, user_id: &str) -> Result<Vec<Value>, DomainError>;
 }
@@ -1640,34 +1630,6 @@ pub struct InMemoryGitHubClient;
 
 #[async_trait]
 impl GitHubClient for InMemoryGitHubClient {
-    async fn exchange_oauth_code(
-        &self,
-        code: &str,
-        project_id: &str,
-    ) -> Result<Value, DomainError> {
-        Ok(json!({
-            "connected": true,
-            "code": code,
-            "projectId": project_id,
-            "installationId": "10042",
-        }))
-    }
-
-    async fn build_install_url(
-        &self,
-        state: &str,
-        connect_existing: bool,
-    ) -> Result<String, DomainError> {
-        let mode = if connect_existing {
-            "connect-existing"
-        } else {
-            "install"
-        };
-        Ok(format!(
-            "https://github.com/apps/oneuptime/installations/new?state={state}&mode={mode}"
-        ))
-    }
-
     async fn list_installation_choices(&self, user_id: &str) -> Result<Vec<Value>, DomainError> {
         Ok(vec![json!({
             "installationId": "10042",

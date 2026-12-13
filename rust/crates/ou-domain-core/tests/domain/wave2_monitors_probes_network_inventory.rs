@@ -690,11 +690,6 @@ async fn wave2_network_devices_sites_discovery_hosts_cloud_and_resource_ai() -> 
         ),
         (
             Method::POST,
-            "/api/resource-ai-access/agent-key",
-            Some(json!({ "resourceType": "host", "resourceId": HOST_1 })),
-        ),
-        (
-            Method::POST,
             "/api/resource-ai-access/logs",
             Some(json!({ "resourceType": "host", "resourceId": HOST_1 })),
         ),
@@ -944,6 +939,11 @@ async fn wave2_network_devices_sites_discovery_hosts_cloud_and_resource_ai() -> 
             Method::POST,
             format!("/api/cloud-connection/{CLOUD_1}/stream-key"),
             Some(json!({})),
+        ),
+        (
+            Method::POST,
+            "/api/resource-ai-access/agent-key".to_string(),
+            Some(json!({ "resourceType": "host", "resourceId": HOST_1 })),
         ),
         (
             Method::POST,
