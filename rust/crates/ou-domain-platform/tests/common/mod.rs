@@ -380,6 +380,14 @@ impl PlatformStore for ScriptedStore {
         self.inner.find_acme_challenge(token).await
     }
 
+    async fn find_status_page_badge(
+        &self,
+        status_page_id: &str,
+    ) -> StoreResult<Option<StatusPageBadgeRecord>> {
+        self.gate("find_status_page_badge")?;
+        self.inner.find_status_page_badge(status_page_id).await
+    }
+
     async fn find_attachment_holder(
         &self,
         owner: AttachmentOwner,

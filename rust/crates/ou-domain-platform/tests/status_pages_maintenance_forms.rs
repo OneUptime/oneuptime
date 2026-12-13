@@ -180,7 +180,6 @@ async fn status_page_data_assets_subscribers_legacy_unsubscribe_rss_and_llms_txt
         format!("/api/status-page/logo/{page_id}"),
         format!("/api/status-page/dark-theme-logo/{page_id}"),
         format!("/api/status-page/cover-image/{page_id}"),
-        format!("/api/status-page/badge/{page_id}"),
     ] {
         let resp = send(&router, Method::GET, &uri, &[], None).await?;
         assert_eq!(resp.status, StatusCode::OK, "GET {uri} failed");

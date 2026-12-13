@@ -538,6 +538,25 @@ pub struct HashedSecret {
     pub salt: Option<String>,
 }
 
+/// A status page that shows its overall status badge (`enableEmbeddedOverallStatus`,
+/// not archived), with the token a badge link must carry.
+#[derive(Clone, PartialEq, Eq)]
+pub struct StatusPageBadgeRecord {
+    /// The page's project.
+    pub project_id: String,
+    /// `embeddedOverallStatusToken` as read (decrypted), when one is set.
+    pub token: Option<String>,
+}
+
+impl fmt::Debug for StatusPageBadgeRecord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StatusPageBadgeRecord")
+            .field("project_id", &self.project_id)
+            .field("token", &self.token.as_ref().map(|_| "[redacted]"))
+            .finish()
+    }
+}
+
 /// A stored file (a `File` row).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1405,6 +1424,12 @@ pub trait PlatformStore: Send + Sync + fmt::Debug {
     /// The answer to an ACME HTTP-01 challenge (`AcmeChallenge.challenge`
     /// by its `token`).
     async fn find_acme_challenge(&self, token: &str) -> StoreResult<Option<String>>;
+    /// A status page by its id, when it shows its overall status badge: there,
+    /// `enableEmbeddedOverallStatus`, and not archived.
+    async fn find_status_page_badge(
+        &self,
+        status_page_id: &str,
+    ) -> StoreResult<Option<StatusPageBadgeRecord>>;
     /// Looks up a subscriber by ID.
     async fn get_subscriber(
         &self,
@@ -1662,6 +1687,7 @@ pub struct InMemoryPlatformStore {
     status_page_contents: RwLock<HashMap<String, StatusPageContent>>,
     status_page_domains: RwLock<HashMap<String, Vec<StatusPageDomainRecord>>>,
     acme_challenges: RwLock<HashMap<String, String>>,
+    badge_tokens: RwLock<HashMap<String, Option<String>>>,
     subscribers: RwLock<HashMap<String, StatusPageSubscriberRecord>>,
     maintenances: RwLock<HashMap<(String, String), ScheduledMaintenanceRecord>>,
     attachment_holders: RwLock<HashMap<(AttachmentOwner, String), AttachmentHolder>>,
@@ -1705,6 +1731,13 @@ impl InMemoryPlatformStore {
         self.acme_challenges
             .write()
             .insert(token.to_string(), challenge.to_string());
+    }
+
+    /// Turns a status page's overall status badge on, with its token.
+    pub fn seed_status_page_badge(&self, status_page_id: &str, token: Option<&str>) {
+        self.badge_tokens
+            .write()
+            .insert(status_page_id.to_string(), token.map(str::to_string));
     }
 
     /// Keeps a scheduled maintenance event.
@@ -1863,6 +1896,24 @@ impl PlatformStore for InMemoryPlatformStore {
 
     async fn find_acme_challenge(&self, token: &str) -> StoreResult<Option<String>> {
         Ok(self.acme_challenges.read().get(token).cloned())
+    }
+
+    async fn find_status_page_badge(
+        &self,
+        status_page_id: &str,
+    ) -> StoreResult<Option<StatusPageBadgeRecord>> {
+        let pages = self.status_pages.read();
+        let Some(page) = pages.get(status_page_id).filter(|page| !page.is_archived) else {
+            return Ok(None);
+        };
+        Ok(self
+            .badge_tokens
+            .read()
+            .get(status_page_id)
+            .map(|token| StatusPageBadgeRecord {
+                project_id: page.project_id.clone(),
+                token: token.clone(),
+            }))
     }
 
     async fn get_subscriber(

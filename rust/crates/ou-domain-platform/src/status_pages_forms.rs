@@ -21,7 +21,7 @@ use crate::{
 /// A project attachment that is not there, or not the reader's (Node's words).
 const ATTACHMENT_NOT_FOUND: &str = "Attachment not found";
 use axum::body::Bytes;
-use axum::extract::{Path, State};
+use axum::extract::{Path, RawQuery, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put, MethodFilter};
@@ -775,11 +775,97 @@ async fn status_page_cover_image(
     status_page_asset_inner(&state, &id_or_domain, "cover-image", "image/png").await
 }
 
+/// What the badge route's `?token=` holds, as Express's query parser reads it.
+enum BadgeTokenParam {
+    /// No token, or an empty one.
+    Missing,
+    /// More than one, or `token[...]`: an array or an object, which the
+    /// route's hashing refuses.
+    Unreadable,
+    /// The one token given.
+    Given(String),
+}
+
+fn badge_token_param(query: Option<&str>) -> BadgeTokenParam {
+    let mut tokens = Vec::new();
+    let mut structured = false;
+    for (key, value) in url::form_urlencoded::parse(query.unwrap_or_default().as_bytes()) {
+        if key == "token" {
+            tokens.push(value.into_owned());
+        } else if key.starts_with("token[") {
+            structured = true;
+        }
+    }
+    match tokens.as_slice() {
+        _ if structured || tokens.len() > 1 => BadgeTokenParam::Unreadable,
+        [token] if !token.is_empty() => BadgeTokenParam::Given(token.clone()),
+        _ => BadgeTokenParam::Missing,
+    }
+}
+
+/// A text answer of the badge route (`res.status(code).send(text)`).
+fn badge_text(status: StatusCode, text: &'static str) -> Response {
+    (
+        status,
+        [(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/html; charset=utf-8"),
+        )],
+        text,
+    )
+        .into_response()
+}
+
+/// `GET /status-page/badge/{statusPageId}?token=`: the page's overall status as
+/// an SVG badge, for a page that shows one, to a link carrying its token
+/// (`StatusPageService.findOneByPresentedKey` on `embeddedOverallStatusToken`,
+/// compared in constant time). Every failure is Node's catch-all 500.
 async fn status_page_badge(
     State(state): State<Arc<PlatformDomainState>>,
     Path(status_page_id): Path<String>,
+    RawQuery(query): RawQuery,
+) -> Response {
+    let token = match badge_token_param(query.as_deref()) {
+        BadgeTokenParam::Missing => {
+            return badge_text(StatusCode::BAD_REQUEST, "Token is required");
+        }
+        BadgeTokenParam::Unreadable => {
+            return badge_text(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error");
+        }
+        BadgeTokenParam::Given(token) => token,
+    };
+    // An id that is no id is refused before the database is asked, as a
+    // BadDataException the route answers as any other error.
+    if !is_uuid(&status_page_id) {
+        return badge_text(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error");
+    }
+    let badge = match state.store.find_status_page_badge(&status_page_id).await {
+        Ok(badge) => badge,
+        Err(_) => {
+            return badge_text(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error");
+        }
+    };
+    // PresentedKey.matches: compared whatever the inputs, then refused when
+    // either side is empty.
+    let stored = badge
+        .as_ref()
+        .and_then(|badge| badge.token.clone())
+        .unwrap_or_default();
+    let is_equal = timing_safe_equal(&token, &stored);
+    if badge.is_none() || stored.is_empty() || !is_equal {
+        return badge_text(StatusCode::NOT_FOUND, "Status badge not found or disabled");
+    }
+    match render_badge(&state, &status_page_id).await {
+        Ok(response) => response,
+        Err(_) => badge_text(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error"),
+    }
+}
+
+async fn render_badge(
+    state: &PlatformDomainState,
+    status_page_id: &str,
 ) -> Result<Response, PlatformError> {
-    let page = resolve_status_page(&state, &status_page_id).await?;
+    let page = resolve_status_page(state, status_page_id).await?;
     let content = state.store.status_page_content(&page.id).await?;
     let svg = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"220\" height=\"20\"><text x=\"6\" y=\"14\">{}: {}</text></svg>",

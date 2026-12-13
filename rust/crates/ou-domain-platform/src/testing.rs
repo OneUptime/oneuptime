@@ -14,9 +14,9 @@ use crate::state::{
     DashboardRecord, DataSourceRecord, FormFollowUpRecord, FormRecord, InMemoryPlatformStore,
     PlatformConfig, PlatformStore, PlaybookRunStatus, ScheduledMaintenanceRecord,
     SecurityBlocklistFeedRecord, SecurityCaseRecord, SecurityPlaybookRunRecord, ShortLinkRecord,
-    SloBurnRateRuleRecord, SloErrorBudgetPolicyTierRecord, SloRecord, StatusPageContent,
-    StatusPageDomainRecord, StatusPageRecord, StatusPageSubscriberRecord, StoreResult, StoredFile,
-    ToolImportRunRecord,
+    SloBurnRateRuleRecord, SloErrorBudgetPolicyTierRecord, SloRecord, StatusPageBadgeRecord,
+    StatusPageContent, StatusPageDomainRecord, StatusPageRecord, StatusPageSubscriberRecord,
+    StoreResult, StoredFile, ToolImportRunRecord,
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -238,6 +238,28 @@ impl TwinStore {
         .bind(challenge)
         .bind(SYSTEM_ACTOR)
         .execute(pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Turns a status page's overall status badge on, with its token: on
+    /// PostgreSQL `enableEmbeddedOverallStatus` and the token, encrypted.
+    pub async fn seed_status_page_badge(
+        &self,
+        status_page_id: &str,
+        token: Option<&str>,
+    ) -> SeedResult {
+        let Some(store) = &self.postgres else {
+            self.memory.seed_status_page_badge(status_page_id, token);
+            return Ok(());
+        };
+        sqlx::query(
+            r#"UPDATE "StatusPage" SET "enableEmbeddedOverallStatus" = true,
+                   "embeddedOverallStatusToken" = $2 WHERE "_id" = $1"#,
+        )
+        .bind(uuid(status_page_id)?)
+        .bind(token.map(|token| store.encrypted(token)))
+        .execute(store.pool())
         .await?;
         Ok(())
     }
@@ -631,6 +653,16 @@ impl PlatformStore for TwinStore {
         match &self.postgres {
             Some(store) => store.find_acme_challenge(token).await,
             None => self.memory.find_acme_challenge(token).await,
+        }
+    }
+
+    async fn find_status_page_badge(
+        &self,
+        status_page_id: &str,
+    ) -> StoreResult<Option<StatusPageBadgeRecord>> {
+        match &self.postgres {
+            Some(store) => store.find_status_page_badge(status_page_id).await,
+            None => self.memory.find_status_page_badge(status_page_id).await,
         }
     }
 
