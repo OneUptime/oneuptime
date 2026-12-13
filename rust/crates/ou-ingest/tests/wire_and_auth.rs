@@ -19,7 +19,7 @@ use ou_ingest::wire::{
     snappy_compress_block, snappy_decompress, verify_hmac_sha1_hex, verify_hmac_sha256_hex,
     write_ch_rows, write_rows_http, ProtoReader, ProtoWriter, WireCodecError,
 };
-use ou_jobs::{EnqueueJob, PgJobQueue};
+use ou_jobs::EnqueueJob;
 use serde_json::json;
 use std::io::Write;
 use std::time::Duration;
@@ -513,13 +513,18 @@ async fn auth_store_shedding_dedup_job_queue_and_buffer() -> TestResult {
         let _ = ledger.claim(&format!("k-{i}"));
     }
 
-    // MemoryJobEnqueuer idempotency + failure toggle
-    let mut job = EnqueueJob::new("q1", json!({"x": 1}));
+    // MemoryJobEnqueuer idempotency + failure toggle; only the ingest
+    // queues are its backlog.
+    let mut job = EnqueueJob::new("probe-ingest", json!({"x": 1}));
     job.idempotency_key = Some("idem-1".to_string());
     assert_eq!(jobs.enqueue(&job).await?, Some(1));
     assert_eq!(jobs.enqueue(&job).await?, None);
+    assert_eq!(
+        jobs.enqueue(&EnqueueJob::new("Worker", json!({}))).await?,
+        Some(2)
+    );
     assert_eq!(jobs.backlog_size().await?, 1);
-    assert_eq!(jobs.snapshot().len(), 1);
+    assert_eq!(jobs.snapshot().len(), 2);
     jobs.set_fail_enqueue(true);
     assert!(jobs
         .enqueue(&EnqueueJob::new("q1", json!({})))
@@ -649,8 +654,8 @@ async fn auth_store_shedding_dedup_job_queue_and_buffer() -> TestResult {
     let lazy_pool = sqlx::postgres::PgPoolOptions::new()
         .acquire_timeout(Duration::from_millis(20))
         .connect_lazy("postgres://user:pass@127.0.0.1:1/test")?;
-    let pg_enq = PgJobEnqueuer::new(PgJobQueue::new(lazy_pool));
-    assert_eq!(pg_enq.backlog_size().await?, 0);
+    let pg_enq = PgJobEnqueuer::new(lazy_pool);
+    assert!(pg_enq.backlog_size().await.is_err());
     assert!(pg_enq
         .enqueue(&EnqueueJob::new("q-test", json!({"k": "v"})))
         .await

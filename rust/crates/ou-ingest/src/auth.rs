@@ -13,6 +13,7 @@ use ou_jobs::{EnqueueJob, JobError, PgJobQueue};
 use ou_telemetry::auth::OriginAllowList;
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
+use sqlx::PgPool;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -802,26 +803,66 @@ impl From<JobError> for JobEnqueueError {
     }
 }
 
+/// Every `ou-jobs` queue the ingest routes put jobs on: the work Node queues
+/// on its MonitorIngest queue, whose backlog the ingest's
+/// `/metrics/queue-size` answers. The Worker, Workflow and other queues are
+/// another tier's, counted by its own endpoint, as Node counts them.
+pub const INGEST_JOB_QUEUES: [&str; 26] = [
+    "probe-ingest",
+    "probe-offline-report",
+    "probe-snmp-trap",
+    "probe-monitor-test",
+    "probe-network-device-poll",
+    "probe-network-device-poll-batch",
+    "probe-network-device-diagnostic",
+    "probe-discovery-scan",
+    "probe-packet-capture-capability",
+    "probe-packet-capture",
+    "probe-openstack-checks",
+    "probe-data-security",
+    "probe-data-observability",
+    "probe-host-collection",
+    "probe-host-test",
+    "probe-vmware-collection",
+    "probe-vmware-test",
+    "probe-xcp-ng-collection",
+    "probe-xcp-ng-test",
+    "probe-storage-array-collection",
+    "probe-storage-array-test",
+    "probe-openstack-collection",
+    "probe-openstack-test",
+    "incoming-email",
+    "server-monitor-ingest",
+    "incoming-request-ingest",
+];
+
 /// Pluggable job enqueuer for probe, server-monitor, incoming-request, and async ingest jobs.
 #[async_trait]
 pub trait JobEnqueuer: Send + Sync + std::fmt::Debug {
     /// Enqueues a durable background job, returning `Ok(Some(id))` on insert
     /// or `Ok(None)` if deduplicated by `idempotency_key`.
     async fn enqueue(&self, job: &EnqueueJob) -> Result<Option<i64>, JobEnqueueError>;
-    /// Returns the current waiting/delayed backlog size across queues.
+    /// The jobs on [`INGEST_JOB_QUEUES`] still waiting for a worker, as
+    /// Node's `Queue.getQueueBacklogSize` counts them for the autoscaler:
+    /// waiting and delayed (a retry waiting out its backoff), never one a
+    /// worker holds, which is capacity being served rather than demand.
     async fn backlog_size(&self) -> Result<u64, JobEnqueueError>;
 }
 
 /// Direct `ou-jobs` PostgreSQL adapter implementing `JobEnqueuer`.
 #[derive(Debug, Clone)]
 pub struct PgJobEnqueuer {
+    pool: PgPool,
     queue: PgJobQueue,
 }
 
 impl PgJobEnqueuer {
-    /// Wraps an `ou_jobs::PgJobQueue`.
-    pub fn new(queue: PgJobQueue) -> Self {
-        Self { queue }
+    /// Enqueues on, and counts the backlog of, the `ou_jobs` table `pool` holds.
+    pub fn new(pool: PgPool) -> Self {
+        Self {
+            queue: PgJobQueue::new(pool.clone()),
+            pool,
+        }
     }
 }
 
@@ -832,7 +873,17 @@ impl JobEnqueuer for PgJobEnqueuer {
     }
 
     async fn backlog_size(&self) -> Result<u64, JobEnqueueError> {
-        Ok(0)
+        // `queued` is waiting or delayed; `running` is a worker's. `ou_jobs`
+        // keeps no scheduler placeholders, which Node takes off its count.
+        let count: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM "ou_jobs"
+               WHERE "status" = 'queued' AND "queue" = ANY($1)"#,
+        )
+        .bind(&INGEST_JOB_QUEUES[..])
+        .fetch_one(&self.pool)
+        .await
+        .map_err(JobError::from)?;
+        Ok(u64::try_from(count).unwrap_or(0))
     }
 }
 
@@ -892,8 +943,14 @@ impl JobEnqueuer for MemoryJobEnqueuer {
         Ok(Some(id))
     }
 
+    /// Every job held waits, as none is ever claimed: those on the ingest
+    /// queues are the backlog, as `PgJobEnqueuer` counts it.
     async fn backlog_size(&self) -> Result<u64, JobEnqueueError> {
-        Ok(self.jobs.lock().len() as u64)
+        let jobs = self.jobs.lock();
+        let waiting = jobs
+            .iter()
+            .filter(|job| INGEST_JOB_QUEUES.contains(&job.queue.as_str()));
+        Ok(waiting.count() as u64)
     }
 }
 

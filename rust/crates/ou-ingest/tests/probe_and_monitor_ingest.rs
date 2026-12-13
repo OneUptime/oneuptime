@@ -2253,8 +2253,8 @@ async fn probe_queue_size_is_the_queue_backlog_and_503_when_it_cannot_be_read() 
     // The stand-in for Node's count of the probe's overdue monitors.
     let (state, jobs, _buf) = ProbeIngestState::in_memory();
     edge_probe(&state);
-    ou_ingest::auth::JobEnqueuer::enqueue(jobs.as_ref(), &ou_jobs::EnqueueJob::new("q", json!({})))
-        .await?;
+    let job = ou_jobs::EnqueueJob::new("probe-ingest", json!({}));
+    ou_ingest::auth::JobEnqueuer::enqueue(jobs.as_ref(), &job).await?;
     let app = probe_ingest::router(state);
     let (status, _, answer) = send(&app, probe_post("/metrics/queue-size", json!({}))?).await?;
     assert_eq!(status, StatusCode::OK);
