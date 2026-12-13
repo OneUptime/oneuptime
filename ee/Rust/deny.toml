@@ -1,0 +1,61 @@
+# cargo-deny for the Enterprise Edition's Rust workspace: rust/deny.toml's
+# rules, plus the Enterprise License for the crates of this workspace.
+
+[graph]
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-unknown-linux-musl",
+    "aarch64-unknown-linux-musl",
+]
+all-features = true
+
+[advisories]
+db-path = "~/.cargo/advisory-db"
+db-urls = ["https://github.com/rustsec/advisory-db"]
+ignore = []
+
+[licenses]
+confidence-threshold = 0.8
+unused-allowed-license = "allow"
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "MIT-0",
+    "MPL-2.0",
+    "OpenSSL",
+    "Unicode-3.0",
+    "Zlib",
+    # The OneUptime Enterprise License (ee/LICENSE), which no SPDX identifier
+    # names. Only the crates clarified below are under it.
+    "LicenseRef-OneUptime-Enterprise",
+]
+
+# Each crate of this workspace names ee/LICENSE as its license-file, as
+# ee/package.json says "SEE LICENSE IN LICENSE". cargo-deny cannot tell the
+# license from its text, so it is named here, for that text only: the hash is
+# of ee/LICENSE as it is. A change to ee/LICENSE fails the check until the
+# hash is updated (cargo deny prints the new one).
+[[licenses.clarify]]
+crate = "ou-ee"
+expression = "LicenseRef-OneUptime-Enterprise"
+license-files = [{ path = "../../LICENSE", hash = 0x8dfa2719 }]
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+highlight = "all"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

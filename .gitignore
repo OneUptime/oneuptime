@@ -130,8 +130,10 @@ secret.env
 # package's image from it (Scripts/CrossplaneProvider/Tests/StaticFiles.test.ts
 # fails if it is ever ignored again).
 !Scripts/CrossplaneProvider/StaticFiles/Dockerfile
-# Rust workspace build artifacts (keep out of git and filesystem-walking tests).
+# Rust workspace build artifacts (keep out of git and filesystem-walking tests):
+# the Community Edition's workspace and the Enterprise Edition's.
 rust/target/
+ee/Rust/target/
 # The resources Scripts/IronBank/fetch_resources.sh downloads into a project:
 # Iron Bank's pipeline downloads its own copies, and Repo1 never holds them.
 IronBank/**/*.deb

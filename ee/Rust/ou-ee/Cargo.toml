@@ -2,7 +2,11 @@
 name = "ou-ee"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+# The OneUptime Enterprise License, as ee/package.json declares it ("SEE
+# LICENSE IN LICENSE"): this crate is in ee/, so not Apache-2.0.
+license-file = "../../LICENSE"
+# Never published to a registry: like ee/ itself, it is not distributed.
+publish = false
 description = "OneUptime Enterprise Edition modules: offline Ed25519 licensing, Stripe billing, cloud & self-hosted marketplaces, SCIM 2.0, audit log export, and governance"
 
 [lints]

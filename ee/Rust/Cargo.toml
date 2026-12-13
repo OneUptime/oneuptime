@@ -1,0 +1,68 @@
+# The Enterprise Edition's Rust crates, under the OneUptime Enterprise
+# License (ee/LICENSE), like everything in ee/.
+#
+# A workspace of its own, with its own lockfile, so a Community Edition build
+# of rust/ never needs or sees ee/: the crates here depend on the crates in
+# rust/crates by path, as ee/package.json depends on Common and App through
+# file:, and nothing in rust/ depends on them.
+#
+# The third-party dependencies below are rust/Cargo.toml's, at the same
+# versions and with the same features: keep the two in step. Cargo.lock
+# started as a copy of rust/Cargo.lock, so both resolve each crate they share
+# to the same version.
+
+[workspace]
+resolver = "2"
+members = ["ou-ee"]
+
+[workspace.package]
+# rust/Cargo.toml's, so the Enterprise crates ship as one release with the
+# Community crates they are built from.
+version = "18.7.0"
+edition = "2021"
+
+# rust/Cargo.toml's lints.
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+
+[workspace.dependencies]
+async-trait = "0.1"
+aws-lc-rs = "1"
+axum = { version = "0.8", features = ["macros", "ws"] }
+base64 = "0.22"
+bytes = "1"
+chrono = { version = "0.4", features = ["serde"] }
+hex = "0.4"
+hmac = "0.12"
+http = "1"
+http-body-util = "0.1"
+parking_lot = "0.12"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip", "brotli", "deflate"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+sha2 = "0.10"
+subtle = "2"
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+tower = { version = "0.5", features = ["util"] }
+tracing = "0.1"
+url = "2"
+uuid = { version = "1", features = ["v4", "v7", "serde"] }
+
+# The Community Edition's crates, from rust/crates (Apache-2.0).
+ou-base-api = { path = "../../rust/crates/ou-base-api" }
+ou-cache = { path = "../../rust/crates/ou-cache" }
+ou-config = { path = "../../rust/crates/ou-config" }
+ou-db-pg = { path = "../../rust/crates/ou-db-pg" }
+ou-http-kit = { path = "../../rust/crates/ou-http-kit" }
+ou-security = { path = "../../rust/crates/ou-security" }
+ou-testkit = { path = "../../rust/crates/ou-testkit" }
+ou-wire = { path = "../../rust/crates/ou-wire" }

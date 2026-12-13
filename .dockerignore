@@ -128,8 +128,11 @@ settings.json
 
 GoSDK/tester/
 
-# Rust workspace build artifacts (keep out of Docker build contexts).
+# Rust workspace build artifacts (keep out of Docker build contexts): the
+# Community Edition's workspace and the Enterprise Edition's, which the
+# Enterprise image's COPY ./ee would otherwise carry.
 rust/target
+ee/Rust/target
 
 
 

@@ -2364,43 +2364,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ou-ee"
-version = "18.7.0"
-dependencies = [
- "async-trait",
- "aws-lc-rs",
- "axum",
- "base64 0.22.1",
- "bytes",
- "chrono",
- "hex",
- "hmac",
- "http",
- "http-body-util",
- "ou-base-api",
- "ou-cache",
- "ou-config",
- "ou-db-pg",
- "ou-http-kit",
- "ou-security",
- "ou-testkit",
- "ou-wire",
- "parking_lot",
- "reqwest",
- "serde",
- "serde_json",
- "sha2",
- "subtle",
- "tempfile",
- "thiserror",
- "tokio",
- "tower",
- "tracing",
- "url",
- "uuid",
-]
-
-[[package]]
 name = "ou-frontend-host"
 version = "18.7.0"
 dependencies = [
