@@ -1,0 +1,725 @@
+//! The worker driver: what keeps a booted [`WorkerRuntime`] working, as
+//! Node's queue workers and BullMQ's repeatable jobs keep Node's.
+//!
+//! [`WorkerRuntime::run`] works the queues the catalog's jobs run on
+//! (`Worker`, `WorkerCritical`, `WorkerNotifications`), and those named with
+//! [`WorkerRuntime::also_work`] for jobs registered outside the catalog, that
+//! this process takes (`WORKER_QUEUES`), until told to stop. A queue no job
+//! here runs on is left alone, as Node starts a queue's worker only where a
+//! processor for it is registered: its jobs wait for a server that runs them.
+//!
+//! - **Scheduled runs.** Each schedule this process runs has its next run
+//!   queued ahead of time, delayed until it falls due, as BullMQ keeps a
+//!   repeatable job's next run waiting; when it falls due the one after is
+//!   queued. A run is keyed by its job and due time, so however many
+//!   replicas queue it there is one; one whose time has passed by the
+//!   database's clock is not queued again. A run that falls due while no
+//!   worker runs is run once, late, as BullMQ runs it.
+//! - **Queues.** Each queue is worked with its concurrency, and each job it
+//!   runs holds a lease as long as the queue's lock (BullMQ's
+//!   `lockDuration`), renewed every half of it. The queue's worker waits for
+//!   jobs as long as its `drainDelay` between looks, and is woken at once by
+//!   `ou_jobs_available` and at the time the next queued job falls due.
+//! - **Stalled jobs.** A running job whose lease lapsed (its worker died) goes
+//!   back to its queue, as BullMQ's stalled-job check sends it back, every
+//!   minute (every two where the queue's lock lasts two or more); a job that
+//!   stalls more often than the queue allows fails.
+//! - **Retention.** At each check, finished jobs past what the queue keeps
+//!   (`removeOnComplete`, `removeOnFail`) are removed.
+//! - **Schedule claims.** The claims [`WorkerRuntime::init_catalog`] made are
+//!   renewed every minute, as Node renews its own.
+//!
+//! On shutdown it stops taking jobs and waits for the running ones until the
+//! drain runs out; a job still running then is left to the stalled-job check,
+//! as a Node worker's is when its process ends.
+
+use crate::cron::CronExpression;
+use crate::execution::SCHEDULE_CLAIM_TTL_MS;
+use crate::queues::{QueueName, SCHEDULE_CLAIMED_QUEUES};
+use crate::{JobProcessOutcome, WorkerConfig, WorkerError, WorkerRuntime};
+use chrono::{DateTime, Utc};
+use ou_jobs::ClaimedJob;
+use parking_lot::Mutex;
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::{mpsc, watch, Notify};
+use tokio::task::JoinSet;
+use tokio::time::Instant;
+
+/// What a job that stalled more often than its queue allows fails with,
+/// in BullMQ's words.
+pub const STALLED_TOO_OFTEN: &str = "job stalled more than allowable limit";
+
+/// How long an idle BullMQ worker waits for a job, by default (`drainDelay`).
+const DEFAULT_DRAIN_DELAY: Duration = Duration::from_secs(5);
+
+/// The least time a queue's worker waits before looking again.
+const SHORTEST_LOOK_AGAIN: Duration = Duration::from_millis(50);
+
+/// How long the scheduler waits before trying again a run it could not queue.
+const QUEUE_RUN_AGAIN_AFTER: Duration = Duration::from_secs(5);
+
+/// What Node's shutdown keeps for the tiers after its Workers tier and for
+/// its last line (`SHUTDOWN_TIER_RESERVE_MS` and `SHUTDOWN_FINAL_MARGIN_MS`).
+const KEPT_FOR_LATER_TIERS: Duration = Duration::from_millis(8_500);
+
+/// The least time a shutdown handler is given (`MIN_SHUTDOWN_HANDLER_BUDGET_MS`).
+const SHORTEST_DRAIN: Duration = Duration::from_secs(1);
+
+/// Node's overall shutdown deadline, by default (`GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS`).
+const NODE_SHUTDOWN_DEADLINE: Duration = Duration::from_secs(45);
+
+/// How often Node renews its schedule claims (`SCHEDULE_CLAIM_REFRESH_MS`).
+const CLAIM_REFRESH_EVERY: Duration = Duration::from_secs(60);
+
+/// How [`WorkerRuntime::run`] works.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DriverSettings {
+    /// How long shutdown waits for the jobs running when it starts.
+    pub drain: Duration,
+    /// How often this process renews its schedule claims.
+    pub claim_refresh_every: Duration,
+    /// How often each queue's stalled jobs are taken back and its finished
+    /// jobs trimmed; `None` for BullMQ's `stalledInterval` as Node sets it.
+    pub stalled_check_every: Option<Duration>,
+    /// Every queue's job lease, in place of the queue's lock; `None` keeps
+    /// each queue's.
+    pub lock_duration: Option<Duration>,
+}
+
+impl DriverSettings {
+    /// A driver for a process that shuts down within `deadline`: as Node's
+    /// Workers tier, it drains in what is left of it but the later tiers'
+    /// reserve, and at least a second.
+    pub fn for_shutdown_within(deadline: Duration) -> Self {
+        Self {
+            drain: deadline
+                .saturating_sub(KEPT_FOR_LATER_TIERS)
+                .max(SHORTEST_DRAIN),
+            claim_refresh_every: CLAIM_REFRESH_EVERY,
+            stalled_check_every: None,
+            lock_duration: None,
+        }
+    }
+}
+
+impl Default for DriverSettings {
+    /// A driver for Node's default shutdown deadline (45 seconds).
+    fn default() -> Self {
+        Self::for_shutdown_within(NODE_SHUTDOWN_DEADLINE)
+    }
+}
+
+/// A running job the stalled-job check took back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StalledJob {
+    /// The job's id.
+    pub id: i64,
+    /// The job's name.
+    pub job_name: String,
+    /// Whether it failed, having stalled more often than its queue allows;
+    /// else it went back to the queue.
+    pub failed: bool,
+}
+
+/// What [`WorkerRuntime::run`] did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WorkerRunReport {
+    /// The queues worked.
+    pub queues: Vec<QueueName>,
+    /// The jobs taken from them.
+    pub jobs_taken: u64,
+    /// The scheduled runs this process queued (not those another had).
+    pub runs_queued: u64,
+    /// The jobs still running when the drain ran out, as Node names them:
+    /// `Worker/Job:Name (job 7, 61 s in)`.
+    pub unfinished: Vec<String>,
+}
+
+#[derive(Debug, Default)]
+struct Counts {
+    jobs_taken: AtomicU64,
+    runs_queued: AtomicU64,
+}
+
+/// A schedule this process runs, and the run of it it queued last.
+#[derive(Debug)]
+struct Schedule {
+    job_name: String,
+    queue: QueueName,
+    expr: CronExpression,
+    due: Option<DateTime<Utc>>,
+}
+
+/// A job a queue's worker runs.
+#[derive(Debug)]
+struct RunningJob {
+    job_name: String,
+    started: Instant,
+}
+
+/// The jobs a queue's worker runs, by job id and the order it took them.
+type RunningJobs = Arc<Mutex<BTreeMap<(i64, u64), RunningJob>>>;
+
+/// A job's place among those its queue's worker runs, given up when its
+/// task ends, however it ends.
+#[derive(Debug)]
+struct Running {
+    jobs: RunningJobs,
+    key: (i64, u64),
+}
+
+impl Running {
+    fn start(jobs: &RunningJobs, key: (i64, u64), claimed: &ClaimedJob) -> Self {
+        let job = RunningJob {
+            job_name: job_name_of(&claimed.payload),
+            started: Instant::now(),
+        };
+        jobs.lock().insert(key, job);
+        Self {
+            jobs: Arc::clone(jobs),
+            key,
+        }
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.jobs.lock().remove(&self.key);
+    }
+}
+
+/// When the driver stops: by when the running jobs are to end, and how long
+/// that gives them.
+#[derive(Debug, Clone, Copy)]
+struct Drain {
+    deadline: Instant,
+    budget: Duration,
+}
+
+/// Set to the drain when the driver stops.
+type Stop = watch::Receiver<Option<Drain>>;
+
+/// Each worked queue's wakeup.
+type Wakes = Arc<BTreeMap<QueueName, Arc<Notify>>>;
+
+impl WorkerRuntime {
+    /// Works this process's queues and queues its schedules' runs as they fall
+    /// due, until `shutdown` settles; then stops taking jobs and drains the
+    /// running ones within `settings.drain`. Refuses before the boot gate
+    /// opens. With `DISABLE_QUEUE_WORKERS` it takes no job and queues no run.
+    pub async fn run<S>(
+        self: Arc<Self>,
+        settings: DriverSettings,
+        shutdown: S,
+    ) -> Result<WorkerRunReport, WorkerError>
+    where
+        S: Future<Output = ()> + Send,
+    {
+        self.run_until(settings, Box::pin(shutdown)).await
+    }
+
+    async fn run_until(
+        self: Arc<Self>,
+        settings: DriverSettings,
+        shutdown: Pin<Box<dyn Future<Output = ()> + Send + '_>>,
+    ) -> Result<WorkerRunReport, WorkerError> {
+        if !self.boot.is_gate_open() {
+            return Err(WorkerError::BootGateClosed);
+        }
+        if self.config.disable_queue_workers {
+            tracing::info!(
+                "DISABLE_QUEUE_WORKERS=true — Worker queue consumers not registered (api role)."
+            );
+        }
+        let queues = self.driven_queues();
+        if !queues.is_empty() {
+            tracing::info!("{}", workers_started_words(&queues, &self.config));
+        }
+
+        let (stop_all, stop) = watch::channel(None);
+        let wakes: Wakes = Arc::new(
+            queues
+                .iter()
+                .map(|queue| (*queue, Arc::new(Notify::new())))
+                .collect(),
+        );
+        let counts = Arc::new(Counts::default());
+        let mut tasks = JoinSet::new();
+        match self.queue_backend.job_wakeups().await {
+            Ok(heard) => {
+                tasks.spawn(wake_queues(heard, Arc::clone(&wakes), stop.clone()));
+            }
+            Err(err) => tracing::warn!("Queue workers could not hear about queued jobs, and look for them every few seconds instead: {err}"),
+        }
+        for queue in &queues {
+            let lease = settings
+                .lock_duration
+                .unwrap_or(queue.policy().lock_duration);
+            let wake = Arc::clone(&wakes[queue]);
+            tasks.spawn(Arc::clone(&self).work_queue(
+                *queue,
+                lease,
+                wake,
+                stop.clone(),
+                Arc::clone(&counts),
+            ));
+            let every = settings
+                .stalled_check_every
+                .unwrap_or(stalled_interval(lease));
+            tasks.spawn(Arc::clone(&self).look_after_queue(*queue, every, stop.clone()));
+        }
+        tasks.spawn(Arc::clone(&self).queue_due_runs(
+            Arc::clone(&wakes),
+            stop.clone(),
+            Arc::clone(&counts),
+        ));
+        tasks.spawn(Arc::clone(&self).keep_schedule_claims(settings.claim_refresh_every, stop));
+
+        shutdown.await;
+        let _ = stop_all.send(Some(Drain {
+            deadline: Instant::now() + settings.drain,
+            budget: settings.drain,
+        }));
+        let mut unfinished = Vec::new();
+        while let Some(ended) = tasks.join_next().await {
+            unfinished.extend(ended.unwrap_or_default());
+        }
+        self.basic_cron.shutdown_all();
+        Ok(WorkerRunReport {
+            queues,
+            jobs_taken: counts.jobs_taken.load(Ordering::SeqCst),
+            runs_queued: counts.runs_queued.load(Ordering::SeqCst),
+            unfinished,
+        })
+    }
+
+    /// Has [`Self::run`] work `queue` too, for the jobs registered on it
+    /// outside the catalog (a queue's consumer), when this process takes it.
+    pub fn also_work(&self, queue: QueueName) {
+        let mut also = self.also_worked.lock();
+        if !also.contains(&queue) {
+            also.push(queue);
+        }
+    }
+
+    /// The queues [`Self::run`] works: those of the catalog's jobs, then those
+    /// named with [`Self::also_work`], that this process takes.
+    pub fn driven_queues(&self) -> Vec<QueueName> {
+        let also = self.also_worked.lock().clone();
+        let mut queues = SCHEDULE_CLAIMED_QUEUES.to_vec();
+        queues.extend(
+            also.into_iter()
+                .filter(|queue| !SCHEDULE_CLAIMED_QUEUES.contains(queue)),
+        );
+        queues
+            .into_iter()
+            .filter(|queue| {
+                !self.config.disable_queue_workers
+                    && self.config.worker_queues.is_worked_here(*queue)
+            })
+            .collect()
+    }
+
+    /// What `/api/runtime-info` says of the workers: the queues this process
+    /// works, and the catalog's jobs it has no executor for, which it
+    /// neither schedules nor runs.
+    pub fn runtime_info(&self) -> Value {
+        let queues: Vec<&str> = self
+            .driven_queues()
+            .into_iter()
+            .map(QueueName::as_str)
+            .collect();
+        json!({
+            "queuesWorked": queues,
+            "unportedJobs": self.unported_jobs(),
+        })
+    }
+
+    /// Renews this release's claim on each schedule it runs, as Node renews
+    /// its claims every minute: how many it renewed.
+    pub async fn refresh_schedule_claims(&self) -> usize {
+        let ttl = Duration::from_millis(SCHEDULE_CLAIM_TTL_MS);
+        let mut renewed = 0;
+        let claimed = self
+            .dictionary
+            .active_schedules()
+            .into_iter()
+            .filter(|(_, (queue, _))| queue.is_schedule_claimed());
+        for (job_name, (queue, _)) in claimed {
+            let claim = self
+                .process_registry
+                .claim_schedule(queue, &job_name, &self.config.app_version, ttl)
+                .await;
+            renewed += usize::from(claim.is_ok());
+        }
+        renewed
+    }
+
+    /// Takes back `queue`'s stalled jobs and trims its finished ones, saying
+    /// what stalled as Node's queue worker says it.
+    pub async fn check_queue(&self, queue: QueueName) {
+        let policy = queue.policy();
+        match self
+            .queue_backend
+            .reclaim_stalled(queue, policy.max_stalled_count)
+            .await
+        {
+            Ok(stalled) => stalled.iter().for_each(|job| say_stalled(queue, job)),
+            Err(err) => say_queue_error(queue, &err),
+        }
+        match self
+            .queue_backend
+            .trim_finished(queue, &policy.retention)
+            .await
+        {
+            Ok(_) => {}
+            Err(err) => say_queue_error(queue, &err),
+        }
+    }
+
+    async fn work_queue(
+        self: Arc<Self>,
+        queue: QueueName,
+        lease: Duration,
+        wake: Arc<Notify>,
+        mut stop: Stop,
+        counts: Arc<Counts>,
+    ) -> Vec<String> {
+        let at_once = self.config.concurrency_for(queue).max(1);
+        let look_again = queue
+            .policy()
+            .drain_delay_secs
+            .map_or(DEFAULT_DRAIN_DELAY, Duration::from_secs);
+        let mut running = JoinSet::new();
+        let jobs = RunningJobs::default();
+        let mut taken: u64 = 0;
+        while stop.borrow().is_none() {
+            while running.try_join_next().is_some() {}
+            if running.len() >= at_once {
+                tokio::select! {
+                    _ = running.join_next() => {}
+                    _ = stop.changed() => {}
+                }
+                continue;
+            }
+            match self.claim_job(queue, lease).await {
+                Ok(Some(claimed)) => {
+                    counts.jobs_taken.fetch_add(1, Ordering::SeqCst);
+                    taken += 1;
+                    let place = Running::start(&jobs, (claimed.id, taken), &claimed);
+                    running.spawn(Arc::clone(&self).run_job(queue, claimed, lease, place));
+                }
+                Ok(None) => {
+                    let wait = self.time_to_look_again(queue, look_again).await;
+                    wait_for_work(&wake, wait, &mut stop).await;
+                }
+                Err(err) => {
+                    say_queue_error(queue, &err);
+                    wait_for_work(&wake, look_again, &mut stop).await;
+                }
+            }
+        }
+        let drain = stop.borrow().unwrap_or(Drain {
+            deadline: Instant::now(),
+            budget: Duration::ZERO,
+        });
+        while let Ok(Some(_)) = tokio::time::timeout_at(drain.deadline, running.join_next()).await {
+        }
+        let unfinished = describe_unfinished(queue, &jobs.lock());
+        if !unfinished.is_empty() {
+            tracing::warn!(
+                "GracefulShutdown: handler \"QueueWorker:{}\" exceeded {}ms. Moving on.",
+                queue.as_str(),
+                drain.budget.as_millis()
+            );
+        }
+        running.abort_all();
+        unfinished
+    }
+
+    /// How long a queue's worker that found no job waits before looking
+    /// again: its `drainDelay`, or less when a queued job falls due sooner.
+    async fn time_to_look_again(&self, queue: QueueName, look_again: Duration) -> Duration {
+        let next = self.queue_backend.next_due_at(queue).await.ok().flatten();
+        next.map_or(look_again, |due| {
+            (due - Utc::now())
+                .to_std()
+                .unwrap_or(Duration::ZERO)
+                .clamp(SHORTEST_LOOK_AGAIN, look_again.max(SHORTEST_LOOK_AGAIN))
+        })
+    }
+
+    /// Runs a claimed job, renewing its lease every half of it until it ends;
+    /// it keeps its `place` among its queue's running jobs until then.
+    async fn run_job(
+        self: Arc<Self>,
+        queue: QueueName,
+        claimed: ClaimedJob,
+        lease: Duration,
+        place: Running,
+    ) {
+        let job_id = claimed.id;
+        let renew_every = (lease / 2).max(SHORTEST_LOOK_AGAIN);
+        let mut renewals = tokio::time::interval_at(Instant::now() + renew_every, renew_every);
+        let job = self.process_claimed_job(queue, claimed);
+        tokio::pin!(job);
+        let ended: Result<JobProcessOutcome, WorkerError> = loop {
+            tokio::select! {
+                ended = &mut job => break ended,
+                _ = renewals.tick() => self.renew_lock(queue, job_id, lease).await,
+            }
+        };
+        match ended {
+            Ok(_) => {}
+            Err(err) => say_queue_error(queue, &err),
+        }
+        drop(place);
+    }
+
+    async fn renew_lock(&self, queue: QueueName, job_id: i64, lease: Duration) {
+        let renewed = self
+            .queue_backend
+            .renew_lease(job_id, &self.config.worker_id, lease)
+            .await;
+        match renewed {
+            Ok(true) => {}
+            Ok(false) | Err(_) => tracing::error!(
+                "Queue worker error on {}: could not renew lock for job {job_id}",
+                queue.as_str()
+            ),
+        }
+    }
+
+    async fn look_after_queue(
+        self: Arc<Self>,
+        queue: QueueName,
+        every: Duration,
+        mut stop: Stop,
+    ) -> Vec<String> {
+        loop {
+            self.check_queue(queue).await;
+            tokio::select! {
+                () = tokio::time::sleep(every) => {}
+                _ = stop.changed() => return Vec::new(),
+            }
+        }
+    }
+
+    async fn keep_schedule_claims(self: Arc<Self>, every: Duration, mut stop: Stop) -> Vec<String> {
+        loop {
+            tokio::select! {
+                () = tokio::time::sleep(every) => {
+                    self.refresh_schedule_claims().await;
+                }
+                _ = stop.changed() => return Vec::new(),
+            }
+        }
+    }
+
+    /// Queues each schedule's next run ahead of time, and at its due time
+    /// wakes its queue's worker and queues the run after it.
+    async fn queue_due_runs(
+        self: Arc<Self>,
+        wakes: Wakes,
+        mut stop: Stop,
+        counts: Arc<Counts>,
+    ) -> Vec<String> {
+        let mut schedules: Vec<Schedule> = self
+            .dictionary
+            .active_schedules()
+            .into_iter()
+            .filter(|(_, (queue, _))| wakes.contains_key(queue))
+            .filter_map(|(job_name, (queue, schedule))| {
+                CronExpression::parse(&schedule).ok().map(|expr| Schedule {
+                    job_name,
+                    queue,
+                    expr,
+                    due: None,
+                })
+            })
+            .collect();
+        loop {
+            let now = Utc::now();
+            for schedule in schedules
+                .iter_mut()
+                .filter(|s| s.due.is_none_or(|due| due <= now))
+            {
+                if schedule.due.is_some() {
+                    wakes[&schedule.queue].notify_one();
+                }
+                self.queue_next_run(schedule, now, &counts).await;
+            }
+            let wait = next_wait(&schedules);
+            tokio::select! {
+                () = tokio::time::sleep(wait) => {}
+                _ = stop.changed() => return Vec::new(),
+            }
+        }
+    }
+
+    /// Queues the run of `schedule` due next after `now` (or after the run it
+    /// queued last, if that is later), unless one is queued for that time.
+    async fn queue_next_run(&self, schedule: &mut Schedule, now: DateTime<Utc>, counts: &Counts) {
+        let after = schedule.due.map_or(now, |due| due.max(now));
+        schedule.due = None;
+        let Some(due) = schedule.expr.next_after(after) else {
+            return;
+        };
+        match self
+            .queue_backend
+            .enqueue_due_run(schedule.queue, &schedule.job_name, due)
+            .await
+        {
+            Ok(queued) => {
+                counts
+                    .runs_queued
+                    .fetch_add(u64::from(queued), Ordering::SeqCst);
+                schedule.due = Some(due);
+            }
+            Err(err) => tracing::error!(
+                "Could not queue the run of {} due at {due}: {err}",
+                schedule.job_name
+            ),
+        }
+    }
+}
+
+/// How long the scheduler sleeps: until the next run it queued falls due, or
+/// a while where a schedule has none queued.
+fn next_wait(schedules: &[Schedule]) -> Duration {
+    let soonest = schedules
+        .iter()
+        .map(|schedule| schedule.due)
+        .min_by_key(|due| due.map_or(0, |at| at.timestamp_millis()));
+    match soonest.flatten() {
+        Some(due) => (due - Utc::now()).to_std().unwrap_or(Duration::ZERO),
+        None => QUEUE_RUN_AGAIN_AFTER,
+    }
+}
+
+/// BullMQ's `stalledInterval`, as Node's queue worker sets it.
+fn stalled_interval(lock: Duration) -> Duration {
+    if lock >= Duration::from_secs(120) {
+        Duration::from_secs(120)
+    } else {
+        Duration::from_secs(60)
+    }
+}
+
+/// Wakes the worker of each queue heard named, until the driver stops.
+async fn wake_queues(
+    heard: Option<mpsc::Receiver<String>>,
+    wakes: Wakes,
+    mut stop: Stop,
+) -> Vec<String> {
+    let Some(mut heard) = heard else {
+        return Vec::new();
+    };
+    loop {
+        tokio::select! {
+            Some(name) = heard.recv() => wake_queue(&wakes, &name),
+            _ = stop.changed() => return Vec::new(),
+        }
+    }
+}
+
+fn wake_queue(wakes: &Wakes, name: &str) {
+    wakes
+        .iter()
+        .filter(|(queue, _)| queue.as_str() == name)
+        .for_each(|(_, wake)| wake.notify_one());
+}
+
+async fn wait_for_work(wake: &Notify, wait: Duration, stop: &mut Stop) {
+    tokio::select! {
+        () = wake.notified() => {}
+        () = tokio::time::sleep(wait) => {}
+        _ = stop.changed() => {}
+    }
+}
+
+/// The jobs still running, as Node names them, by job id.
+fn describe_unfinished(queue: QueueName, jobs: &BTreeMap<(i64, u64), RunningJob>) -> Vec<String> {
+    jobs.iter()
+        .map(|((id, _), job)| {
+            format!(
+                "{}/{} (job {id}, {} s in)",
+                queue.as_str(),
+                job.job_name,
+                job.started.elapsed().as_secs()
+            )
+        })
+        .collect()
+}
+
+/// Node's line saying which queue workers now take jobs.
+fn workers_started_words(queues: &[QueueName], config: &WorkerConfig) -> String {
+    let each: Vec<String> = queues
+        .iter()
+        .map(|queue| {
+            format!(
+                "{} ({} at once)",
+                queue.as_str(),
+                config.concurrency_for(*queue)
+            )
+        })
+        .collect();
+    let in_all: usize = queues
+        .iter()
+        .map(|queue| config.concurrency_for(*queue))
+        .sum();
+    format!(
+        "Queue workers now take jobs: {}. This process runs up to {in_all} jobs at once in all.",
+        each.join(", ")
+    )
+}
+
+fn say_stalled(queue: QueueName, job: &StalledJob) {
+    if job.failed {
+        crate::say_job_failed(queue, &job.job_name, job.id, STALLED_TOO_OFTEN);
+    } else {
+        tracing::warn!(
+            "Queue job stalled: {} (job {}, previous state: active)",
+            queue.as_str(),
+            job.id
+        );
+    }
+}
+
+fn say_queue_error(queue: QueueName, err: &WorkerError) {
+    tracing::error!("Queue worker error on {}:", queue.as_str());
+    tracing::error!("{err}");
+}
+
+/// The payload of scheduled job `job_name`'s run due at `due_at`.
+pub(crate) fn due_run_payload(job_name: &str, due_at: DateTime<Utc>) -> Value {
+    json!({
+        "jobName": job_name,
+        "isScheduledRun": true,
+        "dueAt": due_at.to_rfc3339(),
+        "data": {},
+    })
+}
+
+/// The name of the job `payload` runs.
+pub(crate) fn job_name_of(payload: &Value) -> String {
+    payload
+        .get("jobName")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown")
+        .to_string()
+}
+
+/// How often the job `payload` runs stalled.
+pub(crate) fn stalled_count(payload: &Value) -> i64 {
+    payload
+        .get("stalledCounter")
+        .and_then(Value::as_i64)
+        .unwrap_or(0)
+}

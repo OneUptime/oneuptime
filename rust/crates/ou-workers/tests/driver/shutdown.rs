@@ -1,0 +1,229 @@
+//! Stopping: the driver stops taking jobs, waits for the running ones within
+//! its drain, and leaves one still running then to the stalled-job check, as
+//! a Node worker's process leaves it when it ends.
+
+use crate::support::{
+    booted, config, drive, eventually, queue_db, quick, runtime_in_memory, runtime_on, Probe,
+    TestResult,
+};
+use ou_jobs::EnqueueJob;
+use ou_workers::catalog::DomainExecutorRegistry;
+use ou_workers::owner_dispatch::InMemoryOwnerProbeRunner;
+use ou_workers::queues::QueueName;
+use ou_workers::{
+    DriverSettings, InMemoryQueueBackend, WorkerError, WorkerQueueBackend, WorkerRunReport,
+};
+use serde_json::json;
+use sqlx::PgPool;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+async fn queue_job(pool: &PgPool, job_name: &str) -> Result<i64, Box<dyn std::error::Error>> {
+    let job = EnqueueJob::new("Worker", json!({"jobName": job_name, "data": {}}));
+    Ok(ou_workers::PgQueueBackend::new(pool.clone())
+        .enqueue(&job)
+        .await
+        .map_err(|err| err.to_string())?
+        .ok_or("queued")?)
+}
+
+async fn status(pool: &PgPool, id: i64) -> Result<String, sqlx::Error> {
+    sqlx::query_scalar(r#"SELECT "status" FROM "ou_jobs" WHERE "id" = $1"#)
+        .bind(id)
+        .fetch_one(pool)
+        .await
+}
+
+/// A job running when the driver is told to stop ends within the drain,
+/// and the driver with it.
+#[tokio::test]
+async fn shutdown_waits_for_the_running_jobs() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(queue_db().await?);
+    let runtime = runtime_on(&pool, config("worker-a", &[]));
+    booted(&runtime, DomainExecutorRegistry::ported_only()).await?;
+    let probe = Probe::held(0);
+    runtime
+        .dictionary()
+        .register_handler("Test:Finishing", Some(30_000), probe.handler());
+    let id = queue_job(&pool, "Test:Finishing").await?;
+    let driving = drive(&runtime, quick());
+    eventually("start", Duration::from_secs(10), || async {
+        Ok(probe.runs() == 1)
+    })
+    .await?;
+    let releasing = Arc::clone(&probe);
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        releasing.let_go();
+    });
+    let report = driving.stop(Duration::from_secs(10)).await?;
+    assert!(report.unfinished.is_empty());
+    assert_eq!(status(&pool, id).await?, "completed");
+    Ok(())
+}
+
+/// A job still running when the drain runs out is named and left running;
+/// once its lease lapses another worker's stalled-job check sends it back.
+#[tokio::test]
+async fn a_job_past_the_drain_is_left_for_the_stalled_job_check() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(queue_db().await?);
+    let runtime = runtime_on(&pool, config("worker-a", &[]));
+    booted(&runtime, DomainExecutorRegistry::ported_only()).await?;
+    let probe = Probe::held(0);
+    runtime
+        .dictionary()
+        .register_handler("Test:Endless", Some(30_000), probe.handler());
+    let id = queue_job(&pool, "Test:Endless").await?;
+    let settings = DriverSettings {
+        drain: Duration::from_millis(300),
+        lock_duration: Some(Duration::from_millis(400)),
+        stalled_check_every: Some(Duration::from_secs(60)),
+        ..quick()
+    };
+    let driving = drive(&runtime, settings);
+    eventually("start", Duration::from_secs(10), || async {
+        Ok(probe.runs() == 1)
+    })
+    .await?;
+    let asked = Instant::now();
+    let report = driving.stop(Duration::from_secs(10)).await?;
+    assert!(
+        asked.elapsed() < Duration::from_secs(2),
+        "stopped within the drain"
+    );
+    assert_eq!(report.unfinished.len(), 1);
+    assert!(
+        report.unfinished[0].starts_with(&format!("Worker/Test:Endless (job {id}, ")),
+        "{:?}",
+        report.unfinished
+    );
+    assert_eq!(status(&pool, id).await?, "running");
+
+    let another = runtime_on(&pool, config("worker-b", &[]));
+    booted(&another, DomainExecutorRegistry::ported_only()).await?;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    another.check_queue(QueueName::Worker).await;
+    assert_eq!(status(&pool, id).await?, "queued");
+    Ok(())
+}
+
+/// The driver refuses to start before the boot gate opens.
+#[tokio::test]
+async fn the_driver_waits_for_the_boot_gate() -> TestResult {
+    ou_testkit::trace_everything();
+    let runtime = runtime_in_memory(
+        config("worker-a", &[]),
+        Arc::new(InMemoryQueueBackend::new()),
+        Arc::new(InMemoryOwnerProbeRunner::new()),
+    );
+    let refused = Arc::clone(&runtime)
+        .run(DriverSettings::default(), async {})
+        .await;
+    assert!(matches!(refused, Err(WorkerError::BootGateClosed)));
+    Ok(())
+}
+
+/// An API pod (`DISABLE_QUEUE_WORKERS=true`) takes no job and queues no run
+/// until it stops.
+#[tokio::test]
+async fn an_api_pod_takes_no_jobs() -> TestResult {
+    ou_testkit::trace_everything();
+    let queue = Arc::new(InMemoryQueueBackend::new());
+    let runtime = runtime_in_memory(
+        config("worker-a", &[("DISABLE_QUEUE_WORKERS", "true")]),
+        Arc::clone(&queue),
+        Arc::new(InMemoryOwnerProbeRunner::new()),
+    );
+    let (_executor, registry) = ou_workers::WorkerRuntime::default_in_memory_executors();
+    booted(&runtime, registry).await?;
+    assert!(runtime.driven_queues().is_empty());
+    let report = Arc::clone(&runtime)
+        .run(
+            DriverSettings::default(),
+            tokio::time::sleep(Duration::from_millis(100)),
+        )
+        .await?;
+    assert_eq!(report, WorkerRunReport::default());
+    Ok(())
+}
+
+/// A worker of only some queues works the catalog's queues among them, and
+/// those named for jobs outside the catalog, once each; with no wakeups to
+/// hear (in memory) it still takes what is queued.
+#[tokio::test]
+async fn a_worker_of_some_queues_works_those() -> TestResult {
+    ou_testkit::trace_everything();
+    let queue = Arc::new(InMemoryQueueBackend::new());
+    let runtime = runtime_in_memory(
+        config("worker-a", &[("WORKER_QUEUES", "WorkerCritical,Telemetry")]),
+        Arc::clone(&queue),
+        Arc::new(InMemoryOwnerProbeRunner::new()),
+    );
+    booted(&runtime, DomainExecutorRegistry::ported_only()).await?;
+    assert_eq!(runtime.driven_queues(), vec![QueueName::WorkerCritical]);
+    for also in [
+        QueueName::Telemetry,
+        QueueName::Telemetry,
+        QueueName::Workflow,
+        QueueName::WorkerCritical,
+    ] {
+        runtime.also_work(also);
+    }
+    assert_eq!(
+        runtime.driven_queues(),
+        vec![QueueName::WorkerCritical, QueueName::Telemetry]
+    );
+    let critical = Probe::new();
+    let telemetry = Probe::new();
+    runtime
+        .dictionary()
+        .register_handler("Test:Critical", Some(30_000), critical.handler());
+    runtime
+        .dictionary()
+        .register_handler("Test:Telemetry", Some(30_000), telemetry.handler());
+    for (on, job_name) in [
+        ("WorkerCritical", "Test:Critical"),
+        ("Telemetry", "Test:Telemetry"),
+    ] {
+        queue
+            .enqueue(&EnqueueJob::new(on, json!({"jobName": job_name})))
+            .await?;
+    }
+    let settings = DriverSettings {
+        stalled_check_every: None,
+        ..quick()
+    };
+    let driving = drive(&runtime, settings);
+    eventually("run both", Duration::from_secs(5), || async {
+        Ok(critical.runs() == 1 && telemetry.runs() == 1)
+    })
+    .await?;
+    let report = driving.stop(Duration::from_secs(10)).await?;
+    assert_eq!(
+        report.queues,
+        vec![QueueName::WorkerCritical, QueueName::Telemetry]
+    );
+    Ok(())
+}
+
+/// Node's Workers tier drains in what is left of the shutdown deadline but
+/// the later tiers' reserve (8.5 s), and at least a second.
+#[test]
+fn the_drain_is_what_nodes_workers_tier_gets() {
+    assert_eq!(
+        DriverSettings::default().drain,
+        Duration::from_millis(36_500)
+    );
+    assert_eq!(
+        DriverSettings::for_shutdown_within(Duration::from_secs(25)).drain,
+        Duration::from_millis(16_500)
+    );
+    assert_eq!(
+        DriverSettings::for_shutdown_within(Duration::from_secs(5)).drain,
+        Duration::from_secs(1)
+    );
+    let settings = DriverSettings::default();
+    assert_eq!(settings.claim_refresh_every, Duration::from_secs(60));
+    assert_eq!(settings.stalled_check_every, None);
+    assert_eq!(settings.lock_duration, None);
+}

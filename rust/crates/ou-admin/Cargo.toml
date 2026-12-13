@@ -1,0 +1,38 @@
+[package]
+name = "ou-admin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The app-level routes the ingress and the Admin Dashboard ask OneUptime (#14023): the ingress's TLS certificates, whether a name is a custom domain, and OneUptime Health for outside monitors"
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait.workspace = true
+axum.workspace = true
+bytes.workspace = true
+futures.workspace = true
+hex.workspace = true
+http.workspace = true
+ou-crypto.workspace = true
+ou-security.workspace = true
+ou-wire.workspace = true
+parking_lot.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+sqlx.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+http-body-util.workspace = true
+log.workspace = true
+ou-db-pg = { workspace = true, features = ["testing"] }
+ou-http-kit.workspace = true
+ou-testkit.workspace = true
+tower.workspace = true

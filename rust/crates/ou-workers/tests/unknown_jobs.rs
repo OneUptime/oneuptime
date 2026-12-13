@@ -168,3 +168,35 @@ async fn a_one_off_job_is_handed_back_until_its_time_is_up() -> TestResult {
     }
     Ok(())
 }
+
+/// `describeRelease`: a worker that does not say its release is named as one,
+/// in the reason a job it handed back for 30 minutes fails with.
+#[tokio::test]
+async fn a_worker_that_does_not_say_its_release_is_named_as_one() -> TestResult {
+    ou_testkit::trace_everything();
+    let registry = InMemoryProcessRegistry::new();
+    let now = Utc::now();
+    let due = now - ChronoDuration::minutes(31);
+    for release in ["unknown", " "] {
+        match handle_unknown_worker_job(
+            QueueName::Worker,
+            "Gone:DataJob",
+            false,
+            due,
+            now,
+            release,
+            &registry,
+        )
+        .await
+        {
+            UnknownJobAction::FailedUnrecoverable { reason } => assert!(
+                reason.contains(
+                    "This worker runs a release of OneUptime that does not say its version and has nothing to run it with"
+                ),
+                "{reason}"
+            ),
+            other => return Err(format!("expected a failure, got {other:?}").into()),
+        }
+    }
+    Ok(())
+}

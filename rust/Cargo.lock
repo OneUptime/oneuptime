@@ -1949,6 +1949,37 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
+name = "ou-admin"
+version = "18.7.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "bytes",
+ "futures",
+ "hex",
+ "http",
+ "http-body-util",
+ "log",
+ "ou-crypto",
+ "ou-db-pg",
+ "ou-http-kit",
+ "ou-security",
+ "ou-testkit",
+ "ou-wire",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "sha2",
+ "sqlx",
+ "thiserror",
+ "tokio",
+ "tower",
+ "tracing",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "ou-agent"
 version = "18.7.0"
 dependencies = [
@@ -3056,6 +3087,7 @@ dependencies = [
  "async-trait",
  "axum",
  "chrono",
+ "fred",
  "http",
  "http-body-util",
  "ou-cache",
@@ -3066,6 +3098,7 @@ dependencies = [
  "ou-testkit",
  "ou-wire",
  "parking_lot",
+ "regex-automata",
  "serde",
  "serde_json",
  "sqlx",
