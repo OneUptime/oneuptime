@@ -1,20 +1,25 @@
 //! Generic `PgService`, `PgExecutor` (`SqlxPgExecutor` + `InMemoryPgExecutor`),
 //! write pipeline, `Slugify`, `ou-crypto` encrypt/decrypt/hash, `UserAttribution`,
 //! `PostgresErrorTranslator`, `MoveInList`, `ListChanges`, `ReadReplicaRouter`,
-//! async `PgHooks`, and Audit / Workflow / Realtime emitters.
+//! async `PgHooks` (and the `ModelHooks` of `hooks`), and Audit / Workflow / Realtime emitters.
 
+use crate::hooks::{
+    CreateBy, DeleteBy, FailedStatement, FindBy, HookContext, ModelHooks, OnCreate, OnDelete,
+    OnFind, OnUpdate, PgHookRegistry, PgHooksAsModelHooks, UpdateBy,
+};
 use crate::metadata::{
-    find_column, find_link_table_relation, find_relation, find_table, join_table_columns,
-    list_order_spec, list_relation_columns, table_name_to_join_fk, target_table_of,
-    OwnerTableRegistry,
+    find_column, find_link_table_relation, find_relation, find_table, is_server_owned_on_create,
+    join_table_columns, list_order_spec, list_relation_columns, table_name_to_join_fk,
+    target_table_of, OwnerTableRegistry,
 };
 use crate::props::{DatabaseRequestType, DbError, InteractionProps};
 use crate::query::{
     compile_capped_count, compile_count_by_group, compile_delete, compile_insert,
     compile_m2m_batch_read, compile_paged_find, compile_update, extract_uuid, glob_to_like_pattern,
-    quote_ident, sanitize_retired_query, unwrap_typed_wire_scalar, validate_uuid, CompiledSql,
-    FindStrategy, PagedFindPlan, ParamBinder, ScopePredicate, ScopedQueryBranch, SelectPlan,
-    SelectedRelation, SortDirection, SortItem, SqlParam, COUNT_BY_GROUP_MAX_GROUPS, EXAMPLE_UUID,
+    quote_ident, sanitize_retired_query, single_pk_lookup_id, unwrap_typed_wire_scalar,
+    validate_uuid, CompiledSql, FindStrategy, PagedFindPlan, ParamBinder, ScopePredicate,
+    ScopedQueryBranch, SelectPlan, SelectedRelation, SortDirection, SortItem, SqlParam,
+    COUNT_BY_GROUP_MAX_GROUPS, EXAMPLE_UUID,
 };
 use crate::rbac::{ColumnWithholdingPlan, RbacEngine};
 use async_trait::async_trait;
@@ -2920,6 +2925,8 @@ pub struct PgServiceConfig {
     pub workflow_emitter: Option<Arc<dyn WorkflowTriggerEmitter>>,
     /// Optional realtime event emitter.
     pub realtime_emitter: Option<Arc<dyn RealtimeEventEmitter>>,
+    /// Every model's hooks, run where Node's `DatabaseService` runs them.
+    pub hooks: PgHookRegistry,
 }
 
 impl std::fmt::Debug for PgServiceConfig {
@@ -2932,6 +2939,7 @@ impl std::fmt::Debug for PgServiceConfig {
             .field("has_audit", &self.audit_emitter.is_some())
             .field("has_workflow", &self.workflow_emitter.is_some())
             .field("has_realtime", &self.realtime_emitter.is_some())
+            .field("hooks", &self.hooks)
             .finish()
     }
 }
@@ -2946,6 +2954,7 @@ impl Default for PgServiceConfig {
             audit_emitter: None,
             workflow_emitter: None,
             realtime_emitter: None,
+            hooks: PgHookRegistry::default(),
         }
     }
 }
@@ -3000,7 +3009,7 @@ type RelatedRows<'a> =
 pub struct PgService {
     executor: Arc<dyn PgExecutor>,
     config: PgServiceConfig,
-    hooks: HashMap<&'static str, Arc<dyn PgHooks>>,
+    hooks: PgHookRegistry,
 }
 
 impl std::fmt::Debug for PgService {
@@ -3012,19 +3021,94 @@ impl std::fmt::Debug for PgService {
     }
 }
 
+/// Whether a caller writes any row a write names: OneUptime, a master admin (Node's
+/// `writesAnyRow`).
+fn writes_any_row(props: &InteractionProps) -> bool {
+    props.is_root || props.is_master_admin
+}
+
+/// Node's `pinQueryToRows`: holds a write a caller makes through hooks to `ids`, the rows they
+/// may write. A write by one id that is its row's stays as it is; one that names rows otherwise
+/// is held to these by id, as is one of a single row; one of several rows that names none is
+/// held to the caller's project. Returns whether the query now names the rows.
+fn pin_query_to_rows(
+    table: &PgTableDescriptor,
+    query: &mut Map<String, Value>,
+    ids: &[Uuid],
+    props: &InteractionProps,
+) -> bool {
+    let one_row = match ids {
+        [only] => Some(*only),
+        _ => None,
+    };
+    let sent_id = query.get("_id").filter(|id| !id.is_null());
+    if let Some(sent_id) = sent_id {
+        if one_row.is_some() && extract_uuid(sent_id).ok() == one_row {
+            return true;
+        }
+        query.insert("_id".to_string(), ids_condition(ids));
+        return true;
+    }
+    if let Some(only) = one_row {
+        query.insert("_id".to_string(), Value::String(only.to_string()));
+        return true;
+    }
+    let tenant = table
+        .tenant_column
+        .zip(props.normalized_tenant_id())
+        .filter(|_| !props.is_multi_tenant_request);
+    query.extend(tenant.map(|(column, id)| (column.to_string(), Value::String(id))));
+    false
+}
+
+/// A query value matching the rows `ids`.
+fn ids_condition(ids: &[Uuid]) -> Value {
+    let ids: Vec<String> = ids.iter().map(ToString::to_string).collect();
+    json!({ "_type": "Includes", "value": ids })
+}
+
+/// `branches`, each held to the rows `ids`.
+fn branches_of_rows(branches: &[ScopedQueryBranch], ids: &[Uuid]) -> Vec<ScopedQueryBranch> {
+    let held = match ids {
+        [only] => Value::String(only.to_string()),
+        _ => ids_condition(ids),
+    };
+    branches
+        .iter()
+        .map(|branch| {
+            let mut branch = branch.clone();
+            branch.query.insert("_id".to_string(), held.clone());
+            branch
+        })
+        .collect()
+}
+
+/// `count` as the `u32` of a page size.
+fn page_size(count: usize) -> u32 {
+    u32::try_from(count).unwrap_or(u32::MAX)
+}
+
 impl PgService {
-    /// Creates a new `PgService` over `executor` and `config`.
-    pub fn new(executor: Arc<dyn PgExecutor>, config: PgServiceConfig) -> Self {
+    /// Creates a new `PgService` over `executor` and `config`, running the hooks
+    /// `config.hooks` holds.
+    pub fn new(executor: Arc<dyn PgExecutor>, mut config: PgServiceConfig) -> Self {
+        let hooks = std::mem::take(&mut config.hooks);
         Self {
             executor,
             config,
-            hooks: HashMap::new(),
+            hooks,
         }
     }
 
-    /// Registers custom `PgHooks` for `table_name`.
+    /// Registers `PgHooks` for `table_name`, over any hooks it had.
     pub fn register_hooks(&mut self, table_name: &'static str, hooks: Arc<dyn PgHooks>) {
-        self.hooks.insert(table_name, hooks);
+        self.hooks
+            .set(table_name, Arc::new(PgHooksAsModelHooks(hooks)));
+    }
+
+    /// The hooks this service runs.
+    pub fn hooks(&self) -> &PgHookRegistry {
+        &self.hooks
     }
 
     /// Accessor to the configured `RbacEngine`.
@@ -3037,8 +3121,8 @@ impl PgService {
         &self.config.replica_router
     }
 
-    fn hooks_for(&self, table_name: &str) -> Option<&Arc<dyn PgHooks>> {
-        self.hooks.get(table_name)
+    fn hooks_for(&self, table_name: &str) -> Option<&dyn ModelHooks> {
+        self.hooks.get(table_name).map(AsRef::as_ref)
     }
 
     /// Creates a new record through the complete OneUptime write pipeline:
@@ -3052,26 +3136,52 @@ impl PgService {
         props: &InteractionProps,
         initial_fields_left_out: Vec<String>,
     ) -> Result<CreateResult, DbError> {
+        let mut create_by = CreateBy::new(raw_data, props.clone());
+        create_by.fields_left_out = initial_fields_left_out;
+        self.create_with(table, create_by).await
+    }
+
+    /// Node's `create`: `create`, as a `CreateBy` asks it, with the table's hooks run where
+    /// `DatabaseService` runs them (see `ModelHooks`).
+    pub async fn create_with(
+        &self,
+        table: &'static PgTableDescriptor,
+        create_by: CreateBy,
+    ) -> Result<CreateResult, DbError> {
+        let hooks = self.hooks_for(table.table_name);
+        let ctx = HookContext {
+            service: self,
+            table,
+        };
+        let mut handed_back = None;
+        let mut statement = FailedStatement::AROUND_WRITE;
         let result = self
-            .create_inner(table, raw_data, props, initial_fields_left_out)
+            .create_pipeline(ctx, hooks, create_by, &mut handed_back, &mut statement)
             .await;
-        if let Err(ref err) = result {
-            if !props.ignore_hooks {
-                if let Some(h) = self.hooks_for(table.table_name) {
-                    h.on_create_error(table, err, props).await;
-                }
-            }
+        if let (Err(error), Some(hooks)) = (&result, hooks) {
+            hooks
+                .on_create_error(ctx, error, handed_back.as_mut(), statement)
+                .await;
         }
         result
     }
 
-    async fn create_inner(
+    async fn create_pipeline(
         &self,
-        table: &'static PgTableDescriptor,
-        raw_data: PgRow,
-        props: &InteractionProps,
-        initial_fields_left_out: Vec<String>,
+        ctx: HookContext<'_>,
+        hooks: Option<&dyn ModelHooks>,
+        create_by: CreateBy,
+        handed_back: &mut Option<OnCreate>,
+        statement: &mut FailedStatement,
     ) -> Result<CreateResult, DbError> {
+        let table = ctx.table;
+        let CreateBy {
+            data: raw_data,
+            misc_data_props,
+            props,
+            fields_left_out,
+        } = create_by;
+
         // Reject client-supplied `_id` for non-root / non-master-admin callers
         if !props.is_root && !props.is_master_admin {
             if let Some(supplied_id) = raw_data.get("_id") {
@@ -3083,19 +3193,27 @@ impl PgService {
             }
         }
 
-        let rbac_res = self.config.rbac.check_create_permission(
-            table,
-            &raw_data,
+        let rbac_res =
+            self.config
+                .rbac
+                .check_create_permission(table, &raw_data, &props, fields_left_out)?;
+        let hooks = hooks.filter(|_| !props.ignore_hooks);
+        let create_by = CreateBy {
+            data: rbac_res.data,
+            misc_data_props,
             props,
-            initial_fields_left_out,
-        )?;
-        let mut data = rbac_res.data;
-
-        if !props.ignore_hooks {
-            if let Some(h) = self.hooks_for(table.table_name) {
-                data = h.on_before_create(table, data, props).await?;
+            fields_left_out: rbac_res.fields_left_out,
+        };
+        let on_create = match hooks {
+            Some(hooks) => {
+                let checked = create_by.data.clone();
+                let on_create = handed_back.insert(hooks.on_before_create(ctx, create_by).await?);
+                self.check_columns_hook_wrote(table, &checked, &on_create.create_by)?;
+                on_create
             }
-        }
+            None => handed_back.insert(OnCreate::new(create_by)),
+        };
+        let data = &mut on_create.create_by.data;
 
         // Generate UUIDv7 for time-ordered tables (@TimeOrderedIds), UUIDv4 otherwise
         let record_id =
@@ -3125,7 +3243,7 @@ impl PgService {
             data.insert(dst_col.to_string(), Value::String(slug));
         }
 
-        // Timestamps, version, and UserAttribution stamping
+        // Timestamps and version
         let now = Value::String(Utc::now().to_rfc3339());
         let stamps = [
             ("createdAt", now.clone()),
@@ -3138,19 +3256,29 @@ impl PgService {
         for (column, value) in held {
             data.entry(column.to_string()).or_insert(value);
         }
-        self.stamp_attribution(table, &mut data, props, true);
 
-        // Extract M2M relation arrays before scalar INSERT
-        let m2m_writes = extract_m2m_writes(table, &mut data)?;
+        if let Some(hooks) = hooks {
+            hooks
+                .on_before_create_unique_check(ctx, &mut on_create.create_by)
+                .await?;
+            hooks.on_create_permitted(ctx, on_create).await?;
+        }
 
-        // Encrypt & hash sensitive columns prior to storage
-        let mut stored_row = data.clone();
+        // UserAttribution, stamped once the record's checks have passed
+        let props = on_create.create_by.props.clone();
+        self.stamp_attribution(table, &mut on_create.create_by.data, &props, true);
+
+        // Extract M2M relation arrays before scalar INSERT, and encrypt & hash sensitive
+        // columns prior to storage
+        let mut stored_row = on_create.create_by.data.clone();
+        let m2m_writes = extract_m2m_writes(table, &mut stored_row)?;
         self.protect_write_columns(table, &mut stored_row)?;
 
         let compiled = compile_insert(table, &stored_row)?;
         self.config
             .replica_router
-            .mark_write(props, table.table_name);
+            .mark_write(&props, table.table_name);
+        *statement = FailedStatement::write(true);
         let mut persisted = self
             .executor
             .insert(&InsertExecRequest {
@@ -3160,33 +3288,82 @@ impl PgService {
                 m2m_writes,
             })
             .await?;
+        *statement = FailedStatement::AROUND_WRITE;
         self.config
             .replica_router
-            .mark_write(props, table.table_name);
+            .mark_write(&props, table.table_name);
 
         // Decrypt for caller & hooks
         self.decrypt_row(table, &mut persisted);
 
-        if !props.ignore_hooks {
-            if let Some(h) = self.hooks_for(table.table_name) {
-                persisted = h.on_create_success(table, persisted, props).await?;
-            }
-        }
-
-        // Emit Audit / Workflow / Realtime
-        self.emit_post_write_events(
+        // Node: in the audit log at once, as inserted; then `onCreateSuccess`; then the
+        // workflows; open pages hear of the record last, and even when `onCreateSuccess`
+        // fails, as the record is kept.
+        let record_id = record_id.to_string();
+        let tenant_id = Self::event_tenant_id(table, &persisted, &props);
+        self.emit_audit(
             table,
-            (DatabaseRequestType::Create, table.workflow_create),
-            &record_id.to_string(),
-            &persisted,
-            props,
+            DatabaseRequestType::Create,
+            &record_id,
+            tenant_id.clone(),
+            &props,
         )
         .await;
+        if let Some(hooks) = hooks {
+            match hooks.on_create_success(ctx, on_create, persisted).await {
+                Ok(record) => persisted = record,
+                Err(error) => {
+                    self.emit_realtime(table, DatabaseRequestType::Create, &record_id, tenant_id)
+                        .await;
+                    return Err(error);
+                }
+            }
+        }
+        self.emit_workflow(
+            table,
+            (DatabaseRequestType::Create, table.workflow_create),
+            &record_id,
+            tenant_id.clone(),
+            &persisted,
+        )
+        .await;
+        self.emit_realtime(table, DatabaseRequestType::Create, &record_id, tenant_id)
+            .await;
 
         Ok(CreateResult {
             record: persisted,
-            fields_left_out: rbac_res.fields_left_out,
+            fields_left_out: std::mem::take(&mut on_create.create_by.fields_left_out),
         })
+    }
+
+    /// Node's `checkCreatePermissionsOnRecord`, of what `on_before_create` wrote: a column the
+    /// hook set or changed is one the create's props must be able to set, unless OneUptime
+    /// sets it (a server-owned column) or the props are OneUptime's or a master admin's.
+    fn check_columns_hook_wrote(
+        &self,
+        table: &PgTableDescriptor,
+        checked: &PgRow,
+        create_by: &CreateBy,
+    ) -> Result<(), DbError> {
+        if writes_any_row(&create_by.props) {
+            return Ok(());
+        }
+        let written: PgRow = create_by
+            .data
+            .iter()
+            .filter(|(column, value)| checked.get(*column) != Some(*value))
+            .filter(|(column, _)| {
+                find_column(table, column).is_some_and(|col| !is_server_owned_on_create(col))
+            })
+            .map(|(column, value)| (column.clone(), value.clone()))
+            .collect();
+        if written.is_empty() {
+            return Ok(());
+        }
+        self.config
+            .rbac
+            .check_create_permission(table, &written, &create_by.props, Vec::new())
+            .map(|_| ())
     }
 
     /// Queries paginated rows with full RBAC, `PagedFind`, decryption, M2M hydration,
@@ -3203,51 +3380,83 @@ impl PgService {
         props: &InteractionProps,
         include_deleted: bool,
     ) -> Result<FindResult, DbError> {
-        let result = self
-            .find_by_inner(
-                table,
-                raw_query,
-                raw_select,
-                raw_sort,
-                skip,
-                limit,
-                props,
-                include_deleted,
-            )
-            .await;
-        if let Err(ref err) = result {
-            if !props.ignore_hooks {
-                if let Some(h) = self.hooks_for(table.table_name) {
-                    h.on_find_error(table, err, props).await;
-                }
-            }
+        let mut find_by = FindBy::new(raw_query, props.clone());
+        find_by.select = raw_select.cloned();
+        find_by.sort = raw_sort.cloned();
+        find_by.skip = skip;
+        find_by.limit = limit;
+        find_by.include_deleted = include_deleted;
+        self.find_with(table, find_by).await
+    }
+
+    /// Node's `findBy`: `find_by`, as a `FindBy` asks it, with the table's hooks run where
+    /// `DatabaseService` runs them (see `ModelHooks`).
+    pub async fn find_with(
+        &self,
+        table: &'static PgTableDescriptor,
+        find_by: FindBy,
+    ) -> Result<FindResult, DbError> {
+        let hooks = self.hooks_for(table.table_name);
+        let ctx = HookContext {
+            service: self,
+            table,
+        };
+        let result = self.find_pipeline(ctx, hooks, find_by).await;
+        if let (Err(error), Some(hooks)) = (&result, hooks) {
+            hooks.on_find_error(ctx, error).await;
         }
         result
     }
 
-    #[allow(clippy::too_many_arguments)]
-    async fn find_by_inner(
+    async fn find_pipeline(
+        &self,
+        ctx: HookContext<'_>,
+        hooks: Option<&dyn ModelHooks>,
+        find_by: FindBy,
+    ) -> Result<FindResult, DbError> {
+        let table = ctx.table;
+        let hooks = hooks.filter(|_| !find_by.props.ignore_hooks);
+        let mut on_find = match hooks {
+            Some(hooks) => {
+                // Node's checkCallerBeforeHooks: no hook runs for a caller the read refuses
+                // whatever it asks.
+                self.config.rbac.check_public_and_credential_rules(
+                    table,
+                    &find_by.props,
+                    DatabaseRequestType::Read,
+                )?;
+                hooks.on_before_find(ctx, find_by).await?
+            }
+            None => OnFind::new(find_by),
+        };
+
+        let (rows, plan) = self.read_permitted(table, &on_find.find_by).await?;
+        let rows = match hooks {
+            Some(hooks) => hooks.on_find_success(ctx, &mut on_find, rows).await?,
+            None => rows,
+        };
+
+        Ok(FindResult {
+            rows,
+            strategy: plan.strategy,
+            retired_columns: plan.select_plan.retired_columns,
+        })
+    }
+
+    /// The rows `find_by` asks for, as its props may read them.
+    async fn read_permitted(
         &self,
         table: &'static PgTableDescriptor,
-        mut query: Map<String, Value>,
-        raw_select: Option<&Map<String, Value>>,
-        raw_sort: Option<&Map<String, Value>>,
-        skip: u64,
-        limit: u32,
-        props: &InteractionProps,
-        include_deleted: bool,
-    ) -> Result<FindResult, DbError> {
-        if !props.ignore_hooks {
-            if let Some(h) = self.hooks_for(table.table_name) {
-                query = h.on_before_find(table, query, props).await?;
-            }
-        }
-
+        find_by: &FindBy,
+    ) -> Result<(Vec<PgRow>, PagedFindPlan), DbError> {
+        let select = find_by.select.as_ref();
+        let sort = find_by.sort.as_ref();
+        let props = &find_by.props;
         let rbac_res = self.config.rbac.check_query_permissions(
             table,
-            &query,
-            raw_select,
-            raw_sort,
+            &find_by.query,
+            select,
+            sort,
             props,
             DatabaseRequestType::Read,
             None,
@@ -3260,11 +3469,11 @@ impl PgService {
             .read_rows(
                 table,
                 rbac_res.branches,
-                raw_select,
-                raw_sort,
-                (skip, limit),
+                select,
+                sort,
+                (find_by.skip, find_by.limit),
                 props,
-                include_deleted,
+                find_by.include_deleted,
                 use_replica,
             )
             .await?;
@@ -3278,18 +3487,7 @@ impl PgService {
             self.apply_withholding(table, &mut rows, &row_ids, &rbac_res.withholding)
                 .await?;
         }
-
-        if !props.ignore_hooks {
-            if let Some(h) = self.hooks_for(table.table_name) {
-                rows = h.on_find_success(table, rows, props).await?;
-            }
-        }
-
-        Ok(FindResult {
-            rows,
-            strategy: plan.strategy,
-            retired_columns: plan.select_plan.retired_columns,
-        })
+        Ok((rows, plan))
     }
 
     /// The rows `branches` reach, a page of them, with the related records `raw_select`
@@ -3573,6 +3771,34 @@ impl PgService {
             .await
     }
 
+    /// The ids of the rows `branches` reach, a page of them.
+    async fn read_ids(
+        &self,
+        table: &'static PgTableDescriptor,
+        branches: &[ScopedQueryBranch],
+        props: &InteractionProps,
+        page: (u64, u32),
+    ) -> Result<Vec<Uuid>, DbError> {
+        let mut select = Map::new();
+        select.insert("_id".to_string(), Value::Bool(true));
+        let (rows, _) = self
+            .read_rows(
+                table,
+                branches.to_vec(),
+                Some(&select),
+                None,
+                page,
+                props,
+                false,
+                false,
+            )
+            .await?;
+        Ok(rows
+            .iter()
+            .filter_map(|row| row.get("_id").and_then(|id| extract_uuid(id).ok()))
+            .collect())
+    }
+
     /// Updates a single record by `_id` with `UpdatePermission`, optional `ListChanges`,
     /// `MONOTONIC_UPDATED_AT_SQL`, `UserAttribution`, encryption/hashing, hooks, and emitters.
     pub async fn update_one_by_id(
@@ -3583,82 +3809,170 @@ impl PgService {
         list_changes: Option<ListChanges>,
         props: &InteractionProps,
     ) -> Result<u64, DbError> {
-        let res = self
-            .update_one_by_id_inner(table, id, raw_data, list_changes, props)
-            .await;
-        if let Err(ref err) = res {
-            if !props.ignore_hooks {
-                if let Some(h) = self.hooks_for(table.table_name) {
-                    h.on_update_error(table, err, props).await;
-                }
-            }
-        }
-        res
+        let mut update_by = UpdateBy::by_id(id, raw_data, props.clone());
+        update_by.list_changes = list_changes;
+        self.update_by(table, update_by).await
     }
 
-    async fn update_one_by_id_inner(
+    /// Node's `updateBy`: updates the rows an `UpdateBy` names, each by its id, with the
+    /// table's hooks run where `DatabaseService` runs them (see `ModelHooks`). Returns how
+    /// many rows it changed.
+    pub async fn update_by(
         &self,
         table: &'static PgTableDescriptor,
-        id: Uuid,
-        raw_data: PgRow,
-        list_changes: Option<ListChanges>,
-        props: &InteractionProps,
+        update_by: UpdateBy,
     ) -> Result<u64, DbError> {
-        let mut query = Map::new();
-        query.insert("_id".to_string(), Value::String(id.to_string()));
+        let hooks = self.hooks_for(table.table_name);
+        let ctx = HookContext {
+            service: self,
+            table,
+        };
+        let mut handed_back = None;
+        let mut statement = FailedStatement::AROUND_WRITE;
+        let result = self
+            .update_pipeline(ctx, hooks, update_by, &mut handed_back, &mut statement)
+            .await;
+        if let (Err(error), Some(hooks)) = (&result, hooks) {
+            hooks
+                .on_update_error(ctx, error, handed_back.as_mut(), statement)
+                .await;
+        }
+        result
+    }
 
-        let rbac_res = self
-            .config
-            .rbac
-            .check_update_permission(table, &query, &raw_data, props)?;
-        let mut patch = rbac_res.data;
-
-        if !props.ignore_hooks {
-            if let Some(h) = self.hooks_for(table.table_name) {
-                patch = h.on_before_update(table, patch, props).await?;
+    async fn update_pipeline(
+        &self,
+        ctx: HookContext<'_>,
+        hooks: Option<&dyn ModelHooks>,
+        mut update_by: UpdateBy,
+        handed_back: &mut Option<OnUpdate>,
+        statement: &mut FailedStatement,
+    ) -> Result<u64, DbError> {
+        let table = ctx.table;
+        let hooks = hooks.filter(|_| !update_by.props.ignore_hooks);
+        let checked = self.config.rbac.check_update_permission(
+            table,
+            &update_by.query,
+            &update_by.data,
+            &update_by.props,
+        )?;
+        let (on_update, checked) = match hooks {
+            Some(hooks) => {
+                // Node's keepRowsCallerMayWrite: the hooks run for the rows the caller may
+                // write, and for none when there are none.
+                if !writes_any_row(&update_by.props) {
+                    let page = (update_by.skip, update_by.limit);
+                    let ids = self
+                        .read_ids(table, &checked.branches, &update_by.props, page)
+                        .await?;
+                    if ids.is_empty() {
+                        return Ok(0);
+                    }
+                    if pin_query_to_rows(table, &mut update_by.query, &ids, &update_by.props) {
+                        update_by.skip = 0;
+                        update_by.limit = page_size(ids.len());
+                    }
+                }
+                let on_update = handed_back.insert(hooks.on_before_update(ctx, update_by).await?);
+                // Node's checkUpdateQueryPermissions: the update as the hook leaves it.
+                let update_by = &on_update.update_by;
+                let checked = self.config.rbac.check_update_permission(
+                    table,
+                    &update_by.query,
+                    &update_by.data,
+                    &update_by.props,
+                )?;
+                (on_update, checked)
             }
+            None => (handed_back.insert(OnUpdate::new(update_by)), checked),
+        };
+        on_update.update_by.data = checked.data;
+        if let Some(hooks) = hooks {
+            hooks
+                .on_before_update_unique_check(ctx, &mut on_update.update_by)
+                .await?;
+            hooks
+                .on_update_permitted(ctx, &mut on_update.update_by)
+                .await?;
         }
 
+        let updated_ids = self
+            .write_update(table, &checked.branches, &on_update.update_by, statement)
+            .await?;
+
+        if let Some(hooks) = hooks {
+            hooks
+                .on_update_success(ctx, on_update, &updated_ids)
+                .await?;
+        }
+        Ok(updated_ids.len() as u64)
+    }
+
+    /// Writes `update_by` to the rows `branches` reach, each by its id, and tells the audit
+    /// log, workflows and open pages of each row it changes. Returns the rows it changed.
+    async fn write_update(
+        &self,
+        table: &'static PgTableDescriptor,
+        branches: &[ScopedQueryBranch],
+        update_by: &UpdateBy,
+        statement: &mut FailedStatement,
+    ) -> Result<Vec<Uuid>, DbError> {
+        let props = &update_by.props;
         // Check conflict between data and list_changes if hooks added keys
-        if let Some(ref changes) = list_changes {
+        if let Some(ref changes) = update_by.list_changes {
             for col in changes.keys() {
-                if patch.contains_key(col) {
+                if update_by.data.contains_key(col) {
                     return Err(DbError::BadData(sent_whole_and_by_entry_message(col)));
                 }
             }
         }
 
+        let mut patch = update_by.data.clone();
         let m2m_replacements = extract_m2m_writes(table, &mut patch)?;
         self.stamp_attribution(table, &mut patch, props, false);
         let mut stored_patch = patch.clone();
         self.protect_write_columns(table, &mut stored_patch)?;
 
-        let compiled = compile_update(table, &rbac_res.branches, &stored_patch, props)?;
+        let rows: Vec<(Uuid, Vec<ScopedQueryBranch>)> = match single_pk_lookup_id(branches) {
+            Some(id) => vec![(id, branches.to_vec())],
+            None => {
+                let page = (update_by.skip, update_by.limit);
+                let ids = self.read_ids(table, branches, props, page).await?;
+                ids.into_iter()
+                    .map(|id| (id, branches_of_rows(branches, &[id])))
+                    .collect()
+            }
+        };
+
         self.config
             .replica_router
             .mark_write(props, table.table_name);
-        let affected = self
-            .executor
-            .update(&UpdateExecRequest {
-                table,
-                compiled,
-                branches: rbac_res.branches,
-                patch: stored_patch,
-                m2m_replacements,
-                list_changes,
-                props: props.clone(),
-            })
-            .await?;
+        let mut updated_ids = Vec::with_capacity(rows.len());
+        for (id, branches) in rows {
+            let compiled = compile_update(table, &branches, &stored_patch, props)?;
+            *statement = FailedStatement::write(true);
+            let affected = self
+                .executor
+                .update(&UpdateExecRequest {
+                    table,
+                    compiled,
+                    branches,
+                    patch: stored_patch.clone(),
+                    m2m_replacements: m2m_replacements.clone(),
+                    list_changes: update_by.list_changes.clone(),
+                    props: props.clone(),
+                })
+                .await?;
+            *statement = FailedStatement::AROUND_WRITE;
+            if affected > 0 {
+                updated_ids.push(id);
+            }
+        }
         self.config
             .replica_router
             .mark_write(props, table.table_name);
 
-        if affected > 0 {
-            if !props.ignore_hooks {
-                if let Some(h) = self.hooks_for(table.table_name) {
-                    h.on_update_success(table, id, affected, props).await?;
-                }
-            }
+        for id in &updated_ids {
             self.emit_post_write_events(
                 table,
                 (DatabaseRequestType::Update, table.workflow_update),
@@ -3668,8 +3982,7 @@ impl PgService {
             )
             .await;
         }
-
-        Ok(affected)
+        Ok(updated_ids)
     }
 
     /// Soft-deletes (or hard-deletes) a single record by `_id`.
@@ -3680,85 +3993,205 @@ impl PgService {
         hard_delete: bool,
         props: &InteractionProps,
     ) -> Result<u64, DbError> {
-        let res = self
-            .delete_one_by_id_inner(table, id, hard_delete, props)
-            .await;
-        if let Err(ref err) = res {
-            if !props.ignore_hooks {
-                if let Some(h) = self.hooks_for(table.table_name) {
-                    h.on_delete_error(table, err, props).await;
-                }
-            }
-        }
-        res
+        let delete_by = DeleteBy::by_id(id, props.clone());
+        self.delete_with(table, delete_by, hard_delete).await
     }
 
-    async fn delete_one_by_id_inner(
+    /// Node's `deleteBy`: deletes the rows a `DeleteBy` names (soft-deletes them, on a table
+    /// with `deletedAt`), with the table's hooks run where `DatabaseService` runs them (see
+    /// `ModelHooks`). Returns how many rows it deleted.
+    pub async fn delete_by(
         &self,
         table: &'static PgTableDescriptor,
-        id: Uuid,
-        hard_delete: bool,
-        props: &InteractionProps,
+        delete_by: DeleteBy,
     ) -> Result<u64, DbError> {
-        let mut query = Map::new();
-        query.insert("_id".to_string(), Value::String(id.to_string()));
-        let rbac_res = self.config.rbac.check_query_permissions(
+        self.delete_with(table, delete_by, false).await
+    }
+
+    /// Node's `hardDeleteBy`: deletes the rows a `DeleteBy` names outright, telling no audit
+    /// log, workflow or open page, with the table's hooks run where `DatabaseService` runs
+    /// them (`on_hard_delete_success` in place of `on_delete_success`). Returns how many rows
+    /// it deleted.
+    pub async fn hard_delete_by(
+        &self,
+        table: &'static PgTableDescriptor,
+        delete_by: DeleteBy,
+    ) -> Result<u64, DbError> {
+        self.delete_with(table, delete_by, true).await
+    }
+
+    async fn delete_with(
+        &self,
+        table: &'static PgTableDescriptor,
+        delete_by: DeleteBy,
+        hard_delete: bool,
+    ) -> Result<u64, DbError> {
+        let hooks = self.hooks_for(table.table_name);
+        let ctx = HookContext {
+            service: self,
             table,
-            &query,
+        };
+        let mut handed_back = None;
+        let mut statement = FailedStatement::AROUND_WRITE;
+        let result = self
+            .delete_pipeline(
+                ctx,
+                hooks,
+                (delete_by, hard_delete),
+                &mut handed_back,
+                &mut statement,
+            )
+            .await;
+        if let (Err(error), Some(hooks)) = (&result, hooks) {
+            hooks
+                .on_delete_error(ctx, error, handed_back.as_mut(), statement)
+                .await;
+        }
+        result
+    }
+
+    async fn delete_pipeline(
+        &self,
+        ctx: HookContext<'_>,
+        hooks: Option<&dyn ModelHooks>,
+        (mut delete_by, hard_delete): (DeleteBy, bool),
+        handed_back: &mut Option<OnDelete>,
+        statement: &mut FailedStatement,
+    ) -> Result<u64, DbError> {
+        let table = ctx.table;
+        let hooks = hooks.filter(|_| !delete_by.props.ignore_hooks);
+        let checked = self.config.rbac.check_query_permissions(
+            table,
+            &delete_by.query,
             None,
             None,
-            props,
+            &delete_by.props,
             DatabaseRequestType::Delete,
             None,
         )?;
-
-        if !props.ignore_hooks {
-            if let Some(h) = self.hooks_for(table.table_name) {
-                h.on_before_delete(table, id, props).await?;
+        let (on_delete, checked) = match hooks {
+            Some(hooks) => {
+                // Node's keepRowsCallerMayWrite: the hooks run for the rows the caller may
+                // delete, and for none when there are none.
+                if !writes_any_row(&delete_by.props) {
+                    let page = (delete_by.skip, delete_by.limit);
+                    let ids = self
+                        .read_ids(table, &checked.branches, &delete_by.props, page)
+                        .await?;
+                    if ids.is_empty() {
+                        return Ok(0);
+                    }
+                    if pin_query_to_rows(table, &mut delete_by.query, &ids, &delete_by.props) {
+                        delete_by.skip = 0;
+                        delete_by.limit = page_size(ids.len());
+                    }
+                }
+                let on_delete = handed_back.insert(hooks.on_before_delete(ctx, delete_by).await?);
+                // Node's checkDeleteQueryPermission: the delete as the hook leaves it.
+                let checked = self.config.rbac.check_query_permissions(
+                    table,
+                    &on_delete.delete_by.query,
+                    None,
+                    None,
+                    &on_delete.delete_by.props,
+                    DatabaseRequestType::Delete,
+                    None,
+                )?;
+                (on_delete, checked)
             }
-        }
+            None => (handed_back.insert(OnDelete::new(delete_by)), checked),
+        };
 
-        let compiled = compile_delete(table, &rbac_res.branches, hard_delete, props)?;
+        let (affected, deleted_ids) = self
+            .write_delete(
+                table,
+                &checked.branches,
+                (&on_delete.delete_by, hard_delete),
+                statement,
+            )
+            .await?;
+
+        match hooks {
+            Some(hooks) if hard_delete => {
+                hooks
+                    .on_hard_delete_success(ctx, on_delete, &deleted_ids)
+                    .await?;
+            }
+            Some(hooks) => {
+                hooks
+                    .on_delete_success(ctx, on_delete, &deleted_ids)
+                    .await?;
+            }
+            None => {}
+        }
+        Ok(affected)
+    }
+
+    /// Deletes the rows `branches` reach, and, unless the delete is hard, tells the audit log,
+    /// workflows and open pages of each. Returns how many it deleted, and the rows found to
+    /// delete.
+    async fn write_delete(
+        &self,
+        table: &'static PgTableDescriptor,
+        branches: &[ScopedQueryBranch],
+        (delete_by, hard_delete): (&DeleteBy, bool),
+        statement: &mut FailedStatement,
+    ) -> Result<(u64, Vec<Uuid>), DbError> {
+        let props = &delete_by.props;
+        let (branches, ids) = match single_pk_lookup_id(branches) {
+            Some(id) => (branches.to_vec(), vec![id]),
+            None => {
+                let page = (delete_by.skip, delete_by.limit);
+                let ids = self.read_ids(table, branches, props, page).await?;
+                if ids.is_empty() {
+                    return Ok((0, ids));
+                }
+                (branches_of_rows(branches, &ids), ids)
+            }
+        };
+
+        let compiled = compile_delete(table, &branches, hard_delete, props)?;
         self.config
             .replica_router
             .mark_write(props, table.table_name);
+        *statement = FailedStatement::write(false);
         let affected = self
             .executor
             .delete(&DeleteExecRequest {
                 table,
                 compiled,
-                branches: rbac_res.branches,
+                branches,
                 hard_delete,
                 props: props.clone(),
             })
             .await?;
+        *statement = FailedStatement::AROUND_WRITE;
         self.config
             .replica_router
             .mark_write(props, table.table_name);
-
-        if affected > 0 {
-            if !props.ignore_hooks {
-                if let Some(h) = self.hooks_for(table.table_name) {
-                    h.on_delete_success(table, id, affected, props).await?;
-                }
-            }
-            let mut snapshot = Map::new();
-            snapshot.insert("_id".to_string(), Value::String(id.to_string()));
-            if find_column(table, "isPrivate").is_some() {
-                // Fail-closed: unless explicitly fetched as non-private, never trigger delete workflow on private-capable model
-                snapshot.insert("isPrivate".to_string(), Value::Bool(true));
-            }
-            self.emit_post_write_events(
-                table,
-                (DatabaseRequestType::Delete, table.workflow_delete),
-                &id.to_string(),
-                &snapshot,
-                props,
-            )
-            .await;
+        if affected == 0 {
+            return Ok((0, Vec::new()));
         }
 
-        Ok(affected)
+        if !hard_delete {
+            for id in &ids {
+                let mut snapshot = Map::new();
+                snapshot.insert("_id".to_string(), Value::String(id.to_string()));
+                if find_column(table, "isPrivate").is_some() {
+                    // Fail-closed: unless explicitly fetched as non-private, never trigger delete workflow on private-capable model
+                    snapshot.insert("isPrivate".to_string(), Value::Bool(true));
+                }
+                self.emit_post_write_events(
+                    table,
+                    (DatabaseRequestType::Delete, table.workflow_delete),
+                    &id.to_string(),
+                    &snapshot,
+                    props,
+                )
+                .await;
+            }
+        }
+        Ok((affected, ids))
     }
 
     /// Distinguishes `404 NotFound` (record missing or unreadable) from `422 NotAuthorized`
@@ -3869,7 +4302,19 @@ impl PgService {
             !spec.is_numbered_list,
         )?;
 
+        // Node's onBeforeMoveInList and onMoveInListSuccess: run for a move that changes the
+        // order, whatever the props say.
+        let hooks = self.hooks_for(table.table_name);
+        let ctx = HookContext {
+            service: self,
+            table,
+        };
         if !changed.is_empty() {
+            if let Some(hooks) = hooks {
+                hooks
+                    .on_before_move_in_list(ctx, id, &changed, props)
+                    .await?;
+            }
             let q_table = quote_ident(table.table_name)?;
             let q_col = quote_ident(spec.column)?;
             let mut compiled_updates = Vec::with_capacity(changed.len());
@@ -3900,6 +4345,11 @@ impl PgService {
             self.config
                 .replica_router
                 .mark_write(props, table.table_name);
+            if let Some(hooks) = hooks {
+                hooks
+                    .on_move_in_list_success(ctx, &target_row, &changed, props)
+                    .await?;
+            }
         }
 
         Ok(MoveInListResult {
@@ -4149,6 +4599,21 @@ impl PgService {
         self.config.replica_router.decide(props, table_name, lag) == ReadReplicaDecision::Replica
     }
 
+    /// The project a write's events are told in: the caller's, else the record's.
+    fn event_tenant_id(
+        table: &PgTableDescriptor,
+        row: &PgRow,
+        props: &InteractionProps,
+    ) -> Option<String> {
+        props.normalized_tenant_id().or_else(|| {
+            table
+                .tenant_column
+                .and_then(|tc| row.get(tc))
+                .and_then(Value::as_str)
+                .map(|s| s.to_ascii_lowercase())
+        })
+    }
+
     async fn emit_post_write_events(
         &self,
         table: &PgTableDescriptor,
@@ -4157,14 +4622,28 @@ impl PgService {
         row: &PgRow,
         props: &InteractionProps,
     ) {
-        let tenant_id = props.normalized_tenant_id().or_else(|| {
-            table
-                .tenant_column
-                .and_then(|tc| row.get(tc))
-                .and_then(Value::as_str)
-                .map(|s| s.to_ascii_lowercase())
-        });
+        let tenant_id = Self::event_tenant_id(table, row, props);
+        self.emit_audit(table, op, record_id, tenant_id.clone(), props)
+            .await;
+        self.emit_workflow(
+            table,
+            (op, starts_workflows),
+            record_id,
+            tenant_id.clone(),
+            row,
+        )
+        .await;
+        self.emit_realtime(table, op, record_id, tenant_id).await;
+    }
 
+    async fn emit_audit(
+        &self,
+        table: &PgTableDescriptor,
+        op: DatabaseRequestType,
+        record_id: &str,
+        tenant_id: Option<String>,
+        props: &InteractionProps,
+    ) {
         if table.enable_audit_log {
             if let Some(ref emitter) = self.config.audit_emitter {
                 let (actor_type, actor_id) = props.actor_attribution();
@@ -4173,7 +4652,7 @@ impl PgService {
                         table_name: table.table_name.to_string(),
                         operation: op.verb().to_string(),
                         record_id: record_id.to_string(),
-                        tenant_id: tenant_id.clone(),
+                        tenant_id,
                         user_id: props.user_id.clone(),
                         actor_type: actor_type.to_string(),
                         actor_id,
@@ -4184,20 +4663,37 @@ impl PgService {
                     .await;
             }
         }
+    }
 
+    async fn emit_workflow(
+        &self,
+        table: &PgTableDescriptor,
+        (op, starts_workflows): (DatabaseRequestType, bool),
+        record_id: &str,
+        tenant_id: Option<String>,
+        row: &PgRow,
+    ) {
         if starts_workflows && can_emit_workflow_for_record(table, row) {
             if let Some(ref wf) = self.config.workflow_emitter {
                 wf.emit_workflow(WorkflowTriggerEvent {
                     table_name: table.table_name.to_string(),
                     trigger: format!("on-{}", op.verb()),
                     record_id: record_id.to_string(),
-                    tenant_id: tenant_id.clone(),
+                    tenant_id,
                     data: row.clone(),
                 })
                 .await;
             }
         }
+    }
 
+    async fn emit_realtime(
+        &self,
+        table: &PgTableDescriptor,
+        op: DatabaseRequestType,
+        record_id: &str,
+        tenant_id: Option<String>,
+    ) {
         if let Some(ref rt) = self.config.realtime_emitter {
             rt.emit_realtime(RealtimeEvent {
                 table_name: table.table_name.to_string(),
@@ -5058,10 +5554,13 @@ mod tests {
             audit_emitter: Some(audit.clone()),
             workflow_emitter: Some(wf.clone()),
             realtime_emitter: Some(rt),
+            hooks: PgHookRegistry::default(),
         };
         let mut service = PgService::new(exec.clone(), config);
         let hooks = Arc::new(CountingHooks::new());
         service.register_hooks("Incident", hooks.clone());
+        // A list whose rows have hooks: a move runs them.
+        service.register_hooks("NetworkSiteAssignmentRule", Arc::new(NoopPgHooks));
 
         let incident = find_pg_table("Incident").ok_or("Incident")?;
         let monitor = find_pg_table("Monitor").ok_or("Monitor")?;
@@ -6633,6 +7132,55 @@ mod tests {
         let anyone = InteractionProps::root();
         let read = router.decide(&anyone, "IncidentFeed", Some(0));
         assert_eq!(read, ReadReplicaDecision::Replica);
+        Ok(())
+    }
+
+    /// A hook that refuses a record once it is written.
+    struct RefusingCreateSuccess;
+
+    #[async_trait]
+    impl PgHooks for RefusingCreateSuccess {
+        async fn on_create_success(
+            &self,
+            _t: &'static PgTableDescriptor,
+            _record: PgRow,
+            _p: &InteractionProps,
+        ) -> Result<PgRow, DbError> {
+            Err(DbError::BadData("refused once written".to_string()))
+        }
+    }
+
+    /// Node: a record `onCreateSuccess` fails on is kept, and open pages hear of it; no
+    /// workflow starts for it.
+    #[tokio::test]
+    async fn a_record_its_create_success_hook_fails_on_is_kept_and_heard_of(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let exec = Arc::new(InMemoryPgExecutor::new());
+        let wf = Arc::new(RecordingWorkflowEmitter::new_default());
+        let cache = Arc::new(LocalCacheBackend::new(10));
+        let mut heard = cache
+            .subscribe(&PubSubRealtimeEmitter::channel_for(Some(P1), "Monitor"))
+            .await?;
+        let config = PgServiceConfig {
+            workflow_emitter: Some(wf.clone()),
+            realtime_emitter: Some(Arc::new(PubSubRealtimeEmitter::new(cache))),
+            ..PgServiceConfig::default()
+        };
+        let mut service = PgService::new(exec.clone(), config);
+        service.register_hooks("Monitor", Arc::new(RefusingCreateSuccess));
+        let monitor = find_pg_table("Monitor").ok_or("Monitor")?;
+        let owner = tenant_props(P1, vec![UserPermission::allow("ProjectOwner")]);
+        let refused = service
+            .create(monitor, row_of(json!({"name": "Kept"})), &owner, vec![])
+            .await;
+        assert_eq!(
+            refused.err(),
+            Some(DbError::BadData("refused once written".to_string()))
+        );
+        assert_eq!(exec.all_rows("Monitor").len(), 1);
+        assert!(wf.events().is_empty());
+        let message = tokio::time::timeout(Duration::from_secs(1), heard.recv()).await?;
+        assert!(message.is_some_and(|m| m.contains("create")));
         Ok(())
     }
 
