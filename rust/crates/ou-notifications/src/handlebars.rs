@@ -131,6 +131,11 @@ impl<'a> JsValue<'a> {
         }
     }
 
+    /// The text this is, when it is a string (not a SafeString).
+    pub fn as_str(&self) -> Option<&str> {
+        self.as_json().and_then(Value::as_str)
+    }
+
     /// `typeof value`.
     pub fn type_of(&self) -> &'static str {
         match self {
@@ -2055,6 +2060,11 @@ impl<'a> HelperCall<'a, '_> {
         self.this.clone()
     }
 
+    /// `options.data.root`: the variables the template was rendered with.
+    pub fn root(&self) -> JsValue<'a> {
+        data_get(&self.frame.data, "root")
+    }
+
     /// What the data frame keeps under `name`, when it is an object a helper keeps.
     pub fn data_slot(&self, name: &str) -> Option<Rc<RefCell<Value>>> {
         match self.frame.data.borrow().entries.get(name) {
@@ -2150,6 +2160,22 @@ pub fn render(
         parent: None,
     }));
     renderer.run_template(template, root, data, None)
+}
+
+/// `text` rendered as Node's `HandlebarsText.render` renders a sender's own text: as
+/// it is when it holds no `{{`, else as a template. (Node holds back the middle of a
+/// long run of plain text from Handlebars, whose regular expressions run out of
+/// stack on one, and writes it back after: the same text this renders.)
+pub fn render_text(
+    text: &str,
+    context: &Value,
+    partials: &dyn Partials,
+    helpers: &dyn Helpers,
+) -> Result<String, HandlebarsError> {
+    if !text.contains("{{") {
+        return Ok(text.to_string());
+    }
+    render(&Template::compile(text)?, context, partials, helpers)
 }
 
 impl<'a> Renderer<'a> {

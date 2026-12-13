@@ -15,17 +15,17 @@ use hmac::{Hmac, Mac};
 use ou_cache::LocalCacheBackend;
 use ou_markdown::email::{EmailInlineImage, EmailOwnImage};
 use ou_notifications::email::{
-    build_mime_message, format_mailbox, render_subscriber_notification_preview,
-    send_broadcast_email, send_even_without_images, sign_aws_sigv4, verify_amazon_sns_event,
-    verify_mailgun_event, verify_postmark_event, verify_resend_event, verify_sendgrid_event,
-    AmazonSesTransport, EmailError, EmailFileAttachment, EmailMessage, EmailTemplateEngine,
-    HttpMailApi, InlineImageRefusal, MailTransport, MailgunTransport, MicrosoftGraphTransport,
-    PostmarkTransport, ResendTransport, SendGridTransport, SmtpAuth, SmtpOAuthConfig,
-    SmtpOAuthGrant, SmtpOAuthService, SmtpRetries, SmtpTimeouts, SmtpTlsMode, SmtpTransport,
+    build_mime_message, format_mailbox, send_broadcast_email, send_even_without_images,
+    sign_aws_sigv4, verify_amazon_sns_event, verify_mailgun_event, verify_postmark_event,
+    verify_resend_event, verify_sendgrid_event, AmazonSesTransport, EmailError,
+    EmailFileAttachment, EmailMessage, HttpMailApi, InlineImageRefusal, MailTransport,
+    MailgunTransport, MicrosoftGraphTransport, PostmarkTransport, ResendTransport,
+    SendGridTransport, SmtpAuth, SmtpOAuthConfig, SmtpOAuthGrant, SmtpOAuthService, SmtpRetries,
+    SmtpTimeouts, SmtpTlsMode, SmtpTransport,
 };
 use serde_json::{json, Value};
 use sha2::Sha256;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -129,50 +129,6 @@ fn build_ec_p256_spki_der(pub_point: &[u8]) -> Vec<u8> {
     seq.extend_from_slice(&alg);
     seq.extend_from_slice(&bit_str);
     der_tlv(0x30, &seq)
-}
-
-#[test]
-fn template_engine_helpers_and_subscriber_preview() -> TestResult {
-    let mut engine = EmailTemplateEngine::new();
-    engine.add_locale(
-        "es",
-        HashMap::from([("greeting".to_owned(), "Hola {{name}}!".to_owned())]),
-    );
-
-    let tpl = r#"{{ emailStart(brandName(customBrand), true) }}{% if ifCond(status, "down") %}DOWN{% endif %}{% if ifNotCond(status, "up") %}-ALERT{% endif %}: {{ concat("Svc-", service) }} {{ t("greeting", {"name": user}) }}{{ emailEnd() }}"#;
-    let vars = json!({
-        "customBrand": "AcmeOps",
-        "status": "down",
-        "service": "Payments",
-        "user": "Ana"
-    });
-    let (html, text) = engine.render(tpl, &vars, Some("es"))?;
-    assert!(html.contains("AcmeOps"));
-    assert!(html.contains("DOWN-ALERT: Svc-Payments Hola Ana!"));
-    assert!(html.contains("data:image/png;base64,"));
-    assert!(text.contains("DOWN-ALERT: Svc-Payments Hola Ana!"));
-
-    // Fallback brandName & missing locale key
-    let (html2, _) = engine.render(
-        r#"{{ emailStart(brandName(""), false) }}{{ t("unknown.key") }}{{ emailEnd() }}"#,
-        &json!({}),
-        Some("fr"),
-    )?;
-    assert!(html2.contains("OneUptime"));
-    assert!(html2.contains("unknown.key"));
-
-    let preview = render_subscriber_notification_preview(
-        &engine,
-        "[{{ brandName(brand) }}] {{ title }}",
-        "<p>Hello {{ name }} &amp; team</p>",
-        &json!({"brand": "", "title": "Maintenance", "name": "<b>Bob</b>"}),
-        None,
-    )?;
-    assert_eq!(preview.subject, "[OneUptime] Maintenance");
-    assert!(!preview.html.contains("<b>Bob</b>"));
-    assert!(preview.html.contains("&lt;b&gt;Bob&lt;"));
-    assert!(preview.plain_text.contains("Hello <b>Bob</b>"));
-    Ok(())
 }
 
 #[test]

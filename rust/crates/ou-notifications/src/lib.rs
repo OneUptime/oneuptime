@@ -4,6 +4,8 @@ pub mod email;
 pub mod email_address;
 pub mod email_mime;
 pub mod email_providers;
+pub mod email_templates;
+pub mod email_words;
 pub mod handlebars;
 pub mod messaging_push;
 pub mod router;
@@ -13,15 +15,14 @@ pub mod teams;
 pub mod voice_sms;
 
 pub use email::{
-    build_mime_message, format_mailbox, render_subscriber_notification_preview,
-    send_broadcast_email, send_even_without_images, send_even_without_images_linking,
-    sign_aws_sigv4, verify_amazon_sns_event, verify_mailgun_event, verify_postmark_event,
-    verify_resend_event, verify_sendgrid_event, AmazonSesTransport, BroadcastEmailSummary,
-    EmailError, EmailEventVerification, EmailFileAttachment, EmailMessage, EmailSendResult,
-    EmailTemplateEngine, HttpMailApi, InlineImageRefusal, MailTransport, MailgunTransport,
-    MicrosoftGraphTransport, PostmarkTransport, ResendTransport, SendGridTransport, SmtpAuth,
-    SmtpOAuthConfig, SmtpOAuthGrant, SmtpOAuthService, SmtpRetries, SmtpTlsMode, SmtpTransport,
-    SubscriberNotificationPreview,
+    build_mime_message, format_mailbox, send_broadcast_email, send_even_without_images,
+    send_even_without_images_linking, sign_aws_sigv4, verify_amazon_sns_event,
+    verify_mailgun_event, verify_postmark_event, verify_resend_event, verify_sendgrid_event,
+    AmazonSesTransport, BroadcastEmailSummary, EmailError, EmailEventVerification,
+    EmailFileAttachment, EmailMessage, EmailSendResult, HttpMailApi, InlineImageRefusal,
+    MailTransport, MailgunTransport, MicrosoftGraphTransport, PostmarkTransport, ResendTransport,
+    SendGridTransport, SmtpAuth, SmtpOAuthConfig, SmtpOAuthGrant, SmtpOAuthService, SmtpRetries,
+    SmtpTlsMode, SmtpTransport,
 };
 pub use messaging_push::{
     build_expo_message_json, build_vapid_authorization, can_transition_whatsapp_status,

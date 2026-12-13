@@ -1,7 +1,6 @@
 use crate::email::{
-    render_subscriber_notification_preview, send_broadcast_email, send_even_without_images,
-    verify_amazon_sns_event, verify_mailgun_event, verify_postmark_event, verify_resend_event,
-    verify_sendgrid_event, EmailMessage, EmailTemplateEngine, MailTransport,
+    send_broadcast_email, send_even_without_images, verify_amazon_sns_event, verify_mailgun_event,
+    verify_postmark_event, verify_resend_event, verify_sendgrid_event, EmailMessage, MailTransport,
 };
 use crate::messaging_push::{
     can_transition_whatsapp_status, is_valid_telegram_secret_token, send_signed_webhook,
@@ -65,7 +64,6 @@ pub struct EmailEventSecrets {
 pub struct NotificationRouterState {
     pub mail_transport: Option<Arc<dyn MailTransport>>,
     pub smtp_test_transport: Option<Arc<dyn MailTransport>>,
-    pub template_engine: EmailTemplateEngine,
     pub twilio_client: Option<Arc<TwilioClient>>,
     pub twilio_webhook_auth_token: Option<String>,
     pub twilio_callback_token: Option<String>,
@@ -132,7 +130,6 @@ impl Default for NotificationRouterState {
         Self {
             mail_transport: None,
             smtp_test_transport: None,
-            template_engine: EmailTemplateEngine::new(),
             twilio_client: None,
             twilio_webhook_auth_token: None,
             twilio_callback_token: None,
@@ -275,10 +272,6 @@ fn core_notification_routes(
         .route("/email/send", post(handle_email_send))
         .route("/smtp-config/test", post(handle_smtp_config_test))
         .route("/broadcast-email/send", post(handle_broadcast_email_send))
-        .route(
-            "/subscriber-notification-preview/render",
-            post(handle_subscriber_preview),
-        )
         .route("/sms/send", post(handle_sms_send))
         .route("/call/make-call", post(handle_call_make))
         .route("/call/twiml", post(handle_call_twiml))
@@ -466,30 +459,6 @@ async fn handle_broadcast_email_send(
     };
     let summary = send_broadcast_email(transport.as_ref(), &template, &req.recipients, &[]).await;
     (StatusCode::OK, Json(summary)).into_response()
-}
-
-#[derive(Debug, Deserialize)]
-struct SubscriberPreviewRequest {
-    subject_template: String,
-    body_template: String,
-    variables: Value,
-    locale: Option<String>,
-}
-
-async fn handle_subscriber_preview(
-    State(state): State<Arc<NotificationRouterState>>,
-    Json(req): Json<SubscriberPreviewRequest>,
-) -> Response {
-    match render_subscriber_notification_preview(
-        &state.template_engine,
-        &req.subject_template,
-        &req.body_template,
-        &req.variables,
-        req.locale.as_deref(),
-    ) {
-        Ok(preview) => (StatusCode::OK, Json(preview)).into_response(),
-        Err(e) => json_error(StatusCode::BAD_REQUEST, e.to_string()),
-    }
 }
 
 /// A secret saved to check a mail service's events with: `None` when unset or empty

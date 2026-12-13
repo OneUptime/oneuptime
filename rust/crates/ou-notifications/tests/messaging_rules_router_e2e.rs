@@ -1394,18 +1394,6 @@ async fn complete_axum_notification_router_both_prefixes_and_workspace_routes() 
         assert_eq!(st, StatusCode::OK);
         assert_eq!(v["delivered"], 2);
 
-        let (st, _) = send_json(
-            &app,
-            &format!("{prefix}/subscriber-notification-preview/render"),
-            json!({
-                "subject_template": "Status: {{ status }}",
-                "body_template": "<p>{{ msg }}</p>",
-                "variables": { "status": "Up", "msg": "All green" }
-            }),
-        )
-        .await?;
-        assert_eq!(st, StatusCode::OK);
-
         // Postmark email event webhook
         let pm_req = Request::builder()
             .method("POST")

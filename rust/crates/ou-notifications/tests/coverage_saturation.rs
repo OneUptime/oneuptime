@@ -18,8 +18,8 @@ use base64::Engine as _;
 use chrono::{Duration as ChronoDuration, Utc};
 use ou_markdown::parse_inline_image_data_uri;
 use ou_notifications::email::{
-    verify_amazon_sns_event, AmazonSesTransport, EmailMessage, EmailTemplateEngine, HttpMailApi,
-    MailTransport, MailgunTransport, MicrosoftGraphTransport, PostmarkTransport, ResendTransport,
+    verify_amazon_sns_event, AmazonSesTransport, EmailMessage, HttpMailApi, MailTransport,
+    MailgunTransport, MicrosoftGraphTransport, PostmarkTransport, ResendTransport,
     SendGridTransport,
 };
 use ou_notifications::messaging_push::{
@@ -196,16 +196,6 @@ async fn router_unconfigured_503_and_error_paths() -> TestResult {
 
 #[tokio::test]
 async fn email_http_providers_error_retry_after_and_template_helpers() -> TestResult {
-    let engine = EmailTemplateEngine::new();
-    let tpl = "{% if ifCond(a, '==', b) %}eq{% endif %}\
-               {% if ifCond(a, '!=', c) %}ne{% endif %}\
-               {% if ifCond(a, '<', c) %}lt{% endif %}\
-               {% if ifCond(a, '<=', b) %}le{% endif %}\
-               {% if ifCond(c, '>', a) %}gt{% endif %}\
-               {% if ifCond(c, '>=', c) %}ge{% endif %}";
-    let (rendered, _plain) = engine.render(tpl, &json!({ "a": 1, "b": 1, "c": 2 }), None)?;
-    assert_eq!(rendered, "eqneltlegtge");
-
     let hits = Arc::new(AtomicUsize::new(0));
     let h_clone = Arc::clone(&hits);
     let err_app = Router::new().fallback(any(move || {

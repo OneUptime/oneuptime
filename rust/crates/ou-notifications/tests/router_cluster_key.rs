@@ -15,11 +15,10 @@ use router_support::{send, Reply, TestResult};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-const GUARDED: [&str; 19] = [
+const GUARDED: [&str; 18] = [
     "/email/send",
     "/smtp-config/test",
     "/broadcast-email/send",
-    "/subscriber-notification-preview/render",
     "/sms/send",
     "/call/make-call",
     "/call/twiml",
