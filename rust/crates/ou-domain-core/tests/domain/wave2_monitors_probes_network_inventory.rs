@@ -32,6 +32,10 @@ const PROBE_1: &str = "31111111-1111-4111-8111-111111111111";
 const PCAP_1: &str = "32222222-2222-4222-8222-222222222222";
 const PCAP_FILE: &str = "33333333-3333-4333-8333-333333333333";
 const DEV_1: &str = "41111111-1111-4111-8111-111111111111";
+/// The project's monitor statuses: up, with monitoring off, and down.
+const STATUS_UP: &str = "5b111111-1111-4111-8111-111111111111";
+const STATUS_OFF: &str = "5b222222-2222-4222-8222-222222222222";
+const STATUS_DOWN: &str = "5b333333-3333-4333-8333-333333333333";
 const SITE_1: &str = "42222222-2222-4222-8222-222222222222";
 const SITE_EMPTY: &str = "42222222-2222-4222-8222-222222222223";
 const DISC_1: &str = "43333333-3333-4333-8333-333333333333";
@@ -82,14 +86,13 @@ fn setup_wave2() -> Result<(axum::Router, Arc<CoreDomainState>, String), Box<dyn
         project_id: PROJ_ID.to_string(),
         name: "API Health".to_string(),
         monitor_type: "API".to_string(),
-        current_monitor_status_id: "status-op".to_string(),
+        current_monitor_status_id: STATUS_UP.to_string(),
         is_active: true,
-        is_monitoring_off: false,
         monitor_template_id: Some(MTPL_1.to_string()),
         network_device_id: Some(DEV_1.to_string()),
         probe_ids: vec![PROBE_1.to_string()],
         suggested_cloud_resources: vec!["arn:aws:ec2:us-east-1:123:instance/i-1".to_string()],
-        label_ids: Vec::new(),
+        ..MonitorRecord::default()
     });
     store.insert_monitor_group(MonitorGroupRecord {
         id: MGRP_1.to_string(),
@@ -141,6 +144,7 @@ fn setup_wave2() -> Result<(axum::Router, Arc<CoreDomainState>, String), Box<dyn
         status: "Completed".to_string(),
         packet_count: 150,
         file_id: Some(PCAP_FILE.to_string()),
+        stop_requested_at_ms: None,
     });
     store.insert_network_site(NetworkSiteRecord {
         id: SITE_1.to_string(),
@@ -268,13 +272,14 @@ async fn wave2_monitors_timeline_engine_templates_groups_probes_and_pcap() -> Te
         RecordMonitorStatusInput {
             project_id: PROJ_ID.to_string(),
             monitor_id: MON_1.to_string(),
-            monitor_status_id: "st-op".to_string(),
+            monitor_status_id: STATUS_UP.to_string(),
             is_operational: true,
             is_monitoring_off: false,
             starts_at_ms: t0,
             state_change_log: Some(
                 json!({ "syntheticMonitorResponse": [{ "screenshots": { "home": "base64..." } }] }),
             ),
+            ..RecordMonitorStatusInput::default()
         },
     )
     .await?;
@@ -285,11 +290,12 @@ async fn wave2_monitors_timeline_engine_templates_groups_probes_and_pcap() -> Te
         RecordMonitorStatusInput {
             project_id: PROJ_ID.to_string(),
             monitor_id: MON_1.to_string(),
-            monitor_status_id: "st-off".to_string(),
+            monitor_status_id: STATUS_OFF.to_string(),
             is_operational: false,
             is_monitoring_off: true,
             starts_at_ms: t0 + 60_000,
             state_change_log: None,
+            ..RecordMonitorStatusInput::default()
         },
     )
     .await?;
@@ -298,11 +304,12 @@ async fn wave2_monitors_timeline_engine_templates_groups_probes_and_pcap() -> Te
         RecordMonitorStatusInput {
             project_id: PROJ_ID.to_string(),
             monitor_id: MON_1.to_string(),
-            monitor_status_id: "st-down".to_string(),
+            monitor_status_id: STATUS_DOWN.to_string(),
             is_operational: false,
             is_monitoring_off: false,
             starts_at_ms: t0 + 120_000,
             state_change_log: None,
+            ..RecordMonitorStatusInput::default()
         },
     )
     .await?;

@@ -18,16 +18,19 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
+use ou_cache::LockLease;
 use ou_db_pg::table_permission::{
     assert_can_operate_on_table, check_model_permissions, check_table_level_permissions,
     may_reach_record, ModelPermissions, ALERT, CLOUD_RESOURCE, INCIDENT, MONITOR, MONITOR_GROUP,
     MONITOR_PROBE, MONITOR_STATUS_TIMELINE, MONITOR_TEMPLATE,
 };
 use ou_db_pg::{DatabaseRequestType, InteractionProps};
+use rand::Rng;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Duration;
 use uuid::Uuid;
 
 /// Exact duplicate-status refusal matched by Probe ingest as an idempotent no-op.
@@ -192,6 +195,96 @@ pub const SEE_TEMPLATE_CHANGES_REFUSED_MESSAGE: &str =
 /// What a monitor the caller does not reach is answered with.
 const MONITOR_NOT_FOUND_MESSAGE: &str = "Monitor not found.";
 
+/// Node's refusal when a monitor's status lock cannot be taken
+/// (`MONITOR_STATUS_TIMELINE_LOCK_ERROR_MESSAGE`).
+pub const MONITOR_STATUS_TIMELINE_LOCK_ERROR_MESSAGE: &str =
+    "Could not acquire the monitor status timeline lock for this monitor.";
+
+/// How long a monitor's status lock lasts at most (`Semaphore.lock`'s
+/// `lockTimeout` when its caller gives none).
+pub const MONITOR_STATUS_LOCK_TTL: Duration = Duration::from_millis(5_000);
+
+/// How long a status change waits for the lock before it gives up
+/// (redis-semaphore's `acquireTimeout`).
+pub const MONITOR_STATUS_LOCK_WAIT: Duration = Duration::from_millis(10_000);
+
+/// The monitor types a probe checks, as the Monitor table stores them
+/// (Node's `getProbedMonitorTypes`, `MonitorTypeHelper.isProbableMonitor`).
+pub const PROBED_MONITOR_TYPES: &[&str] = &[
+    "Website",
+    "API",
+    "Ping",
+    "IP",
+    "Port",
+    "SSL Certificate",
+    "SQL Query",
+    "Database",
+    "Synthetic Monitor",
+    "Custom JavaScript Code",
+    "DNS",
+    "DNSSEC",
+    "NTP",
+    "Domain",
+    "External Status Page",
+];
+
+/// How many monitors one statement adds a global probe to, at most
+/// (Node's `ADD_BATCH_SIZE`).
+pub const ADD_PROBE_BATCH_SIZE: u32 = 500;
+
+/// The probe to move monitors to, in a move's body
+/// (`GLOBAL_PROBE_MOVE_MONITORS_TO_FIELD`).
+const MOVE_MONITORS_TO_FIELD: &str = "toProbeId";
+
+/// The Valkey key of `monitor_id`'s status lock, as Node's `Semaphore.lock`
+/// names it (`mutex:` + namespace + `-` + key), so a change made here and
+/// one Node makes wait for each other.
+pub fn monitor_status_lock_key(monitor_id: &str) -> String {
+    format!(
+        "mutex:MonitorStatusTimeline.create-{}",
+        monitor_id.trim().to_ascii_lowercase()
+    )
+}
+
+/// Takes `monitor_id`'s status lock, trying again every 50 to 100 ms (drawn
+/// for each try, as Node's `Semaphore` waits) for up to
+/// [`MONITOR_STATUS_LOCK_WAIT`].
+async fn lock_monitor(state: &CoreDomainState, monitor_id: &str) -> Result<LockLease, DomainError> {
+    let key = monitor_status_lock_key(monitor_id);
+    let started = tokio::time::Instant::now();
+    loop {
+        match state
+            .monitor_locks
+            .acquire(&key, MONITOR_STATUS_LOCK_TTL)
+            .await
+        {
+            Ok(Some(lease)) => return Ok(lease),
+            Ok(None) if started.elapsed() < MONITOR_STATUS_LOCK_WAIT => {
+                let wait = rand::thread_rng().gen_range(50..=100);
+                tokio::time::sleep(Duration::from_millis(wait)).await;
+            }
+            Ok(None) => {
+                return Err(DomainError::Internal(
+                    MONITOR_STATUS_TIMELINE_LOCK_ERROR_MESSAGE.to_string(),
+                ))
+            }
+            Err(err) => {
+                tracing::error!(error = %err, "A monitor's status lock could not be taken.");
+                return Err(DomainError::Internal(
+                    MONITOR_STATUS_TIMELINE_LOCK_ERROR_MESSAGE.to_string(),
+                ));
+            }
+        }
+    }
+}
+
+/// Gives `lease` back; a lock that cannot be given back runs out on its own.
+async fn unlock_monitor(state: &CoreDomainState, lease: &LockLease) {
+    if let Err(err) = state.monitor_locks.release(lease).await {
+        tracing::warn!(error = %err, "A monitor's status lock was not given back.");
+    }
+}
+
 /// Mounts all Monitor, MonitorTemplate, MonitorGroup, Probe, and PacketCapture routes.
 pub(crate) fn routes() -> Router<Arc<CoreDomainState>> {
     Router::new()
@@ -333,7 +426,7 @@ pub(crate) fn routes() -> Router<Arc<CoreDomainState>> {
 // ============================================================================
 
 /// Input for recording a status transition in `MonitorStatusTimelineEngine`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct RecordMonitorStatusInput {
     /// Project UUID.
     pub project_id: String,
@@ -349,6 +442,12 @@ pub struct RecordMonitorStatusInput {
     pub starts_at_ms: i64,
     /// Optional state change log payload (Synthetic screenshots are automatically stripped).
     pub state_change_log: Option<Value>,
+    /// Why the status changed, kept on the event (`rootCause`, Markdown).
+    pub root_cause: Option<String>,
+    /// Whether the monitor's owners are told of the event already, or need
+    /// not be (`isOwnerNotified`); when not, Node's owner notification job
+    /// tells them.
+    pub is_owner_notified: bool,
 }
 
 /// Computed uptime summary excluding `isMonitoringOff` windows from the denominator.
@@ -389,21 +488,34 @@ impl MonitorStatusTimelineEngine {
         strip_screenshots_walk(value, 0)
     }
 
-    /// Records a status transition under the monitor's dedicated per-monitor mutex lock:
+    /// Records a status transition under the monitor's status lock (Node's
+    /// semaphore, [`monitor_status_lock_key`]):
     /// - Rejects duplicate consecutive status with exact message
     ///   `"Monitor Status cannot be same as previous status."` (unless `is_monitoring_off` flips)
     /// - Strips Synthetic monitor screenshots from `stateChangeLog`
     /// - Chains predecessor `endsAt` to the new row's `startsAt`
-    /// - Updates `Monitor.current_monitor_status_id` & `Monitor.is_monitoring_off`.
+    /// - Moves the monitor's `currentMonitorStatusId` to the new status. Its
+    ///   own switch (`disableActiveMonitoring`) is not this event's to turn:
+    ///   the event records what the switch said.
     pub async fn record_status_change(
         state: &CoreDomainState,
         input: RecordMonitorStatusInput,
     ) -> Result<MonitorStatusTimelineRow, DomainError> {
-        let mutex = state.monitor_locks.lock_for(&input.monitor_id);
-        let _guard = mutex.lock().await;
+        let lease = lock_monitor(state, &input.monitor_id).await?;
+        let recorded = Self::record_status_change_locked(state, input).await;
+        unlock_monitor(state, &lease).await;
+        recorded
+    }
 
-        let mut rows = state.store.list_monitor_timeline(&input.monitor_id).await?;
-        if let Some(last) = rows.last() {
+    async fn record_status_change_locked(
+        state: &CoreDomainState,
+        input: RecordMonitorStatusInput,
+    ) -> Result<MonitorStatusTimelineRow, DomainError> {
+        let latest = state
+            .store
+            .latest_monitor_timeline_row(&input.monitor_id)
+            .await?;
+        if let Some(last) = &latest {
             let same_status = last
                 .monitor_status_id
                 .eq_ignore_ascii_case(&input.monitor_status_id);
@@ -413,10 +525,6 @@ impl MonitorStatusTimelineEngine {
                     MONITOR_STATUS_SAME_AS_PREVIOUS_ERROR_MESSAGE.to_string(),
                 ));
             }
-        }
-
-        if let Some(prev) = rows.last_mut() {
-            prev.ends_at_ms = Some(input.starts_at_ms);
         }
 
         let cleaned_log = input
@@ -434,18 +542,18 @@ impl MonitorStatusTimelineEngine {
             starts_at_ms: input.starts_at_ms,
             ends_at_ms: None,
             state_change_log: cleaned_log,
+            root_cause: input.root_cause,
+            is_owner_notified: input.is_owner_notified,
         };
-        rows.push(row.clone());
         state
             .store
-            .save_monitor_timeline(&input.monitor_id, rows)
+            .append_monitor_timeline_row(latest.as_ref().map(|last| last.id.as_str()), row.clone())
             .await?;
 
-        if let Some(mut monitor) = state.store.get_monitor(&input.monitor_id).await? {
-            monitor.current_monitor_status_id = row.monitor_status_id.clone();
-            monitor.is_monitoring_off = row.is_monitoring_off;
-            state.store.upsert_monitor(monitor).await?;
-        }
+        state
+            .store
+            .set_current_monitor_status(&input.monitor_id, &row.monitor_status_id)
+            .await?;
 
         Ok(row)
     }
@@ -501,9 +609,17 @@ impl MonitorStatusTimelineEngine {
         monitor_id: &str,
         row_ids: &[String],
     ) -> Result<TimelineDeleteResult, DomainError> {
-        let mutex = state.monitor_locks.lock_for(monitor_id);
-        let _guard = mutex.lock().await;
+        let lease = lock_monitor(state, monitor_id).await?;
+        let deleted = Self::delete_timeline_rows_locked(state, monitor_id, row_ids).await;
+        unlock_monitor(state, &lease).await;
+        deleted
+    }
 
+    async fn delete_timeline_rows_locked(
+        state: &CoreDomainState,
+        monitor_id: &str,
+        row_ids: &[String],
+    ) -> Result<TimelineDeleteResult, DomainError> {
         let rows = state.store.list_monitor_timeline(monitor_id).await?;
         let current_row_id = rows
             .iter()
@@ -537,10 +653,12 @@ impl MonitorStatusTimelineEngine {
             ));
         }
 
-        state
-            .store
-            .save_monitor_timeline(monitor_id, remaining)
-            .await?;
+        if deleted_count > 0 {
+            state
+                .store
+                .save_monitor_timeline(monitor_id, remaining)
+                .await?;
+        }
 
         Ok(TimelineDeleteResult {
             deleted_count,
@@ -1397,31 +1515,39 @@ async fn monitor_group_switch_monitoring(
         .into_iter()
         .filter(|m| may_reach_record(&MONITOR, &props, update, &m.label_ids))
     {
-        // The switch is marked on the timeline with the monitor's latest
+        m.is_monitoring_off = turn_off;
+        let monitor_id = m.id.clone();
+        state.store.upsert_monitor(m).await?;
+        // The switch is then marked on the timeline with the monitor's latest
         // status carried on, operational or not (Node's
         // `MonitorStatusTimelineService.recordMonitoringSwitch`). A monitor
         // with no status event yet, or whose latest event says so already,
         // only has its switch turned.
-        match state.store.list_monitor_timeline(&m.id).await?.pop() {
-            Some(latest) if latest.is_monitoring_off != turn_off => {
-                MonitorStatusTimelineEngine::record_status_change(
-                    &state,
-                    RecordMonitorStatusInput {
-                        project_id: project_id.clone(),
-                        monitor_id: m.id.clone(),
-                        monitor_status_id: latest.monitor_status_id,
-                        is_operational: latest.is_operational,
-                        is_monitoring_off: turn_off,
-                        starts_at_ms: now_ms,
-                        state_change_log: None,
-                    },
-                )
-                .await?;
-            }
-            _ => {
-                m.is_monitoring_off = turn_off;
-                state.store.upsert_monitor(m).await?;
-            }
+        if let Some(latest) = state
+            .store
+            .list_monitor_timeline(&monitor_id)
+            .await?
+            .pop()
+            .filter(|latest| latest.is_monitoring_off != turn_off)
+        {
+            MonitorStatusTimelineEngine::record_status_change(
+                &state,
+                RecordMonitorStatusInput {
+                    project_id: project_id.clone(),
+                    monitor_id,
+                    monitor_status_id: latest.monitor_status_id,
+                    is_operational: latest.is_operational,
+                    is_monitoring_off: turn_off,
+                    starts_at_ms: now_ms,
+                    state_change_log: None,
+                    // TODO(#14019): Node names the person who turned the
+                    // switch (`FeedPersonName`), in its MonitorService hooks.
+                    root_cause: Some(monitoring_switch_root_cause(turn_off)),
+                    // The status did not change: nobody is told it did.
+                    is_owner_notified: true,
+                },
+            )
+            .await?;
         }
         switched += 1;
     }
@@ -1430,6 +1556,16 @@ async fn monitor_group_switch_monitoring(
         "isMonitoringOff": turn_off,
         "switchedMonitors": switched,
     })))
+}
+
+/// Why a status event marks monitoring turned off or back on, when no person
+/// is named (Node's `getMonitoringSwitchRootCause`).
+pub fn monitoring_switch_root_cause(is_monitoring_off: bool) -> String {
+    if is_monitoring_off {
+        "Monitoring is off. Nothing checks the monitor until it is turned back on, so its status stays at the last one recorded, and uptime, status pages and SLOs leave this time out.".to_string()
+    } else {
+        "Monitoring was turned back on. Uptime, status pages and SLOs count the monitor's time again from here.".to_string()
+    }
 }
 
 async fn monitor_group_turn_off(
@@ -1716,8 +1852,8 @@ async fn probe_global_recent_problems(
     })))
 }
 
-/// Refuses with `refusal` unless `probe_id` names a global probe: one
-/// flagged global and of no project, as Node's `findGlobalProbe` asks
+/// The global probe `probe_id` names, refused with `refusal` unless it is
+/// one: flagged global and of no project, as Node's `findGlobalProbe` asks
 /// (`Server/Utils/Probe/GlobalProbeMonitorMove.ts`,
 /// `GlobalProbeAddToMonitors.ts`). A probe that does not exist is not one
 /// either. Moving and adding change the monitors of every project, so a
@@ -1726,18 +1862,45 @@ async fn require_global_probe(
     state: &CoreDomainState,
     probe_id: &str,
     refusal: &str,
-) -> Result<(), DomainError> {
-    let is_global = state
+) -> Result<ProbeRecord, DomainError> {
+    state
         .store
         .get_probe(probe_id)
         .await?
-        .is_some_and(|probe| probe.is_global_probe && probe.project_id.is_none());
-    if is_global {
-        return Ok(());
-    }
-    Err(DomainError::BadData(refusal.to_string()))
+        .filter(|probe| probe.is_global_probe && probe.project_id.is_none())
+        .ok_or_else(|| DomainError::BadData(refusal.to_string()))
 }
 
+/// [`require_global_probe`] for a move, which finds its probes by their IDs
+/// as written, against the lower case Postgres answers with
+/// (`GlobalProbeMonitorMove.findGlobalProbe`): one named in capitals is none.
+async fn require_global_probe_as_written(
+    state: &CoreDomainState,
+    probe_id: &str,
+    refusal: &str,
+) -> Result<ProbeRecord, DomainError> {
+    if probe_id != probe_id.to_ascii_lowercase() {
+        return Err(DomainError::BadData(refusal.to_string()));
+    }
+    require_global_probe(state, probe_id, refusal).await
+}
+
+/// The probe ID `id` names, as written, once it is a UUID: refused as Node
+/// refuses one that is not.
+fn probe_id_as_written(id: &str, refusal: &str) -> Result<String, DomainError> {
+    parse_uuid(id, refusal)?;
+    Ok(id.trim().to_string())
+}
+
+/// The probe the path names, refused as Node refuses an ID that is none.
+fn global_probe_id(id: &str) -> Result<String, DomainError> {
+    probe_id_as_written(id, "Probe ID is not valid.")
+}
+
+/// Moves every monitor of one global probe to another (Node's ProbeAPI
+/// `/:id/move-monitors`, `GlobalProbeMonitorMove.move`): for a master
+/// administrator, between two global probes, in one statement that leaves
+/// a monitor already on both as it was.
 async fn probe_move_monitors(
     State(state): State<Arc<CoreDomainState>>,
     Path(id): Path<String>,
@@ -1745,118 +1908,137 @@ async fn probe_move_monitors(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let from_probe_id = parse_uuid(&id, "Invalid source probe ID.")?;
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     assert_master_admin(&props)?;
-    let to_probe_id = parse_uuid(
+    let from_probe_id = global_probe_id(&id)?;
+    let to_probe_id = probe_id_as_written(
         payload
-            .get("toProbeId")
+            .get(MOVE_MONITORS_TO_FIELD)
             .and_then(Value::as_str)
-            .ok_or_else(|| DomainError::BadData("toProbeId is required.".to_string()))?,
-        "Invalid toProbeId.",
+            .unwrap_or_default(),
+        "Pick the global probe to move the monitors to.",
     )?;
     if from_probe_id == to_probe_id {
         return Err(DomainError::BadData(
-            "Destination probe must differ from source probe.".to_string(),
+            "Pick another global probe to move the monitors to.".to_string(),
         ));
     }
-    require_global_probe(
+    let from_probe = require_global_probe_as_written(
         &state,
         &from_probe_id,
         "The probe to move monitors from is not a global probe.",
     )
     .await?;
-    require_global_probe(
+    let to_probe = require_global_probe_as_written(
         &state,
         &to_probe_id,
         "The probe to move monitors to is not a global probe.",
     )
     .await?;
-    let monitors = state.store.list_all_monitors().await?;
-    let mut moved = 0usize;
-    for mut m in monitors {
-        let runs_on = |probe: &str| m.probe_ids.iter().any(|p| p.eq_ignore_ascii_case(probe));
-        // A monitor the destination already runs is left as it was, on both
-        // probes: Node moves only the others
-        // (`MOVE_GLOBAL_PROBE_MONITORS_STATEMENT`).
-        if !runs_on(&from_probe_id) || runs_on(&to_probe_id) {
-            continue;
-        }
-        for p in m
-            .probe_ids
-            .iter_mut()
-            .filter(|p| p.eq_ignore_ascii_case(&from_probe_id))
-        {
-            p.clone_from(&to_probe_id);
-        }
-        state.store.upsert_monitor(m).await?;
-        moved += 1;
-    }
+    let moved = state
+        .store
+        .move_global_probe_monitors(
+            &from_probe_id,
+            &to_probe_id,
+            state.now_ms(),
+            props.user_id.as_deref(),
+        )
+        .await?;
+    let moved_line = format!(
+        "Move Monitors: {} monitor(s) of global probe {} ({from_probe_id}) moved to global probe {} ({to_probe_id}); {} already ran on both and were left as they were. Asked by master admin {}.",
+        moved.moved_monitor_ids.len(),
+        from_probe.name,
+        to_probe.name,
+        moved.already_on_target,
+        props.user_id.as_deref().unwrap_or("unknown"),
+    );
+    tracing::info!("{moved_line}");
+    // TODO(#14019): Node's `GlobalProbeMonitorMove.followUp` - the probe moved
+    // to is told its monitors are due (`MonitorProbeService.markProbesPending`),
+    // the moved monitors' probe flags are worked out again
+    // (`MonitorService.refreshProbeStatus`) and their network devices too
+    // (`MonitorTieOnProbeChange`).
     Ok(Json(json!({
-        "fromProbeId": from_probe_id,
-        "toProbeId": to_probe_id,
-        "movedMonitors": moved,
+        "movedMonitorCount": moved.moved_monitor_ids.len(),
+        "alreadyOnTargetMonitorCount": moved.already_on_target,
     })))
 }
 
+/// How many monitors a global probe would be added to now (Node's ProbeAPI
+/// `GET /:id/add-to-existing-monitors`, `GlobalProbeAddToMonitors.count`).
 async fn probe_add_to_existing_monitors_preview(
     State(state): State<Arc<CoreDomainState>>,
     Path(id): Path<String>,
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
-    let probe_id = parse_uuid(&id, "Invalid probe ID.")?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     assert_master_admin(&props)?;
+    let probe_id = global_probe_id(&id)?;
     require_global_probe(&state, &probe_id, ONLY_A_GLOBAL_PROBE_IS_ADDED_MESSAGE).await?;
-    let monitors = state.store.list_all_monitors().await?;
-    let eligible = monitors
-        .iter()
-        .filter(|m| {
-            !m.probe_ids
-                .iter()
-                .any(|p| p.eq_ignore_ascii_case(&probe_id))
-        })
-        .count();
-    Ok(Json(json!({
-        "probeId": probe_id,
-        "eligibleMonitors": eligible,
-    })))
+    let monitor_count = state
+        .store
+        .count_monitors_without_probe(&probe_id, PROBED_MONITOR_TYPES)
+        .await?;
+    Ok(Json(json!({ "monitorCount": monitor_count })))
 }
 
+/// Adds a global probe to every monitor it is not on yet, of the types
+/// probes check (Node's ProbeAPI `POST /:id/add-to-existing-monitors`,
+/// `GlobalProbeAddToMonitors.add`): [`ADD_PROBE_BATCH_SIZE`] monitors a
+/// statement, until a statement finds fewer.
 async fn probe_add_to_existing_monitors(
     State(state): State<Arc<CoreDomainState>>,
     Path(id): Path<String>,
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
-    let probe_id = parse_uuid(&id, "Invalid probe ID.")?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     assert_master_admin(&props)?;
-    require_global_probe(&state, &probe_id, ONLY_A_GLOBAL_PROBE_IS_ADDED_MESSAGE).await?;
-    let monitors = state.store.list_all_monitors().await?;
+    let probe_id = global_probe_id(&id)?;
+    let probe =
+        require_global_probe(&state, &probe_id, ONLY_A_GLOBAL_PROBE_IS_ADDED_MESSAGE).await?;
+    // Batch after batch, until one comes back short of full.
+    let full_batch = usize::try_from(ADD_PROBE_BATCH_SIZE).unwrap_or(usize::MAX);
     let mut added = 0usize;
-    for mut m in monitors {
-        if !m
-            .probe_ids
-            .iter()
-            .any(|p| p.eq_ignore_ascii_case(&probe_id))
-        {
-            m.probe_ids.push(probe_id.clone());
-            state.store.upsert_monitor(m).await?;
-            added += 1;
-        }
+    let mut last_batch = full_batch;
+    while last_batch == full_batch {
+        last_batch = state
+            .store
+            .add_probe_to_monitors(
+                &probe_id,
+                PROBED_MONITOR_TYPES,
+                ADD_PROBE_BATCH_SIZE,
+                state.now_ms(),
+                props.user_id.as_deref(),
+            )
+            .await?
+            .len();
+        added += last_batch;
     }
-    Ok(Json(json!({
-        "probeId": probe_id,
-        "addedMonitors": added,
-    })))
+    let added_line = format!(
+        "Add to Existing Monitors: global probe {} ({probe_id}) added to {added} monitor(s). Asked by master admin {}.",
+        probe.name,
+        props.user_id.as_deref().unwrap_or("unknown"),
+    );
+    tracing::info!("{added_line}");
+    // TODO(#14019): Node's `GlobalProbeAddToMonitors.followUp` - the probe is
+    // told its monitors are due (`MonitorProbeService.markProbesPending`), the
+    // probe flags of its monitors are worked out again
+    // (`MonitorService.refreshProbeStatus`) and their network devices too
+    // (`MonitorTieOnProbeChange`).
+    Ok(Json(json!({ "addedMonitorCount": added })))
 }
 
 // ============================================================================
 // PacketCaptureAPI Handlers (Stop + Download with FileOwnership & Audit-Before-Bytes)
 // ============================================================================
+
+/// Node's refusal of a capture that is no longer running.
+fn capture_already_finished() -> DomainError {
+    DomainError::BadData(PACKET_CAPTURE_ALREADY_FINISHED_MESSAGE.to_string())
+}
 
 async fn packet_capture_stop(
     State(state): State<Arc<CoreDomainState>>,
@@ -1876,44 +2058,40 @@ async fn packet_capture_stop(
         PACKET_CAPTURE_STOP_REFUSED_MESSAGE,
     )?;
 
-    let mut capture = state
+    let capture = state
         .store
         .get_packet_capture(&project_id, &cid)
         .await?
         .ok_or_else(|| DomainError::BadData(PACKET_CAPTURE_NOT_FOUND_MESSAGE.to_string()))?;
-    // Only a running capture is stopped (Node's
-    // `PacketCaptureService.requestStop`). "Stopping" is a running capture
-    // already asked to stop: Node keeps that first request and records no
-    // change, so asking again writes nothing.
+    // Only a running capture is asked to stop (Node's
+    // `PacketCaptureService.requestStop`): its `stopRequestedAt` is set, the
+    // first time only, and it stays Running until its probe, which reads
+    // that when it next asks, stops it.
     match capture.status.as_str() {
         "Running" => {}
-        "Stopping" => return Ok(Json(json!({ "result": "ok" }))),
         "Pending" => {
             return Err(DomainError::BadData(
                 PACKET_CAPTURE_NOT_STARTED_MESSAGE.to_string(),
             ))
         }
-        _ => {
-            return Err(DomainError::BadData(
-                PACKET_CAPTURE_ALREADY_FINISHED_MESSAGE.to_string(),
-            ))
-        }
+        _ => return Err(capture_already_finished()),
     }
-
+    // Refused the same way when it finished between the read and the write.
     state
-        .probe_notifier
-        .request_packet_capture_stop(&project_id, &capture.probe_id, &capture.id)
-        .await?;
-    capture.status = "Stopping".to_string();
-    state.store.upsert_packet_capture(capture.clone()).await?;
+        .store
+        .request_packet_capture_stop(&project_id, &capture.id, state.now_ms())
+        .await?
+        .ok_or_else(capture_already_finished)?;
 
+    // The stop is the capture's update in the project's audit log
+    // (`AuditLogService.recordUpdate` of `stopRequestedAt`).
     let (actor_type, actor_id) = props.actor_attribution();
     state
         .store
         .record_audit_log(AuditLogEntry {
             sequence: 0,
             project_id,
-            action: "PacketCapture.Stop".to_string(),
+            action: "PacketCapture.Update".to_string(),
             item_id: capture.id,
             actor_type: actor_type.to_string(),
             actor_id,

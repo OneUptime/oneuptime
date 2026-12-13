@@ -8,6 +8,7 @@
 //! module says which.
 
 mod global_config;
+mod monitors;
 mod projects;
 mod users;
 
@@ -21,8 +22,11 @@ pub use users::{
 
 use crate::DomainError;
 use chrono::{DateTime, Utc};
+use ou_db_pg::AuditEmitter;
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
+use std::sync::atomic::AtomicU64;
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// What a caller is told when the database cannot be read or written: the
@@ -35,16 +39,26 @@ pub const STORE_UNAVAILABLE_MESSAGE: &str =
 /// foreign key, as it refuses Node's.
 pub const REFERS_TO_NOTHING_MESSAGE: &str = "A record this one refers to does not exist.";
 
+/// What a write that names a row by anything but a UUID is refused with: no
+/// row of Node's has such an ID.
+pub const NOT_A_UUID_MESSAGE: &str = "Every ID a record names must be a UUID.";
+
 /// Postgres's `foreign_key_violation`.
 const FOREIGN_KEY_VIOLATION: &str = "23503";
 
 /// The actor type Node records on a row OneUptime itself wrote.
 const SYSTEM_ACTOR: &str = "System";
 
-/// Projects, teams, users and the server's settings, kept in Node's tables.
+/// Projects, teams, users, the server's settings and monitors, kept in
+/// Node's tables.
 #[derive(Clone)]
 pub struct PgCoreStore {
     pool: PgPool,
+    /// Where an audited change is recorded: none in the Community Edition,
+    /// which records no audit log, as Node's does not.
+    audit: Option<Arc<dyn AuditEmitter>>,
+    /// How many audited changes this store has recorded.
+    audited: Arc<AtomicU64>,
 }
 
 impl std::fmt::Debug for PgCoreStore {
@@ -56,8 +70,20 @@ impl std::fmt::Debug for PgCoreStore {
 impl PgCoreStore {
     /// The store over the database `pool` connects to, which `oneuptime
     /// migrate` (or Node's own migrations) set up.
-    pub const fn new(pool: PgPool) -> Self {
-        Self { pool }
+    pub fn new(pool: PgPool) -> Self {
+        Self {
+            pool,
+            audit: None,
+            audited: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    /// This store, recording audited changes (a packet capture downloaded or
+    /// asked to stop) through `emitter`, as an edition with an audit log does.
+    #[must_use]
+    pub fn with_audit_emitter(mut self, emitter: Arc<dyn AuditEmitter>) -> Self {
+        self.audit = Some(emitter);
+        self
     }
 
     /// The pool this store reads and writes through.
@@ -69,6 +95,22 @@ impl PgCoreStore {
 /// The UUID `text` names; `None` when it names none, as no row's ID can be.
 fn id_of(text: &str) -> Option<Uuid> {
     Uuid::parse_str(text.trim()).ok()
+}
+
+/// The UUID `text` names, for a write: refused when it names none.
+fn required_id(text: &str) -> Result<Uuid, DomainError> {
+    id_of(text).ok_or_else(|| DomainError::BadData(NOT_A_UUID_MESSAGE.to_string()))
+}
+
+/// The UUID `text` names, `None` for none or an empty one; refused when it
+/// names something else.
+fn optional_id(text: Option<&str>) -> Result<Option<Uuid>, DomainError> {
+    text.and_then(nonempty).map(required_id).transpose()
+}
+
+/// The UUIDs `ids` name, for a write: refused when one names none.
+fn required_ids(ids: &[String]) -> Result<Vec<Uuid>, DomainError> {
+    ids.iter().map(|id| required_id(id)).collect()
 }
 
 /// A statement that failed, as the caller hears of it.
@@ -153,5 +195,12 @@ mod tests {
         assert_eq!(nonempty("a"), Some("a"));
         assert!(id_of("nope").is_none());
         assert!(at(0).is_some());
+        assert!(
+            matches!(required_id("nope"), Err(DomainError::BadData(m)) if m == NOT_A_UUID_MESSAGE)
+        );
+        assert_eq!(optional_id(None).ok(), Some(None));
+        assert_eq!(optional_id(Some("")).ok(), Some(None));
+        assert!(optional_id(Some("nope")).is_err());
+        assert!(required_ids(&["nope".to_string()]).is_err());
     }
 }

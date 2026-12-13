@@ -128,20 +128,19 @@ fn seed_network(fx: &Fixture) {
     }
 }
 
+/// The status every monitor here is in.
+const OPERATIONAL: &str = "5a000000-0000-4000-8000-000000000001";
+
 fn monitor(id: &str, project: &str, name: &str, device: Option<&str>) -> MonitorRecord {
     MonitorRecord {
         id: id.to_string(),
         project_id: project.to_string(),
         name: name.to_string(),
         monitor_type: "Ping".to_string(),
-        current_monitor_status_id: "operational".to_string(),
+        current_monitor_status_id: OPERATIONAL.to_string(),
         is_active: true,
-        is_monitoring_off: false,
-        monitor_template_id: None,
         network_device_id: device.map(ToString::to_string),
-        probe_ids: Vec::new(),
-        suggested_cloud_resources: Vec::new(),
-        label_ids: Vec::new(),
+        ..MonitorRecord::default()
     }
 }
 

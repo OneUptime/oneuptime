@@ -155,6 +155,7 @@ fn monitor_record(id: Uuid) -> MonitorRecord {
         probe_ids: Vec::new(),
         suggested_cloud_resources: Vec::new(),
         label_ids: Vec::new(),
+        ..MonitorRecord::default()
     }
 }
 
@@ -253,9 +254,11 @@ async fn a_check_sets_the_status_its_criteria_name_as_node_does() -> TestResult 
     assert_eq!(evaluation.monitor_id, monitor_id.to_string());
     assert_eq!(evaluation.project_id, PROJECT);
 
-    // A monitor the status store does not know: the timeline keeps it from
-    // being written twice.
+    // Another monitor checked twice with the same answer: the timeline
+    // keeps its status from being written twice. Its status is written only
+    // for a monitor the status store holds, as Node's foreign key allows.
     let unknown = seed_monitor(&pool, &row, "Website").await?;
+    store.upsert_monitor(monitor_record(unknown)).await?;
     let unknown_probe = seed_probe(&pool, unknown, true).await?;
     let first = evaluator
         .evaluate_probe_response(

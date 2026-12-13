@@ -20,7 +20,10 @@
 //! project's invoices, which are Stripe's, say) is kept here, from what was
 //! last written, and laid over what the database answers, so a test reads
 //! back what it seeded there as it does in memory. The areas whose
-//! PostgreSQL store is still to come are kept in memory on both.
+//! PostgreSQL store is still to come are kept in memory on both; a record
+//! of an area on PostgreSQL that names one of theirs (a monitor's network
+//! device, a packet capture's file) keeps that name here too, as no row
+//! holds what it names.
 
 use ou_domain_core::pg_store::PgCoreStore;
 use ou_domain_core::{
@@ -50,7 +53,21 @@ const COPY_WAIT_SECONDS: u64 = 240;
 
 /// Every table the store and the seeds write, rows that refer to others
 /// first: what a test leaves behind.
-const WRITTEN_TABLES: [&str; 13] = [
+const WRITTEN_TABLES: [&str; 27] = [
+    "MonitorStatusTimeline",
+    "MonitorProbe",
+    "MonitorLabel",
+    "MonitorGroupResource",
+    "MonitorGroupLabel",
+    "MonitorTemplateLabel",
+    "MonitorTemplateChange",
+    "PacketCapture",
+    "MonitorGroup",
+    "Monitor",
+    "MonitorTemplate",
+    "MonitorStatus",
+    "Probe",
+    "Label",
     "TeamMember",
     "Team",
     "ProjectUserPreference",
@@ -100,6 +117,7 @@ enum Seed {
     ApiKey(ApiKeyRecord),
     Team(TeamRecord),
     TeamMember(TeamMemberRecord),
+    Monitors(monitors::MonitorSeed),
 }
 
 impl Seed {
@@ -111,6 +129,7 @@ impl Seed {
             Self::Project(_) => 2,
             Self::ApiKey(_) | Self::Team(_) => 3,
             Self::TeamMember(_) => 4,
+            Self::Monitors(seed) => seed.rank(),
         }
     }
 }
@@ -123,6 +142,7 @@ struct Written {
     users: HashMap<String, UserRecord>,
     members: HashMap<String, TeamMemberRecord>,
     global: Option<GlobalConfigState>,
+    monitors: monitors::MonitorsWritten,
 }
 
 struct Postgres {
@@ -182,6 +202,7 @@ impl TwinStore {
             Seed::TeamMember(member) => {
                 written.members.insert(key(&member.id), member.clone());
             }
+            Seed::Monitors(seed) => seed.note(&mut written.monitors),
             Seed::ApiKey(_) | Seed::Team(_) => {}
         }
         postgres.pending.lock().push(seed);
@@ -505,6 +526,7 @@ fn seed_memory(memory: &InMemoryCoreStore, seed: Seed) {
         Seed::ApiKey(key) => memory.insert_api_key(key),
         Seed::Team(team) => memory.insert_team(team),
         Seed::TeamMember(member) => memory.insert_team_member(member),
+        Seed::Monitors(seed) => seed.into_memory(memory),
     }
 }
 
@@ -538,6 +560,7 @@ async fn seed_postgres(store: &PgCoreStore, seed: Seed) -> Result<(), DomainErro
         Seed::ApiKey(key) => store.upsert_api_key(key).await,
         Seed::Team(team) => seed_team(store.pool(), &team).await,
         Seed::TeamMember(member) => store.upsert_team_member(member).await,
+        Seed::Monitors(seed) => seed.into_postgres(store).await,
     }
 }
 
@@ -939,3 +962,7 @@ impl GlobalConfigStore for TwinStore {
         pg.set_global_config(cfg).await
     }
 }
+
+/// Monitors, probes and packet captures on PostgreSQL.
+#[path = "twin_monitors.rs"]
+mod monitors;

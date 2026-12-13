@@ -11,13 +11,13 @@ use ou_domain_core::monitors_probes::{
 use ou_domain_core::monitors_probes::{
     PACKET_CAPTURE_FILE_GONE_MESSAGE, PACKET_CAPTURE_NOT_FOUND_MESSAGE,
 };
+use ou_domain_core::pg_store::REFERS_TO_NOTHING_MESSAGE;
 use ou_domain_core::{
-    AuditLogEntry, CoreDomainConfig, DomainError, InMemoryProbeNotifier, MonitorGroupRecord,
-    MonitorRecord, MonitorStatusTimelineRow, MonitorTemplateChangeRecord, MonitorTemplateRecord,
-    PacketCaptureRecord, ProbeRecord, StoredFileRecord,
+    AuditLogEntry, CoreDomainConfig, DomainError, MonitorGroupRecord, MonitorRecord,
+    MonitorStatusRecord, MonitorStatusTimelineRow, MonitorTemplateChangeRecord,
+    MonitorTemplateRecord, PacketCaptureRecord, ProbeRecord, StoredFileRecord,
 };
 use serde_json::{json, Value};
-use std::sync::Arc;
 use uuid::Uuid;
 
 const NO_ACCESS: &str = "You are not authorized to access this project's data.";
@@ -56,6 +56,8 @@ const OTHER_GLOBAL_PROBE: &str = "31000000-0000-4000-8000-000000000003";
 const FOREIGN_PROBE: &str = "31000000-0000-4000-8000-000000000009";
 /// Flagged global, yet a project's: not a global probe.
 const OWNED_GLOBAL_PROBE: &str = "31000000-0000-4000-8000-000000000004";
+/// A global probe whose ID reads differently in capitals.
+const LETTERED_GLOBAL_PROBE: &str = "31000000-0000-4000-8000-0000000000ab";
 
 const CAPTURE: &str = "32000000-0000-4000-8000-000000000001";
 const RUNNING_CAPTURE: &str = "32000000-0000-4000-8000-000000000002";
@@ -74,6 +76,11 @@ const FOREIGN_GROUP: &str = "22000000-0000-4000-8000-000000000009";
 const OPERATIONAL: &str = "5a000000-0000-4000-8000-000000000001";
 const OFFLINE: &str = "5a000000-0000-4000-8000-000000000002";
 const DEGRADED: &str = "5a000000-0000-4000-8000-000000000003";
+
+/// Why a status event marks monitoring turned off, and back on, when no
+/// person is named (Node's `getMonitoringSwitchRootCause`).
+const TURNED_OFF: &str = "Monitoring is off. Nothing checks the monitor until it is turned back on, so its status stays at the last one recorded, and uptime, status pages and SLOs leave this time out.";
+const TURNED_ON: &str = "Monitoring was turned back on. Uptime, status pages and SLOs count the monitor's time again from here.";
 
 const MINUTE: i64 = 60_000;
 const DAY: i64 = 86_400_000;
@@ -119,8 +126,8 @@ async fn assert_needs_a_project_principal(fx: &Fixture, verb: Verb, uri: &str) -
     Ok(())
 }
 
-/// An active monitor of `kind` in `project`, up, with no template, device or
-/// probe.
+/// A monitor of `kind` in `project`, up, with no template, device or probe:
+/// active unless it is Manual, as Node counts active monitors.
 fn monitor(id: &str, project: &str, name: &str, kind: &str) -> MonitorRecord {
     MonitorRecord {
         id: id.to_string(),
@@ -128,26 +135,28 @@ fn monitor(id: &str, project: &str, name: &str, kind: &str) -> MonitorRecord {
         name: name.to_string(),
         monitor_type: kind.to_string(),
         current_monitor_status_id: OPERATIONAL.to_string(),
-        is_active: true,
-        is_monitoring_off: false,
-        monitor_template_id: None,
-        network_device_id: None,
-        probe_ids: Vec::new(),
-        suggested_cloud_resources: Vec::new(),
-        label_ids: Vec::new(),
+        is_active: kind != "Manual",
+        ..MonitorRecord::default()
     }
 }
 
-/// A status event of `MONITOR` in `PROJECT`.
+/// The ID of the status event called `name` here: a UUID, as every ID of
+/// Node's is, ending in `name`'s bytes in hex.
+fn event_id(name: &str) -> String {
+    let hex: String = name.bytes().map(|b| format!("{b:02x}")).collect();
+    format!("e0000000-0000-4000-8000-{hex:0>12}")
+}
+
+/// A status event of `MONITOR` in `PROJECT`, called `name`.
 fn event(
-    id: &str,
+    name: &str,
     status: &str,
     is_operational: bool,
     starts_at_ms: i64,
     ends_at_ms: Option<i64>,
 ) -> MonitorStatusTimelineRow {
     MonitorStatusTimelineRow {
-        id: id.to_string(),
+        id: event_id(name),
         project_id: PROJECT.to_string(),
         monitor_id: MONITOR.to_string(),
         monitor_status_id: status.to_string(),
@@ -155,7 +164,7 @@ fn event(
         is_monitoring_off: false,
         starts_at_ms,
         ends_at_ms,
-        state_change_log: None,
+        ..MonitorStatusTimelineRow::default()
     }
 }
 
@@ -166,9 +175,8 @@ fn change(status: &str, is_operational: bool, starts_at_ms: i64) -> RecordMonito
         monitor_id: MONITOR.to_string(),
         monitor_status_id: status.to_string(),
         is_operational,
-        is_monitoring_off: false,
         starts_at_ms,
-        state_change_log: None,
+        ..RecordMonitorStatusInput::default()
     }
 }
 
@@ -199,16 +207,15 @@ fn without_ids(value: impl serde::Serialize) -> Res<Value> {
     Ok(value)
 }
 
-/// `MONITOR`, an active API monitor, and `SECOND_MONITOR`, an inactive
-/// website monitor with monitoring off, in `PROJECT`; `FOREIGN_MONITOR` in
+/// `MONITOR`, an active API monitor, and `SECOND_MONITOR`, a manual one
+/// (so not active) with monitoring off, in `PROJECT`; `FOREIGN_MONITOR` in
 /// `OTHER_PROJECT`.
 fn seed_monitors(fx: &Fixture) {
     fx.store
         .insert_monitor(monitor(MONITOR, PROJECT, "API", "API"));
     fx.store.insert_monitor(MonitorRecord {
-        is_active: false,
         is_monitoring_off: true,
-        ..monitor(SECOND_MONITOR, PROJECT, "Old site", "Website")
+        ..monitor(SECOND_MONITOR, PROJECT, "Old site", "Manual")
     });
     fx.store
         .insert_monitor(monitor(FOREIGN_MONITOR, OTHER_PROJECT, "Theirs", "API"));
@@ -456,6 +463,7 @@ fn capture(id: &str, project: &str, status: &str, file: Option<&str>) -> PacketC
         status: status.to_string(),
         packet_count: 150,
         file_id: file.map(str::to_string),
+        stop_requested_at_ms: None,
     }
 }
 
@@ -550,6 +558,8 @@ async fn a_status_change_ends_the_previous_event_and_moves_the_monitors_status()
             "startsAtMs": t0,
             "endsAtMs": null,
             "stateChangeLog": null,
+            "rootCause": null,
+            "isOwnerNotified": false,
         })
     );
 
@@ -557,6 +567,7 @@ async fn a_status_change_ends_the_previous_event_and_moves_the_monitors_status()
         &fx.state,
         RecordMonitorStatusInput {
             state_change_log: Some(json!({ "reason": "timeout" })),
+            root_cause: Some("The request **timed out** after 30 seconds.".to_string()),
             ..change(OFFLINE, false, t0 + MINUTE)
         },
     )
@@ -573,12 +584,15 @@ async fn a_status_change_ends_the_previous_event_and_moves_the_monitors_status()
                 "projectId": PROJECT, "monitorId": MONITOR, "monitorStatusId": OPERATIONAL,
                 "isOperational": true, "isMonitoringOff": false,
                 "startsAtMs": t0, "endsAtMs": t0 + MINUTE, "stateChangeLog": null,
+                "rootCause": null, "isOwnerNotified": false,
             },
             {
                 "projectId": PROJECT, "monitorId": MONITOR, "monitorStatusId": OFFLINE,
                 "isOperational": false, "isMonitoringOff": false,
                 "startsAtMs": t0 + MINUTE, "endsAtMs": null,
                 "stateChangeLog": { "reason": "timeout" },
+                "rootCause": "The request **timed out** after 30 seconds.",
+                "isOwnerNotified": false,
             },
         ])
     );
@@ -595,6 +609,7 @@ async fn a_status_change_ends_the_previous_event_and_moves_the_monitors_status()
 
 /// The same status twice is refused - the probe's ingest takes that answer
 /// as "nothing to do" - unless monitoring was turned off or on in between.
+/// An event marks what the monitor's switch said; it does not turn it.
 #[tokio::test]
 async fn the_same_status_twice_is_refused_unless_monitoring_was_switched() -> TestResult {
     let fx = Fixture::new()?;
@@ -630,7 +645,7 @@ async fn the_same_status_twice_is_refused_unless_monitoring_was_switched() -> Te
             saved.current_monitor_status_id.as_str(),
             saved.is_monitoring_off
         ),
-        (OPERATIONAL, true)
+        (OPERATIONAL, false)
     );
     assert_eq!(
         timeline(&fx, MONITOR).await?[0].ends_at_ms,
@@ -639,18 +654,18 @@ async fn the_same_status_twice_is_refused_unless_monitoring_was_switched() -> Te
     Ok(())
 }
 
-/// A monitor with no record behind it still gets its timeline; there is no
-/// monitor to move.
+/// No event names a monitor that is not there, as Node's foreign key
+/// refuses one.
 #[tokio::test]
-async fn a_status_change_of_an_unknown_monitor_records_the_event_alone() -> TestResult {
+async fn a_status_change_of_a_monitor_that_is_not_there_is_refused() -> TestResult {
     let fx = Fixture::new()?;
-    let row = MonitorStatusTimelineEngine::record_status_change(
+    let refused = MonitorStatusTimelineEngine::record_status_change(
         &fx.state,
         change(DEGRADED, false, fx.now_ms()),
     )
-    .await?;
-    assert_eq!(row.monitor_status_id, DEGRADED);
-    assert_eq!(timeline(&fx, MONITOR).await?.len(), 1);
+    .await;
+    assert_eq!(bad_data(refused)?, REFERS_TO_NOTHING_MESSAGE);
+    assert!(timeline(&fx, MONITOR).await?.is_empty());
     assert!(fx.store.get_monitor(MONITOR).await?.is_none());
     Ok(())
 }
@@ -660,6 +675,8 @@ async fn a_status_change_of_an_unknown_monitor_records_the_event_alone() -> Test
 #[tokio::test]
 async fn a_status_change_stores_its_log_without_synthetic_screenshots() -> TestResult {
     let fx = Fixture::new()?;
+    fx.store
+        .insert_monitor(monitor(MONITOR, PROJECT, "API", "API"));
     let row = MonitorStatusTimelineEngine::record_status_change(
         &fx.state,
         RecordMonitorStatusInput {
@@ -817,6 +834,8 @@ fn uptime_with_nothing_monitored_is_a_hundred_percent() {
 #[tokio::test]
 async fn deleting_status_events_keeps_the_current_one() -> TestResult {
     let fx = Fixture::new()?;
+    fx.store
+        .insert_monitor(monitor(MONITOR, PROJECT, "API", "API"));
     let t0 = fx.now_ms();
     let rows = vec![
         event("a", OPERATIONAL, true, t0, Some(t0 + MINUTE)),
@@ -828,7 +847,7 @@ async fn deleting_status_events_keeps_the_current_one() -> TestResult {
     let result = MonitorStatusTimelineEngine::delete_timeline_rows(
         &fx.state,
         MONITOR,
-        &["A".to_string(), "unknown".to_string()],
+        &[event_id("a").to_ascii_uppercase(), MISSING.to_string()],
     )
     .await?;
     assert_eq!(
@@ -841,22 +860,25 @@ async fn deleting_status_events_keeps_the_current_one() -> TestResult {
     let ids = |rows: Vec<MonitorStatusTimelineRow>| -> Vec<String> {
         rows.into_iter().map(|r| r.id).collect()
     };
-    assert_eq!(ids(timeline(&fx, MONITOR).await?), ["b", "c"]);
+    assert_eq!(
+        ids(timeline(&fx, MONITOR).await?),
+        [event_id("b"), event_id("c")]
+    );
 
     let result = MonitorStatusTimelineEngine::delete_timeline_rows(
         &fx.state,
         MONITOR,
-        &["b".to_string(), "C".to_string()],
+        &[event_id("b"), event_id("c").to_ascii_uppercase()],
     )
     .await?;
     assert_eq!(
         result,
         TimelineDeleteResult {
             deleted_count: 1,
-            kept_current_row_ids: vec!["c".to_string()],
+            kept_current_row_ids: vec![event_id("c")],
         }
     );
-    assert_eq!(ids(timeline(&fx, MONITOR).await?), ["c"]);
+    assert_eq!(ids(timeline(&fx, MONITOR).await?), [event_id("c")]);
     Ok(())
 }
 
@@ -867,6 +889,8 @@ async fn deleting_status_events_keeps_the_current_one() -> TestResult {
 #[tokio::test]
 async fn deleting_only_the_current_status_event_is_refused() -> TestResult {
     let fx = Fixture::new()?;
+    fx.store
+        .insert_monitor(monitor(MONITOR, PROJECT, "API", "API"));
     let t0 = fx.now_ms();
     fx.store
         .save_monitor_timeline(
@@ -880,7 +904,7 @@ async fn deleting_only_the_current_status_event_is_refused() -> TestResult {
     let refused = MonitorStatusTimelineEngine::delete_timeline_rows(
         &fx.state,
         MONITOR,
-        &["b".to_string(), "B".to_string()],
+        &[event_id("b"), event_id("b").to_ascii_uppercase()],
     )
     .await;
     assert_eq!(
@@ -890,7 +914,7 @@ async fn deleting_only_the_current_status_event_is_refused() -> TestResult {
     assert_eq!(timeline(&fx, MONITOR).await?.len(), 2);
 
     let nothing =
-        MonitorStatusTimelineEngine::delete_timeline_rows(&fx.state, "no-events", &["a".into()])
+        MonitorStatusTimelineEngine::delete_timeline_rows(&fx.state, "no-events", &[event_id("a")])
             .await?;
     assert_eq!(
         nothing,
@@ -1804,11 +1828,14 @@ async fn a_groups_timeline_merges_its_monitors_events() -> TestResult {
     let reply = fx.post(&uri).by_member().send().await?;
     reply.assert_ok();
     assert_eq!(reply.json["monitorGroupId"], GROUP);
-    assert_eq!(ids_of(&reply.json["timeline"])?, ["m1", "s1", "m2"]);
+    assert_eq!(
+        ids_of(&reply.json["timeline"])?,
+        [event_id("m1"), event_id("s1"), event_id("m2")]
+    );
     assert_eq!(
         reply.json["timeline"][1],
         json!({
-            "id": "s1",
+            "id": event_id("s1"),
             "projectId": PROJECT,
             "monitorId": SECOND_MONITOR,
             "monitorStatusId": DEGRADED,
@@ -1817,6 +1844,8 @@ async fn a_groups_timeline_merges_its_monitors_events() -> TestResult {
             "startsAtMs": t0 + MINUTE,
             "endsAtMs": null,
             "stateChangeLog": null,
+            "rootCause": null,
+            "isOwnerNotified": false,
         })
     );
     assert_names_a_group_of_the_project(&fx, Verb::Post, "timeline").await?;
@@ -1943,11 +1972,13 @@ async fn turning_a_groups_monitoring_off_marks_each_monitor_that_was_on() -> Tes
                 "projectId": PROJECT, "monitorId": MONITOR, "monitorStatusId": OPERATIONAL,
                 "isOperational": true, "isMonitoringOff": false,
                 "startsAtMs": t0, "endsAtMs": t0 + MINUTE, "stateChangeLog": null,
+                "rootCause": null, "isOwnerNotified": false,
             },
             {
                 "projectId": PROJECT, "monitorId": MONITOR, "monitorStatusId": OPERATIONAL,
                 "isOperational": true, "isMonitoringOff": true,
                 "startsAtMs": t0 + MINUTE, "endsAtMs": null, "stateChangeLog": null,
+                "rootCause": TURNED_OFF, "isOwnerNotified": true,
             },
         ])
     );
@@ -1971,12 +2002,16 @@ async fn turning_a_groups_monitoring_off_marks_each_monitor_that_was_on() -> Tes
 
 /// Switching a group's monitoring carries each monitor's latest status on,
 /// as in Node: a monitor offline when its monitoring was turned off is
-/// offline still when it is turned back on. A monitor with no status event
-/// yet, or whose latest event says so already, only has its switch turned.
+/// offline still when it is turned back on, and the events say why, with
+/// nobody told of a status change, as none happened. A monitor with no
+/// status event yet, or whose latest event says so already, only has its
+/// switch turned.
 #[tokio::test]
 async fn switching_a_groups_monitoring_carries_each_monitors_latest_status_on() -> TestResult {
     let fx = Fixture::new()?;
     seed_groups(&fx);
+    fx.store
+        .insert_monitor(monitor(SERVER_MONITOR, PROJECT, "Host", "Server"));
     fx.store.insert_monitor_group(group(
         GROUP,
         PROJECT,
@@ -1986,8 +2021,6 @@ async fn switching_a_groups_monitoring_carries_each_monitors_latest_status_on() 
     MonitorStatusTimelineEngine::record_status_change(&fx.state, change(OFFLINE, false, t0))
         .await?;
     // Its switch says off; its latest event, that it is on.
-    fx.store
-        .insert_monitor(monitor(SERVER_MONITOR, PROJECT, "Host", "Server"));
     MonitorStatusTimelineEngine::record_status_change(
         &fx.state,
         RecordMonitorStatusInput {
@@ -2017,19 +2050,20 @@ async fn switching_a_groups_monitoring_carries_each_monitors_latest_status_on() 
         reply.json,
         json!({ "monitorGroupId": GROUP, "isMonitoringOff": false, "switchedMonitors": 3 })
     );
-    let offline = |is_monitoring_off: bool, starts: i64, ends: Option<i64>| {
+    let offline = |is_monitoring_off: bool, starts: i64, ends: Option<i64>, why: Option<&str>| {
         json!({
             "projectId": PROJECT, "monitorId": MONITOR, "monitorStatusId": OFFLINE,
             "isOperational": false, "isMonitoringOff": is_monitoring_off,
             "startsAtMs": starts, "endsAtMs": ends, "stateChangeLog": null,
+            "rootCause": why, "isOwnerNotified": why.is_some(),
         })
     };
     assert_eq!(
         without_ids(timeline(&fx, MONITOR).await?)?,
         json!([
-            offline(false, t0, Some(t0 + MINUTE)),
-            offline(true, t0 + MINUTE, Some(t0 + 2 * MINUTE)),
-            offline(false, t0 + 2 * MINUTE, None),
+            offline(false, t0, Some(t0 + MINUTE), None),
+            offline(true, t0 + MINUTE, Some(t0 + 2 * MINUTE), Some(TURNED_OFF)),
+            offline(false, t0 + 2 * MINUTE, None, Some(TURNED_ON)),
         ])
     );
     let monitor_now = stored_monitor(&fx, MONITOR).await?;
@@ -2048,6 +2082,41 @@ async fn switching_a_groups_monitoring_carries_each_monitors_latest_status_on() 
     switch("off").await?.assert_ok();
     assert!(timeline(&fx, SECOND_MONITOR).await?.is_empty());
     assert!(stored_monitor(&fx, SECOND_MONITOR).await?.is_monitoring_off);
+    Ok(())
+}
+
+/// A monitor status is looked up in its project, as Node's evaluator reads
+/// one: whether a monitor in it is up, with its name, colour and priority,
+/// named in any letter case. A status of another project, or none, is not
+/// found.
+#[tokio::test]
+async fn a_monitor_status_is_looked_up_in_its_project() -> TestResult {
+    const DEGRADED: &str = "5c000000-0000-4000-8000-00000000000d";
+    let fx = Fixture::new()?;
+    seed_monitors(&fx);
+    let degraded = MonitorStatusRecord {
+        id: DEGRADED.to_string(),
+        project_id: PROJECT.to_string(),
+        name: "Degraded".to_string(),
+        color: "#f1c40f".to_string(),
+        is_operational_state: false,
+        is_offline_state: false,
+        priority: 2,
+    };
+    fx.store.insert_monitor_status(degraded.clone());
+    let store = &fx.state.store;
+    assert_eq!(
+        store
+            .get_monitor_status(&PROJECT.to_uppercase(), &DEGRADED.to_uppercase())
+            .await?,
+        Some(degraded)
+    );
+    assert_eq!(
+        store.get_monitor_status(OTHER_PROJECT, DEGRADED).await?,
+        None
+    );
+    assert_eq!(store.get_monitor_status(PROJECT, MISSING).await?, None);
+    assert_eq!(store.get_monitor_status(PROJECT, "nope").await?, None);
     Ok(())
 }
 
@@ -2362,7 +2431,7 @@ async fn moving_monitors_takes_two_global_probes() -> TestResult {
     reply.assert_ok();
     assert_eq!(
         reply.json,
-        json!({ "fromProbeId": GLOBAL_PROBE, "toProbeId": OTHER_GLOBAL_PROBE, "movedMonitors": 1 })
+        json!({ "movedMonitorCount": 1, "alreadyOnTargetMonitorCount": 0 })
     );
     assert_eq!(
         probes_of(&fx, &[MONITOR, SECOND_MONITOR]).await?,
@@ -2400,7 +2469,10 @@ async fn moving_monitors_keeps_those_already_on_both_probes() -> TestResult {
         .send()
         .await?;
     reply.assert_ok();
-    assert_eq!(reply.json["movedMonitors"], 2);
+    assert_eq!(
+        reply.json,
+        json!({ "movedMonitorCount": 2, "alreadyOnTargetMonitorCount": 1 })
+    );
     assert_eq!(
         probes_of(&fx, &[MONITOR, SECOND_MONITOR, FOREIGN_MONITOR]).await?,
         [
@@ -2437,20 +2509,28 @@ async fn only_a_global_probe_is_added_to_every_projects_monitors() -> TestResult
 }
 
 /// Moving a probe's monitors is a master administrator's, with a session,
-/// and names a destination: another probe than the one moved from, in any
-/// letter case.
+/// and names another global probe to move them to, as in Node. Node finds
+/// the two probes by their IDs as written, against the lower case Postgres
+/// answers with, so a probe named in capitals is no global probe there.
 #[tokio::test]
 async fn moving_monitors_names_another_probe_to_move_them_to() -> TestResult {
     let fx = Fixture::new()?;
     seed_probes(&fx);
+    fx.store
+        .insert_probe(probe(LETTERED_GLOBAL_PROBE, None, "AP South", true));
     let uri = format!("/api/probe/{GLOBAL_PROBE}/move-monitors");
+    let pick_one = "Pick the global probe to move the monitors to.";
     let cases = [
-        (json!({}), "toProbeId is required."),
-        (json!({ "toProbeId": 7 }), "toProbeId is required."),
-        (json!({ "toProbeId": "nope" }), "Invalid toProbeId."),
+        (json!({}), pick_one),
+        (json!({ "toProbeId": 7 }), pick_one),
+        (json!({ "toProbeId": "nope" }), pick_one),
         (
-            json!({ "toProbeId": GLOBAL_PROBE.to_uppercase() }),
-            "Destination probe must differ from source probe.",
+            json!({ "toProbeId": format!(" {GLOBAL_PROBE} ") }),
+            "Pick another global probe to move the monitors to.",
+        ),
+        (
+            json!({ "toProbeId": LETTERED_GLOBAL_PROBE.to_uppercase() }),
+            "The probe to move monitors to is not a global probe.",
         ),
     ];
     for (body, message) in cases {
@@ -2472,17 +2552,27 @@ async fn moving_monitors_names_another_probe_to_move_them_to() -> TestResult {
         .json(json!({ "toProbeId": OTHER_GLOBAL_PROBE }))
         .send()
         .await?
-        .assert_error(StatusCode::BAD_REQUEST, "Invalid source probe ID.");
+        .assert_error(StatusCode::BAD_REQUEST, "Probe ID is not valid.");
+    fx.post(&format!(
+        "/api/probe/{}/move-monitors",
+        LETTERED_GLOBAL_PROBE.to_uppercase()
+    ))
+    .by_master()
+    .json(json!({ "toProbeId": OTHER_GLOBAL_PROBE }))
+    .send()
+    .await?
+    .assert_error(
+        StatusCode::BAD_REQUEST,
+        "The probe to move monitors from is not a global probe.",
+    );
     assert_needs_a_master_administrators_session(&fx, Verb::Post, &uri).await
 }
 
-/// Not ported from Node yet: a stand-in that adds a global probe to every
-/// monitor of every project it is not on, and counts them first (Node adds
-/// it only to the kinds of monitor a probe runs, in the projects that take
-/// global probes by default, and answers `monitorCount` and
-/// `addedMonitorCount`).
+/// A global probe goes on every monitor of a kind probes check that it is
+/// not on yet, in any project, as in Node (`GlobalProbeAddToMonitors`):
+/// asked first how many that is, then added, and named in any letter case.
 #[tokio::test]
-async fn a_global_probe_is_added_to_every_monitor_it_is_not_on() -> TestResult {
+async fn a_global_probe_is_added_to_the_probed_monitors_it_is_not_on() -> TestResult {
     let fx = Fixture::new()?;
     seed_probes(&fx);
     fx.store.insert_monitor(on_probes(
@@ -2495,33 +2585,59 @@ async fn a_global_probe_is_added_to_every_monitor_it_is_not_on() -> TestResult {
     ));
     fx.store
         .insert_monitor(monitor(FOREIGN_MONITOR, OTHER_PROJECT, "Theirs", "API"));
+    fx.store.insert_monitor(monitor(
+        KUBERNETES_MONITOR,
+        PROJECT,
+        "Cluster",
+        "Kubernetes",
+    ));
+    fx.store
+        .insert_monitor(monitor(SERVER_MONITOR, PROJECT, "By hand", "Manual"));
     let uri = format!("/api/probe/{GLOBAL_PROBE}/add-to-existing-monitors");
     let reply = fx.get(&uri).by_master().send().await?;
     reply.assert_ok();
-    assert_eq!(
-        reply.json,
-        json!({ "probeId": GLOBAL_PROBE, "eligibleMonitors": 2 })
-    );
+    assert_eq!(reply.json, json!({ "monitorCount": 2 }));
     let reply = fx.post(&uri).bearer(&fx.master).send().await?;
     reply.assert_ok();
+    assert_eq!(reply.json, json!({ "addedMonitorCount": 2 }));
     assert_eq!(
-        reply.json,
-        json!({ "probeId": GLOBAL_PROBE, "addedMonitors": 2 })
-    );
-    assert_eq!(
-        probes_of(&fx, &[MONITOR, SECOND_MONITOR, FOREIGN_MONITOR]).await?,
+        probes_of(
+            &fx,
+            &[
+                MONITOR,
+                SECOND_MONITOR,
+                FOREIGN_MONITOR,
+                KUBERNETES_MONITOR,
+                SERVER_MONITOR
+            ]
+        )
+        .await?,
         [
             vec![GLOBAL_PROBE],
             vec![PROJECT_PROBE, GLOBAL_PROBE],
             vec![GLOBAL_PROBE],
+            vec![],
+            vec![],
         ]
     );
+    let reply = fx.get(&uri).by_master().send().await?;
+    assert_eq!(reply.json, json!({ "monitorCount": 0 }));
+    let reply = fx.post(&uri).by_master().send().await?;
+    assert_eq!(reply.json, json!({ "addedMonitorCount": 0 }));
+    fx.store
+        .insert_probe(probe(LETTERED_GLOBAL_PROBE, None, "AP South", true));
+    let in_capitals = format!(
+        "/api/probe/{}/add-to-existing-monitors",
+        LETTERED_GLOBAL_PROBE.to_uppercase()
+    );
+    let reply = fx.get(&in_capitals).by_master().send().await?;
+    assert_eq!(reply.json, json!({ "monitorCount": 3 }));
     for verb in [Verb::Get, Verb::Post] {
         request(&fx, verb, "/api/probe/nope/add-to-existing-monitors")
             .by_master()
             .send()
             .await?
-            .assert_error(StatusCode::BAD_REQUEST, "Invalid probe ID.");
+            .assert_error(StatusCode::BAD_REQUEST, "Probe ID is not valid.");
         assert_needs_a_master_administrators_session(&fx, verb, &uri).await?;
     }
     Ok(())
@@ -2753,17 +2869,15 @@ async fn stopping_a_capture_takes_the_permission_to_start_one() -> TestResult {
     Ok(())
 }
 
-/// Only a running capture is stopped, as in Node: its probe is told and the
-/// stop audited once - asking again changes nothing - while a capture not
-/// started yet is to be deleted instead, and one that has finished is left
-/// as it was.
+/// Only a running capture is asked to stop, as in Node
+/// (`PacketCaptureService.requestStop`): it stays Running, keeping when it
+/// was first asked however often it is asked again, for its probe to read
+/// when it next asks, and each request is the capture's update in the audit
+/// log. A capture not started yet is to be deleted instead, and one that has
+/// finished is left as it was.
 #[tokio::test]
-async fn only_a_running_capture_is_stopped() -> TestResult {
-    let notifier = Arc::new(InMemoryProbeNotifier::default());
-    let probe_notifier = notifier.clone();
-    let fx = Fixture::build(CoreDomainConfig::default(), move |state| {
-        state.probe_notifier = probe_notifier;
-    })?;
+async fn only_a_running_capture_is_asked_to_stop() -> TestResult {
+    let fx = Fixture::new()?;
     seed_captures(&fx);
     fx.store
         .insert_packet_capture(capture(FAILED_CAPTURE, PROJECT, "Failed", None));
@@ -2772,28 +2886,27 @@ async fn only_a_running_capture_is_stopped() -> TestResult {
             .by_owner()
             .send()
     };
-    for _ in 0..2 {
+    let first_asked = fx.now_ms();
+    let mut audited = Vec::new();
+    for sequence in 1..=2 {
         let reply = stop(RUNNING_CAPTURE).await?;
         reply.assert_ok();
         assert_eq!(reply.json, json!({ "result": "ok" }));
-    }
-    assert_eq!(
-        stored_capture(&fx, RUNNING_CAPTURE).await?.status,
-        "Stopping"
-    );
-    assert_eq!(*notifier.stopped_captures.read(), [RUNNING_CAPTURE]);
-    assert_eq!(
-        fx.store.list_audit_logs().await?,
-        [AuditLogEntry {
-            sequence: 1,
+        audited.push(AuditLogEntry {
+            sequence,
             project_id: PROJECT.to_string(),
-            action: "PacketCapture.Stop".to_string(),
+            action: "PacketCapture.Update".to_string(),
             item_id: RUNNING_CAPTURE.to_string(),
             actor_type: "User".to_string(),
             actor_id: Some(OWNER.to_string()),
             recorded_at_ms: fx.now_ms(),
-        }]
-    );
+        });
+        fx.advance_ms(60_000);
+    }
+    let running = stored_capture(&fx, RUNNING_CAPTURE).await?;
+    assert_eq!(running.status, "Running");
+    assert_eq!(running.stop_requested_at_ms, Some(first_asked));
+    assert_eq!(fx.store.list_audit_logs().await?, audited);
 
     stop(PENDING_CAPTURE).await?.assert_error(
         StatusCode::BAD_REQUEST,
@@ -2815,14 +2928,43 @@ async fn only_a_running_capture_is_stopped() -> TestResult {
         .send()
         .await?
         .assert_error(StatusCode::BAD_REQUEST, "Invalid packetCaptureId.");
+    for (id, status) in [
+        (PENDING_CAPTURE, "Pending"),
+        (CAPTURE, "Completed"),
+        (FAILED_CAPTURE, "Failed"),
+    ] {
+        let left = stored_capture(&fx, id).await?;
+        assert_eq!(
+            (left.status.as_str(), left.stop_requested_at_ms),
+            (status, None)
+        );
+    }
+    assert_eq!(fx.store.list_audit_logs().await?.len(), 2);
+    Ok(())
+}
+
+/// A capture that finished between being read and being asked to stop is
+/// refused as finished, as Node's statement finds it no longer running.
+#[tokio::test]
+async fn a_capture_that_finished_meanwhile_is_not_asked_to_stop() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_captures(&fx);
     assert_eq!(
-        stored_capture(&fx, PENDING_CAPTURE).await?.status,
-        "Pending"
+        fx.store
+            .request_packet_capture_stop(PROJECT, CAPTURE, fx.now_ms())
+            .await?,
+        None
     );
-    assert_eq!(stored_capture(&fx, CAPTURE).await?.status, "Completed");
-    assert_eq!(stored_capture(&fx, FAILED_CAPTURE).await?.status, "Failed");
-    assert_eq!(*notifier.stopped_captures.read(), [RUNNING_CAPTURE]);
-    assert_eq!(fx.store.list_audit_logs().await?.len(), 1);
+    assert_eq!(
+        fx.store
+            .request_packet_capture_stop(OTHER_PROJECT, RUNNING_CAPTURE, fx.now_ms())
+            .await?,
+        None
+    );
+    assert_eq!(
+        stored_capture(&fx, CAPTURE).await?.stop_requested_at_ms,
+        None
+    );
     Ok(())
 }
 

@@ -8,6 +8,7 @@ use ou_auth::account_mail::{AccountMailer, UndeliveredAccountMailer};
 use ou_auth::passkeys::{ChallengeStore, InMemoryChallengeStore};
 use ou_auth::HttpProtocol;
 use ou_base_api::AuthResolver;
+use ou_cache::{DistributedLock, LocalCacheBackend};
 use ou_db_pg::PlanType;
 use ou_security::{
     ClientIpResolver, Clock, IdentityRateLimit, IdentityRateLimitConfig, InMemoryRateLimitStore,
@@ -18,7 +19,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
-use tokio::sync::Mutex;
 
 /// Runtime configuration for `ou-domain-core`. Its `Debug` output leaves the
 /// secrets out, so a configuration (or the state holding one) written to a
@@ -949,7 +949,7 @@ pub struct AcmeChallengeRecord {
 // ============================================================================
 
 /// Monitor entity.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MonitorRecord {
     /// Monitor UUID.
@@ -962,10 +962,25 @@ pub struct MonitorRecord {
     pub monitor_type: String,
     /// Current status ID.
     pub current_monitor_status_id: String,
-    /// Whether monitoring is active (not disabled).
+    /// Whether it counts as an active monitor: every monitor but a Manual
+    /// one, on, off or archived (Node's `ActiveMonitorLimit`).
     pub is_active: bool,
-    /// Whether monitoring is temporarily turned off.
+    /// Whether its monitoring is turned off (`disableActiveMonitoring`).
     pub is_monitoring_off: bool,
+    /// Whether it is archived (`isArchived`): nothing is checked.
+    #[serde(default)]
+    pub is_archived: bool,
+    /// Whether it is off while a manually created incident is not resolved
+    /// (`disableActiveMonitoringBecauseOfManualIncident`).
+    #[serde(default)]
+    pub is_disabled_by_manual_incident: bool,
+    /// Whether it is off while a maintenance event it is attached to has not
+    /// ended (`disableActiveMonitoringBecauseOfScheduledMaintenanceEvent`).
+    #[serde(default)]
+    pub is_disabled_by_scheduled_maintenance: bool,
+    /// What it checks and when its status changes (`monitorSteps`).
+    #[serde(default)]
+    pub monitor_steps: Option<Value>,
     /// Linked monitor template ID, if any.
     pub monitor_template_id: Option<String>,
     /// Linked network device ID, if any.
@@ -981,7 +996,7 @@ pub struct MonitorRecord {
 }
 
 /// Single status transition row for `MonitorStatusTimelineEngine`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MonitorStatusTimelineRow {
     /// Timeline row UUID.
@@ -1002,6 +1017,34 @@ pub struct MonitorStatusTimelineRow {
     pub ends_at_ms: Option<i64>,
     /// State change log (Synthetic monitor screenshots stripped before storage).
     pub state_change_log: Option<Value>,
+    /// Why the status changed (`rootCause`, Markdown).
+    #[serde(default)]
+    pub root_cause: Option<String>,
+    /// Whether the monitor's owners are told of it already, or need not be
+    /// (`isOwnerNotified`): Node's owner notification job tells them of an
+    /// event that says no.
+    #[serde(default)]
+    pub is_owner_notified: bool,
+}
+
+/// A status a project's monitors can be in (Node's `MonitorStatus`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MonitorStatusRecord {
+    /// Status UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Its name (`Operational`, `Offline`, ...).
+    pub name: String,
+    /// Its colour, as hex.
+    pub color: String,
+    /// Whether a monitor in it is up (`isOperationalState`).
+    pub is_operational_state: bool,
+    /// Whether a monitor in it is down (`isOfflineState`).
+    pub is_offline_state: bool,
+    /// Its order among the project's statuses, 1 the first.
+    pub priority: i64,
 }
 
 /// Monitor template record.
@@ -1110,6 +1153,22 @@ pub struct PacketCaptureRecord {
     pub packet_count: u64,
     /// Stored pcap File UUID (must satisfy `FileOwnership`).
     pub file_id: Option<String>,
+    /// When someone asked a running capture to stop (`stopRequestedAt`):
+    /// its probe stops it when it next asks, and it stays `Running` until
+    /// then.
+    #[serde(default)]
+    pub stop_requested_at_ms: Option<i64>,
+}
+
+/// What moving the monitors of one global probe to another did (Node's
+/// `GlobalProbeMonitorMoveResult`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GlobalProbeMove {
+    /// The monitors whose row of the probe now names the other.
+    pub moved_monitor_ids: Vec<String>,
+    /// Monitors that ran on both already, left as they were.
+    pub already_on_target: u64,
 }
 
 /// Audit log entry written by domain operations (e.g. packet capture download).
@@ -1511,17 +1570,11 @@ impl AiQueryConverter for InMemoryAiQueryConverter {
     }
 }
 
-/// Pluggable probe notification dispatcher (packet capture stops, monitor refreshes).
+/// Pluggable probe notification dispatcher (monitor refreshes). A capture
+/// asked to stop is not told: its probe reads `stopRequestedAt` when it next
+/// asks, as Node's probes do.
 #[async_trait]
 pub trait ProbeNotifier: Send + Sync + std::fmt::Debug {
-    /// Requests a probe to stop an in-flight packet capture.
-    async fn request_packet_capture_stop(
-        &self,
-        project_id: &str,
-        probe_id: &str,
-        capture_id: &str,
-    ) -> Result<(), DomainError>;
-
     /// Triggers an immediate monitor check refresh.
     async fn trigger_monitor_refresh(
         &self,
@@ -1532,23 +1585,10 @@ pub trait ProbeNotifier: Send + Sync + std::fmt::Debug {
 
 /// Reference in-memory `ProbeNotifier`.
 #[derive(Debug, Default)]
-pub struct InMemoryProbeNotifier {
-    /// Stopped capture IDs recorded for assertions.
-    pub stopped_captures: RwLock<Vec<String>>,
-}
+pub struct InMemoryProbeNotifier;
 
 #[async_trait]
 impl ProbeNotifier for InMemoryProbeNotifier {
-    async fn request_packet_capture_stop(
-        &self,
-        _project_id: &str,
-        _probe_id: &str,
-        capture_id: &str,
-    ) -> Result<(), DomainError> {
-        self.stopped_captures.write().push(capture_id.to_string());
-        Ok(())
-    }
-
     async fn trigger_monitor_refresh(
         &self,
         project_id: &str,
@@ -1732,26 +1772,12 @@ impl CloudConnectionClient for InMemoryCloudConnectionClient {
 }
 
 // ============================================================================
-// Per-Monitor State Change Mutex Registry
+// Per-Monitor State Change Lock
 // ============================================================================
 
-/// Per-monitor asynchronous mutex registry (`StateChangeLock`).
-#[derive(Debug, Default)]
-pub struct MonitorLockRegistry {
-    locks: RwLock<HashMap<String, Arc<Mutex<()>>>>,
-}
-
-impl MonitorLockRegistry {
-    /// Returns the dedicated async mutex for `monitor_id`.
-    pub fn lock_for(&self, monitor_id: &str) -> Arc<Mutex<()>> {
-        let key = monitor_id.trim().to_ascii_lowercase();
-        if let Some(existing) = self.locks.read().get(&key) {
-            return Arc::clone(existing);
-        }
-        let mut guard = self.locks.write();
-        Arc::clone(guard.entry(key).or_insert_with(|| Arc::new(Mutex::new(()))))
-    }
-}
+/// How many monitors' locks the in-process lock keeps at once, should no
+/// Valkey be configured.
+const MONITOR_LOCKS_KEPT: u64 = 100_000;
 
 // ============================================================================
 // CoreStore Trait + InMemoryCoreStore
@@ -2019,20 +2045,43 @@ pub trait MonitorStore: Send + Sync {
         &self,
         project_id: &str,
     ) -> Result<Vec<MonitorRecord>, DomainError>;
-    /// Lists all monitors across all projects.
-    async fn list_all_monitors(&self) -> Result<Vec<MonitorRecord>, DomainError>;
     /// Inserts or updates a monitor.
     async fn upsert_monitor(&self, monitor: MonitorRecord) -> Result<(), DomainError>;
+    /// The project's monitor status `status_id`.
+    async fn get_monitor_status(
+        &self,
+        project_id: &str,
+        status_id: &str,
+    ) -> Result<Option<MonitorStatusRecord>, DomainError>;
     /// Lists status timeline rows for a monitor sorted ascending by `starts_at_ms`.
     async fn list_monitor_timeline(
         &self,
         monitor_id: &str,
     ) -> Result<Vec<MonitorStatusTimelineRow>, DomainError>;
-    /// Replaces or inserts timeline rows for a monitor.
+    /// Makes the monitor's timeline `rows`: rows it does not list are
+    /// deleted, the rest written as given.
     async fn save_monitor_timeline(
         &self,
         monitor_id: &str,
         rows: Vec<MonitorStatusTimelineRow>,
+    ) -> Result<(), DomainError>;
+    /// Puts the monitor in status `status_id`, changing nothing else of it.
+    async fn set_current_monitor_status(
+        &self,
+        monitor_id: &str,
+        status_id: &str,
+    ) -> Result<(), DomainError>;
+    /// The monitor's latest status event: the one that started last.
+    async fn latest_monitor_timeline_row(
+        &self,
+        monitor_id: &str,
+    ) -> Result<Option<MonitorStatusTimelineRow>, DomainError>;
+    /// Adds `row` to its monitor's timeline, ending the event `ends` (the
+    /// monitor's latest before it) where `row` starts, as one change.
+    async fn append_monitor_timeline_row(
+        &self,
+        ends: Option<&str>,
+        row: MonitorStatusTimelineRow,
     ) -> Result<(), DomainError>;
     /// Fetches a monitor template by ID.
     async fn get_monitor_template(
@@ -2071,12 +2120,52 @@ pub trait MonitorStore: Send + Sync {
         project_id: &str,
         capture_id: &str,
     ) -> Result<Option<PacketCaptureRecord>, DomainError>;
-    /// Saves a packet capture record.
-    async fn upsert_packet_capture(&self, capture: PacketCaptureRecord) -> Result<(), DomainError>;
     /// Appends an audit log entry and returns its monotonic sequence number.
     async fn record_audit_log(&self, entry: AuditLogEntry) -> Result<u64, DomainError>;
     /// Lists recorded audit log entries.
     async fn list_audit_logs(&self) -> Result<Vec<AuditLogEntry>, DomainError>;
+    /// Moves every monitor of the global probe `from` to the global probe
+    /// `to`, as of `at_ms`, by `by_user` when a person asked: each monitor's
+    /// row of `from` (its oldest) comes to name `to`, due now, unless the
+    /// monitor runs on `to` already (Node's
+    /// `MOVE_GLOBAL_PROBE_MONITORS_STATEMENT`).
+    async fn move_global_probe_monitors(
+        &self,
+        from: &str,
+        to: &str,
+        at_ms: i64,
+        by_user: Option<&str>,
+    ) -> Result<GlobalProbeMove, DomainError>;
+    /// How many monitors of `monitor_types` the global probe `probe` would
+    /// be added to: those not made for a network device, of a project that
+    /// adds global probes to new monitors, without a row of the probe yet
+    /// (Node's `COUNT_MONITORS_FOR_GLOBAL_PROBE_STATEMENT`).
+    async fn count_monitors_without_probe(
+        &self,
+        probe: &str,
+        monitor_types: &[&str],
+    ) -> Result<u64, DomainError>;
+    /// Adds the global probe `probe` to at most `limit` of those monitors,
+    /// switched on and due at `at_ms`, and returns the monitors it was added
+    /// to (Node's `ADD_GLOBAL_PROBE_TO_MONITORS_STATEMENT`).
+    async fn add_probe_to_monitors(
+        &self,
+        probe: &str,
+        monitor_types: &[&str],
+        limit: u32,
+        at_ms: i64,
+        by_user: Option<&str>,
+    ) -> Result<Vec<String>, DomainError>;
+    /// Asks the project's running capture `capture_id` to stop, as of
+    /// `at_ms` unless it was asked already, and returns when it was first
+    /// asked; `None` when it is not running (Node's
+    /// `PacketCaptureService.requestStop` statement).
+    async fn request_packet_capture_stop(
+        &self,
+        project_id: &str,
+        capture_id: &str,
+        at_ms: i64,
+    ) -> Result<Option<i64>, DomainError>;
 }
 
 /// Network inventory, hosts, OpenStack notices, cloud connections and
@@ -2255,6 +2344,7 @@ struct InMemoryData {
     github_connect_states: HashMap<String, GitHubConnectStateRecord>,
     monitors: HashMap<String, MonitorRecord>,
     monitor_timelines: HashMap<String, Vec<MonitorStatusTimelineRow>>,
+    monitor_statuses: HashMap<String, MonitorStatusRecord>,
     monitor_templates: HashMap<String, MonitorTemplateRecord>,
     monitor_template_changes: HashMap<String, MonitorTemplateChangeRecord>,
     monitor_groups: HashMap<String, MonitorGroupRecord>,
@@ -2425,6 +2515,14 @@ impl InMemoryCoreStore {
             .write()
             .acme_challenges
             .insert(challenge.token.clone(), challenge);
+    }
+
+    /// Seeds a monitor status synchronously.
+    pub fn insert_monitor_status(&self, status: MonitorStatusRecord) {
+        self.inner
+            .write()
+            .monitor_statuses
+            .insert(status.id.to_ascii_lowercase(), status);
     }
 
     /// Seeds a monitor synchronously.
@@ -3172,16 +3270,26 @@ impl MonitorStore for InMemoryCoreStore {
             .collect())
     }
 
-    async fn list_all_monitors(&self) -> Result<Vec<MonitorRecord>, DomainError> {
-        Ok(self.inner.read().monitors.values().cloned().collect())
-    }
-
     async fn upsert_monitor(&self, monitor: MonitorRecord) -> Result<(), DomainError> {
         self.inner
             .write()
             .monitors
             .insert(monitor.id.to_ascii_lowercase(), monitor);
         Ok(())
+    }
+
+    async fn get_monitor_status(
+        &self,
+        project_id: &str,
+        status_id: &str,
+    ) -> Result<Option<MonitorStatusRecord>, DomainError> {
+        Ok(self
+            .inner
+            .read()
+            .monitor_statuses
+            .get(&status_id.to_ascii_lowercase())
+            .filter(|status| status.project_id.eq_ignore_ascii_case(project_id))
+            .cloned())
     }
 
     async fn list_monitor_timeline(
@@ -3208,6 +3316,59 @@ impl MonitorStore for InMemoryCoreStore {
             .write()
             .monitor_timelines
             .insert(monitor_id.to_ascii_lowercase(), rows);
+        Ok(())
+    }
+
+    async fn set_current_monitor_status(
+        &self,
+        monitor_id: &str,
+        status_id: &str,
+    ) -> Result<(), DomainError> {
+        if let Some(monitor) = self
+            .inner
+            .write()
+            .monitors
+            .get_mut(&monitor_id.to_ascii_lowercase())
+        {
+            status_id.clone_into(&mut monitor.current_monitor_status_id);
+        }
+        Ok(())
+    }
+
+    async fn latest_monitor_timeline_row(
+        &self,
+        monitor_id: &str,
+    ) -> Result<Option<MonitorStatusTimelineRow>, DomainError> {
+        Ok(self.list_monitor_timeline(monitor_id).await?.pop())
+    }
+
+    async fn append_monitor_timeline_row(
+        &self,
+        ends: Option<&str>,
+        row: MonitorStatusTimelineRow,
+    ) -> Result<(), DomainError> {
+        let mut inner = self.inner.write();
+        // No event names a monitor that is not there, as Node's foreign key
+        // refuses one.
+        if !inner
+            .monitors
+            .contains_key(&row.monitor_id.to_ascii_lowercase())
+        {
+            return Err(DomainError::BadData(
+                crate::pg_store::REFERS_TO_NOTHING_MESSAGE.to_string(),
+            ));
+        }
+        let rows = inner
+            .monitor_timelines
+            .entry(row.monitor_id.to_ascii_lowercase())
+            .or_default();
+        if let Some(ended) = ends.and_then(|ends| {
+            rows.iter_mut()
+                .find(|existing| existing.id.eq_ignore_ascii_case(ends))
+        }) {
+            ended.ends_at_ms = Some(row.starts_at_ms);
+        }
+        rows.push(row);
         Ok(())
     }
 
@@ -3307,14 +3468,6 @@ impl MonitorStore for InMemoryCoreStore {
             .cloned())
     }
 
-    async fn upsert_packet_capture(&self, capture: PacketCaptureRecord) -> Result<(), DomainError> {
-        self.inner
-            .write()
-            .packet_captures
-            .insert(capture.id.to_ascii_lowercase(), capture);
-        Ok(())
-    }
-
     async fn record_audit_log(&self, mut entry: AuditLogEntry) -> Result<u64, DomainError> {
         let mut guard = self.inner.write();
         guard.audit_seq = guard.audit_seq.saturating_add(1);
@@ -3326,6 +3479,114 @@ impl MonitorStore for InMemoryCoreStore {
     async fn list_audit_logs(&self) -> Result<Vec<AuditLogEntry>, DomainError> {
         Ok(self.inner.read().audit_logs.clone())
     }
+
+    async fn move_global_probe_monitors(
+        &self,
+        from: &str,
+        to: &str,
+        _at_ms: i64,
+        _by_user: Option<&str>,
+    ) -> Result<GlobalProbeMove, DomainError> {
+        let mut guard = self.inner.write();
+        let mut moved = GlobalProbeMove::default();
+        let mut ids: Vec<String> = guard.monitors.keys().cloned().collect();
+        ids.sort();
+        for id in ids {
+            let Some(monitor) = guard.monitors.get_mut(&id) else {
+                continue;
+            };
+            let runs_on = |probe: &str| {
+                monitor
+                    .probe_ids
+                    .iter()
+                    .any(|p| p.eq_ignore_ascii_case(probe))
+            };
+            if !runs_on(from) {
+                continue;
+            }
+            if runs_on(to) {
+                moved.already_on_target += 1;
+                continue;
+            }
+            if let Some(row) = monitor
+                .probe_ids
+                .iter_mut()
+                .find(|p| p.eq_ignore_ascii_case(from))
+            {
+                to.clone_into(row);
+            }
+            moved.moved_monitor_ids.push(monitor.id.clone());
+        }
+        Ok(moved)
+    }
+
+    async fn count_monitors_without_probe(
+        &self,
+        probe: &str,
+        monitor_types: &[&str],
+    ) -> Result<u64, DomainError> {
+        let guard = self.inner.read();
+        let count = guard
+            .monitors
+            .values()
+            .filter(|m| lacks_probe(m, probe, monitor_types))
+            .count();
+        Ok(u64::try_from(count).unwrap_or(u64::MAX))
+    }
+
+    async fn add_probe_to_monitors(
+        &self,
+        probe: &str,
+        monitor_types: &[&str],
+        limit: u32,
+        _at_ms: i64,
+        _by_user: Option<&str>,
+    ) -> Result<Vec<String>, DomainError> {
+        let mut guard = self.inner.write();
+        let mut ids: Vec<String> = guard
+            .monitors
+            .iter()
+            .filter(|(_, m)| lacks_probe(m, probe, monitor_types))
+            .map(|(id, _)| id.clone())
+            .collect();
+        ids.sort();
+        ids.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+        let mut added = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(monitor) = guard.monitors.get_mut(&id) {
+                monitor.probe_ids.push(probe.to_string());
+                added.push(monitor.id.clone());
+            }
+        }
+        Ok(added)
+    }
+
+    async fn request_packet_capture_stop(
+        &self,
+        project_id: &str,
+        capture_id: &str,
+        at_ms: i64,
+    ) -> Result<Option<i64>, DomainError> {
+        let mut guard = self.inner.write();
+        let Some(capture) = guard
+            .packet_captures
+            .get_mut(&capture_id.to_ascii_lowercase())
+            .filter(|c| c.project_id.eq_ignore_ascii_case(project_id) && c.status == "Running")
+        else {
+            return Ok(None);
+        };
+        Ok(Some(*capture.stop_requested_at_ms.get_or_insert(at_ms)))
+    }
+}
+
+/// Whether the global probe `probe` would be added to `monitor`: one of
+/// `monitor_types` it does not run on yet.
+fn lacks_probe(monitor: &MonitorRecord, probe: &str, monitor_types: &[&str]) -> bool {
+    monitor_types.contains(&monitor.monitor_type.as_str())
+        && !monitor
+            .probe_ids
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case(probe))
 }
 
 #[async_trait]
@@ -3680,8 +3941,10 @@ pub struct CoreDomainState {
     pub controller_prober: Arc<dyn ControllerProber>,
     /// Cloud connection & Resource AI Agent client.
     pub cloud_client: Arc<dyn CloudConnectionClient>,
-    /// Per-monitor mutex lock registry for `MonitorStatusTimelineEngine`.
-    pub monitor_locks: Arc<MonitorLockRegistry>,
+    /// The locks a monitor's status changes are made under, one at a time:
+    /// Node's semaphore in Valkey (`Semaphore.lock`), so a change made here
+    /// waits for one Node is making; in-process when no Valkey is set up.
+    pub monitor_locks: Arc<dyn DistributedLock>,
     /// Where a WebAuthn prompt's challenge is kept until it is answered.
     pub challenges: Arc<dyn ChallengeStore>,
     /// Where a session's confirmation that it's its person's, and its
@@ -3726,12 +3989,12 @@ impl CoreDomainState {
             dns_checker: Arc::new(InMemoryDnsChecker),
             ssl_orderer: Arc::new(InMemorySslOrderer::default()),
             ai_converter: Arc::new(InMemoryAiQueryConverter),
-            probe_notifier: Arc::new(InMemoryProbeNotifier::default()),
+            probe_notifier: Arc::new(InMemoryProbeNotifier),
             github_client: Arc::new(InMemoryGitHubClient),
             account_mailer: Arc::new(UndeliveredAccountMailer),
             controller_prober: Arc::new(InMemoryControllerProber),
             cloud_client: Arc::new(InMemoryCloudConnectionClient),
-            monitor_locks: Arc::new(MonitorLockRegistry::default()),
+            monitor_locks: Arc::new(LocalCacheBackend::new(MONITOR_LOCKS_KEPT)),
         }
     }
 
