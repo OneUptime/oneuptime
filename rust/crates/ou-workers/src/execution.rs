@@ -1435,21 +1435,30 @@ pub async fn handle_unknown_worker_job(
     let waited_ms = now.signed_duration_since(due_at).num_milliseconds().max(0);
     let waited_u64 = u64::try_from(waited_ms).unwrap_or(UNKNOWN_JOB_HAND_BACK_FOR_MS);
 
+    let minutes = UNKNOWN_JOB_HAND_BACK_FOR_MS / 60_000;
+    let release = describe_release(this_release);
     if waited_u64 >= UNKNOWN_JOB_HAND_BACK_FOR_MS {
         return UnknownJobAction::FailedUnrecoverable {
             reason: format!(
-                "No worker ran \"{job_name}\" on {queue} within {} minutes of it falling due (this worker runs OneUptime {this_release}).",
-                UNKNOWN_JOB_HAND_BACK_FOR_MS / 60_000
+                "No worker ran a job named \"{job_name}\" within {minutes} minutes of it falling due. This worker runs {release} and has nothing to run it with, so a server running another release of OneUptime queued it. Run the same release of OneUptime on every server (app and worker)."
             ),
         };
     }
 
     let delay = unknown_job_hand_back_delay(Duration::from_millis(waited_u64));
     tracing::warn!(
-        "Handing unknown one-off data job '{job_name}' back to {queue} with {}ms delay (this={this_release})",
-        delay.as_millis()
+        "Handed a job named \"{job_name}\" back to the {queue} queue for a worker that can run it. This worker runs {release} and has nothing to run it with, so a server running another release of OneUptime queued it. Run the same release of OneUptime on every server (app and worker): until then such jobs wait for a worker of that release, and fail after {minutes} minutes if none takes them."
     );
     UnknownJobAction::DelayedForOtherReplica { delay }
+}
+
+/// "OneUptime 14.0.99", or what to say when the release is not known
+/// (`UnknownQueueJob.describeRelease`).
+fn describe_release(release: &str) -> String {
+    match release.trim() {
+        "" | "unknown" => "a release of OneUptime that does not say its version".to_string(),
+        name => format!("OneUptime {name}"),
+    }
 }
 
 /// A scheduled run skipped without knowing whether a running server still

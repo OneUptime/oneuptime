@@ -581,7 +581,9 @@ async fn worker_runtime_end_to_end_keda_metrics_audit_retention_and_rolling_upgr
         Some(InMemoryJobStatus::Queued)
     );
 
-    // 6. Unknown job rolling-upgrade paths via WorkerRuntime::process_next_job
+    // 6. Unknown job rolling-upgrade paths via WorkerRuntime::process_next_job:
+    // a run a server of another release schedules goes back to the queue for
+    // it, as a job queued once does, rather than being skipped.
     process_registry
         .claim_schedule(
             QueueName::Worker,
@@ -599,10 +601,31 @@ async fn worker_runtime_end_to_end_keda_metrics_audit_retention_and_rolling_upgr
     assert!(matches!(
         runtime.process_next_job(QueueName::Worker).await?,
         Some(JobProcessOutcome::Unknown {
-            action: UnknownJobAction::SkippedClaimedByOtherRelease { .. },
+            action: UnknownJobAction::DelayedForOtherReplica { .. },
             ..
         })
     ));
+
+    // A run of a schedule no server claims is retired, and its job done
+    // with, as Node retires an orphaned schedule.
+    let orphan_id = runtime
+        .enqueue_named_job(NamedJobRequest::scheduled(
+            QueueName::Worker,
+            "Gone:OrphanCron",
+        ))
+        .await?
+        .ok_or("orphan_id")?;
+    assert!(matches!(
+        runtime.process_next_job(QueueName::Worker).await?,
+        Some(JobProcessOutcome::Unknown {
+            action: UnknownJobAction::RetiredOrphanSchedule { removed_count: 0 },
+            ..
+        })
+    ));
+    assert_eq!(
+        queue_backend.get_job(orphan_id).map(|j| j.status),
+        Some(InMemoryJobStatus::Completed)
+    );
 
     // Unknown one-off job delayed for newer replica (does NOT consume attempt!)
     let delayed_id = runtime
@@ -669,9 +692,9 @@ async fn worker_runtime_end_to_end_keda_metrics_audit_retention_and_rolling_upgr
         .enqueue(&EnqueueJob::new("Telemetry", json!({"batch": 1})))
         .await?;
 
-    // Check active excluded: delayed_id (Worker) + one_off_id (MonitorIngest retry) + waiting_crit + delayed_crit + waiting_tel = 5
+    // Check active excluded: the handed-back run and delayed_id (Worker) + one_off_id (MonitorIngest retry) + waiting_crit + delayed_crit + waiting_tel = 6
     let expected_total = runtime.queue_backlog_size().await?;
-    assert_eq!(expected_total, 5);
+    assert_eq!(expected_total, 6);
 
     let router = runtime.metrics_router();
     for path in ["/worker/metrics/queue-size", "/metrics/queue-size"] {
@@ -1031,6 +1054,21 @@ async fn only_schedule_claimed_queues_get_their_schedules_claimed() -> TestResul
             .await?,
         Some("18.7.0".to_string())
     );
+    Ok(())
+}
+
+/// A server with no executors schedules none of the catalog's jobs, not even
+/// OwnerNotifications:Dispatch, and lists them all as unported.
+#[tokio::test]
+async fn a_server_with_no_executors_schedules_none_of_the_catalog() -> TestResult {
+    let runtime = WorkerRuntime::in_memory(worker_config(&[]));
+    let report = runtime
+        .init_catalog(ou_workers::catalog::DomainExecutorRegistry::ported_only())
+        .await?;
+    assert_eq!(report.catalog.catalog_jobs_registered, 0);
+    assert_eq!(report.catalog.unported.len(), CORE_JOB_COUNT);
+    assert!(runtime.dictionary().active_schedules().is_empty());
+    assert_eq!(runtime.unported_jobs(), report.catalog.unported);
     Ok(())
 }
 

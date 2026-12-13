@@ -1,0 +1,355 @@
+//! Each scheduled job's runs, kept in Valkey as Node keeps them
+//! (`ScheduledJobRuns`), so OneUptime Health reads one history whichever
+//! server ran the job: the fields, counts and lifetimes Node's
+//! `ScheduledJobRuns.ts` writes.
+
+use chrono::{DateTime, Utc};
+use fred::prelude::{Builder, Client, ClientLike, Config, KeysInterface, LuaInterface};
+use ou_workers::execution::{ScheduledJobOutcome, ScheduledJobRunRecord, ScheduledJobRunRecorder};
+use ou_workers::run_history::{
+    describe_run_error, outcome_word, redaction_rule_count, RECORDS_SINCE_TTL_SECS, RECORD_TTL_SECS,
+};
+use ou_workers::ValkeyRunRecorder;
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+type Fallible<T> = Result<T, Box<dyn std::error::Error>>;
+type TestResult = Fallible<()>;
+
+const STARTED: &str = "2026-12-04T12:00:00.000Z";
+const FINISHED: &str = "2026-12-04T12:00:02.500Z";
+
+fn at(iso: &str) -> Fallible<DateTime<Utc>> {
+    Ok(DateTime::parse_from_rfc3339(iso)?.to_utc())
+}
+
+fn run(
+    job_name: &str,
+    outcome: ScheduledJobOutcome,
+    error: Option<&str>,
+) -> Fallible<ScheduledJobRunRecord> {
+    Ok(ScheduledJobRunRecord {
+        job_name: job_name.to_string(),
+        outcome,
+        started_at: at(STARTED)?,
+        finished_at: at(FINISHED)?,
+        duration_ms: 2_500,
+        error: error.map(str::to_string),
+    })
+}
+
+/// A client of the test Valkey, and a recorder keeping its keys under a
+/// prefix of the test's own; `None` to skip.
+async fn recorder() -> Fallible<Option<(Client, ValkeyRunRecorder)>> {
+    ou_testkit::trace_everything();
+    let Some(url) = ou_testkit::service_url(ou_testkit::VALKEY_URL_VAR)? else {
+        return Ok(None);
+    };
+    let client = Builder::from_config(Config::from_url(&url)?).build()?;
+    client.init().await?;
+    let prefix = format!("ou-workers-test:{}:", uuid::Uuid::new_v4());
+    let recorder = ValkeyRunRecorder::new(client.clone()).with_key_prefix(prefix);
+    Ok(Some((client, recorder)))
+}
+
+async fn hash(client: &Client, key: &str) -> Fallible<BTreeMap<String, String>> {
+    let flat: Vec<String> = client
+        .eval(
+            "return redis.call('HGETALL', KEYS[1])",
+            vec![key.to_string()],
+            Vec::<String>::new(),
+        )
+        .await?;
+    Ok(flat
+        .chunks(2)
+        .filter_map(|pair| match pair {
+            [field, value] => Some((field.clone(), value.clone())),
+            _ => None,
+        })
+        .collect())
+}
+
+fn fields(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+    pairs
+        .iter()
+        .map(|(field, value)| (field.to_string(), value.to_string()))
+        .collect()
+}
+
+async fn forget(client: &Client, keys: Vec<String>) -> TestResult {
+    let _: i64 = client.del(keys).await?;
+    Ok(())
+}
+
+/// A run that succeeded says when, how long it took, and clears the failures
+/// in a row; the record is kept five weeks, and since when runs are recorded
+/// ninety days.
+#[tokio::test]
+async fn a_success_is_recorded_as_node_records_it() -> TestResult {
+    let (client, recorder) = ou_testkit::or_skip!(recorder().await?);
+    let job = "DataRetention:DeleteOldLogs";
+    recorder
+        .write(&run(job, ScheduledJobOutcome::Success, None)?)
+        .await?;
+    let key = recorder.record_key(job);
+    assert!(key.ends_with("scheduled-job-run:DataRetention:DeleteOldLogs"));
+    assert_eq!(
+        hash(&client, &key).await?,
+        fields(&[
+            ("attemptedAt", STARTED),
+            ("outcome", "success"),
+            ("startedAt", STARTED),
+            ("finishedAt", FINISHED),
+            ("durationMs", "2500"),
+            ("skipsInARow", "0"),
+            ("succeededAt", FINISHED),
+            ("failuresInARow", "0"),
+        ])
+    );
+    let kept: i64 = client.ttl(&key).await?;
+    assert!(
+        (i64::try_from(RECORD_TTL_SECS)? - 5..=i64::try_from(RECORD_TTL_SECS)?).contains(&kept)
+    );
+    let since_key = recorder.records_since_key();
+    assert!(since_key.ends_with("scheduled-job-runs-since"));
+    let since: Option<String> = client.get(&since_key).await?;
+    assert_eq!(since.as_deref(), Some(FINISHED));
+    let kept: i64 = client.ttl(&since_key).await?;
+    assert!(kept > i64::try_from(RECORDS_SINCE_TTL_SECS)? - 5);
+    forget(&client, vec![key, since_key]).await
+}
+
+/// Failures count up with the first line of their error, a skip counts its
+/// own and keeps the last run's times, and a success clears both counts;
+/// since when runs are recorded stays the first run's end.
+#[tokio::test]
+async fn failures_and_skips_count_up_and_a_success_clears_them() -> TestResult {
+    let (client, recorder) = ou_testkit::or_skip!(recorder().await?);
+    let job = "Certificates:Renew";
+    let key = recorder.record_key(job);
+    let refused = "connect ECONNREFUSED 10.0.0.4:5432\n    at TCP.onconnect";
+    for _ in 0..2 {
+        recorder
+            .write(&run(job, ScheduledJobOutcome::Failed, Some(refused))?)
+            .await?;
+    }
+    let failed = hash(&client, &key).await?;
+    assert_eq!(failed.get("failuresInARow").map(String::as_str), Some("2"));
+    assert_eq!(failed.get("failedAt").map(String::as_str), Some(FINISHED));
+    assert_eq!(
+        failed.get("error").map(String::as_str),
+        Some("connect ECONNREFUSED 10.0.0.4:5432")
+    );
+    assert!(!failed.contains_key("succeededAt"));
+
+    let mut skipped = run(job, ScheduledJobOutcome::Skipped, None)?;
+    skipped.started_at = at("2026-12-04T12:01:00.000Z")?;
+    skipped.finished_at = skipped.started_at;
+    recorder.write(&skipped).await?;
+    let after_skip = hash(&client, &key).await?;
+    assert_eq!(
+        after_skip.get("outcome").map(String::as_str),
+        Some("skipped")
+    );
+    assert_eq!(
+        after_skip.get("attemptedAt").map(String::as_str),
+        Some("2026-12-04T12:01:00.000Z")
+    );
+    assert_eq!(after_skip.get("skipsInARow").map(String::as_str), Some("1"));
+    assert_eq!(
+        after_skip.get("startedAt").map(String::as_str),
+        Some(STARTED)
+    );
+
+    let mut timed_out = run(
+        job,
+        ScheduledJobOutcome::TimedOut,
+        Some("ran past its time"),
+    )?;
+    timed_out.finished_at = at("2026-12-04T12:10:00.000Z")?;
+    recorder.write(&timed_out).await?;
+    let after_timeout = hash(&client, &key).await?;
+    assert_eq!(
+        after_timeout.get("outcome").map(String::as_str),
+        Some("timed-out")
+    );
+    assert_eq!(
+        after_timeout.get("failuresInARow").map(String::as_str),
+        Some("3")
+    );
+    assert_eq!(
+        after_timeout.get("skipsInARow").map(String::as_str),
+        Some("0")
+    );
+    assert_eq!(
+        after_timeout.get("durationMs").map(String::as_str),
+        Some("600000")
+    );
+
+    recorder
+        .write(&run(job, ScheduledJobOutcome::Success, None)?)
+        .await?;
+    let cleared = hash(&client, &key).await?;
+    assert_eq!(cleared.get("failuresInARow").map(String::as_str), Some("0"));
+    assert_eq!(
+        cleared.get("succeededAt").map(String::as_str),
+        Some(FINISHED)
+    );
+    let since: Option<String> = client.get(recorder.records_since_key()).await?;
+    assert_eq!(since.as_deref(), Some(FINISHED));
+    forget(&client, vec![key, recorder.records_since_key()]).await
+}
+
+/// A run's end is written in the background, and one Valkey refuses is let
+/// go without failing anything.
+#[tokio::test]
+async fn a_run_is_recorded_in_the_background_and_a_refusal_let_go() -> TestResult {
+    let (client, recorder) = ou_testkit::or_skip!(recorder().await?);
+    let job = "Telemetry:Compact";
+    let key = recorder.record_key(job);
+    recorder.record(run(job, ScheduledJobOutcome::Success, None)?);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while hash(&client, &key).await?.is_empty() {
+        if tokio::time::Instant::now() > deadline {
+            return Err("the record was not written".into());
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    let held = recorder.record_key("Held:AsText");
+    let _: () = client.set(&held, "not a hash", None, None, false).await?;
+    let refused = run("Held:AsText", ScheduledJobOutcome::Success, None)?;
+    assert!(recorder.write(&refused).await.is_err());
+    recorder.record(refused);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    forget(&client, vec![key, held, recorder.records_since_key()]).await
+}
+
+/// With no runtime to write on, a record is let go.
+#[test]
+fn a_record_with_no_runtime_is_let_go() -> TestResult {
+    ou_testkit::trace_everything();
+    let client = Builder::from_config(Config::default()).build()?;
+    ValkeyRunRecorder::new(client).record(run("Any", ScheduledJobOutcome::Success, None)?);
+    Ok(())
+}
+
+/// Node's outcome words.
+#[test]
+fn outcomes_are_named_as_node_names_them() {
+    assert_eq!(outcome_word(ScheduledJobOutcome::Success), "success");
+    assert_eq!(outcome_word(ScheduledJobOutcome::Failed), "failed");
+    assert_eq!(outcome_word(ScheduledJobOutcome::TimedOut), "timed-out");
+    assert_eq!(outcome_word(ScheduledJobOutcome::Skipped), "skipped");
+}
+
+/// A run's error is its first line, secrets taken out, cut short.
+#[test]
+fn a_runs_error_is_its_first_line_without_secrets() {
+    assert_eq!(
+        describe_run_error(Some("\n\n  first line  \nsecond")),
+        "first line"
+    );
+    assert_eq!(describe_run_error(Some("plain words")), "plain words");
+    assert_eq!(describe_run_error(Some("")), "An error with no message");
+    assert_eq!(describe_run_error(None), "An error with no message");
+    assert_eq!(
+        describe_run_error(Some(&"x".repeat(500))),
+        format!("{}...", "x".repeat(300))
+    );
+    let login = concat!(
+        "could not log in to postgres://oneuptime:",
+        "hunter2",
+        "@db:5432/x"
+    );
+    assert_eq!(
+        describe_run_error(Some(login)),
+        "could not log in to postgres://oneuptime:[REDACTED]@db:5432/x"
+    );
+}
+
+/// Node's string rules, each taking out what it is for.
+#[test]
+fn secrets_are_taken_out_as_node_takes_them_out() {
+    assert_eq!(redaction_rule_count(), 14);
+    let cases: [(String, &str); 16] = [
+        (
+            concat!("rejected Bearer ", "abc.def-123456").to_string(),
+            "rejected Bearer [REDACTED]",
+        ),
+        (
+            "Bearer authentication failed".to_string(),
+            "Bearer authentication failed",
+        ),
+        (
+            concat!(r#"{"client_secret":"#, r#""abc"}"#).to_string(),
+            r#"{"client_secret":"[REDACTED]"}"#,
+        ),
+        (
+            concat!(r#"{"password":"#, "123456}").to_string(),
+            r#"{"password":"[REDACTED]"}"#,
+        ),
+        (
+            concat!("pass", "word=", "hunter2 next").to_string(),
+            "password=[REDACTED] next",
+        ),
+        (
+            concat!("Authorization: Bearer ", "abc123").to_string(),
+            "Authorization: [REDACTED]",
+        ),
+        (
+            concat!("callback?code=", "4/0AX4XfWh&state=1").to_string(),
+            "callback?code=[REDACTED]&state=1",
+        ),
+        (
+            concat!(
+                "token ",
+                "eyJ",
+                "hbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.dozjgNryP4J3jVmNHl0w5N"
+            )
+            .to_string(),
+            "token [REDACTED]",
+        ),
+        (
+            concat!("slack ", "xox", "b-123456789012-abcdefgh").to_string(),
+            "slack [REDACTED]",
+        ),
+        (
+            concat!("app ", "xapp", "-1-A0123-4567890").to_string(),
+            "app [REDACTED]",
+        ),
+        (
+            format!("github {}{}", concat!("gh", "p_"), "a".repeat(36)),
+            "github [REDACTED]",
+        ),
+        (
+            concat!("aws ", "AKIA", "IOSFODNN7EXAMPLE").to_string(),
+            "aws [REDACTED]",
+        ),
+        (
+            format!("google {}{}", concat!("AI", "za"), "b".repeat(35)),
+            "google [REDACTED]",
+        ),
+        (
+            format!(
+                "agent ouca_0f8fad5b-d9cb-469f-a165-70867728950e_{}",
+                "c".repeat(64)
+            ),
+            "agent ouca_0f8fad5b-d9cb-469f-a165-70867728950e_[REDACTED]",
+        ),
+        (
+            format!(
+                "https://api.telegram.org/bot123456:{}/sendMessage",
+                "d".repeat(30)
+            ),
+            "https://api.telegram.org/bot[REDACTED]/sendMessage",
+        ),
+        (
+            concat!("redis://default:", "s3cret", "@cache:6379").to_string(),
+            "redis://default:[REDACTED]@cache:6379",
+        ),
+    ];
+    for (text, redacted) in cases {
+        assert_eq!(describe_run_error(Some(&text)), redacted, "{text}");
+    }
+}

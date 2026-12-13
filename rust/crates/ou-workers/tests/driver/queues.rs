@@ -1,0 +1,508 @@
+//! The queues as the driver works them: jobs retried as Node retries them,
+//! leases kept while jobs run, stalled jobs taken back, finished ones
+//! trimmed, workers woken as jobs are queued, and errors said and lived with.
+
+use crate::support::{
+    backend_on, booted, config, drive, eventually, queue_db, quick, runtime_in_memory, runtime_on,
+    schedule, Probe, TestResult,
+};
+use ou_jobs::EnqueueJob;
+use ou_workers::catalog::DomainExecutorRegistry;
+use ou_workers::driver::STALLED_TOO_OFTEN;
+use ou_workers::owner_dispatch::InMemoryOwnerProbeRunner;
+use ou_workers::queues::{QueueName, QueueRetention};
+use ou_workers::{DriverSettings, InMemoryQueueBackend, PgQueueBackend, WorkerQueueBackend};
+use serde_json::json;
+use sqlx::{PgPool, Row};
+use std::sync::Arc;
+use std::time::Duration;
+
+/// Queues `job_name` once on the Worker queue, tried at most `attempts` times.
+async fn queue_job(
+    pool: &PgPool,
+    job_name: &str,
+    attempts: i32,
+) -> Result<i64, Box<dyn std::error::Error>> {
+    let mut job = EnqueueJob::new("Worker", json!({"jobName": job_name, "data": {}}));
+    job.max_attempts = attempts;
+    Ok(backend_on(pool).enqueue(&job).await?.ok_or("queued")?)
+}
+
+/// The job's status and tries.
+async fn job_row(pool: &PgPool, id: i64) -> Result<(String, i32), sqlx::Error> {
+    let row = sqlx::query(r#"SELECT "status", "attempts" FROM "ou_jobs" WHERE "id" = $1"#)
+        .bind(id)
+        .fetch_one(pool)
+        .await?;
+    Ok((row.try_get("status")?, row.try_get("attempts")?))
+}
+
+/// How long the job waits for its next try, once it has had `tries`.
+async fn retried_after(
+    pool: &PgPool,
+    id: i64,
+    tries: i32,
+) -> Result<i64, Box<dyn std::error::Error>> {
+    eventually("be retried", Duration::from_secs(10), || async move {
+        Ok(job_row(pool, id).await? == ("queued".to_string(), tries))
+    })
+    .await?;
+    let wait: f64 = sqlx::query_scalar(
+        r#"SELECT EXTRACT(EPOCH FROM ("available_at" - "updated_at"))::float8 FROM "ou_jobs" WHERE "id" = $1"#,
+    )
+    .bind(id)
+    .fetch_one(pool)
+    .await?;
+    Ok((wait * 1000.0).round() as i64)
+}
+
+/// Makes the job due now, and says so.
+async fn hurry(pool: &PgPool, id: i64) -> Result<(), sqlx::Error> {
+    sqlx::query(r#"UPDATE "ou_jobs" SET "available_at" = NOW() WHERE "id" = $1"#)
+        .bind(id)
+        .execute(pool)
+        .await?;
+    sqlx::query("SELECT pg_notify('ou_jobs_available', 'Worker')")
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// A job queued with three tries on a queue that sets none fails twice and
+/// is tried again after 5 then 10 seconds (Node's exponential backoff from
+/// 5 seconds), then fails for good, kept with its error.
+#[tokio::test]
+async fn a_job_is_retried_as_node_retries_it_then_fails() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(queue_db().await?);
+    let runtime = runtime_on(&pool, config("worker-a", &[]));
+    booted(&runtime, DomainExecutorRegistry::ported_only()).await?;
+    let probe = Probe::failing(3);
+    runtime
+        .dictionary()
+        .register_handler("Test:Flaky", Some(30_000), probe.handler());
+    let id = queue_job(&pool, "Test:Flaky", 3).await?;
+    let driving = drive(&runtime, quick());
+
+    let first = retried_after(&pool, id, 1).await?;
+    assert!((4_900..=5_100).contains(&first), "{first} ms");
+    hurry(&pool, id).await?;
+    let second = retried_after(&pool, id, 2).await?;
+    assert!((9_900..=10_100).contains(&second), "{second} ms");
+    hurry(&pool, id).await?;
+    eventually("fail for good", Duration::from_secs(10), || async {
+        Ok(job_row(&pool, id).await?.0 == "dead_letter")
+    })
+    .await?;
+    let kept: String = sqlx::query_scalar(
+        r#"SELECT "last_error" FROM "ou_job_dead_letters" WHERE "original_job_id" = $1"#,
+    )
+    .bind(id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(kept, "job failed: flaky");
+    assert_eq!(probe.runs(), 3);
+    let report = driving.stop(Duration::from_secs(10)).await?;
+    assert_eq!(report.jobs_taken, 3);
+    Ok(())
+}
+
+/// A job running longer than its lease keeps it, renewed every half of it:
+/// the stalled-job check leaves it be, and it runs once.
+#[tokio::test]
+async fn a_running_job_keeps_its_lease() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(queue_db().await?);
+    let runtime = runtime_on(&pool, config("worker-a", &[]));
+    booted(&runtime, DomainExecutorRegistry::ported_only()).await?;
+    let probe = Probe::held(0);
+    runtime
+        .dictionary()
+        .register_handler("Test:Long", Some(30_000), probe.handler());
+    let id = queue_job(&pool, "Test:Long", 1).await?;
+    let settings = DriverSettings {
+        lock_duration: Some(Duration::from_secs(2)),
+        ..quick()
+    };
+    let driving = drive(&runtime, settings);
+    eventually("start", Duration::from_secs(10), || async {
+        Ok(probe.runs() == 1)
+    })
+    .await?;
+    tokio::time::sleep(Duration::from_millis(3_000)).await;
+    let leased: bool = sqlx::query_scalar(
+        r#"SELECT "lease_expires_at" > NOW() AND "payload" ? 'stalledCounter' = FALSE
+           FROM "ou_jobs" WHERE "id" = $1"#,
+    )
+    .bind(id)
+    .fetch_one(&pool)
+    .await?;
+    assert!(leased, "the lease was renewed and the job never stalled");
+    probe.let_go();
+    eventually("finish", Duration::from_secs(10), || async {
+        Ok(job_row(&pool, id).await?.0 == "completed")
+    })
+    .await?;
+    assert_eq!(probe.runs(), 1);
+    driving.stop(Duration::from_secs(10)).await?;
+    Ok(())
+}
+
+/// Puts a job on the Worker queue as a worker that died while running it
+/// left it: running, its lease lapsed.
+async fn left_running(pool: &PgPool, payload: serde_json::Value) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "attempts", "max_attempts", "locked_by", "lease_expires_at")
+           VALUES ('Worker', $1, 'running', 1, 1, 'worker-that-died', NOW() - INTERVAL '1 second')
+           RETURNING "id""#,
+    )
+    .bind(payload)
+    .fetch_one(pool)
+    .await
+}
+
+/// A job whose worker died goes back to its queue, its try given back, and
+/// runs; one that stalled before fails, past the queue's one stall.
+#[tokio::test]
+async fn a_stalled_job_goes_back_and_one_that_stalls_too_often_fails() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(queue_db().await?);
+    let runtime = runtime_on(&pool, config("worker-a", &[]));
+    booted(&runtime, DomainExecutorRegistry::ported_only()).await?;
+    let probe = Probe::new();
+    runtime
+        .dictionary()
+        .register_handler("Test:Orphan", Some(30_000), probe.handler());
+    let orphan = left_running(&pool, json!({"jobName": "Test:Orphan"})).await?;
+    let stalled_before = left_running(
+        &pool,
+        json!({"jobName": "Test:Orphan", "stalledCounter": 1}),
+    )
+    .await?;
+    let not_an_object = left_running(&pool, json!(["Test:Orphan"])).await?;
+
+    let driving = drive(&runtime, quick());
+    eventually("run the orphan", Duration::from_secs(10), || async {
+        Ok(job_row(&pool, orphan).await?.0 == "completed")
+    })
+    .await?;
+    driving.stop(Duration::from_secs(10)).await?;
+
+    assert_eq!(probe.runs(), 1);
+    assert_eq!(probe.payloads()[0]["stalledCounter"], 1);
+    assert_eq!(job_row(&pool, orphan).await?, ("completed".to_string(), 1));
+    assert_eq!(job_row(&pool, stalled_before).await?.0, "dead_letter");
+    let why: String = sqlx::query_scalar(
+        r#"SELECT "last_error" FROM "ou_job_dead_letters" WHERE "original_job_id" = $1"#,
+    )
+    .bind(stalled_before)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(why, STALLED_TOO_OFTEN);
+    // A payload that is no object counts no stalls, and goes back each time.
+    assert_ne!(job_row(&pool, not_an_object).await?.0, "dead_letter");
+    Ok(())
+}
+
+/// The stalled-job check in memory, as on PostgreSQL.
+#[tokio::test]
+async fn a_stalled_job_goes_back_in_memory_too() -> TestResult {
+    let backend = InMemoryQueueBackend::new();
+    backend
+        .enqueue(&EnqueueJob::new(
+            "Worker",
+            json!({"jobName": "Test:Orphan"}),
+        ))
+        .await?;
+    let lapse = Duration::from_millis(1);
+    let first = backend
+        .claim_next(QueueName::Worker, "worker-that-died", lapse)
+        .await?
+        .ok_or("queued")?;
+    assert!(
+        !backend
+            .renew_lease(first.id, "another-worker", lapse)
+            .await?
+    );
+    assert!(
+        backend
+            .renew_lease(first.id, "worker-that-died", lapse)
+            .await?
+    );
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    let stalled = backend.reclaim_stalled(QueueName::Worker, 1).await?;
+    assert_eq!(stalled.len(), 1);
+    assert!(!stalled[0].failed);
+    assert_eq!(stalled[0].job_name, "Test:Orphan");
+    assert_eq!(backend.get_job(first.id).map(|job| job.attempts), Some(0));
+
+    backend
+        .claim_next(QueueName::Worker, "worker-that-died", lapse)
+        .await?
+        .ok_or("back in the queue")?;
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    let failed = backend.reclaim_stalled(QueueName::Worker, 1).await?;
+    assert!(failed[0].failed);
+    assert_eq!(
+        backend.get_job(first.id).and_then(|job| job.last_error),
+        Some(STALLED_TOO_OFTEN.to_string())
+    );
+    assert!(backend
+        .reclaim_stalled(QueueName::Worker, 1)
+        .await?
+        .is_empty());
+    Ok(())
+}
+
+/// A job whose row went away while it ran says so: its lease can no longer
+/// be renewed, and its end cannot be written.
+#[tokio::test]
+async fn a_job_whose_row_went_away_says_so() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(queue_db().await?);
+    let runtime = runtime_on(&pool, config("worker-a", &[]));
+    booted(&runtime, DomainExecutorRegistry::ported_only()).await?;
+    let probe = Probe::held(1);
+    runtime
+        .dictionary()
+        .register_handler("Test:Gone", Some(30_000), probe.handler());
+    let id = queue_job(&pool, "Test:Gone", 2).await?;
+    let settings = DriverSettings {
+        lock_duration: Some(Duration::from_millis(200)),
+        stalled_check_every: Some(Duration::from_secs(60)),
+        ..quick()
+    };
+    let driving = drive(&runtime, settings);
+    eventually("start", Duration::from_secs(10), || async {
+        Ok(probe.runs() == 1)
+    })
+    .await?;
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    sqlx::query(r#"DELETE FROM "ou_jobs" WHERE "id" = $1"#)
+        .bind(id)
+        .execute(&pool)
+        .await?;
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    probe.let_go();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let report = driving.stop(Duration::from_secs(10)).await?;
+    assert_eq!(report.jobs_taken, 1);
+    assert!(report.unfinished.is_empty());
+    Ok(())
+}
+
+/// Puts a finished job on `queue`, finished `minutes_ago`.
+async fn finished(
+    pool: &PgPool,
+    queue: &str,
+    status: &str,
+    minutes_ago: i32,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "updated_at")
+           VALUES ($1, '{}'::jsonb, $2, NOW() - make_interval(mins => $3))"#,
+    )
+    .bind(queue)
+    .bind(status)
+    .bind(minutes_ago)
+    .execute(pool)
+    .await?;
+    if status == "dead_letter" {
+        sqlx::query(
+            r#"INSERT INTO "ou_job_dead_letters" ("original_job_id", "queue", "payload", "attempts", "last_error", "failed_at")
+               VALUES (0, $1, '{}'::jsonb, 1, 'failed', NOW() - make_interval(mins => $2))"#,
+        )
+        .bind(queue)
+        .bind(minutes_ago)
+        .execute(pool)
+        .await?;
+    }
+    Ok(())
+}
+
+async fn count(pool: &PgPool, sql: &str) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar(sql).fetch_one(pool).await
+}
+
+/// Finished jobs past what the queue keeps go, by count and by age, and
+/// its dead letters with them; nothing else does.
+#[tokio::test]
+async fn finished_jobs_past_what_the_queue_keeps_are_removed() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(queue_db().await?);
+    for minutes_ago in 0..5 {
+        finished(&pool, "Worker", "completed", minutes_ago).await?;
+        finished(&pool, "WorkerCritical", "completed", minutes_ago).await?;
+    }
+    for minutes_ago in 0..4 {
+        finished(&pool, "Worker", "dead_letter", minutes_ago).await?;
+    }
+    queue_job(&pool, "Test:Waiting", 1).await?;
+    let keep = QueueRetention {
+        keep_completed_count: 3,
+        keep_completed_age_secs: Some(90),
+        keep_failed_count: 2,
+        keep_failed_age_secs: None,
+        keeps_failed_jobs_on_startup: false,
+    };
+    let removed = backend_on(&pool)
+        .trim_finished(QueueName::Worker, &keep)
+        .await?;
+    assert_eq!(removed, 3 + 2 + 2);
+    let left = |sql| count(&pool, sql);
+    assert_eq!(
+        left(
+            r#"SELECT COUNT(*) FROM "ou_jobs" WHERE "queue" = 'Worker' AND "status" = 'completed'"#
+        )
+        .await?,
+        2
+    );
+    assert_eq!(
+        left(r#"SELECT COUNT(*) FROM "ou_jobs" WHERE "queue" = 'Worker' AND "status" = 'dead_letter'"#).await?,
+        2
+    );
+    assert_eq!(
+        left(r#"SELECT COUNT(*) FROM "ou_job_dead_letters" WHERE "queue" = 'Worker'"#).await?,
+        2
+    );
+    assert_eq!(
+        left(r#"SELECT COUNT(*) FROM "ou_jobs" WHERE "status" = 'queued'"#).await?,
+        1
+    );
+    assert_eq!(
+        left(r#"SELECT COUNT(*) FROM "ou_jobs" WHERE "queue" = 'WorkerCritical'"#).await?,
+        5
+    );
+    Ok(())
+}
+
+/// In memory, finished jobs are trimmed by count.
+#[tokio::test]
+async fn finished_jobs_are_trimmed_in_memory_too() -> TestResult {
+    let backend = InMemoryQueueBackend::new();
+    for _ in 0..3 {
+        backend
+            .enqueue(&EnqueueJob::new("Worker", json!({"jobName": "Test:Done"})))
+            .await?;
+        let job = backend
+            .claim_next(QueueName::Worker, "worker-a", Duration::from_secs(60))
+            .await?
+            .ok_or("queued")?;
+        backend.ack(job.id, "worker-a").await?;
+    }
+    let keep = QueueRetention {
+        keep_completed_count: 1,
+        keep_completed_age_secs: None,
+        keep_failed_count: 1,
+        keep_failed_age_secs: None,
+        keeps_failed_jobs_on_startup: false,
+    };
+    assert_eq!(backend.trim_finished(QueueName::Worker, &keep).await?, 2);
+    assert_eq!(backend.trim_finished(QueueName::Worker, &keep).await?, 0);
+    assert!(backend.job_wakeups().await?.is_none());
+    Ok(())
+}
+
+/// A job queued while the queue's worker waits is taken at once, well
+/// before the worker would have looked again (5 seconds on Worker).
+#[tokio::test]
+async fn queue_workers_hear_of_jobs_as_they_are_queued() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(queue_db().await?);
+    let runtime = runtime_on(&pool, config("worker-a", &[]));
+    booted(&runtime, DomainExecutorRegistry::ported_only()).await?;
+    let probe = Probe::new();
+    runtime
+        .dictionary()
+        .register_handler("Test:Heard", Some(30_000), probe.handler());
+    let driving = drive(&runtime, quick());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    backend_on(&pool)
+        .enqueue(&EnqueueJob::new(
+            "Telemetry",
+            json!({"jobName": "Test:Elsewhere"}),
+        ))
+        .await?;
+    queue_job(&pool, "Test:Heard", 1).await?;
+    eventually("run at once", Duration::from_millis(1_500), || async {
+        Ok(probe.runs() == 1)
+    })
+    .await?;
+    driving.stop(Duration::from_secs(10)).await?;
+    Ok(())
+}
+
+/// The listener that hears of queued jobs says so when it loses its
+/// database, and stops when no one listens to it any more.
+#[tokio::test]
+async fn the_listener_says_when_it_loses_its_database() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(queue_db().await?);
+    let backend = PgQueueBackend::new(pool.clone());
+    let heard = backend.job_wakeups().await?.ok_or("PostgreSQL listens")?;
+    drop(pool.close());
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    drop(heard);
+    Ok(())
+}
+
+/// Without its database the driver says what failed and carries on: it
+/// takes no job and queues no run, and still stops when told.
+#[tokio::test]
+async fn the_driver_carries_on_without_its_database() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(queue_db().await?);
+    let runtime = runtime_on(&pool, config("worker-a", &[]));
+    booted(&runtime, DomainExecutorRegistry::ported_only()).await?;
+    schedule(&runtime, "Test:EverySecond", "* * * * * *", Probe::new());
+    pool.close().await;
+    let driving = drive(&runtime, quick());
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(runtime.refresh_schedule_claims().await, 0);
+    let report = driving.stop(Duration::from_secs(10)).await?;
+    assert_eq!(report.jobs_taken, 0);
+    assert_eq!(report.runs_queued, 0);
+    Ok(())
+}
+
+/// A queue runs no more jobs at once than its concurrency
+/// (`WORKER_CONCURRENCY`): the next waits for one to end, and a worker
+/// told to stop while full still waits for its jobs.
+#[tokio::test]
+async fn a_queue_runs_no_more_jobs_at_once_than_its_concurrency() -> TestResult {
+    ou_testkit::trace_everything();
+    let queue = Arc::new(InMemoryQueueBackend::new());
+    let runtime = runtime_in_memory(
+        config("worker-a", &[("WORKER_CONCURRENCY", "1")]),
+        Arc::clone(&queue),
+        Arc::new(InMemoryOwnerProbeRunner::new()),
+    );
+    booted(&runtime, DomainExecutorRegistry::ported_only()).await?;
+    let first = Probe::held(0);
+    let second = Probe::held(0);
+    runtime
+        .dictionary()
+        .register_handler("Test:First", Some(30_000), first.handler());
+    runtime
+        .dictionary()
+        .register_handler("Test:Second", Some(30_000), second.handler());
+    for job_name in ["Test:First", "Test:Second"] {
+        queue
+            .enqueue(&EnqueueJob::new("Worker", json!({"jobName": job_name})))
+            .await?;
+    }
+    let driving = drive(&runtime, quick());
+    eventually("start the first", Duration::from_secs(5), || async {
+        Ok(first.runs() == 1)
+    })
+    .await?;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(second.runs(), 0, "the second waits for the first");
+
+    first.let_go();
+    eventually("start the second", Duration::from_secs(5), || async {
+        Ok(second.runs() == 1)
+    })
+    .await?;
+    let letting_go = Arc::clone(&second);
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        letting_go.let_go();
+    });
+    let report = driving.stop(Duration::from_secs(10)).await?;
+    assert_eq!(report.jobs_taken, 2);
+    assert!(report.unfinished.is_empty());
+    Ok(())
+}

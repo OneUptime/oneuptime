@@ -482,9 +482,31 @@ impl DomainJobExecutor for InMemoryDomainExecutor {
     }
 }
 
+/// The default of a registry made by [`DomainExecutorRegistry::ported_only`]:
+/// it runs nothing, and fails saying so, so a job it is asked to run is never
+/// reported done.
+#[derive(Debug)]
+struct NoRustExecutor;
+
+#[async_trait]
+impl DomainJobExecutor for NoRustExecutor {
+    async fn execute(
+        &self,
+        spec: &'static JobSpec,
+        _ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        Err(HandlerError::Failed(format!(
+            "no Rust executor for {}",
+            spec.name
+        )))
+    }
+}
+
 /// Routes job execution to per-job overrides, per-domain executors, or the default fallback.
 pub struct DomainExecutorRegistry {
     default_executor: Arc<dyn DomainJobExecutor>,
+    /// Whether the default runs a job: a stand-in's does, [`Self::ported_only`]'s does not.
+    default_runs: bool,
     by_domain: HashMap<JobDomain, Arc<dyn DomainJobExecutor>>,
     by_job: HashMap<String, Arc<dyn DomainJobExecutor>>,
 }
@@ -499,13 +521,36 @@ impl fmt::Debug for DomainExecutorRegistry {
 }
 
 impl DomainExecutorRegistry {
-    /// Creates a registry backed by `default_executor`.
+    /// Creates a registry backed by `default_executor`, which runs every job
+    /// no executor is registered for.
     pub fn new(default_executor: Arc<dyn DomainJobExecutor>) -> Self {
         Self {
             default_executor,
+            default_runs: true,
             by_domain: HashMap::new(),
             by_job: HashMap::new(),
         }
+    }
+
+    /// A server's registry: a job runs only with an executor registered for
+    /// it or its domain. The others are unported: the catalog neither
+    /// schedules nor takes them, and one resolved anyway fails with
+    /// "no Rust executor for <job>" rather than being reported done.
+    pub fn ported_only() -> Self {
+        Self {
+            default_executor: Arc::new(NoRustExecutor),
+            default_runs: false,
+            by_domain: HashMap::new(),
+            by_job: HashMap::new(),
+        }
+    }
+
+    /// Whether `spec` runs here: an executor is registered for it or its
+    /// domain, or the default runs jobs.
+    pub fn runs(&self, spec: &JobSpec) -> bool {
+        self.default_runs
+            || self.by_job.contains_key(spec.name)
+            || self.by_domain.contains_key(&spec.domain)
     }
 
     /// Registers an executor override for all jobs in `domain`.
@@ -543,7 +588,7 @@ impl DomainExecutorRegistry {
 
 struct CatalogJobHandler {
     spec: &'static JobSpec,
-    registry: Arc<DomainExecutorRegistry>,
+    executor: Arc<dyn DomainJobExecutor>,
 }
 
 impl fmt::Debug for CatalogJobHandler {
@@ -558,8 +603,7 @@ impl fmt::Debug for CatalogJobHandler {
 #[async_trait]
 impl WorkerJobHandler for CatalogJobHandler {
     async fn run(&self, ctx: WorkerJobContext) -> Result<(), HandlerError> {
-        let executor = self.registry.resolve(self.spec);
-        let _ = executor.execute(self.spec, &ctx).await?;
+        let _ = self.executor.execute(self.spec, &ctx).await?;
         Ok(())
     }
 }
@@ -585,7 +629,8 @@ impl WorkerJobHandler for CommunityEnterprisePlaceholderHandler {
 /// Summary returned by [`register_catalog`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CatalogRegistrationSummary {
-    /// Total catalog specs registered (`351` core or `351 + 21 = 372` with EE).
+    /// Total catalog specs registered (`351` core or `351 + 21 = 372` with EE,
+    /// less the [`Self::unported`] ones).
     pub catalog_jobs_registered: usize,
     /// Number of recurring cron jobs actively scheduled on this process.
     pub scheduled_active: usize,
@@ -601,6 +646,33 @@ pub struct CatalogRegistrationSummary {
     pub enterprise_placeholders: usize,
     /// Scheduled jobs requesting `runOnStartup`: `(job_name, queue, raw_schedule)`.
     pub startup_candidates: Vec<(String, QueueName, String)>,
+    /// The jobs with no executor here, in catalog order: neither registered,
+    /// scheduled nor taken.
+    pub unported: Vec<UnportedJob>,
+}
+
+/// A catalog job this server has no executor for. It is not scheduled, and a
+/// run of it someone queues is handed back for a worker that has one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnportedJob {
+    /// The job's name, as Node's `RunCron` and `JobDictionary` know it.
+    pub job_name: &'static str,
+    /// The queue its runs go to.
+    pub queue: QueueName,
+    /// Its schedule as Node writes it, `None` for a job run once when queued.
+    pub schedule: Option<&'static str>,
+}
+
+/// The line [`crate::WorkerRuntime::init_catalog`] logs once for the jobs
+/// this server has no executor for.
+pub(crate) fn unported_words(unported: &[UnportedJob]) -> String {
+    let names: Vec<&str> = unported.iter().map(|job| job.job_name).collect();
+    format!(
+        "{} jobs have no Rust executor here, so this server neither schedules nor runs them: {}. A run of one that is queued waits for a worker that can run it, and fails after 30 minutes if none takes it.",
+        names.len(),
+        names.join(", ")
+    )
 }
 
 /// Registers the full OneUptime worker job catalog (351 core + 21 EE when `ee_enabled`,
@@ -624,13 +696,22 @@ pub fn register_catalog(
         metadata_only_jobs: 0,
         enterprise_placeholders: 0,
         startup_candidates: Vec::new(),
+        unported: Vec::new(),
     };
 
     for spec in all_jobs(ee_enabled) {
+        if !executors.runs(spec) {
+            summary.unported.push(UnportedJob {
+                job_name: spec.name,
+                queue: spec.queue,
+                schedule: spec.schedule_for(is_development),
+            });
+            continue;
+        }
         summary.catalog_jobs_registered += 1;
         let handler: Arc<dyn WorkerJobHandler> = Arc::new(CatalogJobHandler {
             spec,
-            registry: Arc::clone(&executors),
+            executor: executors.resolve(spec),
         });
 
         let mut opts = match spec.kind {

@@ -7,9 +7,13 @@
 
 pub mod catalog;
 pub mod cron;
+pub mod driver;
 pub mod execution;
 pub mod owner_dispatch;
+mod pg_queue;
+pub mod process_registry;
 pub mod queues;
+pub mod run_history;
 
 /// The real executors of the catalog's jobs, one file per catalog domain
 /// (`src/executors/<domain>.rs`), each registering the jobs it runs in
@@ -20,7 +24,10 @@ pub mod executors {
     pub mod user_on_call_log;
 }
 
+pub use crate::driver::{DriverSettings, StalledJob, WorkerRunReport};
 pub use crate::executors::support::ExecutorDeps;
+pub use crate::process_registry::PgProcessRegistry;
+pub use crate::run_history::ValkeyRunRecorder;
 
 /// Registers every real executor on `registry` for the jobs it runs, reading and
 /// writing through `deps`; the other jobs keep the registry's default executor.
@@ -30,13 +37,14 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
 }
 
 use crate::catalog::{
-    register_catalog, CatalogRegistrationSummary, DomainExecutorRegistry, DomainJobExecutor,
-    InMemoryDomainExecutor, JobExecutionResult, JobSpec,
+    all_jobs, register_catalog, CatalogRegistrationSummary, DomainExecutorRegistry,
+    DomainJobExecutor, InMemoryDomainExecutor, JobExecutionResult, JobKind, JobSpec, UnportedJob,
 };
 use crate::cron::{
     BasicCronOptions, BasicCronRegistry, FnBasicCronTask, HandlerError, JobDictionary,
     ServerAlertsCheckStore, WorkerJobContext, SERVER_ALERTS_STANDBY_JOB_NAME,
 };
+use crate::driver::{due_run_payload, job_name_of, stalled_count, STALLED_TOO_OFTEN};
 use crate::execution::{
     execute_scheduled_job, handle_unknown_worker_job, retire_legacy_dispatched_schedule,
     BootCoordinator, BootError, BootMigrationHooks, BootStatus, CronLeaseStore, CronLockConfig,
@@ -49,7 +57,8 @@ use crate::owner_dispatch::{
     OWNER_NOTIFICATIONS_DISPATCH_JOB_NAME,
 };
 use crate::queues::{
-    read_worker_queues, QueueName, WorkerQueuesSetting, ALL_QUEUES, MAX_JOBS_PER_BULK_ADD,
+    read_worker_queues, QueueName, QueuePolicy, QueueRetention, WorkerQueuesSetting, ALL_QUEUES,
+    MAX_JOBS_PER_BULK_ADD,
 };
 use async_trait::async_trait;
 use axum::extract::State;
@@ -66,7 +75,7 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::Arc;
@@ -158,6 +167,68 @@ pub trait WorkerQueueBackend: Send + Sync + fmt::Debug {
 
     /// Reclaims jobs whose worker lease expired.
     async fn reclaim_expired_leases(&self, queue: QueueName) -> Result<u64, WorkerError>;
+
+    /// Extends the lease `worker_id` holds on claimed job `job_id` to `lease`
+    /// from now, as BullMQ renews a running job's lock: `false` once the job
+    /// is no longer its own.
+    async fn renew_lease(
+        &self,
+        job_id: i64,
+        worker_id: &str,
+        lease: Duration,
+    ) -> Result<bool, WorkerError>;
+
+    /// When the next job queued on `queue` falls due, if one is queued.
+    async fn next_due_at(&self, queue: QueueName) -> Result<Option<DateTime<Utc>>, WorkerError>;
+
+    /// Queues the run of scheduled job `job_name` due at `due_at` on `queue`
+    /// once, however many replicas ask: `false` when a run of it due then
+    /// is, or was, queued.
+    async fn enqueue_due_run(
+        &self,
+        queue: QueueName,
+        job_name: &str,
+        due_at: DateTime<Utc>,
+    ) -> Result<bool, WorkerError>;
+
+    /// Takes back the jobs on `queue` whose worker stopped renewing their
+    /// lease (BullMQ's stalled-job check): each goes back to the queue, the
+    /// attempt it stalled in not counted, until it has stalled more than
+    /// `max_stalled_count` times; then it fails.
+    async fn reclaim_stalled(
+        &self,
+        queue: QueueName,
+        max_stalled_count: u32,
+    ) -> Result<Vec<StalledJob>, WorkerError>;
+
+    /// Removes `queue`'s finished jobs beyond what `retention` keeps (the
+    /// queue's `removeOnComplete` and `removeOnFail`): how many went.
+    async fn trim_finished(
+        &self,
+        queue: QueueName,
+        retention: &QueueRetention,
+    ) -> Result<u64, WorkerError>;
+
+    /// The names of the queues jobs are queued on from now on, as they are
+    /// queued; `None` where the backend cannot say.
+    async fn job_wakeups(&self)
+        -> Result<Option<tokio::sync::mpsc::Receiver<String>>, WorkerError>;
+}
+
+/// The idempotency key of scheduled job `job_name`'s run due at `due_at`, as
+/// BullMQ names a repeatable job's run by its due time.
+pub fn due_run_key(job_name: &str, due_at: DateTime<Utc>) -> String {
+    format!("repeat:{job_name}:{}", due_at.timestamp_millis())
+}
+
+/// A scheduled run queued ahead of its due time: a repeatable job's next run
+/// waiting in BullMQ, which Node's backlog leaves out.
+fn waits_for_its_due_time(
+    idempotency_key: Option<&str>,
+    available_at: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> bool {
+    available_at > now && idempotency_key.is_some_and(|key| key.starts_with("repeat:"))
 }
 
 /// PostgreSQL [`WorkerQueueBackend`] built directly on `ou_jobs::PgJobQueue`.
@@ -253,10 +324,14 @@ impl WorkerQueueBackend for PgQueueBackend {
 
     async fn backlog_size(&self, queue: QueueName) -> Result<u64, WorkerError> {
         // Count waiting + delayed ('queued'), strictly excluding active ('running').
+        // A scheduled run waiting for its due time is not backlog, as Node
+        // leaves each repeatable job's next run out of it.
         let row = sqlx::query(
             r#"SELECT COUNT(*) AS "cnt"
                FROM "ou_jobs"
-               WHERE "queue" = $1 AND "status" = 'queued'"#,
+               WHERE "queue" = $1 AND "status" = 'queued'
+                 AND NOT ("available_at" > NOW()
+                          AND COALESCE(starts_with("idempotency_key", 'repeat:'), FALSE))"#,
         )
         .bind(queue.as_str())
         .fetch_one(&self.pool)
@@ -286,6 +361,50 @@ impl WorkerQueueBackend for PgQueueBackend {
             .reclaim_expired_leases(queue.as_str())
             .await
             .map_err(|e| WorkerError::Queue(e.to_string()))
+    }
+
+    async fn renew_lease(
+        &self,
+        job_id: i64,
+        worker_id: &str,
+        lease: Duration,
+    ) -> Result<bool, WorkerError> {
+        pg_queue::renew_lease(&self.pool, job_id, worker_id, lease).await
+    }
+
+    async fn next_due_at(&self, queue: QueueName) -> Result<Option<DateTime<Utc>>, WorkerError> {
+        pg_queue::next_due_at(&self.pool, queue).await
+    }
+
+    async fn enqueue_due_run(
+        &self,
+        queue: QueueName,
+        job_name: &str,
+        due_at: DateTime<Utc>,
+    ) -> Result<bool, WorkerError> {
+        pg_queue::enqueue_due_run(&self.pool, queue, job_name, due_at).await
+    }
+
+    async fn reclaim_stalled(
+        &self,
+        queue: QueueName,
+        max_stalled_count: u32,
+    ) -> Result<Vec<StalledJob>, WorkerError> {
+        pg_queue::reclaim_stalled(&self.pool, queue, max_stalled_count).await
+    }
+
+    async fn trim_finished(
+        &self,
+        queue: QueueName,
+        retention: &QueueRetention,
+    ) -> Result<u64, WorkerError> {
+        pg_queue::trim_finished(&self.pool, queue, retention).await
+    }
+
+    async fn job_wakeups(
+        &self,
+    ) -> Result<Option<tokio::sync::mpsc::Receiver<String>>, WorkerError> {
+        pg_queue::job_wakeups(&self.inner).await.map(Some)
     }
 }
 
@@ -574,10 +693,12 @@ impl WorkerQueueBackend for InMemoryQueueBackend {
                 "simulated backlog query failure".to_string(),
             ));
         }
+        let now = Utc::now();
         let guard = self.jobs.lock();
         let count = guard
             .values()
             .filter(|j| j.queue == queue.as_str() && j.status == InMemoryJobStatus::Queued)
+            .filter(|j| !waits_for_its_due_time(j.idempotency_key.as_deref(), j.available_at, now))
             .count();
         Ok(u64::try_from(count).unwrap_or(0))
     }
@@ -625,6 +746,146 @@ impl WorkerQueueBackend for InMemoryQueueBackend {
             }
         }
         Ok(reclaimed)
+    }
+
+    async fn renew_lease(
+        &self,
+        job_id: i64,
+        worker_id: &str,
+        lease: Duration,
+    ) -> Result<bool, WorkerError> {
+        let mut guard = self.jobs.lock();
+        let held = guard.get_mut(&job_id).filter(|row| {
+            row.status == InMemoryJobStatus::Running && row.locked_by.as_deref() == Some(worker_id)
+        });
+        let lease_ms = i64::try_from(lease.as_millis()).unwrap_or(i64::MAX);
+        Ok(held
+            .map(|row| {
+                row.lease_expires_at = Some(Utc::now() + ChronoDuration::milliseconds(lease_ms))
+            })
+            .is_some())
+    }
+
+    async fn next_due_at(&self, queue: QueueName) -> Result<Option<DateTime<Utc>>, WorkerError> {
+        Ok(self
+            .jobs
+            .lock()
+            .values()
+            .filter(|j| j.queue == queue.as_str() && j.status == InMemoryJobStatus::Queued)
+            .map(|j| j.available_at)
+            .min())
+    }
+
+    async fn enqueue_due_run(
+        &self,
+        queue: QueueName,
+        job_name: &str,
+        due_at: DateTime<Utc>,
+    ) -> Result<bool, WorkerError> {
+        let key = due_run_key(job_name, due_at);
+        let mut guard = self.jobs.lock();
+        let active = |j: &InMemoryJobRow| {
+            j.queue == queue.as_str()
+                && j.idempotency_key.as_deref() == Some(&key)
+                && matches!(
+                    j.status,
+                    InMemoryJobStatus::Queued | InMemoryJobStatus::Running
+                )
+        };
+        if due_at <= Utc::now() || guard.values().any(active) {
+            return Ok(false);
+        }
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        guard.insert(
+            id,
+            InMemoryJobRow {
+                id,
+                queue: queue.as_str().to_string(),
+                payload: due_run_payload(job_name, due_at),
+                status: InMemoryJobStatus::Queued,
+                priority: 0,
+                attempts: 0,
+                max_attempts: queue.policy().retry.max_attempts,
+                idempotency_key: Some(key),
+                available_at: due_at,
+                locked_by: None,
+                lease_expires_at: None,
+                last_error: None,
+            },
+        );
+        Ok(true)
+    }
+
+    async fn reclaim_stalled(
+        &self,
+        queue: QueueName,
+        max_stalled_count: u32,
+    ) -> Result<Vec<StalledJob>, WorkerError> {
+        let now = Utc::now();
+        let mut guard = self.jobs.lock();
+        let mut stalled = BTreeMap::new();
+        let lapsed = guard.values_mut().filter(|row| {
+            row.queue == queue.as_str()
+                && row.status == InMemoryJobStatus::Running
+                && row.lease_expires_at.is_some_and(|at| at < now)
+        });
+        for row in lapsed {
+            let count = stalled_count(&row.payload).saturating_add(1);
+            row.payload["stalledCounter"] = json!(count);
+            row.locked_by = None;
+            row.lease_expires_at = None;
+            let failed = count > i64::from(max_stalled_count);
+            if failed {
+                row.status = InMemoryJobStatus::DeadLetter;
+                row.last_error = Some(STALLED_TOO_OFTEN.to_string());
+                self.dead_letters.lock().push(row.clone());
+            } else {
+                row.status = InMemoryJobStatus::Queued;
+                row.attempts = row.attempts.saturating_sub(1).max(0);
+                row.available_at = now;
+            }
+            let job = StalledJob {
+                id: row.id,
+                job_name: job_name_of(&row.payload),
+                failed,
+            };
+            stalled.insert(row.id, job);
+        }
+        Ok(stalled.into_values().collect())
+    }
+
+    async fn trim_finished(
+        &self,
+        queue: QueueName,
+        retention: &QueueRetention,
+    ) -> Result<u64, WorkerError> {
+        let mut guard = self.jobs.lock();
+        let mut doomed = Vec::new();
+        for (status, keep) in [
+            (InMemoryJobStatus::Completed, retention.keep_completed_count),
+            (InMemoryJobStatus::DeadLetter, retention.keep_failed_count),
+        ] {
+            let mut ids: Vec<i64> = guard
+                .values()
+                .filter(|j| j.queue == queue.as_str() && j.status == status)
+                .map(|j| j.id)
+                .collect();
+            ids.sort_unstable_by(|a, b| b.cmp(a));
+            doomed.extend(
+                ids.into_iter()
+                    .skip(usize::try_from(keep).unwrap_or(usize::MAX)),
+            );
+        }
+        for id in &doomed {
+            guard.remove(id);
+        }
+        Ok(u64::try_from(doomed.len()).unwrap_or(u64::MAX))
+    }
+
+    async fn job_wakeups(
+        &self,
+    ) -> Result<Option<tokio::sync::mpsc::Receiver<String>>, WorkerError> {
+        Ok(None)
     }
 }
 
@@ -873,11 +1134,35 @@ pub enum JobProcessOutcome {
     },
 }
 
+/// Queues, of the owner jobs a dispatch picks, those that run here.
+#[derive(Debug)]
+struct OwnerJobsThatRunHere {
+    queue: QueueBackendOwnerEnqueuer,
+    runs_here: BTreeSet<&'static str>,
+}
+
+#[async_trait]
+impl OwnerJobEnqueuer for OwnerJobsThatRunHere {
+    async fn enqueue_batch(&self, jobs: &[EnqueueJob]) -> Result<usize, OwnerDispatchError> {
+        let runs_here: Vec<EnqueueJob> = jobs
+            .iter()
+            .filter(|job| {
+                job.payload
+                    .get("jobName")
+                    .and_then(Value::as_str)
+                    .is_some_and(|name| self.runs_here.contains(name))
+            })
+            .cloned()
+            .collect();
+        self.queue.enqueue_batch(&runs_here).await
+    }
+}
+
 /// Adapter that executes `OwnerNotifications:Dispatch` directly through [`OwnerNotificationDispatcher`].
 #[derive(Debug)]
 struct OwnerDispatchJobExecutor {
     dispatcher: Arc<OwnerNotificationDispatcher>,
-    enqueuer: Arc<QueueBackendOwnerEnqueuer>,
+    enqueuer: OwnerJobsThatRunHere,
 }
 
 #[async_trait]
@@ -889,7 +1174,7 @@ impl DomainJobExecutor for OwnerDispatchJobExecutor {
     ) -> Result<JobExecutionResult, HandlerError> {
         let outcome = self
             .dispatcher
-            .dispatch(Utc::now(), self.enqueuer.as_ref())
+            .dispatch(Utc::now(), &self.enqueuer)
             .await
             .map_err(|e| HandlerError::Failed(e.to_string()))?;
         Ok(JobExecutionResult {
@@ -918,6 +1203,8 @@ pub struct WorkerRuntime {
     basic_cron: Arc<BasicCronRegistry>,
     boot: Arc<BootCoordinator>,
     clickhouse_backpressure: Arc<AtomicBool>,
+    unported: Mutex<Vec<UnportedJob>>,
+    also_worked: Mutex<Vec<QueueName>>,
 }
 
 impl fmt::Debug for WorkerRuntime {
@@ -955,6 +1242,8 @@ impl WorkerRuntime {
             basic_cron: Arc::new(BasicCronRegistry::new()),
             boot: Arc::new(BootCoordinator::new()),
             clickhouse_backpressure: Arc::new(AtomicBool::new(false)),
+            unported: Mutex::new(Vec::new()),
+            also_worked: Mutex::new(Vec::new()),
         }
     }
 
@@ -1034,17 +1323,25 @@ impl WorkerRuntime {
     ) -> Result<CatalogInitReport, WorkerError> {
         self.config.worker_queues.log_startup();
 
-        // Wire OwnerNotifications:Dispatch to the real single-SQL dispatcher by default.
-        let owner_enqueuer = Arc::new(QueueBackendOwnerEnqueuer::new(Arc::clone(
-            &self.queue_backend,
-        )));
-        executors.register_job(
-            OWNER_NOTIFICATIONS_DISPATCH_JOB_NAME,
-            Arc::new(OwnerDispatchJobExecutor {
-                dispatcher: Arc::clone(&self.owner_dispatcher),
-                enqueuer: owner_enqueuer,
-            }),
-        );
+        // OwnerNotifications:Dispatch runs on the single-SQL dispatcher while
+        // an owner job runs here, and queues only those that do.
+        let owner_jobs: BTreeSet<&'static str> = all_jobs(self.config.ee_enabled)
+            .into_iter()
+            .filter(|spec| spec.kind == JobKind::OwnerDispatched && executors.runs(spec))
+            .map(|spec| spec.name)
+            .collect();
+        if !owner_jobs.is_empty() {
+            executors.register_job(
+                OWNER_NOTIFICATIONS_DISPATCH_JOB_NAME,
+                Arc::new(OwnerDispatchJobExecutor {
+                    dispatcher: Arc::clone(&self.owner_dispatcher),
+                    enqueuer: OwnerJobsThatRunHere {
+                        queue: QueueBackendOwnerEnqueuer::new(Arc::clone(&self.queue_backend)),
+                        runs_here: owner_jobs,
+                    },
+                }),
+            );
+        }
 
         let catalog = register_catalog(
             &self.dictionary,
@@ -1055,6 +1352,10 @@ impl WorkerRuntime {
             &self.config.worker_queues,
             self.config.cron_stagger_enabled,
         );
+        *self.unported.lock() = catalog.unported.clone();
+        if !catalog.unported.is_empty() {
+            tracing::warn!("{}", catalog::unported_words(&catalog.unported));
+        }
 
         // Claim active schedules on schedule-claimed queues for rolling-upgrade safety.
         let claim_ttl = Duration::from_millis(SCHEDULE_CLAIM_TTL_MS);
@@ -1213,22 +1514,42 @@ impl WorkerRuntime {
         &self,
         queue: QueueName,
     ) -> Result<Option<JobProcessOutcome>, WorkerError> {
+        let Some(claimed) = self.claim_job(queue, queue.policy().lock_duration).await? else {
+            return Ok(None);
+        };
+        self.process_claimed_job(queue, claimed).await.map(Some)
+    }
+
+    /// Claims the next job ready on `queue` for this worker, leased for
+    /// `lease`: `None` when none is ready, or this process takes none of the
+    /// queue's jobs (`DISABLE_QUEUE_WORKERS`, `WORKER_QUEUES`). Refuses
+    /// before the boot gate opens.
+    pub async fn claim_job(
+        &self,
+        queue: QueueName,
+        lease: Duration,
+    ) -> Result<Option<ClaimedJob>, WorkerError> {
         if !self.boot.is_gate_open() {
             return Err(WorkerError::BootGateClosed);
         }
         if self.config.disable_queue_workers || !self.config.worker_queues.is_worked_here(queue) {
             return Ok(None);
         }
+        self.queue_backend
+            .claim_next(queue, &self.config.worker_id, lease)
+            .await
+    }
 
+    /// Runs a job [`Self::claim_job`] claimed on `queue`, then acks it, fails
+    /// it (to retry or dead-letter, as its queue retries) or hands it back,
+    /// as [`Self::process_next_job`] does.
+    pub async fn process_claimed_job(
+        &self,
+        queue: QueueName,
+        claimed: ClaimedJob,
+    ) -> Result<JobProcessOutcome, WorkerError> {
         let policy = queue.policy();
-        let Some(claimed) = self
-            .queue_backend
-            .claim_next(queue, &self.config.worker_id, policy.lock_duration)
-            .await?
-        else {
-            return Ok(None);
-        };
-
+        let (base_backoff, max_backoff) = retry_backoff(&policy);
         let job_name = claimed
             .payload
             .get("jobName")
@@ -1248,12 +1569,21 @@ impl WorkerRuntime {
             .map(|dt| dt.with_timezone(&Utc))
             .unwrap_or_else(Utc::now);
 
-        // 1. Unknown job name -> apply rolling-upgrade UnknownWorkerJob policy.
+        // 1. Unknown job name -> apply rolling-upgrade UnknownWorkerJob policy,
+        // but a run a server of another release schedules (or may) goes back
+        // to the queue for it, as a job queued once does, where Node skips it.
         let Some(handler) = self.dictionary.get_handler(&job_name) else {
+            let handed_back = is_scheduled_run
+                && !matches!(
+                    self.process_registry
+                        .get_schedule_claim(queue, &job_name)
+                        .await,
+                    Ok(None)
+                );
             let action = handle_unknown_worker_job(
                 queue,
                 &job_name,
-                is_scheduled_run,
+                is_scheduled_run && !handed_back,
                 due_at,
                 Utc::now(),
                 &self.config.app_version,
@@ -1277,12 +1607,14 @@ impl WorkerRuntime {
                         .await?;
                 }
                 UnknownJobAction::FailedUnrecoverable { reason } => {
+                    let reason = self.no_executor_words(&job_name, reason);
+                    say_job_failed(queue, &job_name, claimed.id, &reason);
                     let _ = self
                         .queue_backend
                         .nack(
                             claimed.id,
                             &self.config.worker_id,
-                            reason,
+                            &reason,
                             Duration::ZERO,
                             Duration::ZERO,
                         )
@@ -1290,11 +1622,11 @@ impl WorkerRuntime {
                 }
             }
 
-            return Ok(Some(JobProcessOutcome::Unknown {
+            return Ok(JobProcessOutcome::Unknown {
                 job_id: claimed.id,
                 job_name,
                 action,
-            }));
+            });
         };
 
         let timeout = Duration::from_millis(self.dictionary.timeout_ms(&job_name));
@@ -1339,32 +1671,34 @@ impl WorkerRuntime {
                         .queue_backend
                         .ack(claimed.id, &self.config.worker_id)
                         .await?;
-                    Ok(Some(JobProcessOutcome::Scheduled {
+                    Ok(JobProcessOutcome::Scheduled {
                         job_id: claimed.id,
                         job_name,
                         outcome: done.outcome,
                         nack: None,
                         legacy_schedules_retired,
-                    }))
+                    })
                 }
                 Err(failure) => {
+                    let error = failure.error.to_string();
+                    say_job_failed(queue, &job_name, claimed.id, &error);
                     let nack = self
                         .queue_backend
                         .nack(
                             claimed.id,
                             &self.config.worker_id,
-                            &failure.error.to_string(),
-                            policy.retry.base_backoff,
-                            policy.retry.max_backoff,
+                            &error,
+                            base_backoff,
+                            max_backoff,
                         )
                         .await?;
-                    Ok(Some(JobProcessOutcome::Scheduled {
+                    Ok(JobProcessOutcome::Scheduled {
                         job_id: claimed.id,
                         job_name,
                         outcome: failure.outcome,
                         nack: Some(nack),
                         legacy_schedules_retired,
-                    }))
+                    })
                 }
             };
         }
@@ -1396,31 +1730,54 @@ impl WorkerRuntime {
                     .queue_backend
                     .ack(claimed.id, &self.config.worker_id)
                     .await?;
-                Ok(Some(JobProcessOutcome::OneOff {
+                Ok(JobProcessOutcome::OneOff {
                     job_id: claimed.id,
                     job_name,
                     succeeded: true,
                     nack: None,
-                }))
+                })
             }
             Err(err) => {
+                let error = err.to_string();
+                say_job_failed(queue, &job_name, claimed.id, &error);
                 let nack = self
                     .queue_backend
                     .nack(
                         claimed.id,
                         &self.config.worker_id,
-                        &err.to_string(),
-                        policy.retry.base_backoff,
-                        policy.retry.max_backoff,
+                        &error,
+                        base_backoff,
+                        max_backoff,
                     )
                     .await?;
-                Ok(Some(JobProcessOutcome::OneOff {
+                Ok(JobProcessOutcome::OneOff {
                     job_id: claimed.id,
                     job_name,
                     succeeded: false,
                     nack: Some(nack),
-                }))
+                })
             }
+        }
+    }
+
+    /// The jobs of the catalog this server has no executor for, as
+    /// [`Self::init_catalog`] found them: never scheduled, never taken.
+    pub fn unported_jobs(&self) -> Vec<UnportedJob> {
+        self.unported.lock().clone()
+    }
+
+    /// What a job no worker ran fails with: for a catalog job this server
+    /// has no executor for, that first, then `reason`.
+    fn no_executor_words(&self, job_name: &str, reason: &str) -> String {
+        let unported = self
+            .unported
+            .lock()
+            .iter()
+            .any(|job| job.job_name == job_name);
+        if unported {
+            format!("no Rust executor for {job_name}. {reason}")
+        } else {
+            reason.to_string()
         }
     }
 
@@ -1445,11 +1802,33 @@ impl WorkerRuntime {
     }
 
     /// Creates an [`InMemoryDomainExecutor`] wrapped in a [`DomainExecutorRegistry`] for convenience.
+    /// Every job runs it: for tests. A server registers its executors on
+    /// [`DomainExecutorRegistry::ported_only`].
     pub fn default_in_memory_executors() -> (Arc<InMemoryDomainExecutor>, DomainExecutorRegistry) {
         let exec = Arc::new(InMemoryDomainExecutor::new());
         let reg = DomainExecutorRegistry::new(Arc::clone(&exec) as Arc<dyn DomainJobExecutor>);
         (exec, reg)
     }
+}
+
+/// The backoff between a failed job's tries: its queue's, or where the queue
+/// retries nothing, Node's `addJob` default for a job queued with tries of its
+/// own (exponential from 5 seconds, with no ceiling).
+fn retry_backoff(policy: &QueuePolicy) -> (Duration, Duration) {
+    if policy.retry.max_attempts > 1 {
+        (policy.retry.base_backoff, policy.retry.max_backoff)
+    } else {
+        (Duration::from_secs(5), Duration::MAX)
+    }
+}
+
+/// Says a job failed, as Node's queue worker does when BullMQ fails one.
+fn say_job_failed(queue: QueueName, job_name: &str, job_id: i64, error: &str) {
+    tracing::error!(
+        "Queue job failed: {}/{job_name} (job {job_id})",
+        queue.as_str()
+    );
+    tracing::error!("{error}");
 }
 
 // ============================================================================
