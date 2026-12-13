@@ -3,17 +3,22 @@
 //! and the guards Node puts in front of the dashboard and form sign-ins
 //! (#13899).
 
-use crate::common::{App, TestResult, SECRET};
+use crate::common::{App, TestResult, HOST, SECRET};
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use chrono::{DateTime, Duration, Utc};
 use ou_auth::account_links::hash_link_token;
 use ou_auth::account_mail::{AccountMail, AccountMailKind};
 use ou_auth::crypto_tokens::PasswordHash;
+use ou_auth::message_limits::{MessageLimitConfig, MessageLimits};
 use ou_auth::router::{
     IdentityStore, PrivateResourceConfig, PrivateResourceKind, PrivateUserRecord,
 };
+use ou_auth::{AuthConfig, HttpProtocol};
+use ou_config::EnvSource;
+use ou_security::{ClientIpResolver, InMemoryRateLimitStore};
 use serde_json::{json, Value};
+use std::sync::Arc;
 
 const ADA: &str = "ada@example.com";
 const STATUS_PAGE: &str = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
@@ -203,7 +208,13 @@ async fn a_reset_link_is_emailed_and_kept_only_as_its_hash() -> TestResult {
 }
 
 async fn a_reset_link_works_once_while_it_is_live_and_for_its_own_page() -> TestResult {
-    let app = App::new()?;
+    // Node lets one address be sent five resets an hour, for all dashboards
+    // and forms together; this asks for seven.
+    let setting = "PUBLIC_MESSAGE_RATE_LIMIT_PRIVATE_USER_PASSWORD_RESETS_PER_CONTACT";
+    let limits = MessageLimitConfig::from_env(&EnvSource::from_pairs([(setting, "7")]));
+    let counts = Arc::new(InMemoryRateLimitStore::new());
+    let limits = MessageLimits::new(counts, limits, ClientIpResolver::new(0));
+    let app = App::with_message_limits(AuthConfig::new(HOST, HttpProtocol::Https, SECRET), limits)?;
     let invalid =
         "This password reset link has already been used or is not valid. Ask for a new link.";
     let expired =

@@ -8,6 +8,7 @@ use async_trait::async_trait;
 use fred::prelude::*;
 use fred::types::config::TlsConnector;
 use moka::future::Cache;
+use moka::ops::compute::{CompResult, Op};
 use ou_config::{ConfigError, ConfigWarning, EnvSource};
 use parking_lot::Mutex;
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
@@ -223,6 +224,29 @@ pub trait DistributedLock: Send + Sync {
     async fn release(&self, lease: &LockLease) -> Result<bool, CacheError>;
 }
 
+/// Changes to one key that each happen in one step on the backend, so that no
+/// other replica - of this server, or a Node server sharing the Valkey - acts
+/// between what they read and what they write, as Node's single commands and
+/// Lua scripts do.
+#[async_trait]
+pub trait AtomicCacheBackend: Send + Sync {
+    /// Stores `value` under `key` with a TTL unless `key` holds a value
+    /// (`SET NX PX`): whether it stored it.
+    async fn set_if_absent(
+        &self,
+        key: &str,
+        value: String,
+        ttl: Duration,
+    ) -> Result<bool, CacheError>;
+    /// Fetches `key` and deletes it in the same step (Node's `GET`+`DEL`
+    /// script): of replicas taking one key at once, one gets its value and
+    /// every other `None`.
+    async fn take(&self, key: &str) -> Result<Option<String>, CacheError>;
+    /// Deletes `key` if it holds exactly `expected`
+    /// (`GlobalCache.deleteKeyIfValue`): whether it did.
+    async fn delete_if_value(&self, key: &str, expected: &str) -> Result<bool, CacheError>;
+}
+
 /// Asynchronous publish/subscribe messaging interface.
 #[async_trait]
 pub trait PubSubBackend: Send + Sync {
@@ -319,6 +343,65 @@ impl CacheBackend for LocalCacheBackend {
     }
 }
 
+/// Each runs under moka's lock on its key, so the ones on one key run one at a
+/// time.
+#[async_trait]
+impl AtomicCacheBackend for LocalCacheBackend {
+    async fn set_if_absent(
+        &self,
+        key: &str,
+        value: String,
+        ttl: Duration,
+    ) -> Result<bool, CacheError> {
+        let now = Instant::now();
+        let stored = self
+            .cache
+            .entry_by_ref(key)
+            .and_compute_with(|held| {
+                let is_held = held.is_some_and(|held| now < held.value().expires_at);
+                let entry = TimedEntry {
+                    value,
+                    expires_at: now + ttl,
+                };
+                std::future::ready(if is_held { Op::Nop } else { Op::Put(entry) })
+            })
+            .await;
+        Ok(matches!(
+            stored,
+            CompResult::Inserted(_) | CompResult::ReplacedWith(_)
+        ))
+    }
+
+    async fn take(&self, key: &str) -> Result<Option<String>, CacheError> {
+        let taken = self
+            .cache
+            .entry_by_ref(key)
+            .and_compute_with(|_| std::future::ready(Op::Remove))
+            .await;
+        let CompResult::Removed(taken) = taken else {
+            return Ok(None);
+        };
+        let taken = taken.into_value();
+        Ok((Instant::now() < taken.expires_at).then_some(taken.value))
+    }
+
+    async fn delete_if_value(&self, key: &str, expected: &str) -> Result<bool, CacheError> {
+        let now = Instant::now();
+        let deleted = self
+            .cache
+            .entry_by_ref(key)
+            .and_compute_with(|held| {
+                let is_held = held.is_some_and(|held| {
+                    let held = held.value();
+                    now < held.expires_at && held.value == expected
+                });
+                std::future::ready(if is_held { Op::Remove } else { Op::Nop })
+            })
+            .await;
+        Ok(matches!(deleted, CompResult::Removed(_)))
+    }
+}
+
 #[async_trait]
 impl DistributedLock for LocalCacheBackend {
     async fn acquire(&self, key: &str, ttl: Duration) -> Result<Option<LockLease>, CacheError> {
@@ -398,6 +481,11 @@ impl PubSubBackend for LocalCacheBackend {
 
 const RELEASE_LOCK_LUA: &str =
     "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end";
+
+/// Node's take of a single-use value (`GlobalCache.getAndDeleteString`): `GET`
+/// then `DEL` in one script, which works on servers older than `GETDEL` too.
+const TAKE_LUA: &str =
+    "local value = redis.call('GET', KEYS[1]); if value then redis.call('DEL', KEYS[1]); end; return value";
 
 /// Multi-replica Valkey/Redis implementation using `fred`.
 #[derive(Clone)]
@@ -577,6 +665,42 @@ impl CacheBackend for ValkeyCacheBackend {
     async fn delete(&self, key: &str) -> Result<(), CacheError> {
         let _: i64 = self.client.del(key).await?;
         Ok(())
+    }
+}
+
+#[async_trait]
+impl AtomicCacheBackend for ValkeyCacheBackend {
+    async fn set_if_absent(
+        &self,
+        key: &str,
+        value: String,
+        ttl: Duration,
+    ) -> Result<bool, CacheError> {
+        let px = i64::try_from(ttl.as_millis().max(1)).unwrap_or(i64::MAX);
+        let stored: Option<String> = self
+            .client
+            .set(
+                key,
+                value,
+                Some(Expiration::PX(px)),
+                Some(SetOptions::NX),
+                false,
+            )
+            .await?;
+        Ok(stored.is_some())
+    }
+
+    async fn take(&self, key: &str) -> Result<Option<String>, CacheError> {
+        let no_args: Vec<&str> = Vec::new();
+        Ok(self.client.eval(TAKE_LUA, vec![key], no_args).await?)
+    }
+
+    async fn delete_if_value(&self, key: &str, expected: &str) -> Result<bool, CacheError> {
+        let deleted: i64 = self
+            .client
+            .eval(RELEASE_LOCK_LUA, vec![key], vec![expected])
+            .await?;
+        Ok(deleted == 1)
     }
 }
 

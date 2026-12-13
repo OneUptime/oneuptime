@@ -9,8 +9,8 @@
 
 use fred::prelude::{Builder, ClientLike, Config, PubsubInterface};
 use ou_cache::{
-    CacheBackend, CacheError, DistributedLock, LockLease, PubSubBackend, ValkeyCacheBackend,
-    ValkeyTls,
+    AtomicCacheBackend, CacheBackend, CacheError, DistributedLock, LockLease, PubSubBackend,
+    ValkeyCacheBackend, ValkeyTls,
 };
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
@@ -123,6 +123,90 @@ async fn cached_value_is_gone_once_its_ttl_passes() -> TestResult {
     tokio::time::sleep(Duration::from_millis(150)).await;
     assert_eq!(scratch.valkey.get(&short).await?, None);
     assert_eq!(scratch.valkey.get(&instant).await?, None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_value_is_set_only_where_none_is_held() -> TestResult {
+    let Some(scratch) = Scratch::connect("a_value_is_set_only_where_none_is_held").await? else {
+        return Ok(());
+    };
+    let key = scratch.name("nx");
+    let valkey = &scratch.valkey;
+    assert!(
+        valkey
+            .set_if_absent(&key, "first".to_string(), KEY_TTL)
+            .await?
+    );
+    assert!(
+        !valkey
+            .set_if_absent(&key, "second".to_string(), KEY_TTL)
+            .await?
+    );
+    assert_eq!(valkey.get(&key).await?.as_deref(), Some("first"));
+    let short = scratch.name("short");
+    valkey
+        .set(&short, "old".to_string(), Duration::from_millis(50))
+        .await?;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(
+        valkey
+            .set_if_absent(&short, "new".to_string(), KEY_TTL)
+            .await?
+    );
+    assert_eq!(valkey.get(&short).await?.as_deref(), Some("new"));
+    valkey.delete(&key).await?;
+    valkey.delete(&short).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_take_hands_a_value_over_once() -> TestResult {
+    let Some(scratch) = Scratch::connect("a_take_hands_a_value_over_once").await? else {
+        return Ok(());
+    };
+    let key = scratch.name("one-use");
+    let valkey = &scratch.valkey;
+    valkey.set(&key, "v".to_string(), KEY_TTL).await?;
+    assert_eq!(valkey.take(&key).await?.as_deref(), Some("v"));
+    assert_eq!(valkey.take(&key).await?, None);
+    assert_eq!(valkey.get(&key).await?, None);
+    Ok(())
+}
+
+/// Of takes at once from two connections - two replicas - one gets the value.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn of_takes_at_once_one_gets_the_value() -> TestResult {
+    let Some(scratch) = Scratch::connect("of_takes_at_once_one_gets_the_value").await? else {
+        return Ok(());
+    };
+    let other = ValkeyCacheBackend::connect(&scratch.url).await?;
+    for round in 0..50 {
+        let key = scratch.name(&format!("race-{round}"));
+        scratch.valkey.set(&key, "v".to_string(), KEY_TTL).await?;
+        let (one, two) = timeout(Duration::from_secs(10), async {
+            tokio::join!(scratch.valkey.take(&key), other.take(&key))
+        })
+        .await?;
+        let taken = usize::from(one?.is_some()) + usize::from(two?.is_some());
+        assert_eq!(taken, 1, "round {round}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_value_is_deleted_only_by_a_caller_naming_it() -> TestResult {
+    let Some(scratch) = Scratch::connect("a_value_is_deleted_only_by_a_caller_naming_it").await?
+    else {
+        return Ok(());
+    };
+    let key = scratch.name("fence");
+    let valkey = &scratch.valkey;
+    valkey.set(&key, "ours".to_string(), KEY_TTL).await?;
+    assert!(!valkey.delete_if_value(&key, "theirs").await?);
+    assert_eq!(valkey.get(&key).await?.as_deref(), Some("ours"));
+    assert!(valkey.delete_if_value(&key, "ours").await?);
+    assert!(!valkey.delete_if_value(&key, "ours").await?);
     Ok(())
 }
 

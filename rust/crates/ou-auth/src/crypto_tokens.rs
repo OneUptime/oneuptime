@@ -498,9 +498,11 @@ pub struct ProjectSsoConfirmationClaims {
 pub struct DecodedJwt {
     /// Verified JSON claims object.
     pub claims: Map<String, Value>,
-    /// Issued-at timestamp in milliseconds (`iat * 1000`), if present.
+    /// When it was issued: Node's `issuedAtMs` (`iat * 1000`, fraction and
+    /// all) rounded up to a whole ms, if its `iat` is a number.
     pub issued_at_ms: Option<i64>,
-    /// Expiry timestamp in milliseconds (`exp * 1000`), if present.
+    /// When it expires: Node's `getExpiresAtMs` (`exp * 1000`) rounded up to
+    /// a whole ms, if its `exp` is a number.
     pub expires_at_ms: Option<i64>,
 }
 
@@ -741,14 +743,8 @@ impl JsonWebToken {
         if !Self::is_for(&claims, expected_purpose) {
             return Err(AuthError::BadData(INVALID_TOKEN_MESSAGE.to_string()));
         }
-        let issued_at_ms = claims
-            .get("iat")
-            .and_then(Value::as_i64)
-            .map(|s| s.saturating_mul(1000));
-        let expires_at_ms = claims
-            .get("exp")
-            .and_then(Value::as_i64)
-            .map(|s| s.saturating_mul(1000));
+        let issued_at_ms = time_claim(&claims, "iat").map(whole_ms);
+        let expires_at_ms = time_claim(&claims, "exp").map(whole_ms);
         Ok(DecodedJwt {
             claims,
             issued_at_ms,
@@ -932,12 +928,28 @@ fn is_uuid_claim(val: Option<&Value>) -> bool {
     })
 }
 
+/// A time claim that is a number, as JavaScript reads one (`typeof ===
+/// "number"`): any JSON number, fraction and all. Every number serde_json
+/// reads is finite: a payload holding one too large for a double, such as
+/// `1e400`, does not verify here, where Node would read it as `Infinity`,
+/// and so as no time at all.
+fn time_claim(claims: &Map<String, Value>, name: &str) -> Option<f64> {
+    claims.get(name).and_then(Value::as_f64)
+}
+
+/// A time claim's seconds as whole ms: Node keeps `seconds * 1000` as it is,
+/// fraction and all, and this rounds it up, so a whole ms compared with it
+/// (`<=`, `>`) is answered as Node answers it. One past an i64's ms (some
+/// 292 million years) is held to the last.
+fn whole_ms(seconds: f64) -> i64 {
+    (seconds * 1000.0).ceil() as i64
+}
+
+/// `JSONWebToken.livesAtMost`: whether a token was signed to last
+/// `max_seconds` or less - its `exp` less its `iat`, both numbers.
 fn lives_at_most(claims: &Map<String, Value>, max_seconds: i64) -> bool {
-    match (
-        claims.get("iat").and_then(Value::as_i64),
-        claims.get("exp").and_then(Value::as_i64),
-    ) {
-        (Some(iat), Some(exp)) => exp >= iat && (exp - iat) <= max_seconds,
+    match (time_claim(claims, "iat"), time_claim(claims, "exp")) {
+        (Some(iat), Some(exp)) => exp - iat <= max_seconds as f64,
         _ => false,
     }
 }

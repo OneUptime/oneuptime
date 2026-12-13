@@ -14,6 +14,7 @@ use http::HeaderMap;
 use http_body_util::BodyExt;
 use ou_auth::account_mail::{AccountMail, InMemoryAccountMailer};
 use ou_auth::crypto_tokens::PasswordHash;
+use ou_auth::message_limits::MessageLimits;
 use ou_auth::oidc::{OidcHttpFetcher, OidcHttpResponse};
 use ou_auth::passkeys::{ChallengeStore, InMemoryChallengeStore};
 use ou_auth::router::{
@@ -96,15 +97,34 @@ impl App {
         Self::with_parts(config, Arc::new(InMemoryChallengeStore::new()), fetcher)
     }
 
+    /// A server whose emails to the addresses callers name `limits` counts.
+    pub fn with_message_limits(
+        config: AuthConfig,
+        limits: MessageLimits,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        let challenges = Arc::new(InMemoryChallengeStore::new());
+        Self::with_limits(config, challenges, Arc::new(NoFetcher), limits)
+    }
+
     fn with_parts(
         config: AuthConfig,
         challenges: Arc<dyn ChallengeStore>,
         fetcher: Arc<dyn OidcHttpFetcher>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
+        Self::with_limits(config, challenges, fetcher, MessageLimits::default())
+    }
+
+    fn with_limits(
+        config: AuthConfig,
+        challenges: Arc<dyn ChallengeStore>,
+        fetcher: Arc<dyn OidcHttpFetcher>,
+        limits: MessageLimits,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         let store = ou_auth::testing::store(&config);
         let mailer = Arc::new(InMemoryAccountMailer::new());
         let state = IdentityAppState::new(config, store.clone(), challenges, fetcher)?
-            .with_mailer(mailer.clone());
+            .with_mailer(mailer.clone())
+            .with_message_limits(limits);
         let state = Arc::new(state);
         Ok(Self {
             router: build_identity_router(state.clone()),

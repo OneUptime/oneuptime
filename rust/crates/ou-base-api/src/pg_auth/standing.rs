@@ -83,6 +83,7 @@ fn lengths_unread(error: AuthError) -> DbError {
         AuthError::TooManyRequests(message) => DbError::TooManyRequests(message),
         AuthError::Internal(message) => DbError::Database(message),
         AuthError::ServiceUnavailable(message) => DbError::ServiceUnavailable(message),
+        AuthError::Thrown { error, .. } => lengths_unread(*error),
     }
 }
 

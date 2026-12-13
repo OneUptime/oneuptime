@@ -10,7 +10,7 @@ use aws_lc_rs::signature::{
 };
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
-use ou_cache::{CacheBackend, DistributedLock};
+use ou_cache::{AtomicCacheBackend, CacheBackend};
 use parking_lot::Mutex;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
@@ -163,6 +163,9 @@ pub trait ChallengeStore: Send + Sync + std::fmt::Debug {
     /// Returns `Ok(true)` if inserted, `Ok(false)` if already present.
     async fn set_nx(&self, key: &str, value: String, ttl: Duration) -> Result<bool, AuthError>;
 
+    /// Reads `key` and leaves it in place (`GET`). Returns `None` if missing/expired.
+    async fn get(&self, key: &str) -> Result<Option<String>, AuthError>;
+
     /// Atomically reads and deletes `key` (`GET` + `DEL`). Returns `None` if missing/expired.
     async fn take(&self, key: &str) -> Result<Option<String>, AuthError>;
 
@@ -173,6 +176,10 @@ pub trait ChallengeStore: Send + Sync + std::fmt::Debug {
         key: &str,
         expected: &[(&str, &str)],
     ) -> Result<Option<String>, AuthError>;
+
+    /// Atomically deletes `key` ONLY if its value is exactly `expected`
+    /// (`GlobalCache.deleteKeyIfValue`). Returns whether it was deleted.
+    async fn take_if_equals(&self, key: &str, expected: &str) -> Result<bool, AuthError>;
 }
 
 #[derive(Debug, Clone)]
@@ -226,6 +233,14 @@ impl ChallengeStore for InMemoryChallengeStore {
         Ok(true)
     }
 
+    async fn get(&self, key: &str) -> Result<Option<String>, AuthError> {
+        let guard = self.entries.lock();
+        let live = guard
+            .get(key)
+            .filter(|entry| Instant::now() < entry.expires_at);
+        Ok(live.map(|entry| entry.value.clone()))
+    }
+
     async fn take(&self, key: &str) -> Result<Option<String>, AuthError> {
         let mut guard = self.entries.lock();
         let Some(entry) = guard.remove(key) else {
@@ -256,9 +271,25 @@ impl ChallengeStore for InMemoryChallengeStore {
         }
         Ok(guard.remove(key).map(|e| e.value))
     }
+
+    async fn take_if_equals(&self, key: &str, expected: &str) -> Result<bool, AuthError> {
+        let mut guard = self.entries.lock();
+        let is_held = guard
+            .get(key)
+            .is_some_and(|entry| Instant::now() < entry.expires_at && entry.value == expected);
+        if is_held {
+            guard.remove(key);
+        }
+        Ok(is_held)
+    }
 }
 
 /// `ou-cache` backed `ChallengeStore` supporting both `LocalCacheBackend` and `ValkeyCacheBackend`.
+///
+/// Each read that decides a write is one step on the backend (Node's `SET NX`,
+/// `GET`+`DEL` script and `deleteKeyIfValue`), so that while Node's servers and
+/// this one share a Valkey - during a rolling update - two of them answering one
+/// challenge at once cannot both take it.
 #[derive(Clone)]
 pub struct CacheChallengeStore<C> {
     backend: Arc<C>,
@@ -273,7 +304,7 @@ impl<C: std::fmt::Debug> std::fmt::Debug for CacheChallengeStore<C> {
 }
 
 impl<C> CacheChallengeStore<C> {
-    /// Wraps an `ou-cache` backend implementing `CacheBackend + DistributedLock`.
+    /// Wraps an `ou-cache` backend implementing `CacheBackend + AtomicCacheBackend`.
     pub fn new(backend: Arc<C>) -> Self {
         Self { backend }
     }
@@ -282,81 +313,45 @@ impl<C> CacheChallengeStore<C> {
 #[async_trait]
 impl<C> ChallengeStore for CacheChallengeStore<C>
 where
-    C: CacheBackend + DistributedLock + std::fmt::Debug + Send + Sync + 'static,
+    C: CacheBackend + AtomicCacheBackend + std::fmt::Debug + Send + Sync + 'static,
 {
     async fn set(&self, key: &str, value: String, ttl: Duration) -> Result<(), AuthError> {
         self.backend.set(key, value, ttl).await?;
         Ok(())
     }
 
+    async fn get(&self, key: &str) -> Result<Option<String>, AuthError> {
+        Ok(self.backend.get(key).await?)
+    }
+
     async fn set_nx(&self, key: &str, value: String, ttl: Duration) -> Result<bool, AuthError> {
-        let lock_key = format!("lock:ou-auth:{key}");
-        let lease = self
-            .backend
-            .acquire(&lock_key, Duration::from_secs(5))
-            .await?
-            .ok_or_else(|| {
-                AuthError::ServiceUnavailable("Challenge store lock contention.".to_string())
-            })?;
-        let res = async {
-            if self.backend.get(key).await?.is_some() {
-                return Ok(false);
-            }
-            self.backend.set(key, value, ttl).await?;
-            Ok(true)
-        }
-        .await;
-        let _ = self.backend.release(&lease).await;
-        res
+        Ok(self.backend.set_if_absent(key, value, ttl).await?)
     }
 
     async fn take(&self, key: &str) -> Result<Option<String>, AuthError> {
-        let lock_key = format!("lock:ou-auth:{key}");
-        let lease = self
-            .backend
-            .acquire(&lock_key, Duration::from_secs(5))
-            .await?
-            .ok_or_else(|| {
-                AuthError::ServiceUnavailable("Challenge store lock contention.".to_string())
-            })?;
-        let res = async {
-            let val = self.backend.get(key).await?;
-            if val.is_some() {
-                self.backend.delete(key).await?;
-            }
-            Ok(val)
-        }
-        .await;
-        let _ = self.backend.release(&lease).await;
-        res
+        Ok(self.backend.take(key).await?)
     }
 
+    /// Read, then taken only if it still holds what was read - one step on
+    /// the backend - so a take that came between, by any server, leaves this
+    /// one nothing; on a mismatch it is left as it is.
     async fn take_if_json_matches(
         &self,
         key: &str,
         expected: &[(&str, &str)],
     ) -> Result<Option<String>, AuthError> {
-        let lock_key = format!("lock:ou-auth:{key}");
-        let lease = self
-            .backend
-            .acquire(&lock_key, Duration::from_secs(5))
-            .await?
-            .ok_or_else(|| {
-                AuthError::ServiceUnavailable("Challenge store lock contention.".to_string())
-            })?;
-        let res = async {
-            let Some(val) = self.backend.get(key).await? else {
-                return Ok(None);
-            };
-            if !json_matches_expected(&val, expected) {
-                return Ok(None);
-            }
-            self.backend.delete(key).await?;
-            Ok(Some(val))
+        let Some(val) = self.backend.get(key).await? else {
+            return Ok(None);
+        };
+        if !json_matches_expected(&val, expected) {
+            return Ok(None);
         }
-        .await;
-        let _ = self.backend.release(&lease).await;
-        res
+        let is_taken = self.backend.delete_if_value(key, &val).await?;
+        Ok(is_taken.then_some(val))
+    }
+
+    async fn take_if_equals(&self, key: &str, expected: &str) -> Result<bool, AuthError> {
+        Ok(self.backend.delete_if_value(key, expected).await?)
     }
 }
 
@@ -378,6 +373,12 @@ impl ChallengeStore for FailingChallengeStore {
         ))
     }
 
+    async fn get(&self, _key: &str) -> Result<Option<String>, AuthError> {
+        Err(AuthError::ServiceUnavailable(
+            "Challenge store unavailable.".to_string(),
+        ))
+    }
+
     async fn take(&self, _key: &str) -> Result<Option<String>, AuthError> {
         Err(AuthError::ServiceUnavailable(
             "Challenge store unavailable.".to_string(),
@@ -389,6 +390,12 @@ impl ChallengeStore for FailingChallengeStore {
         _key: &str,
         _expected: &[(&str, &str)],
     ) -> Result<Option<String>, AuthError> {
+        Err(AuthError::ServiceUnavailable(
+            "Challenge store unavailable.".to_string(),
+        ))
+    }
+
+    async fn take_if_equals(&self, _key: &str, _expected: &str) -> Result<bool, AuthError> {
         Err(AuthError::ServiceUnavailable(
             "Challenge store unavailable.".to_string(),
         ))
@@ -2031,6 +2038,8 @@ mod tests {
             .is_err());
         assert!(failing.take("k").await.is_err());
         assert!(failing.take_if_json_matches("k", &[]).await.is_err());
+        assert!(failing.get("k").await.is_err());
+        assert!(failing.take_if_equals("k", "v").await.is_err());
         Ok(())
     }
 
@@ -2065,6 +2074,16 @@ mod tests {
             .await?
             .is_none());
 
+        // CacheChallengeStore get leaves the entry; take_if_equals takes only its own value
+        let held = Duration::from_secs(10);
+        cache_store.set("fence", "1:ours".to_string(), held).await?;
+        assert_eq!(cache_store.get("fence").await?.as_deref(), Some("1:ours"));
+        assert_eq!(cache_store.get("fence").await?.as_deref(), Some("1:ours"));
+        assert!(!cache_store.take_if_equals("fence", "1:theirs").await?);
+        assert!(cache_store.take_if_equals("fence", "1:ours").await?);
+        assert_eq!(cache_store.get("fence").await?, None);
+        assert!(!cache_store.take_if_equals("fence", "1:ours").await?);
+
         // InMemoryChallengeStore expiry on take, set_nx, take_if_json_matches
         let mem = InMemoryChallengeStore::new();
         mem.set("exp1", r#"{"k":"v"}"#.to_string(), Duration::from_millis(5))
@@ -2087,6 +2106,21 @@ mod tests {
             .take_if_json_matches("exp3", &[("k", "v")])
             .await?
             .is_none());
+
+        // InMemoryChallengeStore get leaves the entry; take_if_equals takes only its own,
+        // live value
+        mem.set("fence", "1:ours".to_string(), Duration::from_secs(10))
+            .await?;
+        assert_eq!(mem.get("fence").await?.as_deref(), Some("1:ours"));
+        assert_eq!(mem.get("fence").await?.as_deref(), Some("1:ours"));
+        assert!(!mem.take_if_equals("fence", "1:theirs").await?);
+        assert!(mem.take_if_equals("fence", "1:ours").await?);
+        assert_eq!(mem.get("fence").await?, None);
+        mem.set("gone", "1:ours".to_string(), Duration::from_millis(5))
+            .await?;
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        assert_eq!(mem.get("gone").await?, None);
+        assert!(!mem.take_if_equals("gone", "1:ours").await?);
 
         // RS256 COSE key parsing & signature verification
         let rsa_kp = RsaKeyPair::generate(KeySize::Rsa2048).map_err(|_| "rsa")?;
@@ -2200,27 +2234,6 @@ mod tests {
         assert!(verify_auth_data_flags(&bad_rp_ad, &rp.rp_id, false).is_err());
         let no_up_ad = parse_authenticator_data(&build_auth_data(&rp.rp_id, 0x00, 0, None))?;
         assert!(verify_auth_data_flags(&no_up_ad, &rp.rp_id, false).is_err());
-
-        // Lock contention on CacheChallengeStore (503)
-        let backend = Arc::new(LocalCacheBackend::new(100));
-        let locked_store = CacheChallengeStore::new(backend.clone());
-        let _held = backend
-            .acquire("lock:ou-auth:busy", Duration::from_secs(30))
-            .await?
-            .ok_or("lock")?;
-        assert_eq!(
-            locked_store
-                .set_nx("busy", "v".to_string(), Duration::from_secs(5))
-                .await
-                .err()
-                .map(|e| e.status_code()),
-            Some(http::StatusCode::SERVICE_UNAVAILABLE)
-        );
-        assert!(locked_store.take("busy").await.is_err());
-        assert!(locked_store
-            .take_if_json_matches("busy", &[])
-            .await
-            .is_err());
 
         // Security-key registration (is_passkey = false) with transports + registration error paths
         let cred_with_transports = StoredWebAuthnCredential {

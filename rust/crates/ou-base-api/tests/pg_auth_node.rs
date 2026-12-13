@@ -1715,6 +1715,11 @@ async fn session_lengths_that_cannot_be_read_refuse_the_request() -> TestResult 
             AuthError::ServiceUnavailable("away".into()),
             DbError::ServiceUnavailable("away".into()),
         ),
+        // A refusal thrown, whatever it says of when to come back, is the refusal.
+        (
+            AuthError::thrown(AuthError::TooManyRequests("later".into()), Some(9)),
+            DbError::TooManyRequests("later".into()),
+        ),
     ];
     let lengths = Arc::new(CountedLengths::default());
     let resolver =
