@@ -8,8 +8,8 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use ou_http_kit::{
-    classify_ip, is_forbidden_hostname, send_pinned_request_direct, AddressTier, RetryConfig,
-    SsrfPolicy,
+    classify_ip, is_forbidden_hostname, AddressTier, CertificateCheck, PinnedRequest,
+    PinnedRequestError, RetryConfig, SsrfPolicy,
 };
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -32,6 +32,19 @@ pub const MAX_HTTP_CONFIG_BYTES: usize = 256 * 1024;
 pub const MAX_HTTP_URL_BYTES: usize = 16 * 1024;
 /// Maximum concurrent in-flight HTTP calls per sandbox execution.
 pub const MAX_PENDING_HTTP_REQUESTS: usize = 100;
+/// The largest body VMHttpBridge hands the isolate: what fits, as base64, in
+/// its 10 MiB envelope beside 64 KiB of status, headers and config.
+pub const MAX_SERIALIZED_RESPONSE_BYTES: usize = (MAX_HTTP_RESPONSE_BYTES - 64 * 1024) * 3 / 4;
+
+/// Node's words for a body over the request's limit (HTTPResponseBodyReader).
+const RESPONSE_TOO_LARGE: &str = "Remote response exceeded the allowed size.";
+/// Node's words for any response once the run's response budget is spent.
+const RESPONSES_TOO_LARGE: &str = "Remote response exceeded the allowed cumulative size.";
+/// VMHttpBridge's words for a body over [`MAX_SERIALIZED_RESPONSE_BYTES`].
+const RESPONSE_TOO_LARGE_TO_SERIALIZE: &str =
+    "Remote response exceeded the allowed serialized size.";
+/// Node's words for a body the connection ended in the middle of.
+const RESPONSE_ABORTED: &str = "aborted";
 
 /// Config keys that represent JS callback hooks or unsafe socket steering options
 /// and must never cross the host boundary.
@@ -86,6 +99,29 @@ pub struct HttpBridgeResponse {
     /// The body's bytes, counted against the execution's cumulative
     /// response budget.
     pub body: Vec<u8>,
+    /// Set when the body could not be read in full; `body` is then empty.
+    #[serde(default)]
+    pub body_failure: Option<BodyFailure>,
+}
+
+/// Why a response's body could not be handed over. Node's VMHttpBridge then
+/// sends the response's status and headers with an empty body and the
+/// error, and VMRunner's shim rejects with an AxiosError holding that
+/// response.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BodyFailure {
+    /// The connection ended before the body did, `received` bytes into it.
+    Aborted {
+        /// The bytes of the body read before it ended.
+        received: usize,
+    },
+    /// The body is over the request's `max_response_bytes`.
+    TooLarge {
+        /// The bytes of it read before reading stopped: none when its
+        /// `Content-Length` said it was over.
+        received: usize,
+    },
 }
 
 /// Host-side HTTP transport trait backing `axios` inside `ou-sandbox`.
@@ -268,36 +304,79 @@ impl HttpBridge for PinnedHttpBridge {
             request_timeout: Duration::from_millis(request.timeout_ms.max(1)),
             max_response_bytes: request.max_response_bytes,
         };
+        // `rejectUnauthorized: false` turns the certificate check off for this
+        // request only.
+        let certificate_check = match request.reject_unauthorized {
+            true => CertificateCheck::Required,
+            false => CertificateCheck::Skipped,
+        };
+        let pinned = PinnedRequest {
+            method,
+            url: &request.url,
+            resolved_ips,
+            headers,
+            body: request.body.map(Bytes::from),
+            certificate_check,
+        };
 
         // Never through a proxy, as VMHttpBridge's own agents never are: a proxy
         // would look the name up again, past the addresses checked above (#13957).
-        let resp = send_pinned_request_direct(
-            &self.policy,
-            &retry,
-            method,
-            &request.url,
-            resolved_ips,
-            headers,
-            request.body.map(Bytes::from),
-        )
-        .await
-        .map_err(|e| SandboxError::HttpError(e.to_string()))?;
+        match pinned.send_direct(&self.policy, &retry).await {
+            Ok(response) => Ok(bridge_response(
+                response.status,
+                &response.headers,
+                Vec::from(response.body),
+                None,
+            )),
+            Err(PinnedRequestError::Aborted {
+                status,
+                headers,
+                received,
+                ..
+            }) => Ok(bridge_response(
+                status,
+                &headers,
+                Vec::new(),
+                Some(BodyFailure::Aborted { received }),
+            )),
+            Err(PinnedRequestError::TooLarge {
+                status,
+                headers,
+                received,
+                ..
+            }) => Ok(bridge_response(
+                status,
+                &headers,
+                Vec::new(),
+                Some(BodyFailure::TooLarge { received }),
+            )),
+            // No response: a plain Error in Node's words.
+            Err(error) => Err(SandboxError::HttpError(error.to_string())),
+        }
+    }
+}
 
-        let headers = resp
-            .headers
-            .iter()
-            .map(|(name, value)| {
-                let latin1 = value.as_bytes().iter().map(|&byte| char::from(byte));
-                (name.as_str().to_string(), latin1.collect())
-            })
-            .collect();
-
-        Ok(HttpBridgeResponse {
-            status: resp.status.as_u16(),
-            status_text: resp.status.canonical_reason().unwrap_or("").to_string(),
-            headers,
-            body: Vec::from(resp.body),
+/// A response as the bridge hands it over: its status with the reason phrase
+/// Node gives it, and its header lines read as Latin-1.
+fn bridge_response(
+    status: http::StatusCode,
+    headers: &HeaderMap,
+    body: Vec<u8>,
+    body_failure: Option<BodyFailure>,
+) -> HttpBridgeResponse {
+    let headers = headers
+        .iter()
+        .map(|(name, value)| {
+            let latin1 = value.as_bytes().iter().map(|&byte| char::from(byte));
+            (name.as_str().to_string(), latin1.collect())
         })
+        .collect();
+    HttpBridgeResponse {
+        status: status.as_u16(),
+        status_text: status.canonical_reason().unwrap_or("").to_string(),
+        headers,
+        body,
+        body_failure,
     }
 }
 
@@ -821,16 +900,39 @@ impl HttpBudgetTracker {
         self.max_response_bytes.saturating_sub(used)
     }
 
-    /// Charges `bytes` against the cumulative monotonic response byte budget.
-    pub fn charge_response_bytes(&self, bytes: usize) -> Result<(), SandboxError> {
+    /// Charges a response's body to the run's budget as Node's
+    /// HTTPResponseBodyReader does, and returns the message of the error the
+    /// response then rejects with, if any. Once the budget is spent, every
+    /// response is refused, unread. A body over `max_content_length`, or over
+    /// what is left, is refused, and what was read of it is charged, up to
+    /// what is left; so is a body the connection ended in the middle of. A
+    /// body taken whole is charged, and refused if VMHttpBridge could not
+    /// hand it to the isolate.
+    pub fn charge_response(
+        &self,
+        body_bytes: usize,
+        failure: Option<BodyFailure>,
+        max_content_length: usize,
+    ) -> Option<&'static str> {
         let mut used = self.used_response_bytes.lock();
-        if used.saturating_add(bytes) > self.max_response_bytes {
-            return Err(SandboxError::HttpError(
-                "Sandbox HTTP responses exceeded the allowed cumulative response size.".to_string(),
-            ));
+        let remaining = self.max_response_bytes.saturating_sub(*used);
+        if remaining == 0 {
+            return Some(RESPONSES_TOO_LARGE);
         }
-        *used = used.saturating_add(bytes);
-        Ok(())
+        let (received, refusal) = match failure {
+            Some(BodyFailure::Aborted { received }) => (received, Some(RESPONSE_ABORTED)),
+            Some(BodyFailure::TooLarge { received }) => (received, Some(RESPONSE_TOO_LARGE)),
+            None if body_bytes > remaining.min(max_content_length) => {
+                (body_bytes, Some(RESPONSE_TOO_LARGE))
+            }
+            None => (
+                body_bytes,
+                (body_bytes > MAX_SERIALIZED_RESPONSE_BYTES)
+                    .then_some(RESPONSE_TOO_LARGE_TO_SERIALIZE),
+            ),
+        };
+        *used = used.saturating_add(received.min(remaining));
+        refusal
     }
 
     /// Current number of active in-flight HTTP requests.

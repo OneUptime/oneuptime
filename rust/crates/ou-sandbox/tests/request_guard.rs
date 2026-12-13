@@ -243,9 +243,9 @@ async fn method_echo() -> Result<(u16, tokio::task::JoinHandle<()>), std::io::Er
 /// An allowlisted address is reached as an address in the URL and as what
 /// a name resolves to. The method goes out as axios reads it, and is held
 /// to what an HTTP token may be once the target is allowed, in Node's
-/// words; a private target is refused before a method is looked at. Every
-/// answer is VMRunner's but the last: Node says `connect ECONNREFUSED`
-/// with the address where ou-http-kit says that the request failed.
+/// words; a private target is refused before a method is looked at, and a
+/// port nothing listens on refuses the connection. Every answer is
+/// VMRunner's.
 #[tokio::test]
 async fn an_allowlisted_address_is_reached_by_the_method_axios_reads() -> Result<(), std::io::Error>
 {
@@ -288,12 +288,8 @@ async fn an_allowlisted_address_is_reached_by_the_method_axios_reads() -> Result
         .await;
     server.abort();
     assert_eq!(result.script_error, None, "{result:?}");
-    let answers = result.return_value.as_array().cloned().unwrap_or_default();
-    let (closed_answer, answers) = answers
-        .split_last()
-        .map_or((None, &[][..]), |(last, rest)| (Some(last), rest));
     assert_eq!(
-        Value::from(answers.to_vec()),
+        result.return_value,
         json!([
             ["address", 200, "GET"],
             ["name", 200, "GET"],
@@ -306,14 +302,9 @@ async fn an_allowlisted_address_is_reached_by_the_method_axios_reads() -> Result
             ["head", 200, ""],
             ["options", 200, "OPTIONS"],
             ["Delete", 200, "DELETE"],
-            ["private first", "Request URL points to a private network address and is not allowed."]
+            ["private first", "Request URL points to a private network address and is not allowed."],
+            ["closed", format!("connect ECONNREFUSED 127.0.0.1:{closed_port}")]
         ])
-    );
-    assert!(
-        closed_answer
-            .and_then(|answer| answer[1].as_str())
-            .is_some_and(|message| message.starts_with("HTTP request failed: ")),
-        "{closed_answer:?}"
     );
     Ok(())
 }

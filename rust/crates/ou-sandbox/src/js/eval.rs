@@ -2191,6 +2191,7 @@ impl Evaluator {
             status_text,
             headers,
             body,
+            body_failure,
         } = match request_timeout {
             Some(ms) => tokio::time::timeout(
                 Duration::from_millis(ms),
@@ -2200,7 +2201,15 @@ impl Evaluator {
             .map_err(|_| SandboxError::HttpError(timeout_message))??,
             None => self.host.http_bridge.execute(req).await?,
         };
-        self.host.http_budget.charge_response_bytes(body.len())?;
+        // A body refused here is not handed over: VMHttpBridge sends the
+        // response with an empty body and the error, which rejects once the
+        // shim has decoded that body.
+        let refusal = self.host.http_budget.charge_response(
+            body.len(),
+            body_failure,
+            sanitized.max_content_length,
+        );
+        let body = refusal.map_or(body, |_| Vec::new());
         self.host.memory.ensure_room(body.len())?;
 
         let mut out = BTreeMap::new();
@@ -2231,6 +2240,10 @@ impl Evaluator {
             }
         }
         let response = JsValue::object(out);
+        if let Some(message) = refusal {
+            let error = axios::body_error(message, status, response_config, response);
+            return Err(self.throw_value(error));
+        }
         if sanitized.accepts_status(status) {
             return Ok(response);
         }

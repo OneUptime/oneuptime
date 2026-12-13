@@ -63,6 +63,7 @@ impl HttpBridge for MockHttpBridge {
             status_text: "OK".to_string(),
             headers: vec![("x-echo-method".to_string(), req.method)],
             body: body.to_string().into_bytes(),
+            body_failure: None,
         })
     }
 }
@@ -828,7 +829,8 @@ async fn sandbox_axios_ssrf_dns_pinning_callbacks_and_10mib_caps(
     drop(guards);
     assert_eq!(tracker.active_requests(), 0);
 
-    // Cumulative 10 MiB response cap via JS axios
+    // Cumulative 10 MiB response cap via JS axios: the second body is over
+    // what is left of it, and refused in Node's words.
     let big_resp_bridge: Arc<dyn HttpBridge> = Arc::new(MockHttpBridge {
         response_bytes: 6 * 1024 * 1024, // 6 MiB each -> 2nd exceeds 10 MiB!
         status: 200,
@@ -848,10 +850,10 @@ async fn sandbox_axios_ssrf_dns_pinning_callbacks_and_10mib_caps(
             },
         )
         .await;
-    assert!(resp_cap_res
-        .script_error
-        .as_deref()
-        .is_some_and(|e| e.contains("cumulative response size")));
+    assert_eq!(
+        resp_cap_res.script_error.as_deref(),
+        Some("Remote response exceeded the allowed size.")
+    );
 
     // resolve_effective_request_url & validate_and_strip_config edge cases
     let mut cfg = Map::new();
