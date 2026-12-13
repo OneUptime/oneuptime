@@ -4,6 +4,7 @@ pub mod email;
 pub mod email_address;
 pub mod email_mime;
 pub mod email_providers;
+pub mod handlebars;
 pub mod messaging_push;
 pub mod router;
 pub mod rules;
