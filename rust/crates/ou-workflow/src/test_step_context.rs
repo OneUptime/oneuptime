@@ -15,6 +15,7 @@ use crate::components::{
     ApprovalStore, ChildWorkflowInvoker, ComponentRunContext, InMemoryBaseModelStore,
     IntegrationBackend, RecordingIntegrationBackend,
 };
+use crate::principal::RunPrincipal;
 use crate::types::WorkflowError;
 
 /// The name the tests' local servers are reached by.
@@ -59,6 +60,7 @@ pub(crate) struct StepHarness {
     pub(crate) backend: Arc<dyn IntegrationBackend>,
     pub(crate) remaining_ms: u64,
     pub(crate) script_timeout_ms: u64,
+    pub(crate) principal: RunPrincipal,
     pub(crate) logs: Vec<String>,
 }
 
@@ -75,6 +77,11 @@ impl StepHarness {
             backend: Arc::new(RecordingIntegrationBackend::default()),
             remaining_ms: 60_000,
             script_timeout_ms: 5_000,
+            principal: RunPrincipal {
+                project_id: "proj-1".to_string(),
+                workflow_id: "wf-1".to_string(),
+                ..RunPrincipal::default()
+            },
             logs: Vec::new(),
         }
     }
@@ -94,6 +101,7 @@ impl StepHarness {
             dns_lookup: Arc::clone(&self.dns),
             sandbox_http_bridge: None,
             sandbox_runner: &self.runner,
+            principal: &self.principal,
             model_store: Arc::new(InMemoryBaseModelStore::default()),
             approval_store: Arc::new(ApprovalStore::default()),
             integration_backend: Arc::clone(&self.backend),

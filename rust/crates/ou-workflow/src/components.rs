@@ -2,6 +2,7 @@
 //! Triggers, Control Flow, HTTP/API, JavaScript, Messaging/On-Call, and Data/AI/Integrations)
 //! PLUS dynamic BaseModel triggers and CRUD actions generated straight from `ou-schema-ir`.
 
+use crate::principal::RunPrincipal;
 use crate::types::WorkflowError;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -236,38 +237,39 @@ pub trait BaseModelStore: Send + Sync + Debug {
     /// or belongs to one.
     async fn is_private_record(&self, table_name: &str, record_id: &str) -> bool;
 
-    /// Creates one record in `table_name` scoped to `project_id`.
+    /// Creates one record in `table_name` in the run's project, as the run's caller.
     async fn create_one(
         &self,
         table_name: &str,
-        project_id: &str,
+        principal: &RunPrincipal,
         data: Map<String, Value>,
     ) -> Result<Value, WorkflowError>;
 
-    /// Finds records in `table_name` matching `query` within `project_id` (excluding private records).
+    /// Finds records in `table_name` matching `query` in the run's project, as the run's
+    /// caller (excluding private records).
     async fn find_many(
         &self,
         table_name: &str,
-        project_id: &str,
+        principal: &RunPrincipal,
         query: &Map<String, Value>,
         limit: usize,
     ) -> Result<Vec<Value>, WorkflowError>;
 
-    /// Updates matching records in `table_name` within `project_id`.
+    /// Updates matching records in `table_name` in the run's project, as the run's caller.
     async fn update_many(
         &self,
         table_name: &str,
-        project_id: &str,
+        principal: &RunPrincipal,
         query: &Map<String, Value>,
         data: &Map<String, Value>,
         limit: usize,
     ) -> Result<Vec<Value>, WorkflowError>;
 
-    /// Deletes matching records in `table_name` within `project_id`.
+    /// Deletes matching records in `table_name` in the run's project, as the run's caller.
     async fn delete_many(
         &self,
         table_name: &str,
-        project_id: &str,
+        principal: &RunPrincipal,
         query: &Map<String, Value>,
         limit: usize,
     ) -> Result<usize, WorkflowError>;
@@ -341,9 +343,10 @@ impl BaseModelStore for InMemoryBaseModelStore {
     async fn create_one(
         &self,
         table_name: &str,
-        project_id: &str,
+        principal: &RunPrincipal,
         mut data: Map<String, Value>,
     ) -> Result<Value, WorkflowError> {
+        let project_id = principal.project_id.as_str();
         if data.get("isPrivate").and_then(Value::as_bool) == Some(true)
             && PRIVATE_RECORD_TABLES.contains(&table_name)
         {
@@ -370,10 +373,11 @@ impl BaseModelStore for InMemoryBaseModelStore {
     async fn find_many(
         &self,
         table_name: &str,
-        project_id: &str,
+        principal: &RunPrincipal,
         query: &Map<String, Value>,
         limit: usize,
     ) -> Result<Vec<Value>, WorkflowError> {
+        let project_id = principal.project_id.as_str();
         let priv_set = self.private_ids.lock().clone();
         let records = self.records.lock();
         let mut results = Vec::new();
@@ -402,11 +406,12 @@ impl BaseModelStore for InMemoryBaseModelStore {
     async fn update_many(
         &self,
         table_name: &str,
-        project_id: &str,
+        principal: &RunPrincipal,
         query: &Map<String, Value>,
         data: &Map<String, Value>,
         limit: usize,
     ) -> Result<Vec<Value>, WorkflowError> {
+        let project_id = principal.project_id.as_str();
         let priv_set = self.private_ids.lock().clone();
         let mut records = self.records.lock();
         let mut updated = Vec::new();
@@ -440,10 +445,11 @@ impl BaseModelStore for InMemoryBaseModelStore {
     async fn delete_many(
         &self,
         table_name: &str,
-        project_id: &str,
+        principal: &RunPrincipal,
         query: &Map<String, Value>,
         limit: usize,
     ) -> Result<usize, WorkflowError> {
+        let project_id = principal.project_id.as_str();
         let priv_set = self.private_ids.lock().clone();
         let mut records = self.records.lock();
         let keys_to_remove: Vec<(String, String)> = records
@@ -493,6 +499,8 @@ pub struct ComponentRunContext<'a> {
     pub sandbox_http_bridge: Option<Arc<dyn HttpBridge>>,
     /// Sandbox runner for `javascript` & `javascript-check`.
     pub sandbox_runner: &'a SandboxRunner,
+    /// Who the run's steps act as.
+    pub principal: &'a RunPrincipal,
     /// BaseModel store for dynamic triggers and CRUD steps.
     pub model_store: Arc<dyn BaseModelStore>,
     /// Approval store for `request-approval`.
@@ -579,7 +587,7 @@ impl ComponentRegistry {
                 table_name,
                 args,
                 ctx.model_store.as_ref(),
-                ctx.project_id,
+                ctx.principal,
                 ctx.logs,
             )
             .await;

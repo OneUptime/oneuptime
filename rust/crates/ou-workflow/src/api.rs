@@ -13,6 +13,7 @@ use crate::engine::{
     WorkflowStore,
 };
 use crate::huntress::ParsedWebhook;
+use crate::principal::RunPrincipal;
 use crate::record_events::is_update_watched;
 use crate::redaction::WORKFLOW_LOG_REDACTED_VALUE;
 use crate::types::{ExecuteWorkflowRequest, WorkflowDefinition, WorkflowError};
@@ -1128,9 +1129,16 @@ async fn run_records(
         return Err(bad_request(NOT_A_RECORD_TRIGGER_MESSAGE));
     };
 
+    let principal = RunPrincipal {
+        project_id: member.project_id.clone(),
+        workflow_id: wf.id.clone(),
+        workflow_name: Some(wf.name.clone()),
+        run_as: wf.run_as.clone(),
+        ..RunPrincipal::default()
+    };
     let all = state
         .model_store
-        .find_many(table.table_name, &member.project_id, &Map::new(), 50)
+        .find_many(table.table_name, &principal, &Map::new(), 50)
         .await
         .map_err(error_answer)?;
 

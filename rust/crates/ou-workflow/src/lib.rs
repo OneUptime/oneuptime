@@ -16,6 +16,8 @@ mod integration_step;
 mod javascript;
 mod js;
 mod json_steps;
+pub mod model_store;
+pub mod principal;
 pub mod private_records;
 pub mod record_events;
 pub mod redaction;
@@ -50,6 +52,7 @@ pub use engine::{
     MIN_RUNNING_STALE_TIMEOUT_MS, SCHEDULED_TIMEOUT_SECS, TIMEOUT_SWEEPER_BATCH_SIZE,
     WAITING_TIMEOUT_SECS, WORKFLOW_QUEUE_NAME,
 };
+pub use model_store::PgBaseModelStore;
 pub use record_events::PgWorkflowTriggerEmitter;
 pub use redaction::{
     cap_workflow_logs_text, get_secret_values_for_redaction, get_secret_workflow_variable_values,
