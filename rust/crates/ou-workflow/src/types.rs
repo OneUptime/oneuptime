@@ -65,6 +65,12 @@ pub enum WorkflowStatus {
     Error,
     /// Exceeded its wall-clock budget or reaped by `Workflow:TimeoutJobs`.
     Timeout,
+    /// Refused by its project's plan before it started (`WorkflowCountExceeded`).
+    #[serde(rename = "Workflow Count Exceeded")]
+    WorkflowCountExceeded,
+    /// A schedule that could not be set (`NotScheduled`): no run.
+    #[serde(rename = "Not Scheduled")]
+    NotScheduled,
 }
 
 /// Execution authority configured on a workflow (`WorkflowRunAs.ts`).
