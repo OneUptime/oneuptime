@@ -694,6 +694,30 @@ describe("recording the version whose migrations completed", () => {
     expect(updates()[0]!.parameters).toEqual(["18.3.0", ZERO_ID, null]);
   });
 
+  test.each([[" 17.1.0 "], [""], ["  "], ["\t17.1.0\n"]])(
+    "a record stored as %j is replaced, matched as it is stored (#13976)",
+    async (stored: string) => {
+      recorded = stored;
+
+      await MigratedVersion.record(dataSource, "18.3.0");
+
+      expect(updates()).toEqual([
+        {
+          sql: `UPDATE "GlobalConfig" SET "lastMigratedVersion" = $1 WHERE "_id" = $2 AND "lastMigratedVersion" IS NOT DISTINCT FROM $3`,
+          parameters: ["18.3.0", ZERO_ID, stored],
+        },
+      ]);
+    },
+  );
+
+  test("a padded record as new is left as it is", async () => {
+    recorded = " 18.3.0 ";
+
+    await MigratedVersion.record(dataSource, "18.3.0");
+
+    expect(updates()).toEqual([]);
+  });
+
   test.each([["18.3.0"], ["enterprise-18.3.0"], ["18.4.0"], ["19.0.0"]])(
     "%j recorded already is left as it is: an older version finishing later changes nothing",
     async (newer: string) => {
