@@ -2757,6 +2757,7 @@ dependencies = [
  "ou-db-pg",
  "ou-schema-ir",
  "ou-testkit",
+ "ou-wire",
  "parking_lot",
  "serde_json",
  "sqlx",
