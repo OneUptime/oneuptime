@@ -17,6 +17,55 @@ pub const BACKUP_CODES_UNCOUNTED: &str = "The backup codes could not be counted.
 use std::sync::Arc;
 use uuid::Uuid;
 
+/// A project's provider that a discovery by email offers
+/// (`ProjectSsoDiscovery`'s `PROVIDER_SELECT`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiscoveredProvider {
+    /// The provider's ID.
+    pub id: String,
+    /// Its project's ID.
+    pub project_id: String,
+    /// Its project's name, while the project is there to name.
+    pub project_name: Option<String>,
+    /// Its name.
+    pub name: String,
+    /// Its description.
+    pub description: String,
+}
+
+/// Which of a project's providers a discovery by email looks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiscoveredProtocol {
+    /// `ProjectSSO`, named for a domain in `ProjectSsoDomain`.
+    Saml,
+    /// `ProjectOIDC`, named for a domain in `ProjectOidcDomain`.
+    Oidc,
+}
+
+/// A project's domain, and the providers it is named for (`Domain`,
+/// `ProjectSsoDomain`, `ProjectOidcDomain`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SsoDomainRecord {
+    /// The project that owns it.
+    pub project_id: String,
+    /// The domain, as its project wrote it.
+    pub domain: String,
+    /// Whether its project proved it owns it (`isVerified`).
+    pub is_verified: bool,
+    /// The project's SAML providers it is named for.
+    pub saml_provider_ids: Vec<String>,
+    /// The project's OIDC providers it is named for.
+    pub oidc_provider_ids: Vec<String>,
+}
+
+/// How a project's people sign in (`ProjectSignInRule`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProjectSignInRule {
+    /// The one provider its people sign in through, when it names one
+    /// (`requireSsoWithSsoProviderId`).
+    pub required_provider_id: Option<String>,
+}
+
 /// Server-wide authentication settings stored in `GlobalConfig`.
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct GlobalAuthSettings {
@@ -30,6 +79,8 @@ pub struct GlobalAuthSettings {
     pub simulate_config_outage: bool,
     /// Optional one-time setup token for self-hosted first-account creation.
     pub first_account_setup_token: Option<String>,
+    /// Sign-in links turned off by a master admin (`disableMagicLinkLogin`).
+    pub disable_magic_link_login: bool,
 }
 
 /// The first-account setup token is a secret: it is not printed.
@@ -43,6 +94,7 @@ impl std::fmt::Debug for GlobalAuthSettings {
                 &self.require_two_factor_for_master_admins,
             )
             .field("simulate_config_outage", &self.simulate_config_outage)
+            .field("disable_magic_link_login", &self.disable_magic_link_login)
             .finish_non_exhaustive()
     }
 }
@@ -691,6 +743,36 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
     /// that deleted it (`deleteOneBy` answering 1).
     async fn delete_email_verification_token(&self, token: &str) -> Result<bool, AuthError>;
 
+    /// The enabled providers of `protocol` that the projects which proved
+    /// they own `domain` (in lowercase) named it for
+    /// (`ProjectSsoDiscovery.findProviders`): each project once, where its
+    /// oldest such domain row is, and each project's providers oldest first.
+    async fn discover_project_providers(
+        &self,
+        protocol: DiscoveredProtocol,
+        domain: &str,
+    ) -> Result<Vec<DiscoveredProvider>, AuthError>;
+
+    /// Whether any project has an enabled SAML or OIDC provider
+    /// (`SsoSignInMethods.hasProjectSsoProviders`).
+    async fn has_enabled_project_sso_providers(&self) -> Result<bool, AuthError>;
+
+    /// `project_id`'s name, while the project is there.
+    async fn find_project_name(&self, project_id: &str) -> Result<Option<String>, AuthError>;
+
+    /// How `project_id`'s people sign in, while the project is there
+    /// (`ProjectService.getSignInRule`).
+    async fn find_project_sign_in_rule(
+        &self,
+        project_id: &str,
+    ) -> Result<Option<ProjectSignInRule>, AuthError>;
+
+    /// The IDs of the enabled global providers that reach only the projects
+    /// they are attached to (`restrictToAttachedProjects`).
+    async fn list_global_providers_kept_to_attached_projects(
+        &self,
+    ) -> Result<HashSet<String>, AuthError>;
+
     /// Lists enabled Global SAML & OIDC providers.
     async fn list_global_saml_providers(&self) -> Result<Vec<SamlProviderConfig>, AuthError>;
     async fn list_global_oidc_providers(&self) -> Result<Vec<OidcProviderConfig>, AuthError>;
@@ -846,6 +928,14 @@ struct MemState {
     email_verification_tokens: HashMap<String, EmailVerificationTokenRecord>,
     saml_providers: HashMap<String, SamlProviderConfig>,
     oidc_providers: HashMap<String, OidcProviderConfig>,
+    /// Global providers that reach only the projects they are attached to.
+    kept_to_attached_projects: HashSet<String>,
+    /// The provider each project's people sign in through, by lowercase ID.
+    required_providers: HashMap<String, String>,
+    /// Projects' domains, oldest first.
+    sso_domains: Vec<SsoDomainRecord>,
+    /// Projects' names, by lowercase ID.
+    project_names: HashMap<String, String>,
     sso_bindings: HashMap<(String, String), String>,
     sso_consents: HashSet<(String, String)>,
     project_teams: HashMap<String, HashSet<String>>,
@@ -914,6 +1004,35 @@ impl InMemoryIdentityStore {
             .write()
             .saml_providers
             .insert(provider.id.clone(), provider);
+    }
+
+    /// Keeps a project's domain, after the ones kept before it.
+    pub fn seed_sso_domain(&self, record: SsoDomainRecord) {
+        self.inner.write().sso_domains.push(record);
+    }
+
+    /// Names a project.
+    pub fn name_project(&self, project_id: &str, name: &str) {
+        self.inner
+            .write()
+            .project_names
+            .insert(project_id.to_ascii_lowercase(), name.to_string());
+    }
+
+    /// Keeps a global provider to the projects it is attached to.
+    pub fn keep_to_attached_projects(&self, provider_id: &str) {
+        self.inner
+            .write()
+            .kept_to_attached_projects
+            .insert(provider_id.to_string());
+    }
+
+    /// Has `project_id`'s people sign in through `provider_id`.
+    pub fn require_provider(&self, project_id: &str, provider_id: &str) {
+        self.inner
+            .write()
+            .required_providers
+            .insert(project_id.to_ascii_lowercase(), provider_id.to_string());
     }
 
     /// Seeds an OIDC provider.
@@ -1499,6 +1618,111 @@ impl IdentityStore for InMemoryIdentityStore {
             .email_verification_tokens
             .remove(&key)
             .is_some())
+    }
+
+    async fn discover_project_providers(
+        &self,
+        protocol: DiscoveredProtocol,
+        domain: &str,
+    ) -> Result<Vec<DiscoveredProvider>, AuthError> {
+        let guard = self.inner.read();
+        // Each project once, where its oldest verified row of the domain is.
+        let mut projects: Vec<(String, Vec<&String>)> = Vec::new();
+        let verified = guard
+            .sso_domains
+            .iter()
+            .filter(|row| row.is_verified && row.domain.to_lowercase() == domain);
+        for row in verified {
+            let project = row.project_id.to_ascii_lowercase();
+            let named = match protocol {
+                DiscoveredProtocol::Saml => &row.saml_provider_ids,
+                DiscoveredProtocol::Oidc => &row.oidc_provider_ids,
+            };
+            match projects.iter_mut().find(|(seen, _)| *seen == project) {
+                Some((_, ids)) => ids.extend(named),
+                None => projects.push((project, named.iter().collect())),
+            }
+        }
+        let mut found = Vec::new();
+        for (project, ids) in projects {
+            let mut listed = HashSet::new();
+            for id in ids {
+                let provider = match protocol {
+                    DiscoveredProtocol::Saml => guard
+                        .saml_providers
+                        .get(id)
+                        .map(|p| (&p.owner_id, &p.name, &p.description, p.is_enabled)),
+                    DiscoveredProtocol::Oidc => guard
+                        .oidc_providers
+                        .get(id)
+                        .map(|p| (&p.owner_id, &p.name, &p.description, p.is_enabled)),
+                };
+                let Some((Some(owner), name, description, true)) = provider else {
+                    continue;
+                };
+                if owner.to_ascii_lowercase() == project && listed.insert(id) {
+                    found.push(DiscoveredProvider {
+                        id: id.clone(),
+                        project_id: owner.clone(),
+                        project_name: guard.project_names.get(&project).cloned(),
+                        name: name.clone(),
+                        description: description.clone(),
+                    });
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    async fn has_enabled_project_sso_providers(&self) -> Result<bool, AuthError> {
+        let guard = self.inner.read();
+        // A provider whose owner is a status page, a dashboard or a form is
+        // not a project's.
+        let is_project = |owner: &Option<String>| {
+            owner.as_ref().is_some_and(|owner| {
+                !guard
+                    .private_resources
+                    .keys()
+                    .any(|(_, id)| id.eq_ignore_ascii_case(owner))
+            })
+        };
+        let saml = guard
+            .saml_providers
+            .values()
+            .any(|p| p.is_enabled && is_project(&p.owner_id));
+        let oidc = guard
+            .oidc_providers
+            .values()
+            .any(|p| p.is_enabled && is_project(&p.owner_id));
+        Ok(saml || oidc)
+    }
+
+    async fn find_project_name(&self, project_id: &str) -> Result<Option<String>, AuthError> {
+        let guard = self.inner.read();
+        Ok(guard
+            .project_names
+            .get(&project_id.to_ascii_lowercase())
+            .cloned())
+    }
+
+    async fn find_project_sign_in_rule(
+        &self,
+        project_id: &str,
+    ) -> Result<Option<ProjectSignInRule>, AuthError> {
+        let guard = self.inner.read();
+        let project = project_id.to_ascii_lowercase();
+        Ok(guard
+            .project_teams
+            .contains_key(&project)
+            .then(|| ProjectSignInRule {
+                required_provider_id: guard.required_providers.get(&project).cloned(),
+            }))
+    }
+
+    async fn list_global_providers_kept_to_attached_projects(
+        &self,
+    ) -> Result<HashSet<String>, AuthError> {
+        Ok(self.inner.read().kept_to_attached_projects.clone())
     }
 
     async fn list_global_saml_providers(&self) -> Result<Vec<SamlProviderConfig>, AuthError> {

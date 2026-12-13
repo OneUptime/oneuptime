@@ -128,9 +128,53 @@ impl OidcScope {
         }
     }
 
-    /// Returns whether this scope enforces `OidcEmailVerificationGate`.
-    pub const fn enforces_email_verification_gate(self) -> bool {
-        matches!(self, Self::Project | Self::Global)
+    /// What a callback answers when the browser brings no login session
+    /// cookie: a dashboard's and a form's say "sign-in session"
+    /// (`OIDC.ts`, `GlobalOIDC.ts`, `StatusPageOIDC.ts`, `DashboardOIDC.ts`,
+    /// `FormOIDC.ts`).
+    pub const fn session_expired_message(self) -> &'static str {
+        match self {
+            Self::Project | Self::Global | Self::StatusPage => {
+                "OIDC login session expired. Please try signing in again."
+            }
+            Self::Dashboard | Self::Form => {
+                "OIDC sign-in session expired. Please try signing in again."
+            }
+        }
+    }
+
+    /// What a callback answers when its cookie is not one this server
+    /// signed, or has expired.
+    pub const fn session_invalid_message(self) -> &'static str {
+        match self {
+            Self::Project | Self::Global | Self::StatusPage => {
+                "OIDC login session is invalid. Please try signing in again."
+            }
+            Self::Dashboard | Self::Form => {
+                "OIDC sign-in session is invalid. Please try signing in again."
+            }
+        }
+    }
+
+    /// What a callback answers when its provider is not there, or is off.
+    pub const fn provider_not_found_message(self) -> &'static str {
+        match self {
+            Self::Project | Self::StatusPage => "OIDC Config not found",
+            Self::Global => "Global OIDC Config not found",
+            Self::Dashboard => "This OpenID Connect provider is not set up for this dashboard, or is turned off. Ask the dashboard's team to check its Single Sign-On settings.",
+            Self::Form => "This OpenID Connect provider is not set up for this form, or is turned off. Ask the form's team to check its Single Sign-On settings.",
+        }
+    }
+
+    /// What a callback answers when its provider lacks its Discovery URL,
+    /// Issuer URL, client ID or client secret.
+    pub const fn provider_incomplete_message(self) -> &'static str {
+        match self {
+            Self::Project | Self::StatusPage => "OIDC Config is incomplete",
+            Self::Global => "Global OIDC Config is incomplete",
+            Self::Dashboard => "This OpenID Connect provider is missing its Discovery URL, Issuer URL, client ID or client secret. Ask the dashboard's team to complete it on the dashboard's Single Sign-On page.",
+            Self::Form => "This OpenID Connect provider is missing its Discovery URL, Issuer URL, client ID or client secret. Ask the form's team to complete it on the form's Single Sign-On page.",
+        }
     }
 }
 
@@ -2163,9 +2207,6 @@ mod tests {
             let verified = verify_oidc_state_cookie(&key, &cookie.value, Some(now))?;
             assert_eq!(verified, payload);
         }
-        assert!(OidcScope::Project.enforces_email_verification_gate());
-        assert!(OidcScope::Global.enforces_email_verification_gate());
-        assert!(!OidcScope::StatusPage.enforces_email_verification_gate());
 
         // Sign In Again URL tailoring (Google claims, Microsoft no max_age, Okta max_age=0)
         let google_url = build_oidc_authorization_url(

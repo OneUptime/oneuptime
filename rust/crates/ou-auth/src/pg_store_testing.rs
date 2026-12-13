@@ -4,7 +4,7 @@
 use super::{failed, id_of, private_tables, PgIdentityStore, SYSTEM_ACTOR};
 use crate::store::{
     GlobalAuthSettings, InvitationRecord, OidcProviderConfig, PrivateResourceConfig,
-    PrivateResourceKind, SamlProviderConfig, SessionTimes,
+    PrivateResourceKind, SamlProviderConfig, SessionTimes, SsoDomainRecord,
 };
 use crate::AuthError;
 use chrono::{DateTime, Utc};
@@ -113,17 +113,20 @@ impl PgIdentityStore {
     ) -> Result<(), AuthError> {
         sqlx::query(
             r#"INSERT INTO "GlobalConfig" ("_id", "disableSignup", "requireSsoForLogin",
-               "requireTwoFactorAuthForMasterAdmins", "version", "createdAt", "updatedAt")
-               VALUES ($1, $2, $3, $4, 1, now(), now())
+               "requireTwoFactorAuthForMasterAdmins", "disableMagicLinkLogin", "version",
+               "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, $5, 1, now(), now())
                ON CONFLICT ("_id") DO UPDATE SET "disableSignup" = EXCLUDED."disableSignup",
                "requireSsoForLogin" = EXCLUDED."requireSsoForLogin",
                "requireTwoFactorAuthForMasterAdmins" =
-               EXCLUDED."requireTwoFactorAuthForMasterAdmins""#,
+               EXCLUDED."requireTwoFactorAuthForMasterAdmins",
+               "disableMagicLinkLogin" = EXCLUDED."disableMagicLinkLogin""#,
         )
         .bind(Uuid::nil())
         .bind(settings.disable_signup)
         .bind(settings.is_sso_required)
         .bind(settings.require_two_factor_for_master_admins)
+        .bind(settings.disable_magic_link_login)
         .execute(&self.pool)
         .await
         .map_err(failed)?;
@@ -191,6 +194,97 @@ impl PgIdentityStore {
         .execute(&self.pool)
         .await
         .map_err(failed)?;
+        Ok(())
+    }
+
+    /// A project's domain, made now, and the providers it is named for.
+    pub async fn seed_sso_domain(&self, record: &SsoDomainRecord) -> Result<(), AuthError> {
+        let project = uuid(&record.project_id)?;
+        self.ensure_project(project).await?;
+        let domain = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Domain" ("_id", "projectId", "domain", "slug",
+               "domainVerificationText", "isVerified", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, $5, $6, 1, clock_timestamp(), clock_timestamp())"#,
+        )
+        .bind(domain)
+        .bind(project)
+        .bind(&record.domain)
+        .bind(Slug::get_slug(&record.domain, Some(100)))
+        .bind(format!("oneuptime-verification-{domain}"))
+        .bind(record.is_verified)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        let joins = [
+            (
+                "ProjectSsoDomain",
+                "projectSsoId",
+                &record.saml_provider_ids,
+            ),
+            (
+                "ProjectOidcDomain",
+                "projectOidcId",
+                &record.oidc_provider_ids,
+            ),
+        ];
+        for (table, column, providers) in joins {
+            for provider in providers {
+                sqlx::query(&format!(
+                    r#"INSERT INTO "{table}" ("{column}", "domainId") VALUES ($1, $2)"#
+                ))
+                .bind(uuid(provider)?)
+                .bind(domain)
+                .execute(&self.pool)
+                .await
+                .map_err(failed)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Names a project.
+    pub async fn name_project(&self, project_id: &str, name: &str) -> Result<(), AuthError> {
+        let project = uuid(project_id)?;
+        self.ensure_project(project).await?;
+        sqlx::query(r#"UPDATE "Project" SET "name" = $2 WHERE "_id" = $1"#)
+            .bind(project)
+            .bind(name)
+            .execute(&self.pool)
+            .await
+            .map_err(failed)?;
+        Ok(())
+    }
+
+    /// Keeps a global provider to the projects it is attached to.
+    pub async fn keep_to_attached_projects(&self, provider_id: &str) -> Result<(), AuthError> {
+        let provider = uuid(provider_id)?;
+        for table in ["GlobalSSO", "GlobalOIDC"] {
+            sqlx::query(&format!(
+                r#"UPDATE "{table}" SET "restrictToAttachedProjects" = true WHERE "_id" = $1"#
+            ))
+            .bind(provider)
+            .execute(&self.pool)
+            .await
+            .map_err(failed)?;
+        }
+        Ok(())
+    }
+
+    /// Has a project's people sign in through one provider.
+    pub async fn require_provider(
+        &self,
+        project_id: &str,
+        provider_id: &str,
+    ) -> Result<(), AuthError> {
+        let project = uuid(project_id)?;
+        self.ensure_project(project).await?;
+        sqlx::query(r#"UPDATE "Project" SET "requireSsoWithSsoProviderId" = $2 WHERE "_id" = $1"#)
+            .bind(project)
+            .bind(uuid(provider_id)?)
+            .execute(&self.pool)
+            .await
+            .map_err(failed)?;
         Ok(())
     }
 

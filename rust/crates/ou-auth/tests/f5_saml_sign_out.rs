@@ -164,7 +164,7 @@ async fn a_providers_sign_out_ends_only_the_sessions_it_gave() -> TestResult {
     let response = idp.response(&sp, "member@example.com")?;
     let acs = format!("/api/identity/idp-login/{PROJECT}/{PROVIDER}");
     let status = post_form(&app, &acs, &[("SAMLResponse", &STANDARD.encode(response))]).await?;
-    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(status, StatusCode::FOUND);
     let mut member = app
         .store
         .find_user_by_email("member@example.com")
@@ -257,7 +257,7 @@ async fn saml_sign_ins_reach_each_outcome() -> TestResult {
     let response = STANDARD.encode(idp.response(&sp, "global@example.com")?);
     let acs = format!("/api/identity/global-idp-login/{GLOBAL}");
     let status = post_form(&app, &acs, &[("SAMLResponse", &response)]).await?;
-    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(status, StatusCode::FOUND);
     assert_eq!(live_sessions(&app, "global@example.com").await?, 1);
     let request = idp.logout_request(&sp, "_lo_global", "global@example.com", None)?;
     let logout = format!("/api/identity/global-idp-logout/{GLOBAL}");
@@ -286,7 +286,7 @@ async fn saml_sign_ins_reach_each_outcome() -> TestResult {
         ("RelayState", "mobile"),
     ];
     let status = post_form(&app, &acs, &fields).await?;
-    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(status, StatusCode::FOUND);
 
     // A project with no seat left lets no newcomer in.
     app.store
@@ -337,7 +337,7 @@ async fn saml_sign_ins_reach_each_outcome() -> TestResult {
         .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
         .body(Body::from(form(&[("SAMLResponse", &response)])))?;
     let (status, headers, _) = app.send(request).await?;
-    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(status, StatusCode::FOUND);
     let location = headers
         .get(header::LOCATION)
         .and_then(|l| l.to_str().ok())
@@ -389,7 +389,7 @@ async fn a_sign_out_is_taken_only_for_an_enabled_provider_of_its_own_project() -
     let response = idp.response(&sp, "member@example.com")?;
     let acs = format!("/api/identity/idp-login/{PROJECT}/{PROVIDER}");
     let status = post_form(&app, &acs, &[("SAMLResponse", &STANDARD.encode(response))]).await?;
-    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(status, StatusCode::FOUND);
     assert_eq!(live_sessions(&app, "member@example.com").await?, 1);
 
     // Each message is signed by the provider and names the address it is sent to.

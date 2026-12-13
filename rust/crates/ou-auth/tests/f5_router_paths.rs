@@ -258,6 +258,7 @@ async fn sign_in_methods_list_the_providers_of_their_scope() -> TestResult {
         name: "Private Page".to_string(),
         allow_magic_link_sign_in: true,
     });
+    app.store.seed_project(PROJECT, vec![], None);
     app.store.seed_saml_provider(saml(GLOBAL_SAML, None));
     app.store.seed_oidc_provider(oidc(GLOBAL_OIDC, None));
     app.store
@@ -279,15 +280,33 @@ async fn sign_in_methods_list_the_providers_of_their_scope() -> TestResult {
             .unwrap_or_default()
     };
     let read = |bytes: Vec<u8>| serde_json::from_slice::<Value>(&bytes).unwrap_or_default();
+    // Node's shape: one list, each provider with its type, by name.
+    let listed = |body: &Value| -> Vec<(String, String)> {
+        body["ssoProviders"]
+            .as_array()
+            .map(|providers| {
+                providers
+                    .iter()
+                    .map(|p| (p["type"].to_string(), p["id"].to_string()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let pair = |kind: &str, id: &str| (json!(kind).to_string(), json!(id).to_string());
     let (_, _, global) = app.get("/api/identity/sign-in-methods", &[]).await?;
-    let global = read(global);
-    assert_eq!(names(&global, "globalSamlProviders"), [GLOBAL_SAML]);
-    assert_eq!(names(&global, "globalOidcProviders"), [GLOBAL_OIDC]);
+    let server_wide = [
+        pair("GlobalOIDC", GLOBAL_OIDC),
+        pair("GlobalSSO", GLOBAL_SAML),
+    ];
+    assert_eq!(listed(&read(global)), server_wide);
     let uri = format!("/api/identity/project-sign-in-methods/{PROJECT}");
     let (_, _, project) = app.get(&uri, &[]).await?;
-    let project = read(project);
-    assert_eq!(names(&project, "samlProviders"), [PROJECT_SAML]);
-    assert_eq!(names(&project, "oidcProviders"), [PROJECT_OIDC]);
+    let mut offered = vec![
+        pair("ProjectOIDC", PROJECT_OIDC),
+        pair("ProjectSSO", PROJECT_SAML),
+    ];
+    offered.extend(server_wide);
+    assert_eq!(listed(&read(project)), offered);
     let uri = format!("/api/dashboard/private-user/sign-in-methods/{DASHBOARD}");
     let (_, _, dashboard) = app.post(&uri, json!({}), &[]).await?;
     assert_eq!(names(&dashboard, "samlProviders"), [DASHBOARD_SAML]);

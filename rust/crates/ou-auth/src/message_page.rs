@@ -55,7 +55,7 @@ pub fn set_no_cache_headers(response: &mut Response) {
 }
 
 /// EJS's `escapeXML`: `&`, `<`, `>`, `"` and `'` as entities.
-fn escape(text: &str) -> String {
+pub(crate) fn escape(text: &str) -> String {
     let mut escaped = String::with_capacity(text.len());
     for c in text.chars() {
         match c {

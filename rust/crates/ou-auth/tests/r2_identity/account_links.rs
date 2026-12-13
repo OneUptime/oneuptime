@@ -314,9 +314,98 @@ async fn a_sign_in_link_is_spent_only_once_its_second_step_passes() -> TestResul
     Ok(())
 }
 
+/// While a master admin has sign-in links turned off (`GlobalConfig.
+/// disableMagicLinkLogin`), none is sent, and none signs anybody in - one
+/// sent before they were turned off included, at every step - and the
+/// link is not spent. A password still signs in, and once they are on
+/// again the link works.
+async fn while_sign_in_links_are_turned_off_none_is_sent_or_signs_anyone_in() -> TestResult {
+    let app = App::new()?;
+    let secret = generate_totp_secret();
+    let mut ada = user("ada@example.com", "Ada-Password-1")?;
+    ada.enable_two_factor_auth = true;
+    let ada = app.store.upsert_user(ada).await?;
+    let authenticator = uuid::Uuid::new_v4().to_string();
+    app.store
+        .save_totp_authenticator(TotpAuthenticatorRecord {
+            id: authenticator.clone(),
+            user_id: ada.id,
+            name: SIGN_IN_AUTHENTICATOR_APP_NAME.to_string(),
+            secret: secret.clone(),
+            otp_url: totp_otp_url(&secret, "ada@example.com"),
+            is_verified: true,
+        })
+        .await?;
+    let send = "/api/identity/send-magic-link";
+    let first_step = "/api/identity/login-with-magic-link";
+    let second_step = "/api/identity/verify-totp-auth";
+    app.post(send, json!({ "data": { "email": "ada@example.com" } }))
+        .await?;
+    let token = token_of(
+        app.outbox().await?.last().ok_or("no email")?,
+        "magic-link-login",
+    )?;
+
+    let turned_off =
+        "Sign-in links are turned off on this server. Please sign in with your email and password.";
+    app.store.set_global_settings(GlobalAuthSettings {
+        disable_magic_link_login: true,
+        ..GlobalAuthSettings::default()
+    });
+    for email in ["ada@example.com", "nobody@example.com"] {
+        let (status, _, body) = app
+            .post(send, json!({ "data": { "email": email } }))
+            .await?;
+        let thrown = json!({ "error": turned_off });
+        assert_eq!((status, body), (StatusCode::BAD_REQUEST, thrown), "{email}");
+    }
+    assert_eq!(app.outbox().await?.len(), 1);
+    let code = || -> Result<String, Box<dyn std::error::Error>> {
+        let now = u64::try_from(Utc::now().timestamp())?;
+        Ok(generate_totp_code(&secret, now)?)
+    };
+    let link = json!({ "data": { "magicLinkToken": token } });
+    let step = json!({ "data": {
+        "magicLinkToken": token,
+        "code": code()?,
+        "twoFactorAuthId": authenticator,
+    } });
+    for (route, body) in [(first_step, &link), (second_step, &step)] {
+        let (status, _, answer) = app.post(route, body.clone()).await?;
+        assert_eq!(
+            (status, answer),
+            (StatusCode::BAD_REQUEST, message(turned_off)),
+            "{route}"
+        );
+    }
+    assert!(app
+        .account("ada@example.com")
+        .await?
+        .magic_link_token
+        .is_some());
+    let password = json!({ "data": { "email": "ada@example.com", "password": "Ada-Password-1" } });
+    assert_eq!(
+        app.post("/api/identity/login", password).await?.0,
+        StatusCode::OK
+    );
+
+    app.store.set_global_settings(GlobalAuthSettings::default());
+    assert_eq!(app.post(first_step, link).await?.0, StatusCode::OK);
+    let step = json!({ "data": {
+        "magicLinkToken": token,
+        "code": code()?,
+        "twoFactorAuthId": authenticator,
+    } });
+    let (status, _, body) = app.post(second_step, step).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(app.account("ada@example.com").await?.magic_link_token, None);
+    Ok(())
+}
+
 ou_auth::twin_tests!(
     a_reset_link_is_mailed_kept_as_its_hash_and_works_once_for_a_day,
     an_account_with_no_password_is_sent_its_first_and_sso_accounts_nothing,
     a_sign_in_link_is_mailed_kept_as_its_hash_and_signs_in_once,
     a_sign_in_link_is_spent_only_once_its_second_step_passes,
+    while_sign_in_links_are_turned_off_none_is_sent_or_signs_anyone_in,
 );

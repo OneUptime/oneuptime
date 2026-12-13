@@ -732,6 +732,9 @@ mod tests {
     #[tokio::test]
     async fn the_community_edition_sets_no_lengths() -> Result<(), AuthError> {
         assert_eq!(NoSessionLengths.user_session_lengths().await?, None);
+        // It keeps none, so when the lengths change it has nothing to forget.
+        NoSessionLengths.forget_user_session_lengths();
+        assert_eq!(NoSessionLengths.user_session_lengths().await?, None);
         Ok(())
     }
 }

@@ -192,6 +192,21 @@ impl TestApp {
         Ok((status, headers, bytes))
     }
 
+    /// The page a JSON `body` posted to `uri` is answered with, as HTML.
+    async fn post_for_page(
+        &self,
+        uri: &str,
+        body: Value,
+    ) -> Result<(StatusCode, String), Box<dyn std::error::Error>> {
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri(uri)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(serde_json::to_vec(&body)?))?;
+        let (st, _, bytes) = self.send(req).await?;
+        Ok((st, String::from_utf8(bytes)?))
+    }
+
     async fn post_json(
         &self,
         uri: &str,
@@ -860,6 +875,8 @@ async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
 
     let (st, _, _) = app.get_req("/api/identity/sign-in-methods", &[]).await?;
     assert_eq!(st, StatusCode::OK);
+    // A project's sign-in methods are its project's, which is there.
+    app.store.seed_project(&proj_id, vec![], None);
     let (st, _, _) = app
         .get_req(
             &format!("/api/identity/project-sign-in-methods/{proj_id}"),
@@ -1256,16 +1273,9 @@ async fn e2e_all_five_saml_scopes_slo_and_mobile_sso_exchange(
 
     // 1. Project SAML SP-initiated + ACS POST + Entra objectId binding + Project SLO POST
     let (st, _, _) = app
-        .get_req(
-            &format!("/api/identity/service-provider-login?projectId={proj_id}&projectSsoId={proj_sso_id}"),
-            &[],
-        )
-        .await?;
-    assert_eq!(st, StatusCode::SEE_OTHER);
-    let (st, _, _) = app
         .get_req(&format!("/api/identity/sso/{proj_id}/{proj_sso_id}"), &[])
         .await?;
-    assert_eq!(st, StatusCode::SEE_OTHER);
+    assert_eq!(st, StatusCode::FOUND);
 
     let sp_proj = SamlServiceProvider::for_project_sso(
         HttpProtocol::Https,
@@ -1288,7 +1298,7 @@ async fn e2e_all_five_saml_scopes_slo_and_mobile_sso_exchange(
             &[],
         )
         .await?;
-    assert_eq!(st, StatusCode::SEE_OTHER);
+    assert_eq!(st, StatusCode::FOUND);
     assert!(cookie_header_from_set_cookies(&hdrs).contains(&format!("sso-{proj_id}=")));
 
     // Replay of exact same assertion MUST fail with 400!
@@ -1348,7 +1358,7 @@ async fn e2e_all_five_saml_scopes_slo_and_mobile_sso_exchange(
             &[],
         )
         .await?;
-    assert_eq!(st, StatusCode::SEE_OTHER);
+    assert_eq!(st, StatusCode::FOUND);
     let intent_cookie = cookie_header_from_set_cookies(&start_hdrs);
     let loc = start_hdrs
         .get(header::LOCATION)
@@ -1383,7 +1393,7 @@ async fn e2e_all_five_saml_scopes_slo_and_mobile_sso_exchange(
             &[("cookie", &intent_cookie)],
         )
         .await?;
-    assert_eq!(st, StatusCode::SEE_OTHER);
+    assert_eq!(st, StatusCode::FOUND);
     let deep_link = acs_hdrs
         .get(header::LOCATION)
         .and_then(|v| v.to_str().ok())
@@ -1408,12 +1418,9 @@ async fn e2e_all_five_saml_scopes_slo_and_mobile_sso_exchange(
 
     // Global SAML SP login & Global SLO GET (unsigned Entra-style LogoutResponse matching own request ID!)
     let (st, _, _) = app
-        .get_req(
-            &format!("/api/identity/global-sso/service-provider-login?globalSsoId={global_sso_id}"),
-            &[],
-        )
+        .get_req(&format!("/api/identity/global-sso/{global_sso_id}"), &[])
         .await?;
-    assert_eq!(st, StatusCode::SEE_OTHER);
+    assert_eq!(st, StatusCode::FOUND);
 
     let own_req_id = ou_auth::saml::SamlSingleLogout::create_request_id(
         "GlobalSSO",
@@ -1475,7 +1482,7 @@ async fn e2e_all_five_saml_scopes_slo_and_mobile_sso_exchange(
         ),
     ] {
         let (st, _, _) = app.get_req(&start_uri, &[]).await?;
-        assert_eq!(st, StatusCode::SEE_OTHER);
+        assert_eq!(st, StatusCode::FOUND);
         let xml = sign_saml_assertion_xml(
             &idp_kp,
             &idp_cert,
@@ -1487,7 +1494,7 @@ async fn e2e_all_five_saml_scopes_slo_and_mobile_sso_exchange(
         let (st, hdrs, _) = app
             .post_form(&acs_uri, &[("SAMLResponse", &STANDARD.encode(&xml))], &[])
             .await?;
-        assert_eq!(st, StatusCode::SEE_OTHER);
+        assert_eq!(st, StatusCode::FOUND);
         let loc = hdrs
             .get(header::LOCATION)
             .and_then(|v| v.to_str().ok())
@@ -1569,11 +1576,11 @@ async fn e2e_all_five_saml_scopes_slo_and_mobile_sso_exchange(
         .get_req(&format!("{conf_uri}?account={account}"), &[])
         .await?;
     assert_eq!(st, StatusCode::OK);
-    let (st, _, post_conf) = hosted
-        .post_json(&conf_uri, json!({ "account": account }), &[])
+    let (st, post_conf) = hosted
+        .post_for_page(&conf_uri, json!({ "account": account }))
         .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(post_conf["title"], "Single sign-on confirmed.");
+    assert!(post_conf.contains("\"sso-confirmation-title\">Single sign-on confirmed.</h2>"));
 
     Ok(())
 }
@@ -1709,12 +1716,12 @@ async fn e2e_all_five_oidc_scopes_google_microsoft_and_private_user_auth(
     let now_ts = Utc::now().timestamp();
     let scopes = [
         (
-            format!("/api/identity/service-provider-login-oidc?projectId={proj_id}&projectOidcId={proj_oidc_id}"),
+            format!("/api/identity/oidc/{proj_id}/{proj_oidc_id}"),
             format!("/api/identity/oidc-callback/{proj_id}/{proj_oidc_id}"),
             "proj-oidc@example.com",
         ),
         (
-            format!("/api/identity/global-oidc/service-provider-login?globalOidcId={glob_oidc_id}"),
+            format!("/api/identity/global-oidc/{glob_oidc_id}"),
             format!("/api/identity/global-oidc-callback/{glob_oidc_id}"),
             "glob-oidc@example.com",
         ),
@@ -1737,7 +1744,7 @@ async fn e2e_all_five_oidc_scopes_google_microsoft_and_private_user_auth(
 
     for (start_uri, cb_uri, email) in scopes {
         let (st, hdrs, _) = app.get_req(&start_uri, &[]).await?;
-        assert_eq!(st, StatusCode::SEE_OTHER);
+        assert_eq!(st, StatusCode::FOUND);
         let state_cookie = cookie_header_from_set_cookies(&hdrs);
         let loc = hdrs
             .get(header::LOCATION)
@@ -1785,14 +1792,14 @@ async fn e2e_all_five_oidc_scopes_google_microsoft_and_private_user_auth(
                 &[("cookie", &state_cookie)],
             )
             .await?;
-        assert_eq!(st, StatusCode::SEE_OTHER);
+        assert_eq!(st, StatusCode::FOUND);
     }
 
     // Verify OidcEmailVerificationGate refuses unverified email on Project OIDC!
     let (st, hdrs, _) = app
         .get_req(&format!("/api/identity/oidc/{proj_id}/{proj_oidc_id}"), &[])
         .await?;
-    assert_eq!(st, StatusCode::SEE_OTHER);
+    assert_eq!(st, StatusCode::FOUND);
     let sc = cookie_header_from_set_cookies(&hdrs);
     let parsed = Url::parse(
         hdrs.get(header::LOCATION)
@@ -1827,13 +1834,16 @@ async fn e2e_all_five_oidc_scopes_google_microsoft_and_private_user_auth(
         200,
         serde_json::to_vec(&json!({"id_token": unverified_tok}))?,
     );
-    let (st, _, _) = app
+    let (st, _, body) = app
         .get_req(
             &format!("/api/identity/oidc-callback/{proj_id}/{proj_oidc_id}?code=c1&state={st_p}"),
             &[("cookie", &sc)],
         )
         .await?;
-    assert_eq!(st, StatusCode::FORBIDDEN);
+    // Node renders the page that says why (OidcEmailVerificationGate).
+    assert_eq!(st, StatusCode::OK);
+    let page = String::from_utf8_lossy(&body);
+    assert!(page.contains("Your identity provider did not confirm your email address."));
 
     // Google Sign-In & Microsoft Sign-In end-to-end
     for (sign_in_uri, cb_uri, tok_url, claims_fn) in [
@@ -1873,7 +1883,7 @@ async fn e2e_all_five_oidc_scopes_google_microsoft_and_private_user_auth(
         ),
     ] {
         let (st, hdrs, _) = app.get_req(sign_in_uri, &[]).await?;
-        assert_eq!(st, StatusCode::SEE_OTHER);
+        assert_eq!(st, StatusCode::FOUND);
         let sc = cookie_header_from_set_cookies(&hdrs);
         let parsed = Url::parse(
             hdrs.get(header::LOCATION)
@@ -1899,7 +1909,7 @@ async fn e2e_all_five_oidc_scopes_google_microsoft_and_private_user_auth(
                 &[("cookie", &sc)],
             )
             .await?;
-        assert_eq!(st, StatusCode::SEE_OTHER);
+        assert_eq!(st, StatusCode::FOUND);
         assert!(cookie_header_from_set_cookies(&cb_hdrs).contains("user-token="));
     }
 
@@ -2462,7 +2472,7 @@ async fn e2e_security_guards_fail_closed_and_error_branches(
             &[],
         )
         .await?;
-    assert_eq!(st, StatusCode::SEE_OTHER);
+    assert_eq!(st, StatusCode::FOUND);
     let sc = cookie_header_from_set_cookies(&hdrs);
     let loc = Url::parse(
         hdrs.get(header::LOCATION)
@@ -2503,7 +2513,7 @@ async fn e2e_security_guards_fail_closed_and_error_branches(
             &[("cookie", &sc)],
         )
         .await?;
-    assert_eq!(st, StatusCode::SEE_OTHER);
+    assert_eq!(st, StatusCode::FOUND);
     let dl = cb_hdrs
         .get(header::LOCATION)
         .and_then(|v| v.to_str().ok())
@@ -3153,7 +3163,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
         .await?;
     assert!(page_titled(answer, expired)); // missing cookie
     let (st, g_hdrs, _) = app.get_req("/api/identity/google/sign-in", &[]).await?;
-    assert_eq!(st, StatusCode::SEE_OTHER);
+    assert_eq!(st, StatusCode::FOUND);
     let g_cookie = cookie_header_from_set_cookies(&g_hdrs);
     let g_loc = Url::parse(
         g_hdrs
@@ -3285,7 +3295,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
             &[("cookie", &g_cookie)],
         )
         .await?;
-    assert_eq!(st, StatusCode::SEE_OTHER);
+    assert_eq!(st, StatusCode::FOUND);
 
     // 6. SAML & OIDC 404 / disabled / bad payload / confirmation / governance / mobile expired / SLO edge paths
     let proj_e = Uuid::new_v4().to_string();
@@ -3321,15 +3331,14 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
             &proj_e,
             &provider_c,
         );
-        let (st, _, page) = app
-            .post_json(
+        let (st, page) = app
+            .post_for_page(
                 &format!("/api/identity/sso-sign-in-confirmation/saml/{proj_e}/{provider_c}"),
                 json!({"token": token, "signature": signature}),
-                &[],
             )
             .await?;
         assert_eq!(st, StatusCode::OK);
-        assert_eq!(page["title"], title);
+        assert!(page.contains(&format!("\"sso-confirmation-title\">{title}</h2>")));
     }
 
     // Disabled SAML & OIDC providers + 404s across scopes
@@ -3355,15 +3364,16 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
         .get_req(&format!("/api/identity/sso/{proj_e}/{dis_saml}"), &[])
         .await?;
     assert_eq!(st, StatusCode::BAD_REQUEST);
+    // A discovery by email asks for an address.
     let (st, _, _) = app
         .get_req(
             "/api/identity/service-provider-login?projectId=x&projectSsoId=missing",
             &[],
         )
         .await?;
-    assert_eq!(st, StatusCode::NOT_FOUND);
+    assert_eq!(st, StatusCode::BAD_REQUEST);
     let (st, _, _) = app.get_req("/api/identity/sso/x/missing", &[]).await?;
-    assert_eq!(st, StatusCode::NOT_FOUND);
+    assert_eq!(st, StatusCode::BAD_REQUEST);
     let (st, _, _) = app
         .post_form(
             "/api/identity/idp-login/x/missing",
@@ -3371,16 +3381,17 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
             &[],
         )
         .await?;
-    assert_eq!(st, StatusCode::NOT_FOUND);
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    // The list of global providers reads no provider's ID.
     let (st, _, _) = app
         .get_req(
             "/api/identity/global-sso/service-provider-login?globalSsoId=missing",
             &[],
         )
         .await?;
-    assert_eq!(st, StatusCode::NOT_FOUND);
+    assert_eq!(st, StatusCode::OK);
     let (st, _, _) = app.get_req("/api/identity/global-sso/missing", &[]).await?;
-    assert_eq!(st, StatusCode::NOT_FOUND);
+    assert_eq!(st, StatusCode::BAD_REQUEST);
     let (st, _, _) = app
         .post_form(
             "/api/identity/global-idp-login/missing",
@@ -3388,11 +3399,11 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
             &[],
         )
         .await?;
-    assert_eq!(st, StatusCode::NOT_FOUND);
+    assert_eq!(st, StatusCode::BAD_REQUEST);
     let (st, _, _) = app
         .get_req("/api/identity/status-page-sso/x/missing", &[])
         .await?;
-    assert_eq!(st, StatusCode::NOT_FOUND);
+    assert_eq!(st, StatusCode::BAD_REQUEST);
     let (st, _, _) = app
         .get_req("/api/identity/dashboard-sso/x/missing", &[])
         .await?;
@@ -3436,7 +3447,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
             &[],
         )
         .await?;
-    assert_eq!(st, StatusCode::SEE_OTHER);
+    assert_eq!(st, StatusCode::FOUND);
     let (st, _, _) = app
         .post_form(
             &format!("/api/identity/idp-login/{proj_e}/{en_saml}"),
@@ -3479,7 +3490,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
             &[],
         )
         .await?;
-    assert_eq!(st, StatusCode::SEE_OTHER);
+    assert_eq!(st, StatusCode::FOUND);
     assert!(exp_h
         .get(header::LOCATION)
         .and_then(|v| v.to_str().ok())
@@ -3515,7 +3526,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
         &format!("/api/identity/sso/{proj_e}/{en_saml}?mobile=true&codeChallenge={mc}&codeChallengeMethod=S256&state={ms}"),
         &[],
     ).await?;
-    assert_eq!(st, StatusCode::SEE_OTHER);
+    assert_eq!(st, StatusCode::FOUND);
     let ms_cookie = cookie_header_from_set_cookies(&ms_h);
     let ms_loc = Url::parse(
         ms_h.get(header::LOCATION)
@@ -3545,7 +3556,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
             &[("cookie", &ms_cookie)],
         )
         .await?;
-    assert_eq!(st, StatusCode::SEE_OTHER);
+    assert_eq!(st, StatusCode::FOUND);
     assert!(ok_h
         .get(header::LOCATION)
         .and_then(|v| v.to_str().ok())
@@ -3634,7 +3645,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
         assert_eq!(st, StatusCode::FORBIDDEN);
     }
 
-    // OIDC 404s, disabled provider, signInAgain, mobile without PKCE, callback cookie/state/code errors
+    // OIDC 404s, disabled provider, Sign In Again, mobile without PKCE, callback cookie/state/code errors
     let dis_oidc = Uuid::new_v4().to_string();
     app.store.seed_oidc_provider(OidcProviderConfig {
         id: dis_oidc.clone(),
@@ -3717,11 +3728,11 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
     });
     let (st, oidc_h, _) = app
         .get_req(
-            &format!("/api/identity/oidc/{proj_e}/{en_oidc}?mobile=true&signInAgain=true"),
+            &format!("/api/identity/oidc/{proj_e}/{en_oidc}?mobile=true&reauthenticate=true"),
             &[],
         )
         .await?;
-    assert_eq!(st, StatusCode::SEE_OTHER);
+    assert_eq!(st, StatusCode::FOUND);
     let oidc_cookie = cookie_header_from_set_cookies(&oidc_h);
     let oidc_loc = Url::parse(
         oidc_h
@@ -3763,19 +3774,31 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
         .await?;
     assert_eq!(st, StatusCode::BAD_REQUEST); // missing code
 
-    for not_found_uri in [
-        "/api/identity/service-provider-login-oidc?projectId=x&projectOidcId=missing",
+    for refused_uri in [
         "/api/identity/oidc/x/missing",
-        "/api/identity/oidc-callback/x/missing",
-        "/api/identity/global-oidc/service-provider-login?globalOidcId=missing",
         "/api/identity/global-oidc/missing",
-        "/api/identity/global-oidc-callback/missing",
         "/api/identity/status-page-oidc/x/missing",
+        "/api/identity/service-provider-login-oidc?projectId=x&projectOidcId=missing",
+        // A callback reads its login session first, and has none here.
+        "/api/identity/oidc-callback/x/missing",
+        "/api/identity/global-oidc-callback/missing",
         "/api/identity/status-page-oidc-callback/x/missing",
-        "/api/identity/dashboard-oidc/x/missing",
         "/api/identity/dashboard-oidc-callback/x/missing",
-        "/api/identity/form-oidc/x/missing",
         "/api/identity/form-oidc-callback/x/missing",
+    ] {
+        let (st, _, _) = app.get_req(refused_uri, &[]).await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{refused_uri}");
+    }
+    let (st, _, _) = app
+        .get_req(
+            "/api/identity/global-oidc/service-provider-login?globalOidcId=missing",
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    for not_found_uri in [
+        "/api/identity/dashboard-oidc/x/missing",
+        "/api/identity/form-oidc/x/missing",
     ] {
         let (st, _, _) = app.get_req(not_found_uri, &[]).await?;
         assert_eq!(

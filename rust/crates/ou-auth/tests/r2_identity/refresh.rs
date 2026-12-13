@@ -368,7 +368,7 @@ async fn an_sso_sign_in_lives_no_longer_than_the_sso_length() -> TestResult {
     let idp = Idp::new()?;
     app.seed_project_saml(&idp, 5);
     let (status, headers, _) = app.saml_sign_in(&idp, ADA).await?;
-    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(status, StatusCode::FOUND);
     assert_eq!(
         max_age(&set_cookies(&headers), &format!("sso-{PROJECT}"))?,
         3600

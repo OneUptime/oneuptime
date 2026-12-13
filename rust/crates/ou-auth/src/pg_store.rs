@@ -25,10 +25,11 @@ use crate::account_links::hash_link_token;
 use crate::passkeys::StoredWebAuthnCredential;
 use crate::saml::{filter_project_teams, GlobalSsoAttachment, SsoTeamMembershipOutcome};
 use crate::store::{
-    EmailVerificationTokenRecord, GlobalAuthSettings, IdentityStore, InvitationRecord,
-    OidcProviderConfig, PrivateResourceConfig, PrivateResourceKind, PrivateSessionRecord,
-    PrivateUserRecord, ResellerRecord, SamlProviderConfig, SamlSessionSignIn, SessionRenewal,
-    TotpAuthenticatorRecord, UserRecord, UserSessionRecord,
+    DiscoveredProtocol, DiscoveredProvider, EmailVerificationTokenRecord, GlobalAuthSettings,
+    IdentityStore, InvitationRecord, OidcProviderConfig, PrivateResourceConfig,
+    PrivateResourceKind, PrivateSessionRecord, PrivateUserRecord, ProjectSignInRule,
+    ResellerRecord, SamlProviderConfig, SamlSessionSignIn, SessionRenewal, TotpAuthenticatorRecord,
+    UserRecord, UserSessionRecord,
 };
 use crate::{AuthConfig, AuthError, HttpProtocol};
 use async_trait::async_trait;
@@ -36,6 +37,7 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_db_pg::Slug;
+use ou_wire::pagination::LIMIT_PER_PROJECT;
 use parking_lot::RwLock;
 use serde_json::{json, Value};
 use sqlx::postgres::PgRow;
@@ -864,8 +866,8 @@ impl PgIdentityStore {
 impl IdentityStore for PgIdentityStore {
     async fn get_global_settings(&self) -> Result<GlobalAuthSettings, AuthError> {
         let row = sqlx::query(
-            r#"SELECT "disableSignup", "requireSsoForLogin", "requireTwoFactorAuthForMasterAdmins"
-               FROM "GlobalConfig" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+            r#"SELECT "disableSignup", "requireSsoForLogin", "requireTwoFactorAuthForMasterAdmins",
+               "disableMagicLinkLogin" FROM "GlobalConfig" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
         )
         .bind(Uuid::nil())
         .fetch_optional(&self.pool)
@@ -883,6 +885,7 @@ impl IdentityStore for PgIdentityStore {
             require_two_factor_for_master_admins: read("requireTwoFactorAuthForMasterAdmins")?,
             simulate_config_outage: false,
             first_account_setup_token: self.first_account_setup_token.read().clone(),
+            disable_magic_link_login: read("disableMagicLinkLogin")?,
         })
     }
 
@@ -1584,6 +1587,126 @@ impl IdentityStore for PgIdentityStore {
             .await
             .map_err(failed)?;
         Ok(done.rows_affected() > 0)
+    }
+
+    async fn discover_project_providers(
+        &self,
+        protocol: DiscoveredProtocol,
+        domain: &str,
+    ) -> Result<Vec<DiscoveredProvider>, AuthError> {
+        let verified = sqlx::query(
+            r#"SELECT "_id", "projectId" FROM "Domain"
+               WHERE LOWER("domain") = $1 AND "isVerified" = true AND "deletedAt" IS NULL
+               ORDER BY "createdAt" ASC, "_id" ASC LIMIT $2"#,
+        )
+        .bind(domain)
+        .bind(i64::from(LIMIT_PER_PROJECT))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
+        // Each project once, where its oldest verified row of the domain is.
+        let mut projects: Vec<(Uuid, Vec<Uuid>)> = Vec::new();
+        for row in &verified {
+            let id: Uuid = row.try_get("_id").map_err(failed)?;
+            let project: Uuid = row.try_get("projectId").map_err(failed)?;
+            match projects.iter_mut().find(|(seen, _)| *seen == project) {
+                Some((_, domains)) => domains.push(id),
+                None => projects.push((project, vec![id])),
+            }
+        }
+        let (table, join, column) = match protocol {
+            DiscoveredProtocol::Saml => ("ProjectSSO", "ProjectSsoDomain", "projectSsoId"),
+            DiscoveredProtocol::Oidc => ("ProjectOIDC", "ProjectOidcDomain", "projectOidcId"),
+        };
+        let sql = format!(
+            r#"SELECT p."_id", p."projectId", p."name", p."description",
+               o."name" AS "projectName"
+               FROM "{table}" p
+               LEFT JOIN "Project" o ON o."_id" = p."projectId" AND o."deletedAt" IS NULL
+               WHERE p."projectId" = $1 AND p."isEnabled" = true AND p."deletedAt" IS NULL
+               AND p."_id" IN (SELECT j."{column}" FROM "{join}" j WHERE j."domainId" = ANY($2))
+               ORDER BY p."createdAt" ASC, p."_id" ASC LIMIT $3"#
+        );
+        let mut found = Vec::new();
+        for (project, domains) in projects {
+            let rows = sqlx::query(&sql)
+                .bind(project)
+                .bind(&domains)
+                .bind(i64::from(LIMIT_PER_PROJECT))
+                .fetch_all(&self.pool)
+                .await
+                .map_err(failed)?;
+            for row in rows {
+                let id: Uuid = row.try_get("_id").map_err(failed)?;
+                let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
+                found.push(DiscoveredProvider {
+                    id: id.to_string(),
+                    project_id: project_id.to_string(),
+                    project_name: row.try_get("projectName").map_err(failed)?,
+                    name: row.try_get("name").map_err(failed)?,
+                    description: row.try_get("description").map_err(failed)?,
+                });
+            }
+        }
+        Ok(found)
+    }
+
+    async fn has_enabled_project_sso_providers(&self) -> Result<bool, AuthError> {
+        sqlx::query_scalar(
+            r#"SELECT EXISTS (SELECT 1 FROM "ProjectSSO"
+                 WHERE "isEnabled" = true AND "deletedAt" IS NULL)
+               OR EXISTS (SELECT 1 FROM "ProjectOIDC"
+                 WHERE "isEnabled" = true AND "deletedAt" IS NULL)"#,
+        )
+        .fetch_one(&self.pool)
+        .await
+        .map_err(failed)
+    }
+
+    async fn find_project_name(&self, project_id: &str) -> Result<Option<String>, AuthError> {
+        // A malformed id is bound as NULL, which names no project.
+        sqlx::query_scalar(
+            r#"SELECT "name" FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(id_of(project_id))
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed)
+    }
+
+    async fn find_project_sign_in_rule(
+        &self,
+        project_id: &str,
+    ) -> Result<Option<ProjectSignInRule>, AuthError> {
+        let Some(project) = id_of(project_id) else {
+            return Ok(None);
+        };
+        let required: Option<Option<Uuid>> = sqlx::query_scalar(
+            r#"SELECT "requireSsoWithSsoProviderId" FROM "Project"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(project)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(required.map(|required| ProjectSignInRule {
+            required_provider_id: required.map(|id| id.to_string()),
+        }))
+    }
+
+    async fn list_global_providers_kept_to_attached_projects(
+        &self,
+    ) -> Result<HashSet<String>, AuthError> {
+        let ids: Vec<Uuid> = sqlx::query_scalar(
+            r#"SELECT "_id" FROM "GlobalSSO" WHERE "isEnabled" = true
+                 AND "restrictToAttachedProjects" = true AND "deletedAt" IS NULL
+               UNION SELECT "_id" FROM "GlobalOIDC" WHERE "isEnabled" = true
+                 AND "restrictToAttachedProjects" = true AND "deletedAt" IS NULL"#,
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(ids.into_iter().map(|id| id.to_string()).collect())
     }
 
     async fn list_global_saml_providers(&self) -> Result<Vec<SamlProviderConfig>, AuthError> {
