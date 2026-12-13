@@ -1554,6 +1554,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ou-billing"
+version = "18.7.0"
+dependencies = [
+ "async-trait",
+ "serde",
+ "thiserror",
+]
+
+[[package]]
 name = "ou-cache"
 version = "18.7.0"
 dependencies = [
@@ -1637,6 +1646,7 @@ dependencies = [
  "http-body-util",
  "ou-auth",
  "ou-base-api",
+ "ou-billing",
  "ou-cache",
  "ou-config",
  "ou-db-pg",

@@ -6,12 +6,17 @@ usage() {
 	cat <<'EOF'
 Usage: check_app_image_edition.sh --image <ref> --edition <community|enterprise>
 
-Checks that an App image (packages/App/Dockerfile.tpl) is the edition it claims
-to be. The Build workflow runs it on both targets of every pull request, and the
-release workflows run it on the App tags their e2e jobs pull, before those tags
-are promoted. The two images come out of one Dockerfile, and nothing else would
-notice a Community image that picked up ee/, or an Enterprise image whose
-bundles quietly fell back to the Community UI or whose ee/ no longer loads.
+Checks that an App image (packages/App/Dockerfile.tpl, or rust/Dockerfile.app
+for the Rust App image) is the edition it claims to be. The Build workflow runs
+it on both targets of every pull request, and the release workflows run it on
+the App tags their e2e jobs pull, before those tags are promoted. The two
+images come out of one Dockerfile, and nothing else would notice a Community
+image that picked up ee/, or an Enterprise image whose bundles quietly fell
+back to the Community UI or whose ee/ no longer loads.
+
+The Rust App image is told apart by its ENTRYPOINT, the oneuptime binary, and
+checked as "The Rust App image" below says; any other image is checked as the
+Node App image.
 
 Image metadata (docker image inspect):
   - labels com.oneuptime.edition and org.opencontainers.image.licenses
@@ -55,6 +60,29 @@ Boot probe (docker run as the image's own user, no network, no database):
               EnterpriseEdition module core does, and only one is loaded; when
               the image's org.opencontainers.image.version label is a release
               version (digits and dots), the module reports that version
+
+The Rust App image (rust/Dockerfile.app):
+  metadata    the same labels, IS_ENTERPRISE_EDITION and ONEUPTIME_EDITION;
+              USER nonroot:nonroot; Docker's health check runs
+              /usr/local/bin/oneuptime-healthcheck; ONEUPTIME_FILES_ROOT is
+              /usr/src
+  contents    read from the image's exported filesystem (docker create and
+              docker export: the image has no shell to run them in). Both:
+              /usr/local/bin/oneuptime and oneuptime-healthcheck, the two
+              bundles, /usr/src/LICENSE and /usr/src/NOTICE as above.
+              community   no /usr/src/ee and no ee/ links; no Enterprise
+                          Edition file anywhere in the image; the binary does
+                          not contain the Enterprise module's marker
+                          (ONEUPTIME_EE_SERVER_MODULE_v1, which ou-ee's
+                          module leaves in a binary it is in); the bundles do
+                          not contain the Enterprise UI sentinels
+              enterprise  /usr/src/ee holds ee/LICENSE, the OneUptime
+                          Enterprise License, and nothing else; no Enterprise
+                          Edition file outside it; the binary contains the
+                          Enterprise module's marker; both bundles contain
+                          their sentinel
+  probe       docker run as the image's own user, no network, no database:
+              `oneuptime --check-config` runs and prints the configuration
 
 Required flags:
 	--image <ref>                       Image reference to check
@@ -119,14 +147,34 @@ if ! CONFIG_JSON="$(docker image inspect --format '{{json .Config}}' "$IMAGE")";
 	exit 1
 fi
 
-if ! python3 - "$EDITION" "$CONFIG_JSON" <<'PY'
+# The Rust App image runs the oneuptime binary as its ENTRYPOINT; the Node App
+# image runs node through its CMD.
+RUST_BINARY="/usr/local/bin/oneuptime"
+if ! IMAGE_KIND="$(python3 - "$CONFIG_JSON" "$RUST_BINARY" <<'PY'
+import json
+import sys
+
+config = json.loads(sys.argv[1])
+print("rust" if (config.get("Entrypoint") or []) == [sys.argv[2]] else "node")
+PY
+)"; then
+	echo "❌ Could not read the configuration of ${IMAGE}" >&2
+	exit 1
+fi
+if [[ "$IMAGE_KIND" == "rust" ]]; then
+	echo "ℹ️  ${IMAGE} is the Rust App image: its ENTRYPOINT is ${RUST_BINARY}"
+fi
+
+if ! python3 - "$EDITION" "$CONFIG_JSON" "$IMAGE_KIND" <<'PY'
 import json
 import sys
 
 edition = sys.argv[1]
 config = json.loads(sys.argv[2])
+kind = sys.argv[3]
 labels = config.get("Labels") or {}
 cmd = config.get("Cmd") or []
+healthcheck = (config.get("Healthcheck") or {}).get("Test") or []
 env = {}
 for entry in config.get("Env") or []:
     key, _, value = entry.partition("=")
@@ -142,17 +190,29 @@ checks = [
      labels.get("com.oneuptime.edition") == edition),
     ("label org.opencontainers.image.licenses is " + expected_licenses,
      labels.get("org.opencontainers.image.licenses") == expected_licenses),
-    ("runs as the node user", config.get("User") == "node"),
-    ("CMD execs node itself, without npm",
-     len(cmd) == 3 and cmd[:2] == ["sh", "-c"]
-     and "exec node " in cmd[2] and "npm" not in cmd[2]),
-    ("runs the JavaScript the build compiled (Index.js), not ts-node",
-     len(cmd) == 3
-     and cmd[2].endswith(" --require Common/Server/Utils/TsNode/PrecompiledSourceMaps.js Index.js")
-     and "ts-node" not in cmd[2]),
-    ("IS_ENTERPRISE_EDITION is " + ("true" if edition == "enterprise" else "false"),
-     env.get("IS_ENTERPRISE_EDITION") == ("true" if edition == "enterprise" else "false")),
 ]
+
+if kind == "rust":
+    checks += [
+        ("runs as the nonroot user", config.get("User") == "nonroot:nonroot"),
+        ("Docker's health check runs /usr/local/bin/oneuptime-healthcheck",
+         healthcheck == ["CMD", "/usr/local/bin/oneuptime-healthcheck"]),
+        ("ONEUPTIME_FILES_ROOT is /usr/src", env.get("ONEUPTIME_FILES_ROOT") == "/usr/src"),
+    ]
+else:
+    checks += [
+        ("runs as the node user", config.get("User") == "node"),
+        ("CMD execs node itself, without npm",
+         len(cmd) == 3 and cmd[:2] == ["sh", "-c"]
+         and "exec node " in cmd[2] and "npm" not in cmd[2]),
+        ("runs the JavaScript the build compiled (Index.js), not ts-node",
+         len(cmd) == 3
+         and cmd[2].endswith(" --require Common/Server/Utils/TsNode/PrecompiledSourceMaps.js Index.js")
+         and "ts-node" not in cmd[2]),
+    ]
+
+checks.append(("IS_ENTERPRISE_EDITION is " + ("true" if edition == "enterprise" else "false"),
+               env.get("IS_ENTERPRISE_EDITION") == ("true" if edition == "enterprise" else "false")))
 
 if edition == "enterprise":
     checks.append(("ONEUPTIME_EDITION=enterprise (ee/ must load)",
@@ -170,6 +230,190 @@ sys.exit(1 if failed else 0)
 PY
 then
 	FAILED=1
+fi
+
+# --- The Rust App image -------------------------------------------------------
+# Its contents are read from its exported filesystem, on this machine: the
+# image is distroless, with no shell to run them in. POSIX sh, as the Node
+# image's checks below are; ROOT is where the filesystem was exported to.
+read -r -d '' RUST_CONTENT_CHECKS <<'SH' || true
+ROOT="${ROOT:?}"
+EDITION="$1"
+BINARY="$ROOT/usr/local/bin/oneuptime"
+HEALTHCHECK="$ROOT/usr/local/bin/oneuptime-healthcheck"
+DASHBOARD_DIST="$ROOT/usr/src/app/FeatureSet/Dashboard/public/dist"
+ADMIN_DIST="$ROOT/usr/src/app/FeatureSet/AdminDashboard/public/dist"
+DASHBOARD_SENTINEL="ONEUPTIME_EE_DASHBOARD_PLUGIN_v1"
+ADMIN_SENTINEL="ONEUPTIME_EE_ADMIN_DASHBOARD_PLUGIN_v1"
+MODULE_SENTINEL="ONEUPTIME_EE_SERVER_MODULE_v1"
+ENTERPRISE_LICENSE_TITLE="OneUptime Enterprise License"
+EE="$ROOT/usr/src/ee"
+failed=0
+check() {
+	description="$1"
+	shift
+	if "$@"; then
+		echo "✅ $description"
+	else
+		echo "❌ $description"
+		failed=1
+	fi
+}
+list_files() {
+	printf '%s\n' "$1" | while IFS= read -r file; do
+		if [ -n "$file" ]; then
+			echo "   found: $file"
+		fi
+	done
+}
+no_path() {
+	[ ! -e "$1" ] && [ ! -L "$1" ]
+}
+is_apache_license() {
+	grep -qF "Apache License" "$1" 2>/dev/null && grep -qF "Version 2.0, January 2004" "$1"
+}
+is_enterprise_license() {
+	head -n 1 "$1" 2>/dev/null | grep -qF "$ENTERPRISE_LICENSE_TITLE"
+}
+states_the_license_split() {
+	grep -qF '"ee/"' "$1" 2>/dev/null && grep -qF "$ENTERPRISE_LICENSE_TITLE" "$1"
+}
+lacks_sentinels() {
+	! grep -rqF -e "$DASHBOARD_SENTINEL" -e "$ADMIN_SENTINEL" "$DASHBOARD_DIST" "$ADMIN_DIST"
+}
+has_the_module() {
+	grep -qF "$MODULE_SENTINEL" "$BINARY" 2>/dev/null
+}
+lacks_the_module() {
+	test -f "$BINARY" && ! grep -qF "$MODULE_SENTINEL" "$BINARY"
+}
+# What /usr/src/ee holds besides its LICENSE.
+ee_extras() {
+	find "$EE" -mindepth 1 ! -path "$EE/LICENSE" -print 2>/dev/null | while IFS= read -r file; do
+		echo "${file#"$ROOT"}"
+	done
+}
+# The Node image's scan: a LICENSE whose first line is the Enterprise License
+# title, and ee's TrustedLicenseKeys module, anywhere in the image.
+enterprise_files() {
+	find "$ROOT" \( -path "$ROOT/proc" -o -path "$ROOT/sys" -o -path "$ROOT/dev" -o -name node_modules \) -prune -o -type f \( -name LICENSE -o -name 'TrustedLicenseKeys.*' \) -print 2>/dev/null |
+		while IFS= read -r file; do
+			if [ "${file##*/}" = LICENSE ] && ! is_enterprise_license "$file"; then
+				continue
+			fi
+			echo "${file#"$ROOT"}"
+		done
+}
+ENTERPRISE_FILES="$(enterprise_files)"
+check "the oneuptime binary is /usr/local/bin/oneuptime" test -f "$BINARY"
+check "the health check's binary is /usr/local/bin/oneuptime-healthcheck" test -f "$HEALTHCHECK"
+check "the Dashboard bundle exists" test -d "$DASHBOARD_DIST"
+check "the Admin Dashboard bundle exists" test -d "$ADMIN_DIST"
+check "/usr/src/LICENSE is the Apache License 2.0" is_apache_license "$ROOT/usr/src/LICENSE"
+check "/usr/src/NOTICE says ee/ is under the OneUptime Enterprise License" states_the_license_split "$ROOT/usr/src/NOTICE"
+if [ "$EDITION" = "enterprise" ]; then
+	OUTSIDE_EE="$(printf '%s\n' "$ENTERPRISE_FILES" | grep -v -e '^/usr/src/ee/' -e '^$')"
+	EE_EXTRAS="$(ee_extras)"
+	check "/usr/src/ee/LICENSE is the OneUptime Enterprise License" is_enterprise_license "$EE/LICENSE"
+	check "/usr/src/ee holds ee/LICENSE only" test -z "$EE_EXTRAS"
+	list_files "$EE_EXTRAS"
+	check "no Enterprise Edition file outside /usr/src/ee" test -z "$OUTSIDE_EE"
+	list_files "$OUTSIDE_EE"
+	check "the binary contains the Enterprise module ($MODULE_SENTINEL)" has_the_module
+	check "the Dashboard bundle contains the Enterprise UI" grep -rqF "$DASHBOARD_SENTINEL" "$DASHBOARD_DIST"
+	check "the Admin Dashboard bundle contains the Enterprise UI" grep -rqF "$ADMIN_SENTINEL" "$ADMIN_DIST"
+else
+	check "there is no /usr/src/ee" no_path "$EE"
+	for link in Common App; do
+		check "there is no /usr/src/packages/${link} (ee/'s link to ${link})" no_path "$ROOT/usr/src/packages/${link}"
+	done
+	check "no Enterprise Edition file anywhere in the image" test -z "$ENTERPRISE_FILES"
+	list_files "$ENTERPRISE_FILES"
+	check "the binary does not contain the Enterprise module ($MODULE_SENTINEL)" lacks_the_module
+	check "the bundles do not contain the Enterprise UI" lacks_sentinels
+fi
+exit "$failed"
+SH
+
+# The image's filesystem, exported to a directory of this machine. Devices,
+# /proc and /sys are left out: they are the runtime's, not the image's.
+EXPORT_DIR=""
+EXPORT_CONTAINER=""
+cleanup_export() {
+	if [[ -n "$EXPORT_CONTAINER" ]]; then
+		docker rm "$EXPORT_CONTAINER" >/dev/null 2>&1 || true
+	fi
+	if [[ -n "$EXPORT_DIR" && -d "$EXPORT_DIR" ]]; then
+		chmod -R u+rwX "$EXPORT_DIR" 2>/dev/null || true
+		rm -rf "$EXPORT_DIR"
+	fi
+}
+trap cleanup_export EXIT
+
+check_rust_image() {
+	local failed=0
+	EXPORT_DIR="$(mktemp -d)"
+	if ! EXPORT_CONTAINER="$(docker create "$IMAGE")"; then
+		EXPORT_CONTAINER=""
+		echo "❌ Could not create a container of ${IMAGE} to read its files" >&2
+		return 1
+	fi
+	if ! docker export "$EXPORT_CONTAINER" | tar -x -C "$EXPORT_DIR" \
+		--exclude='dev/*' --exclude='./dev/*' --exclude='proc/*' --exclude='./proc/*' --exclude='sys/*' --exclude='./sys/*'; then
+		echo "❌ Could not export the files of ${IMAGE}" >&2
+		return 1
+	fi
+	ROOT="$EXPORT_DIR" sh -c "$RUST_CONTENT_CHECKS" check-edition "$EDITION" || failed=1
+
+	# The binary runs in the image, as the image's user and with its
+	# environment: --check-config reads the configuration and prints it,
+	# without a datastore or a network.
+	local probe=(docker run --rm --network none "$IMAGE" --check-config)
+	if command -v timeout >/dev/null 2>&1; then
+		probe=(timeout "$PROBE_TIMEOUT_SECONDS" "${probe[@]}")
+	fi
+	echo "🔍 Running ${RUST_BINARY} --check-config inside ${IMAGE} (no network, no database)"
+	local probe_status=0 probe_output
+	probe_output="$("${probe[@]}" 2>&1)" || probe_status=$?
+	if ! python3 - "$probe_status" "$probe_output" <<'PY'
+import json
+import sys
+
+status = int(sys.argv[1])
+config = None
+for line in reversed(sys.argv[2].splitlines()):
+    try:
+        value = json.loads(line)
+    except ValueError:
+        continue
+    if isinstance(value, dict) and "role" in value:
+        config = value
+        break
+
+ok = status == 0 and config is not None
+if config is not None:
+    print("ℹ️  its role is %s" % config.get("role"))
+print(("✅ " if ok else "❌ ") + "oneuptime --check-config ran inside the image (exit status %d)" % status)
+sys.exit(0 if ok else 1)
+PY
+	then
+		failed=1
+		echo "   Its last lines of output:"
+		printf '%s\n' "$probe_output" | tail -n 40 | sed 's/^/   | /'
+	fi
+	return "$failed"
+}
+
+if [[ "$IMAGE_KIND" == "rust" ]]; then
+	if ! check_rust_image; then
+		FAILED=1
+	fi
+	if [[ "$FAILED" -ne 0 ]]; then
+		echo "❌ ${IMAGE} is not a correct ${EDITION} edition image" >&2
+		exit 1
+	fi
+	echo "✅ ${IMAGE} is the ${EDITION} edition"
+	exit 0
 fi
 
 # --- Contents -----------------------------------------------------------------

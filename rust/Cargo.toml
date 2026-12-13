@@ -10,6 +10,7 @@ members = [
     "crates/ou-geoip",
     "crates/ou-http-kit",
     "crates/ou-auth",
+    "crates/ou-billing",
     "crates/ou-blob",
     "crates/ou-cache",
     "crates/ou-db-pg",
@@ -135,6 +136,7 @@ yrs = "0.28"
 ou-agent = { version = "18.7.0", path = "crates/ou-agent" }
 ou-auth = { version = "18.7.0", path = "crates/ou-auth" }
 ou-base-api = { version = "18.7.0", path = "crates/ou-base-api" }
+ou-billing = { version = "18.7.0", path = "crates/ou-billing" }
 ou-blob = { version = "18.7.0", path = "crates/ou-blob" }
 ou-cache = { version = "18.7.0", path = "crates/ou-cache" }
 ou-cli = { version = "18.7.0", path = "crates/ou-cli" }
