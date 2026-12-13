@@ -1,0 +1,695 @@
+//! The hooks of on-call duty's models.
+
+use super::{
+    is_set, is_uuid, moment_of, object, project_of, refuse, table, whole_number, IncidentsHookDeps,
+    LIMIT_PER_PROJECT,
+};
+use async_trait::async_trait;
+use chrono::{DateTime, Datelike, Utc};
+use ou_db_pg::relation_id::{read as read_id, read_consistent, stamp};
+use ou_db_pg::{
+    CarryForward, CreateBy, DbError, HookContext, HookRegistryError, InteractionProps, ModelHooks,
+    OnCreate, OnUpdate, PgHookRegistry, PgRow, PlanType, UpdateBy,
+};
+use ou_model_hooks::js;
+use serde_json::{json, Map, Value};
+use std::sync::Arc;
+use uuid::Uuid;
+
+/// Registers the hooks of on-call duty's models.
+pub(super) fn register(
+    registry: &mut PgHookRegistry,
+    deps: &IncidentsHookDeps,
+) -> Result<(), HookRegistryError> {
+    registry.register("OnCallDutyPolicy", Arc::new(PolicyHooks))?;
+    registry.register(
+        "OnCallDutyPolicyEscalationRule",
+        Arc::new(EscalationRuleHooks {
+            billing_enabled: deps.billing_enabled,
+        }),
+    )?;
+    registry.register("OnCallDutyPolicyExecutionLog", Arc::new(RunHooks))?;
+    registry.register("UserOnCallLog", Arc::new(PageHooks))?;
+    registry.register("UserOnCallShiftReminder", Arc::new(ShiftReminderHooks))?;
+    Ok(())
+}
+
+/// The fewest minutes before a shift a reminder may be sent (`MIN_MINUTES_BEFORE_SHIFT`).
+const MIN_MINUTES_BEFORE_SHIFT: i64 = 15;
+/// The most: two weeks (`MAX_MINUTES_BEFORE_SHIFT`).
+const MAX_MINUTES_BEFORE_SHIFT: i64 = 14 * 24 * 60;
+/// The two names of a reminder's owner, ID column first.
+const USER_KEYS: [&str; 2] = ["userId", "user"];
+
+/// "Remind me N minutes before my shift" (`UserOnCallShiftReminderService`): every reminder
+/// has an owner - the session user when the client names none, so the settings page posts
+/// `{ minutesBeforeShift }` alone - a project, and a lead time from 15 minutes to two weeks,
+/// and a person has one reminder for each lead time.
+struct ShiftReminderHooks;
+
+/// The lead time `value` holds, refused unless it is a whole number of minutes in bounds
+/// (`validateMinutesBeforeShift`).
+fn minutes_before_shift(value: Option<&Value>) -> Result<i64, DbError> {
+    match whole_number(value) {
+        Some(minutes) if (MIN_MINUTES_BEFORE_SHIFT..=MAX_MINUTES_BEFORE_SHIFT).contains(&minutes) => {
+            Ok(minutes)
+        }
+        _ => refuse(format!(
+            "Reminder lead time must be a whole number of minutes between {MIN_MINUTES_BEFORE_SHIFT} and {MAX_MINUTES_BEFORE_SHIFT} (two weeks)."
+        )),
+    }
+}
+
+#[async_trait]
+impl ModelHooks for ShiftReminderHooks {
+    async fn on_before_create(
+        &self,
+        ctx: HookContext<'_>,
+        mut create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        let props = &create_by.props;
+        let Some(project_id) = project_of(&create_by.data, props.tenant_id.as_deref()) else {
+            return refuse("projectId is required");
+        };
+        // The owner the client sent, under either of its names (the two must agree), or the
+        // session user when it sent none - written under the ID column alone, so the
+        // duplicate check below and the row agree on whose reminder it is.
+        let Some(user_id) =
+            read_consistent(&create_by.data, &USER_KEYS, "User")?.or(props.user_id.clone())
+        else {
+            return refuse("userId is required");
+        };
+        let data = &mut create_by.data;
+        stamp(data, &USER_KEYS, Some(&user_id));
+        data.insert("projectId".to_string(), Value::String(project_id.clone()));
+        let minutes = minutes_before_shift(data.get("minutesBeforeShift"))?;
+        data.insert("minutesBeforeShift".to_string(), json!(minutes));
+
+        let mut query = Map::new();
+        query.insert("projectId".to_string(), Value::String(project_id));
+        query.insert("userId".to_string(), Value::String(user_id));
+        query.insert("minutesBeforeShift".to_string(), json!(minutes));
+        let duplicates = ctx
+            .service
+            .count_by(ctx.table, query, None, &InteractionProps::root(), false)
+            .await?;
+        if duplicates.count > 0 {
+            return refuse(format!(
+                "You already have a reminder {minutes} minutes before your shifts."
+            ));
+        }
+        Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_before_update(
+        &self,
+        _ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        if let Some(value) = update_by.data.get("minutesBeforeShift") {
+            let minutes = minutes_before_shift(Some(value))?;
+            update_by
+                .data
+                .insert("minutesBeforeShift".to_string(), json!(minutes));
+        }
+        Ok(OnUpdate::new(update_by))
+    }
+}
+
+/// When an on-call policy's feed starts (`OnCallDutyPolicyCreateCarryForward`): the moment
+/// `onBeforeCreate` ran, before the policy is written and so before any entry about it can
+/// be, handed to the create's later hooks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OnCallDutyPolicyCreateCarryForward {
+    /// When the policy's feed starts.
+    pub feed_starts_at: DateTime<Utc>,
+}
+
+/// An on-call policy (`OnCallDutyPolicyService`).
+struct PolicyHooks;
+
+#[async_trait]
+impl ModelHooks for PolicyHooks {
+    async fn on_before_create(
+        &self,
+        _ctx: HookContext<'_>,
+        create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        // base: ProjectReferencesService.onBeforeCreate checks the create's references to
+        // the project, in PgService's shared layer, before this hook.
+        let carry_forward = OnCallDutyPolicyCreateCarryForward {
+            feed_starts_at: Utc::now(),
+        };
+        Ok(OnCreate::with_carry_forward(
+            create_by,
+            CarryForward::new(carry_forward),
+        ))
+    }
+}
+
+/// The two names of the policy an escalation rule or a run belongs to, ID column first.
+const POLICY_KEYS: [&str; 2] = ["onCallDutyPolicyId", "onCallDutyPolicy"];
+/// How many escalation rules a policy has on the Free plan
+/// (`ALLOWED_ESCALATION_RULES_PER_POLICY_IN_FREE_PLAN`).
+const ALLOWED_ESCALATION_RULES_PER_POLICY_IN_FREE_PLAN: u64 = 1;
+/// What a Free plan's second rule on a policy is told (`FREE_PLAN_ESCALATION_RULE_LIMIT_MESSAGE`).
+pub const FREE_PLAN_ESCALATION_RULE_LIMIT_MESSAGE: &str =
+    "You can only create one escalation rule in free plan.";
+/// Where a create hands the schedules a rule pages the next person in the rotation of
+/// (`NEXT_IN_ROTATION_SCHEDULES_KEY`).
+const NEXT_IN_ROTATION_SCHEDULES_KEY: &str = "nextInRotationSchedules";
+
+/// A level of an on-call policy (`OnCallDutyPolicyEscalationRuleService`): it belongs to a
+/// policy, is the last level unless the create places it, and is named for its level
+/// unless the create names it.
+struct EscalationRuleHooks {
+    billing_enabled: bool,
+}
+
+/// An id a create's `miscDataProps` hold: text, or an id on the wire (`readMiscDataId`).
+fn misc_data_id(entry: &Value) -> Option<String> {
+    let text = match entry {
+        Value::String(text) => text.as_str(),
+        Value::Object(map) if map.get("_type").and_then(Value::as_str) == Some("ObjectID") => {
+            map.get("value")?.as_str()?
+        }
+        _ => return None,
+    };
+    let text = js::trim(text);
+    (!text.is_empty()).then(|| text.to_string())
+}
+
+/// The schedules whose next person in the rotation a new rule pages, as the create hands
+/// them over, each once (`readNextInRotationScheduleIds`): refused unless they are a list of
+/// ids.
+fn next_in_rotation_schedule_ids(
+    misc_data_props: &Map<String, Value>,
+) -> Result<Vec<String>, DbError> {
+    let list = match misc_data_props.get(NEXT_IN_ROTATION_SCHEDULES_KEY) {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(Value::Array(list)) => list,
+        Some(_) => {
+            return refuse(format!(
+                "{NEXT_IN_ROTATION_SCHEDULES_KEY} must be a list of on-call schedule ids."
+            ))
+        }
+    };
+    let mut ids: Vec<String> = Vec::new();
+    for entry in list {
+        let Some(id) = misc_data_id(entry).filter(|id| is_uuid(id)) else {
+            let shown = match entry {
+                Value::Object(map)
+                    if map.get("_type").and_then(Value::as_str) == Some("ObjectID") =>
+                {
+                    map.get("value").cloned().unwrap_or(Value::Null)
+                }
+                other => other.clone(),
+            };
+            return refuse(format!(
+                "{NEXT_IN_ROTATION_SCHEDULES_KEY} must be a list of on-call schedule ids. {shown} is not one."
+            ));
+        };
+        let id = id.to_lowercase();
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    Ok(ids)
+}
+
+/// The name a rule gets from its level: "Level 1" for the first rule of a policy
+/// (`getDefaultEscalationRuleName`).
+fn default_escalation_rule_name(level: u64) -> String {
+    format!("Level {}", level.max(1))
+}
+
+/// Whether `data` names its rule: a name that is more than white space.
+fn is_named(data: &PgRow) -> bool {
+    match data.get("name") {
+        Some(Value::String(name)) => !js::trim(name.as_str()).is_empty(),
+        _ => is_set(data, "name"),
+    }
+}
+
+#[async_trait]
+impl ModelHooks for EscalationRuleHooks {
+    async fn on_before_create(
+        &self,
+        ctx: HookContext<'_>,
+        mut create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        // base: ProjectReferencesService.onBeforeCreate, in PgService's shared layer.
+        let Some(policy_id) = read_consistent(&create_by.data, &POLICY_KEYS, "On-Call Policy")?
+        else {
+            return refuse("Pick the on-call policy this escalation rule belongs to.");
+        };
+        stamp(&mut create_by.data, &POLICY_KEYS, Some(&policy_id));
+        next_in_rotation_schedule_ids(&create_by.misc_data_props)?;
+        let root = InteractionProps::root();
+
+        // On the Free plan, an on-call policy may only have one escalation rule.
+        if self.billing_enabled && create_by.props.current_plan == Some(PlanType::Free) {
+            let mut query = object([("onCallDutyPolicyId", json!(policy_id))]);
+            if let Some(project_id) = create_by.data.get("projectId").filter(|id| !id.is_null()) {
+                query.insert("projectId".to_string(), project_id.clone());
+            }
+            let rules = ctx
+                .service
+                .count_by(ctx.table, query, None, &root, false)
+                .await?;
+            if rules.count + 1 > ALLOWED_ESCALATION_RULES_PER_POLICY_IN_FREE_PLAN {
+                return refuse(FREE_PLAN_ESCALATION_RULE_LIMIT_MESSAGE);
+            }
+        }
+
+        // The last level unless the create places it (ContiguousOrder.getAppendOrder).
+        if !is_set(&create_by.data, "order") {
+            let mut list = object([
+                ("onCallDutyPolicyId", json!(policy_id)),
+                ("order", json!({"_type": "NotNull"})),
+            ]);
+            if let Some(project_id) =
+                project_of(&create_by.data, create_by.props.tenant_id.as_deref())
+            {
+                list.insert("projectId".to_string(), json!(project_id));
+            }
+            let select = object([("_id", json!(true)), ("order", json!(true))]);
+            let sort = object([("order", json!("DESC"))]);
+            let last = ctx
+                .service
+                .find_by(
+                    ctx.table,
+                    list,
+                    Some(&select),
+                    Some(&sort),
+                    0,
+                    1,
+                    &root,
+                    false,
+                )
+                .await?;
+            let last_order = last
+                .rows
+                .first()
+                .and_then(|row| row.get("order"))
+                .and_then(Value::as_f64)
+                .filter(|order| order.is_finite() && *order >= 1.0);
+            let order = last_order.map_or(1.0, |order| order.floor() + 1.0);
+            create_by
+                .data
+                .insert("order".to_string(), json!(order as i64));
+        }
+
+        // Named for its level unless the create names it.
+        if !is_named(&create_by.data) {
+            let order = create_by.data.get("order").cloned().unwrap_or(Value::Null);
+            let query = object([
+                ("onCallDutyPolicyId", json!(policy_id)),
+                ("order", json!({"_type": "LessThan", "value": order})),
+            ]);
+            let before = ctx
+                .service
+                .count_by(ctx.table, query, None, &root, false)
+                .await?;
+            create_by.data.insert(
+                "name".to_string(),
+                json!(default_escalation_rule_name(before.count + 1)),
+            );
+        }
+        Ok(OnCreate::new(create_by))
+    }
+}
+
+/// What a create of a run that names no policy is told, unless it is OneUptime's own direct
+/// page (`ON_CALL_POLICY_REQUIRED_MESSAGE`).
+pub const ON_CALL_POLICY_REQUIRED_MESSAGE: &str = "On-Call Policy ID is required. To page people, a team or an on-call schedule without an on-call policy, use a workflow's Page Users, Page a Team or Page Whoever Is On Call step.";
+/// What a create of a test page's run is told: tests are sent where who may send them and how
+/// often are checked (`ON_CALL_TEST_PAGE_STARTED_ELSEWHERE_MESSAGE`).
+pub const ON_CALL_TEST_PAGE_STARTED_ELSEWHERE_MESSAGE: &str = "A test page is sent with Send test page or Test this policy, which check who may send it and how often. It can't be created as an execution log.";
+/// What a run of an archived policy says (`ON_CALL_POLICY_ARCHIVED_NOT_EXECUTED_MESSAGE`).
+pub const ON_CALL_POLICY_ARCHIVED_NOT_EXECUTED_MESSAGE: &str =
+    "Not executed: this on-call policy is archived, so it paged no one. Unarchive it to use it again.";
+/// What a run scheduled to page says (`ON_CALL_RUN_SCHEDULED_MESSAGE`).
+const ON_CALL_RUN_SCHEDULED_MESSAGE: &str = "Scheduled.";
+/// The two names of the person who started a run by hand, ID column first.
+const TRIGGERED_BY_KEYS: [&str; 2] = ["triggeredByUserId", "triggeredByUser"];
+
+/// What a run's `onBeforeCreate` hands on to its `onCreateSuccess`: a run of an archived
+/// policy is written, saying why it paged no one, and starts no escalation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OnCallRunCreateCarryForward {
+    /// The run's policy is archived.
+    pub is_policy_archived: bool,
+}
+
+/// A run of an on-call policy (`OnCallDutyPolicyExecutionLogService`).
+struct RunHooks;
+
+/// When paging starts, in Node's words for a run that waits for no hours of its own
+/// (`getOnCallPolicyRunWaitingMessage` and `WorkingHours.describeMoment`, in UTC): the day
+/// of the week within the week, else the date, with the year when it is another.
+fn waiting_message(paging_starts_at: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    let days_ahead = (paging_starts_at.date_naive() - now.date_naive()).num_days();
+    let day = if (0..7).contains(&days_ahead) {
+        paging_starts_at.format("%a").to_string()
+    } else if paging_starts_at.year() == now.year() {
+        paging_starts_at.format("%a, %b %-d").to_string()
+    } else {
+        paging_starts_at.format("%a, %b %-d, %Y").to_string()
+    };
+    format!(
+        "Waiting. Paging starts {day} {} (UTC).",
+        paging_starts_at.format("%H:%M")
+    )
+}
+
+/// Whether `value`, a status or a message, is one Node reads as left out.
+fn is_left_out(value: Option<&Value>) -> bool {
+    js::is_falsy(value)
+}
+
+#[async_trait]
+impl ModelHooks for RunHooks {
+    /// A run of the policy it names: one that names none is a direct page and a test page is
+    /// sent where it is checked, so neither is the caller's to write; a run paging later is
+    /// written waiting, every other scheduled; the person who started it by hand is named; and
+    /// a run of an archived policy is written as the error it is.
+    async fn on_before_create(
+        &self,
+        ctx: HookContext<'_>,
+        mut create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        // base: ProjectReferencesService.onBeforeCreate, in PgService's shared layer.
+        let is_root = create_by.props.is_root;
+        let policy_id = read_consistent(&create_by.data, &POLICY_KEYS, "On-Call Policy")?;
+        if !is_root && policy_id.is_none() {
+            return refuse(ON_CALL_POLICY_REQUIRED_MESSAGE);
+        }
+        if !is_root && create_by.data.get("userNotificationEventType") == Some(&json!("Test Page"))
+        {
+            return refuse(ON_CALL_TEST_PAGE_STARTED_ELSEWHERE_MESSAGE);
+        }
+        let now = Utc::now();
+        let user_id = create_by.props.user_id.clone();
+        let data = &mut create_by.data;
+        let paging_starts_at = data
+            .get("pagingStartsAt")
+            .filter(|at| !js::is_falsy(Some(at)))
+            .and_then(moment_of)
+            .filter(|at| *at > now);
+        let waiting = json!("Waiting");
+        if let Some(paging_starts_at) = paging_starts_at {
+            if data.get("status") != Some(&waiting) {
+                data.insert("status".to_string(), waiting);
+                data.insert("statusMessage".to_string(), json!(""));
+            }
+            if is_left_out(data.get("statusMessage")) {
+                data.insert(
+                    "statusMessage".to_string(),
+                    json!(waiting_message(paging_starts_at, now)),
+                );
+            }
+        } else {
+            data.remove("pagingStartsAt");
+            // Paging now: there is no hold for OneUptime AI to keep either.
+            data.remove("aiHoldOutcome");
+            if data.get("status") == Some(&waiting) {
+                data.insert("status".to_string(), json!("Scheduled"));
+                data.insert("statusMessage".to_string(), json!(""));
+            }
+        }
+        if is_left_out(data.get("status")) {
+            data.insert("status".to_string(), json!("Scheduled"));
+        }
+        if is_left_out(data.get("statusMessage")) {
+            data.insert(
+                "statusMessage".to_string(),
+                json!(ON_CALL_RUN_SCHEDULED_MESSAGE),
+            );
+        }
+        if let Some(user_id) = user_id.as_deref() {
+            stamp(data, &TRIGGERED_BY_KEYS, Some(user_id));
+        }
+        data.insert("onCallPolicyExecutionRepeatCount".to_string(), json!(1));
+        let is_policy_archived = match policy_id {
+            Some(policy_id) => is_policy_archived(ctx, &policy_id).await?,
+            None => false,
+        };
+        if is_policy_archived {
+            data.insert("status".to_string(), json!("Error"));
+            data.insert(
+                "statusMessage".to_string(),
+                json!(ON_CALL_POLICY_ARCHIVED_NOT_EXECUTED_MESSAGE),
+            );
+        }
+        Ok(OnCreate::with_carry_forward(
+            create_by,
+            CarryForward::new(OnCallRunCreateCarryForward { is_policy_archived }),
+        ))
+    }
+}
+
+/// Whether the policy `policy_id` is archived, read as OneUptime (`isPolicyArchived`).
+async fn is_policy_archived(ctx: HookContext<'_>, policy_id: &str) -> Result<bool, DbError> {
+    if !is_uuid(policy_id) {
+        return Ok(false);
+    }
+    let select = object([("isArchived", json!(true))]);
+    let found = ctx
+        .service
+        .find_by(
+            table("OnCallDutyPolicy")?,
+            object([("_id", json!(policy_id))]),
+            Some(&select),
+            None,
+            0,
+            1,
+            &InteractionProps::root(),
+            false,
+        )
+        .await?;
+    Ok(found
+        .rows
+        .first()
+        .is_some_and(|policy| policy.get("isArchived") == Some(&json!(true))))
+}
+
+/// A page of a person by an on-call run (`UserOnCallLogService`).
+struct PageHooks;
+
+#[async_trait]
+impl ModelHooks for PageHooks {
+    /// Every page starts Scheduled, and its start runs its rules - except a page merged into
+    /// the person's open page from another policy's run, which starts Already Paged and runs
+    /// none (`OnCallPageMerge`).
+    async fn on_before_create(
+        &self,
+        _ctx: HookContext<'_>,
+        mut create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        let is_merged = create_by.data.get("status") == Some(&json!("Already Paged"))
+            && is_set(&create_by.data, "mergedIntoUserOnCallLogId");
+        if !is_merged {
+            create_by
+                .data
+                .insert("status".to_string(), json!("Scheduled"));
+        }
+        Ok(OnCreate::new(create_by))
+    }
+
+    /// A page's status is its step's in the run's timeline: a page sent, failed, under way,
+    /// scheduled, passed on or merged says so on the step that paged the person - but a step
+    /// the person passed the page on from stays that way, one that already says what became
+    /// of the page (skipped, failed, acknowledged, merged) is not told it was sent, and only a
+    /// step that reached its person is passed on. A status no page has is refused.
+    async fn on_update_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_update: &mut OnUpdate,
+        _updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        let data = &on_update.update_by.data;
+        let Some(status) = data
+            .get("status")
+            .filter(|status| !js::is_falsy(Some(status)))
+        else {
+            return Ok(());
+        };
+        let root = InteractionProps::root();
+        let select = object([
+            ("_id", json!(true)),
+            ("onCallDutyPolicyExecutionLogTimelineId", json!(true)),
+        ]);
+        let pages = ctx
+            .service
+            .find_by(
+                ctx.table,
+                on_update.update_by.query.clone(),
+                Some(&select),
+                None,
+                0,
+                LIMIT_PER_PROJECT,
+                &root,
+                false,
+            )
+            .await?
+            .rows;
+        let step_status = match status.as_str() {
+            Some("Completed") => "Notification Sent",
+            Some("Error") => "Error",
+            Some("Executing") => "Executing",
+            Some("Scheduled" | "Started") => "Started",
+            Some("Passed On") => "Passed On",
+            Some("Already Paged") => "Already Paged",
+            _ => return refuse("Invalid status"),
+        };
+        let steps = table("OnCallDutyPolicyExecutionLogTimeline")?;
+        let step_ids = pages.iter().filter_map(|page| {
+            page.get("onCallDutyPolicyExecutionLogTimelineId")
+                .and_then(read_id)
+                .and_then(|id| Uuid::parse_str(&id).ok())
+        });
+        for step_id in step_ids {
+            let step = ctx
+                .service
+                .find_by(
+                    steps,
+                    object([("_id", json!(step_id.to_string()))]),
+                    Some(&object([("status", json!(true))])),
+                    None,
+                    0,
+                    1,
+                    &root,
+                    false,
+                )
+                .await?;
+            let now = step
+                .rows
+                .first()
+                .and_then(|step| step.get("status"))
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let keeps_its_status = now == "Passed On"
+                || (step_status == "Notification Sent"
+                    && [
+                        "Skipped",
+                        "Error",
+                        "Successfully Acknowledged",
+                        "Already Paged",
+                    ]
+                    .contains(&now))
+                || (step_status == "Passed On"
+                    && ["Skipped", "Error", "Successfully Acknowledged"].contains(&now));
+            if keeps_its_status {
+                continue;
+            }
+            let mut written = object([("status", json!(step_status))]);
+            if let Some(message) = data.get("statusMessage") {
+                written.insert("statusMessage".to_string(), message.clone());
+            }
+            ctx.service
+                .update_one_by_id(steps, step_id, written, None, &root)
+                .await?;
+        }
+        // jobs: OnCallUndeliveredLevel.checkInBackground for a page that Completed or failed
+        // with Error - the level looked at again, its run moved on if no page of it can reach
+        // anybody - waits for the worker queue hooks can ring (#13930 draft 10).
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_waiting_run_says_when_paging_starts_as_node_does() {
+        let at = |text: &str| {
+            DateTime::parse_from_rfc3339(text)
+                .map(|at| at.with_timezone(&Utc))
+                .unwrap_or_default()
+        };
+        let now = at("2026-12-13T16:00:00Z");
+        assert_eq!(
+            waiting_message(at("2026-12-13T16:30:00Z"), now),
+            "Waiting. Paging starts Sun 16:30 (UTC)."
+        );
+        assert_eq!(
+            waiting_message(at("2026-12-19T09:05:00Z"), now),
+            "Waiting. Paging starts Sat 09:05 (UTC)."
+        );
+        assert_eq!(
+            waiting_message(at("2026-12-20T09:05:00Z"), now),
+            "Waiting. Paging starts Sun, Dec 20 09:05 (UTC)."
+        );
+        assert_eq!(
+            waiting_message(at("2027-01-04T09:05:00Z"), now),
+            "Waiting. Paging starts Mon, Jan 4, 2027 09:05 (UTC)."
+        );
+    }
+    use ou_db_pg::{InMemoryPgExecutor, PgService, PgServiceConfig};
+
+    #[test]
+    fn a_rule_s_next_in_rotation_schedules_are_a_list_of_ids() {
+        let props = |value: Value| object([(NEXT_IN_ROTATION_SCHEDULES_KEY, value)]);
+        const ID: &str = "6F1B8C2E-3d4a-4b5c-8d6e-7f8091a2b3c4";
+        assert_eq!(next_in_rotation_schedule_ids(&Map::new()), Ok(vec![]));
+        assert_eq!(
+            next_in_rotation_schedule_ids(&props(Value::Null)),
+            Ok(vec![])
+        );
+        assert_eq!(
+            next_in_rotation_schedule_ids(&props(
+                json!([ID, {"_type": "ObjectID", "value": ID.to_lowercase()}, format!(" {ID} ")])
+            )),
+            Ok(vec![ID.to_lowercase()])
+        );
+        assert_eq!(
+            next_in_rotation_schedule_ids(&props(json!(ID))),
+            Err(DbError::BadData(
+                "nextInRotationSchedules must be a list of on-call schedule ids.".to_string()
+            ))
+        );
+        for (entry, shown) in [
+            (json!("nope"), "\"nope\""),
+            (json!({"_type": "ObjectID", "value": "nope"}), "\"nope\""),
+            (json!({"_type": "ObjectID", "value": 7}), "7"),
+            (json!(""), "\"\""),
+            (json!(7), "7"),
+            (
+                json!({"_id": ID}),
+                "{\"_id\":\"6F1B8C2E-3d4a-4b5c-8d6e-7f8091a2b3c4\"}",
+            ),
+        ] {
+            assert_eq!(
+                next_in_rotation_schedule_ids(&props(json!([entry]))),
+                Err(DbError::BadData(format!("nextInRotationSchedules must be a list of on-call schedule ids. {shown} is not one."))),
+            );
+        }
+        assert_eq!(default_escalation_rule_name(0), "Level 1");
+        assert_eq!(default_escalation_rule_name(3), "Level 3");
+    }
+
+    #[tokio::test]
+    async fn a_policy_s_feed_starts_before_it_is_written() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let service = PgService::new(
+            Arc::new(InMemoryPgExecutor::new()),
+            PgServiceConfig::default(),
+        );
+        let ctx = HookContext {
+            service: &service,
+            table: super::super::table("OnCallDutyPolicy")?,
+        };
+        let before = Utc::now();
+        let on_create = PolicyHooks
+            .on_before_create(ctx, CreateBy::new(Map::new(), InteractionProps::root()))
+            .await?;
+        let carried = on_create
+            .carry_forward
+            .get::<OnCallDutyPolicyCreateCarryForward>()
+            .ok_or("nothing carried forward")?;
+        assert!(before <= carried.feed_starts_at && carried.feed_starts_at <= Utc::now());
+        Ok(())
+    }
+}

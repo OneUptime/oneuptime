@@ -1,0 +1,254 @@
+//! The hooks of the models this crate owns - incidents, alerts, their episodes, on-call duty
+//! and postmortems: what Node's `DatabaseService` subclasses for them override, run by
+//! `PgService` where Node's `DatabaseService` runs them, so a write through the CRUD API does
+//! what the same write does in Node.
+//!
+//! [`register_model_hooks`] registers every one of them; the server calls it, as it calls
+//! each crate's, into the one `PgHookRegistry` it hands every `PgService`. Each domain keeps
+//! its hooks in its own module.
+
+mod incidents;
+mod oncall;
+
+pub use incidents::{NOT_A_PROJECT_MEMBER_ROLE_MESSAGE, PRIMARY_ROLE_TAKES_ONE_MESSAGE};
+pub use oncall::{
+    OnCallDutyPolicyCreateCarryForward, OnCallRunCreateCarryForward,
+    ON_CALL_POLICY_ARCHIVED_NOT_EXECUTED_MESSAGE, ON_CALL_POLICY_REQUIRED_MESSAGE,
+    ON_CALL_TEST_PAGE_STARTED_ELSEWHERE_MESSAGE,
+};
+
+use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
+use ou_db_pg::{DbError, HookRegistryError, PgHookRegistry, PgRow};
+use ou_model_hooks::js;
+use ou_schema_ir::PgTableDescriptor;
+use serde_json::{Map, Value};
+
+/// The most rows Node reads of a project's list in one go (`LIMIT_PER_PROJECT`).
+const LIMIT_PER_PROJECT: u32 = 10_000;
+
+/// What these hooks need beside the service each write runs through.
+#[derive(Debug, Clone, Default)]
+#[non_exhaustive]
+pub struct IncidentsHookDeps {
+    /// Whether this server bills its projects (`BILLING_ENABLED`, Node's `IsBillingEnabled`):
+    /// only then do a plan's limits hold.
+    pub billing_enabled: bool,
+}
+
+impl IncidentsHookDeps {
+    /// What the hooks need on a server that bills its projects or not.
+    pub fn new(billing_enabled: bool) -> Self {
+        Self { billing_enabled }
+    }
+}
+
+/// Registers the hooks of every model this crate owns into `registry`.
+pub fn register_model_hooks(
+    registry: &mut PgHookRegistry,
+    deps: &IncidentsHookDeps,
+) -> Result<(), HookRegistryError> {
+    incidents::register(registry, deps)?;
+    oncall::register(registry, deps)?;
+    Ok(())
+}
+
+/// The table `name`, which a hook reads or writes beside its own.
+fn table(name: &str) -> Result<&'static PgTableDescriptor, DbError> {
+    ou_db_pg::metadata::find_table(name)
+        .ok_or_else(|| DbError::Database(format!("No table is named {name}.")))
+}
+
+/// A query, select or record of `entries`.
+fn object<const N: usize>(entries: [(&str, Value); N]) -> Map<String, Value> {
+    entries
+        .into_iter()
+        .map(|(key, value)| (key.to_string(), value))
+        .collect()
+}
+
+/// Whether `data` holds a value JavaScript reads as true under `column` (`if (data.column)`).
+fn is_set(data: &PgRow, column: &str) -> bool {
+    !js::is_falsy(data.get(column))
+}
+
+/// The project a write names: its `projectId`, else the project the request is made in
+/// (`createBy.data.projectId || createBy.props.tenantId`).
+fn project_of(data: &PgRow, tenant_id: Option<&str>) -> Option<String> {
+    data.get("projectId")
+        .and_then(ou_db_pg::relation_id::read)
+        .or_else(|| tenant_id.map(str::to_string))
+}
+
+/// A whole number `value` holds, as Node reads one a client sent as a number or as text
+/// (`typeof value === "string" && value.trim() !== "" ? Number(value) : value`, then
+/// `Number.isInteger`): `None` for anything else.
+fn whole_number(value: Option<&Value>) -> Option<i64> {
+    let number = match value? {
+        Value::Number(number) => number.as_f64()?,
+        Value::String(text) if !js::trim(text).is_empty() => js::string_to_number(text),
+        _ => return None,
+    };
+    // An i64 holds every whole number Node's bounds let through.
+    (number.is_finite() && number.fract() == 0.0 && number.abs() < 9e15).then_some(number as i64)
+}
+
+/// Whether `text` is a UUID as Node's `ObjectID.isValidUUID` reads one: eight, four, four,
+/// four and twelve hex digits, of either case, joined by hyphens.
+fn is_uuid(text: &str) -> bool {
+    text.len() == 36
+        && text.char_indices().all(|(at, c)| match at {
+            8 | 13 | 18 | 23 => c == '-',
+            _ => c.is_ascii_hexdigit(),
+        })
+}
+
+/// A refusal in Node's words (`BadDataException`).
+fn refuse<T>(message: impl Into<String>) -> Result<T, DbError> {
+    Err(DbError::BadData(message.into()))
+}
+
+/// The moment `value` holds as Node's `OneUptimeDate.fromString` reads it: text, trimmed, with
+/// its offset or, without one, in UTC (the server's clock), or a `Date`/`DateTime` on the
+/// wire; `None` for anything else, as Node's invalid date.
+fn moment_of(value: &Value) -> Option<DateTime<Utc>> {
+    let text = match value {
+        Value::String(text) => text.as_str(),
+        Value::Object(wire)
+            if matches!(
+                wire.get("_type").and_then(Value::as_str),
+                Some("Date" | "DateTime")
+            ) =>
+        {
+            wire.get("value")?.as_str()?
+        }
+        _ => return None,
+    };
+    let text = text.trim();
+    if let Ok(at) = DateTime::parse_from_rfc3339(text) {
+        return Some(at.with_timezone(&Utc));
+    }
+    [
+        "%Y-%m-%d %H:%M:%S%.f",
+        "%Y-%m-%dT%H:%M:%S%.f",
+        "%Y-%m-%dT%H:%M",
+    ]
+    .iter()
+    .find_map(|format| NaiveDateTime::parse_from_str(text, format).ok())
+    .or_else(|| {
+        NaiveDate::parse_from_str(text, "%Y-%m-%d")
+            .ok()
+            .and_then(|day| day.and_hms_opt(0, 0, 0))
+    })
+    .map(|at| at.and_utc())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_moment_is_read_as_node_reads_one() {
+        let at = |text: &str| {
+            DateTime::parse_from_rfc3339(text)
+                .ok()
+                .map(|at| at.with_timezone(&Utc))
+        };
+        assert_eq!(
+            moment_of(&json!(" 2026-01-05T10:00:00+01:00 ")),
+            at("2026-01-05T09:00:00Z")
+        );
+        assert_eq!(
+            moment_of(&json!("2026-01-05 10:00:00.250")),
+            at("2026-01-05T10:00:00.250Z")
+        );
+        assert_eq!(
+            moment_of(&json!("2026-01-05T10:00:00")),
+            at("2026-01-05T10:00:00Z")
+        );
+        assert_eq!(
+            moment_of(&json!("2026-01-05T10:00")),
+            at("2026-01-05T10:00:00Z")
+        );
+        assert_eq!(moment_of(&json!("2026-01-05")), at("2026-01-05T00:00:00Z"));
+        assert_eq!(
+            moment_of(&json!({"_type": "DateTime", "value": "2026-01-05T10:00:00Z"})),
+            at("2026-01-05T10:00:00Z")
+        );
+        assert_eq!(
+            moment_of(&json!({"_type": "Date", "value": "2026-01-05T10:00:00Z"})),
+            at("2026-01-05T10:00:00Z")
+        );
+        assert_eq!(
+            moment_of(&json!({"_type": "Name", "value": "2026-01-05"})),
+            None
+        );
+        assert_eq!(moment_of(&json!({"_type": "DateTime", "value": 5})), None);
+        assert_eq!(moment_of(&json!({"_type": "DateTime"})), None);
+        assert_eq!(moment_of(&json!("soon")), None);
+        assert_eq!(moment_of(&json!(5)), None);
+    }
+
+    #[test]
+    fn a_whole_number_is_one_node_reads_as_one() {
+        assert_eq!(whole_number(Some(&json!(60))), Some(60));
+        assert_eq!(whole_number(Some(&json!(60.0))), Some(60));
+        assert_eq!(whole_number(Some(&json!("0x3C"))), Some(60));
+        for value in [
+            json!(60.5),
+            json!(" "),
+            json!(true),
+            json!(null),
+            json!([60]),
+            json!("Infinity"),
+            json!(1e300),
+        ] {
+            assert_eq!(whole_number(Some(&value)), None, "{value}");
+        }
+        assert_eq!(whole_number(None), None);
+    }
+
+    #[test]
+    fn a_uuid_is_one_node_reads_as_one() {
+        assert!(is_uuid("6F1B8C2E-3d4a-4b5c-8d6e-7f8091a2b3c4"));
+        for text in [
+            "6f1b8c2e3d4a4b5c8d6e7f8091a2b3c4",
+            "{6f1b8c2e-3d4a-4b5c-8d6e-7f8091a2b3c4}",
+            "6f1b8c2e-3d4a-4b5c-8d6e-7f8091a2b3cg",
+            "6f1b8c2e-3d4a-4b5c-8d6e_7f8091a2b3c4",
+            "6f1b8c2e-3d4a-4b5c-8d6e-7f8091a2b3c4é",
+        ] {
+            assert!(!is_uuid(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_table_is_one_the_schema_has() {
+        assert!(table("Incident").is_ok());
+        assert_eq!(
+            table("Nowhere").err(),
+            Some(DbError::Database("No table is named Nowhere.".to_string()))
+        );
+        let data = object([
+            ("postedAt", json!("2026-01-05T00:00:00Z")),
+            ("blank", json!("")),
+        ]);
+        assert!(is_set(&data, "postedAt"));
+        assert!(!is_set(&data, "blank"));
+        assert!(!is_set(&data, "missing"));
+    }
+
+    #[test]
+    fn a_write_s_project_is_its_own_or_the_request_s() {
+        let row = |value: Value| value.as_object().cloned().unwrap_or_default();
+        assert_eq!(
+            project_of(&row(json!({"projectId": "p1"})), Some("p2")),
+            Some("p1".to_string())
+        );
+        assert_eq!(
+            project_of(&row(json!({"projectId": null})), Some("p2")),
+            Some("p2".to_string())
+        );
+        assert_eq!(project_of(&row(json!({})), None), None);
+    }
+}

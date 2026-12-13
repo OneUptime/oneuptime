@@ -2435,6 +2435,8 @@ dependencies = [
  "ou-db-pg",
  "ou-domain-incidents",
  "ou-i18n",
+ "ou-model-hooks",
+ "ou-schema-ir",
  "ou-testkit",
  "ou-wire",
  "parking_lot",
