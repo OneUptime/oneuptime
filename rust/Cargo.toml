@@ -27,6 +27,7 @@ members = [
     "crates/ou-telemetry",
     "crates/ou-ingest",
     "crates/ou-workers",
+    "crates/ou-monitor",
     "crates/ou-sandbox",
     "crates/ou-workflow",
     "crates/ou-runbook",
@@ -145,6 +146,7 @@ ou-i18n = { version = "18.7.0", path = "crates/ou-i18n" }
 ou-jobs = { version = "18.7.0", path = "crates/ou-jobs" }
 ou-markdown = { version = "18.7.0", path = "crates/ou-markdown" }
 ou-mcp = { version = "18.7.0", path = "crates/ou-mcp" }
+ou-monitor = { version = "18.7.0", path = "crates/ou-monitor" }
 ou-ops = { version = "18.7.0", path = "crates/ou-ops" }
 ou-probe = { version = "18.7.0", path = "crates/ou-probe" }
 ou-runbook = { version = "18.7.0", path = "crates/ou-runbook" }

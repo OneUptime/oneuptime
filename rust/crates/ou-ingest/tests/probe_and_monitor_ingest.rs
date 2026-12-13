@@ -228,7 +228,7 @@ async fn probe_auth_3_modes_anti_enumeration_brute_force_throttled_last_alive_an
         StatusCode::BAD_REQUEST
     );
 
-    // ProbeSchedulingLimiter busy behavior: RetryWhenBusy -> 429 + Retry-After, else empty 200 []
+    // ProbeSchedulingLimiter busy behavior: RetryWhenBusy -> 429 + Retry-After, else an empty 200 list
     let held_slot = state
         .scheduling_limiter
         .try_acquire(ProbeSchedulingLane::MonitorList)
@@ -264,7 +264,11 @@ async fn probe_auth_3_modes_anti_enumeration_brute_force_throttled_last_alive_an
     )
     .await?;
     assert_eq!(st_busy_empty, StatusCode::OK);
-    assert_eq!(serde_json::from_slice::<Value>(&b_empty)?, json!([]));
+    // Node answers a busy lane with an empty list (`sendEntityArrayResponse`).
+    assert_eq!(
+        serde_json::from_slice::<Value>(&b_empty)?,
+        json!({"data": [], "count": 0, "skip": 0, "limit": 10})
+    );
     drop(held_slot);
     assert_eq!(jobs.snapshot().len(), 2);
     Ok(())
