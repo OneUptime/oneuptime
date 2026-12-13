@@ -1,16 +1,20 @@
 //! The React frontends, served as Node's Frontend feature set serves them.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use axum::http::{HeaderMap, HeaderValue, Method, Uri};
 use axum::response::Response;
 use http_body_util::BodyExt;
 use ou_app::frontend::env::FrontendEnvironment;
+use ou_app::frontend::page::{Page, PageVariant, FORM_DOMAIN_PAGE_FILE};
 use ou_app::frontend::{
-    is_sign_in_page_path, page_file, FirstAccount, Frontend, FrontendHost, FrontendSettings, Page,
+    is_sign_in_page_path, FirstAccount, Frontend, FrontendHost, FrontendSettings, PublicPages,
     NOINDEX_ROBOTS_DIRECTIVE, REGISTER_PAGE_PATH,
 };
 use ou_config::EnvSource;
+use ou_frontend_host::spa::InMemoryFrontendResolver;
+use ou_security::ClientIpResolver;
 use sqlx::PgPool;
 
 use crate::support::{
@@ -19,10 +23,24 @@ use crate::support::{
 
 #[test]
 fn the_pages_and_frontends_are_named_as_node_names_them() {
-    assert_eq!(page_file(false, false), "index.html");
-    assert_eq!(page_file(true, false), "index.gtm.html");
-    assert_eq!(page_file(false, true), "index.noindex.html");
-    assert_eq!(page_file(true, true), "index.gtm.noindex.html");
+    let files: Vec<String> = PageVariant::ALL
+        .iter()
+        .map(|variant| variant.file())
+        .collect();
+    assert_eq!(
+        files,
+        [
+            "index.html",
+            "index.gtm.html",
+            "index.noindex.html",
+            "index.gtm.noindex.html",
+            "index.bootstrap.html",
+            "index.gtm.bootstrap.html",
+            "index.noindex.bootstrap.html",
+            "index.gtm.noindex.bootstrap.html",
+        ]
+    );
+    assert_eq!(FORM_DOMAIN_PAGE_FILE, "index.form.html");
     for path in [
         "/accounts",
         "/accounts/",
@@ -199,7 +217,15 @@ async fn ask(host: &FrontendHost, method: Method, uri: &str, on: &str) -> TestRe
     let mut headers = HeaderMap::new();
     headers.insert("host", HeaderValue::from_str(on)?);
     let uri: Uri = uri.parse()?;
-    sent(host.answer(&method, &uri, &headers).await).await
+    sent(host.answer(&method, &uri, &headers, None).await).await
+}
+
+/// Where a test's frontends read pages from when they know none.
+fn no_public_pages() -> PublicPages {
+    PublicPages {
+        resolver: Arc::new(InMemoryFrontendResolver::default()),
+        client_ip: ClientIpResolver::default(),
+    }
 }
 
 fn host(root: &Path, pool: PgPool, billing: bool) -> FrontendHost {
@@ -217,6 +243,7 @@ fn host(root: &Path, pool: PgPool, billing: bool) -> FrontendHost {
         ),
         FirstAccount::new(pool.clone(), billing),
         admin_access(pool),
+        no_public_pages(),
     )
 }
 
@@ -301,12 +328,12 @@ async fn each_frontend_is_served_as_node_serves_it() -> TestResult {
         .await?
         .ok_or("answered")?;
     assert!(dashboard.body.contains("<title>Dashboard</title>"));
-    assert_eq!(
-        ask(&frontends, Method::GET, "/dashboard/project/1", other)
-            .await?
-            .map(|s| s.status),
-        None
-    );
+    // Another host is a page's own: here, of no page there is.
+    let elsewhere = ask(&frontends, Method::GET, "/dashboard/project/1", other)
+        .await?
+        .ok_or("answered")?;
+    assert_eq!(elsewhere.status, 404);
+    assert!(elsewhere.body.contains("StatusPage noindex"));
     assert_eq!(
         ask(&frontends, Method::POST, "/dashboard", own)
             .await?
@@ -321,15 +348,21 @@ async fn each_frontend_is_served_as_node_serves_it() -> TestResult {
     let status_page = ask(&frontends, Method::GET, "/status-page/abc", other)
         .await?
         .ok_or("answered")?;
+    assert_eq!(status_page.status, 404);
     assert!(status_page.body.contains("StatusPage noindex"));
     assert_eq!(status_page.header("x-robots-tag"), NOINDEX_ROBOTS_DIRECTIVE);
     assert!(!status_page.header("content-security-policy").is_empty());
+    // An image without the dashboard's noindex page sends the one it has.
     let public = ask(&frontends, Method::GET, "/public-dashboard/abc", other)
         .await?
         .ok_or("answered")?;
     assert_eq!(
-        (public.body.as_str(), public.header("cache-control")),
-        ("<html>no environment</html>", "")
+        (
+            public.status,
+            public.body.as_str(),
+            public.header("cache-control")
+        ),
+        (404, "<html>no environment</html>", "")
     );
 
     let manifest = ask(&frontends, Method::GET, "/manifest.json", own)
@@ -343,12 +376,12 @@ async fn each_frontend_is_served_as_node_serves_it() -> TestResult {
         .await?
         .ok_or("answered")?;
     assert!(root_page.body.contains("<title>Dashboard</title>"));
-    assert_eq!(
-        ask(&frontends, Method::GET, "/accountsx", other)
+    for path in ["/accountsx", "/home/anything"] {
+        let elsewhere = ask(&frontends, Method::GET, path, other)
             .await?
-            .map(|s| s.status),
-        None
-    );
+            .ok_or("answered")?;
+        assert_eq!(elsewhere.status, 404, "{path}");
+    }
     assert_eq!(
         ask(&frontends, Method::GET, "/api/unknown", own)
             .await?
@@ -356,7 +389,7 @@ async fn each_frontend_is_served_as_node_serves_it() -> TestResult {
         None
     );
     assert_eq!(
-        ask(&frontends, Method::GET, "/home/anything", other)
+        ask(&frontends, Method::GET, "/status-page-api/anything", other)
             .await?
             .map(|s| s.status),
         None

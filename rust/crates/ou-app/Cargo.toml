@@ -51,6 +51,7 @@ tracing.workspace = true
 [dev-dependencies]
 http-body-util.workspace = true
 ou-db-pg = { workspace = true, features = ["testing"] }
+ou-frontend-host = { version = "18.7.0", path = "../ou-frontend-host", features = ["testing"] }
 ou-http-kit.workspace = true
 ou-jobs.workspace = true
 ou-testkit.workspace = true
