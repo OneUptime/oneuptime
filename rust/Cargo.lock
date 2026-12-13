@@ -2994,6 +2994,7 @@ dependencies = [
  "ou-config",
  "ou-db-pg",
  "ou-jobs",
+ "ou-schema-ir",
  "ou-testkit",
  "ou-wire",
  "parking_lot",

@@ -522,6 +522,13 @@ impl DomainExecutorRegistry {
         self.by_job.insert(job_name.into(), executor);
     }
 
+    /// The jobs with an executor of their own, sorted.
+    pub fn job_overrides(&self) -> Vec<&str> {
+        let mut names: Vec<&str> = self.by_job.keys().map(String::as_str).collect();
+        names.sort_unstable();
+        names
+    }
+
     /// Resolves the executor for `spec` (job override -> domain override -> default).
     pub fn resolve(&self, spec: &JobSpec) -> Arc<dyn DomainJobExecutor> {
         if let Some(exec) = self.by_job.get(spec.name) {

@@ -11,6 +11,24 @@ pub mod execution;
 pub mod owner_dispatch;
 pub mod queues;
 
+/// The real executors of the catalog's jobs, one file per catalog domain
+/// (`src/executors/<domain>.rs`), each registering the jobs it runs in
+/// [`register_executors`]. A job no file registers keeps the registry's default.
+pub mod executors {
+    pub mod scheduled_maintenance;
+    pub mod support;
+    pub mod user_on_call_log;
+}
+
+pub use crate::executors::support::ExecutorDeps;
+
+/// Registers every real executor on `registry` for the jobs it runs, reading and
+/// writing through `deps`; the other jobs keep the registry's default executor.
+pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &ExecutorDeps) {
+    executors::scheduled_maintenance::register(registry, deps);
+    executors::user_on_call_log::register(registry, deps);
+}
+
 use crate::catalog::{
     register_catalog, CatalogRegistrationSummary, DomainExecutorRegistry, DomainJobExecutor,
     InMemoryDomainExecutor, JobExecutionResult, JobSpec,
