@@ -9,10 +9,13 @@ use axum::extract::ConnectInfo;
 use axum::http::{HeaderMap, Method, Request, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
+use ou_base_api::AuthResolver;
 use ou_base_api::{
     InMemoryAuthResolver, McpDelegationClaims, ProjectAuthState, UserSessionClaims,
     HEADER_MCP_DELEGATION, HEADER_PROJECT_ID,
 };
+use ou_cache::{CacheBackend, DistributedLock, LocalCacheBackend};
+use ou_config::EnvSource;
 use ou_crypto::{generate_password_salt, hash_password};
 use ou_db_pg::{PlanType, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
 use ou_domain_core::{
@@ -81,6 +84,38 @@ impl Fixture {
     /// The default configuration, with nothing changed.
     pub fn new() -> Res<Self> {
         Self::build(CoreDomainConfig::default(), |_| {})
+    }
+
+    /// The default world as a OneUptime server mounts it
+    /// ([`CoreDomainState::with_refusing_providers`]), keeping what it keeps
+    /// a while in a cache of its own.
+    pub fn on_server() -> Res<Self> {
+        Self::on_server_with(
+            CoreDomainConfig::default(),
+            Arc::new(LocalCacheBackend::new(10_000)),
+        )
+    }
+
+    /// The world under `config` as a OneUptime server mounts it: what it has
+    /// no port of yet refuses, and what it keeps a while - prompts'
+    /// challenges, confirmations, attempt counts, monitor locks - it keeps in
+    /// `cache`. Its state reads the system clock, not the fixture's.
+    pub fn on_server_with<C>(config: CoreDomainConfig, cache: Arc<C>) -> Res<Self>
+    where
+        C: CacheBackend + DistributedLock + std::fmt::Debug + 'static,
+    {
+        Self::build(config, |state| {
+            let config = state.config.clone();
+            let auth: Arc<dyn AuthResolver> = Arc::clone(&state.auth);
+            let store: Arc<dyn CoreStore> = Arc::clone(&state.store);
+            *state = CoreDomainState::with_refusing_providers(
+                config,
+                auth,
+                store,
+                cache,
+                &EnvSource::new(),
+            );
+        })
     }
 
     /// The default world under `config`, with `customize` given the state

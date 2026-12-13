@@ -8,6 +8,11 @@ use ou_db_pg::UserPermission;
 use ou_domain_core::network_inventory::{
     OPENSTACK_CLOUD_ACTIONS, OPENSTACK_NOTICE_CLOUD_ACTIONS, OPENSTACK_RESOURCE_ACTIONS,
 };
+use ou_domain_core::not_served::{
+    AI_ACCESS_TEST_NOT_SERVED_MESSAGE, CLOUD_READ_NOT_SERVED_MESSAGE,
+    CLOUD_TEST_NOT_SERVED_MESSAGE, CONTROLLER_READ_NOT_SERVED_MESSAGE,
+    CONTROLLER_TEST_NOT_SERVED_MESSAGE,
+};
 use ou_domain_core::{
     CloudConnectionRecord, HostLogSessionRecord, HostRecord, MonitorRecord, NetworkDeviceRecord,
     NetworkDiscoveredDeviceRecord, NetworkDiscoveryImportRecord, NetworkSiteRecord,
@@ -380,20 +385,22 @@ fn is_for_persons(uri: &str) -> bool {
         "/api/network-device-discovery-import/",
         "/api/network-device-naming/",
         "/api/cloud-connection/",
+        "/api/network-controller-connection/",
     ]
     .iter()
     .any(|prefix| uri.starts_with(prefix))
-        || uri.ends_with("/add-devices")
 }
 
-/// Whether a route takes a Project Owner or Admin (the cloud connection's
-/// edit permissions), which a plain member is not: every cloud connection
-/// route but those that read a cloud resource.
+/// Whether a route takes a Project Owner or Admin (the connection's edit
+/// permissions), which a plain member is not: every cloud connection route
+/// but those that read a cloud resource, and every controller connection
+/// route.
 fn is_for_admins(uri: &str) -> bool {
-    uri.starts_with("/api/cloud-connection/")
-        && !uri.ends_with("/activity")
-        && !uri.ends_with("/published")
-        && !uri.ends_with("/unreported")
+    uri.starts_with("/api/network-controller-connection/")
+        || uri.starts_with("/api/cloud-connection/")
+            && !uri.ends_with("/activity")
+            && !uri.ends_with("/published")
+            && !uri.ends_with("/unreported")
 }
 
 /// Every route of the module, each with a body that it answers for
@@ -1943,7 +1950,8 @@ async fn discovered_devices_are_hidden_and_shown_on_the_map() -> TestResult {
 // Controller connections
 // ---------------------------------------------------------------------------
 
-/// A test answers what the controller prober says of the settings given.
+/// A Project Owner's or Admin's test answers what the controller prober
+/// says of the settings given.
 #[tokio::test]
 async fn a_controller_test_answers_what_the_prober_reads() -> TestResult {
     let fx = Fixture::new()?;
@@ -1953,7 +1961,7 @@ async fn a_controller_test_answers_what_the_prober_reads() -> TestResult {
     ] {
         let reply = fx
             .post("/api/network-controller-connection/test")
-            .by_member()
+            .by_owner()
             .json(body)
             .send()
             .await?;
@@ -1988,6 +1996,103 @@ async fn reading_a_controller_connection_now_answers_the_probers_read() -> TestR
     Ok(())
 }
 
+/// A server with no port of controller or cloud reads, nor of AI access
+/// tests, says so - after the route's own refusals - and makes nothing up.
+#[tokio::test]
+async fn a_server_says_it_does_not_test_or_read_controllers_or_clouds_yet() -> TestResult {
+    let fx = Fixture::on_server()?;
+    seed_clouds(&fx);
+    let controller_test = "/api/network-controller-connection/test";
+    let controller_read = format!("/api/network-controller-connection/{CONNECTION}/read-now");
+    let cloud_test = "/api/cloud-connection/test";
+    let cloud_read = format!("/api/cloud-connection/{CLOUD}/read-now");
+    for (uri, refusal) in [
+        (controller_test, OPERATE_CONTROLLERS_REFUSED),
+        (controller_read.as_str(), OPERATE_CONTROLLERS_REFUSED),
+        (cloud_test, OPERATE_CLOUD_REFUSED),
+        (cloud_read.as_str(), OPERATE_CLOUD_REFUSED),
+    ] {
+        fx.post(uri)
+            .with_api_key()
+            .send()
+            .await?
+            .assert_error(StatusCode::UNPROCESSABLE_ENTITY, NO_ACCESS);
+        fx.post(uri)
+            .by_member()
+            .send()
+            .await?
+            .assert_error(StatusCode::UNPROCESSABLE_ENTITY, refusal);
+    }
+    let cluster = "/api/kubernetes-cluster/ai-access/test";
+    let resource = "/api/resource-ai-access/test";
+    let elsewhere = format!("/api/cloud-connection/{CLOUD_ELSEWHERE}/read-now");
+    for (call, status, message) in [
+        (
+            fx.post(&elsewhere).by_owner(),
+            StatusCode::NOT_FOUND,
+            "Cloud connection not found.",
+        ),
+        (
+            fx.post(cluster).by_owner().json(json!({})),
+            StatusCode::BAD_REQUEST,
+            "clusterId is required.",
+        ),
+        (
+            fx.post(cluster)
+                .with_read_only_api_key()
+                .json(json!({ "clusterId": CLUSTER })),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            READ_ONLY,
+        ),
+        (
+            fx.post(resource)
+                .by_owner()
+                .json(json!({ "resourceId": HOST_WEB })),
+            StatusCode::BAD_REQUEST,
+            "resourceType is required.",
+        ),
+        (
+            fx.post(controller_test).by_owner().json(json!({})),
+            StatusCode::BAD_REQUEST,
+            CONTROLLER_TEST_NOT_SERVED_MESSAGE,
+        ),
+        (
+            fx.post(&controller_read).by_owner(),
+            StatusCode::BAD_REQUEST,
+            CONTROLLER_READ_NOT_SERVED_MESSAGE,
+        ),
+        (
+            fx.post(cloud_test)
+                .by_owner()
+                .json(json!({ "provider": "aws" })),
+            StatusCode::BAD_REQUEST,
+            CLOUD_TEST_NOT_SERVED_MESSAGE,
+        ),
+        (
+            fx.post(&cloud_read).by_owner(),
+            StatusCode::BAD_REQUEST,
+            CLOUD_READ_NOT_SERVED_MESSAGE,
+        ),
+        (
+            fx.post(cluster)
+                .by_owner()
+                .json(json!({ "clusterId": CLUSTER })),
+            StatusCode::BAD_REQUEST,
+            AI_ACCESS_TEST_NOT_SERVED_MESSAGE,
+        ),
+        (
+            fx.post(resource)
+                .with_api_key()
+                .json(json!({ "resourceType": "Host", "resourceId": HOST_WEB })),
+            StatusCode::BAD_REQUEST,
+            AI_ACCESS_TEST_NOT_SERVED_MESSAGE,
+        ),
+    ] {
+        call.send().await?.assert_error(status, message);
+    }
+    Ok(())
+}
+
 /// Adding a Meraki organization's devices is not served yet: a Project
 /// Owner or Admin who may create network devices is told so, and nothing
 /// is added. Whoever may not ask is refused first, in Node's words.
@@ -2010,7 +2115,7 @@ async fn adding_a_connections_devices_is_not_served_yet() -> TestResult {
         .await?
         .assert_error(
             StatusCode::UNPROCESSABLE_ENTITY,
-            "Project Owners and Project Admins can connect, test and read Meraki organizations.",
+            OPERATE_CONTROLLERS_REFUSED,
         );
     fx.make_member_rows(vec![
         UserPermission::allow("ProjectAdmin"),
@@ -3441,6 +3546,8 @@ const CREATE_MONITORS_REFUSED: &str = "You may not create monitors in this proje
 const SEE_DISCOVERED_REFUSED: &str = "You may not see this project's discovered devices.";
 const OPERATE_CLOUD_REFUSED: &str =
     "Project Owners and Project Admins can connect, test and read cloud accounts.";
+const OPERATE_CONTROLLERS_REFUSED: &str =
+    "Project Owners and Project Admins can connect, test and read Meraki organizations.";
 const CHANGE_CLOUD_READS_REFUSED: &str =
     "Project Owners and Project Admins can change what a cloud connection reads.";
 const APPLY_NAMING_REFUSED: &str = "You do not have permission to apply the naming rules. Missing permission: Edit Network Device Naming Rule, for all resources in the project.";
@@ -3706,10 +3813,11 @@ async fn the_naming_rules_ask_what_node_asks() -> TestResult {
     Ok(())
 }
 
-/// The cloud connection routes are a Project Owner's or Admin's, but for
-/// those that read a cloud resource, which take its read permission.
+/// The cloud and controller connection routes are a Project Owner's or
+/// Admin's, but for those that read a cloud resource, which take its read
+/// permission.
 #[tokio::test]
-async fn the_cloud_routes_take_a_project_owner_or_admin() -> TestResult {
+async fn the_cloud_and_controller_routes_take_a_project_owner_or_admin() -> TestResult {
     let fx = Fixture::new()?;
     seed_everything(&fx).await?;
     for route in every_route()
@@ -3717,12 +3825,13 @@ async fn the_cloud_routes_take_a_project_owner_or_admin() -> TestResult {
         .filter(|route| is_for_admins(&route.uri))
     {
         let reply = route.call(&fx).by_member().send().await?;
-        let refusal =
-            if route.uri.contains("/resource-metrics/") && !route.uri.ends_with("/collection") {
-                CHANGE_CLOUD_READS_REFUSED
-            } else {
-                OPERATE_CLOUD_REFUSED
-            };
+        let refusal = if route.uri.starts_with("/api/network-controller-connection/") {
+            OPERATE_CONTROLLERS_REFUSED
+        } else if route.uri.contains("/resource-metrics/") && !route.uri.ends_with("/collection") {
+            CHANGE_CLOUD_READS_REFUSED
+        } else {
+            OPERATE_CLOUD_REFUSED
+        };
         assert_refused(
             &reply,
             &route.uri,

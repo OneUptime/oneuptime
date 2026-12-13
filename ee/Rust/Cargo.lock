@@ -2157,6 +2157,7 @@ dependencies = [
  "ou-auth",
  "ou-base-api",
  "ou-cache",
+ "ou-config",
  "ou-crypto",
  "ou-db-pg",
  "ou-http-kit",

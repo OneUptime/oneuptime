@@ -11,6 +11,9 @@ use ou_domain_core::monitors_probes::{
 use ou_domain_core::monitors_probes::{
     PACKET_CAPTURE_FILE_GONE_MESSAGE, PACKET_CAPTURE_NOT_FOUND_MESSAGE,
 };
+use ou_domain_core::not_served::{
+    AI_QUERY_CONVERSION_NOT_SERVED_MESSAGE, MONITOR_REFRESH_NOT_SERVED_MESSAGE,
+};
 use ou_domain_core::pg_store::REFERS_TO_NOTHING_MESSAGE;
 use ou_domain_core::{
     AuditLogEntry, CoreDomainConfig, DomainError, MonitorGroupRecord, MonitorRecord,
@@ -1192,6 +1195,54 @@ async fn a_monitor_of_the_project_is_refreshed() -> TestResult {
         .await?
         .assert_error(StatusCode::BAD_REQUEST, "Invalid monitorId.");
     assert_needs_a_project_principal(&fx, Verb::Get, &uri).await
+}
+
+/// A server with no port of OneUptime AI, or of refreshing a monitor's
+/// current status from its timeline, says so - after the route's own
+/// refusals - and makes nothing up.
+#[tokio::test]
+async fn a_server_says_it_does_not_convert_queries_or_refresh_monitors_yet() -> TestResult {
+    let fx = Fixture::on_server()?;
+    seed_monitors(&fx);
+    let convert = "/api/monitor/import/convert-query-with-ai";
+    fx.post(convert)
+        .by_owner()
+        .json(json!({}))
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, "query is required.");
+    fx.post(convert)
+        .by_owner()
+        .json(json!({ "query": "up" }))
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            AI_QUERY_CONVERSION_NOT_SERVED_MESSAGE,
+        );
+    for id in [FOREIGN_MONITOR, MISSING] {
+        fx.get(&format!("/api/monitor/refresh-status/{id}"))
+            .by_owner()
+            .send()
+            .await?
+            .assert_error(StatusCode::NOT_FOUND, "Monitor not found.");
+    }
+    fx.get(&format!("/api/monitor/refresh-status/{MONITOR}"))
+        .by_member()
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, MONITOR_REFRESH_NOT_SERVED_MESSAGE);
+    fx.make_member(&["Viewer"]);
+    fx.post(convert)
+        .by_member()
+        .json(json!({ "query": "up" }))
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Converting a query with OneUptime AI takes a role that can create monitors.",
+        );
+    Ok(())
 }
 
 /// Uptime over the thirty days to now, or over `startMs`..`endMs`; values

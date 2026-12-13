@@ -1,18 +1,22 @@
 //! Storage traits, external provider traits, domain models, and complete
 //! in-memory reference implementations for `ou-domain-core`.
 
-use crate::reauthentication::{InMemoryReauthenticationStore, ReauthenticationStore};
+use crate::not_served::NotServed;
+use crate::reauthentication::{
+    CacheReauthenticationStore, InMemoryReauthenticationStore, ReauthenticationStore,
+};
 use crate::DomainError;
 use async_trait::async_trait;
 use ou_auth::account_mail::{AccountMailer, UndeliveredAccountMailer};
-use ou_auth::passkeys::{ChallengeStore, InMemoryChallengeStore};
+use ou_auth::passkeys::{CacheChallengeStore, ChallengeStore, InMemoryChallengeStore};
 use ou_auth::HttpProtocol;
 use ou_base_api::AuthResolver;
-use ou_cache::{DistributedLock, LocalCacheBackend};
+use ou_cache::{CacheBackend, DistributedLock, LocalCacheBackend};
+use ou_config::EnvSource;
 use ou_db_pg::PlanType;
 use ou_security::{
-    ClientIpResolver, Clock, IdentityRateLimit, IdentityRateLimitConfig, InMemoryRateLimitStore,
-    SystemClock,
+    CacheRateLimitStore, ClientIpResolver, Clock, IdentityRateLimit, IdentityRateLimitConfig,
+    InMemoryRateLimitStore, SystemClock,
 };
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -3948,6 +3952,57 @@ impl CoreDomainState {
             controller_prober: Arc::new(InMemoryControllerProber),
             cloud_client: Arc::new(InMemoryCloudConnectionClient),
             monitor_locks: Arc::new(LocalCacheBackend::new(MONITOR_LOCKS_KEPT)),
+        }
+    }
+
+    /// The state a OneUptime server mounts the core domain's routes on: its
+    /// records in `store` (for a server, [`crate::PgCoreStore`] over Node's
+    /// tables), and in `cache` (for a server, Valkey, where Node keeps them
+    /// too, under the same keys) its WebAuthn prompts' challenges, its
+    /// sessions' confirmations and attempts, its identity routes' attempt
+    /// counts and its monitors' status locks - so a prompt started on one
+    /// replica, or before a restart, is answered on another. The attempt
+    /// limits and the proxy hops a client's address is read through are the
+    /// ones `env` sets (`IDENTITY_LOGIN_RATE_LIMIT` and its kin,
+    /// `TRUSTED_PROXY_HOPS`). What
+    /// it has no port of yet refuses ([`NotServed`]), and account mail is
+    /// not sent ([`UndeliveredAccountMailer`]).
+    pub fn with_refusing_providers<C>(
+        config: CoreDomainConfig,
+        auth: Arc<dyn AuthResolver>,
+        store: Arc<dyn CoreStore>,
+        cache: Arc<C>,
+        env: &EnvSource,
+    ) -> Self
+    where
+        C: CacheBackend + DistributedLock + std::fmt::Debug + 'static,
+    {
+        let not_served = Arc::new(NotServed);
+        Self {
+            config,
+            auth,
+            store,
+            clock: Arc::new(SystemClock),
+            domain_verifier: not_served.clone(),
+            dns_checker: not_served.clone(),
+            ssl_orderer: not_served.clone(),
+            ai_converter: not_served.clone(),
+            probe_notifier: not_served.clone(),
+            github_client: not_served.clone(),
+            account_mailer: Arc::new(UndeliveredAccountMailer),
+            controller_prober: not_served.clone(),
+            cloud_client: not_served,
+            challenges: Arc::new(CacheChallengeStore::new(Arc::clone(&cache))),
+            reauthentication: Arc::new(CacheReauthenticationStore::new(
+                cache.clone(),
+                cache.clone(),
+            )),
+            identity_rate_limit: Arc::new(IdentityRateLimit::new(
+                Arc::new(CacheRateLimitStore::new(Arc::clone(&cache))),
+                IdentityRateLimitConfig::from_env(env),
+            )),
+            client_ip: ClientIpResolver::from_env(env),
+            monitor_locks: cache,
         }
     }
 
