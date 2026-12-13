@@ -125,12 +125,10 @@ impl EnterpriseAreaRunner {
 
     /// Puts `hook` in place of the area of its name.
     fn replace(&mut self, hook: Arc<dyn EnterpriseAreaHook>) {
-        if let Some(slot) = self
-            .hooks
-            .iter_mut()
-            .find(|slot| slot.name() == hook.name())
-        {
-            *slot = hook;
+        for slot in &mut self.hooks {
+            if slot.name() == hook.name() {
+                *slot = Arc::clone(&hook);
+            }
         }
     }
 
@@ -197,9 +195,7 @@ pub trait EnterpriseServerModule: Send + Sync + fmt::Debug {
     /// The session lengths core holds sessions to, and tells when they change
     /// (`getUserSessionLengths`, `forgetUserSessionLengths`); `None` without them, as on the
     /// Community Edition.
-    fn session_lengths(&self) -> Option<Arc<dyn SessionLengthSource>> {
-        None
-    }
+    fn session_lengths(&self) -> Option<Arc<dyn SessionLengthSource>>;
 }
 
 #[derive(Debug)]
