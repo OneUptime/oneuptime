@@ -5,10 +5,10 @@ use async_trait::async_trait;
 use ou_db_pg::{
     find_table, AuditEmitter, AuditEvent, CarryForward, CreateBy, DbError, DeleteBy,
     FailedStatement, FindBy, HookContext, HookRegistryError, InMemoryPgExecutor, InteractionProps,
-    ModelHooks, MovedRow, OnCreate, OnDelete, OnFind, OnUpdate, PgDriverErrorInfo, PgHookRegistry,
-    PgHooks, PgRow, PgService, PgServiceConfig, PlanType, RealtimeEvent, RealtimeEventEmitter,
-    UpdateBy, UserPermission, UserTenantAccessPermission, WorkflowTriggerEmitter,
-    WorkflowTriggerEvent, WriteStep,
+    ModelHooks, MovedRow, OnCreate, OnDelete, OnFind, OnUpdate, OneRowOfWrite, PgDriverErrorInfo,
+    PgHookRegistry, PgHooks, PgRow, PgService, PgServiceConfig, PlanType, RealtimeEvent,
+    RealtimeEventEmitter, UpdateBy, UserPermission, UserTenantAccessPermission,
+    WorkflowTriggerEmitter, WorkflowTriggerEvent, WriteStep,
 };
 use ou_schema_ir::PgTableDescriptor;
 use parking_lot::Mutex;
@@ -1791,5 +1791,116 @@ async fn a_hook_holds_a_write_to_the_rows_it_read() -> TestResult {
         .filter_map(|monitor| monitor.get("projectId").cloned())
         .collect();
     assert_eq!(left, vec![json!(P2), json!(P1)]);
+    Ok(())
+}
+
+/// Hooks that act on the one row a write reaches, as Node's hooks that call
+/// `findOneRowAndHoldUpdateToIt` and `findOneRowAndHoldDeleteToIt` do, and let every write be.
+#[derive(Default)]
+struct HoldingOne {
+    /// The name of the row each read answered, and whether the write reached more rows.
+    read: Mutex<Vec<(Option<String>, bool)>>,
+}
+
+impl HoldingOne {
+    fn heard(&self, found: OneRowOfWrite) {
+        let name = found
+            .row
+            .as_ref()
+            .and_then(|row| row.get("name"))
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        self.read.lock().push((name, found.writes_more));
+    }
+
+    fn last_read(&self) -> Option<(Option<String>, bool)> {
+        self.read.lock().pop()
+    }
+}
+
+#[async_trait]
+impl ModelHooks for HoldingOne {
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        let select = row(json!({"name": true}));
+        let found = ctx
+            .service
+            .find_one_row_and_hold_update_to_it(ctx.table, &mut update_by, &select)
+            .await?;
+        self.heard(found);
+        Ok(OnUpdate::new(update_by))
+    }
+
+    async fn on_before_delete(
+        &self,
+        ctx: HookContext<'_>,
+        mut delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        let select = row(json!({"name": true}));
+        let found = ctx
+            .service
+            .find_one_row_and_hold_delete_to_it(ctx.table, &mut delete_by, &select)
+            .await?;
+        self.heard(found);
+        Ok(OnDelete::new(delete_by))
+    }
+}
+
+#[tokio::test]
+async fn a_hook_holds_a_write_of_one_row_to_that_row() -> TestResult {
+    let monitor = table("Monitor")?;
+    let log = Arc::new(Log::default());
+    let hooks = Arc::new(HoldingOne::default());
+    let (service, exec) = service_with("Monitor", hooks.clone(), &log)?;
+    for (name, project) in [("cpu", P1), ("cpu", P1), ("disk", P1), ("disk", P2)] {
+        exec.seed_row(
+            "Monitor",
+            row(json!({"_id": Uuid::new_v4().to_string(), "projectId": project, "name": name})),
+        );
+    }
+    let one = |name: &str| Some((Some(name.to_string()), false));
+    let more = Some((None, true));
+    let none = Some((None, false));
+
+    // The one row the caller may write, read and written alone; the other project's is not.
+    let update_by = UpdateBy::new(
+        row(json!({"name": "disk"})),
+        row(json!({"description": "full"})),
+        owner(),
+    );
+    assert_eq!(service.update_by(monitor, update_by).await?, 1);
+    assert_eq!(hooks.last_read(), one("disk"));
+
+    // Two rows: no row, and the update is left to write both.
+    let update_by = UpdateBy::new(
+        row(json!({"name": "cpu"})),
+        row(json!({"description": "busy"})),
+        owner(),
+    );
+    assert_eq!(service.update_by(monitor, update_by).await?, 2);
+    assert_eq!(hooks.last_read(), more);
+
+    // No row: the update writes none.
+    let update_by = UpdateBy::new(
+        row(json!({"name": "memory"})),
+        row(json!({"description": "low"})),
+        root(),
+    );
+    assert_eq!(service.update_by(monitor, update_by).await?, 0);
+    assert_eq!(hooks.last_read(), none);
+
+    // A delete the same: one row removed alone, two left to be removed, none removing none.
+    let delete_by = DeleteBy::new(row(json!({"name": "disk"})), owner());
+    assert_eq!(service.delete_by(monitor, delete_by).await?, 1);
+    assert_eq!(hooks.last_read(), one("disk"));
+    let delete_by = DeleteBy::new(row(json!({"name": "cpu"})), root());
+    assert_eq!(service.delete_by(monitor, delete_by).await?, 2);
+    assert_eq!(hooks.last_read(), more);
+    let delete_by = DeleteBy::new(row(json!({"name": "memory"})), root());
+    assert_eq!(service.delete_by(monitor, delete_by).await?, 0);
+    assert_eq!(hooks.last_read(), none);
     Ok(())
 }
