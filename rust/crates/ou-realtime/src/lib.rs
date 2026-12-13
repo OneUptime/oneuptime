@@ -4,7 +4,10 @@
 
 pub mod access;
 pub mod bus;
+pub mod events;
+pub mod postmortem;
 pub mod protocol;
+pub mod provider;
 pub mod rooms;
 pub mod server;
 
@@ -19,13 +22,26 @@ pub use access::{
     SESSION_ENDED_MEMORY_MS, SESSION_MAX_ENDED_ENTRIES, SESSION_RENEWAL_NOTICE_MS,
 };
 pub use bus::{
-    ActiveRoomRegistry, BatchKey, ClusterMessage, ModelEventBatcher, RealtimeBus,
-    RealtimeBusBackend, MAX_EVENTS_PER_DELIVERY, MAX_WAITING_EVENTS, REALTIME_CLUSTER_CHANNEL,
+    tag_of, ActiveRoomRegistry, BatchKey, ClusterMessage, EngineAnswer, ModelEventBatcher,
+    RealtimeBus, RealtimeBusBackend, MAX_EVENTS_PER_DELIVERY, MAX_WAITING_EVENTS,
+    REALTIME_CLUSTER_CHANNEL,
+};
+pub use events::{
+    realtime_events_on, sends_realtime_event, RealtimeEventsOn, RealtimeModelEventEmitter,
+    REALTIME_EVENT_MODELS,
+};
+pub use postmortem::{
+    empty_note_document, InMemoryPostmortemDocumentStore, PgPostmortemDocumentStore,
+    PostmortemDocumentLimits, PostmortemDocumentStore, COLLABORATIVE_DOCUMENT_FIELD,
+    MAX_POSTMORTEM_DOCUMENT_BYTES, POSTMORTEM_EDIT_LOG_FOLD_BYTES, POSTMORTEM_EDIT_LOG_FOLD_EDITS,
 };
 pub use protocol::{
     EngineOpenPayload, EnginePacket, ProtocolError, SocketPacket, DEFAULT_MAX_PAYLOAD_BYTES,
     DEFAULT_PING_INTERVAL_MS, DEFAULT_PING_TIMEOUT_MS, ENGINE_IO_POLLING_SEPARATOR,
     ENGINE_IO_VERSION,
+};
+pub use provider::{
+    PgRealtimeAuthProvider, RealtimeAuthSources, SessionLengthsSource, INCIDENT_TABLE,
 };
 pub use rooms::{
     client_events, model_room_id, parse_room_id, postmortem_document_room_id,
@@ -38,6 +54,4 @@ pub use rooms::{
     MAX_POSTMORTEM_STATE_VECTOR_BYTES, MAX_POSTMORTEM_UPDATE_BYTES, POSTMORTEM_DOCUMENT_ROOM_TABLE,
     PROJECT_USAGE_ROOM_SUFFIX,
 };
-pub use server::{
-    InMemoryPostmortemDocumentStore, PostmortemDocumentStore, RealtimeServer, REALTIME_SOCKET_PATH,
-};
+pub use server::{EngineTimings, RealtimeServer, RealtimeServerBuilder, REALTIME_SOCKET_PATH};

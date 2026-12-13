@@ -130,6 +130,7 @@ unicode-normalization = "0.1"
 url = "2"
 uuid = { version = "1", features = ["v4", "v7", "serde"] }
 webpki-roots = "0.26"
+yrs = "0.28"
 
 ou-agent = { version = "18.7.0", path = "crates/ou-agent" }
 ou-auth = { version = "18.7.0", path = "crates/ou-auth" }

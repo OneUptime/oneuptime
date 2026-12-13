@@ -63,6 +63,34 @@ pub enum ClusterMessage {
         #[serde(skip_serializing_if = "Option::is_none")]
         exclude_socket_id: Option<String>,
     },
+    /// A long-polling request one replica took for a session another holds, relayed to the
+    /// replica holding it, which answers it: polling works whichever replica a request reaches.
+    #[serde(rename_all = "camelCase")]
+    EngineRequest {
+        /// The replica that took the request.
+        origin: String,
+        /// The replica holding the session ([`RealtimeBus::node_tag`]).
+        to: String,
+        /// Names the answer.
+        request_id: String,
+        /// The session's id.
+        sid: String,
+        /// A POST's body; `None` for a poll (a GET).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        body: Option<String>,
+    },
+    /// The answer to an [`EngineRequest`](Self::EngineRequest), for the replica that took it.
+    #[serde(rename_all = "camelCase")]
+    EngineReply {
+        /// The replica holding the session.
+        origin: String,
+        /// The replica that took the request ([`RealtimeBus::node_tag`]).
+        to: String,
+        /// The request answered.
+        request_id: String,
+        /// The answer, as the replica holding the session gave it.
+        answer: EngineAnswer,
+    },
 }
 
 impl ClusterMessage {
@@ -71,9 +99,23 @@ impl ClusterMessage {
         match self {
             Self::ModelEvents { origin, .. }
             | Self::ProjectUsage { origin, .. }
-            | Self::PostmortemEvent { origin, .. } => origin,
+            | Self::PostmortemEvent { origin, .. }
+            | Self::EngineRequest { origin, .. }
+            | Self::EngineReply { origin, .. } => origin,
         }
     }
+}
+
+/// An answer to an Engine.IO HTTP request: its status, content type and body.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineAnswer {
+    /// HTTP status code.
+    pub status: u16,
+    /// `Content-Type` header.
+    pub content_type: String,
+    /// Body.
+    pub body: String,
 }
 
 // ============================================================================
@@ -351,6 +393,15 @@ impl RealtimeBus {
         }
     }
 
+    /// Another member of this bus, under a fresh `node_id`: it hears what this one publishes,
+    /// and this one hears it (an emitter in the same process as a server, or a second server).
+    pub fn peer(&self) -> Self {
+        Self {
+            node_id: Uuid::new_v4().to_string(),
+            backend: self.backend.clone(),
+        }
+    }
+
     /// Creates a sibling peer sharing this bus's in-memory broadcast channels under a fresh
     /// `node_id` (returns `None` when using an external `PubSubBackend`).
     pub fn peer_in_memory(&self) -> Option<Self> {
@@ -372,6 +423,11 @@ impl RealtimeBus {
     /// Unique identifier of this replica node.
     pub fn node_id(&self) -> &str {
         &self.node_id
+    }
+
+    /// This replica's id as a session id carries it: hexadecimal digits alone.
+    pub fn node_tag(&self) -> String {
+        tag_of(&self.node_id)
     }
 
     /// Returns `true` when operating in multi-replica `ou-cache` Pub/Sub mode.
@@ -489,6 +545,11 @@ impl RawFeed {
             Self::PubSub(rx) => rx.recv().await,
         }
     }
+}
+
+/// A replica's id as a session id carries it ([`RealtimeBus::node_tag`]).
+pub fn tag_of(node_id: &str) -> String {
+    node_id.replace('-', "")
 }
 
 fn decode_remote_cluster(raw: &str, own_node: &str) -> Option<ClusterMessage> {

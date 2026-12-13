@@ -1,0 +1,570 @@
+//! The [`RealtimeAuthProvider`] a server runs with: Node's checks for a join
+//! (`RealtimeJoinAccess.decide`), the reader a delivery reads as
+//! (`RealtimeReaders.buildProps`), and who reads which record
+//! (`DatabaseService.getRealtimeReadAccess`, `PostmortemCollaboration.decideAccess`).
+//!
+//! Each is made of the parts the API's own requests use, so a page hears what it could read:
+//!
+//! - the session is read by ou-auth: its access token verified for a session
+//!   (`JsonWebToken::verify_for_purpose`), then the account and the session as the
+//!   [`IdentityStore`] keeps them (`UserMiddleware.readRequestSession`);
+//! - the project - whether there is one, whether it is blocked, its SSO requirement, the
+//!   person's membership, permissions and teams - is answered by the API's [`AuthResolver`]
+//!   (`getUserTenantAccessPermissionWithTenantId`);
+//! - whether they may read a model is ou-db-pg's table check (`RbacEngine::check_table_permission`
+//!   with what they hold, `HeldPermissionsUtil.holdsModelPermission`), and which records they
+//!   read is the [`PgService`] read they would make (`findBy` with their props), or for a
+//!   postmortem's edit the update check (`RbacEngine::check_update_permission`).
+
+use crate::access::{
+    AuthProviderError, HandshakeAuthResult, HandshakeCredentials, PostmortemAccess,
+    RealtimeAuthProvider, RealtimeClock, RealtimeReader, RealtimeReaderIdentity, RealtimeReaders,
+    RealtimeSocketSession, SessionFacts, SessionLengths, SystemRealtimeClock,
+};
+use async_trait::async_trait;
+use chrono::DateTime;
+use ou_auth::crypto_tokens::{
+    DecodeOptions, JsonWebToken, JsonWebTokenPurpose, TokenSigningKey, UserSessionClaims,
+};
+use ou_auth::store::IdentityStore;
+use ou_base_api::{AuthResolver, SsoCheckStatus};
+use ou_db_pg::{
+    compile_capped_count, find_table, CountExecRequest, DatabaseRequestType, HeldPermissions,
+    InteractionProps, PgExecutor, PgService, UserTenantAccessPermission,
+    OPERATIONAL_RESOURCE_WILDCARDS,
+};
+use ou_schema_ir::find_ch_table;
+use serde_json::{json, Map, Value};
+use std::sync::Arc;
+use uuid::Uuid;
+
+/// The incidents' table: a postmortem document is an incident's postmortem note.
+pub const INCIDENT_TABLE: &str = "Incident";
+
+/// Where the server's session lengths come from (`EnterpriseEdition.getUserSessionLengths`):
+/// `None` where none are set, as on the Community Edition.
+#[async_trait]
+pub trait SessionLengthsSource: Send + Sync + std::fmt::Debug {
+    /// The session lengths in force now; an error when they cannot be read, never "none".
+    async fn session_lengths(&self) -> Result<Option<SessionLengths>, AuthProviderError>;
+}
+
+/// What [`PgRealtimeAuthProvider`] reads with: the same parts the API's requests are
+/// answered with.
+#[derive(Clone)]
+pub struct RealtimeAuthSources {
+    /// The key OneUptime signs its tokens with (`AuthConfig::token_signing_key`).
+    pub signing_key: TokenSigningKey,
+    /// Accounts and their sessions (`PgIdentityStore` over Node's tables).
+    pub identities: Arc<dyn IdentityStore>,
+    /// The API's resolver of projects, memberships, permissions, teams and SSO.
+    pub resolver: Arc<dyn AuthResolver>,
+    /// The database layer the API reads records through.
+    pub service: Arc<PgService>,
+    /// The executor `service` runs on, for the one count it does not expose (the incidents a
+    /// postmortem edit would reach, counted as Node's `countBy` counts them as root).
+    pub executor: Arc<dyn PgExecutor>,
+}
+
+/// Node's realtime checks over the API's own session, project and permission reads.
+pub struct PgRealtimeAuthProvider {
+    sources: RealtimeAuthSources,
+    session_lengths: Option<Arc<dyn SessionLengthsSource>>,
+    clock: Arc<dyn RealtimeClock>,
+}
+
+impl std::fmt::Debug for RealtimeAuthSources {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RealtimeAuthSources")
+            .field("signing_key", &self.signing_key)
+            .field("identities", &self.identities)
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for PgRealtimeAuthProvider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PgRealtimeAuthProvider")
+            .field("sources", &self.sources)
+            .field("session_lengths", &self.session_lengths)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A session's access token, verified, and when it was issued and expires.
+struct TokenSession {
+    claims: UserSessionClaims,
+    issued_at_ms: u64,
+    expires_at_ms: u64,
+}
+
+impl PgRealtimeAuthProvider {
+    /// A provider reading with `sources`, under no session lengths (the Community Edition's).
+    pub fn new(sources: RealtimeAuthSources) -> Self {
+        Self {
+            sources,
+            session_lengths: None,
+            clock: Arc::new(SystemRealtimeClock),
+        }
+    }
+
+    /// This provider, holding sessions to the lengths `source` gives.
+    #[must_use]
+    pub fn with_session_lengths(mut self, source: Arc<dyn SessionLengthsSource>) -> Self {
+        self.session_lengths = Some(source);
+        self
+    }
+
+    /// This provider, telling the time by `clock` (for tests).
+    #[must_use]
+    pub fn with_clock(mut self, clock: Arc<dyn RealtimeClock>) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    /// The access token the handshake carries, if it verifies as a session's
+    /// (`JSONWebToken.decode(token, UserSession)`) and says when it was issued and expires.
+    fn decode_token(&self, creds: &HandshakeCredentials) -> Option<TokenSession> {
+        let token = creds.access_token()?;
+        let now = i64::try_from(self.clock.now_ms())
+            .ok()
+            .and_then(DateTime::from_timestamp_millis);
+        let options = DecodeOptions {
+            accept_expired: false,
+            now,
+        };
+        let decoded = JsonWebToken::verify_for_purpose(
+            &self.sources.signing_key,
+            token,
+            JsonWebTokenPurpose::UserSession,
+            options,
+        )
+        .ok()?;
+        let issued_at_ms = u64::try_from(decoded.issued_at_ms?).ok()?;
+        let expires_at_ms = u64::try_from(decoded.expires_at_ms?).ok()?;
+        let claims: UserSessionClaims =
+            serde_json::from_value(Value::Object(decoded.claims)).ok()?;
+        (!claims.user_id.is_empty()).then_some(TokenSession {
+            claims,
+            issued_at_ms,
+            expires_at_ms,
+        })
+    }
+
+    /// The session the handshake carries, read as every API request reads one
+    /// (`readRequestSession`), with when it ends: its token's expiry, or sooner under the
+    /// server's session lengths. `None` for no session: none, one that does not verify, has
+    /// ended or expired, or a blocked person's.
+    async fn read_session(
+        &self,
+        creds: &HandshakeCredentials,
+    ) -> Result<Option<RealtimeSocketSession>, AuthProviderError> {
+        let Some(token) = self.decode_token(creds) else {
+            return Ok(None);
+        };
+        let claims = &token.claims;
+        let session_facts = session_facts_of(claims);
+        let mut expires_at_ms = token.expires_at_ms;
+        if let Some(facts) = session_facts {
+            let lengths = self.session_lengths().await?.unwrap_or_default();
+            expires_at_ms = expires_at_ms.min(lengths.session_end_ms(&facts));
+        }
+        if expires_at_ms <= self.clock.now_ms() {
+            return Ok(None);
+        }
+
+        let identities = &self.sources.identities;
+        let account = identities
+            .find_user_by_id(&claims.user_id)
+            .await
+            .map_err(failed)?;
+        // A person who does not exist is not blocked, and is no master admin.
+        if account.as_ref().is_some_and(|user| user.is_blocked) {
+            return Ok(None);
+        }
+        let session = identities
+            .find_session_by_id(&claims.session_id)
+            .await
+            .map_err(failed)?;
+        let is_live = session.is_some_and(|session| {
+            !session.is_revoked && session.user_id.eq_ignore_ascii_case(&claims.user_id)
+        });
+        if !is_live {
+            return Ok(None);
+        }
+
+        Ok(Some(RealtimeSocketSession {
+            user_id: claims.user_id.clone(),
+            // Only ever taken away: the token says what they were when it was signed.
+            is_master_admin: claims.is_master_admin
+                && account.is_some_and(|user| user.is_master_admin),
+            session_id: Some(claims.session_id.clone()),
+            issued_at_ms: token.issued_at_ms,
+            expires_at_ms,
+            session_facts,
+        }))
+    }
+
+    /// Whether `reader` reads every record of `model_name` in their project: what the read
+    /// they would make adds no condition beyond the project (`readsEveryRecordInProject`). A
+    /// table with hooks of its own may narrow a read anywhere, so it never does here: its
+    /// records are read one batch at a time instead.
+    fn reads_whole_project(&self, reader: &RealtimeReader, model_name: &str) -> bool {
+        let service = &self.sources.service;
+        let Some(table) = find_table(model_name).filter(|table| {
+            table.tenant_column.is_some() && service.hooks().get(table.table_name).is_none()
+        }) else {
+            return false;
+        };
+        let select = id_select();
+        let narrowed = service.rbac().check_query_permissions(
+            table,
+            &Map::new(),
+            Some(&select),
+            None,
+            reader.props(),
+            DatabaseRequestType::Read,
+            None,
+        );
+        narrowed.is_ok_and(|narrowed| {
+            matches!(narrowed.branches.as_slice(), [branch]
+                if branch.scope_predicates.is_empty()
+                    && branch.query.len() == 1
+                    && table.tenant_column.is_some_and(|column| branch.query.contains_key(column)))
+        })
+    }
+
+    /// Whether `reader` may read the incident (`PostmortemCollaboration.decideAccess`'s read):
+    /// the incident is among what their read finds. Always read, never answered by
+    /// `reads_every_record`: the incident is the page's to name, and reading every record of
+    /// one project says nothing of an incident of another.
+    async fn may_read_incident(
+        &self,
+        reader: &RealtimeReader,
+        incident_id: &str,
+    ) -> Result<bool, AuthProviderError> {
+        let ids = [incident_id.to_string()];
+        let readable = self
+            .get_readable_ids(reader, INCIDENT_TABLE, &ids, false)
+            .await?;
+        Ok(readable
+            .iter()
+            .any(|id| id.eq_ignore_ascii_case(incident_id)))
+    }
+
+    /// How many incidents the update the API would make of the incident's postmortem note for
+    /// `reader` reaches (`PostmortemCollaboration.canEditPostmortem`): the update checked with
+    /// their props (`ModelPermission.checkUpdateQueryPermissions`), its rows counted as root;
+    /// `None` when the check refuses it or the count fails.
+    async fn postmortem_edit_reach(
+        &self,
+        reader: &RealtimeReader,
+        incident_id: &str,
+    ) -> Option<u64> {
+        let table = find_table(INCIDENT_TABLE)?;
+        let query = Map::from_iter([
+            ("_id".to_string(), Value::from(incident_id)),
+            (
+                "projectId".to_string(),
+                Value::from(reader.project_id.as_str()),
+            ),
+        ]);
+        let data = Map::from_iter([("postmortemNote".to_string(), Value::from(""))]);
+        let update = self
+            .sources
+            .service
+            .rbac()
+            .check_update_permission(table, &query, &data, reader.props())
+            .ok()?;
+        let root = InteractionProps::root();
+        let compiled = compile_capped_count(table, &update.branches, Some(1), &root, false).ok()?;
+        let request = CountExecRequest {
+            table,
+            compiled,
+            branches: update.branches,
+            up_to: Some(1),
+            props: root,
+            include_deleted: false,
+            use_read_replica: false,
+        };
+        self.sources.executor.count(&request).await.ok()
+    }
+}
+
+#[async_trait]
+impl RealtimeAuthProvider for PgRealtimeAuthProvider {
+    async fn authenticate_join(
+        &self,
+        creds: &HandshakeCredentials,
+        tenant_id: &str,
+        model_name: Option<&str>,
+    ) -> Result<HandshakeAuthResult, AuthProviderError> {
+        let Some(session) = self.read_session(creds).await? else {
+            return Ok(HandshakeAuthResult::AuthenticationRequired);
+        };
+
+        // The project, and the person's place in it, as the API's request middleware asks.
+        let resolver = &self.sources.resolver;
+        let (project, tenant_permission) = tokio::try_join!(
+            resolver.get_project(tenant_id),
+            resolver.get_user_tenant_permissions(&session.user_id, tenant_id),
+        )
+        .map_err(failed)?;
+        // A project that is gone.
+        let Some(project) = project else {
+            return Ok(HandshakeAuthResult::NotAuthorized);
+        };
+        // A blocked project refuses its members before its sign-in rules are asked; someone
+        // who is not a member is answered as they always are.
+        if project.is_blocked && !session.is_master_admin && tenant_permission.is_some() {
+            return Ok(HandshakeAuthResult::NotAuthorized);
+        }
+        if project.requires_sso
+            && resolver
+                .check_project_sso(&session.user_id, tenant_id, &creds.headers)
+                .await
+                .map_err(failed)?
+                == SsoCheckStatus::Awaited
+        {
+            return Ok(HandshakeAuthResult::SsoRequired);
+        }
+        // A server admin's requests pass a project's checks, member or not; anyone else needs
+        // to be a member.
+        if !session.is_master_admin && tenant_permission.is_none() {
+            return Ok(HandshakeAuthResult::NotAuthorized);
+        }
+
+        let can_read_model = match model_name {
+            None => true,
+            Some(model_name) => {
+                session.is_master_admin
+                    || tenant_permission.as_ref().is_some_and(|permission| {
+                        self.holds_model_read(&session.user_id, tenant_id, permission, model_name)
+                    })
+            }
+        };
+        Ok(HandshakeAuthResult::Allowed {
+            session,
+            can_read_model,
+        })
+    }
+
+    async fn load_reader(
+        &self,
+        identity: &RealtimeReaderIdentity,
+        project_id: &str,
+    ) -> Result<Option<RealtimeReader>, AuthProviderError> {
+        let account = self
+            .sources
+            .identities
+            .find_user_by_id(&identity.user_id)
+            .await
+            .map_err(failed)?;
+        // Refused on every request, so nothing to hear about either.
+        if account.as_ref().is_some_and(|user| user.is_blocked) {
+            return Ok(None);
+        }
+
+        let resolver = &self.sources.resolver;
+        let key = RealtimeReaders::key_for(identity, project_id);
+        let project_id = project_id.trim().to_ascii_lowercase();
+        let is_enterprise_edition = resolver.is_enterprise_edition().await;
+
+        // A server admin reads every project, blocked or not, while their account says so.
+        if identity.is_master_admin && account.is_some_and(|user| user.is_master_admin) {
+            let mut props = InteractionProps::master_admin(Some(identity.user_id.clone()));
+            props.tenant_id = Some(project_id.clone());
+            props.is_enterprise_edition = is_enterprise_edition;
+            let reader = RealtimeReader::new(key, identity.clone(), project_id, true, Vec::new());
+            return Ok(Some(reader.with_props(props)));
+        }
+
+        // A project a master admin blocked: refused to everyone else, so nothing to hear.
+        let project = resolver.get_project(&project_id).await.map_err(failed)?;
+        if project.is_some_and(|project| project.is_blocked) {
+            return Ok(None);
+        }
+        let (global, tenant, team_ids) = tokio::try_join!(
+            resolver.get_user_global_permissions(&identity.user_id),
+            resolver.get_user_tenant_permissions(&identity.user_id, &project_id),
+            resolver.get_user_team_ids(&identity.user_id, &project_id),
+        )
+        .map_err(failed)?;
+        // Not a member of the project (any more): nothing to read there.
+        let Some(tenant) = tenant else {
+            return Ok(None);
+        };
+
+        let mut props = InteractionProps::for_user(identity.user_id.clone(), Some(&project_id));
+        props.user_global_access_permission = Some(global);
+        props
+            .user_tenant_access_permission
+            .insert(project_id.clone(), tenant);
+        props.user_team_ids.clone_from(&team_ids);
+        props.is_enterprise_edition = is_enterprise_edition;
+        let reader = RealtimeReader::new(key, identity.clone(), project_id, false, team_ids);
+        Ok(Some(reader.with_props(props)))
+    }
+
+    async fn reads_every_record(&self, reader: &RealtimeReader, model_name: &str) -> bool {
+        let key = format!("reads-every-record:{model_name}");
+        if let Some(answer) = reader.get_remembered_answer(&key) {
+            return answer;
+        }
+        let answer = self.reads_whole_project(reader, model_name);
+        reader.set_remembered_answer(key, answer);
+        answer
+    }
+
+    async fn get_readable_ids(
+        &self,
+        reader: &RealtimeReader,
+        model_name: &str,
+        model_ids: &[String],
+        include_deleted: bool,
+    ) -> Result<Vec<String>, AuthProviderError> {
+        // Only the database's models are told about here: nothing tells of an analytics one.
+        let Some(table) = find_table(model_name) else {
+            return Ok(Vec::new());
+        };
+        let ids: Vec<String> = model_ids
+            .iter()
+            .filter_map(|id| Uuid::try_parse(id.trim()).ok())
+            .map(|id| id.to_string())
+            .collect();
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let limit = u32::try_from(ids.len()).unwrap_or(u32::MAX);
+        let query = Map::from_iter([(
+            "_id".to_string(),
+            json!({ "_type": "Includes", "value": ids }),
+        )]);
+        let found = self
+            .sources
+            .service
+            .find_by(
+                table,
+                query,
+                Some(&id_select()),
+                None,
+                0,
+                limit,
+                reader.props(),
+                include_deleted,
+            )
+            .await
+            .map_err(failed)?;
+        Ok(found
+            .rows
+            .iter()
+            .filter_map(|row| row.get("_id").and_then(Value::as_str))
+            .map(str::to_string)
+            .collect())
+    }
+
+    async fn check_postmortem_access(
+        &self,
+        reader: &RealtimeReader,
+        incident_id: &str,
+    ) -> Result<PostmortemAccess, AuthProviderError> {
+        let incident_id = incident_id.trim().to_ascii_lowercase();
+        let read_key = format!("postmortem-document-read:{incident_id}");
+        let can_read = match reader.get_remembered_answer(&read_key) {
+            Some(answer) => answer,
+            None => {
+                let answer = self.may_read_incident(reader, &incident_id).await?;
+                reader.set_remembered_answer(read_key, answer);
+                answer
+            }
+        };
+        if !can_read {
+            return Ok(PostmortemAccess::Denied);
+        }
+
+        // Kept with their reader, so an edit a moment later does not ask again.
+        let edit_key = format!("postmortem-document-edit:{incident_id}");
+        let can_edit = match reader.get_remembered_answer(&edit_key) {
+            Some(answer) => answer,
+            None => {
+                let reach = self.postmortem_edit_reach(reader, &incident_id).await;
+                let answer = reach.is_some_and(|count| count > 0);
+                reader.set_remembered_answer(edit_key, answer);
+                answer
+            }
+        };
+        Ok(if can_edit {
+            PostmortemAccess::ReadWrite
+        } else {
+            PostmortemAccess::ReadOnly
+        })
+    }
+
+    async fn session_lengths(&self) -> Result<Option<SessionLengths>, AuthProviderError> {
+        match &self.session_lengths {
+            Some(source) => source.session_lengths().await,
+            None => Ok(None),
+        }
+    }
+}
+
+impl PgRealtimeAuthProvider {
+    /// Whether what a person holds in a project lets them read `model_name` at all
+    /// (`Realtime.hasPermissionsByModelName`): the table half of the rule its read follows,
+    /// the database's model first, else the analytics model of that name. Being in its room is
+    /// not hearing about every record: each event goes only to whom its read finds it.
+    fn holds_model_read(
+        &self,
+        user_id: &str,
+        tenant_id: &str,
+        permission: &UserTenantAccessPermission,
+        model_name: &str,
+    ) -> bool {
+        let held = HeldPermissions::from_rows(&permission.permissions, &[]);
+        if let Some(table) = find_table(model_name) {
+            let props = InteractionProps::for_user(user_id, Some(tenant_id));
+            return self
+                .sources
+                .service
+                .rbac()
+                .check_table_permission(table, &props, DatabaseRequestType::Read, &held)
+                .is_ok();
+        }
+        find_ch_table(model_name).is_some_and(|table| {
+            let accepted = table.read_permissions();
+            let wildcard = OPERATIONAL_RESOURCE_WILDCARDS
+                .iter()
+                .find(|(_, op)| *op == DatabaseRequestType::Read)
+                .map(|(name, _)| *name)
+                .filter(|_| table.is_operational_resource);
+            held.find_table_wide_block(accepted).is_none()
+                && held.is_granted_any(accepted, wildcard)
+        })
+    }
+}
+
+/// When a session's end under the server's session lengths is counted from, as its access
+/// token says it (`RealtimeJoinAccess.getSessionFacts`), or `None` for a token that does not
+/// say: it ends with its own expiry.
+fn session_facts_of(claims: &UserSessionClaims) -> Option<SessionFacts> {
+    let signed_in_at_ms = claims.signed_in_at.filter(|ms| *ms > 0)?;
+    let last_active_at_ms = claims
+        .last_active_at
+        .filter(|ms| *ms > 0)
+        .unwrap_or(signed_in_at_ms);
+    Some(SessionFacts {
+        signed_in_at_ms: signed_in_at_ms.unsigned_abs(),
+        last_active_at_ms: last_active_at_ms.unsigned_abs(),
+        is_sso_sign_in: !claims.is_global_login,
+    })
+}
+
+/// A read of ids alone.
+fn id_select() -> Map<String, Value> {
+    Map::from_iter([("_id".to_string(), Value::Bool(true))])
+}
+
+/// A lookup that failed: an error, never an answer.
+fn failed(error: impl std::fmt::Display) -> AuthProviderError {
+    AuthProviderError(error.to_string())
+}
