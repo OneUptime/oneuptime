@@ -13,6 +13,12 @@
 # the fake replays it. So every check is exercised both ways: a correct image
 # passes, and each way an image can be wrong fails.
 #
+# The Rust App image (rust/Dockerfile.app) is checked on its exported
+# filesystem: the fake's `docker create` and `docker export` hand over the
+# fake tree as a tar, and `docker run IMAGE --check-config` runs the tree's
+# stand-in for the oneuptime binary, a shell script (or replays
+# check-config.out).
+#
 # Needs bash, python3 and node. Run with: npm run test-gha-scripts
 # (or bash Scripts/GHA/Tests/check_app_image_edition_test.sh)
 
@@ -52,6 +58,25 @@ if [[ "${1:-} ${2:-}" == "image inspect" ]]; then
 		exit 1
 	fi
 	cat "$config"
+	exit 0
+fi
+if [[ "${1:-}" == "create" ]]; then
+	image="${2:-}"
+	if [[ ! -d "${FAKE_IMAGES_DIR}/${image}/root" ]]; then
+		echo "Error: No such image: ${image}" >&2
+		exit 1
+	fi
+	echo "create image=${image}" >> "${FAKE_IMAGES_DIR}/runs"
+	echo "container-of-${image}"
+	exit 0
+fi
+if [[ "${1:-}" == "export" ]]; then
+	image="${2#container-of-}"
+	echo "export image=${image}" >> "${FAKE_IMAGES_DIR}/runs"
+	exec tar -c -C "${FAKE_IMAGES_DIR}/${image}/root" .
+fi
+if [[ "${1:-}" == "rm" ]]; then
+	echo "rm container=${2:-}" >> "${FAKE_IMAGES_DIR}/runs"
 	exit 0
 fi
 if [[ "${1:-}" == "run" ]]; then
@@ -103,6 +128,16 @@ if [[ "${1:-}" == "run" ]]; then
 		cd "${root}${workdir}" || exit 125
 		exec node "$@"
 	fi
+	if [[ -z "$entrypoint" ]]; then
+		# The image's own ENTRYPOINT: the Rust App image's oneuptime binary.
+		echo "binary image=${image} args=$*" >> "${FAKE_IMAGES_DIR}/runs"
+		fixture="${FAKE_IMAGES_DIR}/${image}/check-config.out"
+		if [[ -f "$fixture" ]]; then
+			cat "$fixture"
+			exit "$(cat "${FAKE_IMAGES_DIR}/${image}/check-config.status" 2>/dev/null || echo 0)"
+		fi
+		exec "${root}/usr/local/bin/oneuptime" "$@"
+	fi
 	echo "fake docker: unexpected entrypoint '${entrypoint}'" >&2
 	exit 2
 fi
@@ -131,7 +166,22 @@ write_config() {
 	fi
 	mkdir -p "${IMAGES_DIR}/${image}"
 	cat > "${IMAGES_DIR}/${image}/config.json" <<EOF
-{"User":"${user}","Cmd":${cmd},"Env":[${env_entries}],"Labels":{"com.oneuptime.edition":"${edition}","org.opencontainers.image.licenses":"${licenses}","org.opencontainers.image.version":"${version}"}}
+{"User":"${user}","Entrypoint":["docker-entrypoint.sh"],"Cmd":${cmd},"Env":[${env_entries}],"Labels":{"com.oneuptime.edition":"${edition}","org.opencontainers.image.licenses":"${licenses}","org.opencontainers.image.version":"${version}"}}
+EOF
+}
+
+# Writes the Rust App image's docker-inspect .Config (rust/Dockerfile.app).
+# The user, the health check's command and ONEUPTIME_FILES_ROOT are optional.
+RUST_HEALTHCHECK='{"Test":["CMD","/usr/local/bin/oneuptime-healthcheck"],"Interval":15000000000,"Timeout":10000000000,"StartPeriod":1200000000000,"Retries":10}'
+write_rust_config() {
+	local image="$1" edition="$2" licenses="$3" is_ee="$4" oneuptime_edition="$5" user="${6:-nonroot:nonroot}" healthcheck="${7:-$RUST_HEALTHCHECK}" files_root="${8:-/usr/src}"
+	local env_entries="\"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\",\"ONEUPTIME_FILES_ROOT=${files_root}\",\"PORT=3002\",\"APP_ROLE=all\",\"IS_ENTERPRISE_EDITION=${is_ee}\""
+	if [[ -n "$oneuptime_edition" ]]; then
+		env_entries="${env_entries},\"ONEUPTIME_EDITION=${oneuptime_edition}\""
+	fi
+	mkdir -p "${IMAGES_DIR}/${image}"
+	cat > "${IMAGES_DIR}/${image}/config.json" <<EOF
+{"User":"${user}","Entrypoint":["/usr/local/bin/oneuptime"],"Cmd":null,"WorkingDir":"/usr/src/app","Healthcheck":${healthcheck},"Env":[${env_entries}],"Labels":{"com.oneuptime.edition":"${edition}","org.opencontainers.image.licenses":"${licenses}","org.opencontainers.image.version":"18.8.0"}}
 EOF
 }
 
@@ -259,6 +309,63 @@ good_community() {
 good_enterprise() {
 	make_enterprise_tree "$1"
 	write_config "$1" enterprise "Apache-2.0 AND LicenseRef-OneUptime-Enterprise" node true enterprise "${2:-}"
+}
+
+# The stand-in for the oneuptime binary: a script that answers --check-config
+# as the binary does, with the configuration as one line of JSON. $2 is a line
+# the binary carries (the Enterprise module's marker, in the Enterprise one).
+write_rust_binary() {
+	local root="${IMAGES_DIR}/$1/root"
+	mkdir -p "${root}/usr/local/bin"
+	cat > "${root}/usr/local/bin/oneuptime" <<SH
+#!/bin/sh
+# ${2:-the Community Edition}
+if [ "\$1" = "--check-config" ]; then
+	echo '{"level":"INFO","message":"a log line before the configuration"}'
+	echo "{\"role\":\"\${APP_ROLE:-all}\",\"port\":\${PORT:-3002}}"
+	exit 0
+fi
+echo "unexpected arguments: \$*" >&2
+exit 2
+SH
+	chmod +x "${root}/usr/local/bin/oneuptime"
+	printf '%s\n' '#!/bin/sh' 'exit 0' > "${root}/usr/local/bin/oneuptime-healthcheck"
+	chmod +x "${root}/usr/local/bin/oneuptime-healthcheck"
+}
+
+# A correct Community Rust App image tree: the Node image's files the Rust
+# image keeps (the bundles, /usr/src/LICENSE and NOTICE) and the binaries.
+make_rust_community_tree() {
+	make_community_tree "$1"
+	write_rust_binary "$1"
+}
+
+# A correct Enterprise Rust App image tree: the Enterprise binary, the
+# Enterprise UI and ee/LICENSE, which is all of ee/ the image carries.
+make_rust_enterprise_tree() {
+	local root="${IMAGES_DIR}/$1/root"
+	make_community_tree "$1"
+	write_rust_binary "$1" "ONEUPTIME_EE_SERVER_MODULE_v1"
+	echo 'var p={buildMarker:"ONEUPTIME_EE_DASHBOARD_PLUGIN_v1"}' > "${root}/usr/src/app/FeatureSet/Dashboard/public/dist/Index.js"
+	echo 'var p={buildMarker:"ONEUPTIME_EE_ADMIN_DASHBOARD_PLUGIN_v1"}' > "${root}/usr/src/app/FeatureSet/AdminDashboard/public/dist/Index.js"
+	mkdir -p "${root}/usr/src/ee"
+	printf '%s\n' 'The OneUptime Enterprise License (the "Enterprise License")' 'Copyright (c) 2026-present HackerBay, Inc. (doing business as OneUptime,' '"OneUptime")' > "${root}/usr/src/ee/LICENSE"
+}
+
+good_rust_community() {
+	make_rust_community_tree "$1"
+	write_rust_config "$1" community "Apache-2.0" false ""
+}
+
+good_rust_enterprise() {
+	make_rust_enterprise_tree "$1"
+	write_rust_config "$1" enterprise "Apache-2.0 AND LicenseRef-OneUptime-Enterprise" true enterprise
+}
+
+# Makes the Rust image's binary print $2 for --check-config and exit with $3.
+replay_check_config() {
+	printf '%s\n' "$2" > "${IMAGES_DIR}/$1/check-config.out"
+	echo "${3:-0}" > "${IMAGES_DIR}/$1/check-config.status"
 }
 
 # Makes the image's boot probe print $2 and exit with $3, instead of running.
@@ -690,6 +797,272 @@ status=0
 output="$(run_check --image ee-probe-timeout --edition enterprise)" || status=$?
 assert_eq 1 "$status" "fails when the backstop timeout kills the probe"
 assert_contains "$output" "the probe failed: it timed out" "says so"
+
+# --- The Rust App image (rust/Dockerfile.app). ---
+# The script exports the image's files to a temporary directory: point it at
+# one of the suite's own, to see that it is cleaned up.
+EXPORT_TMP="${WORK_DIR}/export-tmp"
+mkdir -p "$EXPORT_TMP"
+run_rust_check() {
+	TMPDIR="$EXPORT_TMP" bash "$CHECK_SCRIPT" "$@" 2>&1
+}
+
+good_rust_community rust-ce
+: > "$RUNS_FILE"
+status=0
+output="$(run_rust_check --image rust-ce --edition community)" || status=$?
+assert_eq 0 "$status" "a correct Community Rust App image passes"
+assert_contains "$output" "✅ rust-ce is the community edition" "says so"
+assert_contains "$output" "rust-ce is the Rust App image: its ENTRYPOINT is /usr/local/bin/oneuptime" "tells the Rust App image apart by its ENTRYPOINT"
+assert_contains "$output" "✅ runs as the nonroot user" "checks the Rust image's user"
+assert_contains "$output" "✅ Docker's health check runs /usr/local/bin/oneuptime-healthcheck" "checks the health check"
+assert_contains "$output" "✅ ONEUPTIME_FILES_ROOT is /usr/src" "checks where the binary serves its files from"
+assert_contains "$output" "✅ ONEUPTIME_EDITION is not set (auto)" "checks the Community image leaves ONEUPTIME_EDITION unset"
+assert_contains "$output" "✅ IS_ENTERPRISE_EDITION is false" "checks IS_ENTERPRISE_EDITION"
+assert_contains "$output" "✅ the oneuptime binary is /usr/local/bin/oneuptime" "checks the binary"
+assert_contains "$output" "✅ there is no /usr/src/ee" "checks the Community image has no ee/"
+assert_contains "$output" "✅ no Enterprise Edition file anywhere in the image" "scans the whole image for ee/"
+assert_contains "$output" "✅ the binary does not contain the Enterprise module (ONEUPTIME_EE_SERVER_MODULE_v1)" "checks the binary has no Enterprise module"
+assert_contains "$output" "✅ the bundles do not contain the Enterprise UI" "checks the bundles"
+assert_contains "$output" "✅ /usr/src/LICENSE is the Apache License 2.0" "checks the LICENSE"
+assert_contains "$output" "✅ oneuptime --check-config ran inside the image (exit status 0)" "runs the binary in the image"
+assert_contains "$output" "its role is all" "reads the configuration it printed, after its log lines"
+assert_not_contains "$output" "CMD execs node itself" "does not hold the Rust image to the Node image's CMD"
+assert_not_contains "$output" "Booting the Enterprise loader" "does not run the Node image's loader probe"
+runs="$(cat "$RUNS_FILE")"
+assert_contains "$runs" "create image=rust-ce" "creates a container to export the image's files"
+assert_contains "$runs" "export image=rust-ce" "exports the image's files"
+assert_contains "$runs" "rm container=container-of-rust-ce" "removes the container it created"
+assert_contains "$runs" "run image=rust-ce entrypoint= user= network=none" "runs the binary as the image's user, without a network"
+assert_contains "$runs" "binary image=rust-ce args=--check-config" "runs oneuptime --check-config"
+assert_not_contains "$runs" "entrypoint=sh" "runs no shell in the image, which has none"
+assert_eq "" "$(ls -A "$EXPORT_TMP")" "leaves no exported files behind"
+
+good_rust_enterprise rust-ee
+: > "$RUNS_FILE"
+status=0
+output="$(run_rust_check --image rust-ee --edition enterprise)" || status=$?
+assert_eq 0 "$status" "a correct Enterprise Rust App image passes"
+assert_contains "$output" "✅ rust-ee is the enterprise edition" "says so"
+assert_contains "$output" "✅ ONEUPTIME_EDITION=enterprise (ee/ must load)" "checks the edition marker"
+assert_contains "$output" "✅ IS_ENTERPRISE_EDITION is true" "checks IS_ENTERPRISE_EDITION"
+assert_contains "$output" "✅ /usr/src/ee/LICENSE is the OneUptime Enterprise License" "checks ee/LICENSE shipped"
+assert_contains "$output" "✅ /usr/src/ee holds ee/LICENSE only" "checks nothing else of ee/ shipped"
+assert_contains "$output" "✅ no Enterprise Edition file outside /usr/src/ee" "checks ee/ is only at /usr/src/ee"
+assert_contains "$output" "✅ the binary contains the Enterprise module (ONEUPTIME_EE_SERVER_MODULE_v1)" "checks the binary has the Enterprise module"
+assert_contains "$output" "✅ the Dashboard bundle contains the Enterprise UI" "checks the Dashboard bundle"
+assert_contains "$output" "✅ the Admin Dashboard bundle contains the Enterprise UI" "checks the Admin Dashboard bundle"
+assert_contains "$(cat "$RUNS_FILE")" "rm container=container-of-rust-ee" "removes the container it created"
+assert_eq "" "$(ls -A "$EXPORT_TMP")" "leaves no exported files behind"
+
+# --- The Rust editions are not interchangeable. ---
+status=0
+output="$(run_rust_check --image rust-ce --edition enterprise)" || status=$?
+assert_eq 1 "$status" "a Community Rust image is not an Enterprise image"
+assert_contains "$output" "❌ /usr/src/ee/LICENSE is the OneUptime Enterprise License" "names the missing ee/LICENSE"
+assert_contains "$output" "❌ the binary contains the Enterprise module (ONEUPTIME_EE_SERVER_MODULE_v1)" "names the binary"
+assert_contains "$output" "❌ ONEUPTIME_EDITION=enterprise (ee/ must load)" "names the edition marker"
+status=0
+output="$(run_rust_check --image rust-ee --edition community)" || status=$?
+assert_eq 1 "$status" "an Enterprise Rust image is not a Community image"
+assert_contains "$output" "❌ there is no /usr/src/ee" "names ee/"
+assert_contains "$output" "found: /usr/src/ee/LICENSE" "lists the Enterprise License it found"
+assert_contains "$output" "❌ the binary does not contain the Enterprise module (ONEUPTIME_EE_SERVER_MODULE_v1)" "names the binary"
+assert_contains "$output" "❌ the bundles do not contain the Enterprise UI" "names the bundles"
+assert_eq "" "$(ls -A "$EXPORT_TMP")" "leaves no exported files behind when the check fails"
+
+# --- Each way a Community Rust image can be wrong. ---
+good_rust_community rust-ce-with-module
+write_rust_binary rust-ce-with-module "ONEUPTIME_EE_SERVER_MODULE_v1"
+status=0
+output="$(run_rust_check --image rust-ce-with-module --edition community)" || status=$?
+assert_eq 1 "$status" "fails a Community Rust image whose binary has the Enterprise module"
+assert_contains "$output" "❌ the binary does not contain the Enterprise module (ONEUPTIME_EE_SERVER_MODULE_v1)" "names the binary"
+
+good_rust_community rust-ce-ee-license
+mkdir -p "${IMAGES_DIR}/rust-ce-ee-license/root/usr/share/doc/oneuptime"
+cp "${IMAGES_DIR}/rust-ee/root/usr/src/ee/LICENSE" "${IMAGES_DIR}/rust-ce-ee-license/root/usr/share/doc/oneuptime/LICENSE"
+status=0
+output="$(run_rust_check --image rust-ce-ee-license --edition community)" || status=$?
+assert_eq 1 "$status" "fails a Community Rust image with the Enterprise License anywhere"
+assert_contains "$output" "found: /usr/share/doc/oneuptime/LICENSE" "says where it is"
+
+good_rust_community rust-ce-with-sentinel
+echo 'x="ONEUPTIME_EE_DASHBOARD_PLUGIN_v1"' > "${IMAGES_DIR}/rust-ce-with-sentinel/root/usr/src/app/FeatureSet/Dashboard/public/dist/chunk.js"
+status=0
+output="$(run_rust_check --image rust-ce-with-sentinel --edition community)" || status=$?
+assert_eq 1 "$status" "fails a Community Rust image whose bundle has the Enterprise UI"
+
+good_rust_community rust-ce-with-packages
+mkdir -p "${IMAGES_DIR}/rust-ce-with-packages/root/usr/src/packages"
+ln -s ../Common "${IMAGES_DIR}/rust-ce-with-packages/root/usr/src/packages/Common"
+status=0
+output="$(run_rust_check --image rust-ce-with-packages --edition community)" || status=$?
+assert_eq 1 "$status" "fails a Community Rust image with ee's /usr/src/packages links"
+assert_contains "$output" "❌ there is no /usr/src/packages/Common (ee/'s link to Common)" "names the link"
+
+good_rust_community rust-ce-no-binary
+rm "${IMAGES_DIR}/rust-ce-no-binary/root/usr/local/bin/oneuptime"
+replay_check_config rust-ce-no-binary '{"role":"all"}'
+status=0
+output="$(run_rust_check --image rust-ce-no-binary --edition community)" || status=$?
+assert_eq 1 "$status" "fails a Rust image without its binary"
+assert_contains "$output" "❌ the oneuptime binary is /usr/local/bin/oneuptime" "names the binary"
+assert_contains "$output" "❌ the binary does not contain the Enterprise module (ONEUPTIME_EE_SERVER_MODULE_v1)" "(a binary that is not there is no Community binary either)"
+
+good_rust_community rust-ce-no-healthcheck
+rm "${IMAGES_DIR}/rust-ce-no-healthcheck/root/usr/local/bin/oneuptime-healthcheck"
+status=0
+output="$(run_rust_check --image rust-ce-no-healthcheck --edition community)" || status=$?
+assert_eq 1 "$status" "fails a Rust image without the health check's binary"
+assert_contains "$output" "❌ the health check's binary is /usr/local/bin/oneuptime-healthcheck" "names it"
+
+good_rust_community rust-ce-no-dist
+rm -rf "${IMAGES_DIR}/rust-ce-no-dist/root/usr/src/app/FeatureSet/Dashboard/public/dist"
+status=0
+output="$(run_rust_check --image rust-ce-no-dist --edition community)" || status=$?
+assert_eq 1 "$status" "fails a Rust image without its Dashboard bundle (a vacuous sentinel check)"
+assert_contains "$output" "❌ the Dashboard bundle exists" "names the bundle"
+
+good_rust_community rust-ce-no-notice
+rm "${IMAGES_DIR}/rust-ce-no-notice/root/usr/src/NOTICE" "${IMAGES_DIR}/rust-ce-no-notice/root/usr/src/LICENSE"
+status=0
+output="$(run_rust_check --image rust-ce-no-notice --edition community)" || status=$?
+assert_eq 1 "$status" "fails a Rust image without /usr/src/LICENSE and /usr/src/NOTICE"
+assert_contains "$output" "❌ /usr/src/LICENSE is the Apache License 2.0" "names the LICENSE"
+assert_contains "$output" "❌ /usr/src/NOTICE says ee/ is under the OneUptime Enterprise License" "names the NOTICE"
+
+good_rust_community rust-ce-marked-enterprise
+write_rust_config rust-ce-marked-enterprise community "Apache-2.0" false enterprise
+status=0
+output="$(run_rust_check --image rust-ce-marked-enterprise --edition community)" || status=$?
+assert_eq 1 "$status" "fails a Community Rust image that sets ONEUPTIME_EDITION"
+assert_contains "$output" "❌ ONEUPTIME_EDITION is not set (auto)" "names it"
+
+good_rust_community rust-ce-ee-licence-label
+write_rust_config rust-ce-ee-licence-label community "Apache-2.0 AND LicenseRef-OneUptime-Enterprise" false ""
+status=0
+output="$(run_rust_check --image rust-ce-ee-licence-label --edition community)" || status=$?
+assert_eq 1 "$status" "fails a Community Rust image labelled with the Enterprise licence"
+assert_contains "$output" "❌ label org.opencontainers.image.licenses is Apache-2.0" "names the label"
+
+good_rust_community rust-ce-root
+write_rust_config rust-ce-root community "Apache-2.0" false "" root
+status=0
+output="$(run_rust_check --image rust-ce-root --edition community)" || status=$?
+assert_eq 1 "$status" "fails a Rust image that runs as root"
+assert_contains "$output" "❌ runs as the nonroot user" "names the user"
+
+good_rust_community rust-ce-no-docker-healthcheck
+write_rust_config rust-ce-no-docker-healthcheck community "Apache-2.0" false "" nonroot:nonroot null
+status=0
+output="$(run_rust_check --image rust-ce-no-docker-healthcheck --edition community)" || status=$?
+assert_eq 1 "$status" "fails a Rust image without Docker's health check"
+assert_contains "$output" "❌ Docker's health check runs /usr/local/bin/oneuptime-healthcheck" "names the health check"
+
+good_rust_community rust-ce-files-root
+write_rust_config rust-ce-files-root community "Apache-2.0" false "" nonroot:nonroot "$RUST_HEALTHCHECK" /usr/src/app
+status=0
+output="$(run_rust_check --image rust-ce-files-root --edition community)" || status=$?
+assert_eq 1 "$status" "fails a Rust image that serves its files from elsewhere"
+assert_contains "$output" "❌ ONEUPTIME_FILES_ROOT is /usr/src" "names ONEUPTIME_FILES_ROOT"
+
+good_rust_community rust-ce-flag-true
+write_rust_config rust-ce-flag-true community "Apache-2.0" true ""
+status=0
+output="$(run_rust_check --image rust-ce-flag-true --edition community)" || status=$?
+assert_eq 1 "$status" "fails a Community Rust image with IS_ENTERPRISE_EDITION=true"
+
+# --- Each way an Enterprise Rust image can be wrong. ---
+good_rust_enterprise rust-ee-community-binary
+write_rust_binary rust-ee-community-binary
+status=0
+output="$(run_rust_check --image rust-ee-community-binary --edition enterprise)" || status=$?
+assert_eq 1 "$status" "fails an Enterprise Rust image with the Community binary in it"
+assert_contains "$output" "❌ the binary contains the Enterprise module (ONEUPTIME_EE_SERVER_MODULE_v1)" "names the binary"
+
+good_rust_enterprise rust-ee-sources
+mkdir -p "${IMAGES_DIR}/rust-ee-sources/root/usr/src/ee/Rust/ou-ee/src"
+echo 'pub mod license;' > "${IMAGES_DIR}/rust-ee-sources/root/usr/src/ee/Rust/ou-ee/src/lib.rs"
+status=0
+output="$(run_rust_check --image rust-ee-sources --edition enterprise)" || status=$?
+assert_eq 1 "$status" "fails an Enterprise Rust image that ships ee/'s sources"
+assert_contains "$output" "❌ /usr/src/ee holds ee/LICENSE only" "names /usr/src/ee"
+assert_contains "$output" "found: /usr/src/ee/Rust/ou-ee/src/lib.rs" "lists what it found"
+
+good_rust_enterprise rust-ee-key
+echo key > "${IMAGES_DIR}/rust-ee-key/root/usr/src/ee/signing.pem"
+status=0
+output="$(run_rust_check --image rust-ee-key --edition enterprise)" || status=$?
+assert_eq 1 "$status" "fails an Enterprise Rust image that ships key material under ee/"
+assert_contains "$output" "found: /usr/src/ee/signing.pem" "lists it"
+
+good_rust_enterprise rust-ee-no-license
+rm "${IMAGES_DIR}/rust-ee-no-license/root/usr/src/ee/LICENSE"
+status=0
+output="$(run_rust_check --image rust-ee-no-license --edition enterprise)" || status=$?
+assert_eq 1 "$status" "fails an Enterprise Rust image without ee/LICENSE"
+assert_contains "$output" "❌ /usr/src/ee/LICENSE is the OneUptime Enterprise License" "names ee/LICENSE"
+
+good_rust_enterprise rust-ee-second-license
+mkdir -p "${IMAGES_DIR}/rust-ee-second-license/root/usr/src/app/ee"
+cp "${IMAGES_DIR}/rust-ee-second-license/root/usr/src/ee/LICENSE" "${IMAGES_DIR}/rust-ee-second-license/root/usr/src/app/ee/LICENSE"
+status=0
+output="$(run_rust_check --image rust-ee-second-license --edition enterprise)" || status=$?
+assert_eq 1 "$status" "fails an Enterprise Rust image with Enterprise files outside /usr/src/ee"
+assert_contains "$output" "❌ no Enterprise Edition file outside /usr/src/ee" "names them"
+assert_contains "$output" "found: /usr/src/app/ee/LICENSE" "says where"
+
+good_rust_enterprise rust-ee-community-ui
+echo 'var p={}' > "${IMAGES_DIR}/rust-ee-community-ui/root/usr/src/app/FeatureSet/AdminDashboard/public/dist/Index.js"
+status=0
+output="$(run_rust_check --image rust-ee-community-ui --edition enterprise)" || status=$?
+assert_eq 1 "$status" "fails an Enterprise Rust image whose Admin Dashboard fell back to the Community UI"
+assert_contains "$output" "❌ the Admin Dashboard bundle contains the Enterprise UI" "names the bundle"
+
+good_rust_enterprise rust-ee-no-marker
+write_rust_config rust-ee-no-marker enterprise "Apache-2.0 AND LicenseRef-OneUptime-Enterprise" true ""
+status=0
+output="$(run_rust_check --image rust-ee-no-marker --edition enterprise)" || status=$?
+assert_eq 1 "$status" "fails an Enterprise Rust image without ONEUPTIME_EDITION=enterprise"
+assert_contains "$output" "❌ ONEUPTIME_EDITION=enterprise (ee/ must load)" "names the marker"
+
+good_rust_enterprise rust-ee-flag-false
+write_rust_config rust-ee-flag-false enterprise "Apache-2.0 AND LicenseRef-OneUptime-Enterprise" false enterprise
+status=0
+output="$(run_rust_check --image rust-ee-flag-false --edition enterprise)" || status=$?
+assert_eq 1 "$status" "fails an Enterprise Rust image with IS_ENTERPRISE_EDITION=false"
+assert_contains "$output" "❌ IS_ENTERPRISE_EDITION is true" "names it"
+
+# --- Each way the Rust binary's run can fail. ---
+good_rust_enterprise rust-ee-exits
+replay_check_config rust-ee-exits 'Invalid environment variable PORT' 1
+status=0
+output="$(run_rust_check --image rust-ee-exits --edition enterprise)" || status=$?
+assert_eq 1 "$status" "fails when oneuptime --check-config exits non-zero"
+assert_contains "$output" "❌ oneuptime --check-config ran inside the image (exit status 1)" "names the exit status"
+assert_contains "$output" "| Invalid environment variable PORT" "shows what the binary printed"
+
+good_rust_enterprise rust-ee-no-config
+replay_check_config rust-ee-no-config 'exec /usr/local/bin/oneuptime: exec format error'
+status=0
+output="$(run_rust_check --image rust-ee-no-config --edition enterprise)" || status=$?
+assert_eq 1 "$status" "fails when oneuptime --check-config prints no configuration"
+assert_contains "$output" "❌ oneuptime --check-config ran inside the image (exit status 0)" "says so"
+
+good_rust_enterprise rust-ee-not-an-object
+replay_check_config rust-ee-not-an-object '["role"]'
+status=0
+output="$(run_rust_check --image rust-ee-not-an-object --edition enterprise)" || status=$?
+assert_eq 1 "$status" "fails when what oneuptime --check-config prints is not the configuration"
+
+good_rust_enterprise rust-ee-timeout
+replay_check_config rust-ee-timeout '' 124
+status=0
+output="$(run_rust_check --image rust-ee-timeout --edition enterprise)" || status=$?
+assert_eq 1 "$status" "fails when the timeout stops oneuptime --check-config"
+assert_contains "$output" "❌ oneuptime --check-config ran inside the image (exit status 124)" "names the exit status"
+assert_eq "" "$(ls -A "$EXPORT_TMP")" "leaves no exported files behind"
 
 # --- Argument errors. ---
 status=0

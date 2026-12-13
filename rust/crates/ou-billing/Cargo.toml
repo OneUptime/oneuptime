@@ -1,0 +1,18 @@
+[package]
+name = "ou-billing"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The billing provider Community code asks the Enterprise Edition for (Node's Common/Server/Types/Billing/BillingProvider), in Community types"
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+tokio.workspace = true
