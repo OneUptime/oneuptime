@@ -5,12 +5,13 @@ pub mod client;
 pub mod cluster_key;
 pub mod proxy;
 pub mod ssrf;
+pub mod tls;
 pub mod webhook;
 
 pub use client::{
     backoff_delay, is_retryable_status, parse_retry_after, send_pinned_request,
-    send_pinned_request_direct, BoundedResponse, HttpClientError, RetryConfig,
-    WEBHOOK_MAX_RESPONSE_BYTES,
+    send_pinned_request_direct, BoundedResponse, HttpClientError, PinnedRequest,
+    PinnedRequestError, RetryConfig, Unanswered, WEBHOOK_MAX_RESPONSE_BYTES,
 };
 pub use cluster_key::{
     encode_cluster_key_header_value, is_shipped_secret_value, post_internal_with_cluster_key,
@@ -19,8 +20,9 @@ pub use cluster_key::{
 pub use proxy::{format_proxy_tunnel_refusal, ProxyConfig};
 pub use ssrf::{
     classify_ip, classify_ipv4, classify_ipv6, is_forbidden_hostname, AddressTier, AllowlistEntry,
-    PinnedDnsResolver, SsrfError, SsrfPolicy,
+    PinnedDnsResolver, SsrfError, SsrfPolicy, WEBHOOK_PRIVATE_NETWORK_HINT,
 };
+pub use tls::{CertificateCheck, CertificateProblem};
 pub use webhook::{
     sign_oneuptime_webhook, sign_timestamped_v1, verify_sha256_signature, verify_slack_signature,
     verify_standard_webhook, verify_timestamped_v1, DEFAULT_TIMESTAMP_TOLERANCE_SECS,
@@ -700,7 +702,7 @@ mod tests {
             chunked_err,
             Err(HttpClientError::ResponseTooLarge { .. })
         ));
-        raw_task.await??;
+        tokio::time::timeout(Duration::from_secs(20), raw_task).await???;
         // Transport error against a closed port
         let closed_listener = TcpListener::bind("127.0.0.1:0").await?;
         let closed_port = closed_listener.local_addr()?.port();
@@ -886,7 +888,7 @@ mod tests {
         ));
 
         let _ = tx_srv.send(());
-        let _ = srv.await;
+        let _ = tokio::time::timeout(Duration::from_secs(20), srv).await?;
         Ok(())
     }
 }

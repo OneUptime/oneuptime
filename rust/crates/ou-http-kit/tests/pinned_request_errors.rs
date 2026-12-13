@@ -1,0 +1,657 @@
+//! A pinned request keeps why it failed, in Node's words for it (issue
+//! #13958): a refused connection, a connection closed or reset before the
+//! response, a body cut short or over the limit (with the response's status),
+//! and a certificate refused as OpenSSL refuses it. `rejectUnauthorized:
+//! false` takes any certificate, for the one request. The words expected are
+//! those Node 26's VMRunner gave a sandbox script for the same server.
+
+use bytes::Bytes;
+use http::{HeaderMap, Method, StatusCode};
+use ou_http_kit::{
+    send_pinned_request, send_pinned_request_direct, AllowlistEntry, CertificateCheck,
+    CertificateProblem, HttpClientError, PinnedRequest, PinnedRequestError, RetryConfig,
+    SsrfPolicy, Unanswered,
+};
+use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, DnType, IsCa, Issuer, KeyPair};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::TcpListener;
+use tokio::task::JoinHandle;
+use tokio_rustls::TlsAcceptor;
+
+type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
+
+const HOST: &str = "pinned.test";
+const LOCALHOST: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+
+/// What a test server does once it has read a request.
+#[derive(Debug, Clone, Copy)]
+enum Answer {
+    /// Writes these bytes, then closes the connection.
+    Bytes(&'static [u8]),
+    /// Writes these bytes, then resets the connection.
+    BytesThenReset(&'static [u8]),
+}
+
+/// A server that ends with the test.
+struct Server(JoinHandle<()>);
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// Reads a request's head, then answers as `answer` says.
+async fn answer<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S, answer: Answer) {
+    let mut request = Vec::new();
+    let mut buffer = [0u8; 1024];
+    while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+        match stream.read(&mut buffer).await {
+            Ok(0) | Err(_) => return,
+            Ok(read) => request.extend_from_slice(&buffer[..read]),
+        }
+    }
+    let (Answer::Bytes(bytes) | Answer::BytesThenReset(bytes)) = answer;
+    let _ = stream.write_all(bytes).await;
+    let _ = stream.flush().await;
+    if matches!(answer, Answer::Bytes(_)) {
+        let _ = stream.shutdown().await;
+    }
+}
+
+/// A plain HTTP server on 127.0.0.1 answering every request as `how` says.
+async fn http_server(how: Answer) -> Result<(u16, Server), std::io::Error> {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let port = listener.local_addr()?.port();
+    let task = tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            answer(&mut socket, how).await;
+            if matches!(how, Answer::BytesThenReset(_)) {
+                // Give the client the bytes before the reset discards them.
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                let _ = socket.set_zero_linger();
+            }
+        }
+    });
+    Ok((port, Server(task)))
+}
+
+/// A port nothing listens on, on 127.0.0.1 and on ::1.
+async fn closed_port() -> Result<u16, std::io::Error> {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let port = listener.local_addr()?.port();
+    drop(listener);
+    Ok(port)
+}
+
+/// A policy letting a request reach `HOST`, and the loopback addresses by
+/// themselves.
+fn policy() -> SsrfPolicy {
+    SsrfPolicy {
+        allowlist: [HOST, "127.0.0.1", "127.0.0.2", "::1"]
+            .iter()
+            .filter_map(|entry| AllowlistEntry::parse(entry))
+            .collect(),
+        ..SsrfPolicy::default()
+    }
+}
+
+fn retry(max_response_bytes: usize) -> RetryConfig {
+    RetryConfig {
+        max_attempts: 1,
+        base_delay: Duration::ZERO,
+        max_delay: Duration::ZERO,
+        request_timeout: Duration::from_secs(10),
+        max_response_bytes,
+    }
+}
+
+/// Sends a GET of `url` to `ips`, checking certificates as `check` says.
+async fn get(
+    url: &str,
+    ips: Vec<IpAddr>,
+    check: CertificateCheck,
+    max_response_bytes: usize,
+) -> Result<Result<ou_http_kit::BoundedResponse, PinnedRequestError>, tokio::time::error::Elapsed> {
+    let request = PinnedRequest {
+        method: Method::GET,
+        url,
+        resolved_ips: ips,
+        headers: HeaderMap::new(),
+        body: None,
+        certificate_check: check,
+    };
+    tokio::time::timeout(
+        Duration::from_secs(20),
+        request.send_direct(&policy(), &retry(max_response_bytes)),
+    )
+    .await
+}
+
+/// The error a GET of `url` at `ips` failed with.
+async fn failure(url: &str, ips: Vec<IpAddr>) -> Result<PinnedRequestError, String> {
+    match get(url, ips, CertificateCheck::Required, 1024).await {
+        Ok(Err(error)) => Ok(error),
+        other => Err(format!("{url} did not fail: {other:?}")),
+    }
+}
+
+#[tokio::test]
+async fn a_refused_connection_names_each_address_as_node_dials_them() -> TestResult {
+    let port = closed_port().await?;
+    let v6 = IpAddr::V6(Ipv6Addr::LOCALHOST);
+    let second = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2));
+    for (url, ips, expected) in [
+        (
+            format!("http://127.0.0.1:{port}/"),
+            vec![],
+            format!("connect ECONNREFUSED 127.0.0.1:{port}"),
+        ),
+        (
+            format!("http://[::1]:{port}/"),
+            vec![],
+            format!("connect ECONNREFUSED ::1:{port}"),
+        ),
+        (
+            format!("http://{HOST}:{port}/"),
+            vec![v6, LOCALHOST, v6],
+            format!("connect ECONNREFUSED ::1:{port}; connect ECONNREFUSED 127.0.0.1:{port}"),
+        ),
+        (
+            format!("http://{HOST}:{port}/"),
+            vec![LOCALHOST, v6],
+            format!("connect ECONNREFUSED 127.0.0.1:{port}; connect ECONNREFUSED ::1:{port}"),
+        ),
+        (
+            format!("http://{HOST}:{port}/"),
+            vec![second, LOCALHOST],
+            format!("connect ECONNREFUSED 127.0.0.2:{port}; connect ECONNREFUSED 127.0.0.1:{port}"),
+        ),
+    ] {
+        let error = failure(&url, ips).await?;
+        assert!(
+            matches!(
+                error,
+                PinnedRequestError::Unanswered {
+                    reason: Unanswered::Refused(_),
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
+        assert_eq!(error.to_string(), expected);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_connection_closed_or_reset_before_the_response_is_worded_as_node_words_it() -> TestResult
+{
+    let (closing, _closing) = http_server(Answer::Bytes(b"")).await?;
+    let (resetting, _resetting) = http_server(Answer::BytesThenReset(b"")).await?;
+    let (garbling, _garbling) = http_server(Answer::Bytes(b"NOT HTTP AT ALL\r\n\r\n")).await?;
+
+    let closed = failure(&format!("http://{HOST}:{closing}/"), vec![LOCALHOST]).await?;
+    assert_eq!(closed.to_string(), "socket hang up");
+    let reset = failure(&format!("http://{HOST}:{resetting}/"), vec![LOCALHOST]).await?;
+    assert_eq!(reset.to_string(), "read ECONNRESET");
+
+    // Node's words for what its HTTP parser refuses are llhttp's, not known
+    // here: reqwest's stand, with their causes.
+    let garbled = failure(&format!("http://{HOST}:{garbling}/"), vec![LOCALHOST]).await?;
+    assert_eq!(
+        garbled.to_string(),
+        format!(
+            "error sending request for url (http://{HOST}:{garbling}/): client error (SendRequest): invalid HTTP version parsed"
+        )
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_body_cut_short_keeps_the_response_and_the_bytes_read() -> TestResult {
+    let (closing, _closing) = http_server(Answer::Bytes(
+        b"HTTP/1.1 200 OK\r\ncontent-length: 100\r\nx-kept: yes\r\n\r\nabc",
+    ))
+    .await?;
+    let (chunked, _chunked) = http_server(Answer::Bytes(
+        b"HTTP/1.1 201 Created\r\ntransfer-encoding: chunked\r\n\r\n3\r\nabc\r\n",
+    ))
+    .await?;
+    let (resetting, _resetting) = http_server(Answer::BytesThenReset(
+        b"HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\nabc",
+    ))
+    .await?;
+    for (port, expected_status) in [
+        (closing, StatusCode::OK),
+        (chunked, StatusCode::CREATED),
+        (resetting, StatusCode::OK),
+    ] {
+        let error = failure(&format!("http://{HOST}:{port}/"), vec![LOCALHOST]).await?;
+        assert_eq!(error.to_string(), "aborted");
+        let PinnedRequestError::Aborted {
+            status,
+            headers,
+            received,
+            ..
+        } = error
+        else {
+            return Err(format!("not aborted: {error:?}").into());
+        };
+        assert_eq!((status, received), (expected_status, 3));
+        assert_eq!(
+            headers.get("x-kept").is_some(),
+            port == closing,
+            "{headers:?}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_body_over_the_limit_keeps_the_response_and_the_bytes_read() -> TestResult {
+    let hundred = "x".repeat(100);
+    let declared: &'static [u8] = Box::leak(
+        format!("HTTP/1.1 500 Internal Server Error\r\ncontent-length: 100\r\n\r\n{hundred}")
+            .into_bytes()
+            .into_boxed_slice(),
+    );
+    let streamed: &'static [u8] = Box::leak(
+        format!(
+            "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n64\r\n{hundred}\r\n0\r\n\r\n"
+        )
+        .into_bytes()
+        .into_boxed_slice(),
+    );
+    let (declaring, _declaring) = http_server(Answer::Bytes(declared)).await?;
+    let (streaming, _streaming) = http_server(Answer::Bytes(streamed)).await?;
+
+    // Refused by its Content-Length, before a byte of it is read.
+    let error = get(
+        &format!("http://{HOST}:{declaring}/"),
+        vec![LOCALHOST],
+        CertificateCheck::Required,
+        10,
+    )
+    .await?;
+    let Err(error) = error else {
+        return Err("a body over the limit was taken".into());
+    };
+    assert_eq!(
+        error.to_string(),
+        "Remote response exceeded the allowed size."
+    );
+    assert!(
+        matches!(
+            error,
+            PinnedRequestError::TooLarge {
+                status: StatusCode::INTERNAL_SERVER_ERROR,
+                received: 0,
+                max_bytes: 10,
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+
+    // Refused once the bytes read pass the limit: those bytes were read.
+    let error = get(
+        &format!("http://{HOST}:{streaming}/"),
+        vec![LOCALHOST],
+        CertificateCheck::Required,
+        10,
+    )
+    .await?;
+    let Err(PinnedRequestError::TooLarge {
+        status, received, ..
+    }) = error
+    else {
+        return Err(format!("not too large: {error:?}").into());
+    };
+    assert_eq!(status, StatusCode::OK);
+    assert!(received > 10, "{received}");
+
+    // Within the limit, the body is the response's.
+    let taken = get(
+        &format!("http://{HOST}:{streaming}/"),
+        vec![LOCALHOST],
+        CertificateCheck::Required,
+        100,
+    )
+    .await??;
+    assert_eq!(taken.body, Bytes::from(hundred));
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_older_senders_keep_their_errors() -> TestResult {
+    let port = closed_port().await?;
+    let (cutting, _cutting) = http_server(Answer::Bytes(
+        b"HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\nabc",
+    ))
+    .await?;
+    let send = |url: String, direct: bool| async move {
+        let ips = vec![LOCALHOST];
+        let (headers, body) = (HeaderMap::new(), None::<Bytes>);
+        let sent = match direct {
+            true => {
+                send_pinned_request_direct(
+                    &policy(),
+                    &retry(1024),
+                    Method::GET,
+                    &url,
+                    ips,
+                    headers,
+                    body,
+                )
+                .await
+            }
+            false => {
+                send_pinned_request(
+                    &policy(),
+                    &retry(1024),
+                    Method::GET,
+                    &url,
+                    ips,
+                    headers,
+                    body,
+                )
+                .await
+            }
+        };
+        sent.err().map(|error| error.to_string())
+    };
+    for direct in [true, false] {
+        assert_eq!(
+            send(format!("http://{HOST}:{port}/"), direct).await,
+            Some(format!(
+                "HTTP request failed: error sending request for url (http://{HOST}:{port}/)"
+            ))
+        );
+        assert_eq!(
+            send(format!("http://{HOST}:{cutting}/"), direct).await,
+            Some("HTTP request failed: error decoding response body".to_string())
+        );
+        assert_eq!(
+            send(format!("ftp://{HOST}:{port}/"), direct).await,
+            Some("disallowed protocol 'ftp'".to_string())
+        );
+    }
+    let refused: HttpClientError = PinnedRequestError::TooLarge {
+        status: StatusCode::OK,
+        headers: HeaderMap::new(),
+        received: 0,
+        max_bytes: 7,
+    }
+    .into();
+    assert_eq!(
+        refused.to_string(),
+        "response exceeded maximum size of 7 bytes"
+    );
+    Ok(())
+}
+
+/// A certificate authority made for one test.
+struct TestCa {
+    issuer: CertifiedIssuer<'static, KeyPair>,
+}
+
+impl TestCa {
+    fn root(name: &str) -> Result<Self, rcgen::Error> {
+        Ok(Self {
+            issuer: CertifiedIssuer::self_signed(ca_params(name)?, KeyPair::generate()?)?,
+        })
+    }
+
+    /// A CA this one signed.
+    fn intermediate(&self, name: &str) -> Result<Self, rcgen::Error> {
+        Ok(Self {
+            issuer: CertifiedIssuer::signed_by(
+                ca_params(name)?,
+                KeyPair::generate()?,
+                &self.issuer,
+            )?,
+        })
+    }
+
+    fn der(&self) -> CertificateDer<'static> {
+        self.issuer.der().clone()
+    }
+
+    /// A server certificate for `HOST` this CA signed, valid as `params` says.
+    fn leaf(
+        &self,
+        params: CertificateParams,
+    ) -> Result<(CertificateDer<'static>, KeyPair), rcgen::Error> {
+        let key = KeyPair::generate()?;
+        let issuer: &Issuer<'_, KeyPair> = &self.issuer;
+        Ok((params.signed_by(&key, issuer)?.der().clone(), key))
+    }
+}
+
+fn ca_params(name: &str) -> Result<CertificateParams, rcgen::Error> {
+    let mut params = CertificateParams::new(Vec::<String>::new())?;
+    params.distinguished_name.push(DnType::CommonName, name);
+    params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    Ok(params)
+}
+
+fn leaf_params() -> Result<CertificateParams, rcgen::Error> {
+    let mut params = CertificateParams::new(vec![HOST.to_string()])?;
+    params.distinguished_name.push(DnType::CommonName, HOST);
+    Ok(params)
+}
+
+/// An HTTPS server on 127.0.0.1 presenting `chain` with `key`, over the TLS
+/// versions given, answering every request with `tls ok`.
+async fn tls_server(
+    chain: Vec<CertificateDer<'static>>,
+    key: &KeyPair,
+    versions: &[&'static rustls::SupportedProtocolVersion],
+) -> Result<(u16, Server), Box<dyn std::error::Error + Send + Sync>> {
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let key = PrivateKeyDer::from(PrivatePkcs8KeyDer::from(key.serialize_der()));
+    let config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_protocol_versions(versions)?
+        .with_no_client_auth()
+        .with_single_cert(chain, key)?;
+    serve_tls(config).await
+}
+
+/// An HTTPS server on 127.0.0.1 set up as `config` says, answering every
+/// request with `tls ok`.
+async fn serve_tls(
+    config: rustls::ServerConfig,
+) -> Result<(u16, Server), Box<dyn std::error::Error + Send + Sync>> {
+    let acceptor = TlsAcceptor::from(Arc::new(config));
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let port = listener.local_addr()?.port();
+    let task = tokio::spawn(async move {
+        while let Ok((socket, _)) = listener.accept().await {
+            if let Ok(mut stream) = acceptor.accept(socket).await {
+                answer(
+                    &mut stream,
+                    Answer::Bytes(b"HTTP/1.1 200 OK\r\ncontent-length: 6\r\n\r\ntls ok"),
+                )
+                .await;
+            }
+        }
+    });
+    Ok((port, Server(task)))
+}
+
+/// What a GET of the server presenting `chain` gets, checking certificates as
+/// `check` says.
+async fn tls_get(
+    chain: Vec<CertificateDer<'static>>,
+    key: &KeyPair,
+    versions: &[&'static rustls::SupportedProtocolVersion],
+    check: CertificateCheck,
+) -> Result<Result<String, String>, Box<dyn std::error::Error + Send + Sync>> {
+    let (port, _server) = tls_server(chain, key, versions).await?;
+    let got = get(
+        &format!("https://{HOST}:{port}/"),
+        vec![LOCALHOST],
+        check,
+        1024,
+    )
+    .await?;
+    Ok(match got {
+        Ok(response) => Ok(String::from_utf8_lossy(&response.body).into_owned()),
+        Err(error) => Err(error.to_string()),
+    })
+}
+
+#[tokio::test]
+async fn a_refused_certificate_is_worded_as_openssl_words_the_chain() -> TestResult {
+    let root = TestCa::root("Test Root")?;
+    let intermediate = root.intermediate("Test Intermediate")?;
+    let (by_root, by_root_key) = root.leaf(leaf_params()?)?;
+    let (by_intermediate, by_intermediate_key) = intermediate.leaf(leaf_params()?)?;
+    let self_signed = rcgen::generate_simple_self_signed(vec![HOST.to_string()])?;
+    let mut expired = leaf_params()?;
+    expired.not_before = rcgen::date_time_ymd(2000, 1, 1);
+    expired.not_after = rcgen::date_time_ymd(2001, 1, 1);
+    let expired_key = KeyPair::generate()?;
+    let expired = expired.self_signed(&expired_key)?;
+    let mut early = leaf_params()?;
+    early.not_before = rcgen::date_time_ymd(2999, 1, 1);
+    early.not_after = rcgen::date_time_ymd(3000, 1, 1);
+    let (early, early_key) = root.leaf(early)?;
+    let tls13: &[&'static rustls::SupportedProtocolVersion] = &[&rustls::version::TLS13];
+
+    let cases = [
+        (
+            vec![self_signed.cert.der().clone()],
+            &self_signed.signing_key,
+            CertificateProblem::SelfSigned,
+            "self-signed certificate; if the root CA is installed locally, try running Node.js with --use-system-ca",
+        ),
+        (
+            vec![by_root.clone()],
+            &by_root_key,
+            CertificateProblem::FirstUnverified,
+            "unable to verify the first certificate; if the root CA is installed locally, try running Node.js with --use-system-ca",
+        ),
+        (
+            vec![by_root, root.der()],
+            &by_root_key,
+            CertificateProblem::SelfSignedInChain,
+            "self-signed certificate in certificate chain",
+        ),
+        (
+            vec![by_intermediate.clone(), intermediate.der(), root.der()],
+            &by_intermediate_key,
+            CertificateProblem::SelfSignedInChain,
+            "self-signed certificate in certificate chain",
+        ),
+        (
+            // Presented out of order, and with a certificate of no use.
+            vec![by_intermediate.clone(), early.clone(), intermediate.der()],
+            &by_intermediate_key,
+            CertificateProblem::IssuerUnknown,
+            "unable to get local issuer certificate",
+        ),
+        (
+            vec![expired.der().clone()],
+            &expired_key,
+            CertificateProblem::Expired,
+            "certificate has expired",
+        ),
+        (
+            vec![early, root.der()],
+            &early_key,
+            CertificateProblem::NotYetValid,
+            "certificate is not yet valid",
+        ),
+    ];
+    for (chain, key, problem, words) in cases {
+        assert_eq!(problem.to_string(), words);
+        let got = tls_get(chain, key, tls13, CertificateCheck::Required).await?;
+        assert_eq!(got, Err(words.to_string()));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_refusal_openssl_would_word_otherwise_keeps_rustls_words() -> TestResult {
+    // A server whose certificate is not one: what Node would say is not
+    // ported, and the words are the chain of the request's causes.
+    let provider = rustls::crypto::aws_lc_rs::default_provider();
+    let key = KeyPair::generate()?;
+    let key = PrivateKeyDer::from(PrivatePkcs8KeyDer::from(key.serialize_der()));
+    let signing_key = provider.key_provider.load_private_key(key)?;
+    let not_a_certificate = CertificateDer::from(vec![0x30, 0x03, 0x02, 0x01, 0x00]);
+    let presented = rustls::sign::CertifiedKey::new(vec![not_a_certificate], signing_key);
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+        .with_protocol_versions(&[&rustls::version::TLS13])?
+        .with_no_client_auth()
+        .with_cert_resolver(Arc::new(rustls::sign::SingleCertAndKey::from(presented)));
+    let (port, _server) = serve_tls(config).await?;
+    let url = format!("https://{HOST}:{port}/");
+    let Ok(Err(PinnedRequestError::Unanswered {
+        reason: Unanswered::Other(words),
+        detail,
+    })) = get(&url, vec![LOCALHOST], CertificateCheck::Required, 1024).await
+    else {
+        return Err("a certificate that is not one was not refused in rustls's words".into());
+    };
+    assert_eq!(
+        words,
+        format!("error sending request for url ({url}): client error (Connect): invalid peer certificate: BadEncoding")
+    );
+    // The older senders' words for it, as before.
+    assert_eq!(detail, format!("error sending request for url ({url})"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_unchecked_request_takes_any_certificate_over_either_tls_version() -> TestResult {
+    let self_signed = rcgen::generate_simple_self_signed(vec!["other.test".to_string()])?;
+    let chain = vec![self_signed.cert.der().clone()];
+    for version in [&rustls::version::TLS12, &rustls::version::TLS13] {
+        let got = tls_get(
+            chain.clone(),
+            &self_signed.signing_key,
+            &[version],
+            CertificateCheck::Skipped,
+        )
+        .await?;
+        assert_eq!(got, Ok("tls ok".to_string()));
+    }
+
+    // The check is the one request's: the next is checked again.
+    let checked = tls_get(
+        chain,
+        &self_signed.signing_key,
+        &[&rustls::version::TLS13],
+        CertificateCheck::default(),
+    )
+    .await?;
+    assert_eq!(checked, Err(CertificateProblem::SelfSigned.to_string()));
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_unchecked_request_still_lands_only_where_the_checks_let_it() -> TestResult {
+    let request = PinnedRequest {
+        method: Method::GET,
+        url: "https://10.0.0.1/",
+        resolved_ips: vec![],
+        headers: HeaderMap::new(),
+        body: None,
+        certificate_check: CertificateCheck::Skipped,
+    };
+    let refused = request
+        .send_direct(&SsrfPolicy::default(), &retry(1024))
+        .await;
+    assert!(
+        matches!(refused, Err(PinnedRequestError::Ssrf(_))),
+        "{refused:?}"
+    );
+    Ok(())
+}

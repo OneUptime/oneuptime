@@ -69,6 +69,7 @@ impl HttpBridge for Answering {
             status_text: self.status_text.to_string(),
             headers: self.headers.clone(),
             body: self.body.clone(),
+            body_failure: None,
         })
     }
 }
@@ -101,6 +102,7 @@ impl HttpBridge for Echoing {
                     "application/octet-stream".to_string(),
                 )],
                 body,
+                body_failure: None,
             }),
             _ => Err(SandboxError::HttpError(format!("bad URL {url}"))),
         }
@@ -835,6 +837,7 @@ impl HttpBridge for EchoingRequest {
             status_text: "OK".to_string(),
             headers: vec![("content-type".to_string(), "application/json".to_string())],
             body: echo.to_string().into_bytes(),
+            body_failure: None,
         })
     }
 }

@@ -86,6 +86,7 @@ impl HttpBridge for Zeros {
             status_text: "OK".to_string(),
             headers: Vec::new(),
             body: vec![0; 256 * 1024],
+            body_failure: None,
         })
     }
 }

@@ -8,6 +8,12 @@ use std::sync::Arc;
 use thiserror::Error;
 use url::Url;
 
+/// What a refusal of a private network address says next, for a caller the
+/// webhook settings can widen (`ALLOW_PRIVATE_NETWORK_WEBHOOKS`,
+/// `PRIVATE_NETWORK_WEBHOOK_ALLOWLIST`): `SSRFProtection.ts`'s
+/// `WEBHOOK_PRIVATE_NETWORK_HINT`, which starts with a space.
+pub const WEBHOOK_PRIVATE_NETWORK_HINT: &str = " Self-hosted instances can allow this by setting ALLOW_PRIVATE_NETWORK_WEBHOOKS or PRIVATE_NETWORK_WEBHOOK_ALLOWLIST.";
+
 /// Three-tier SSRF address classification matching `SSRFProtection.ts`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum AddressTier {

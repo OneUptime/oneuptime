@@ -13,14 +13,23 @@ bytes.workspace = true
 chrono.workspace = true
 hex.workspace = true
 http.workspace = true
+# To tell a connection the server closed before it answered from other failures.
+hyper.workspace = true
 reqwest.workspace = true
+# The certificate check of a pinned request that keeps Node's words for a refusal:
+# the rustls and the roots of reqwest's own check.
+rustls.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 subtle.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 url.workspace = true
+webpki-roots.workspace = true
 
 [dev-dependencies]
 axum.workspace = true
 hmac.workspace = true
+# Certificates for the TLS tests are made when they run: no key is committed.
+rcgen.workspace = true
+tokio-rustls.workspace = true

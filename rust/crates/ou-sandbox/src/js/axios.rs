@@ -269,6 +269,21 @@ pub fn error(
     ]))
 }
 
+/// The AxiosError a response whose body VMHttpBridge could not read or hand
+/// over rejects with: the reader's message, as `AxiosError.from` wraps it
+/// (`ERR_BAD_RESPONSE`, the name of the error it wrapped), whatever the
+/// status, and the response with an empty body.
+pub fn body_error(message: &str, status: u16, config: JsValue, response: JsValue) -> JsValue {
+    error(
+        "Error",
+        message.to_string(),
+        Some("ERR_BAD_RESPONSE"),
+        status,
+        config,
+        response,
+    )
+}
+
 /// The AxiosError a response of a status `validateStatus` refuses rejects
 /// with: axios's message and code (4xx `ERR_BAD_REQUEST`, any other
 /// `ERR_BAD_RESPONSE`), the request's config, and the response itself.

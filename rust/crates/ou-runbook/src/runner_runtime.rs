@@ -1117,18 +1117,23 @@ pub trait JsStepEvaluator: Send + Sync + std::fmt::Debug {
     ) -> RunnerJobResult;
 }
 
+/// What a JavaScript step that asks for a private network address is told
+/// it can do instead, after the refusal's own sentence (Node's
+/// `OWN_RUNNER_JAVASCRIPT_PRIVATE_NETWORK_HINT`).
+const OWN_RUNNER_JAVASCRIPT_PRIVATE_NETWORK_HINT: &str = " A JavaScript step reaches public addresses only. Use a Bash step to call an address on this Runner's network.";
+
+/// The same, on a global Runner (`GLOBAL_RUNNER_JAVASCRIPT_PRIVATE_NETWORK_HINT`).
+const GLOBAL_RUNNER_JAVASCRIPT_PRIVATE_NETWORK_HINT: &str = " Global Runners reach the internet only, and so do JavaScript steps on your own Runners. Use a Bash step on one of your own Runners to call an address on your network.";
+
 /// The JavaScript step as Node's Runner runs one (`runJavaScriptLocally`,
-/// `getJavaScriptStepOutcome`): the script in the `ou-sandbox` interpreter,
-/// which reaches public addresses only (a Global Runner's errors say no more
-/// than that a target could not be reached); its `console.log` lines and
-/// what it returned ("Return: ...", text as it is, anything else as
-/// indented JSON) as the output, cut to `MAX_BASH_OUTPUT_BYTES`; what it
-/// threw as the error, the output kept.
-///
-/// Not as Node: the sandbox does not tell undefined from null, so a script
-/// that returns null has no "Return:" line, as one that returns nothing;
-/// and a refused address is not followed by Node's hint
-/// (`privateNetworkHint`).
+/// `getJavaScriptSandboxPolicy`, `getJavaScriptStepOutcome`): the script in
+/// the `ou-sandbox` interpreter, which reaches public addresses only, a
+/// refusal of a private network address saying what does reach one (a
+/// global Runner's errors say no more than that a target could not be
+/// reached, never what DNS answered); its `console.log` lines and, when it
+/// returned a value, null included, "Return: " and the value (text as it
+/// is, anything else as indented JSON) as the output, cut to
+/// `MAX_BASH_OUTPUT_BYTES`; what it threw as the error, the output kept.
 #[derive(Debug, Default)]
 pub struct DefaultJsStepEvaluator;
 
@@ -1141,6 +1146,11 @@ impl JsStepEvaluator for DefaultJsStepEvaluator {
         is_global_runner: bool,
         timeout: Duration,
     ) -> RunnerJobResult {
+        let private_network_hint = if is_global_runner {
+            GLOBAL_RUNNER_JAVASCRIPT_PRIVATE_NETWORK_HINT
+        } else {
+            OWN_RUNNER_JAVASCRIPT_PRIVATE_NETWORK_HINT
+        };
         let options = SandboxOptions {
             args: args.clone(),
             script_timeout_ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
@@ -1148,17 +1158,19 @@ impl JsStepEvaluator for DefaultJsStepEvaluator {
                 opaque_errors: is_global_runner,
                 ..SsrfPolicy::default()
             },
+            private_network_hint: private_network_hint.to_string(),
             ..SandboxOptions::default()
         };
         let result = SandboxRunner::new().run_code(script, options).await;
         let mut lines = result.log_messages;
-        match &result.return_value {
-            Value::Null => {}
-            Value::String(text) => lines.push(format!("Return: {text}")),
-            other => lines.push(format!(
-                "Return: {}",
-                serde_json::to_string_pretty(other).unwrap_or_default()
-            )),
+        if result.has_return_value {
+            lines.push(match &result.return_value {
+                Value::String(text) => format!("Return: {text}"),
+                other => format!(
+                    "Return: {}",
+                    serde_json::to_string_pretty(other).unwrap_or_default()
+                ),
+            });
         }
         let output = truncate_bytes(&lines.join("\n"), MAX_BASH_OUTPUT_BYTES);
         RunnerJobResult {

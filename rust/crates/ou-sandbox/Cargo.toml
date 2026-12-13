@@ -33,3 +33,7 @@ uuid.workspace = true
 
 [dev-dependencies]
 axum.workspace = true
+# HTTPS servers for the tests, with certificates made when they run.
+rcgen.workspace = true
+rustls.workspace = true
+tokio-rustls.workspace = true

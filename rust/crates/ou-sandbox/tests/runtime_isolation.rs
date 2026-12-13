@@ -97,6 +97,7 @@ impl HttpBridge for SlowBridge {
             status_text: "OK".to_string(),
             headers: Vec::new(),
             body: Vec::new(),
+            body_failure: None,
         })
     }
 }
