@@ -13,11 +13,15 @@
 //! numbers and Social Security numbers, with those detectors. Here an email address is the
 //! pattern's alone, read as written; an IP address is a dotted IPv4 address that is public; a
 //! card number is the grouped pattern's, or 13 to 19 digits that pass the Luhn check; a Social
-//! Security number is `NNN-NN-NNNN`; and no phone number is hidden. And a
-//! `data:image/...;base64,` URL is left out before the rules read the text, standing in for
-//! `PromptText.omitDataUrls`.
+//! Security number is `NNN-NN-NNNN`; and no phone number is hidden.
+//!
+//! `redact` runs the rules alone, as Node's does. `redact_and_omit_embedded_data` - Node's
+//! `redactAndOmitEmbeddedData`, which every caller that redacts text for a model goes through -
+//! leaves the data embedded in the text out around them (`crate::prompt_text`): `data:` URLs
+//! first, and long runs of base64 last.
 
 use crate::llm::{is_js_white_space, skip_whitespace};
+use crate::prompt_text;
 use ou_http_kit::{classify_ip, AddressTier};
 use serde_json::{Map, Value};
 use std::net::{IpAddr, Ipv4Addr};
@@ -39,20 +43,21 @@ pub struct RedactionResult {
     pub redaction_count: usize,
 }
 
-/// Redacts secrets, PII, public IPs, and embedded base64 images before tool outputs enter LLM prompts.
+/// Redacts secrets, PII and public IPs before tool outputs enter LLM prompts, with the data
+/// embedded in them left out.
 #[derive(Debug, Default)]
 pub struct ToolResultSerializer;
 
 impl ToolResultSerializer {
-    /// Redacts secrets and sensitive observables from `text` using default options.
+    /// Node's `redact` with default options: secrets and sensitive observables hidden.
     pub fn redact(text: &str) -> RedactionResult {
         Self::redact_with_options(text, RedactionOptions::default())
     }
 
-    /// Redacts `text` by Node's rules, in their order; a value one rule hid is a placeholder
-    /// the next reads. An image left out is no value hidden, as in Node, and is not counted.
+    /// Node's `redact`: `text` by Node's rules, in their order; a value one rule hid is a
+    /// placeholder the next reads. Embedded data is read as any other text.
     pub fn redact_with_options(text: &str, opts: RedactionOptions) -> RedactionResult {
-        let mut current = omit_embedded_data_uris(text);
+        let mut current = text.to_string();
         let mut count = 0usize;
         for rule in RULES {
             if opts.keep_security_observables && rule.is_security_observable() {
@@ -68,11 +73,27 @@ impl ToolResultSerializer {
         }
     }
 
-    /// Recursively redacts all string values inside a `serde_json::Value`.
+    /// Node's `redactAndOmitEmbeddedData`: redaction, with the data embedded in the text left out
+    /// around it (`PromptText`). `data:` URLs first, so a screenshot's megabytes of base64 never
+    /// reach the rules, which read everything else exactly as it was; and any long run of base64
+    /// last, because a secret glued to one would otherwise lose its first part, and with it the
+    /// shape a rule knows it by. What was left out is no value hidden, and is not counted.
+    pub fn redact_and_omit_embedded_data(text: &str, opts: RedactionOptions) -> RedactionResult {
+        let redacted = Self::redact_with_options(&prompt_text::omit_data_urls(text).text, opts);
+        RedactionResult {
+            text: prompt_text::omit_encoded_runs(&redacted.text)
+                .text
+                .into_owned(),
+            redaction_count: redacted.redaction_count,
+        }
+    }
+
+    /// Every string inside a `serde_json::Value` through `redact_and_omit_embedded_data`, its shape
+    /// and keys kept: the walk of Node's `redactStructuredOutputSecrets`.
     pub fn redact_json_value(value: &Value, opts: RedactionOptions) -> (Value, usize) {
         match value {
             Value::String(s) => {
-                let res = Self::redact_with_options(s, opts);
+                let res = Self::redact_and_omit_embedded_data(s, opts);
                 (Value::String(res.text), res.redaction_count)
             }
             Value::Array(arr) => {
@@ -737,35 +758,6 @@ fn replace_ranges(text: &str, ranges: &[(usize, usize)], placeholder: &str) -> (
     }
     out.push_str(&text[at..]);
     (out, ranges.len())
-}
-
-fn omit_embedded_data_uris(text: &str) -> String {
-    const PREFIX: &str = "data:image/";
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(pos) = rest.find(PREFIX) {
-        out.push_str(&rest[..pos]);
-        let after = &rest[pos + PREFIX.len()..];
-        let Some(b64_marker) = after.find(";base64,") else {
-            out.push_str(PREFIX);
-            rest = after;
-            continue;
-        };
-        let fmt = after[..b64_marker].to_ascii_uppercase();
-        let data_start = b64_marker + ";base64,".len();
-        let data_rest = &after[data_start..];
-        let data_len = data_rest
-            .bytes()
-            .take_while(|&b| {
-                b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'-' | b'_')
-            })
-            .count();
-        let approx_kb = (data_len * 3 / 4) / 1024;
-        out.push_str(&format!("[image omitted: {fmt}, {approx_kb} KB]"));
-        rest = &data_rest[data_len..];
-    }
-    out.push_str(rest);
-    out
 }
 
 // ----------------------------------------------------------------------------

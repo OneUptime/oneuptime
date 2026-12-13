@@ -14,7 +14,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use thiserror::Error;
 
-use crate::redaction::ToolResultSerializer;
+use crate::prompt_text;
+use crate::redaction::{RedactionOptions, ToolResultSerializer};
 
 // ============================================================================
 // 1. Canonical Messages & Stable Persisted LlmLog Feature Strings
@@ -1540,67 +1541,18 @@ impl AgentLoopDetector {
 /// Sanitizes untrusted telemetry/user/webhook text onto a single redacted, length-bounded line.
 ///
 /// Node's `untrustedLine`: white space (JavaScript's `\s`) collapsed, the
-/// text redacted, then held to `max_length` as `PromptText.fitToLength`
-/// holds it.
+/// text redacted, then carried as `PromptText.field` carries a field: its
+/// embedded data left out, and held to `max_length`.
 pub fn untrusted_line(text: &str, max_length: usize) -> String {
     let collapsed = text
         .split(crate::llm::is_js_white_space)
         .filter(|word| !word.is_empty())
         .collect::<Vec<_>>()
         .join(" ");
-    fit_to_length(&ToolResultSerializer::redact(&collapsed).text, max_length)
-}
-
-/// Node's `PromptText.fitToLength`: cut at `max_length` characters, but
-/// before a note it would cut in half and at a word that ends within 64
-/// characters, saying how much was left out.
-fn fit_to_length(text: &str, max_length: usize) -> String {
-    const NOTE_STARTS: [&str; 3] = ["[image omitted", "[file omitted", "[encoded data omitted"];
-    const MAX_NOTE_LENGTH: usize = 64 + 48;
-    const WORD_END_SEARCH_LENGTH: usize = 64;
-    // Counted as JavaScript counts a string: in UTF-16 code units.
-    let is_space = |unit: u16| matches!(unit, 0x20 | 0x09 | 0x0a | 0x0d);
-    let units: Vec<u16> = text.encode_utf16().collect();
-    if units.len() <= max_length {
-        return text.to_string();
-    }
-    let mut cut = max_length;
-    // A pair of UTF-16 code units is one character: never keep half of it.
-    if cut > 0 && (0xd800..0xdc00).contains(&units[cut - 1]) {
-        cut -= 1;
-    }
-    if let Some(note_start) = units[..cut].iter().rposition(|&unit| unit == 0x5b) {
-        let rest = &units[note_start..];
-        let closes_after_cut = rest
-            .iter()
-            .position(|&unit| unit == 0x5d)
-            .is_some_and(|close| note_start + close >= cut);
-        if cut - note_start < MAX_NOTE_LENGTH
-            && closes_after_cut
-            && NOTE_STARTS.iter().any(|start| {
-                let start: Vec<u16> = start.encode_utf16().collect();
-                rest.starts_with(&start)
-            })
-        {
-            cut = note_start;
-        }
-    }
-    if let Some(word_end) = (1..=cut)
-        .rev()
-        .take(WORD_END_SEARCH_LENGTH)
-        .find(|&index| is_space(units[index]))
-    {
-        cut = word_end;
-    }
-    let kept = units[..cut]
-        .iter()
-        .rposition(|&unit| !is_space(unit))
-        .map_or(0, |last| last + 1);
-    let omitted = units.len() - kept;
-    let kept_text = String::from_utf16_lossy(&units[..kept]);
-    format!(
-        "{kept_text}… [{} more characters omitted]",
-        en_us_count(omitted)
+    prompt_text::field(
+        Some(&ToolResultSerializer::redact(&collapsed).text),
+        max_length,
+        None,
     )
 }
 
@@ -1637,7 +1589,9 @@ pub fn frame_untrusted_tool_result(source: &str, text: &str) -> String {
 
 /// Frames episodic `AIMemory` content strictly inside fenced `<memory-reference>` tags.
 pub fn frame_memory_reference(memory_id: &str, content: &str) -> String {
-    let redacted = ToolResultSerializer::redact(content).text;
+    let redacted =
+        ToolResultSerializer::redact_and_omit_embedded_data(content, RedactionOptions::default())
+            .text;
     let safe = redacted.replace("</memory-reference", "<\\/memory-reference");
     format!(
         "<memory-reference id=\"{}\">\n{safe}\n</memory-reference>",

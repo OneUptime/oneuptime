@@ -2402,7 +2402,8 @@ impl StepRun<'_> {
         }
 
         let thrown = |error: String, tally: &mut RunTally| {
-            let safe = ToolResultSerializer::redact_with_options(&error, CREDENTIALS_ONLY);
+            let safe =
+                ToolResultSerializer::redact_and_omit_embedded_data(&error, CREDENTIALS_ONLY);
             tally.redaction_count += safe.redaction_count;
             ToolExecutionOutcome {
                 success: false,
@@ -2469,7 +2470,8 @@ impl StepRun<'_> {
         };
         let duration_ms = elapsed_ms(tool_started);
         let redact = |text: &str, tally: &mut RunTally| -> String {
-            let redacted = ToolResultSerializer::redact_with_options(text, CREDENTIALS_ONLY);
+            let redacted =
+                ToolResultSerializer::redact_and_omit_embedded_data(text, CREDENTIALS_ONLY);
             tally.redaction_count += redacted.redaction_count;
             redacted.text
         };
@@ -2485,7 +2487,8 @@ impl StepRun<'_> {
             // falsy check reads it.
             let error_message = match outcome.error_message.filter(|message| !message.is_empty()) {
                 Some(message) if request.redact_tool_outputs => {
-                    ToolResultSerializer::redact_with_options(&message, CREDENTIALS_ONLY).text
+                    ToolResultSerializer::redact_and_omit_embedded_data(&message, CREDENTIALS_ONLY)
+                        .text
                 }
                 Some(message) => message,
                 None => capped.clone(),
@@ -2505,7 +2508,10 @@ impl StepRun<'_> {
 
         // Redacted before it is capped, so a cut can never leave half a secret.
         let clean = if request.redact_tool_outputs {
-            let redacted = ToolResultSerializer::redact(&outcome.text);
+            let redacted = ToolResultSerializer::redact_and_omit_embedded_data(
+                &outcome.text,
+                RedactionOptions::default(),
+            );
             self.tally.redaction_count += redacted.redaction_count;
             redacted.text
         } else {
@@ -2621,7 +2627,8 @@ impl StepRun<'_> {
 
         let mut final_text = raw_content;
         if request.redact_output_secrets && !final_text.is_empty() {
-            let redacted = ToolResultSerializer::redact_with_options(&final_text, CREDENTIALS_ONLY);
+            let redacted =
+                ToolResultSerializer::redact_and_omit_embedded_data(&final_text, CREDENTIALS_ONLY);
             final_text = redacted.text;
             self.tally.redaction_count += redacted.redaction_count;
         }

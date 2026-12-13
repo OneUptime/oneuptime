@@ -19,6 +19,7 @@ ou-base-api.workspace = true
 ou-cache.workspace = true
 ou-db-pg.workspace = true
 ou-http-kit.workspace = true
+ou-markdown.workspace = true
 ou-schema-ir.workspace = true
 ou-telemetry.workspace = true
 ou-wire.workspace = true
@@ -36,6 +37,7 @@ url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+base64.workspace = true
 http-body-util.workspace = true
 ou-db-pg = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true

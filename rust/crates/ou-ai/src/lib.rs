@@ -6,7 +6,10 @@
 //!   backoff, stable `LlmLog` feature ledger, UTC-midnight `AiDailyUsageCounter`,
 //!   `AIAgentRunLimits`, `ToolOutputPager`, `AgentLoopDetector` (cyrb53), `UntrustedText`, and
 //!   `AIRunPrivacyFilter`/`ReadAudience`.
-//! - `redaction`: `ToolResultSerializer::redact`, Node's redaction rules in Node's order.
+//! - `redaction`: `ToolResultSerializer::redact`, Node's redaction rules in Node's order, and
+//!   `redact_and_omit_embedded_data`, with the data embedded in the text left out around them.
+//! - `prompt_text`: Node's `PromptText`: embedded files and long runs of base64 left out of what a
+//!   model is given, each a note saying what it was, and a field held to its length.
 //! - `agentic`: Reusable `AgenticStepRunner` with bounded 22-tool read-only observability toolbox,
 //!   external read-only MCP tool dispatch, and JSON Schema structured output extraction + repair.
 //! - `pipelines`: Axum HTTP router and domain services for Ask AI Chat, SRE Investigations,
@@ -27,6 +30,7 @@ pub mod governance;
 pub mod hooks;
 pub mod llm;
 pub mod pipelines;
+pub mod prompt_text;
 pub mod redaction;
 pub mod store;
 pub mod tokens;
