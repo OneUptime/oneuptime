@@ -5,12 +5,14 @@
 pub mod files_settings;
 pub mod monitors_probes;
 pub mod network_inventory;
+pub mod not_served;
 pub mod pg_store;
 pub mod projects;
 pub mod reauthentication;
 pub mod state;
 pub mod users;
 
+pub use not_served::NotServed;
 pub use pg_store::PgCoreStore;
 pub use reauthentication::{
     CacheReauthenticationStore, InMemoryReauthenticationStore, ReauthenticationPurpose,

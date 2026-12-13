@@ -9,11 +9,11 @@ use crate::state::{
 };
 use crate::users::iso_millis;
 use crate::{
-    assert_authenticated_project_member, assert_authenticated_user, assert_credential_can_write,
-    assert_credentials_present, assert_master_admin, assert_master_admin_or_master_api_key,
-    assert_permitted_in_project, assert_reads_project_records, assert_tenant_scoped, authenticate,
-    generate_random_secret_uuid, holds_any_of, holds_any_project_permission, is_project_member,
-    master_api_key_hash, no_store_json, parse_json_object, parse_uuid, secret_hint, DomainError,
+    assert_authenticated_project_member, assert_credential_can_write, assert_credentials_present,
+    assert_master_admin, assert_master_admin_or_master_api_key, assert_permitted_in_project,
+    assert_reads_project_records, assert_tenant_scoped, authenticate, generate_random_secret_uuid,
+    holds_any_of, holds_any_project_permission, is_project_member, master_api_key_hash,
+    no_store_json, parse_json_object, parse_uuid, secret_hint, DomainError,
 };
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -1977,7 +1977,7 @@ async fn github_installation_choices(
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
-    let uid = assert_authenticated_user(&props)?;
+    let (_, uid) = assert_may_start_github_connect(&state, &props)?;
     let choices = state.github_client.list_installation_choices(&uid).await?;
     Ok(Json(json!({ "installations": choices })))
 }

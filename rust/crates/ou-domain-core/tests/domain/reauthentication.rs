@@ -12,6 +12,7 @@ use aws_lc_rs::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_ASN1_SIGNING
 use axum::http::StatusCode;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
+use fred::prelude::{Builder, ClientLike, Config, Expiration, KeysInterface};
 use ou_auth::crypto_tokens::{generate_backup_codes, generate_totp_code, generate_totp_secret};
 use ou_auth::passkeys::FailingChallengeStore;
 use ou_auth::reauthentication::{
@@ -20,6 +21,7 @@ use ou_auth::reauthentication::{
 };
 use ou_auth::HttpProtocol;
 use ou_base_api::UserSessionClaims;
+use ou_cache::{CacheBackend, LocalCacheBackend, ValkeyCacheBackend};
 use ou_crypto::{generate_password_salt, hash_password};
 use ou_domain_core::reauthentication::{
     CHALLENGE_STORE_UNAVAILABLE_MESSAGE, NO_PASSWORD_MESSAGE, PASSWORD_REQUIRED_MESSAGE,
@@ -65,14 +67,16 @@ fn world() -> Res<Fixture> {
 }
 
 fn world_with(customize: impl FnOnce(&mut CoreDomainState)) -> Res<Fixture> {
-    Fixture::build(
-        CoreDomainConfig {
-            host: HOST.to_string(),
-            http_protocol: HttpProtocol::Https,
-            ..CoreDomainConfig::default()
-        },
-        customize,
-    )
+    Fixture::build(at_host(), customize)
+}
+
+/// The configuration of the server at `HOST`, over HTTPS.
+fn at_host() -> CoreDomainConfig {
+    CoreDomainConfig {
+        host: HOST.to_string(),
+        http_protocol: HttpProtocol::Https,
+        ..CoreDomainConfig::default()
+    }
 }
 
 /// An authenticator holding one ES256 key.
@@ -199,6 +203,15 @@ async fn stored_owner(fx: &Fixture) -> Res<UserRecord> {
         .ok_or_else(|| "no owner".into())
 }
 
+/// `answer` sent to `fx`, to confirm the session `token` is signed in to.
+async fn confirm_with(fx: &Fixture, token: &str, answer: Value) -> Res<Reply> {
+    fx.post("/api/user/reauthentication")
+        .bearer(token)
+        .json(json!({ "passkeyCredential": answer }))
+        .send()
+        .await
+}
+
 async fn confirm(fx: &Fixture, body: Value) -> Res<Reply> {
     fx.post("/api/user/reauthentication")
         .by_owner()
@@ -320,6 +333,124 @@ async fn a_key_confirms_only_with_its_signature_over_the_challenge_it_was_given(
             .await?
             .assert_error(StatusCode::BAD_REQUEST, PASSKEY_NOT_ACCEPTED_MESSAGE);
     }
+    Ok(())
+}
+
+/// A server keeps a prompt's challenge in its cache under Node's key
+/// (`webauthn-reauthentication-<session>`), as Node's `UserWebAuthnService`
+/// keeps it, and takes it when it is answered.
+#[tokio::test]
+async fn a_server_keeps_a_prompts_challenge_in_its_cache_under_nodes_key() -> TestResult {
+    let cache = Arc::new(LocalCacheBackend::new(1_000));
+    let fx = Fixture::on_server_with(at_host(), Arc::clone(&cache))?;
+    let key = Key::new("laptop")?;
+    let row = key.row("0f000000-0000-4000-8000-0000000000b1", true, 0);
+    owner(&fx, |owner| owner.webauthn_credentials = vec![row])?;
+    let challenge_now = challenge(&fx, "Passkey").await?;
+    let kept_under = format!("webauthn-reauthentication-{OWNER_SESSION}");
+    let kept = cache.get(&kept_under).await?.ok_or("no challenge kept")?;
+    assert_eq!(
+        serde_json::from_str::<Value>(&kept)?,
+        json!({ "challenge": challenge_now, "kind": "Passkey", "userId": OWNER })
+    );
+    let signed = key.sign(&challenge_now, 1)?;
+    confirm(&fx, json!({ "passkeyCredential": signed }))
+        .await?
+        .assert_ok();
+    assert_eq!(cache.get(&kept_under).await?, None);
+    assert_eq!(status(&fx).await?["isConfirmed"], json!(true));
+    Ok(())
+}
+
+/// A prompt started on one server is answered on another - as after a
+/// restart, or a prompt Node's release started - where they keep prompts
+/// in Valkey as Node does: under `webauthn-reauthentication-<session>`,
+/// for five minutes, taken once.
+#[tokio::test]
+async fn a_prompt_started_on_one_server_is_answered_on_another() -> TestResult {
+    let url = ou_testkit::or_skip!(ou_testkit::service_url(ou_testkit::VALKEY_URL_VAR)?);
+    let started_on = Fixture::on_server_with(
+        at_host(),
+        Arc::new(ValkeyCacheBackend::connect(&url).await?),
+    )?;
+    let answered_on = Fixture::on_server_with(
+        at_host(),
+        Arc::new(ValkeyCacheBackend::connect(&url).await?),
+    )?;
+    let node = Builder::from_config(Config::from_url(&url)?).build()?;
+    node.init().await?;
+    // A person and a session of this test's own, apart from any other run.
+    let person = uuid::Uuid::new_v4().to_string();
+    let session = uuid::Uuid::new_v4().to_string();
+    let key = Key::new("laptop")?;
+    for fx in [&started_on, &answered_on] {
+        let mut account = UserRecord::new(&person, format!("{person}@acme.test"), "Pat Person");
+        account.webauthn_credentials =
+            vec![key.row("0f000000-0000-4000-8000-0000000000b1", true, 0)];
+        fx.store.insert_user(account);
+    }
+    let token = started_on.resolver.sign_user_jwt(&UserSessionClaims {
+        user_id: person.clone(),
+        session_id: Some(session.clone()),
+        is_master_admin: false,
+        exp: None,
+    })?;
+    let kept_under = format!("webauthn-reauthentication-{session}");
+
+    let prompt = started_on
+        .post("/api/user/reauthentication/webauthn-options")
+        .bearer(&token)
+        .json(json!({ "kind": "Passkey" }))
+        .send()
+        .await?;
+    prompt.assert_ok();
+    let challenge_now = prompt.json["options"]["challenge"]
+        .as_str()
+        .ok_or("no challenge")?
+        .to_string();
+    let kept: Option<String> = node.get(&kept_under).await?;
+    assert_eq!(
+        serde_json::from_str::<Value>(&kept.ok_or("no challenge kept")?)?,
+        json!({ "challenge": challenge_now, "kind": "Passkey", "userId": person })
+    );
+    let ttl: i64 = node.ttl(&kept_under).await?;
+    assert!((290..=300).contains(&ttl), "{ttl}");
+
+    let signed = key.sign(&challenge_now, 1)?;
+    confirm_with(&answered_on, &token, signed.clone())
+        .await?
+        .assert_ok();
+    let left: i64 = node.exists(&kept_under).await?;
+    assert_eq!(left, 0);
+    confirm_with(&started_on, &token, signed)
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, PASSKEY_NOT_ACCEPTED_MESSAGE);
+
+    // Node's release keeps a prompt with `SET ... EX 300`.
+    let from_node = URL_SAFE_NO_PAD.encode(uuid::Uuid::new_v4().as_bytes());
+    let started_by_node =
+        json!({ "challenge": from_node, "kind": "Passkey", "userId": person }).to_string();
+    let _: () = node
+        .set(
+            &kept_under,
+            started_by_node.as_str(),
+            Some(Expiration::EX(300)),
+            None,
+            false,
+        )
+        .await?;
+    confirm_with(&answered_on, &token, key.sign(&from_node, 2)?)
+        .await?
+        .assert_ok();
+
+    let _: i64 = node
+        .del(vec![
+            kept_under,
+            format!("reauthentication:confirmed:{session}"),
+            format!("reauthentication:attempts:{session}"),
+        ])
+        .await?;
+    node.quit().await?;
     Ok(())
 }
 

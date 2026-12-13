@@ -14,6 +14,11 @@ use ou_domain_core::files_settings::{
     GITHUB_CONNECT_LINK_INVALID_MESSAGE, GITHUB_CONNECT_PERMISSION_MESSAGE, PLAN_UNKNOWN_MESSAGE,
     RECHARGE_CANNOT_BE_PAID_MESSAGE, SUBSCRIPTION_UNPAID_MESSAGE,
 };
+use ou_domain_core::not_served::{
+    CERTIFICATE_ORDER_NOT_SERVED_MESSAGE, CERTIFICATE_REISSUE_NOT_SERVED_MESSAGE,
+    CNAME_CHECK_NOT_SERVED_MESSAGE, DNS_CHECK_NOT_SERVED_MESSAGE,
+    GITHUB_INSTALLATIONS_NOT_SERVED_MESSAGE, TXT_CHECK_NOT_SERVED_MESSAGE,
+};
 use ou_domain_core::{
     master_api_key_hash, AcmeChallengeRecord, CoreDomainConfig, CustomDomainKind,
     CustomDomainRecord, CustomFieldCopier, CustomFieldDefinitionEntry, CustomFieldOptionCount,
@@ -2371,6 +2376,92 @@ async fn changing_a_custom_domain_is_refused_to_anybody_who_may_not() -> TestRes
     Ok(())
 }
 
+/// A server with no port of DNS lookups or certificate orders yet says so
+/// to whoever may change the domain - after the route's own refusals,
+/// Node's - and changes nothing: a domain is not marked verified, nor its
+/// certificate provisioned.
+#[tokio::test]
+async fn a_server_says_it_does_not_check_dns_or_order_certificates_yet() -> TestResult {
+    let fx = Fixture::on_server()?;
+    let refused = "You do not have permission to update this custom domain.";
+    for kind in KINDS {
+        let (base, _, _) = kind_of(kind);
+        fx.store
+            .insert_custom_domain(custom_domain(kind, DOMAIN, PROJECT));
+        fx.store
+            .insert_custom_domain(custom_domain(kind, OTHER_DOMAIN, OTHER_PROJECT));
+        for action in ["verify-cname", "check-dns", "order-ssl", "reissue-ssl"] {
+            fx.get(&format!("{base}/{action}/{DOMAIN}"))
+                .by_outsider()
+                .send()
+                .await?
+                .assert_error(StatusCode::UNPROCESSABLE_ENTITY, refused);
+            fx.get(&format!("{base}/{action}/{OTHER_DOMAIN}"))
+                .by_owner()
+                .send()
+                .await?
+                .assert_error(StatusCode::BAD_REQUEST, DOMAIN_NOT_CHANGEABLE_MESSAGE);
+        }
+        for (action, message) in [
+            ("verify-cname", CNAME_CHECK_NOT_SERVED_MESSAGE),
+            ("check-dns", DNS_CHECK_NOT_SERVED_MESSAGE),
+            (
+                "order-ssl",
+                "Verify the domain's CNAME record before ordering an SSL certificate.",
+            ),
+            (
+                "reissue-ssl",
+                "Verify the domain's CNAME record before reissuing its SSL certificate.",
+            ),
+        ] {
+            fx.get(&format!("{base}/{action}/{DOMAIN}"))
+                .by_owner()
+                .send()
+                .await?
+                .assert_error(StatusCode::BAD_REQUEST, message);
+        }
+        // A domain whose record was verified before (by Node, say).
+        let mut verified = stored_domain(&fx, kind).await?;
+        assert!(!verified.is_cname_verified, "{base}");
+        verified.is_cname_verified = true;
+        fx.store.upsert_custom_domain(verified).await?;
+        for (action, message) in [
+            ("order-ssl", CERTIFICATE_ORDER_NOT_SERVED_MESSAGE),
+            ("reissue-ssl", CERTIFICATE_REISSUE_NOT_SERVED_MESSAGE),
+        ] {
+            fx.get(&format!("{base}/{action}/{DOMAIN}"))
+                .with_api_key()
+                .send()
+                .await?
+                .assert_error(StatusCode::BAD_REQUEST, message);
+        }
+        let stored = stored_domain(&fx, kind).await?;
+        assert_eq!(
+            (
+                stored.is_ssl_provisioned,
+                stored.certificate_status.as_str()
+            ),
+            (false, "Pending"),
+            "{base}"
+        );
+    }
+
+    fx.store.insert_domain(apex(APEX, PROJECT));
+    let uri = format!("/api/domain/check-txt/{APEX}");
+    fx.get(&uri).by_member().send().await?.assert_error(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "You do not have permission to verify this domain.",
+    );
+    fx.get(&uri)
+        .by_owner()
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, TXT_CHECK_NOT_SERVED_MESSAGE);
+    let unverified = fx.store.get_domain(APEX).await?.ok_or("no domain")?;
+    assert!(!unverified.is_verified);
+    Ok(())
+}
+
 /// A domain whose CNAME record does not point here is not verified, with
 /// what the lookup found; until it is verified no certificate is ordered or
 /// reissued for it.
@@ -3048,14 +3139,17 @@ async fn connecting_github_takes_a_role_that_adds_code_repositories_on_the_growt
     Ok(())
 }
 
-/// The GitHub installations a signed-in person may connect.
+/// The GitHub installations a person may connect are listed to whoever may
+/// start connecting GitHub (Node's `GitHubConnectAccess.assertMayStart`),
+/// and only to them.
 #[tokio::test]
-async fn a_signed_in_person_lists_the_github_installations_they_may_connect() -> TestResult {
+async fn whoever_may_start_connecting_github_lists_the_installations_they_may_connect() -> TestResult
+{
     let fx = Fixture::new()?;
     let uri = "/api/github/installation-choices";
     for (call, user) in [
         (fx.get(uri).by_owner(), OWNER),
-        (fx.get(uri).bearer(&fx.outsider), OUTSIDER),
+        (fx.get(uri).by_member(), MEMBER),
     ] {
         let reply = call.send().await?;
         reply.assert_ok();
@@ -3068,13 +3162,42 @@ async fn a_signed_in_person_lists_the_github_installations_they_may_connect() ->
             })
         );
     }
-    fx.get(uri)
-        .send()
-        .await?
-        .assert_error(StatusCode::UNAUTHORIZED, SIGN_IN_FIRST);
-    fx.get(uri).with_api_key().send().await?.assert_error(
+    for (call, status, message) in [
+        (fx.get(uri), StatusCode::UNAUTHORIZED, SIGN_IN_FIRST),
+        (
+            fx.get(uri).bearer(&fx.outsider),
+            StatusCode::BAD_REQUEST,
+            "Project ID is required",
+        ),
+        (
+            fx.get(uri).with_api_key(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            GITHUB_CONNECT_PERMISSION_MESSAGE,
+        ),
+        (
+            fx.get(uri).by_outsider(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            GITHUB_CONNECT_PERMISSION_MESSAGE,
+        ),
+    ] {
+        call.send().await?.assert_error(status, message);
+    }
+    Ok(())
+}
+
+/// A server with no port of the GitHub app yet says so to whoever may start
+/// connecting it, and lists no installation.
+#[tokio::test]
+async fn a_server_says_it_does_not_list_github_installations_yet() -> TestResult {
+    let fx = Fixture::on_server()?;
+    let uri = "/api/github/installation-choices";
+    fx.get(uri).by_outsider().send().await?.assert_error(
         StatusCode::UNPROCESSABLE_ENTITY,
-        "A logged-in user session is required.",
+        GITHUB_CONNECT_PERMISSION_MESSAGE,
+    );
+    fx.get(uri).by_member().send().await?.assert_error(
+        StatusCode::BAD_REQUEST,
+        GITHUB_INSTALLATIONS_NOT_SERVED_MESSAGE,
     );
     Ok(())
 }

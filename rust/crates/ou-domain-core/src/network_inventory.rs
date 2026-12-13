@@ -1403,7 +1403,9 @@ async fn controller_connection_test(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (_, _, payload) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, props, payload) =
+        auth_person_request(&state, &headers, qp, &body, false).await?;
+    assert_can_operate_controllers(&props, &project_id)?;
     let res = state
         .controller_prober
         .test_connection(&Value::Object(payload))
@@ -1419,9 +1421,25 @@ async fn controller_connection_read_now(
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
     let cid = parse_uuid(&connection_id, "Invalid connectionId.")?;
-    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    let (project_id, props, _) = auth_person_request(&state, &headers, qp, &body, true).await?;
+    assert_can_operate_controllers(&props, &project_id)?;
     let res = state.controller_prober.read_now(&project_id, &cid).await?;
     Ok(Json(res))
+}
+
+/// Only who may change a project's controller connections - its owners and
+/// admins - connects, tests and reads them (Node's
+/// `NetworkControllerConnectionAPI.assertCanOperate`).
+fn assert_can_operate_controllers(
+    props: &InteractionProps,
+    project_id: &str,
+) -> Result<(), DomainError> {
+    assert_permitted_in_project(
+        props,
+        project_id,
+        &["ProjectOwner", "ProjectAdmin"],
+        OPERATE_CONTROLLERS_REFUSED_MESSAGE,
+    )
 }
 
 /// Asking for a Meraki organization's devices to be added: refused as Node
@@ -1437,12 +1455,7 @@ async fn controller_connection_add_devices(
 ) -> Result<Json<Value>, DomainError> {
     parse_uuid(&connection_id, "Invalid connectionId.")?;
     let (project_id, props, _) = auth_person_request(&state, &headers, qp, &body, true).await?;
-    assert_permitted_in_project(
-        &props,
-        &project_id,
-        &["ProjectOwner", "ProjectAdmin"],
-        OPERATE_CONTROLLERS_REFUSED_MESSAGE,
-    )?;
+    assert_can_operate_controllers(&props, &project_id)?;
     let create = DatabaseRequestType::Create;
     refused_as(
         check_model_permissions(&NETWORK_DEVICE, &props, create),
