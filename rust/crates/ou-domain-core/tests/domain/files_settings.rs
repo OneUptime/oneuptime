@@ -11,17 +11,18 @@ use ou_domain_core::files_settings::{
     DOMAIN_NOT_CHANGEABLE_MESSAGE, SIGN_OUT_WITHOUT_SSO_NEEDS_SSO_REQUIRED_MESSAGE,
 };
 use ou_domain_core::files_settings::{
-    GITHUB_CONNECT_PERMISSION_MESSAGE, PLAN_UNKNOWN_MESSAGE, RECHARGE_CANNOT_BE_PAID_MESSAGE,
-    SUBSCRIPTION_UNPAID_MESSAGE,
+    GITHUB_CONNECT_LINK_INVALID_MESSAGE, GITHUB_CONNECT_PERMISSION_MESSAGE, PLAN_UNKNOWN_MESSAGE,
+    RECHARGE_CANNOT_BE_PAID_MESSAGE, SUBSCRIPTION_UNPAID_MESSAGE,
 };
 use ou_domain_core::{
     master_api_key_hash, AcmeChallengeRecord, CoreDomainConfig, CoreStore, CustomDomainKind,
     CustomDomainRecord, CustomFieldCopier, CustomFieldDefinitionEntry, CustomFieldOptionCount,
-    CustomFieldRecordEntry, DomainRecord, GlobalConfigState, InMemoryDomainVerifier,
-    InMemorySslOrderer, ServerAlertDestination, StoredFileRecord, UserRecord,
-    UserTotpAuthenticator, UserWebAuthnCredential,
+    CustomFieldRecordEntry, DomainRecord, GitHubConnectStateRecord, GlobalConfigState,
+    InMemoryDomainVerifier, InMemorySslOrderer, ServerAlertDestination, StoredFileRecord,
+    UserRecord, UserTotpAuthenticator, UserWebAuthnCredential,
 };
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
 const MASTER_ONLY: &str = "Unauthorized: Only master admins can perform this action.";
@@ -2303,7 +2304,7 @@ async fn changing_a_custom_domain_is_refused_to_anybody_who_may_not() -> TestRes
             .insert_custom_domain(custom_domain(kind, DOMAIN, PROJECT));
         fx.store
             .insert_custom_domain(custom_domain(kind, OTHER_DOMAIN, OTHER_PROJECT));
-        for action in ["verify-cname", "order-ssl", "reissue-ssl"] {
+        for action in ["verify-cname", "order-ssl", "reissue-ssl", "check-dns"] {
             let uri = format!("{base}/{action}/{DOMAIN}");
             for (call, status, message) in [
                 (
@@ -2368,7 +2369,7 @@ async fn changing_a_custom_domain_is_refused_to_anybody_who_may_not() -> TestRes
         let (base, _, _) = kind_of(kind);
         off.store
             .insert_custom_domain(custom_domain(kind, DOMAIN, PROJECT));
-        for action in ["verify-cname", "order-ssl", "reissue-ssl"] {
+        for action in ["verify-cname", "order-ssl", "reissue-ssl", "check-dns"] {
             for call in [
                 off.get(&format!("{base}/{action}/{DOMAIN}")).by_owner(),
                 off.get(&format!("{base}/{action}/not-a-domain")),
@@ -2433,21 +2434,20 @@ async fn no_certificate_is_ordered_for_a_domain_whose_cname_is_not_verified() ->
 }
 
 /// Checking a domain's DNS tells what the lookup found against what its
-/// CNAME record must point to; whoever may open the domain's project may
-/// check it, a read-only credential too.
+/// CNAME record must point to. Node's check asks what changing the domain
+/// asks (refused alike, below): the domain's edit permissions in the
+/// project, which a master admin holds in any.
 #[tokio::test]
-async fn whoever_may_open_a_project_checks_its_custom_domains_dns() -> TestResult {
+async fn whoever_may_change_a_custom_domain_checks_its_dns() -> TestResult {
     let fx = Fixture::new()?;
     for kind in KINDS {
         let (base, host, cname) = kind_of(kind);
         fx.store
             .insert_custom_domain(custom_domain(kind, DOMAIN, PROJECT));
-        fx.store
-            .insert_custom_domain(custom_domain(kind, OTHER_DOMAIN, OTHER_PROJECT));
         let uri = format!("{base}/check-dns/{DOMAIN}");
         for call in [
-            fx.get(&uri).by_member(),
-            fx.get(&uri).with_read_only_api_key(),
+            fx.get(&uri).by_owner(),
+            fx.get(&uri).with_api_key(),
             fx.get(&uri).by_master(),
         ] {
             let reply = call.send().await?;
@@ -2458,32 +2458,6 @@ async fn whoever_may_open_a_project_checks_its_custom_domains_dns() -> TestResul
                     "domain": host, "expectedCname": cname, "found": true, "records": [cname],
                 })
             );
-        }
-        for (call, status, message) in [
-            (
-                fx.get(&format!("{base}/check-dns/not-a-domain")).by_owner(),
-                StatusCode::BAD_REQUEST,
-                "The domain ID is not valid.",
-            ),
-            (fx.get(&uri), StatusCode::UNAUTHORIZED, SIGN_IN_FIRST),
-            (
-                fx.get(&uri).bearer(&fx.owner),
-                StatusCode::BAD_REQUEST,
-                "Project ID is required. Please pass the project ID in the 'tenantid' header.",
-            ),
-            (
-                fx.get(&uri).by_outsider(),
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "You are not authorized to access this project's data.",
-            ),
-            (
-                fx.get(&format!("{base}/check-dns/{OTHER_DOMAIN}"))
-                    .by_owner(),
-                StatusCode::BAD_REQUEST,
-                DOMAIN_NOT_CHANGEABLE_MESSAGE,
-            ),
-        ] {
-            call.send().await?.assert_error(status, message);
         }
     }
     Ok(())
@@ -2575,9 +2549,12 @@ async fn whoever_may_open_a_project_lists_its_custom_domains_certificates() -> T
         fx.store
             .insert_custom_domain(custom_domain(kind, OTHER_DOMAIN, OTHER_PROJECT));
         let uri = format!("{base}/certificates/{PARENT}");
+        // Node reads them with the caller's props: a master admin reads
+        // them in any project.
         for call in [
             fx.get(&uri).by_member(),
             fx.get(&uri).with_read_only_api_key(),
+            fx.get(&uri).by_master(),
         ] {
             let reply = call.send().await?;
             reply.assert_ok();
@@ -2608,7 +2585,7 @@ async fn whoever_may_open_a_project_lists_its_custom_domains_certificates() -> T
                 fx.get(&format!("{base}/certificates/not-a-parent"))
                     .by_owner(),
                 StatusCode::BAD_REQUEST,
-                "Invalid parent ID.",
+                "The ID is not valid.",
             ),
             (fx.get(&uri), StatusCode::UNAUTHORIZED, SIGN_IN_FIRST),
             (
@@ -2777,34 +2754,170 @@ async fn an_acme_challenge_is_answered_as_plain_text_to_anybody() -> TestResult 
     Ok(())
 }
 
+const GITHUB_CALLBACK: &str = "/api/github/auth/callback";
+
+/// Starts connecting GitHub as `call`'s caller, and answers the one-use
+/// state the address carries back.
+async fn start_github_connection(call: Call<'_>) -> Res<String> {
+    let reply = call.send().await?;
+    reply.assert_ok();
+    let url = reply.json["url"].as_str().unwrap_or_default();
+    let state = url.split("state=").nth(1).unwrap_or_default();
+    Ok(state.split('&').next().unwrap_or_default().to_string())
+}
+
+/// Brings `state` back from GitHub with a code.
+async fn finish_github_connection(fx: &Fixture, state: &str) -> Res<Reply> {
+    fx.get(&format!("{GITHUB_CALLBACK}?code=gh-code&state={state}"))
+        .send()
+        .await
+}
+
 /// GitHub sends a person back here with the code of the app they installed,
-/// which is exchanged as it comes, with the state it carries.
+/// which is exchanged for the project the state names - the state the start
+/// kept, spent once and within fifteen minutes, never what the redirect says.
 #[tokio::test]
 async fn githubs_sign_in_callback_exchanges_the_code_it_brings() -> TestResult {
     let fx = Fixture::new()?;
-    let callback = "/api/github/auth/callback";
-    let reply = fx
-        .get(&format!("{callback}?code=gh-code&state=gh-state"))
-        .send()
-        .await?;
+    let start = || fx.get("/api/github/install-url").by_member();
+    let state = start_github_connection(start()).await?;
+    assert_eq!(state.len(), 43);
+    let reply = finish_github_connection(&fx, &state).await?;
     reply.assert_ok();
     assert_eq!(
         reply.json,
         json!({
-            "connected": true, "code": "gh-code", "state": "gh-state", "installationId": "10042",
+            "connected": true, "code": "gh-code", "projectId": PROJECT, "installationId": "10042",
         })
     );
-    let reply = fx.get(&format!("{callback}?code=gh-code")).send().await?;
-    assert_eq!(reply.json["state"], json!(""));
+    // Spent: it finishes nothing again.
+    finish_github_connection(&fx, &state)
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, GITHUB_CONNECT_LINK_INVALID_MESSAGE);
     for uri in [
-        callback.to_string(),
-        format!("{callback}?code=%20&state=gh-state"),
+        format!("{GITHUB_CALLBACK}?code=gh-code&state={PROJECT}:install"),
+        format!("{GITHUB_CALLBACK}?code=gh-code"),
     ] {
         fx.get(&uri)
             .send()
             .await?
+            .assert_error(StatusCode::BAD_REQUEST, GITHUB_CONNECT_LINK_INVALID_MESSAGE);
+    }
+    let late = start_github_connection(start()).await?;
+    fx.advance_ms(15 * 60 * 1000);
+    finish_github_connection(&fx, &late)
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, GITHUB_CONNECT_LINK_INVALID_MESSAGE);
+    for code in ["", "code=%20&"] {
+        let state = start_github_connection(start()).await?;
+        fx.get(&format!("{GITHUB_CALLBACK}?{code}state={state}"))
+            .send()
+            .await?
             .assert_error(StatusCode::BAD_REQUEST, "OAuth code is required.");
     }
+    Ok(())
+}
+
+/// Whoever started connecting GitHub is asked again when GitHub sends the
+/// browser back, as they are now (Node's `GitHubConnectAccess.assertMayFinish`):
+/// still a member who may add code repositories, held with no team blocking
+/// it, neither they nor the project blocked, the project still on the plan.
+/// Nothing is connected for anybody who may no longer.
+#[tokio::test]
+async fn finishing_a_github_connection_asks_whoever_started_it_again() -> TestResult {
+    let fx = Fixture::new()?;
+    let start = || fx.get("/api/github/connect-existing-url").by_member();
+    let refused = |reply: Reply| {
+        reply.assert_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            GITHUB_CONNECT_PERMISSION_MESSAGE,
+        )
+    };
+    let state = start_github_connection(start()).await?;
+    grant(&fx.resolver, MEMBER, PROJECT, &["Viewer"]);
+    refused(finish_github_connection(&fx, &state).await?);
+    grant(&fx.resolver, MEMBER, PROJECT, &["ProjectMember"]);
+    let state = start_github_connection(start()).await?;
+    grant_rows(
+        &fx.resolver,
+        MEMBER,
+        PROJECT,
+        vec![
+            UserPermission::allow("ProjectMember"),
+            UserPermission::block("ProjectMember"),
+        ],
+    );
+    refused(finish_github_connection(&fx, &state).await?);
+    grant(&fx.resolver, MEMBER, PROJECT, &["ProjectMember"]);
+
+    let project =
+        |is_blocked: bool, current_plan: Option<PlanType>, unpaid: bool| ProjectAuthState {
+            project_id: PROJECT.to_string(),
+            is_blocked,
+            current_plan,
+            is_subscription_unpaid: unpaid,
+            requires_sso: false,
+        };
+    for (now, status, message) in [
+        (
+            project(false, Some(PlanType::Free), false),
+            StatusCode::PAYMENT_REQUIRED,
+            "This feature needs the Growth plan or above. Upgrade the project's plan in Project Settings > Billing and Invoices > Billing, then try again.",
+        ),
+        (
+            project(false, Some(PlanType::Growth), true),
+            StatusCode::PAYMENT_REQUIRED,
+            SUBSCRIPTION_UNPAID_MESSAGE,
+        ),
+        (
+            project(false, None, false),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            PLAN_UNKNOWN_MESSAGE,
+        ),
+        (
+            project(true, Some(PlanType::Growth), false),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            GITHUB_CONNECT_PERMISSION_MESSAGE,
+        ),
+    ] {
+        fx.resolver
+            .add_project(project(false, Some(PlanType::Growth), false));
+        let state = start_github_connection(start()).await?;
+        fx.resolver.add_project(now);
+        finish_github_connection(&fx, &state)
+            .await?
+            .assert_error(status, message);
+    }
+    fx.resolver
+        .add_project(project(false, Some(PlanType::Free), false));
+
+    // A master admin who started it is held to no plan and holds every
+    // permission, as when they started.
+    grant(&fx.resolver, MASTER, PROJECT, &["Viewer"]);
+    let state = start_github_connection(fx.get("/api/github/install-url").by_master()).await?;
+    finish_github_connection(&fx, &state).await?.assert_ok();
+
+    // Somebody who left the project, or whose project is gone.
+    for (project_id, user_id) in [(PROJECT, OUTSIDER), (UNKNOWN_PROJECT, MEMBER)] {
+        let state = format!("left-{user_id}-{project_id}");
+        fx.store
+            .save_github_connect_state(
+                &hex::encode(Sha256::digest(state.as_bytes())),
+                GitHubConnectStateRecord {
+                    project_id: project_id.to_string(),
+                    user_id: user_id.to_string(),
+                    expires_at_ms: fx.now_ms() + 60_000,
+                },
+            )
+            .await?;
+        refused(finish_github_connection(&fx, &state).await?);
+    }
+
+    fx.resolver
+        .add_project(project(false, Some(PlanType::Growth), false));
+    let state = start_github_connection(start()).await?;
+    fx.resolver.block_user(MEMBER);
+    refused(finish_github_connection(&fx, &state).await?);
     Ok(())
 }
 
@@ -2822,14 +2935,12 @@ async fn a_projects_members_get_the_addresses_that_connect_github() -> TestResul
     ] {
         let reply = fx.get(uri).by_member().send().await?;
         reply.assert_ok();
-        assert_eq!(
-            reply.json,
-            json!({
-                "url": format!(
-                    "https://github.com/apps/oneuptime/installations/new?state={PROJECT}:{mode}"
-                ),
-            })
-        );
+        let url = reply.json["url"].as_str().unwrap_or_default();
+        let state = start_github_connection(fx.get(uri).by_member()).await?;
+        assert!(url.starts_with("https://github.com/apps/oneuptime/installations/new?state="));
+        assert!(url.ends_with(&format!("&mode={mode}")));
+        assert!(!url.contains(PROJECT) && !url.contains(&state));
+        finish_github_connection(&fx, &state).await?.assert_ok();
         for (call, status, message) in [
             (fx.get(uri), StatusCode::UNAUTHORIZED, SIGN_IN_FIRST),
             (

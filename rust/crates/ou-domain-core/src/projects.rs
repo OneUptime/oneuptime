@@ -782,7 +782,7 @@ async fn project_can_send(
 ) -> Result<Json<Value>, DomainError> {
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     let project_id = assert_tenant_scoped(&props)?;
-    assert_authenticated_project_principal(&props, &project_id)?;
+    assert_authenticated_project_member(&props, &project_id)?;
     let project = require_project(&state, &project_id).await?;
     Ok(Json(json!({
         "projectId": project.id,
@@ -800,7 +800,7 @@ async fn get_project_products(
 ) -> Result<Json<Value>, DomainError> {
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     let project_id = assert_tenant_scoped(&props)?;
-    assert_authenticated_project_principal(&props, &project_id)?;
+    assert_authenticated_project_member(&props, &project_id)?;
     let project = require_project(&state, &project_id).await?;
     let pinned = props
         .user_id
@@ -1103,7 +1103,9 @@ async fn invite_suggestions(
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     let project_id = assert_tenant_scoped(&props)?;
-    assert_authenticated_project_member(&props, &project_id)?;
+    // Any principal of the project, a project API key too (Node's
+    // `TeamMemberAPI`).
+    assert_authenticated_project_principal(&props, &project_id)?;
     let q = payload.get("query").and_then(Value::as_str).unwrap_or("");
     Ok(Json(
         build_invite_suggestions(&state, &project_id, q).await?,

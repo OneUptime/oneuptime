@@ -3,6 +3,7 @@
 
 use crate::support::*;
 use axum::http::StatusCode;
+use ou_db_pg::UserPermission;
 use ou_domain_core::monitors_probes::{
     MonitorStatusTimelineEngine, RecordMonitorStatusInput, TimelineDeleteResult, UptimeSummary,
     MONITOR_CURRENT_STATUS_DELETE_PROTECTED_MESSAGE, MONITOR_STATUS_SAME_AS_PREVIOUS_ERROR_MESSAGE,
@@ -25,7 +26,6 @@ const READ_ONLY: &str = "This credential is read-only and cannot perform write o
 const READ_ONLY_MCP: &str = "This MCP client was connected with read-only access, so it cannot make changes. Connect it again and allow read and write access.";
 const MASTER_ONLY: &str = "Unauthorized: Only master admins can perform this action.";
 const NOT_A_MEMBER: &str = "You are not authorized to access this project's data.";
-const NEEDS_SESSION: &str = "A logged-in user session is required.";
 /// Node's refusal of a record of another project, or of none.
 const NOT_THIS_PROJECTS: &str = "You are not authorized to access this project's data.";
 /// Node's refusals of the packet capture routes
@@ -134,6 +134,7 @@ fn monitor(id: &str, project: &str, name: &str, kind: &str) -> MonitorRecord {
         network_device_id: None,
         probe_ids: Vec::new(),
         suggested_cloud_resources: Vec::new(),
+        label_ids: Vec::new(),
     }
 }
 
@@ -242,6 +243,7 @@ fn template(id: &str, project: &str, name: &str, linked: &[&str]) -> MonitorTemp
         name: name.to_string(),
         linked_monitor_ids: linked.iter().map(|m| m.to_string()).collect(),
         last_synced_at_ms: None,
+        label_ids: Vec::new(),
     }
 }
 
@@ -329,6 +331,7 @@ fn group(id: &str, project: &str, monitor_ids: &[&str]) -> MonitorGroupRecord {
         project_id: project.to_string(),
         name: format!("Group {id}"),
         monitor_ids: monitor_ids.iter().map(|m| m.to_string()).collect(),
+        label_ids: Vec::new(),
     }
 }
 
@@ -927,7 +930,7 @@ async fn a_project_principal_converts_a_query_with_ai() -> TestResult {
     );
     let reply = fx
         .post(uri)
-        .with_api_key()
+        .by_owner()
         .json(json!({ "query": "up" }))
         .send()
         .await?;
@@ -974,7 +977,7 @@ async fn recommendation_coverage_counts_the_projects_active_monitors() -> TestRe
     let fx = Fixture::new()?;
     seed_monitors(&fx);
     let uri = "/api/monitor/recommendation-coverage";
-    let reply = fx.post(uri).with_api_key().send().await?;
+    let reply = fx.post(uri).by_owner().send().await?;
     reply.assert_ok();
     assert_eq!(
         reply.json,
@@ -1131,7 +1134,7 @@ async fn the_active_monitor_limit_counts_the_projects_active_monitors() -> TestR
         |_| {},
     )?;
     seed_monitors(&fx);
-    let reply = fx.get(uri).with_api_key().send().await?;
+    let reply = fx.get(uri).by_owner().send().await?;
     assert_eq!(
         reply.json,
         json!({ "currentCount": 1, "limit": 1, "remaining": 0, "isLimitReached": true })
@@ -1210,7 +1213,7 @@ async fn a_monitors_uptime_is_summed_over_a_window() -> TestResult {
             t - 18 * DAY,
             t - 14 * DAY
         ))
-        .with_api_key()
+        .by_owner()
         .send()
         .await?;
     assert_eq!(
@@ -1646,7 +1649,7 @@ async fn the_running_template_changes_are_listed() -> TestResult {
     assert_needs_a_project_principal(&fx, Verb::Get, &uri).await?;
 
     let uri = "/api/monitor-template-change/project/active";
-    let reply = fx.get(uri).with_api_key().send().await?;
+    let reply = fx.get(uri).by_owner().send().await?;
     reply.assert_ok();
     let mut ids = ids_of(&reply.json["changes"])?;
     ids.sort();
@@ -1697,7 +1700,7 @@ async fn a_template_change_is_stopped_and_retried() -> TestResult {
     assert_eq!(stored_template_change(&fx, CHANGE).await?.status, "Stopped");
 
     let retry = format!("/api/monitor-template-change/change/{CHANGE}/retry");
-    let reply = fx.post(&retry).with_api_key().send().await?;
+    let reply = fx.post(&retry).by_owner().send().await?;
     reply.assert_ok();
     assert_eq!(
         reply.json,
@@ -1881,7 +1884,7 @@ async fn a_groups_uptime_adds_up_its_monitors() -> TestResult {
             t - 16 * DAY,
             t - 12 * DAY
         ))
-        .with_api_key()
+        .by_owner()
         .send()
         .await?;
     assert_eq!(
@@ -2170,7 +2173,7 @@ async fn assert_a_project_probes_page(fx: &Fixture, route: &str) -> TestResult {
         .with_api_key()
         .send()
         .await?
-        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, NEEDS_SESSION);
+        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, NOT_A_MEMBER);
     fx.get(&uri)
         .by_outsider()
         .send()
@@ -2820,5 +2823,291 @@ async fn only_a_running_capture_is_stopped() -> TestResult {
     assert_eq!(stored_capture(&fx, FAILED_CAPTURE).await?.status, "Failed");
     assert_eq!(*notifier.stopped_captures.read(), [RUNNING_CAPTURE]);
     assert_eq!(fx.store.list_audit_logs().await?.len(), 1);
+    Ok(())
+}
+
+// ============================================================================
+// Each model's permissions (Node's ORM permission layer, #13886)
+// ============================================================================
+
+// Node's words, from running its `TablePermission` for the same callers.
+const UPDATE_MONITORS_REFUSED: &str = "You do not have permission to update monitors. Ask a Project Owner or Project Admin to give you one of these permissions: Project Owner, Project Admin, Project Member, Monitor Admin, Monitor Member, Edit Monitor.";
+const READ_GROUPS_REFUSED: &str = "You do not have permission to read monitor groups. Ask a Project Owner or Project Admin to give you one of these permissions: Project Owner, Project Admin, Project Member, Viewer, Monitor Admin, Monitor Member, Monitor Viewer, Read Monitor Group.";
+const READ_TEMPLATES_REFUSED: &str = "You do not have permission to read monitor templates. Ask a Project Owner or Project Admin to give you one of these permissions: Project Owner, Project Admin, Project Member, Viewer, Monitor Admin, Monitor Member, Monitor Viewer, Read Monitor Template.";
+const BLOCKED_BY_OPS: &str = "You are not authorized to read Monitor Group because Project Member is in the \"Ops\" team's permission block list.";
+
+/// A Viewer, and a key that holds no more, read monitors but change none:
+/// switching a group's monitoring, syncing, linking and unlinking a
+/// template's monitors are refused in Node's words, and nothing changes.
+#[tokio::test]
+async fn a_viewer_and_a_viewers_key_may_not_change_monitors() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_groups(&fx);
+    seed_templates(&fx);
+    fx.make_member(&["Viewer"]);
+    let routes = [
+        format!("/api/monitor-group/turn-monitoring-off/{GROUP}"),
+        format!("/api/monitor-template/{TEMPLATE}/sync-to-linked-monitors"),
+        format!("/api/monitor-template/{TEMPLATE}/sync-to-monitor/{MONITOR}"),
+        format!("/api/monitor-template/{OTHER_TEMPLATE}/link-monitor/{MONITOR}"),
+        format!("/api/monitor-template/{TEMPLATE}/unlink-monitor/{MONITOR}"),
+    ];
+    for uri in &routes {
+        for call in [fx.post(uri).by_member(), fx.post(uri).with_viewer_api_key()] {
+            call.send()
+                .await?
+                .assert_error(StatusCode::UNPROCESSABLE_ENTITY, UPDATE_MONITORS_REFUSED);
+        }
+    }
+    let kept = stored_monitor(&fx, MONITOR).await?;
+    assert!(!kept.is_monitoring_off);
+    assert_eq!(kept.monitor_template_id.as_deref(), Some(TEMPLATE));
+
+    // What a Viewer may do, they do: a template that links nothing is
+    // synced without asking anything of the monitors.
+    let uri = format!("/api/monitor-template/{OTHER_TEMPLATE}/sync-to-linked-monitors");
+    let reply = fx.post(&uri).with_viewer_api_key().send().await?;
+    reply.assert_ok();
+    assert_eq!(reply.json["syncedCount"], 0);
+    let reply = fx
+        .post(&format!("/api/monitor-group/current-status/{GROUP}"))
+        .with_viewer_api_key()
+        .send()
+        .await?;
+    reply.assert_ok();
+    // A group whose monitors are all switched already asks nothing of them.
+    let uri = format!("/api/monitor-group/turn-monitoring-off/{EMPTY_GROUP}");
+    let reply = fx.post(&uri).by_member().send().await?;
+    assert_eq!(reply.json["switchedMonitors"], 0);
+    Ok(())
+}
+
+/// Reading a group or a template takes its model's read permission, and a
+/// team's block on it takes the table away whatever else is allowed.
+#[tokio::test]
+async fn reading_a_group_or_a_template_takes_its_models_permission() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_groups(&fx);
+    seed_templates(&fx);
+    fx.make_member(&["ReadProjectMonitor"]);
+    for route in ["current-status", "timeline", "monitoring-summary"] {
+        fx.post(&format!("/api/monitor-group/{route}/{GROUP}"))
+            .by_member()
+            .send()
+            .await?
+            .assert_error(StatusCode::UNPROCESSABLE_ENTITY, READ_GROUPS_REFUSED);
+    }
+    fx.post(&format!(
+        "/api/monitor-template/{TEMPLATE}/sync-to-linked-monitors"
+    ))
+    .by_member()
+    .send()
+    .await?
+    .assert_error(StatusCode::UNPROCESSABLE_ENTITY, READ_TEMPLATES_REFUSED);
+
+    fx.make_member_rows(vec![
+        UserPermission::allow("ProjectMember"),
+        UserPermission::block("ProjectMember").with_team(OWNERS_TEAM, Some("Ops")),
+    ]);
+    fx.post(&format!("/api/monitor-group/current-status/{GROUP}"))
+        .by_member()
+        .send()
+        .await?
+        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, BLOCKED_BY_OPS);
+    Ok(())
+}
+
+/// A group, a template or a monitor whose labels the caller's grants do not
+/// reach is not found, and a block on a label takes the records carrying it
+/// away; a monitor of the group the caller may not change is not switched.
+#[tokio::test]
+async fn records_the_callers_labels_do_not_reach_are_not_found() -> TestResult {
+    const PRODUCTION: &str = "6c000000-0000-4000-8000-000000000001";
+    const STAGING: &str = "6c000000-0000-4000-8000-000000000002";
+    let fx = Fixture::new()?;
+    seed_groups(&fx);
+    seed_templates(&fx);
+    fx.store.insert_monitor_group(MonitorGroupRecord {
+        label_ids: vec![STAGING.to_string()],
+        ..group(GROUP, PROJECT, &[MONITOR, SECOND_MONITOR])
+    });
+    fx.store.insert_monitor(MonitorRecord {
+        label_ids: vec![STAGING.to_string()],
+        ..monitor(MONITOR, PROJECT, "API", "API")
+    });
+    fx.make_member_rows(vec![
+        UserPermission::allow("ProjectMember").with_labels([PRODUCTION])
+    ]);
+    fx.post(&format!("/api/monitor-group/current-status/{GROUP}"))
+        .by_member()
+        .send()
+        .await?
+        .assert_error(StatusCode::NOT_FOUND, "Monitor group not found.");
+    fx.post(&format!(
+        "/api/monitor-template/{TEMPLATE}/sync-to-monitor/{MONITOR}"
+    ))
+    .by_member()
+    .send()
+    .await?
+    .assert_error(StatusCode::NOT_FOUND, "Monitor template not found.");
+
+    // Allowed everywhere but blocked on staging: the group is read, and
+    // its staging monitor is not switched.
+    fx.make_member_rows(vec![
+        UserPermission::allow("ProjectMember"),
+        UserPermission::block("ProjectMember").with_labels([STAGING]),
+    ]);
+    fx.post(&format!("/api/monitor-group/current-status/{GROUP}"))
+        .by_member()
+        .send()
+        .await?
+        .assert_error(StatusCode::NOT_FOUND, "Monitor group not found.");
+    fx.store
+        .insert_monitor_group(group(GROUP, PROJECT, &[MONITOR]));
+    let uri = format!("/api/monitor-group/turn-monitoring-off/{GROUP}");
+    let reply = fx.post(&uri).by_member().send().await?;
+    reply.assert_ok();
+    assert_eq!(reply.json["switchedMonitors"], 0);
+    assert!(!stored_monitor(&fx, MONITOR).await?.is_monitoring_off);
+    fx.get(&format!("/api/monitor/uptime-summary/{MONITOR}"))
+        .by_member()
+        .send()
+        .await?
+        .assert_error(StatusCode::NOT_FOUND, "Monitor not found.");
+    Ok(())
+}
+
+/// The monitor routes that act as the person who asks refuse a key as
+/// Node does, and a person without the model's permission in the route's
+/// own words.
+#[tokio::test]
+async fn the_monitor_routes_ask_each_models_permission_in_nodes_words() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_templates(&fx);
+    seed_template_changes(&fx).await?;
+    let reads_monitors = "You do not have permission to read this project's monitors.";
+    let person_routes: Vec<(Verb, String, &str)> = vec![
+        (
+            Verb::Post,
+            "/api/monitor/recommendation-coverage".to_string(),
+            reads_monitors,
+        ),
+        (
+            Verb::Post,
+            "/api/monitor/kubernetes-warning-events-monitors".to_string(),
+            reads_monitors,
+        ),
+        (
+            Verb::Post,
+            "/api/monitor/host-service-monitors".to_string(),
+            reads_monitors,
+        ),
+        (
+            Verb::Get,
+            "/api/monitor/active-monitor-limit".to_string(),
+            reads_monitors,
+        ),
+        (
+            Verb::Post,
+            "/api/monitor/list-telemetry".to_string(),
+            "You do not have permission to read this project's monitor probes.",
+        ),
+        (
+            Verb::Get,
+            format!("/api/monitor/uptime-summary/{MONITOR}"),
+            "You do not have permission to read this monitor's status history.",
+        ),
+        (
+            Verb::Get,
+            format!("/api/monitor/cloud-resource-suggestions/{MONITOR}"),
+            reads_monitors,
+        ),
+        (
+            Verb::Get,
+            format!("/api/monitor-group/uptime-summary/{GROUP}"),
+            "You do not have permission to read this monitor group's status history.",
+        ),
+        (
+            Verb::Get,
+            format!("/api/monitor-template-change/change/{CHANGE}"),
+            "You may not see this project's monitors, so you cannot see changes of their template.",
+        ),
+        (
+            Verb::Get,
+            "/api/monitor-template-change/project/active".to_string(),
+            "You may not see this project's monitors, so you cannot see changes of their template.",
+        ),
+    ];
+    for (verb, uri, refusal) in &person_routes {
+        request(&fx, *verb, uri)
+            .with_viewer_api_key()
+            .send()
+            .await?
+            .assert_error(StatusCode::UNPROCESSABLE_ENTITY, NOT_A_MEMBER);
+        fx.make_member(&["ReadProjectIncident"]);
+        request(&fx, *verb, uri)
+            .by_member()
+            .send()
+            .await?
+            .assert_error(StatusCode::UNPROCESSABLE_ENTITY, refusal);
+    }
+    fx.post("/api/monitor/series-open-records")
+        .by_member()
+        .json(json!({ "kind": "Alert" }))
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "You do not have permission to read this project's alerts.",
+        );
+    fx.post("/api/monitor/series-open-records")
+        .by_member()
+        .json(json!({ "kind": "Incident" }))
+        .send()
+        .await?
+        .assert_ok();
+    // A master admin reads any project's series and telemetry.
+    for uri in [
+        "/api/monitor/series-open-records",
+        "/api/monitor/list-telemetry",
+    ] {
+        fx.post(uri).by_master().send().await?.assert_ok();
+    }
+
+    // A Viewer reads, and may not convert a query into a monitor or change
+    // a template's monitors.
+    fx.make_member(&["Viewer"]);
+    fx.post("/api/monitor/import/convert-query-with-ai")
+        .by_member()
+        .json(json!({ "query": "up" }))
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Converting a query with OneUptime AI takes a role that can create monitors.",
+        );
+    let change_refused = "You may not edit monitors in this project, so you cannot change their template. Ask a Project Owner or Project Admin.";
+    for uri in [
+        format!("/api/monitor-template-change/change/{CHANGE}/stop"),
+        format!("/api/monitor-template-change/change/{STOPPED_CHANGE}/retry"),
+    ] {
+        fx.post(&uri)
+            .by_member()
+            .send()
+            .await?
+            .assert_error(StatusCode::UNPROCESSABLE_ENTITY, change_refused);
+    }
+    fx.post("/api/monitor-template-change/start")
+        .by_member()
+        .json(json!({ "monitorTemplateId": TEMPLATE }))
+        .send()
+        .await?
+        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, change_refused);
+    let reply = fx
+        .get("/api/monitor-template-change/project/active")
+        .by_member()
+        .send()
+        .await?;
+    reply.assert_ok();
     Ok(())
 }

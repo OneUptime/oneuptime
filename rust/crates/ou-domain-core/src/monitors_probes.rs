@@ -3,13 +3,13 @@
 
 use crate::state::{
     AuditLogEntry, CoreDomainState, MonitorRecord, MonitorStatusTimelineRow,
-    MonitorTemplateChangeRecord, ProbeRecord,
+    MonitorTemplateChangeRecord, MonitorTemplateRecord, ProbeRecord,
 };
 use crate::{
     assert_authenticated_project_member, assert_authenticated_project_principal,
     assert_credential_can_write, assert_credentials_present, assert_master_admin,
     assert_permitted_in_project, assert_tenant_scoped, authenticate, parse_json_object, parse_uuid,
-    DomainError,
+    refused_as, DomainError,
 };
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -18,6 +18,12 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
+use ou_db_pg::table_permission::{
+    assert_can_operate_on_table, check_model_permissions, check_table_level_permissions,
+    may_reach_record, ModelPermissions, ALERT, CLOUD_RESOURCE, INCIDENT, MONITOR, MONITOR_GROUP,
+    MONITOR_PROBE, MONITOR_STATUS_TIMELINE, MONITOR_TEMPLATE,
+};
+use ou_db_pg::{DatabaseRequestType, InteractionProps};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -147,6 +153,44 @@ pub const ONLY_A_GLOBAL_PROBE_IS_ADDED_MESSAGE: &str =
 /// project's or does not exist.
 pub const NOT_THIS_PROJECTS_DATA_MESSAGE: &str =
     "You are not authorized to access this project's data.";
+
+/// Node's refusal of a person who may not create monitors asking OneUptime
+/// AI to convert a query into one (`MonitorAPI`).
+pub const CONVERT_QUERY_REFUSED_MESSAGE: &str =
+    "Converting a query with OneUptime AI takes a role that can create monitors.";
+
+/// Node's refusal of a person who may not read the project's monitors.
+pub const READ_MONITORS_REFUSED_MESSAGE: &str =
+    "You do not have permission to read this project's monitors.";
+
+/// Node's refusal of a person who may not read the project's monitor probes.
+pub const READ_MONITOR_PROBES_REFUSED_MESSAGE: &str =
+    "You do not have permission to read this project's monitor probes.";
+
+/// Node's refusal of a person who may not read a monitor's status history.
+pub const READ_MONITOR_HISTORY_REFUSED_MESSAGE: &str =
+    "You do not have permission to read this monitor's status history.";
+
+/// Node's refusal of a person who may not read a monitor group's status history.
+pub const READ_GROUP_HISTORY_REFUSED_MESSAGE: &str =
+    "You do not have permission to read this monitor group's status history.";
+
+/// Node's refusal of a person who may not read the project's cloud resources.
+pub const READ_CLOUD_RESOURCES_REFUSED_MESSAGE: &str =
+    "You do not have permission to read this project's cloud resources.";
+
+/// Node's refusal of a person who may not edit monitors starting, stopping
+/// or retrying a change of their template
+/// (`MonitorTemplateChangeRunner.assertCanChangeMonitors`).
+pub const CHANGE_MONITORS_REFUSED_MESSAGE: &str = "You may not edit monitors in this project, so you cannot change their template. Ask a Project Owner or Project Admin.";
+
+/// Node's refusal of a person who may not read monitors asking about
+/// changes of their template (`MonitorTemplateChangeRunner.assertCanSeeChanges`).
+pub const SEE_TEMPLATE_CHANGES_REFUSED_MESSAGE: &str =
+    "You may not see this project's monitors, so you cannot see changes of their template.";
+
+/// What a monitor the caller does not reach is answered with.
+const MONITOR_NOT_FOUND_MESSAGE: &str = "Monitor not found.";
 
 /// Mounts all Monitor, MonitorTemplate, MonitorGroup, Probe, and PacketCapture routes.
 pub(crate) fn routes() -> Router<Arc<CoreDomainState>> {
@@ -565,17 +609,79 @@ fn strip_run_screenshots(run: &Value, depth: usize) -> Value {
 // MonitorAPI Handlers
 // ============================================================================
 
+/// The project's monitor `monitor_id`, as `op` with `props` reaches it: the
+/// monitors table as Node's ORM asks it of the caller, then the monitor's
+/// labels. One the caller does not reach is not found, like one of another
+/// project. OneUptime's own reads pass root props.
 async fn require_project_monitor(
     state: &CoreDomainState,
+    props: &InteractionProps,
+    op: DatabaseRequestType,
     project_id: &str,
     monitor_id: &str,
 ) -> Result<MonitorRecord, DomainError> {
+    check_model_permissions(&MONITOR, props, op)?;
     state
         .store
         .get_monitor(monitor_id)
         .await?
-        .filter(|m| m.project_id.eq_ignore_ascii_case(project_id))
-        .ok_or_else(|| DomainError::NotFound("Monitor not found.".to_string()))
+        .filter(|m| {
+            m.project_id.eq_ignore_ascii_case(project_id)
+                && may_reach_record(&MONITOR, props, op, &m.label_ids)
+        })
+        .ok_or_else(|| DomainError::NotFound(MONITOR_NOT_FOUND_MESSAGE.to_string()))
+}
+
+/// The project's monitor template `template_id`, as a read with `props`
+/// reaches it (Node's template routes read it with the caller's props).
+async fn require_project_template(
+    state: &CoreDomainState,
+    props: &InteractionProps,
+    project_id: &str,
+    template_id: &str,
+) -> Result<MonitorTemplateRecord, DomainError> {
+    let read = DatabaseRequestType::Read;
+    check_model_permissions(&MONITOR_TEMPLATE, props, read)?;
+    state
+        .store
+        .get_monitor_template(template_id)
+        .await?
+        .filter(|t| {
+            t.project_id.eq_ignore_ascii_case(project_id)
+                && may_reach_record(&MONITOR_TEMPLATE, props, read, &t.label_ids)
+        })
+        .ok_or_else(|| DomainError::NotFound("Monitor template not found.".to_string()))
+}
+
+/// A person of the project who may `op` its monitors, as a change of their
+/// template asks (Node's `MonitorTemplateChangeRunner.assertCanChangeMonitors`
+/// and `assertCanSeeChanges`), refused with `message` when they may not.
+fn assert_member_may_change_templates(
+    props: &InteractionProps,
+    project_id: &str,
+    op: DatabaseRequestType,
+    message: &str,
+) -> Result<(), DomainError> {
+    assert_authenticated_project_member(props, project_id)?;
+    refused_as(check_table_level_permissions(&MONITOR, props, op), message)
+}
+
+/// A person of the project who may read `model`'s table (Node's
+/// `assertAuthenticatedProjectMember` and `CommonAPI.assertCanReadTable`),
+/// refused with `message` when they hold no permission to.
+fn assert_member_may_read(
+    props: &InteractionProps,
+    project_id: &str,
+    model: &ModelPermissions,
+    message: &str,
+) -> Result<(), DomainError> {
+    assert_authenticated_project_member(props, project_id)?;
+    Ok(assert_can_operate_on_table(
+        model,
+        props,
+        DatabaseRequestType::Read,
+        message,
+    )?)
 }
 
 async fn convert_query_with_ai(
@@ -587,7 +693,14 @@ async fn convert_query_with_ai(
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     let project_id = assert_tenant_scoped(&props)?;
-    assert_authenticated_project_principal(&props, &project_id)?;
+    assert_authenticated_project_member(&props, &project_id)?;
+    assert_credential_can_write(&props)?;
+    assert_can_operate_on_table(
+        &MONITOR,
+        &props,
+        DatabaseRequestType::Create,
+        CONVERT_QUERY_REFUSED_MESSAGE,
+    )?;
     let source_query = payload
         .get("query")
         .and_then(Value::as_str)
@@ -611,7 +724,7 @@ async fn recommendation_coverage(
 ) -> Result<Json<Value>, DomainError> {
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     let project_id = assert_tenant_scoped(&props)?;
-    assert_authenticated_project_principal(&props, &project_id)?;
+    assert_member_may_read(&props, &project_id, &MONITOR, READ_MONITORS_REFUSED_MESSAGE)?;
     let monitors = state.store.list_monitors_in_project(&project_id).await?;
     let active = monitors.iter().filter(|m| m.is_active).count();
     Ok(Json(json!({
@@ -631,7 +744,7 @@ async fn kubernetes_warning_events_monitors(
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     let project_id = assert_tenant_scoped(&props)?;
-    assert_authenticated_project_principal(&props, &project_id)?;
+    assert_member_may_read(&props, &project_id, &MONITOR, READ_MONITORS_REFUSED_MESSAGE)?;
     let cluster_id = payload
         .get("clusterId")
         .and_then(Value::as_str)
@@ -657,7 +770,7 @@ async fn host_service_monitors(
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     let project_id = assert_tenant_scoped(&props)?;
-    assert_authenticated_project_principal(&props, &project_id)?;
+    assert_member_may_read(&props, &project_id, &MONITOR, READ_MONITORS_REFUSED_MESSAGE)?;
     let host_id = payload.get("hostId").and_then(Value::as_str).unwrap_or("");
     let monitors = state.store.list_monitors_in_project(&project_id).await?;
     let matching: Vec<Value> = monitors
@@ -680,7 +793,21 @@ async fn series_open_records(
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     let project_id = assert_tenant_scoped(&props)?;
-    assert_authenticated_project_principal(&props, &project_id)?;
+    // A master admin is let in to any project named, as Node does here.
+    if !props.is_master_admin {
+        assert_authenticated_project_member(&props, &project_id)?;
+    }
+    let (model, refusal) = match payload.get("kind").and_then(Value::as_str) {
+        Some("Incident") => (
+            &INCIDENT,
+            "You do not have permission to read this project's incidents.",
+        ),
+        _ => (
+            &ALERT,
+            "You do not have permission to read this project's alerts.",
+        ),
+    };
+    assert_can_operate_on_table(model, &props, DatabaseRequestType::Read, refusal)?;
     let monitor_id = payload
         .get("monitorId")
         .and_then(Value::as_str)
@@ -702,7 +829,15 @@ async fn list_telemetry(
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload)).await?;
     let project_id = assert_tenant_scoped(&props)?;
-    assert_authenticated_project_principal(&props, &project_id)?;
+    if !props.is_master_admin {
+        assert_authenticated_project_member(&props, &project_id)?;
+    }
+    assert_can_operate_on_table(
+        &MONITOR_PROBE,
+        &props,
+        DatabaseRequestType::Read,
+        READ_MONITOR_PROBES_REFUSED_MESSAGE,
+    )?;
     let monitors = state.store.list_monitors_in_project(&project_id).await?;
     let items: Vec<Value> = monitors
         .into_iter()
@@ -725,7 +860,7 @@ async fn active_monitor_limit(
 ) -> Result<Json<Value>, DomainError> {
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     let project_id = assert_tenant_scoped(&props)?;
-    assert_authenticated_project_principal(&props, &project_id)?;
+    assert_member_may_read(&props, &project_id, &MONITOR, READ_MONITORS_REFUSED_MESSAGE)?;
     let monitors = state.store.list_monitors_in_project(&project_id).await?;
     let current_count = monitors.iter().filter(|m| m.is_active).count() as u64;
     let limit = state.config.active_monitor_limit;
@@ -747,8 +882,11 @@ async fn refresh_monitor_status(
     let mid = parse_uuid(&monitor_id, "Invalid monitorId.")?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     let project_id = assert_tenant_scoped(&props)?;
-    assert_authenticated_project_principal(&props, &project_id)?;
-    let _monitor = require_project_monitor(&state, &project_id, &mid).await?;
+    assert_authenticated_project_member(&props, &project_id)?;
+    // Node refreshes it as root, once it is the project's.
+    let root = InteractionProps::root();
+    let read = DatabaseRequestType::Read;
+    let _monitor = require_project_monitor(&state, &root, read, &project_id, &mid).await?;
     let refreshed = state
         .probe_notifier
         .trigger_monitor_refresh(&project_id, &mid)
@@ -765,8 +903,14 @@ async fn monitor_uptime_summary(
     let mid = parse_uuid(&monitor_id, "Invalid monitorId.")?;
     let props = authenticate(&state, &headers, HashMap::new(), qp.clone(), None).await?;
     let project_id = assert_tenant_scoped(&props)?;
-    assert_authenticated_project_principal(&props, &project_id)?;
-    let _monitor = require_project_monitor(&state, &project_id, &mid).await?;
+    assert_member_may_read(
+        &props,
+        &project_id,
+        &MONITOR_STATUS_TIMELINE,
+        READ_MONITOR_HISTORY_REFUSED_MESSAGE,
+    )?;
+    let read = DatabaseRequestType::Read;
+    let _monitor = require_project_monitor(&state, &props, read, &project_id, &mid).await?;
     let rows = state.store.list_monitor_timeline(&mid).await?;
     let now_ms = state.now_ms();
     let window_end = qp
@@ -794,8 +938,15 @@ async fn cloud_resource_suggestions(
     let mid = parse_uuid(&monitor_id, "Invalid monitorId.")?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     let project_id = assert_tenant_scoped(&props)?;
-    assert_authenticated_project_principal(&props, &project_id)?;
-    let monitor = require_project_monitor(&state, &project_id, &mid).await?;
+    assert_member_may_read(&props, &project_id, &MONITOR, READ_MONITORS_REFUSED_MESSAGE)?;
+    assert_can_operate_on_table(
+        &CLOUD_RESOURCE,
+        &props,
+        DatabaseRequestType::Read,
+        READ_CLOUD_RESOURCES_REFUSED_MESSAGE,
+    )?;
+    let read = DatabaseRequestType::Read;
+    let monitor = require_project_monitor(&state, &props, read, &project_id, &mid).await?;
     Ok(Json(json!({
         "monitorId": monitor.id,
         "suggestions": monitor.suggested_cloud_resources,
@@ -817,12 +968,11 @@ async fn template_sync_linked(
     let project_id = assert_tenant_scoped(&props)?;
     assert_credential_can_write(&props)?;
     assert_authenticated_project_principal(&props, &project_id)?;
-    let mut tpl = state
-        .store
-        .get_monitor_template(&tid)
-        .await?
-        .filter(|t| t.project_id.eq_ignore_ascii_case(&project_id))
-        .ok_or_else(|| DomainError::NotFound("Monitor template not found.".to_string()))?;
+    let mut tpl = require_project_template(&state, &props, &project_id, &tid).await?;
+    // Syncing updates the linked monitors with the caller's props.
+    if !tpl.linked_monitor_ids.is_empty() {
+        check_model_permissions(&MONITOR, &props, DatabaseRequestType::Update)?;
+    }
     tpl.last_synced_at_ms = Some(state.now_ms());
     let synced_count = tpl.linked_monitor_ids.len();
     state.store.upsert_monitor_template(tpl).await?;
@@ -844,13 +994,9 @@ async fn template_sync_one(
     let project_id = assert_tenant_scoped(&props)?;
     assert_credential_can_write(&props)?;
     assert_authenticated_project_principal(&props, &project_id)?;
-    let _tpl = state
-        .store
-        .get_monitor_template(&tid)
-        .await?
-        .filter(|t| t.project_id.eq_ignore_ascii_case(&project_id))
-        .ok_or_else(|| DomainError::NotFound("Monitor template not found.".to_string()))?;
-    let _mon = require_project_monitor(&state, &project_id, &mid).await?;
+    let _tpl = require_project_template(&state, &props, &project_id, &tid).await?;
+    let update = DatabaseRequestType::Update;
+    let _mon = require_project_monitor(&state, &props, update, &project_id, &mid).await?;
     Ok(Json(json!({
         "monitorTemplateId": tid,
         "monitorId": mid,
@@ -870,13 +1016,9 @@ async fn template_link_monitor(
     let project_id = assert_tenant_scoped(&props)?;
     assert_credential_can_write(&props)?;
     assert_authenticated_project_principal(&props, &project_id)?;
-    let mut tpl = state
-        .store
-        .get_monitor_template(&tid)
-        .await?
-        .filter(|t| t.project_id.eq_ignore_ascii_case(&project_id))
-        .ok_or_else(|| DomainError::NotFound("Monitor template not found.".to_string()))?;
-    let mut mon = require_project_monitor(&state, &project_id, &mid).await?;
+    let mut tpl = require_project_template(&state, &props, &project_id, &tid).await?;
+    let update = DatabaseRequestType::Update;
+    let mut mon = require_project_monitor(&state, &props, update, &project_id, &mid).await?;
     if !tpl
         .linked_monitor_ids
         .iter()
@@ -904,13 +1046,9 @@ async fn template_unlink_monitor(
     let project_id = assert_tenant_scoped(&props)?;
     assert_credential_can_write(&props)?;
     assert_authenticated_project_principal(&props, &project_id)?;
-    let mut tpl = state
-        .store
-        .get_monitor_template(&tid)
-        .await?
-        .filter(|t| t.project_id.eq_ignore_ascii_case(&project_id))
-        .ok_or_else(|| DomainError::NotFound("Monitor template not found.".to_string()))?;
-    let mut mon = require_project_monitor(&state, &project_id, &mid).await?;
+    let mut tpl = require_project_template(&state, &props, &project_id, &tid).await?;
+    let update = DatabaseRequestType::Update;
+    let mut mon = require_project_monitor(&state, &props, update, &project_id, &mid).await?;
     // Unlinking from another template must not cut the monitor loose from
     // its own (Node's `MonitorTemplateService.unlinkMonitor`).
     if !mon
@@ -940,7 +1078,12 @@ async fn template_change_start(
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     let project_id = assert_tenant_scoped(&props)?;
     assert_credential_can_write(&props)?;
-    assert_authenticated_project_principal(&props, &project_id)?;
+    assert_member_may_change_templates(
+        &props,
+        &project_id,
+        DatabaseRequestType::Update,
+        CHANGE_MONITORS_REFUSED_MESSAGE,
+    )?;
     let template_id = parse_uuid(
         payload
             .get("monitorTemplateId")
@@ -948,12 +1091,7 @@ async fn template_change_start(
             .ok_or_else(|| DomainError::BadData("monitorTemplateId is required.".to_string()))?,
         "Invalid monitorTemplateId.",
     )?;
-    let tpl = state
-        .store
-        .get_monitor_template(&template_id)
-        .await?
-        .filter(|t| t.project_id.eq_ignore_ascii_case(&project_id))
-        .ok_or_else(|| DomainError::NotFound("Monitor template not found.".to_string()))?;
+    let tpl = require_project_template(&state, &props, &project_id, &template_id).await?;
 
     let change = MonitorTemplateChangeRecord {
         id: Uuid::new_v4().to_string(),
@@ -979,7 +1117,12 @@ async fn template_change_get(
     let cid = parse_uuid(&change_id, "Invalid changeId.")?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     let project_id = assert_tenant_scoped(&props)?;
-    assert_authenticated_project_principal(&props, &project_id)?;
+    assert_member_may_change_templates(
+        &props,
+        &project_id,
+        DatabaseRequestType::Read,
+        SEE_TEMPLATE_CHANGES_REFUSED_MESSAGE,
+    )?;
     let change = state
         .store
         .get_monitor_template_change(&cid)
@@ -998,7 +1141,12 @@ async fn template_change_active_for_template(
     let tid = parse_uuid(&template_id, "Invalid monitorTemplateId.")?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     let project_id = assert_tenant_scoped(&props)?;
-    assert_authenticated_project_principal(&props, &project_id)?;
+    assert_member_may_change_templates(
+        &props,
+        &project_id,
+        DatabaseRequestType::Read,
+        SEE_TEMPLATE_CHANGES_REFUSED_MESSAGE,
+    )?;
     let changes = state
         .store
         .list_monitor_template_changes(&project_id)
@@ -1017,7 +1165,12 @@ async fn template_change_active_for_project(
 ) -> Result<Json<Value>, DomainError> {
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     let project_id = assert_tenant_scoped(&props)?;
-    assert_authenticated_project_principal(&props, &project_id)?;
+    assert_member_may_change_templates(
+        &props,
+        &project_id,
+        DatabaseRequestType::Read,
+        SEE_TEMPLATE_CHANGES_REFUSED_MESSAGE,
+    )?;
     let changes = state
         .store
         .list_monitor_template_changes(&project_id)
@@ -1038,7 +1191,12 @@ async fn template_change_auto_import_monitors(
     let rid = parse_uuid(&rule_id, "Invalid ruleId.")?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     let project_id = assert_tenant_scoped(&props)?;
-    assert_authenticated_project_principal(&props, &project_id)?;
+    assert_member_may_change_templates(
+        &props,
+        &project_id,
+        DatabaseRequestType::Read,
+        SEE_TEMPLATE_CHANGES_REFUSED_MESSAGE,
+    )?;
     let monitors = state.store.list_monitors_in_project(&project_id).await?;
     Ok(Json(json!({
         "ruleId": rid,
@@ -1056,7 +1214,12 @@ async fn template_change_stop(
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     let project_id = assert_tenant_scoped(&props)?;
     assert_credential_can_write(&props)?;
-    assert_authenticated_project_principal(&props, &project_id)?;
+    assert_member_may_change_templates(
+        &props,
+        &project_id,
+        DatabaseRequestType::Update,
+        CHANGE_MONITORS_REFUSED_MESSAGE,
+    )?;
     let mut change = state
         .store
         .get_monitor_template_change(&cid)
@@ -1081,7 +1244,12 @@ async fn template_change_retry(
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     let project_id = assert_tenant_scoped(&props)?;
     assert_credential_can_write(&props)?;
-    assert_authenticated_project_principal(&props, &project_id)?;
+    assert_member_may_change_templates(
+        &props,
+        &project_id,
+        DatabaseRequestType::Update,
+        CHANGE_MONITORS_REFUSED_MESSAGE,
+    )?;
     let mut change = state
         .store
         .get_monitor_template_change(&cid)
@@ -1101,16 +1269,26 @@ async fn template_change_retry(
 // MonitorGroupAPI Handlers
 // ============================================================================
 
+/// The monitors of the project's monitor group `group_id`, the group read
+/// with `props` as Node's group routes read it: its table as the ORM asks
+/// it of the caller, then its labels. A group the caller does not reach is
+/// not found.
 async fn require_monitor_group_monitors(
     state: &CoreDomainState,
+    props: &InteractionProps,
     project_id: &str,
     group_id: &str,
 ) -> Result<Vec<MonitorRecord>, DomainError> {
+    let read = DatabaseRequestType::Read;
+    check_model_permissions(&MONITOR_GROUP, props, read)?;
     let group = state
         .store
         .get_monitor_group(group_id)
         .await?
-        .filter(|g| g.project_id.eq_ignore_ascii_case(project_id))
+        .filter(|g| {
+            g.project_id.eq_ignore_ascii_case(project_id)
+                && may_reach_record(&MONITOR_GROUP, props, read, &g.label_ids)
+        })
         .ok_or_else(|| DomainError::NotFound("Monitor group not found.".to_string()))?;
     let mut out = Vec::new();
     for mid in &group.monitor_ids {
@@ -1133,7 +1311,7 @@ async fn monitor_group_current_status(
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     let project_id = assert_tenant_scoped(&props)?;
     assert_authenticated_project_principal(&props, &project_id)?;
-    let monitors = require_monitor_group_monitors(&state, &project_id, &gid).await?;
+    let monitors = require_monitor_group_monitors(&state, &props, &project_id, &gid).await?;
     let status = monitors
         .first()
         .map(|m| m.current_monitor_status_id.clone())
@@ -1155,7 +1333,7 @@ async fn monitor_group_timeline(
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     let project_id = assert_tenant_scoped(&props)?;
     assert_authenticated_project_principal(&props, &project_id)?;
-    let monitors = require_monitor_group_monitors(&state, &project_id, &gid).await?;
+    let monitors = require_monitor_group_monitors(&state, &props, &project_id, &gid).await?;
     let mut all_rows = Vec::new();
     for m in monitors {
         let mut rows = state.store.list_monitor_timeline(&m.id).await?;
@@ -1178,7 +1356,7 @@ async fn monitor_group_monitoring_summary(
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     let project_id = assert_tenant_scoped(&props)?;
     assert_authenticated_project_principal(&props, &project_id)?;
-    let monitors = require_monitor_group_monitors(&state, &project_id, &gid).await?;
+    let monitors = require_monitor_group_monitors(&state, &props, &project_id, &gid).await?;
     let off_count = monitors.iter().filter(|m| m.is_monitoring_off).count();
     let on_count = monitors.len().saturating_sub(off_count);
     Ok(Json(json!({
@@ -1201,13 +1379,24 @@ async fn monitor_group_switch_monitoring(
     let project_id = assert_tenant_scoped(&props)?;
     assert_credential_can_write(&props)?;
     assert_authenticated_project_principal(&props, &project_id)?;
-    let monitors = require_monitor_group_monitors(&state, &project_id, &gid).await?;
+    let monitors = require_monitor_group_monitors(&state, &props, &project_id, &gid).await?;
     let now_ms = state.now_ms();
     let mut switched = 0usize;
-    for mut m in monitors {
-        if m.is_monitoring_off == turn_off {
-            continue;
-        }
+    // Node switches them with an update made with the caller's props: the
+    // monitors table is asked of the caller when there is one to switch,
+    // and only the monitors whose labels they reach are switched.
+    let update = DatabaseRequestType::Update;
+    let to_switch: Vec<MonitorRecord> = monitors
+        .into_iter()
+        .filter(|m| m.is_monitoring_off != turn_off)
+        .collect();
+    if !to_switch.is_empty() {
+        check_model_permissions(&MONITOR, &props, update)?;
+    }
+    for mut m in to_switch
+        .into_iter()
+        .filter(|m| may_reach_record(&MONITOR, &props, update, &m.label_ids))
+    {
         // The switch is marked on the timeline with the monitor's latest
         // status carried on, operational or not (Node's
         // `MonitorStatusTimelineService.recordMonitoringSwitch`). A monitor
@@ -1270,8 +1459,13 @@ async fn monitor_group_uptime_summary(
     let gid = parse_uuid(&group_id, "Invalid monitorGroupId.")?;
     let props = authenticate(&state, &headers, HashMap::new(), qp.clone(), None).await?;
     let project_id = assert_tenant_scoped(&props)?;
-    assert_authenticated_project_principal(&props, &project_id)?;
-    let monitors = require_monitor_group_monitors(&state, &project_id, &gid).await?;
+    assert_member_may_read(
+        &props,
+        &project_id,
+        &MONITOR_STATUS_TIMELINE,
+        READ_GROUP_HISTORY_REFUSED_MESSAGE,
+    )?;
+    let monitors = require_monitor_group_monitors(&state, &props, &project_id, &gid).await?;
     let now_ms = state.now_ms();
     let window_end = qp
         .get("endMs")

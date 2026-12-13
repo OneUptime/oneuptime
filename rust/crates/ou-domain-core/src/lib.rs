@@ -20,18 +20,18 @@ pub use state::{
     CustomDomainKind, CustomDomainRecord, CustomFieldCopier, CustomFieldDefinitionEntry,
     CustomFieldOptionCount, CustomFieldRecordEntry, CustomNotificationChannelRecord, DnsChecker,
     DnsVerificationOutcome, DomainRecord, DomainVerifier, FailedAttemptIncrement, GitHubClient,
-    GlobalConfigState, HostLogSessionRecord, HostRecord, InMemoryAiQueryConverter,
-    InMemoryCloudConnectionClient, InMemoryControllerProber, InMemoryCoreStore, InMemoryDnsChecker,
-    InMemoryDomainVerifier, InMemoryGitHubClient, InMemoryProbeNotifier, InMemorySslOrderer,
-    MemberOnboardingState, MonitorGroupRecord, MonitorLockRegistry, MonitorRecord,
-    MonitorStatusTimelineRow, MonitorTemplateChangeRecord, MonitorTemplateRecord,
-    NetworkDeviceRecord, NetworkDiscoveredDeviceRecord, NetworkDiscoveryImportRecord,
-    NetworkSiteRecord, NotificationChannelRecord, OpenStackNoticeRecord, PacketCaptureRecord,
-    ProbeNotifier, ProbeRecord, ProjectInvoice, ProjectNumbering, ProjectRecord,
-    ProjectRetentionConfig, ProjectTelemetryLimits, PushDeviceRecord, ResourceAiAgentRecord,
-    ServerAlertDestination, SslOrderer, StoredFileRecord, TeamMemberRecord, TeamRecord,
-    TelegramChannelRecord, TestableChannelRecord, UserRecord, UserTotpAuthenticator,
-    UserWebAuthnCredential, VerificationChannelKind,
+    GitHubConnectStateRecord, GlobalConfigState, HostLogSessionRecord, HostRecord,
+    InMemoryAiQueryConverter, InMemoryCloudConnectionClient, InMemoryControllerProber,
+    InMemoryCoreStore, InMemoryDnsChecker, InMemoryDomainVerifier, InMemoryGitHubClient,
+    InMemoryProbeNotifier, InMemorySslOrderer, MemberOnboardingState, MonitorGroupRecord,
+    MonitorLockRegistry, MonitorRecord, MonitorStatusTimelineRow, MonitorTemplateChangeRecord,
+    MonitorTemplateRecord, NetworkDeviceRecord, NetworkDiscoveredDeviceRecord,
+    NetworkDiscoveryImportRecord, NetworkSiteRecord, NotificationChannelRecord,
+    OpenStackNoticeRecord, PacketCaptureRecord, ProbeNotifier, ProbeRecord, ProjectInvoice,
+    ProjectNumbering, ProjectRecord, ProjectRetentionConfig, ProjectTelemetryLimits,
+    PushDeviceRecord, ResourceAiAgentRecord, ServerAlertDestination, SslOrderer, StoredFileRecord,
+    TeamMemberRecord, TeamRecord, TelegramChannelRecord, TestableChannelRecord, UserRecord,
+    UserTotpAuthenticator, UserWebAuthnCredential, VerificationChannelKind,
 };
 
 use axum::body::Bytes;
@@ -359,18 +359,19 @@ pub(crate) fn assert_authenticated_user(props: &InteractionProps) -> Result<Stri
 /// `CommonAPI.assertAuthenticatedProjectMember`): someone, and a member of
 /// the project. Being a master admin makes nobody a member - neither a
 /// signed-in master admin of a project they are not in, nor the master API
-/// key, which holds no project's permissions.
+/// key, which holds no project's permissions. A caller that is no person -
+/// a project API key - is told what somebody outside the project is.
 pub(crate) fn assert_authenticated_project_member(
     props: &InteractionProps,
     project_id: &str,
 ) -> Result<String, DomainError> {
-    let uid = assert_authenticated_user(props)?;
-    if props.tenant_access(project_id).is_none() {
-        return Err(DomainError::NotAuthorized(
-            NOT_AUTHORIZED_FOR_PROJECT_MESSAGE.to_string(),
-        ));
-    }
-    Ok(uid)
+    assert_credentials_present(props)?;
+    props
+        .user_id
+        .clone()
+        .filter(|u| props.user_type != UserType::Api && !u.trim().is_empty())
+        .filter(|_| props.tenant_access(project_id).is_some())
+        .ok_or_else(|| DomainError::NotAuthorized(NOT_AUTHORIZED_FOR_PROJECT_MESSAGE.to_string()))
 }
 
 /// Whether the caller is a member of `project_id` (Node's
@@ -382,21 +383,35 @@ pub(crate) fn is_project_member(props: &InteractionProps, project_id: &str) -> b
         .is_some_and(|access| !access.is_sso_sign_in_awaited)
 }
 
-/// Requires an authenticated project principal (human member OR project API key scoped to `project_id`).
+/// Requires a principal of `project_id` (Node's
+/// `CommonAPI.assertAuthenticatedProjectPrincipal`): a member of the
+/// project or one of its API keys. Being a master admin makes nobody a
+/// principal of a project they are not in.
 pub(crate) fn assert_authenticated_project_principal(
     props: &InteractionProps,
     project_id: &str,
 ) -> Result<(), DomainError> {
     assert_credentials_present(props)?;
-    if props.is_root || props.is_master_admin {
-        return Ok(());
-    }
     if props.tenant_access(project_id).is_none() {
         return Err(DomainError::NotAuthorized(
             NOT_AUTHORIZED_FOR_PROJECT_MESSAGE.to_string(),
         ));
     }
     Ok(())
+}
+
+/// Requires a caller who reads `project_id`'s records with their own props,
+/// as a Node route that reads them through its ORM does: a principal of the
+/// project, or a master admin, whose reads the ORM keeps to the project and
+/// asks nothing more of (Node's `BasePermission`).
+pub(crate) fn assert_reads_project_records(
+    props: &InteractionProps,
+    project_id: &str,
+) -> Result<(), DomainError> {
+    if props.is_master_admin {
+        return Ok(());
+    }
+    assert_authenticated_project_principal(props, project_id)
 }
 
 /// Whether the request came with the instance's master API key: a master
@@ -506,6 +521,18 @@ pub(crate) fn assert_permitted_in_project(
         return Ok(());
     }
     Err(DomainError::NotAuthorized(message.to_string()))
+}
+
+/// A check of the person's rights that a route refuses in its own words:
+/// a refusal for want of a permission or of a plan becomes `message`, as
+/// Node's runners refuse (`isRefusalOfThePerson`); anything else stays.
+pub(crate) fn refused_as(result: Result<(), DbError>, message: &str) -> Result<(), DomainError> {
+    match result {
+        Err(DbError::NotAuthorized(_) | DbError::PaymentRequired(_)) => {
+            Err(DomainError::NotAuthorized(message.to_string()))
+        }
+        other => Ok(other?),
+    }
 }
 
 /// Parses and canonicalizes a UUID parameter.

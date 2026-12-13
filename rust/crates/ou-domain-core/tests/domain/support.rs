@@ -49,6 +49,8 @@ pub const API_KEY_ID: &str = "0a000000-0000-4000-8000-0000000000a1";
 pub const READ_ONLY_API_KEY: &str = "0a000000-0000-4000-8000-000000000002";
 /// The instance's master API key, which names no user.
 pub const MASTER_API_KEY: &str = "0a000000-0000-4000-8000-000000000003";
+/// A project API key for `PROJECT` holding only `Viewer`.
+pub const VIEWER_API_KEY: &str = "0a000000-0000-4000-8000-000000000004";
 /// An MCP delegation token for `OWNER` in `PROJECT` whose grant cannot write.
 pub const MCP_READ_ONLY_TOKEN: &str = "mcp-read-only-token";
 
@@ -128,6 +130,17 @@ impl Fixture {
                 is_sso_sign_in_awaited: false,
             },
             true,
+        );
+        resolver.add_project_api_key(
+            Uuid::parse_str(VIEWER_API_KEY)?,
+            PROJECT,
+            "0a000000-0000-4000-8000-0000000000a4",
+            "Dashboards",
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("Viewer")],
+                is_sso_sign_in_awaited: false,
+            },
+            false,
         );
         // Node lets the master API key act as the instance's master admin, and refuses it while
         // there is none (`ProjectMiddleware.getMasterAdminUser`).
@@ -237,6 +250,16 @@ impl Fixture {
     }
 
     /// Moves the clock on by `ms`.
+    /// Gives `MEMBER` exactly `permissions` in `PROJECT`.
+    pub fn make_member(&self, permissions: &[&str]) {
+        grant(&self.resolver, MEMBER, PROJECT, permissions);
+    }
+
+    /// Gives `MEMBER` exactly these permission rows in `PROJECT`.
+    pub fn make_member_rows(&self, rows: Vec<UserPermission>) {
+        grant_rows(&self.resolver, MEMBER, PROJECT, rows);
+    }
+
     pub fn advance_ms(&self, ms: u64) {
         self.clock.advance_ms(ms);
     }
@@ -404,6 +427,11 @@ impl<'a> Call<'a> {
     /// With `PROJECT`'s owner-level API key.
     pub fn with_api_key(self) -> Self {
         self.header("apikey", API_KEY)
+    }
+
+    /// With `PROJECT`'s API key that holds only `Viewer`.
+    pub fn with_viewer_api_key(self) -> Self {
+        self.header("apikey", VIEWER_API_KEY)
     }
 
     /// With `PROJECT`'s read-only API key.

@@ -4,6 +4,7 @@
 
 use crate::support::*;
 use axum::http::StatusCode;
+use ou_db_pg::UserPermission;
 use ou_domain_core::network_inventory::{
     OPENSTACK_CLOUD_ACTIONS, OPENSTACK_NOTICE_CLOUD_ACTIONS, OPENSTACK_RESOURCE_ACTIONS,
 };
@@ -140,6 +141,7 @@ fn monitor(id: &str, project: &str, name: &str, device: Option<&str>) -> Monitor
         network_device_id: device.map(ToString::to_string),
         probe_ids: Vec::new(),
         suggested_cloud_resources: Vec::new(),
+        label_ids: Vec::new(),
     }
 }
 
@@ -192,6 +194,7 @@ fn import(id: &str, project: &str, status: &str) -> NetworkDiscoveryImportRecord
         id: id.to_string(),
         project_id: project.to_string(),
         scan_id: Some(SCAN.to_string()),
+        is_of_devices: false,
         status: status.to_string(),
         imported_count: 3,
         retry_count: 0,
@@ -359,6 +362,29 @@ impl Route {
             fx.post(&self.uri).json(self.body.clone())
         }
     }
+}
+
+/// Whether a route acts as the person who asks, as Node's discovery
+/// imports, naming and cloud connection routes do: a project API key is
+/// refused like somebody outside the project.
+fn is_for_persons(uri: &str) -> bool {
+    [
+        "/api/network-device-discovery-import/",
+        "/api/network-device-naming/",
+        "/api/cloud-connection/",
+    ]
+    .iter()
+    .any(|prefix| uri.starts_with(prefix))
+}
+
+/// Whether a route takes a Project Owner or Admin (the cloud connection's
+/// edit permissions), which a plain member is not: every cloud connection
+/// route but those that read a cloud resource.
+fn is_for_admins(uri: &str) -> bool {
+    uri.starts_with("/api/cloud-connection/")
+        && !uri.ends_with("/activity")
+        && !uri.ends_with("/published")
+        && !uri.ends_with("/unreported")
 }
 
 /// Every route of the module, each with a body that it answers for
@@ -777,8 +803,14 @@ async fn a_route_that_changes_anything_refuses_a_read_only_credential() -> TestR
     let fx = Fixture::new()?;
     seed_everything(&fx).await?;
     for route in every_route().into_iter().filter(|route| route.writes) {
+        // A route that acts as a person refuses a key before it asks more.
+        let key_refusal = if is_for_persons(&route.uri) {
+            NO_ACCESS
+        } else {
+            READ_ONLY
+        };
         for (call, refusal) in [
-            (route.call(&fx).with_read_only_api_key(), READ_ONLY),
+            (route.call(&fx).with_read_only_api_key(), key_refusal),
             (route.call(&fx).through_read_only_mcp(), READ_ONLY_MCP),
         ] {
             let reply = call.send().await?;
@@ -793,18 +825,24 @@ async fn a_route_that_changes_anything_refuses_a_read_only_credential() -> TestR
     Ok(())
 }
 
-/// A read is open to any principal of the project: a member with no
-/// particular permission, a read-only key or a read-only MCP client.
+/// A read is open to any principal of the project its model lets read: a
+/// plain member (a Project Owner where only owners and admins may), a
+/// read-only key where a key may call it at all, or a read-only MCP client.
 #[tokio::test]
 async fn a_route_that_only_reads_answers_any_principal_of_the_project() -> TestResult {
     let fx = Fixture::new()?;
     seed_everything(&fx).await?;
     for route in every_route().into_iter().filter(|route| !route.writes) {
-        for call in [
-            route.call(&fx).by_member(),
-            route.call(&fx).with_read_only_api_key(),
-            route.call(&fx).through_read_only_mcp(),
-        ] {
+        let mut calls = vec![route.call(&fx).through_read_only_mcp()];
+        calls.push(if is_for_admins(&route.uri) {
+            route.call(&fx).by_owner()
+        } else {
+            route.call(&fx).by_member()
+        });
+        if !is_for_persons(&route.uri) {
+            calls.push(route.call(&fx).with_read_only_api_key());
+        }
+        for call in calls {
             let reply = call.send().await?;
             assert_eq!(
                 reply.status,
@@ -1452,7 +1490,7 @@ async fn an_import_starts_running_from_each_source() -> TestResult {
     ] {
         let reply = fx
             .post(&format!("/api/network-device-discovery-import/{route}"))
-            .with_api_key()
+            .by_owner()
             .json(body)
             .send()
             .await?;
@@ -2934,7 +2972,7 @@ async fn the_cloud_views_answer_with_nothing_in_them_yet() -> TestResult {
     );
     let role = fx
         .get("/api/cloud-connection/aws-role-setup")
-        .by_member()
+        .by_owner()
         .send()
         .await?;
     role.assert_ok();
@@ -2956,7 +2994,7 @@ async fn a_cloud_connection_test_answers_what_the_client_reads() -> TestResult {
     for (body, provider) in [(json!({}), "aws"), (json!({ "provider": "gcp" }), "gcp")] {
         let reply = fx
             .post("/api/cloud-connection/test")
-            .by_member()
+            .by_owner()
             .json(body)
             .send()
             .await?;
@@ -3385,5 +3423,327 @@ async fn organization_agent_keys_are_handed_out_fresh() -> TestResult {
         .get_resource_ai_agent(PROJECT, "awsaccount", AWS_ACCOUNT)
         .await?
         .is_none());
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Each model's permissions (Node's ORM permission layer, #13886)
+// ---------------------------------------------------------------------------
+
+// Node's words, from running its permission checks for the same callers.
+const UPDATE_SCANS_REFUSED: &str = "You do not have permission to update network device discovery scans. Ask a Project Owner or Project Admin to give you one of these permissions: Project Owner, Project Admin, Project Member, Settings Admin, Settings Member, Edit Network Device Discovery Scan, Network Admin, Network Member.";
+const READ_CLOUD_RESOURCES_REFUSED: &str = "You do not have permission to read cloud resources. Ask a Project Owner or Project Admin to give you one of these permissions: Project Owner, Project Admin, Project Member, Viewer, Settings Admin, Settings Member, Settings Viewer, Read Cloud Resource, Cloud Admin, Cloud Member, Cloud Viewer, App Platform Admin, App Platform Member, App Platform Viewer.";
+const SEE_IMPORTS_REFUSED: &str =
+    "You may not see this project's discovery scans, so you cannot see their imports.";
+const CREATE_DEVICES_REFUSED: &str = "You may not create network devices in this project, so you cannot import them. Ask a Project Owner or Project Admin.";
+const READ_DEVICES_REFUSED: &str =
+    "You may not read this project's network devices, so you cannot give them monitors.";
+const CREATE_MONITORS_REFUSED: &str = "You may not create monitors in this project, so the import cannot give each device a monitor. Import them without monitors, or ask a Project Owner or Project Admin.";
+const SEE_DISCOVERED_REFUSED: &str = "You may not see this project's discovered devices.";
+const OPERATE_CLOUD_REFUSED: &str =
+    "Project Owners and Project Admins can connect, test and read cloud accounts.";
+const CHANGE_CLOUD_READS_REFUSED: &str =
+    "Project Owners and Project Admins can change what a cloud connection reads.";
+const APPLY_NAMING_REFUSED: &str = "You do not have permission to apply the naming rules. Missing permission: Edit Network Device Naming Rule, for all resources in the project.";
+const RENAME_DEVICES_REFUSED: &str = "You do not have permission to rename every network device in this project, which applying the naming rules does. Missing permission: Edit Network Device, for all resources in the project.";
+
+/// The routes that act as the person who asks refuse any project API key,
+/// a Viewer's as well as an owner's, as somebody outside the project.
+#[tokio::test]
+async fn a_route_that_acts_as_a_person_refuses_every_project_key() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_everything(&fx).await?;
+    for route in every_route()
+        .into_iter()
+        .filter(|route| is_for_persons(&route.uri))
+    {
+        for call in [
+            route.call(&fx).with_api_key(),
+            route.call(&fx).with_viewer_api_key(),
+        ] {
+            let reply = call.send().await?;
+            assert_refused(
+                &reply,
+                &route.uri,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                NO_ACCESS,
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A Viewer, and a key that holds no more, may not run a discovery scan,
+/// which edits it.
+#[tokio::test]
+async fn running_a_discovery_scan_takes_its_edit_permission() -> TestResult {
+    let fx = Fixture::new()?;
+    fx.make_member(&["Viewer"]);
+    let uri = format!("/api/network-device-discovery-scan/{SCAN}/run");
+    for call in [
+        fx.post(&uri).by_member(),
+        fx.post(&uri).with_viewer_api_key(),
+    ] {
+        call.send()
+            .await?
+            .assert_error(StatusCode::UNPROCESSABLE_ENTITY, UPDATE_SCANS_REFUSED);
+    }
+    fx.post(&uri).with_api_key().send().await?.assert_ok();
+    Ok(())
+}
+
+/// An import asks what Node's runner asks of the person, by where its
+/// hosts come from, and refuses in its words.
+#[tokio::test]
+async fn an_import_asks_the_person_what_its_source_needs() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_everything(&fx).await?;
+    let start = |route: &str| format!("/api/network-device-discovery-import/{route}");
+    let refusals = [
+        ("start", json!({ "scanId": SCAN }), CREATE_DEVICES_REFUSED),
+        (
+            "start-from-discovered-devices",
+            json!({}),
+            CREATE_DEVICES_REFUSED,
+        ),
+        ("start-from-devices", json!({}), CREATE_MONITORS_REFUSED),
+    ];
+    fx.make_member(&["Viewer"]);
+    for (route, body, refusal) in &refusals {
+        fx.post(&start(route))
+            .by_member()
+            .json(body.clone())
+            .send()
+            .await?
+            .assert_error(StatusCode::UNPROCESSABLE_ENTITY, refusal);
+    }
+    for uri in [
+        format!("/api/network-device-discovery-import/import/{IMPORT_RUNNING}/stop"),
+        format!("/api/network-device-discovery-import/import/{IMPORT_DONE}/retry"),
+    ] {
+        fx.post(&uri)
+            .by_member()
+            .send()
+            .await?
+            .assert_error(StatusCode::UNPROCESSABLE_ENTITY, CREATE_DEVICES_REFUSED);
+    }
+
+    // Devices may be created, but monitors are asked for too.
+    fx.make_member(&[
+        "NetworkMember",
+        "ReadNetworkDeviceDiscoveryScan",
+        "ReadNetworkEndpoint",
+    ]);
+    let with_monitors = json!({ "scanId": SCAN, "settings": { "alerting": "MonitorTemplate" } });
+    fx.post(&start("start"))
+        .by_member()
+        .json(with_monitors)
+        .send()
+        .await?
+        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, CREATE_MONITORS_REFUSED);
+    fx.post(&start("start"))
+        .by_member()
+        .json(json!({ "scanId": SCAN }))
+        .send()
+        .await?
+        .assert_ok();
+
+    // Nothing of the scans, the discovered devices or the devices to read.
+    fx.make_member(&["ReadProjectIncident"]);
+    for (route, refusal) in [
+        ("start", SEE_IMPORTS_REFUSED),
+        ("start-from-discovered-devices", SEE_DISCOVERED_REFUSED),
+        ("start-from-devices", READ_DEVICES_REFUSED),
+    ] {
+        fx.post(&start(route))
+            .by_member()
+            .json(json!({}))
+            .send()
+            .await?
+            .assert_error(StatusCode::UNPROCESSABLE_ENTITY, refusal);
+    }
+    for uri in [
+        format!("/api/network-device-discovery-import/import/{IMPORT_DONE}"),
+        format!("/api/network-device-discovery-import/scan/{SCAN}/latest"),
+        "/api/network-device-discovery-import/active".to_string(),
+    ] {
+        fx.get(&uri)
+            .by_member()
+            .send()
+            .await?
+            .assert_error(StatusCode::UNPROCESSABLE_ENTITY, SEE_IMPORTS_REFUSED);
+    }
+    Ok(())
+}
+
+/// An import of no scan is seen by who may read where its hosts came from:
+/// the network devices, or the discovered devices; the active list keeps
+/// to the imports the person may see.
+#[tokio::test]
+async fn an_import_of_no_scan_is_seen_by_who_may_read_its_hosts() -> TestResult {
+    const OF_DEVICES: &str = "5e000000-0000-4000-8000-000000000004";
+    const OF_DISCOVERED: &str = "5e000000-0000-4000-8000-000000000005";
+    let fx = Fixture::new()?;
+    for (id, is_of_devices) in [(OF_DEVICES, true), (OF_DISCOVERED, false)] {
+        fx.store
+            .upsert_discovery_import(NetworkDiscoveryImportRecord {
+                scan_id: None,
+                is_of_devices,
+                ..import(id, PROJECT, "Running")
+            })
+            .await?;
+    }
+    seed_imports(&fx).await?;
+    let get = |id: &str| format!("/api/network-device-discovery-import/import/{id}");
+    fx.make_member(&["ReadNetworkDevice"]);
+    fx.get(&get(OF_DEVICES))
+        .by_member()
+        .send()
+        .await?
+        .assert_ok();
+    fx.get(&get(OF_DISCOVERED))
+        .by_member()
+        .send()
+        .await?
+        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, SEE_DISCOVERED_REFUSED);
+    let reply = fx
+        .get("/api/network-device-discovery-import/active")
+        .by_member()
+        .send()
+        .await?;
+    assert_eq!(by("id", &reply.json["active"]).len(), 1);
+    assert_eq!(reply.json["active"][0]["id"], OF_DEVICES);
+    fx.post(&format!("{}/retry", get(OF_DEVICES)))
+        .by_member()
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            "This import is still running. Its failed hosts can be tried again once it finishes.",
+        );
+
+    fx.make_member(&["ReadNetworkEndpoint"]);
+    fx.get(&get(OF_DEVICES))
+        .by_member()
+        .send()
+        .await?
+        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, READ_DEVICES_REFUSED);
+    fx.get(&get(OF_DISCOVERED))
+        .by_member()
+        .send()
+        .await?
+        .assert_ok();
+    let reply = fx
+        .get("/api/network-device-discovery-import/active")
+        .by_member()
+        .send()
+        .await?;
+    assert_eq!(reply.json["active"][0]["id"], OF_DISCOVERED);
+
+    // A finished import of the devices is retried by who may read them.
+    fx.store
+        .upsert_discovery_import(NetworkDiscoveryImportRecord {
+            scan_id: None,
+            is_of_devices: true,
+            ..import(OF_DEVICES, PROJECT, "Completed")
+        })
+        .await?;
+    fx.post(&format!("{}/retry", get(OF_DEVICES)))
+        .by_member()
+        .send()
+        .await?
+        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, READ_DEVICES_REFUSED);
+    fx.make_member(&["ReadNetworkDevice"]);
+    fx.post(&format!("{}/retry", get(OF_DEVICES)))
+        .by_member()
+        .send()
+        .await?
+        .assert_ok();
+    Ok(())
+}
+
+/// Planning and applying the naming rules takes editing the rules and
+/// every network device across the project; a preview takes reading what
+/// it previews.
+#[tokio::test]
+async fn the_naming_rules_ask_what_node_asks() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_everything(&fx).await?;
+    let naming = |route: &str| format!("/api/network-device-naming/{route}");
+    fx.make_member(&["Viewer"]);
+    for route in ["plan", "apply"] {
+        fx.post(&naming(route))
+            .by_member()
+            .send()
+            .await?
+            .assert_error(StatusCode::UNPROCESSABLE_ENTITY, APPLY_NAMING_REFUSED);
+    }
+    fx.make_member(&["EditNetworkDeviceNamingRule"]);
+    fx.post(&naming("plan"))
+        .by_member()
+        .send()
+        .await?
+        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, RENAME_DEVICES_REFUSED);
+    fx.make_member_rows(vec![
+        UserPermission::allow("EditNetworkDeviceNamingRule"),
+        UserPermission::allow("EditNetworkDevice").with_labels([SCOPE]),
+    ]);
+    fx.post(&naming("plan"))
+        .by_member()
+        .send()
+        .await?
+        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, RENAME_DEVICES_REFUSED);
+    fx.make_member(&["ReadProjectIncident"]);
+    for (route, refusal) in [
+        ("preview-scan", SEE_IMPORTS_REFUSED),
+        ("preview-discovered-devices", SEE_DISCOVERED_REFUSED),
+    ] {
+        fx.post(&naming(route))
+            .by_member()
+            .send()
+            .await?
+            .assert_error(StatusCode::UNPROCESSABLE_ENTITY, refusal);
+    }
+    Ok(())
+}
+
+/// The cloud connection routes are a Project Owner's or Admin's, but for
+/// those that read a cloud resource, which take its read permission.
+#[tokio::test]
+async fn the_cloud_routes_take_a_project_owner_or_admin() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_everything(&fx).await?;
+    for route in every_route()
+        .into_iter()
+        .filter(|route| is_for_admins(&route.uri))
+    {
+        let reply = route.call(&fx).by_member().send().await?;
+        let refusal =
+            if route.uri.contains("/resource-metrics/") && !route.uri.ends_with("/collection") {
+                CHANGE_CLOUD_READS_REFUSED
+            } else {
+                OPERATE_CLOUD_REFUSED
+            };
+        assert_refused(
+            &reply,
+            &route.uri,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            refusal,
+        );
+    }
+    fx.make_member(&["ReadProjectIncident"]);
+    for route in every_route().into_iter().filter(|route| {
+        is_for_persons(&route.uri)
+            && route.uri.starts_with("/api/cloud-connection/")
+            && !is_for_admins(&route.uri)
+    }) {
+        let reply = route.call(&fx).by_member().send().await?;
+        assert_refused(
+            &reply,
+            &route.uri,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            READ_CLOUD_RESOURCES_REFUSED,
+        );
+    }
     Ok(())
 }

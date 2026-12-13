@@ -4,6 +4,7 @@
 use crate::reauthentication::{InMemoryReauthenticationStore, ReauthenticationStore};
 use crate::DomainError;
 use async_trait::async_trait;
+use ou_auth::account_mail::{AccountMailer, UndeliveredAccountMailer};
 use ou_auth::passkeys::{ChallengeStore, InMemoryChallengeStore};
 use ou_auth::HttpProtocol;
 use ou_base_api::AuthResolver;
@@ -973,6 +974,10 @@ pub struct MonitorRecord {
     pub probe_ids: Vec<String>,
     /// Suggested cloud resource IDs.
     pub suggested_cloud_resources: Vec<String>,
+    /// The labels it carries (its `labels`), which grants and blocks
+    /// limited to labels weigh.
+    #[serde(default)]
+    pub label_ids: Vec<String>,
 }
 
 /// Single status transition row for `MonitorStatusTimelineEngine`.
@@ -1013,6 +1018,10 @@ pub struct MonitorTemplateRecord {
     pub linked_monitor_ids: Vec<String>,
     /// Last synced epoch ms.
     pub last_synced_at_ms: Option<i64>,
+    /// The labels it carries (its `labels`), which grants and blocks
+    /// limited to labels weigh.
+    #[serde(default)]
+    pub label_ids: Vec<String>,
 }
 
 /// Monitor template rollout change job.
@@ -1045,6 +1054,10 @@ pub struct MonitorGroupRecord {
     pub name: String,
     /// Member monitor UUIDs.
     pub monitor_ids: Vec<String>,
+    /// The labels it carries (its `labels`), which grants and blocks
+    /// limited to labels weigh.
+    #[serde(default)]
+    pub label_ids: Vec<String>,
 }
 
 /// Probe entity.
@@ -1189,6 +1202,13 @@ pub struct NetworkDiscoveryImportRecord {
     pub project_id: String,
     /// Optional scan UUID.
     pub scan_id: Option<String>,
+    /// Whether it gives monitors to network devices the project has already
+    /// (Node reads this from its results naming an existing device): such
+    /// an import is shown to whoever may read the devices, one of no scan
+    /// to whoever may read the discovered devices. Not part of what the
+    /// routes answer.
+    #[serde(default, skip_serializing)]
+    pub is_of_devices: bool,
     /// Status (`Running`, `Completed`, `Stopped`).
     pub status: String,
     /// Imported device count.
@@ -1545,16 +1565,28 @@ impl ProbeNotifier for InMemoryProbeNotifier {
 /// Pluggable GitHub App OAuth & installation client.
 #[async_trait]
 pub trait GitHubClient: Send + Sync + std::fmt::Debug {
-    /// Exchanges an OAuth callback `code` for installation metadata.
-    async fn exchange_oauth_code(&self, code: &str, state: &str) -> Result<Value, DomainError>;
-    /// Builds the GitHub App installation URL.
+    /// Exchanges an OAuth callback `code` for the installation it connects
+    /// to `project_id`.
+    async fn exchange_oauth_code(&self, code: &str, project_id: &str)
+        -> Result<Value, DomainError>;
+    /// Builds the GitHub App installation URL, which brings `state` back.
     async fn build_install_url(
         &self,
-        project_id: &str,
+        state: &str,
         connect_existing: bool,
     ) -> Result<String, DomainError>;
     /// Lists GitHub installations available to `user_id`.
     async fn list_installation_choices(&self, user_id: &str) -> Result<Vec<Value>, DomainError>;
+}
+
+/// A GitHub connection someone started (Node's `WorkspaceOAuthStateRecord`
+/// for the GitHub flows): the project and the person, which the callback
+/// reads back from here, never from the redirect, until it expires.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitHubConnectStateRecord {
+    pub project_id: String,
+    pub user_id: String,
+    pub expires_at_ms: i64,
 }
 
 /// Reference in-memory `GitHubClient`.
@@ -1563,18 +1595,22 @@ pub struct InMemoryGitHubClient;
 
 #[async_trait]
 impl GitHubClient for InMemoryGitHubClient {
-    async fn exchange_oauth_code(&self, code: &str, state: &str) -> Result<Value, DomainError> {
+    async fn exchange_oauth_code(
+        &self,
+        code: &str,
+        project_id: &str,
+    ) -> Result<Value, DomainError> {
         Ok(json!({
             "connected": true,
             "code": code,
-            "state": state,
+            "projectId": project_id,
             "installationId": "10042",
         }))
     }
 
     async fn build_install_url(
         &self,
-        project_id: &str,
+        state: &str,
         connect_existing: bool,
     ) -> Result<String, DomainError> {
         let mode = if connect_existing {
@@ -1583,7 +1619,7 @@ impl GitHubClient for InMemoryGitHubClient {
             "install"
         };
         Ok(format!(
-            "https://github.com/apps/oneuptime/installations/new?state={project_id}:{mode}"
+            "https://github.com/apps/oneuptime/installations/new?state={state}&mode={mode}"
         ))
     }
 
@@ -1943,6 +1979,18 @@ pub trait CoreStore: Send + Sync + std::fmt::Debug {
         event_name: &str,
         payload: Value,
     ) -> Result<(), DomainError>;
+    /// Keeps a started GitHub connection under the hash of its state.
+    async fn save_github_connect_state(
+        &self,
+        state_hash: &str,
+        record: GitHubConnectStateRecord,
+    ) -> Result<(), DomainError>;
+    /// Takes the GitHub connection kept under `state_hash`: once, as Node's
+    /// state is spent once.
+    async fn take_github_connect_state(
+        &self,
+        state_hash: &str,
+    ) -> Result<Option<GitHubConnectStateRecord>, DomainError>;
 
     // --- Wave 2: Monitors, Probes, Packet Captures, Audit ---
     /// Fetches a monitor by ID.
@@ -2154,6 +2202,7 @@ struct InMemoryData {
     domains: HashMap<String, DomainRecord>,
     acme_challenges: HashMap<String, AcmeChallengeRecord>,
     github_webhooks: Vec<(String, Value)>,
+    github_connect_states: HashMap<String, GitHubConnectStateRecord>,
     monitors: HashMap<String, MonitorRecord>,
     monitor_timelines: HashMap<String, Vec<MonitorStatusTimelineRow>>,
     monitor_templates: HashMap<String, MonitorTemplateRecord>,
@@ -3016,6 +3065,25 @@ impl CoreStore for InMemoryCoreStore {
         Ok(())
     }
 
+    async fn save_github_connect_state(
+        &self,
+        state_hash: &str,
+        record: GitHubConnectStateRecord,
+    ) -> Result<(), DomainError> {
+        self.inner
+            .write()
+            .github_connect_states
+            .insert(state_hash.to_string(), record);
+        Ok(())
+    }
+
+    async fn take_github_connect_state(
+        &self,
+        state_hash: &str,
+    ) -> Result<Option<GitHubConnectStateRecord>, DomainError> {
+        Ok(self.inner.write().github_connect_states.remove(state_hash))
+    }
+
     async fn get_monitor(&self, id: &str) -> Result<Option<MonitorRecord>, DomainError> {
         Ok(self
             .inner
@@ -3537,6 +3605,9 @@ pub struct CoreDomainState {
     pub probe_notifier: Arc<dyn ProbeNotifier>,
     /// GitHub App OAuth & installation client.
     pub github_client: Arc<dyn GitHubClient>,
+    /// How the emails about an account - a password link - reach its
+    /// mailbox. Nothing is delivered until a deployment wires its delivery.
+    pub account_mailer: Arc<dyn AccountMailer>,
     /// Network controller prober.
     pub controller_prober: Arc<dyn ControllerProber>,
     /// Cloud connection & Resource AI Agent client.
@@ -3589,6 +3660,7 @@ impl CoreDomainState {
             ai_converter: Arc::new(InMemoryAiQueryConverter),
             probe_notifier: Arc::new(InMemoryProbeNotifier::default()),
             github_client: Arc::new(InMemoryGitHubClient),
+            account_mailer: Arc::new(UndeliveredAccountMailer),
             controller_prober: Arc::new(InMemoryControllerProber),
             cloud_client: Arc::new(InMemoryCloudConnectionClient),
             monitor_locks: Arc::new(MonitorLockRegistry::default()),
