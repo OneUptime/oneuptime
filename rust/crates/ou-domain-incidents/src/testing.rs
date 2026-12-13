@@ -218,7 +218,9 @@ pub fn bundle(
                 )
             }
         };
-    let dispatcher = Arc::new(RecordingNotificationDispatcher::default());
+    let dispatcher = Arc::new(RecordingNotificationDispatcher::paging_through(
+        oncall.clone(),
+    ));
     let transcripts = Arc::new(ReferenceTranscriptProvider::default());
     let clock = Arc::new(ManualClock::new(Utc::now()));
     let state = IncidentsDomainState::new(

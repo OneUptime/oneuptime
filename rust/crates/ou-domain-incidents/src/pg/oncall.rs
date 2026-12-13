@@ -405,6 +405,7 @@ impl PgOnCallStore {
                    'userId', u."userId", 'executionLogId', u."onCallDutyPolicyExecutionLogId",
                    'escalationRuleId', u."onCallDutyPolicyEscalationRuleId",
                    'triggeredBy', {triggered}, 'status', u."status",
+                   'statusMessage', u."statusMessage",
                    'mergedIntoUserOnCallLogId', u."mergedIntoUserOnCallLogId",
                    'acknowledgedAt', u."acknowledgedAt", 'createdAt', u."createdAt",
                    'updatedAt', u."updatedAt")
@@ -1098,6 +1099,7 @@ struct UserLogRow {
     escalation_rule_id: Option<String>,
     triggered_by: (String, String),
     status: String,
+    status_message: Option<String>,
     merged_into_user_on_call_log_id: Option<String>,
     acknowledged_at: Option<DateTime<Utc>>,
     created_at: DateTime<Utc>,
@@ -1122,6 +1124,7 @@ impl UserLogRow {
             escalation_rule_id: self.escalation_rule_id,
             status,
             merged_into_user_on_call_log_id: self.merged_into_user_on_call_log_id,
+            status_message: self.status_message,
             seen_at: self.acknowledged_at.filter(|_| !acknowledged),
             acknowledged_at: self.acknowledged_at.filter(|_| acknowledged),
             created_at: self.created_at,
@@ -2198,6 +2201,26 @@ impl OnCallStore for PgOnCallStore {
         Ok(())
     }
 
+    async fn set_execution_log_timeline_status(
+        &self,
+        id: &str,
+        status: &str,
+        status_message: &str,
+    ) -> Result<(), DomainError> {
+        sqlx::query(
+            r#"UPDATE "OnCallDutyPolicyExecutionLogTimeline" SET "status" = $2, "statusMessage" = $3,
+                   "version" = "version" + 1, "updatedAt" = now()
+               WHERE "_id" = $1"#,
+        )
+        .bind(id_to_write(id)?)
+        .bind(fit(status, 100))
+        .bind(fit(status_message, 500))
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
     async fn list_execution_log_timelines(
         &self,
         execution_log_id: &str,
@@ -2260,7 +2283,7 @@ impl OnCallStore for PgOnCallStore {
                    "createdByActorType", "createdAt", "updatedAt")
                SELECT $1, $2, $3, e."onCallDutyPolicyId", e."_id",
                    (SELECT r."_id" FROM "OnCallDutyPolicyEscalationRule" r WHERE r."_id" = $5), t."_id",
-                   $6, $6, e."userNotificationEventType", e."triggeredByIncidentId", e."triggeredByAlertId",
+                   $6, $11, e."userNotificationEventType", e."triggeredByIncidentId", e."triggeredByAlertId",
                    e."triggeredByIncidentEpisodeId", e."triggeredByAlertEpisodeId", $7, $8,
                    CASE WHEN $8::timestamptz IS NOT NULL THEN $3 END, 1, '{SYSTEM_ACTOR}', $9, $10
                FROM "OnCallDutyPolicyExecutionLog" e
@@ -2287,6 +2310,7 @@ impl OnCallStore for PgOnCallStore {
         .bind(log.acknowledged_at.or(log.seen_at))
         .bind(log.created_at)
         .bind(log.updated_at)
+        .bind(fit(log.status_message.as_deref().unwrap_or(&status), 500))
         .execute(&self.pool)
         .await
         .map_err(failed)?;

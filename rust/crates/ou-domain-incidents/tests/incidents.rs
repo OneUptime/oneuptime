@@ -17,7 +17,9 @@ use ou_domain_incidents::state::{
     ProjectRecord, ProviderTranscriptResult, PublicNoteApprovalPolicy,
     PublicNoteApprovalPolicyStep, PublicNoteApprovalRequestRecord, PublicNoteApprovalStatus,
     ReferenceTranscriptProvider, RootCauseSuggestionStatus, StateDefinition,
-    StateTimelineRecordKind, StatusPageSummary, WhoWasToldEntry,
+    StateTimelineRecordKind, StatusPageSummary, UnconfiguredAiDraftProvider,
+    UnconfiguredTranscriptProvider, UndeliveredNotificationDispatcher, WhoWasToldEntry,
+    CODE_TASK_NO_LLM_PROVIDER_MESSAGE, NO_LLM_PROVIDER_MESSAGE,
 };
 use ou_wire::{HEADER_API_KEY, HEADER_MULTI_TENANT};
 use serde_json::{json, Value};
@@ -436,6 +438,25 @@ impl World {
         })
     }
 
+    /// [`World::new`] on a server with no LLM provider, no meeting provider to ask and no
+    /// way to page yet: the stand-ins a production server runs until they come.
+    async fn without_providers() -> Result<Self, Box<dyn Error>> {
+        let mut w = Self::new().await?;
+        let state = IncidentsDomainState::new(
+            Arc::clone(&w.state.auth_resolver),
+            Arc::clone(&w.store),
+            Arc::clone(&w.oncall),
+            Arc::new(UnconfiguredAiDraftProvider),
+            Arc::new(UnconfiguredTranscriptProvider),
+            Arc::new(UndeliveredNotificationDispatcher),
+            "test-encryption-secret",
+            Arc::clone(&w.state.clock),
+        );
+        w.app = ou_domain_incidents::build_router(Arc::clone(&state));
+        w.state = state;
+        Ok(w)
+    }
+
     /// Writes a status page, and the subscribers it counts as Node keeps them.
     async fn put_status_page(&self, page: StatusPageSummary) -> TestResult {
         self.store.upsert_status_page(page.clone()).await?;
@@ -653,6 +674,109 @@ async fn ai_drafts_refuse_a_project_without_ai_with_bad_data() -> TestResult {
         )
         .await?;
     assert_refused(&answer, StatusCode::BAD_REQUEST, "Project not found.");
+    Ok(())
+}
+
+/// A server with no LLM provider to ask (#14087 brings them) refuses each draft, as Node
+/// refuses them for a project with none (`AIService.executeWithLogging`): a 400 that says
+/// where to add one. Nothing is made up.
+async fn with_no_llm_provider_ai_drafts_are_refused_as_node_refuses_them() -> TestResult {
+    let w = World::without_providers().await?;
+    w.store.upsert_incident(incident(INC_1)).await?;
+    w.store
+        .upsert_episode(episode(EP_1, EpisodeKind::Incident))
+        .await?;
+    w.store.upsert_alert(alert(ALERT_1)).await?;
+    let owner = w.owner()?;
+    for uri in [
+        format!("/incident/generate-postmortem-from-ai/{INC_1}"),
+        format!("/incident/generate-note-from-ai/{INC_1}"),
+        format!("/incident-episode/generate-postmortem-from-ai/{EP_1}"),
+        format!("/alert/generate-note-from-ai/{ALERT_1}"),
+    ] {
+        let answer = w.post(&uri, &owner, json!({})).await?;
+        assert_refused(&answer, StatusCode::BAD_REQUEST, NO_LLM_PROVIDER_MESSAGE);
+    }
+
+    // A code task is not started: none is said to be (`CodeFixReadiness`).
+    w.store
+        .upsert_action_item(action_item(ACTION_1, INC_1, "Add alerts"))
+        .await?;
+    let editor = w.sign_in(
+        MEMBER,
+        &["IncidentViewer", "EditIncidentPostmortemActionItem"],
+    )?;
+    let answer = w
+        .post(
+            "/incident-postmortem-action-item/start-code-task",
+            &editor,
+            json!({ "kind": "PullRequest", "actionItemId": ACTION_1, "repositoryId": REPO_1 }),
+        )
+        .await?;
+    assert_refused(
+        &answer,
+        StatusCode::BAD_REQUEST,
+        CODE_TASK_NO_LLM_PROVIDER_MESSAGE,
+    );
+    Ok(())
+}
+
+/// With no LLM provider, a call's transcript is the call's still: its summary failed, as
+/// `IncidentCallSummary` marks a summary it could not write, with nothing made up; and with
+/// no meeting provider to ask, a transcript is not read from one - the person adds it.
+async fn with_no_providers_a_call_keeps_its_transcript_and_its_summary_failed() -> TestResult {
+    let w = World::without_providers().await?;
+    w.store.upsert_incident(incident(INC_1)).await?;
+    w.store
+        .upsert_video_call(suggesting_call(CALL_1, INC_1))
+        .await?;
+    let caller = w.sign_in(
+        MEMBER,
+        &["CreateIncidentVideoCall", "ReadIncidentVideoCall"],
+    )?;
+
+    let (status, body) = w
+        .post(
+            &format!("/incident-video-call/{CALL_1}/transcript"),
+            &caller,
+            json!({ "text": "Alice: it is the pool." }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["callSummaryStatus"], "Failed");
+    let call = w.store.get_video_call(CALL_1).await?.ok_or("no call")?;
+    assert_eq!(call.transcript.as_deref(), Some("Alice: it is the pool."));
+    assert_eq!(call.call_summary_status, CallSummaryStatus::Failed);
+    assert_eq!(call.call_summary_text, None);
+    assert_eq!(call.suggested_root_cause, None);
+    assert_eq!(call.root_cause_suggestion_status, None);
+
+    let (status, body) = w
+        .post(
+            &format!("/incident-video-call/{CALL_1}/call-summary"),
+            &caller,
+            json!({}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({ "callSummaryStatus": "Failed" }));
+
+    let (status, body) = w
+        .post(
+            &format!("/incident-video-call/{CALL_1}/transcript/from-provider"),
+            &caller,
+            json!({}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body,
+        json!({
+            "added": false,
+            "reason": "NotSupported",
+            "message": "OneUptime cannot ask the provider for this call's transcript. Add the transcript yourself.",
+        })
+    );
     Ok(())
 }
 
@@ -4628,6 +4752,8 @@ async fn a_kind_s_affected_resources_come_by_name() -> TestResult {
 
 ou_domain_incidents::twin_tests!(
     ai_drafts_refuse_a_project_without_ai_with_bad_data,
+    with_no_llm_provider_ai_drafts_are_refused_as_node_refuses_them,
+    with_no_providers_a_call_keeps_its_transcript_and_its_summary_failed,
     generated_incident_notes_read_the_note_type_as_javascript_does,
     attachments_are_read_with_the_callers_permissions,
     attachments_mask_everything_missing_as_not_found,

@@ -30,10 +30,12 @@ use ou_domain_incidents::state::{
     IncidentsDomainState, ManualClock, OnCallPolicyRecord, OnCallScheduleRecord, OnCallStore,
     OnCallTimeLogRecord, ReadinessMethodRecord, RecordingNotificationDispatcher,
     StoredScheduleLayer, StoredScheduleLayerUser, StoredUserOverride, TeamRecord,
-    UserReadinessProfile, READ_ONLY_CREDENTIAL_MESSAGE,
+    UserReadinessProfile, PAGE_NOT_WRITTEN_MESSAGE, READ_ONLY_CREDENTIAL_MESSAGE,
 };
 use ou_domain_incidents::state::{
-    DomainClock, DomainError, FireDrillRecord, PagingLadderStep, ProjectRecord,
+    DomainClock, DomainError, FireDrillRecord, NotificationDispatcher, PagingLadderStep,
+    ProjectRecord, UnconfiguredAiDraftProvider, UnconfiguredTranscriptProvider,
+    UndeliveredNotificationDispatcher,
 };
 use ou_domain_incidents::testing::ProjectMembers;
 use ou_domain_incidents::twilio::{
@@ -242,6 +244,25 @@ async fn world_on(encryption_secret: &str) -> Result<World, Box<dyn std::error::
         clock,
         sessions,
     })
+}
+
+/// The world of a server that cannot page anybody yet (#14048 brings the pager), nor ask
+/// an LLM or a meeting provider: the stand-ins a production server runs until they come.
+async fn world_that_cannot_page() -> Result<World, Box<dyn std::error::Error>> {
+    let mut w = world().await?;
+    let state = IncidentsDomainState::new(
+        Arc::clone(&w.state.auth_resolver),
+        Arc::clone(&w.state.incidents_store),
+        Arc::clone(&w.store),
+        Arc::new(UnconfiguredAiDraftProvider),
+        Arc::new(UnconfiguredTranscriptProvider),
+        Arc::new(UndeliveredNotificationDispatcher),
+        "enc-secret",
+        w.clock.clone(),
+    );
+    w.app = ou_domain_incidents::build_router(Arc::clone(&state));
+    w.state = state;
+    Ok(w)
 }
 
 impl World {
@@ -736,6 +757,79 @@ async fn a_test_page_is_acknowledged_only_by_its_own_person_signed_in() -> TestR
     Ok(())
 }
 
+async fn a_test_page_is_written_before_it_is_sent_and_says_whom_it_reached() -> TestResult {
+    let w = world().await?;
+    let (status, sent) = w
+        .post(
+            "/on-call-test-page/page-person",
+            Who::Admin,
+            json!({ "userId": MEMBER }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{sent}");
+    assert_eq!(sent["pagedCount"], 1);
+    let run_id = sent["executionLogId"].as_str().ok_or("no run")?;
+    // Node's rows (startTestPage, startUserNotificationRuleExecution): the run pages the
+    // person; their line and their page are written before the page goes out, and the
+    // dispatcher's notification on the page is what the answer names.
+    let run = w.run(run_id).await?;
+    assert_eq!(run.status, OnCallDutyPolicyStatus::Executing);
+    assert_eq!(
+        run.status_message,
+        "Test page sent to 1 person. Waiting for them to acknowledge it."
+    );
+    assert_eq!(run.user_notification_event_count, 1);
+    assert_eq!(
+        lines_of(&w, run_id, MEMBER).await?,
+        [(
+            "Executing".to_string(),
+            "Sending notification to user.".to_string()
+        )]
+    );
+    let pages = w.pages(run_id).await?;
+    assert_eq!(pages.len(), 1);
+    assert_eq!(pages[0].status, UserNotificationExecutionStatus::Scheduled);
+    let message = first_message(&w, run_id, MEMBER).await?;
+    assert_eq!(message.user_on_call_log_id, pages[0].id);
+    assert_eq!(sent["userOnCallLogTimelineId"], json!(message.id));
+
+    // A page that could not go out: the person's page and line are errors, and the run
+    // reached nobody, saying so in Node's words.
+    w.dispatcher.set_user_undeliverable(THIRD, true);
+    let (status, sent) = w
+        .post(
+            "/on-call-test-page/page-person",
+            Who::Admin,
+            json!({ "userId": THIRD }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{sent}");
+    assert_eq!(sent["pagedCount"], 0);
+    let run_id = sent["executionLogId"].as_str().ok_or("no run")?;
+    let run = w.run(run_id).await?;
+    assert_eq!(
+        serde_json::to_value(run.status)?,
+        "Execution Completed - No One Notified"
+    );
+    assert_eq!(
+        run.status_message,
+        "Test page reached nobody. Each person's line says why."
+    );
+    assert_eq!(run.user_notification_event_count, 0);
+    assert_eq!(
+        lines_of(&w, run_id, THIRD).await?,
+        [(
+            "Error".to_string(),
+            "The page to this person could not go out.".to_string()
+        )]
+    );
+    assert_eq!(
+        w.pages(run_id).await?[0].status,
+        UserNotificationExecutionStatus::Error
+    );
+    Ok(())
+}
+
 async fn a_test_page_result_is_read_only_of_a_test_page_by_who_may_read_it() -> TestResult {
     let w = world().await?;
     w.policy(0).await?;
@@ -1145,21 +1239,68 @@ async fn line_statuses(
         .collect())
 }
 
+/// The run's lines for `user`, each with what it says.
+async fn lines_of(
+    w: &World,
+    run_id: &str,
+    user_id: &str,
+) -> Result<Vec<(String, String)>, Box<dyn std::error::Error>> {
+    Ok(w.store
+        .list_execution_log_timelines(run_id)
+        .await?
+        .into_iter()
+        .filter(|line| line.alerted_user_id.as_deref() == Some(user_id))
+        .map(|line| (line.status, line.status_message))
+        .collect())
+}
+
 async fn pages_and_lines_are_stored_in_nodes_words() -> TestResult {
     let w = world().await?;
     w.policy(0).await?;
     w.rule(RULE_1, 1, 10, &[MEMBER]).await?;
     w.rule(RULE_2, 2, 10, &[THIRD]).await?;
     let first = w.start(INCIDENT).await?;
-    // A second run about the same incident finds MEMBER paged already.
+    // The run's line that pages MEMBER, then their page, as Node writes them before the page
+    // goes out (startUserNotificationRuleExecution); the dispatcher, handed the page only
+    // once it is written, wrote its notification on it.
+    assert_eq!(
+        lines_of(&w, &first.id, MEMBER).await?,
+        [(
+            "Executing".to_string(),
+            "Sending notification to user.".to_string()
+        )]
+    );
+    let pages = w.pages(&first.id).await?;
+    assert_eq!(pages.len(), 1);
+    assert_eq!(serde_json::to_value(pages[0].status)?, "Scheduled");
+    assert_eq!(pages[0].status_message.as_deref(), Some("Scheduled"));
+    let message = first_message(&w, &first.id, MEMBER).await?;
+    assert_eq!(message.user_on_call_log_id, pages[0].id);
+    assert_eq!(message.status, "Sent");
+
+    // A second run about the same incident finds MEMBER paged already: their page is merged
+    // into the first, sends nothing, and its line names the policy paging them.
     let second = w.start(INCIDENT).await?;
     let merged = w.pages(&second.id).await?;
     assert_eq!(merged.len(), 1);
     assert_eq!(serde_json::to_value(merged[0].status)?, "Already Paged");
     assert_eq!(
-        line_statuses(&w, &second.id, MEMBER).await?,
-        ["Already Paged"]
+        merged[0].merged_into_user_on_call_log_id.as_deref(),
+        Some(pages[0].id.as_str())
     );
+    assert_eq!(
+        merged[0].status_message.as_deref(),
+        Some("Already paged about this by Primary, so not paged again.")
+    );
+    assert_eq!(
+        lines_of(&w, &second.id, MEMBER).await?,
+        [(
+            "Already Paged".to_string(),
+            "Already paged about this by Primary, so not paged again.".to_string()
+        )]
+    );
+    assert!(w.messages(&second.id, MEMBER).await?.is_empty());
+    assert_eq!(w.dispatcher.sent().len(), 1);
 
     // MEMBER passes the first run on: their page says so, and THIRD is paged.
     w.state
@@ -1173,8 +1314,12 @@ async fn pages_and_lines_are_stored_in_nodes_words() -> TestResult {
         .ok_or("no page")?;
     assert_eq!(serde_json::to_value(member_page.status)?, "Passed On");
     assert_eq!(
+        member_page.status_message.as_deref(),
+        Some("Escalated: could not take this page.")
+    );
+    assert_eq!(
         line_statuses(&w, &first.id, MEMBER).await?,
-        ["Notification Sent", "Passed On"]
+        ["Executing", "Passed On"]
     );
 
     // THIRD acknowledges: their page is completed, with when it was acknowledged.
@@ -1186,13 +1331,14 @@ async fn pages_and_lines_are_stored_in_nodes_words() -> TestResult {
     let third_page = pages.iter().find(|p| p.user_id == THIRD).ok_or("no page")?;
     let wire = serde_json::to_value(third_page)?;
     assert_eq!(wire["status"], "Completed");
+    assert_eq!(wire["statusMessage"], "Completed");
     assert_eq!(wire["acknowledgedAt"], json!(t0()));
     assert_eq!(
         line_statuses(&w, &first.id, THIRD).await?,
-        ["Notification Sent", "Successfully Acknowledged"]
+        ["Executing", "Successfully Acknowledged"]
     );
 
-    // A page that cannot be delivered is an error.
+    // A page that cannot be delivered is an error, and its line says it did not go out.
     w.dispatcher.set_user_undeliverable(MEMBER, true);
     let third = w.start("99999999-9999-4999-8999-999999999992").await?;
     let pages = w.pages(&third.id).await?;
@@ -1201,6 +1347,173 @@ async fn pages_and_lines_are_stored_in_nodes_words() -> TestResult {
         .find(|p| p.user_id == MEMBER)
         .ok_or("no page")?;
     assert_eq!(serde_json::to_value(failed.status)?, "Error");
+    assert_eq!(
+        failed.status_message.as_deref(),
+        Some("The page to this person on level 'Level 1' could not go out.")
+    );
+    assert_eq!(
+        lines_of(&w, &third.id, MEMBER).await?,
+        [(
+            "Error".to_string(),
+            "The page to this person on level 'Level 1' could not go out.".to_string()
+        )]
+    );
+    Ok(())
+}
+
+async fn a_server_that_cannot_page_says_no_page_went_out() -> TestResult {
+    let w = world_that_cannot_page().await?;
+    // A test page is written, not sent; the run says it reached nobody, and no notification
+    // is said to have gone out.
+    let (status, sent) = w
+        .post(
+            "/on-call-test-page/page-person",
+            Who::Admin,
+            json!({ "userId": MEMBER }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{sent}");
+    assert_eq!(sent["pagedCount"], 0);
+    assert_eq!(sent["userOnCallLogTimelineId"], Value::Null);
+    let run_id = sent["executionLogId"].as_str().ok_or("no run")?;
+    let run = w.run(run_id).await?;
+    assert_eq!(
+        run.status,
+        OnCallDutyPolicyStatus::ExecutionCompletedNoOneNotified
+    );
+    assert_eq!(
+        run.status_message,
+        "Test page reached nobody. Each person's line says why."
+    );
+    assert!(w.messages(run_id, MEMBER).await?.is_empty());
+    assert_eq!(
+        w.pages(run_id).await?[0].status,
+        UserNotificationExecutionStatus::Error
+    );
+
+    // A policy's run: no level's page goes out, so each level reached nobody and the run
+    // moves on at once, each page and its line an error.
+    w.policy(0).await?;
+    w.rule(RULE_1, 1, 10, &[MEMBER]).await?;
+    w.rule(RULE_2, 2, 10, &[THIRD]).await?;
+    let run = w.start(INCIDENT).await?;
+    for (user, level) in [(MEMBER, "Level 1"), (THIRD, "Level 2")] {
+        assert_eq!(
+            lines_of(&w, &run.id, user).await?,
+            [(
+                "Error".to_string(),
+                format!("The page to this person on level '{level}' could not go out.")
+            )]
+        );
+    }
+    let pages = w.pages(&run.id).await?;
+    assert_eq!(pages.len(), 2);
+    assert!(pages
+        .iter()
+        .all(|page| page.status == UserNotificationExecutionStatus::Error));
+
+    // A holiday calendar's link is not read: the calendar says so, as Node writes a link it
+    // could not reach, and is read again in an hour.
+    w.calendar(Some("https://calendar.example.com/holidays.ics"))
+        .await?;
+    let (status, body) = w
+        .post(
+            &format!("/holiday-calendar/{CALENDAR}/read-now"),
+            Who::Member,
+            json!({}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["lastReadError"], "Unreachable");
+    assert_eq!(body["lastReadAt"], Value::Null);
+    assert_eq!(body["nextReadAt"], json!(t0() + Duration::minutes(60)));
+    Ok(())
+}
+
+/// A pager that says itself what became of each page it is handed: it finds the page,
+/// written before it is handed over, and writes it as started - then answers that it did
+/// not go out.
+#[derive(Debug)]
+struct PagerThatSaysWhy {
+    store: Arc<dyn OnCallStore>,
+}
+
+#[async_trait]
+impl NotificationDispatcher for PagerThatSaysWhy {
+    async fn dispatch_page(
+        &self,
+        project_id: &str,
+        execution_log_id: &str,
+        user_id: &str,
+        _message: &str,
+    ) -> Result<bool, DomainError> {
+        let mut page = self
+            .store
+            .list_user_on_call_logs(project_id)
+            .await?
+            .into_iter()
+            .find(|page| page.execution_log_id == execution_log_id && page.user_id == user_id)
+            .ok_or_else(|| DomainError::Internal("The page is not written.".to_string()))?;
+        page.status = UserNotificationExecutionStatus::Started;
+        self.store.upsert_user_on_call_log(page).await?;
+        Ok(false)
+    }
+
+    async fn dispatch_setup_reminder(
+        &self,
+        _project_id: &str,
+        _user_id: &str,
+    ) -> Result<(), DomainError> {
+        Ok(())
+    }
+
+    async fn refresh_holiday_calendar(
+        &self,
+        calendar: &HolidayCalendarRecord,
+    ) -> Result<(Vec<HolidayDates>, u16), DomainError> {
+        Ok((calendar.holidays.clone(), 200))
+    }
+}
+
+async fn a_pager_that_says_why_a_page_did_not_go_out_is_left_to_say_it() -> TestResult {
+    let w = world().await?;
+    w.policy(0).await?;
+    w.rule(RULE_1, 1, 10, &[MEMBER]).await?;
+    w.rule(RULE_2, 2, 10, &[THIRD]).await?;
+    let pager = Arc::new(PagerThatSaysWhy {
+        store: w.store.clone(),
+    });
+    let engine = EscalationEngine::new(w.store.clone(), pager, w.clock.clone());
+    let (run, started) = engine
+        .start_execution(StartExecutionRequest {
+            project_id: PROJ.to_string(),
+            on_call_duty_policy_id: POLICY.to_string(),
+            record_kind: TriggeredRecordKind::Incident,
+            record_id: INCIDENT.to_string(),
+            trigger_title: "Checkout is down".to_string(),
+            is_test_page: false,
+        })
+        .await?;
+    // Neither page went out, so each level reached nobody; what became of each page is the
+    // pager's to say.
+    assert!(started.paged_user_ids.is_empty());
+    assert_eq!(started.skipped_rule_ids, [RULE_1, RULE_2]);
+    for user in [MEMBER, THIRD] {
+        let page = w
+            .pages(&run.id)
+            .await?
+            .into_iter()
+            .find(|page| page.user_id == user)
+            .ok_or("no page")?;
+        assert_eq!(page.status, UserNotificationExecutionStatus::Started);
+        assert_eq!(
+            lines_of(&w, &run.id, user).await?,
+            [(
+                "Executing".to_string(),
+                "Sending notification to user.".to_string()
+            )]
+        );
+    }
     Ok(())
 }
 
@@ -1337,13 +1650,10 @@ async fn passing_on_is_refused_as_node_refuses_it() -> TestResult {
     );
     assert_eq!(
         w.pages(&run.id).await?[0].status,
-        UserNotificationExecutionStatus::Executing
+        UserNotificationExecutionStatus::Scheduled
     );
     assert!(w.run(&run.id).await?.passed_on_user_ids.is_empty());
-    assert_eq!(
-        line_statuses(&w, &run.id, MEMBER).await?,
-        ["Notification Sent"]
-    );
+    assert_eq!(line_statuses(&w, &run.id, MEMBER).await?, ["Executing"]);
 
     // Picking the next level is no pick; then the page is theirs no more.
     let (_, body) = w
@@ -1353,7 +1663,7 @@ async fn passing_on_is_refused_as_node_refuses_it() -> TestResult {
     assert_eq!(body["answers"][0]["advance"]["skippedRuleIds"], json!([]));
     assert_eq!(
         line_statuses(&w, &run.id, MEMBER).await?,
-        ["Notification Sent", "Passed On"]
+        ["Executing", "Passed On"]
     );
     let (_, body) = w.pass_on(Who::Member, json!({})).await?;
     assert_eq!(body["answers"][0]["refusal"], "AlreadyPassedOn");
@@ -2245,8 +2555,8 @@ async fn a_fire_drill_s_pages_never_merge() -> TestResult {
     assert_eq!(
         statuses,
         [
-            UserNotificationExecutionStatus::Executing,
-            UserNotificationExecutionStatus::Executing
+            UserNotificationExecutionStatus::Scheduled,
+            UserNotificationExecutionStatus::Scheduled
         ]
     );
     assert_eq!(w.dispatcher.sent().len(), 2);
@@ -3485,6 +3795,16 @@ impl OnCallStore for RacedStore {
             .list_execution_log_timelines(execution_log_id)
             .await
     }
+    async fn set_execution_log_timeline_status(
+        &self,
+        id: &str,
+        status: &str,
+        status_message: &str,
+    ) -> Result<(), DomainError> {
+        self.inner
+            .set_execution_log_timeline_status(id, status, status_message)
+            .await
+    }
     async fn get_user_on_call_log(
         &self,
         id: &str,
@@ -3523,7 +3843,10 @@ impl OnCallStore for RacedStore {
 async fn a_run_another_worker_moved_on_is_left_to_it() -> TestResult {
     let w = world().await?;
     let store = Arc::new(RacedStore::default());
-    let engine = EscalationEngine::new(store.clone(), w.dispatcher.clone(), w.clock.clone());
+    let dispatcher = Arc::new(RecordingNotificationDispatcher::paging_through(
+        store.clone(),
+    ));
+    let engine = EscalationEngine::new(store.clone(), dispatcher.clone(), w.clock.clone());
     store
         .upsert_policy(OnCallPolicyRecord {
             id: POLICY.to_string(),
@@ -3576,7 +3899,7 @@ async fn a_run_another_worker_moved_on_is_left_to_it() -> TestResult {
         stored.last_escalation_rule_executed_at,
         Some(t0() + Duration::minutes(11) + Duration::milliseconds(1))
     );
-    assert_eq!(w.dispatcher.sent().len(), 1);
+    assert_eq!(dispatcher.sent().len(), 1);
     Ok(())
 }
 
@@ -3706,6 +4029,40 @@ async fn a_setup_reminder_goes_to_a_person_with_a_profile_once_its_wait_is_over(
         body,
         json!({ "sent": true, "userId": MEMBER, "sentAt": t0() + Duration::hours(1) })
     );
+    Ok(())
+}
+
+// The recording dispatcher's own contract, which needs no database: a page is written
+// before it is handed over, so one handed over unwritten is a fault it names.
+#[tokio::test]
+async fn a_page_handed_over_before_it_is_written_is_refused() -> TestResult {
+    let store: Arc<dyn OnCallStore> = Arc::new(InMemoryOnCallStore::new());
+    let pager = RecordingNotificationDispatcher::paging_through(store);
+    match pager
+        .dispatch_page(PROJ, "run", MEMBER, "On-Call Page")
+        .await
+    {
+        Err(DomainError::Internal(message)) => assert_eq!(message, PAGE_NOT_WRITTEN_MESSAGE),
+        other => return Err(format!("{other:?}").into()),
+    }
+    Ok(())
+}
+
+// In memory only: Node's tables hold no readiness profile the Rust store reads yet.
+#[tokio::test]
+async fn a_setup_reminder_that_cannot_be_sent_says_so_in_nodes_words() -> TestResult {
+    let w = world_that_cannot_page().await?;
+    w.readiness(MEMBER).await?;
+    let uri = "/on-call-readiness/send-setup-reminder";
+    let (status, body) = w.post(uri, Who::Admin, json!({ "userId": MEMBER })).await?;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(
+        message_of(&body),
+        "We could not send this reminder. Nothing was delivered - try again, and check the notification settings for this install if it keeps failing."
+    );
+    // Nothing was sent, so nothing holds the next one back (`releaseReminderWindow`).
+    let (status, _) = w.post(uri, Who::Admin, json!({ "userId": MEMBER })).await?;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     Ok(())
 }
 
@@ -4788,12 +5145,15 @@ async fn a_fire_drill_starts_for_a_failure_named_as_node_reads_it() -> TestResul
 
 ou_domain_incidents::twin_tests!(
     a_test_page_is_acknowledged_only_by_its_own_person_signed_in,
+    a_test_page_is_written_before_it_is_sent_and_says_whom_it_reached,
     a_test_page_result_is_read_only_of_a_test_page_by_who_may_read_it,
     a_read_only_credential_sends_no_test_page_and_saves_no_ladder,
     time_logs_and_schedule_layers_ask_their_tables_permissions,
     a_policy_is_tested_by_who_may_edit_it_and_only_in_its_project,
     a_ladder_and_a_holiday_calendar_ask_who_may_change_them,
     pages_and_lines_are_stored_in_nodes_words,
+    a_pager_that_says_why_a_page_did_not_go_out_is_left_to_say_it,
+    a_server_that_cannot_page_says_no_page_went_out,
     a_page_is_passed_on_and_acknowledged_only_by_whom_it_pages,
     passing_on_is_refused_as_node_refuses_it,
     a_page_that_could_not_go_out_is_over,

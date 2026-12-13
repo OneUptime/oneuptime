@@ -35,7 +35,8 @@ use crate::call_keypad::{answer_keypad_press, KeypadPress};
 use crate::escalation::{
     ExecutionLogRecord, ExecutionLogTimelineRecord, OnCallDutyPolicyStatus, PassOnOutcome,
     PassOnRefusal, StartExecutionRequest, TriggeredRecordKind, UserNotificationExecutionStatus,
-    UserOnCallLogRecord, UserOnCallLogTimelineRecord,
+    UserOnCallLogRecord, UserOnCallLogTimelineRecord, PAGE_SCHEDULED_MESSAGE,
+    SENDING_NOTIFICATION_TO_USER_MESSAGE,
 };
 use crate::fire_drill::{
     read_fire_drill_event_key, read_object_id, ON_CALL_FIRE_DRILL_EVENT_KEY_MISSING_MESSAGE,
@@ -1674,6 +1675,21 @@ async fn test_page_preview(
     })))
 }
 
+/// A test page's run as it starts paging (`ON_CALL_RUN_PAGING_STARTED_MESSAGE`,
+/// `OnCallRunStart.ts`).
+const TEST_PAGE_PAGING_STARTED: &str = "Paging started...";
+
+/// A test page that paged its one person (`getOnCallTestPagePagingMessage(1)`,
+/// `OnCallTestPage.ts`).
+const TEST_PAGE_SENT_TO_ONE: &str =
+    "Test page sent to 1 person. Waiting for them to acknowledge it.";
+
+/// A test page that reached nobody (`ON_CALL_TEST_PAGE_NOBODY_PAGED_MESSAGE`).
+const TEST_PAGE_REACHED_NOBODY: &str = "Test page reached nobody. Each person's line says why.";
+
+/// The line of a person a test page could not be sent to.
+const TEST_PAGE_NOT_SENT: &str = "The page to this person could not go out.";
+
 async fn test_page_person(
     State(state): State<Arc<IncidentsDomainState>>,
     headers: HeaderMap,
@@ -1690,26 +1706,27 @@ async fn test_page_person(
     let now = state.clock.now();
     let exec_id = Uuid::new_v4().to_string();
     let user_log_id = Uuid::new_v4().to_string();
-    let timeline_id = Uuid::new_v4().to_string();
+    let line_id = Uuid::new_v4().to_string();
     let msg = body
         .message
         .unwrap_or_else(|| "OneUptime On-Call Test Page".to_string());
 
-    let exec_log = ExecutionLogRecord {
+    // The run, paging (`OnCallDutyPolicyExecutionLogService.startTestPage`).
+    let mut run = ExecutionLogRecord {
         id: exec_id.clone(),
         project_id: project_id.clone(),
         on_call_duty_policy_id: String::new(),
         record_kind: TriggeredRecordKind::TestPage,
         record_id: exec_id.clone(),
         trigger_title: msg.clone(),
-        status: OnCallDutyPolicyStatus::Executing,
-        status_message: "Test page dispatched.".to_string(),
+        status: OnCallDutyPolicyStatus::Started,
+        status_message: TEST_PAGE_PAGING_STARTED.to_string(),
         last_executed_escalation_rule_order: 1,
         last_executed_escalation_rule_id: None,
         last_escalation_rule_executed_at: Some(now),
         execute_next_escalation_rule_in_minutes: 0,
         executed_policy_repeats: 0,
-        user_notification_event_count: 1,
+        user_notification_event_count: 0,
         wait_until: None,
         acknowledged_by_user_id: None,
         acknowledged_at: None,
@@ -1718,26 +1735,26 @@ async fn test_page_person(
         is_test_page: true,
         started_by_user_id: Some(caller_id.clone()),
     };
-    state.oncall_store.upsert_execution_log(exec_log).await?;
+    state.oncall_store.upsert_execution_log(run.clone()).await?;
 
-    // The run's line that pages the person, which their page names.
+    // The run's line that pages the person, then their page, as Node writes them; then the
+    // dispatcher, which finds the page and sends it (`startUserNotificationRuleExecution`).
     state
         .oncall_store
         .add_execution_log_timeline(ExecutionLogTimelineRecord {
-            id: Uuid::new_v4().to_string(),
+            id: line_id.clone(),
             execution_log_id: exec_id.clone(),
             project_id: project_id.clone(),
             on_call_duty_policy_id: String::new(),
             escalation_rule_id: None,
             escalation_rule_order: None,
             alerted_user_id: Some(target_uid.clone()),
-            status: "Notification Sent".to_string(),
-            status_message: "Test page sent.".to_string(),
+            status: "Executing".to_string(),
+            status_message: SENDING_NOTIFICATION_TO_USER_MESSAGE.to_string(),
             is_skipped: false,
             created_at: now,
         })
         .await?;
-
     state
         .oncall_store
         .upsert_user_on_call_log(UserOnCallLogRecord {
@@ -1748,40 +1765,53 @@ async fn test_page_person(
             escalation_rule_id: None,
             record_kind: TriggeredRecordKind::TestPage,
             record_id: exec_id.clone(),
-            status: UserNotificationExecutionStatus::Executing,
+            status: UserNotificationExecutionStatus::Scheduled,
             merged_into_user_on_call_log_id: None,
+            status_message: Some(PAGE_SCHEDULED_MESSAGE.to_string()),
             seen_at: None,
             acknowledged_at: None,
             created_at: now,
             updated_at: now,
         })
         .await?;
-
-    state
-        .oncall_store
-        .upsert_user_on_call_log_timeline(UserOnCallLogTimelineRecord {
-            id: timeline_id.clone(),
-            project_id: project_id.clone(),
-            user_id: target_uid.clone(),
-            execution_log_id: exec_id.clone(),
-            user_on_call_log_id: user_log_id,
-            channel: "Push".to_string(),
-            status: "Sent".to_string(),
-            status_message: msg.clone(),
-            is_observer: false,
-            acknowledged_at: None,
-            created_at: now,
-        })
-        .await?;
-
-    let _ = state
+    let delivered = state
         .notification_dispatcher
         .dispatch_page(&project_id, &exec_id, &target_uid, &msg)
         .await?;
 
+    // What the run comes to: paging the person, or - the page not sent - reaching nobody,
+    // with the person's line saying why.
+    if delivered {
+        run.status = OnCallDutyPolicyStatus::Executing;
+        run.status_message = TEST_PAGE_SENT_TO_ONE.to_string();
+        run.user_notification_event_count = 1;
+    } else {
+        state
+            .escalation_engine
+            .end_page_not_sent(&user_log_id, &line_id, TEST_PAGE_NOT_SENT, now)
+            .await?;
+        run.status = OnCallDutyPolicyStatus::ExecutionCompletedNoOneNotified;
+        run.status_message = TEST_PAGE_REACHED_NOBODY.to_string();
+    }
+    state.oncall_store.upsert_execution_log(run).await?;
+
+    // The page's notification the dispatcher wrote, if any: what its links answer.
+    let message_id = state
+        .oncall_store
+        .list_user_on_call_log_timelines(&project_id)
+        .await?
+        .into_iter()
+        .find(|message| {
+            message
+                .user_on_call_log_id
+                .eq_ignore_ascii_case(&user_log_id)
+        })
+        .map(|message| message.id);
+
     Ok(json_no_cache(&json!({
         "executionLogId": exec_id,
-        "userOnCallLogTimelineId": timeline_id,
+        "pagedCount": u8::from(delivered),
+        "userOnCallLogTimelineId": message_id,
         "userId": target_uid,
     })))
 }
