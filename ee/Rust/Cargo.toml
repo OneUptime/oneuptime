@@ -69,3 +69,16 @@ ou-http-kit = { path = "../../rust/crates/ou-http-kit" }
 ou-security = { path = "../../rust/crates/ou-security" }
 ou-testkit = { path = "../../rust/crates/ou-testkit" }
 ou-wire = { path = "../../rust/crates/ou-wire" }
+
+# rust/Cargo.toml's release profile, which must stay the same as it is
+# there. A profile is the building workspace's, not the built crate's, and
+# rust/Dockerfile.app builds the Enterprise server into the target
+# directory the Community server was built in: with the same profile it is
+# the same kind of build, and it reuses the artifacts of the crates the
+# two share instead of compiling them again with other flags.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
+opt-level = "s"
