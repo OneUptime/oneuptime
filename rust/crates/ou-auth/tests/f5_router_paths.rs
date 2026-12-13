@@ -5,7 +5,7 @@ mod f5_common;
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
-use f5_common::{cookies_of, user, App, TestResult};
+use f5_common::{cookies_of, private_user, user, App, TestResult};
 use ou_auth::crypto_tokens::cookie_names;
 use ou_auth::passkeys::{challenge_keys, ChallengeStore};
 use ou_auth::router::{
@@ -18,6 +18,15 @@ use std::time::Duration;
 const ORIGIN: &str = "https://oneuptime.example.com";
 const PROJECT: &str = "8a3c7d9e-0f1b-4c2d-be4f-5a6b7c8d9e0f";
 const DASHBOARD: &str = "9b4d8e0f-1a2c-4d3e-8f5a-6b7c8d9e0f1a";
+const TEAM: &str = "8b9c0d1e-2f3a-4b4c-9d6e-7f8a9b0c1d2e";
+const GLOBAL_SAML: &str = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
+const GLOBAL_OIDC: &str = "2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e";
+const PROJECT_SAML: &str = "3c4d5e6f-7a8b-4c9d-8e1f-2a3b4c5d6e7f";
+const PROJECT_OIDC: &str = "4d5e6f7a-8b9c-4d0e-9f2a-3b4c5d6e7f8a";
+const DASHBOARD_SAML: &str = "5e6f7a8b-9c0d-4e1f-8a3b-4c5d6e7f8a9b";
+/// Invitations, as Node names them: by their team membership's ID.
+const WITH_ACCOUNT: &str = "6f7a8b9c-0d1e-4f2a-9b4c-5d6e7f8a9b0c";
+const WITHOUT: &str = "7a8b9c0d-1e2f-4a3b-8c5d-6e7f8a9b0c1d";
 
 fn saml(id: &str, owner_id: Option<&str>) -> SamlProviderConfig {
     SamlProviderConfig {
@@ -71,7 +80,6 @@ async fn get_status(app: &App, uri: &str) -> StatusCode {
     }
 }
 
-#[tokio::test]
 async fn every_token_route_refuses_a_missing_token_and_reads_its_other_name() -> TestResult {
     let app = App::new()?;
     let bad = StatusCode::BAD_REQUEST;
@@ -109,7 +117,6 @@ async fn every_token_route_refuses_a_missing_token_and_reads_its_other_name() ->
     Ok(())
 }
 
-#[tokio::test]
 async fn second_factor_routes_refuse_a_missing_code_and_read_it_by_its_node_name() -> TestResult {
     let app = App::new()?;
     app.store
@@ -158,7 +165,6 @@ async fn second_factor_routes_refuse_a_missing_code_and_read_it_by_its_node_name
     Ok(())
 }
 
-#[tokio::test]
 async fn passkey_routes_refuse_another_origin_and_an_unreadable_or_unknown_key() -> TestResult {
     let app = App::new()?;
     let elsewhere = [("origin", "https://elsewhere.example.com")];
@@ -195,7 +201,6 @@ async fn passkey_routes_refuse_another_origin_and_an_unreadable_or_unknown_key()
     Ok(())
 }
 
-#[tokio::test]
 async fn sign_out_ends_what_it_can_read_and_nothing_else() -> TestResult {
     let app = App::new()?;
     app.store
@@ -208,7 +213,9 @@ async fn sign_out_ends_what_it_can_read_and_nothing_else() -> TestResult {
             &[],
         )
         .await?;
-    let token = signed_in["token"].as_str().ok_or("token")?;
+    let token = signed_in["_miscData"]["accessToken"]
+        .as_str()
+        .ok_or("token")?;
 
     // Lower-case "bearer" is read as Node's header parser reads it.
     let bearer = format!("bearer {token}");
@@ -238,17 +245,8 @@ async fn sign_out_ends_what_it_can_read_and_nothing_else() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
 async fn sign_in_methods_list_the_providers_of_their_scope() -> TestResult {
     let app = App::new()?;
-    app.store.seed_saml_provider(saml("global-saml", None));
-    app.store.seed_oidc_provider(oidc("global-oidc", None));
-    app.store
-        .seed_saml_provider(saml("project-saml", Some(PROJECT)));
-    app.store
-        .seed_oidc_provider(oidc("project-oidc", Some(PROJECT)));
-    app.store
-        .seed_saml_provider(saml("dashboard-saml", Some(DASHBOARD)));
     app.store.seed_private_resource(PrivateResourceConfig {
         kind: PrivateResourceKind::Dashboard,
         resource_id: DASHBOARD.to_string(),
@@ -258,6 +256,14 @@ async fn sign_in_methods_list_the_providers_of_their_scope() -> TestResult {
         name: "Private Page".to_string(),
         allow_magic_link_sign_in: true,
     });
+    app.store.seed_saml_provider(saml(GLOBAL_SAML, None));
+    app.store.seed_oidc_provider(oidc(GLOBAL_OIDC, None));
+    app.store
+        .seed_saml_provider(saml(PROJECT_SAML, Some(PROJECT)));
+    app.store
+        .seed_oidc_provider(oidc(PROJECT_OIDC, Some(PROJECT)));
+    app.store
+        .seed_saml_provider(saml(DASHBOARD_SAML, Some(DASHBOARD)));
 
     let names = |body: &Value, list: &str| -> Vec<String> {
         body[list]
@@ -273,44 +279,44 @@ async fn sign_in_methods_list_the_providers_of_their_scope() -> TestResult {
     let read = |bytes: Vec<u8>| serde_json::from_slice::<Value>(&bytes).unwrap_or_default();
     let (_, _, global) = app.get("/api/identity/sign-in-methods", &[]).await?;
     let global = read(global);
-    assert_eq!(names(&global, "globalSamlProviders"), ["global-saml"]);
-    assert_eq!(names(&global, "globalOidcProviders"), ["global-oidc"]);
+    assert_eq!(names(&global, "globalSamlProviders"), [GLOBAL_SAML]);
+    assert_eq!(names(&global, "globalOidcProviders"), [GLOBAL_OIDC]);
     let uri = format!("/api/identity/project-sign-in-methods/{PROJECT}");
     let (_, _, project) = app.get(&uri, &[]).await?;
     let project = read(project);
-    assert_eq!(names(&project, "samlProviders"), ["project-saml"]);
-    assert_eq!(names(&project, "oidcProviders"), ["project-oidc"]);
+    assert_eq!(names(&project, "samlProviders"), [PROJECT_SAML]);
+    assert_eq!(names(&project, "oidcProviders"), [PROJECT_OIDC]);
     let uri = format!("/api/dashboard/private-user/sign-in-methods/{DASHBOARD}");
     let (_, _, dashboard) = app.post(&uri, json!({}), &[]).await?;
-    assert_eq!(names(&dashboard, "samlProviders"), ["dashboard-saml"]);
+    assert_eq!(names(&dashboard, "samlProviders"), [DASHBOARD_SAML]);
 
     // An invitation lists its project's providers, and confirming it for
     // an address with no account has no one to record.
+    app.store
+        .upsert_user(user("invited@example.com", "Invited-Password-1")?)
+        .await?;
     for (token, email) in [
-        ("with-account", "invited@example.com"),
-        ("without", "new@example.com"),
+        (WITH_ACCOUNT, "invited@example.com"),
+        (WITHOUT, "new@example.com"),
     ] {
         app.store.seed_invitation(InvitationRecord {
             token: token.to_string(),
             project_id: PROJECT.to_string(),
-            team_id: "team".to_string(),
+            team_id: TEAM.to_string(),
             email: email.to_string(),
             accepted: false,
         });
     }
-    app.store
-        .upsert_user(user("invited@example.com", "Invited-Password-1")?)
-        .await?;
     let (_, _, sso) = app
         .post(
             "/api/identity/sign-up-invitation/sso",
-            json!({ "data": { "token": "with-account" } }),
+            json!({ "data": { "token": WITH_ACCOUNT } }),
             &[],
         )
         .await?;
-    assert_eq!(names(&sso, "samlProviders"), ["project-saml"]);
-    assert_eq!(names(&sso, "oidcProviders"), ["project-oidc"]);
-    for token in ["with-account", "without"] {
+    assert_eq!(names(&sso, "samlProviders"), [PROJECT_SAML]);
+    assert_eq!(names(&sso, "oidcProviders"), [PROJECT_OIDC]);
+    for token in [WITH_ACCOUNT, WITHOUT] {
         let body = json!({ "data": { "token": token } });
         let confirmed = status(&app, "/api/identity/invitation-sso-sign-in", body, &[]).await;
         assert_eq!(confirmed, StatusCode::OK);
@@ -318,7 +324,6 @@ async fn sign_in_methods_list_the_providers_of_their_scope() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
 async fn unconfigured_providers_and_setup_tokens_are_refused() -> TestResult {
     let app = App::new()?;
     for route in [
@@ -353,10 +358,23 @@ async fn unconfigured_providers_and_setup_tokens_are_refused() -> TestResult {
 
     // A private session whose person is gone refreshes nothing, and a
     // sign-out with no session has nothing to end.
+    app.store.seed_private_resource(PrivateResourceConfig {
+        kind: PrivateResourceKind::Dashboard,
+        resource_id: DASHBOARD.to_string(),
+        require_sign_in: true,
+        allow_password_sign_in: true,
+        public_url: "https://dashboards.example.com/d".to_string(),
+        name: "Private Page".to_string(),
+        allow_magic_link_sign_in: true,
+    });
+    let kind = PrivateResourceKind::Dashboard;
+    let gone = private_user(kind, DASHBOARD, "gone@example.com", "Gone-Password-1")?;
+    let gone = app.store.upsert_private_user(gone).await?;
     let session = app
         .store
-        .create_private_session(PrivateResourceKind::Dashboard, DASHBOARD, "gone")
+        .create_private_session(kind, DASHBOARD, &gone.id)
         .await?;
+    app.store.remove_private_user(&gone.id);
     let cookie = format!(
         "{}={}",
         cookie_names::dashboard_private_user_refresh_token_cookie(DASHBOARD),
@@ -369,3 +387,12 @@ async fn unconfigured_providers_and_setup_tokens_are_refused() -> TestResult {
     assert_eq!(status(&app, &logout, json!({}), &[]).await, StatusCode::OK);
     Ok(())
 }
+
+ou_auth::twin_tests!(
+    every_token_route_refuses_a_missing_token_and_reads_its_other_name,
+    second_factor_routes_refuse_a_missing_code_and_read_it_by_its_node_name,
+    passkey_routes_refuse_another_origin_and_an_unreadable_or_unknown_key,
+    sign_out_ends_what_it_can_read_and_nothing_else,
+    sign_in_methods_list_the_providers_of_their_scope,
+    unconfigured_providers_and_setup_tokens_are_refused,
+);

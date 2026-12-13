@@ -17,13 +17,13 @@ use ou_auth::crypto_tokens::PasswordHash;
 use ou_auth::oidc::{OidcHttpFetcher, OidcHttpResponse};
 use ou_auth::passkeys::{ChallengeStore, InMemoryChallengeStore};
 use ou_auth::router::{
-    build_identity_router, IdentityAppState, IdentityStore, InMemoryIdentityStore,
-    SamlProviderConfig, UserRecord,
+    build_identity_router, IdentityAppState, IdentityStore, SamlProviderConfig, UserRecord,
 };
 use ou_auth::saml::{
     cert_pem_to_raw_b64, SamlServiceProvider, SAML2_ASSERTION_NS, SAML_BEARER_METHOD,
     SAML_PROTOCOL_NS, SAML_STATUS_SUCCESS,
 };
+use ou_auth::testing::TwinStore;
 use ou_auth::xml_dsig::{build_enveloped_rsa_sha256_signature_xml, build_self_signed_rsa_x509_pem};
 use ou_auth::{AuthConfig, AuthError, HttpProtocol};
 use serde_json::Value;
@@ -60,7 +60,7 @@ impl OidcHttpFetcher for NoFetcher {
 pub struct App {
     pub router: axum::Router,
     pub state: Arc<IdentityAppState>,
-    pub store: Arc<InMemoryIdentityStore>,
+    pub store: Arc<TwinStore>,
     pub mailer: Arc<InMemoryAccountMailer>,
 }
 
@@ -101,7 +101,7 @@ impl App {
         challenges: Arc<dyn ChallengeStore>,
         fetcher: Arc<dyn OidcHttpFetcher>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        let store = Arc::new(InMemoryIdentityStore::new());
+        let store = ou_auth::testing::store(&config);
         let mailer = Arc::new(InMemoryAccountMailer::new());
         let state = IdentityAppState::new(config, store.clone(), challenges, fetcher)?
             .with_mailer(mailer.clone());
@@ -237,6 +237,7 @@ pub fn user(email: &str, password: &str) -> Result<UserRecord, AuthError> {
         email: email.to_string(),
         name: "Test User".to_string(),
         timezone: None,
+        clock_format: None,
         profile_pic_id: None,
         password_hash: PasswordHash::hash(password, &salt, SECRET)?,
         password_salt: Some(salt),
@@ -245,9 +246,6 @@ pub fn user(email: &str, password: &str) -> Result<UserRecord, AuthError> {
         is_blocked: false,
         is_master_admin: false,
         enable_two_factor_auth: false,
-        totp_secret: None,
-        pending_totp_secret: None,
-        backup_code_hashes: Vec::new(),
         reset_password_token: None,
         reset_password_expires_at: None,
         magic_link_token: None,

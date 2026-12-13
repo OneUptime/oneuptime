@@ -7,6 +7,11 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Fixtures for tests over the Postgres store (`ou_auth::pg_store::testing`)
+# and the runs of a test over each store (`ou_auth::testing`).
+testing = ["ou-db-pg/testing", "dep:ou-testkit"]
+
 [dependencies]
 async-trait.workspace = true
 aws-lc-rs.workspace = true
@@ -22,6 +27,8 @@ http.workspace = true
 ou-cache.workspace = true
 ou-config.workspace = true
 ou-crypto.workspace = true
+ou-db-pg.workspace = true
+ou-testkit = { workspace = true, optional = true }
 ou-http-kit.workspace = true
 ou-security.workspace = true
 ou-wire.workspace = true
@@ -35,6 +42,7 @@ serde.workspace = true
 serde_json.workspace = true
 sha1.workspace = true
 sha2.workspace = true
+sqlx.workspace = true
 subtle.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
@@ -44,4 +52,6 @@ uuid.workspace = true
 
 [dev-dependencies]
 http-body-util.workspace = true
+# The tests run over the Postgres store too, with its fixtures.
+ou-auth = { path = ".", features = ["testing"] }
 tower.workspace = true

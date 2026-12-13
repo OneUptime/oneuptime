@@ -1,0 +1,336 @@
+//! The rows Node's identity code writes, read by the Rust store, and the
+//! rows the Rust store writes, as Node's code reads them (#13896).
+//!
+//! What Node computes for a row - its password hash, the hash it keeps of a
+//! refresh or reset token, the address it keeps - is what Node's own code
+//! gave (`PasswordHash.hash`, `HashedString.hashValue` and `Email`'s column
+//! transformer, run with `ENCRYPTION_SECRET=probe-secret`). The columns and
+//! what Node writes to them are its entities' and services' (`User`,
+//! `UserSession` with `UserSessionService.createSession`,
+//! `renewSessionWithNewRefreshToken` and `revokeSessionById`, and
+//! `EmailVerificationToken`), and what Node reads is the query it reads with
+//! (`findActiveSessionByRefreshToken`).
+
+use chrono::{Duration, Utc};
+use ou_auth::account_links::hash_link_token;
+use ou_auth::crypto_tokens::PasswordHash;
+use ou_auth::pg_store::PgIdentityStore;
+use ou_auth::router::{EmailVerificationTokenRecord, IdentityStore, UserRecord};
+use ou_auth::{AuthConfig, HttpProtocol};
+use serde_json::{json, Value};
+use sqlx::{PgPool, Row};
+use uuid::Uuid;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+/// The `ENCRYPTION_SECRET` Node's values below were computed under.
+const SECRET: &str = "probe-secret";
+const ADA: &str = "6f1b8c2e-3d4a-4b5c-8d6e-7f8091a2b3c4";
+const SESSION: &str = "7a2c9d3f-4e5b-4c6d-9e7f-8091a2b3c4d5";
+const PASSWORD: &str = "Correct-Horse-Battery-1";
+const SALT: &str = "0f1e2d3c4b5a69788796a5b4c3d2e1f0";
+/// `PasswordHash.hash({ plainValue: PASSWORD, salt: SALT })`.
+const NODE_PASSWORD_HASH: &str = concat!(
+    "scrypt$N=16384,r=8,p=1$",
+    "23eeb75cf16fc457379da14878a8e8ff7b0ae3a92b1edec8cf14ac308e92d13e"
+);
+/// A refresh token, and `HashedString.hashValue` of it: what `UserSession`
+/// keeps of it.
+const REFRESH_TOKEN: &str = "0f8e2c3a-4b5d-4e6f-8a7b-9c0d1e2f3a4b";
+const NODE_REFRESH_HASH: &str = "056aab1f1824319257e17b7bf14dfad2ceddd80f6b2797050314bf82fee5353d";
+/// A reset link's token, and what `User.resetPasswordToken` keeps of it.
+const RESET_TOKEN: &str = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
+const NODE_RESET_HASH: &str = "4c732b639a43811f308c16ac5d689666e3c28111c511b14711be57500b38f57f";
+const VERIFICATION_TOKEN: &str = "2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e";
+
+fn store(pool: &PgPool) -> PgIdentityStore {
+    let config = AuthConfig::new("oneuptime.example.com", HttpProtocol::Https, SECRET);
+    PgIdentityStore::new(pool.clone(), &config)
+}
+
+/// Ada, as Node's sign-up and forgot-password write her: `Email` keeps
+/// " Ada@Example.COM " as `ada@example.com`.
+async fn node_writes_ada(pool: &PgPool) -> TestResult {
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "name", "email", "slug", "password", "passwordSalt",
+           "isEmailVerified", "timezone", "resetPasswordToken", "resetPasswordExpires",
+           "version", "createdByActorType", "createdAt", "updatedAt")
+           VALUES ($1, 'Ada Lovelace', 'ada@example.com', 'ada-lovelace-1x2y3z', $2, $3, true,
+           'Europe/London', $4, now() + interval '1 day', 1, 'System', now(), now())"#,
+    )
+    .bind(Uuid::parse_str(ADA)?)
+    .bind(NODE_PASSWORD_HASH)
+    .bind(SALT)
+    .bind(NODE_RESET_HASH)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Node's hashes are the ones the Rust store keeps and looks up.
+#[test]
+fn tokens_are_hashed_as_node_hashes_them() -> TestResult {
+    assert_eq!(hash_link_token(REFRESH_TOKEN, SECRET), NODE_REFRESH_HASH);
+    assert_eq!(hash_link_token(RESET_TOKEN, SECRET), NODE_RESET_HASH);
+    assert_eq!(
+        PasswordHash::hash(PASSWORD, SALT, SECRET)?,
+        NODE_PASSWORD_HASH
+    );
+    Ok(())
+}
+
+/// An account, its session and its emailed tokens, as Node writes them, are
+/// read by the Rust store: the account signs in with its password, its reset
+/// link is found by the hash Node kept, its session renews with the token
+/// Node handed out, and its verification link is found.
+#[tokio::test]
+async fn rows_node_writes_are_read_by_rust() -> TestResult {
+    let Some((_database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let store = store(&pool);
+    node_writes_ada(&pool).await?;
+    sqlx::query(
+        r#"INSERT INTO "UserSession" ("_id", "userId", "refreshToken", "refreshTokenExpiresAt",
+           "lastActiveAt", "userAgent", "ipAddress", "deviceName", "additionalInfo",
+           "version", "createdByActorType", "createdAt", "updatedAt")
+           VALUES ($1, $2, $3, now() + interval '30 days', now(), 'Mozilla/5.0',
+           '203.0.113.7', 'MacBook', $4, 1, 'System', now(), now())"#,
+    )
+    .bind(Uuid::parse_str(SESSION)?)
+    .bind(Uuid::parse_str(ADA)?)
+    .bind(NODE_REFRESH_HASH)
+    .bind(json!({ "isGlobalLogin": true, "signInMethod": "Password" }))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "EmailVerificationToken" ("_id", "userId", "email", "token", "expires",
+           "version", "createdByActorType", "createdAt", "updatedAt")
+           VALUES ($1, $2, 'ada@example.com', $3, now() + interval '3 days', 1, 'System',
+           now(), now())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(Uuid::parse_str(ADA)?)
+    .bind(Uuid::parse_str(VERIFICATION_TOKEN)?)
+    .execute(&pool)
+    .await?;
+
+    let ada = store
+        .find_user_by_email(" Ada@Example.COM ")
+        .await?
+        .ok_or("Node's account is not found by its address")?;
+    assert_eq!(
+        (ada.id.as_str(), ada.name.as_str(), ada.email.as_str()),
+        (ADA, "Ada Lovelace", "ada@example.com")
+    );
+    assert_eq!(ada.timezone.as_deref(), Some("Europe/London"));
+    assert!(ada.is_email_verified && !ada.is_blocked && !ada.is_master_admin);
+    assert!(PasswordHash::verify(
+        PASSWORD,
+        &ada.password_hash,
+        ada.password_salt.as_deref(),
+        SECRET
+    )?);
+    let by_reset = store
+        .find_user_by_reset_token(&hash_link_token(RESET_TOKEN, SECRET))
+        .await?;
+    assert_eq!(by_reset.map(|user| user.id).as_deref(), Some(ADA));
+
+    let renewed = store
+        .rotate_session_refresh_token(REFRESH_TOKEN)
+        .await?
+        .ok_or("Node's session does not renew with Node's token")?;
+    assert_eq!(
+        (renewed.id.as_str(), renewed.user_id.as_str()),
+        (SESSION, ADA)
+    );
+    assert!(renewed.is_global_login && !renewed.is_revoked);
+    // Renewed as `renewSessionWithNewRefreshToken` renews: a new token,
+    // kept hashed, live for thirty days from now, by TypeORM's update.
+    let row = sqlx::query(
+        r#"SELECT "refreshToken", "refreshTokenExpiresAt", "version", "additionalInfo"
+           FROM "UserSession" WHERE "_id" = $1"#,
+    )
+    .bind(Uuid::parse_str(SESSION)?)
+    .fetch_one(&pool)
+    .await?;
+    let kept: String = row.try_get("refreshToken")?;
+    assert_eq!(kept, hash_link_token(&renewed.refresh_token, SECRET));
+    let expires: chrono::DateTime<Utc> = row.try_get("refreshTokenExpiresAt")?;
+    assert!(
+        (expires - (Utc::now() + Duration::days(30)))
+            .num_minutes()
+            .abs()
+            < 2
+    );
+    assert_eq!(row.try_get::<i32, _>("version")?, 2);
+    let info: Value = row.try_get("additionalInfo")?;
+    assert_eq!(
+        info,
+        json!({ "isGlobalLogin": true, "signInMethod": "Password" })
+    );
+    // The token Node handed out is spent.
+    assert!(store
+        .rotate_session_refresh_token(REFRESH_TOKEN)
+        .await?
+        .is_none());
+
+    let link = store
+        .find_email_verification_token(VERIFICATION_TOKEN)
+        .await?
+        .ok_or("Node's verification link is not found")?;
+    assert_eq!(
+        (link.user_id.as_str(), link.email.as_str()),
+        (ADA, "ada@example.com")
+    );
+    assert!(link.expires_at > Utc::now() + Duration::days(2));
+    Ok(())
+}
+
+/// What the Rust store writes is what Node's code reads: an account's
+/// columns as `User` keeps them, a session Node's
+/// `findActiveSessionByRefreshToken` finds with the token Rust handed out,
+/// kept as `createSession` keeps one, its end as `revokeSessionById` keeps
+/// it, and a verification link as `EmailVerificationToken` keeps it.
+#[tokio::test]
+async fn rows_rust_writes_are_read_by_node() -> TestResult {
+    let Some((_database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let store = store(&pool);
+    let ada = store
+        .upsert_user(UserRecord {
+            id: ADA.to_string(),
+            email: "ada@example.com".to_string(),
+            name: "Ada Lovelace".to_string(),
+            timezone: Some("Europe/London".to_string()),
+            clock_format: None,
+            profile_pic_id: None,
+            password_hash: PasswordHash::hash(PASSWORD, SALT, SECRET)?,
+            password_salt: Some(SALT.to_string()),
+            is_password_generated: false,
+            is_email_verified: true,
+            is_blocked: false,
+            is_master_admin: false,
+            enable_two_factor_auth: false,
+            reset_password_token: Some(hash_link_token(RESET_TOKEN, SECRET)),
+            reset_password_expires_at: Some(Utc::now() + Duration::days(1)),
+            magic_link_token: None,
+            magic_link_expires_at: None,
+        })
+        .await?;
+    let row = sqlx::query(
+        r#"SELECT "email", "name", "password", "passwordSalt", "isEmailVerified", "timezone",
+           "resetPasswordToken", "slug", "version", "createdByActorType"
+           FROM "User" WHERE "_id" = $1"#,
+    )
+    .bind(Uuid::parse_str(&ada.id)?)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(row.try_get::<String, _>("email")?, "ada@example.com");
+    assert_eq!(row.try_get::<String, _>("name")?, "Ada Lovelace");
+    assert_eq!(row.try_get::<String, _>("password")?, NODE_PASSWORD_HASH);
+    assert_eq!(row.try_get::<String, _>("passwordSalt")?, SALT);
+    assert!(row.try_get::<bool, _>("isEmailVerified")?);
+    assert_eq!(row.try_get::<String, _>("timezone")?, "Europe/London");
+    assert_eq!(
+        row.try_get::<String, _>("resetPasswordToken")?,
+        NODE_RESET_HASH
+    );
+    assert!(!row.try_get::<String, _>("slug")?.is_empty());
+    assert_eq!(row.try_get::<i32, _>("version")?, 1);
+    assert_eq!(row.try_get::<String, _>("createdByActorType")?, "System");
+
+    let session = store
+        .create_session(
+            ADA,
+            false,
+            Some("Mozilla/5.0".to_string()),
+            Some("203.0.113.7".to_string()),
+        )
+        .await?;
+    // `findActiveSessionByRefreshToken`'s query, with Node's hash of the
+    // token Rust handed out.
+    let node_finds = || async {
+        sqlx::query(
+            r#"SELECT "_id", "userId", "refreshTokenExpiresAt", "lastActiveAt", "additionalInfo",
+               "userAgent", "ipAddress", "version", "createdByActorType" FROM "UserSession"
+               WHERE "refreshToken" = $1 AND "isRevoked" = false AND "deletedAt" IS NULL"#,
+        )
+        .bind(hash_link_token(&session.refresh_token, SECRET))
+        .fetch_optional(&pool)
+        .await
+    };
+    let row = node_finds()
+        .await?
+        .ok_or("Node does not find Rust's session")?;
+    assert_eq!(row.try_get::<Uuid, _>("_id")?.to_string(), session.id);
+    assert_eq!(row.try_get::<Uuid, _>("userId")?.to_string(), ADA);
+    let expires: chrono::DateTime<Utc> = row.try_get("refreshTokenExpiresAt")?;
+    assert!(
+        (expires - (Utc::now() + Duration::days(30)))
+            .num_minutes()
+            .abs()
+            < 2
+    );
+    let last_active: Option<chrono::DateTime<Utc>> = row.try_get("lastActiveAt")?;
+    assert!(last_active.is_some());
+    // An SSO sign-in, as `isSsoSignIn` reads one.
+    let info: Value = row.try_get("additionalInfo")?;
+    assert_eq!(info["isGlobalLogin"], json!(false));
+    assert_eq!(row.try_get::<String, _>("userAgent")?, "Mozilla/5.0");
+    assert_eq!(row.try_get::<String, _>("ipAddress")?, "203.0.113.7");
+    assert_eq!(row.try_get::<i32, _>("version")?, 1);
+    assert_eq!(row.try_get::<String, _>("createdByActorType")?, "System");
+
+    // Signed out: ended as Node ends a session, and Node finds it no more.
+    assert!(store.revoke_session(&session.id, Some(ADA)).await?);
+    assert!(node_finds().await?.is_none());
+    let ended = sqlx::query(
+        r#"SELECT "isRevoked", "revokedAt", "revokedReason", "version" FROM "UserSession"
+           WHERE "_id" = $1"#,
+    )
+    .bind(Uuid::parse_str(&session.id)?)
+    .fetch_one(&pool)
+    .await?;
+    assert!(ended.try_get::<bool, _>("isRevoked")?);
+    let revoked_at: Option<chrono::DateTime<Utc>> = ended.try_get("revokedAt")?;
+    assert!(revoked_at.is_some());
+    assert_eq!(ended.try_get::<String, _>("revokedReason")?, "User logout");
+    assert_eq!(ended.try_get::<i32, _>("version")?, 2);
+    // A session already ended is not ended again.
+    assert!(!store.revoke_session(&session.id, Some(ADA)).await?);
+
+    // A reset password ends every session, kept with its reason.
+    let other = store.create_session(ADA, true, None, None).await?;
+    assert_eq!(store.revoke_all_sessions(ADA).await?, 1);
+    let reason: String =
+        sqlx::query_scalar(r#"SELECT "revokedReason" FROM "UserSession" WHERE "_id" = $1"#)
+            .bind(Uuid::parse_str(&other.id)?)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(reason, "Password reset");
+
+    store
+        .save_email_verification_token(EmailVerificationTokenRecord {
+            token: VERIFICATION_TOKEN.to_string(),
+            user_id: ADA.to_string(),
+            email: "ada@example.com".to_string(),
+            expires_at: Utc::now() + Duration::days(3),
+            created_at: Utc::now(),
+        })
+        .await?;
+    let link = sqlx::query(
+        r#"SELECT "userId", "email", "expires", "version" FROM "EmailVerificationToken"
+           WHERE "token" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(Uuid::parse_str(VERIFICATION_TOKEN)?)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(link.try_get::<Uuid, _>("userId")?.to_string(), ADA);
+    assert_eq!(link.try_get::<String, _>("email")?, "ada@example.com");
+    let expires: chrono::DateTime<Utc> = link.try_get("expires")?;
+    assert!(expires > Utc::now() + Duration::days(2));
+    assert_eq!(link.try_get::<i32, _>("version")?, 1);
+    Ok(())
+}

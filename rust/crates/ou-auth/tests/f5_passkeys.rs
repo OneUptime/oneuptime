@@ -14,12 +14,14 @@ use ou_auth::passkeys::{
     challenge_keys, generate_registration_options, generate_security_key_authentication_options,
     parse_cose_public_key, ChallengeStore, InMemoryChallengeStore, MobilePasskeyContext,
     MobilePasskeyExchangeRequest, MobilePasskeyLogin, RelyingPartyConfig, StoredWebAuthnCredential,
+    PASSKEY_LOGIN_ERROR,
 };
 use ou_auth::router::IdentityStore;
 use ou_auth::{AuthError, HttpProtocol};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::time::Duration;
+use uuid::Uuid;
 
 const ORIGIN: &str = "https://oneuptime.example.com";
 const PERSON: &str = "3c8e2f4a-5b6d-4e7f-8a9b-0c1d2e3f4a5b";
@@ -46,7 +48,7 @@ impl Authenticator {
         cose.extend([0x22, 0x58, 0x20]);
         cose.extend(point.iter().skip(33));
         StoredWebAuthnCredential {
-            id: "f5-credential".to_string(),
+            id: Uuid::new_v4().to_string(),
             user_id: user_id.to_string(),
             credential_id: self.credential_id.clone(),
             public_key_cose_b64: URL_SAFE_NO_PAD.encode(cose),
@@ -124,7 +126,6 @@ async fn sign_in(
     Ok((status, answer))
 }
 
-#[tokio::test]
 async fn a_blocked_person_signs_in_with_no_passkey() -> TestResult {
     let app = App::new()?;
     let account = app
@@ -149,7 +150,15 @@ async fn a_blocked_person_signs_in_with_no_passkey() -> TestResult {
     } });
     let (status, handed) = sign_in(&app, (&authenticator, &account.id), mobile, 2).await?;
     assert_eq!(status, StatusCode::OK);
-    let code = handed["code"].as_str().ok_or("code")?;
+    // The page sends the app to Node's callback, the code in its query.
+    let callback = handed["mobileAuth"]["callbackUrl"]
+        .as_str()
+        .ok_or("callback")?;
+    let code = url::Url::parse(callback)?
+        .query_pairs()
+        .find(|(name, _)| name == "code")
+        .map(|(_, value)| value.into_owned())
+        .ok_or("code")?;
 
     let mut blocked = account.clone();
     blocked.is_blocked = true;
@@ -161,6 +170,50 @@ async fn a_blocked_person_signs_in_with_no_passkey() -> TestResult {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     let (status, _) = sign_in(&app, (&authenticator, &account.id), json!({}), 3).await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+    Ok(())
+}
+
+/// Node signs in with a passkey only an account whose address is verified:
+/// one unverified is refused, on the page and in the mobile app alike.
+async fn a_person_whose_address_is_unverified_signs_in_with_no_passkey() -> TestResult {
+    let app = App::new()?;
+    let account = app
+        .store
+        .upsert_user(user("unproved@example.com", "Key-Password-1")?)
+        .await?;
+    let authenticator = Authenticator::new()?;
+    app.store
+        .save_webauthn_credential(authenticator.credential(&account.id))
+        .await?;
+    let verifier = "v".repeat(64);
+    let state = "s".repeat(48);
+    let mobile = json!({ "mobileAuth": {
+        "codeChallenge": challenge_keys::sha256_b64url(&verifier),
+        "codeChallengeMethod": "S256",
+        "state": state,
+    } });
+    let (status, handed) = sign_in(&app, (&authenticator, &account.id), mobile, 1).await?;
+    assert_eq!(status, StatusCode::OK, "{handed}");
+    let callback = handed["mobileAuth"]["callbackUrl"]
+        .as_str()
+        .ok_or("callback")?;
+    let code = url::Url::parse(callback)?
+        .query_pairs()
+        .find(|(name, _)| name == "code")
+        .map(|(_, value)| value.into_owned())
+        .ok_or("code")?;
+
+    let mut unverified = account.clone();
+    unverified.is_email_verified = false;
+    app.store.upsert_user(unverified).await?;
+    let refused = json!({ "message": PASSKEY_LOGIN_ERROR });
+    let exchange = json!({ "code": code, "codeVerifier": verifier, "state": state });
+    let (status, _, answer) = app
+        .post("/api/identity/mobile-passkey-exchange", exchange, &[])
+        .await?;
+    assert_eq!((status, answer), (StatusCode::BAD_REQUEST, refused.clone()));
+    let (status, answer) = sign_in(&app, (&authenticator, &account.id), json!({}), 2).await?;
+    assert_eq!((status, answer), (StatusCode::BAD_REQUEST, refused));
     Ok(())
 }
 
@@ -188,7 +241,6 @@ impl ChallengeStore for FullStore {
     }
 }
 
-#[tokio::test]
 async fn the_mobile_hand_off_refuses_what_it_cannot_keep_or_read() -> TestResult {
     let rp = RelyingPartyConfig::from_host(HttpProtocol::Https, HOST)?;
     let context = MobilePasskeyContext {
@@ -252,7 +304,6 @@ fn cose_keys_that_cannot_be_read_are_refused() {
     }
 }
 
-#[tokio::test]
 async fn options_name_each_keys_transports() -> TestResult {
     let rp = RelyingPartyConfig::from_host(HttpProtocol::Https, HOST)?;
     let store = InMemoryChallengeStore::new();
@@ -271,3 +322,10 @@ async fn options_name_each_keys_transports() -> TestResult {
     }
     Ok(())
 }
+
+ou_auth::twin_tests!(
+    a_blocked_person_signs_in_with_no_passkey,
+    a_person_whose_address_is_unverified_signs_in_with_no_passkey,
+    the_mobile_hand_off_refuses_what_it_cannot_keep_or_read,
+    options_name_each_keys_transports,
+);

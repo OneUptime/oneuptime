@@ -10,7 +10,7 @@ use axum::http::{header, HeaderMap, Method, Request, StatusCode};
 use ou_auth::account_mail::InMemoryAccountMailer;
 use ou_auth::attempt_limits::AttemptLimits;
 use ou_auth::passkeys::InMemoryChallengeStore;
-use ou_auth::router::{build_identity_router, IdentityAppState, InMemoryIdentityStore};
+use ou_auth::router::{build_identity_router, IdentityAppState};
 use ou_auth::{AuthConfig, HttpProtocol};
 use ou_security::{
     ClientIpResolver, DistinctRefusal, IdentityBucketConfig, IdentityRateLimit,
@@ -110,11 +110,12 @@ fn counting_in(
     store: Arc<dyn RateLimitStore>,
     config: IdentityRateLimitConfig,
 ) -> Result<App, Box<dyn std::error::Error>> {
-    let accounts = Arc::new(InMemoryIdentityStore::new());
+    let server = AuthConfig::new(HOST, HttpProtocol::Https, SECRET);
+    let accounts = ou_auth::testing::store(&server);
     let mailer = Arc::new(InMemoryAccountMailer::new());
     let counts = Arc::new(IdentityRateLimit::new(store, config));
     let state = IdentityAppState::new(
-        AuthConfig::new(HOST, HttpProtocol::Https, SECRET),
+        server,
         accounts.clone(),
         Arc::new(InMemoryChallengeStore::new()),
         Arc::new(NoFetcher),
@@ -176,7 +177,6 @@ fn is_over_limit(answer: &Answer, bucket: Bucket) -> Result<bool, Box<dyn std::e
         && body == json!({ "message": message }))
 }
 
-#[tokio::test]
 async fn each_credential_route_counts_its_attempts_in_nodes_bucket() -> TestResult {
     let app = counting(limits(BUCKETS.iter().map(|b| {
         let allowed = allowance(*b);
@@ -300,7 +300,6 @@ async fn each_credential_route_counts_its_attempts_in_nodes_bucket() -> TestResu
     Ok(())
 }
 
-#[tokio::test]
 async fn an_account_is_counted_from_each_client_and_a_client_across_accounts() -> TestResult {
     let app = counting(limits([(Bucket::Login, 2, 4)]))?;
     let login = "/api/identity/login";
@@ -342,7 +341,6 @@ async fn an_account_is_counted_from_each_client_and_a_client_across_accounts() -
     Ok(())
 }
 
-#[tokio::test]
 async fn every_attempt_is_refused_while_the_count_cannot_be_kept() -> TestResult {
     let app = counting_in(Arc::new(Unreachable), limits([]))?;
     let routes = [
@@ -366,7 +364,6 @@ async fn every_attempt_is_refused_while_the_count_cannot_be_kept() -> TestResult
     Ok(())
 }
 
-#[tokio::test]
 async fn a_body_express_would_refuse_is_not_counted() -> TestResult {
     let app = counting(limits([(Bucket::Login, 1, 5)]))?;
     let login = "/api/identity/login";
@@ -402,3 +399,10 @@ async fn a_body_express_would_refuse_is_not_counted() -> TestResult {
     assert!(is_over_limit(&answer, Bucket::Login)?, "{answer:?}");
     Ok(())
 }
+
+ou_auth::twin_tests!(
+    each_credential_route_counts_its_attempts_in_nodes_bucket,
+    an_account_is_counted_from_each_client_and_a_client_across_accounts,
+    every_attempt_is_refused_while_the_count_cannot_be_kept,
+    a_body_express_would_refuse_is_not_counted,
+);

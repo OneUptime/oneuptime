@@ -65,7 +65,6 @@ fn message(text: &str) -> Value {
     json!({ "message": text })
 }
 
-#[tokio::test]
 async fn a_new_and_a_taken_address_get_the_same_answer() -> TestResult {
     let app = App::cloud()?;
     app.store
@@ -85,7 +84,6 @@ async fn a_new_and_a_taken_address_get_the_same_answer() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
 async fn a_new_address_gets_an_unverified_account_and_its_welcome() -> TestResult {
     let app = App::cloud()?;
     let (status, _, _) = app
@@ -143,7 +141,6 @@ async fn a_new_address_gets_an_unverified_account_and_its_welcome() -> TestResul
     Ok(())
 }
 
-#[tokio::test]
 async fn a_taken_address_is_told_someone_tried_to_sign_up_with_it() -> TestResult {
     let app = App::cloud()?;
     let before = user("ada@example.com", "Existing-Password-1")?;
@@ -168,7 +165,6 @@ async fn a_taken_address_is_told_someone_tried_to_sign_up_with_it() -> TestResul
     Ok(())
 }
 
-#[tokio::test]
 async fn an_unclaimed_account_gets_its_link_to_finish_setting_up() -> TestResult {
     let app = App::cloud()?;
     let mut invited = user("ada+ops@example.com", "unused")?;
@@ -202,20 +198,133 @@ async fn an_unclaimed_account_gets_its_link_to_finish_setting_up() -> TestResult
     Ok(())
 }
 
-#[tokio::test]
 async fn a_self_hosted_server_still_signs_a_new_account_in_at_once() -> TestResult {
     let app = App::new()?;
-    let (status, _, answer) = app
+    let (status, headers, answer) = app
         .post("/api/identity/signup", sign_up("ada@example.com"))
         .await?;
     assert_eq!(status, StatusCode::OK);
-    assert!(answer["token"].is_string(), "{answer}");
+    // Node answers the new account, signed in by its cookies: no tokens.
+    let email = json!({ "_type": "Email", "value": "ada@example.com" });
+    assert_eq!(answer["email"], email, "{answer}");
+    assert!(answer.get("_miscData").is_none(), "{answer}");
+    let cookies = headers.get_all(header::SET_COOKIE);
+    let names: Vec<&str> = cookies.iter().filter_map(|c| c.to_str().ok()).collect();
+    assert!(
+        names.iter().any(|c| c.starts_with("user-token=")),
+        "{names:?}"
+    );
     assert!(app.account("ada@example.com").await?.is_email_verified);
     assert!(app.outbox().await?.is_empty());
     Ok(())
 }
 
-#[tokio::test]
+/// A sign-up form with `extra` filled in too.
+fn sign_up_with(email: &str, extra: Value) -> Value {
+    let mut body = sign_up(email);
+    if let (Some(data), Some(extra)) = (body["data"].as_object_mut(), extra.as_object()) {
+        data.extend(extra.clone());
+    }
+    body
+}
+
+/// What Node's `assertFitsAnAccount` gave for these forms: each value is
+/// held to its account column, counted in UTF-16 units, in the account
+/// table's order.
+async fn a_value_longer_than_its_column_is_refused_before_the_answer() -> TestResult {
+    let app = App::cloud()?;
+    let refusal = |title: &str, max: usize| {
+        let text =
+            format!("{title} can be at most {max} characters long. Shorten it and try again.");
+        (StatusCode::BAD_REQUEST, message(&text))
+    };
+    let emoji = "\u{1F600}";
+    let refused = [
+        (json!({ "name": "a".repeat(51) }), refusal("name", 50)),
+        (json!({ "name": emoji.repeat(26) }), refusal("name", 50)),
+        (
+            json!({ "name": { "_type": "Name", "value": "a".repeat(51) } }),
+            refusal("name", 50),
+        ),
+        (
+            json!({ "companyName": "c".repeat(101) }),
+            refusal("companyName", 100),
+        ),
+        (
+            json!({ "companyName": "c".repeat(101), "name": "a".repeat(51) }),
+            refusal("name", 50),
+        ),
+        (
+            json!({ "jobRole": "j".repeat(101) }),
+            refusal("jobRole", 100),
+        ),
+        (
+            json!({ "companySize": "s".repeat(101) }),
+            refusal("companySize", 100),
+        ),
+        (
+            json!({ "referral": "r".repeat(101) }),
+            refusal("referral", 100),
+        ),
+        (
+            json!({ "companyPhoneNumber": "1".repeat(31) }),
+            refusal("Phone Number", 30),
+        ),
+        (
+            json!({ "gadSource": "g".repeat(501) }),
+            refusal("Google Ads Source", 500),
+        ),
+        (json!({ "utmUrl": "u".repeat(501) }), refusal("utmUrl", 500)),
+        (
+            json!({ "utmSource": "u".repeat(501) }),
+            refusal("utmSource", 500),
+        ),
+    ];
+    // Each at its own address: an address may only sign up so often.
+    for (n, (extra, refusal)) in refused.into_iter().enumerate() {
+        let body = sign_up_with(&format!("grace{n}@example.com"), extra.clone());
+        let (status, _, answer) = app.post("/api/identity/signup", body).await?;
+        assert_eq!((status, answer), refusal, "{extra}");
+    }
+    assert!(app.outbox().await?.is_empty());
+    let fits = [
+        json!({ "name": "a".repeat(50) }),
+        json!({ "name": emoji.repeat(25) }),
+        json!({ "somethingElse": "x".repeat(501) }),
+        json!({ "companyName": 12345 }),
+        json!({ "companyName": null }),
+        json!({ "companyName": 1e101 }),
+        json!({ "companyPhoneNumber": "1".repeat(30) }),
+    ];
+    let checking = json!({ "_miscData": { "emailVerificationRequired": true } });
+    for (n, extra) in fits.into_iter().enumerate() {
+        let body = sign_up_with(&format!("ada{n}@example.com"), extra.clone());
+        let (status, _, answer) = app.post("/api/identity/signup", body).await?;
+        assert_eq!(
+            (status, answer),
+            (StatusCode::OK, checking.clone()),
+            "{extra}"
+        );
+    }
+    Ok(())
+}
+
+/// A server that makes the account at once refuses it in the create's
+/// words, and makes nothing.
+async fn a_value_longer_than_its_column_makes_no_account() -> TestResult {
+    let app = App::new()?;
+    let body = sign_up_with("ada@example.com", json!({ "name": "a".repeat(51) }));
+    let (status, _, answer) = app.post("/api/identity/signup", body).await?;
+    let refused = message("name length cannot be more than 50 characters");
+    assert_eq!((status, answer), (StatusCode::BAD_REQUEST, refused));
+    assert!(app
+        .store
+        .find_user_by_email("ada@example.com")
+        .await?
+        .is_none());
+    Ok(())
+}
+
 async fn a_verification_link_works_while_it_is_live_and_for_its_account() -> TestResult {
     let app = App::cloud()?;
     let mut account = user("ada@example.com", &password())?;
@@ -227,6 +336,7 @@ async fn a_verification_link_works_while_it_is_live_and_for_its_account() -> Tes
             user_id: user_id.to_string(),
             email: email.to_string(),
             expires_at,
+            created_at: Utc::now(),
         };
     let verify = json!({ "data": { "token": TOKEN } });
     let refused = |text: &str| (StatusCode::BAD_REQUEST, message(text));
@@ -265,11 +375,11 @@ async fn a_verification_link_works_while_it_is_live_and_for_its_account() -> Tes
         .await?;
     assert_eq!((status, answer), refused(invalid));
 
-    let someone_else = link(
-        "8e9f0a1b-2c3d-4e5f-9a6b-7c8d9e0f1a2b",
-        "ada@example.com",
-        live,
-    );
+    // Another account's link to change its address to Ada's.
+    let mut grace = user("grace@example.com", &password())?;
+    grace.id = "8e9f0a1b-2c3d-4e5f-9a6b-7c8d9e0f1a2b".to_string();
+    let grace = app.store.upsert_user(grace).await?;
+    let someone_else = link(&grace.id, "ada@example.com", live);
     app.store
         .save_email_verification_token(someone_else)
         .await?;
@@ -288,7 +398,6 @@ async fn a_verification_link_works_while_it_is_live_and_for_its_account() -> Tes
     Ok(())
 }
 
-#[tokio::test]
 async fn signing_in_before_verifying_mails_a_fresh_link() -> TestResult {
     let app = App::cloud()?;
     let mut account = user("ada@example.com", &password())?;
@@ -330,7 +439,6 @@ async fn signing_in_before_verifying_mails_a_fresh_link() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
 async fn a_link_is_resent_for_no_address_alone() -> TestResult {
     let app = App::cloud()?;
     let mut account = user("ada@example.com", &password())?;
@@ -354,7 +462,6 @@ async fn a_link_is_resent_for_no_address_alone() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
 async fn a_sign_up_whose_account_cannot_be_saved_is_answered_alike_and_sends_nothing() -> TestResult
 {
     let app = App::cloud()?;
@@ -378,3 +485,17 @@ async fn a_sign_up_whose_account_cannot_be_saved_is_answered_alike_and_sends_not
         .is_none());
     Ok(())
 }
+
+ou_auth::twin_tests!(
+    a_new_and_a_taken_address_get_the_same_answer,
+    a_new_address_gets_an_unverified_account_and_its_welcome,
+    a_taken_address_is_told_someone_tried_to_sign_up_with_it,
+    an_unclaimed_account_gets_its_link_to_finish_setting_up,
+    a_self_hosted_server_still_signs_a_new_account_in_at_once,
+    a_value_longer_than_its_column_is_refused_before_the_answer,
+    a_value_longer_than_its_column_makes_no_account,
+    a_verification_link_works_while_it_is_live_and_for_its_account,
+    signing_in_before_verifying_mails_a_fresh_link,
+    a_link_is_resent_for_no_address_alone,
+    a_sign_up_whose_account_cannot_be_saved_is_answered_alike_and_sends_nothing,
+);

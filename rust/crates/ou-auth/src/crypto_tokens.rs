@@ -6,7 +6,7 @@ use crate::{AuthError, HttpProtocol};
 use chrono::{DateTime, Utc};
 use data_encoding::BASE32_NOPAD;
 use hmac::{Hmac, Mac};
-use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
+use percent_encoding::percent_decode_str;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -1110,7 +1110,8 @@ impl BuiltCookie {
         }
     }
 
-    /// Builds an expiring cookie (`Max-Age=0`) that removes `name` at `path`.
+    /// Builds a cookie that takes `name` away at `path`: no value, expiring at
+    /// the epoch, as express's `res.clearCookie` writes it.
     pub fn removal(
         name: impl Into<String>,
         path: impl Into<String>,
@@ -1121,7 +1122,7 @@ impl BuiltCookie {
             name: name.into(),
             value: String::new(),
             path: path.into(),
-            max_age: Some(0),
+            max_age: None,
             http_only,
             same_site: SameSite::Lax,
             secure: protocol.is_https(),
@@ -1157,30 +1158,43 @@ impl BuiltCookie {
 
     /// Formats the complete `Set-Cookie` header value.
     pub fn to_header_value(&self) -> String {
-        let encoded_val = if needs_cookie_encoding(&self.value) {
-            utf8_percent_encode(&self.value, NON_ALPHANUMERIC).to_string()
-        } else {
-            self.value.clone()
+        self.to_header_value_at(Utc::now())
+    }
+
+    /// The `Set-Cookie` value as express's `res.cookie` writes it at `now`
+    /// (cookie 0.7's `serialize`): the value URI-component encoded, then
+    /// `Max-Age`, `Path`, `Expires` (`now` plus `Max-Age`; the epoch for a
+    /// cookie taken away, as `res.clearCookie` writes it), `HttpOnly`,
+    /// `Secure` and `SameSite`.
+    pub fn to_header_value_at(&self, now: DateTime<Utc>) -> String {
+        let mut out = format!(
+            "{}={}",
+            self.name,
+            crate::saml::encode_uri_component(&self.value)
+        );
+        let expires = match self.max_age {
+            Some(max_age) => {
+                out.push_str(&format!("; Max-Age={max_age}"));
+                now + chrono::Duration::seconds(max_age)
+            }
+            None => DateTime::<Utc>::UNIX_EPOCH,
         };
-        let mut out = format!("{}={}; Path={}", self.name, encoded_val, self.path);
-        if let Some(max_age) = self.max_age {
-            out.push_str(&format!("; Max-Age={max_age}"));
+        out.push_str(&format!("; Path={}", self.path));
+        if self.max_age.is_some() || self.value.is_empty() {
+            out.push_str(&format!(
+                "; Expires={}",
+                expires.format("%a, %d %b %Y %H:%M:%S GMT")
+            ));
         }
         if self.http_only {
             out.push_str("; HttpOnly");
         }
-        out.push_str(&format!("; SameSite={}", self.same_site.as_str()));
         if self.secure {
             out.push_str("; Secure");
         }
+        out.push_str(&format!("; SameSite={}", self.same_site.as_str()));
         out
     }
-}
-
-fn needs_cookie_encoding(value: &str) -> bool {
-    value
-        .bytes()
-        .any(|b| b <= 0x20 || b == b';' || b == b',' || b == b'"' || b == b'\\' || b >= 0x7f)
 }
 
 /// Parameters for building the full user session cookie bundle (`CookieUtil.setUserCookie`).
@@ -1229,6 +1243,11 @@ impl std::fmt::Debug for UserSessionCookieInput<'_> {
 pub fn build_user_session_cookies(input: &UserSessionCookieInput<'_>) -> Vec<BuiltCookie> {
     let p = input.protocol;
     let refresh_ttl = input.refresh_token_ttl_seconds.max(0);
+    // What the pages show of the account, kept thirty days whatever the
+    // session's own length; a value the account has not set is not sent.
+    let shown = |name: &str, value: &str| {
+        BuiltCookie::new(name, value, p).max_age(USER_DETAIL_COOKIE_TTL_SECONDS)
+    };
     let mut cookies = vec![
         BuiltCookie::new(cookie_names::USER_TOKEN, input.access_token, p)
             .http_only(true)
@@ -1241,29 +1260,30 @@ pub fn build_user_session_cookies(input: &UserSessionCookieInput<'_>) -> Vec<Bui
             .same_site(SameSite::Strict)
             .path(cookie_names::SESSION_SIGN_OUT_PATH)
             .max_age(refresh_ttl),
-        BuiltCookie::new(cookie_names::USER_ID, input.user_id, p).max_age(refresh_ttl),
-        BuiltCookie::new(cookie_names::USER_EMAIL, input.email, p).max_age(refresh_ttl),
-        BuiltCookie::new(cookie_names::USER_NAME, input.name, p).max_age(refresh_ttl),
-        BuiltCookie::new(
-            cookie_names::USER_IS_MASTER_ADMIN,
-            if input.is_master_admin {
-                "true"
-            } else {
-                "false"
-            },
-            p,
-        )
-        .max_age(refresh_ttl),
+        shown(cookie_names::USER_ID, input.user_id),
+        shown(cookie_names::USER_EMAIL, input.email),
     ];
-    if let Some(tz) = input.timezone.filter(|v| !v.is_empty()) {
-        cookies.push(BuiltCookie::new(cookie_names::USER_TIMEZONE, tz, p).max_age(refresh_ttl));
+    let details = [
+        (cookie_names::USER_NAME, Some(input.name)),
+        (cookie_names::USER_TIMEZONE, input.timezone),
+    ];
+    for (name, value) in details {
+        cookies.extend(value.filter(|v| !v.is_empty()).map(|v| shown(name, v)));
     }
-    if let Some(pic) = input.profile_pic_id.filter(|v| !v.is_empty()) {
-        cookies
-            .push(BuiltCookie::new(cookie_names::USER_PROFILE_PIC_ID, pic, p).max_age(refresh_ttl));
-    }
+    // Taken away from anyone who is not a master admin (any more).
+    cookies.push(if input.is_master_admin {
+        shown(cookie_names::USER_IS_MASTER_ADMIN, "true")
+    } else {
+        BuiltCookie::removal(cookie_names::USER_IS_MASTER_ADMIN, "/", p, false)
+    });
+    let picture = input.profile_pic_id.filter(|v| !v.is_empty());
+    cookies.extend(picture.map(|pic| shown(cookie_names::USER_PROFILE_PIC_ID, pic)));
     cookies
 }
+
+/// How long the cookies the pages read the account's details from last:
+/// thirty days (`CookieUtil.setUserCookie`).
+pub const USER_DETAIL_COOKIE_TTL_SECONDS: i64 = 30 * 24 * 60 * 60;
 
 /// Builds removal cookies for signing a user out completely.
 pub fn build_user_logout_cookies(protocol: HttpProtocol) -> Vec<BuiltCookie> {
@@ -1429,15 +1449,25 @@ pub fn build_form_private_user_cookies(
     ]
 }
 
-/// Parses an HTTP `Cookie` request header into a `name -> value` map.
+/// Parses a `Cookie` header as Node's `cookie-parser` does (cookie 0.7's
+/// `parse`): the first value of a name wins, surrounding double quotes are
+/// dropped, and a value is URI-component decoded, or kept as sent when it is
+/// not valid percent-encoding.
 pub fn parse_cookie_header(raw: &str) -> BTreeMap<String, String> {
     let mut map = BTreeMap::new();
-    for pair in raw.split(';') {
-        if let Some((k, v)) = pair.split_once('=') {
-            let key = k.trim();
-            if !key.is_empty() {
-                map.insert(key.to_string(), v.trim().to_string());
-            }
+    for (key, value) in raw.split(';').filter_map(|pair| pair.split_once('=')) {
+        let key = key.trim();
+        let value = value.trim();
+        let value = value
+            .strip_prefix('"')
+            .and_then(|v| v.strip_suffix('"'))
+            .unwrap_or(value);
+        if !key.is_empty() {
+            map.entry(key.to_string()).or_insert_with(|| {
+                percent_decode_str(value)
+                    .decode_utf8()
+                    .map_or_else(|_| value.to_string(), |decoded| decoded.into_owned())
+            });
         }
     }
     map
@@ -1559,6 +1589,21 @@ pub fn generate_totp_secret() -> String {
     let mut bytes = [0u8; 20];
     rand::rngs::OsRng.fill_bytes(&mut bytes);
     BASE32_NOPAD.encode(&bytes)
+}
+
+/// The name an authenticator app enrolled at sign-in is given
+/// (`SIGN_IN_AUTHENTICATOR_APP_NAME`).
+pub const SIGN_IN_AUTHENTICATOR_APP_NAME: &str = "Authenticator App";
+
+/// The `otpauth://` address an authenticator app scans for `secret`
+/// (`TotpAuth.generateUri`: OTPAuth's `TOTP.toString()` with issuer
+/// `OneUptime`, the account's email as label, SHA1, 6 digits, 30 seconds).
+pub fn totp_otp_url(secret: &str, email: &str) -> String {
+    let issuer = crate::saml::encode_uri_component("OneUptime");
+    format!(
+        "otpauth://totp/{issuer}:{}?issuer={issuer}&secret={secret}&algorithm=SHA1&digits=6&period=30",
+        crate::saml::encode_uri_component(email)
+    )
 }
 
 /// Steps either side of now whose code is taken (`TotpAuth.ts`
@@ -1739,6 +1784,18 @@ mod tests {
     use super::*;
     use chrono::TimeZone;
     use uuid::Uuid;
+
+    /// The address Node's `TotpAuth.generateUri` gave for this secret and
+    /// email (OTPAuth's `TOTP.toString()`, run with ts-jest).
+    #[test]
+    fn otp_urls_are_the_ones_node_writes() {
+        assert_eq!(
+            totp_otp_url("JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP", "ada+test@example.com"),
+            "otpauth://totp/OneUptime:ada%2Btest%40example.com?issuer=OneUptime&secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP&algorithm=SHA1&digits=6&period=30"
+        );
+        // `TotpAuth.generateSecret()`: twenty bytes, in base32.
+        assert_eq!(generate_totp_secret().len(), 32);
+    }
 
     #[test]
     fn token_signing_key_uses_operator_secret_or_bootstraps_installation_key(
@@ -2348,7 +2405,7 @@ mod tests {
         let none_cookie = BuiltCookie::new("x", "y", HttpProtocol::Http).same_site(SameSite::None);
         assert!(none_cookie
             .to_header_value()
-            .contains("SameSite=None; Secure"));
+            .contains("Secure; SameSite=None"));
 
         // CredentialGuard
         assert!(!CredentialGuard::is_present_str(None));

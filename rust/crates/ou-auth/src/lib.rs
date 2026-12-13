@@ -13,12 +13,16 @@ pub mod invitation_sso_sign_in;
 pub mod message_page;
 pub mod oidc;
 pub mod passkeys;
+pub mod pg_store;
 pub mod project_sso_confirmation;
 pub mod reauthentication;
 pub mod request_fields;
 pub mod router;
 pub mod saml;
 pub mod store;
+#[cfg(feature = "testing")]
+pub mod testing;
+pub mod verification_resend;
 pub mod xml_dsig;
 
 use axum::http::StatusCode;

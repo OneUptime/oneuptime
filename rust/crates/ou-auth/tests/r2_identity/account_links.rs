@@ -6,8 +6,10 @@ use crate::common::{user, App, TestResult, SECRET};
 use axum::http::StatusCode;
 use chrono::{DateTime, Duration, Utc};
 use ou_auth::account_mail::{AccountMail, AccountMailKind};
-use ou_auth::crypto_tokens::{generate_totp_code, generate_totp_secret};
-use ou_auth::router::{GlobalAuthSettings, IdentityStore};
+use ou_auth::crypto_tokens::{
+    generate_totp_code, generate_totp_secret, totp_otp_url, SIGN_IN_AUTHENTICATOR_APP_NAME,
+};
+use ou_auth::router::{GlobalAuthSettings, IdentityStore, TotpAuthenticatorRecord};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -39,7 +41,6 @@ fn message(text: &str) -> Value {
     json!({ "message": text })
 }
 
-#[tokio::test]
 async fn a_reset_link_is_mailed_kept_as_its_hash_and_works_once_for_a_day() -> TestResult {
     let app = App::new()?;
     app.store
@@ -111,7 +112,6 @@ async fn a_reset_link_is_mailed_kept_as_its_hash_and_works_once_for_a_day() -> T
     Ok(())
 }
 
-#[tokio::test]
 async fn an_account_with_no_password_is_sent_its_first_and_sso_accounts_nothing() -> TestResult {
     let app = App::new()?;
     let mut invited = user("invited@example.com", "unused")?;
@@ -162,7 +162,6 @@ async fn an_account_with_no_password_is_sent_its_first_and_sso_accounts_nothing(
     Ok(())
 }
 
-#[tokio::test]
 async fn a_sign_in_link_is_mailed_kept_as_its_hash_and_signs_in_once() -> TestResult {
     let app = App::new()?;
     let mut ada = user("ada@example.com", "Ada-Password-1")?;
@@ -247,14 +246,23 @@ async fn a_sign_in_link_is_mailed_kept_as_its_hash_and_signs_in_once() -> TestRe
     Ok(())
 }
 
-#[tokio::test]
 async fn a_sign_in_link_is_spent_only_once_its_second_step_passes() -> TestResult {
     let app = App::new()?;
     let secret = generate_totp_secret();
     let mut ada = user("ada@example.com", "Ada-Password-1")?;
     ada.enable_two_factor_auth = true;
-    ada.totp_secret = Some(secret.clone());
-    app.store.upsert_user(ada).await?;
+    let ada = app.store.upsert_user(ada).await?;
+    let authenticator = uuid::Uuid::new_v4().to_string();
+    app.store
+        .save_totp_authenticator(TotpAuthenticatorRecord {
+            id: authenticator.clone(),
+            user_id: ada.id,
+            name: SIGN_IN_AUTHENTICATOR_APP_NAME.to_string(),
+            secret: secret.clone(),
+            otp_url: totp_otp_url(&secret, "ada@example.com"),
+            is_verified: true,
+        })
+        .await?;
     app.post(
         "/api/identity/send-magic-link",
         json!({ "data": { "email": "ada@example.com" } }),
@@ -270,7 +278,9 @@ async fn a_sign_in_link_is_spent_only_once_its_second_step_passes() -> TestResul
         .post("/api/identity/login-with-magic-link", link)
         .await?;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["twoFactorRequired"], json!(true), "{body}");
+    // Node's answer names the authenticator a code is asked of.
+    let listed = &body["_miscData"]["totpAuthList"];
+    assert_eq!(listed[0]["_id"], json!(authenticator), "{body}");
     assert!(app
         .account("ada@example.com")
         .await?
@@ -278,7 +288,11 @@ async fn a_sign_in_link_is_spent_only_once_its_second_step_passes() -> TestResul
         .is_some());
 
     let step = "/api/identity/verify-totp-auth";
-    let wrong = json!({ "data": { "magicLinkToken": token, "code": "000000" } });
+    let wrong = json!({ "data": {
+        "magicLinkToken": token,
+        "code": "000000",
+        "twoFactorAuthId": authenticator,
+    } });
     assert_eq!(app.post(step, wrong).await?.0, StatusCode::BAD_REQUEST);
     assert!(app
         .account("ada@example.com")
@@ -288,10 +302,21 @@ async fn a_sign_in_link_is_spent_only_once_its_second_step_passes() -> TestResul
 
     let now = u64::try_from(Utc::now().timestamp())?;
     let code = generate_totp_code(&secret, now)?;
-    let right = json!({ "data": { "magicLinkToken": token, "code": code } });
+    let right = json!({ "data": {
+        "magicLinkToken": token,
+        "code": code,
+        "twoFactorAuthId": authenticator,
+    } });
     let (status, _, body) = app.post(step, right.clone()).await?;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(app.account("ada@example.com").await?.magic_link_token, None);
     assert_eq!(app.post(step, right).await?.0, StatusCode::BAD_REQUEST);
     Ok(())
 }
+
+ou_auth::twin_tests!(
+    a_reset_link_is_mailed_kept_as_its_hash_and_works_once_for_a_day,
+    an_account_with_no_password_is_sent_its_first_and_sso_accounts_nothing,
+    a_sign_in_link_is_mailed_kept_as_its_hash_and_signs_in_once,
+    a_sign_in_link_is_spent_only_once_its_second_step_passes,
+);

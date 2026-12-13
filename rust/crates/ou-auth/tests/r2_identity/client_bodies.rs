@@ -18,11 +18,12 @@ use base64::Engine as _;
 use chrono::{Duration, Utc};
 use ou_auth::account_mail::AccountMailKind;
 use ou_auth::crypto_tokens::{
-    generate_backup_codes, generate_totp_code, generate_totp_secret, PasswordHash,
+    generate_backup_codes, generate_totp_code, generate_totp_secret, totp_otp_url, PasswordHash,
+    SIGN_IN_AUTHENTICATOR_APP_NAME,
 };
 use ou_auth::router::{
     EmailVerificationTokenRecord, IdentityStore, PrivateResourceConfig, PrivateResourceKind,
-    PrivateUserRecord,
+    PrivateUserRecord, TotpAuthenticatorRecord,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -55,14 +56,14 @@ fn message(text: &str) -> Value {
     json!({ "message": text })
 }
 
-/// Whether `body` is a signed-in answer.
+/// Whether `body` is a signed-in answer: Node's, the access token in its
+/// `_miscData`.
 fn is_signed_in(body: &Value) -> bool {
-    body["token"]
+    body["_miscData"]["accessToken"]
         .as_str()
         .is_some_and(|token| !token.is_empty())
 }
 
-#[tokio::test]
 async fn every_client_signs_in_with_what_it_sends() -> TestResult {
     let app = App::new()?;
     let password = password();
@@ -83,7 +84,6 @@ async fn every_client_signs_in_with_what_it_sends() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
 async fn a_password_is_read_as_it_was_typed() -> TestResult {
     let app = App::new()?;
     let spaced = format!(" {} ", password());
@@ -103,7 +103,6 @@ async fn a_password_is_read_as_it_was_typed() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
 async fn a_field_holds_text_or_its_own_type_and_nothing_else() -> TestResult {
     let app = App::new()?;
     let password = password();
@@ -124,7 +123,6 @@ async fn a_field_holds_text_or_its_own_type_and_nothing_else() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
 async fn sign_up_reads_the_registration_form() -> TestResult {
     let app = App::new()?;
     let password = password();
@@ -160,7 +158,6 @@ async fn sign_up_reads_the_registration_form() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
 async fn reset_and_sign_in_links_are_asked_for_and_used_with_typed_fields() -> TestResult {
     let app = App::new()?;
     app.store.upsert_user(user(ADA, &password())?).await?;
@@ -203,7 +200,6 @@ async fn reset_and_sign_in_links_are_asked_for_and_used_with_typed_fields() -> T
     Ok(())
 }
 
-#[tokio::test]
 async fn the_verification_page_sends_its_token_as_an_object_id() -> TestResult {
     let app = App::new()?;
     let mut account = user(ADA, &password())?;
@@ -213,6 +209,7 @@ async fn the_verification_page_sends_its_token_as_an_object_id() -> TestResult {
         user_id: account.id.clone(),
         email: ADA.to_string(),
         expires_at: Utc::now() + Duration::hours(1),
+        created_at: Utc::now(),
     };
     app.store.upsert_user(account).await?;
     app.store.save_email_verification_token(link).await?;
@@ -262,7 +259,6 @@ async fn seed_private_user(
     Ok(())
 }
 
-#[tokio::test]
 async fn a_status_page_reads_what_its_sign_in_pages_send() -> TestResult {
     let app = App::new()?;
     let password = password();
@@ -279,7 +275,7 @@ async fn a_status_page_reads_what_its_sign_in_pages_send() -> TestResult {
     };
     let (status, _, answer) = app.post("/status-page/login", login(&password)).await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
-    assert!(is_signed_in(&answer), "{answer}");
+    assert!(answer["token"].is_string(), "{answer}");
 
     // Its forgot-password page, as Node writes it.
     let forgot = json!({ "data": { "statusPageId": page, "email": ADA }, "miscDataProps": {} });
@@ -316,7 +312,6 @@ async fn a_status_page_reads_what_its_sign_in_pages_send() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
 async fn a_dashboard_or_form_sign_in_reads_text_alone() -> TestResult {
     let app = App::new()?;
     let spaced = format!("{} ", password());
@@ -355,16 +350,28 @@ async fn a_dashboard_or_form_sign_in_reads_text_alone() -> TestResult {
 }
 
 /// The account at `email`, whose second step is the authenticator app
-/// `secret`.
-async fn seed_two_factor_account(app: &App, email: &str, secret: &str) -> TestResult {
+/// `secret`: that app's ID.
+async fn seed_two_factor_account(
+    app: &App,
+    email: &str,
+    secret: &str,
+) -> Result<String, Box<dyn std::error::Error>> {
     let mut account = user(email, &password())?;
     account.enable_two_factor_auth = true;
-    account.totp_secret = Some(secret.to_string());
-    app.store.upsert_user(account).await?;
-    Ok(())
+    let account = app.store.upsert_user(account).await?;
+    let authenticator = TotpAuthenticatorRecord {
+        id: uuid::Uuid::new_v4().to_string(),
+        user_id: account.id,
+        name: SIGN_IN_AUTHENTICATOR_APP_NAME.to_string(),
+        secret: secret.to_string(),
+        otp_url: totp_otp_url(secret, email),
+        is_verified: true,
+    };
+    let id = authenticator.id.clone();
+    app.store.save_totp_authenticator(authenticator).await?;
+    Ok(id)
 }
 
-#[tokio::test]
 async fn second_steps_read_their_codes_by_the_names_the_clients_send() -> TestResult {
     let app = App::new()?;
     let password = password();
@@ -374,12 +381,12 @@ async fn second_steps_read_their_codes_by_the_names_the_clients_send() -> TestRe
     // The accounts app's authenticator step: the sign-in form's values
     // (`User.toJSON`, as Node writes it) and the code.
     let secret = generate_totp_secret();
-    seed_two_factor_account(&app, ADA, &secret).await?;
+    let authenticator = seed_two_factor_account(&app, ADA, &secret).await?;
     let web = json!({ "data": {
         "email": ADA,
         "password": hashed(&password),
         "code": generate_totp_code(&secret, now)?,
-        "twoFactorAuthId": TOKEN,
+        "twoFactorAuthId": authenticator,
     } });
     let (status, _, answer) = app.post("/api/identity/verify-totp-auth", web).await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
@@ -387,20 +394,20 @@ async fn second_steps_read_their_codes_by_the_names_the_clients_send() -> TestRe
 
     // The mobile app's `verifyTotpAuth`.
     let secret = generate_totp_secret();
-    seed_two_factor_account(&app, grace, &secret).await?;
+    let authenticator = seed_two_factor_account(&app, grace, &secret).await?;
     let mut mobile = mobile_credentials(grace, &password);
     mobile["code"] = json!(generate_totp_code(&secret, now)?);
-    mobile["twoFactorAuthId"] = json!(TOKEN);
+    mobile["twoFactorAuthId"] = json!(authenticator);
     let (status, _, answer) = app
         .post("/api/identity/verify-totp-auth", json!({ "data": mobile }))
         .await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
 
     // The accounts app's and the mobile app's recovery code steps.
-    let mut account = app.account(ADA).await?;
+    let account = app.account(ADA).await?;
     let codes = generate_backup_codes(&account.id, SECRET);
-    account.backup_code_hashes = codes.iter().map(|(_, hash)| hash.clone()).collect();
-    app.store.upsert_user(account).await?;
+    let hashes: Vec<String> = codes.iter().map(|(_, hash)| hash.clone()).collect();
+    app.store.add_backup_codes(&account.id, &hashes).await?;
     let web = json!({ "data": { "email": ADA, "password": hashed(&password), "backupCode": codes[0].0 } });
     let (status, _, answer) = app.post("/api/identity/verify-backup-code", web).await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
@@ -416,14 +423,21 @@ async fn second_steps_read_their_codes_by_the_names_the_clients_send() -> TestRe
     Ok(())
 }
 
-#[tokio::test]
 async fn an_enrolment_reads_its_code_by_the_name_the_clients_send() -> TestResult {
     let app = App::new()?;
     let password = password();
     let secret = generate_totp_secret();
-    let mut account = user(ADA, &password)?;
-    account.pending_totp_secret = Some(secret.clone());
-    app.store.upsert_user(account).await?;
+    let account = app.store.upsert_user(user(ADA, &password)?).await?;
+    app.store
+        .save_totp_authenticator(TotpAuthenticatorRecord {
+            id: TOKEN.to_string(),
+            user_id: account.id.clone(),
+            name: SIGN_IN_AUTHENTICATOR_APP_NAME.to_string(),
+            secret: secret.clone(),
+            otp_url: totp_otp_url(&secret, ADA),
+            is_verified: false,
+        })
+        .await?;
 
     // The mobile app's `verifyTotpEnrolment`.
     let now = u64::try_from(Utc::now().timestamp())?;
@@ -437,7 +451,11 @@ async fn an_enrolment_reads_its_code_by_the_name_the_clients_send() -> TestResul
         )
         .await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
-    assert_eq!(app.account(ADA).await?.totp_secret, Some(secret));
+    let enrolled = app.store.list_totp_authenticators(&account.id).await?;
+    assert!(
+        enrolled.iter().any(|a| a.is_verified && a.secret == secret),
+        "{enrolled:?}"
+    );
     Ok(())
 }
 
@@ -549,7 +567,6 @@ impl SecurityKey {
     }
 }
 
-#[tokio::test]
 async fn a_security_key_is_set_up_and_signs_in_with_what_the_browser_answers() -> TestResult {
     let app = App::new()?;
     let password = password();
@@ -588,3 +605,17 @@ async fn a_security_key_is_set_up_and_signs_in_with_what_the_browser_answers() -
     assert!(is_signed_in(&answer), "{answer}");
     Ok(())
 }
+
+ou_auth::twin_tests!(
+    every_client_signs_in_with_what_it_sends,
+    a_password_is_read_as_it_was_typed,
+    a_field_holds_text_or_its_own_type_and_nothing_else,
+    sign_up_reads_the_registration_form,
+    reset_and_sign_in_links_are_asked_for_and_used_with_typed_fields,
+    the_verification_page_sends_its_token_as_an_object_id,
+    a_status_page_reads_what_its_sign_in_pages_send,
+    a_dashboard_or_form_sign_in_reads_text_alone,
+    second_steps_read_their_codes_by_the_names_the_clients_send,
+    an_enrolment_reads_its_code_by_the_name_the_clients_send,
+    a_security_key_is_set_up_and_signs_in_with_what_the_browser_answers,
+);

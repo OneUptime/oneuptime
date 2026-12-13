@@ -160,6 +160,7 @@ async fn send_confirmation(
         user_id: user.id.clone(),
         email: user.email.clone(),
         expires_at: Utc::now() + lifetime,
+        created_at: Utc::now(),
     };
     state.store.save_email_verification_token(record).await?;
     let key = &state.config.token_signing_key;
@@ -481,6 +482,7 @@ async fn create_account(
         email: claims.email.to_ascii_lowercase(),
         name: claims.name.clone().unwrap_or_default(),
         timezone: None,
+        clock_format: None,
         profile_pic_id: None,
         password_hash: hash,
         password_salt: Some(salt),
@@ -489,9 +491,6 @@ async fn create_account(
         is_blocked: false,
         is_master_admin: false,
         enable_two_factor_auth: false,
-        totp_secret: None,
-        pending_totp_secret: None,
-        backup_code_hashes: Vec::new(),
         reset_password_token: None,
         reset_password_expires_at: None,
         magic_link_token: None,

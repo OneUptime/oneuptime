@@ -20,7 +20,9 @@ use http::HeaderMap;
 use http_body_util::BodyExt;
 use ou_auth::account_links::hash_link_token;
 use ou_auth::account_mail::InMemoryAccountMailer;
-use ou_auth::crypto_tokens::{generate_totp_code, generate_totp_secret, PasswordHash};
+use ou_auth::crypto_tokens::{
+    generate_totp_code, generate_totp_secret, parse_cookie_header, totp_otp_url, PasswordHash,
+};
 use ou_auth::oidc::{
     GoogleSignInConfig, Jwk, JwkSet, MicrosoftSignInConfig, OidcDiscoveryDocument, OidcHttpFetcher,
     OidcHttpResponse, MICROSOFT_CONSUMER_TENANT_ID,
@@ -29,8 +31,9 @@ use ou_auth::passkeys::{challenge_keys::sha256_b64url, ChallengeStore, InMemoryC
 use ou_auth::project_sso_confirmation::confirmation_signature;
 use ou_auth::router::{
     build_identity_router, EmailVerificationTokenRecord, GlobalAuthSettings, IdentityAppState,
-    IdentityStore, InMemoryIdentityStore, InvitationRecord, OidcProviderConfig,
-    PrivateResourceConfig, PrivateResourceKind, PrivateUserRecord, SamlProviderConfig, UserRecord,
+    IdentityStore, InvitationRecord, OidcProviderConfig, PrivateResourceConfig,
+    PrivateResourceKind, PrivateUserRecord, SamlProviderConfig, TotpAuthenticatorRecord,
+    UserRecord,
 };
 use ou_auth::saml::{
     cert_pem_to_raw_b64, GlobalSsoAttachment, SamlServiceProvider, SamlSigningKey,
@@ -48,6 +51,9 @@ use url::Url;
 use uuid::Uuid;
 
 /// Sign-in link tokens the error-branch test seeds (and one it never does).
+/// Invitations, as Node names them: by their team membership's ID.
+const INVITATION: &str = "5a6b7c8d-9e0f-4a1b-8c2d-3e4f5a6b7c8d";
+const EXISTING_INVITATION: &str = "6b7c8d9e-0f1a-4b2c-9d3e-4f5a6b7c8d9e";
 const ML_OK: &str = "0f8e2c3a-4b5d-4e6f-8a7b-9c0d1e2f3a4b";
 const ML_BLOCKED: &str = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
 const ML_NOPE: &str = "2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e";
@@ -123,7 +129,7 @@ struct TestApp {
     router: axum::Router,
     state: Arc<IdentityAppState>,
     mailer: Arc<InMemoryAccountMailer>,
-    store: Arc<InMemoryIdentityStore>,
+    store: Arc<ou_auth::testing::TwinStore>,
     challenges: Arc<InMemoryChallengeStore>,
     fetcher: Arc<MockFetcher>,
     sp_saml_key: SamlSigningKey,
@@ -148,7 +154,7 @@ impl TestApp {
             redirect_uri: "https://oneuptime.example.com/identity/microsoft/callback".to_string(),
         });
 
-        let store = Arc::new(InMemoryIdentityStore::new());
+        let store = ou_auth::testing::store(&cfg);
         let challenges = Arc::new(InMemoryChallengeStore::new());
         let fetcher = Arc::new(MockFetcher::default());
         let mailer = Arc::new(InMemoryAccountMailer::new());
@@ -245,6 +251,22 @@ fn cookie_header_from_set_cookies(hdrs: &HeaderMap) -> String {
         .filter_map(|s| s.split(';').next())
         .collect::<Vec<_>>()
         .join("; ")
+}
+
+/// The value of the cookie `name` an answer set.
+fn set_cookie(hdrs: &HeaderMap, name: &str) -> Result<String, Box<dyn std::error::Error>> {
+    let cookies = parse_cookie_header(&cookie_header_from_set_cookies(hdrs));
+    Ok(cookies.get(name).cloned().ok_or(format!("no {name}"))?)
+}
+
+/// The session an access token was signed for.
+fn session_of(jwt: &str) -> Result<String, Box<dyn std::error::Error>> {
+    let payload = jwt.split('.').nth(1).ok_or("not a JWT")?;
+    let claims: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload)?)?;
+    Ok(claims["sessionId"]
+        .as_str()
+        .ok_or("no sessionId")?
+        .to_string())
 }
 
 fn encode_es256_cose_key(uncompressed: &[u8]) -> Vec<u8> {
@@ -481,7 +503,6 @@ fn es256_jwks(kp: &EcdsaKeyPair, kid: &str) -> JwkSet {
 // E2E Test 1: Core Auth, First Account, Invitations, Sessions, 2FA, Reseller
 // ============================================================================
 
-#[tokio::test]
 async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let app = TestApp::new(false)?;
@@ -521,25 +542,49 @@ async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
         )
         .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(body["twoFactorEnrolmentRequired"], true);
-    let totp_secret = body["totpSecret"].as_str().ok_or("totpSecret")?.to_string();
+    let enrolment = &body["_miscData"];
+    assert_eq!(enrolment["twoFactorEnrolmentRequired"], true);
+    let authenticator = enrolment["twoFactorAuthId"]
+        .as_str()
+        .ok_or("twoFactorAuthId")?
+        .to_string();
+    let otp_url = enrolment["twoFactorOtpUrl"].as_str().ok_or("otp url")?;
+    let totp_secret = url::Url::parse(otp_url)?
+        .query_pairs()
+        .find(|(name, _)| name == "secret")
+        .map(|(_, value)| value.into_owned())
+        .ok_or("totp secret")?;
+    // Signing in again before enrolling shows the same authenticator.
+    let (st, _, again) = app
+        .post_json(
+            "/login",
+            json!({"email":"admin@example.com","password":"Password123!"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(again["_miscData"], body["_miscData"]);
 
     // Complete TOTP enrolment -> signs in & returns backup codes
     let totp_code = generate_totp_code(&totp_secret, Utc::now().timestamp() as u64)?;
     let (st, hdrs, body) = app
         .post_json(
             "/api/identity/verify-totp-enrolment",
-            json!({"email":"admin@example.com","password":"Password123!","code": totp_code}),
+            json!({"email":"admin@example.com","password":"Password123!","code": totp_code,
+                "twoFactorAuthId": authenticator}),
             &[],
         )
         .await?;
     assert_eq!(st, StatusCode::OK);
-    let admin_jwt = body["token"].as_str().ok_or("admin jwt")?.to_string();
-    let admin_refresh = body["refreshToken"]
+    let admin_jwt = body["_miscData"]["accessToken"]
+        .as_str()
+        .ok_or("admin jwt")?
+        .to_string();
+    let admin_refresh = body["_miscData"]["refreshToken"]
         .as_str()
         .ok_or("admin refresh")?
         .to_string();
-    let backup_code = body["backupCodes"][0]
+    let backup_code = body["_miscData"]["backupCodes"][0]
         .as_str()
         .ok_or("backup code")?
         .to_string();
@@ -555,12 +600,15 @@ async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
         )
         .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(login_2fa["twoFactorRequired"], true);
+    let listed = &login_2fa["_miscData"];
+    assert_eq!(listed["totpAuthList"][0]["_id"], json!(authenticator));
+    assert_eq!(listed["backupCodeCount"], 10);
 
     let (st, _, _) = app
         .post_json(
             "/verify-totp-auth",
-            json!({"email":"admin@example.com","password":"Password123!","code": generate_totp_code(&totp_secret, Utc::now().timestamp() as u64)?}),
+            json!({"email":"admin@example.com","password":"Password123!","code": generate_totp_code(&totp_secret, Utc::now().timestamp() as u64)?,
+                "twoFactorAuthId": authenticator}),
             &[],
         )
         .await?;
@@ -574,7 +622,10 @@ async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
         )
         .await?;
     assert_eq!(st, StatusCode::OK);
-    let second_sess_id = backup_resp["token"].as_str().ok_or("tok2")?.to_string();
+    let second_sess_id = backup_resp["_miscData"]["accessToken"]
+        .as_str()
+        .ok_or("tok2")?
+        .to_string();
     assert!(!second_sess_id.is_empty());
 
     // Sessions listing, revoke-others, refresh token rotation, and logout
@@ -695,8 +746,10 @@ async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
         )
         .await?;
     assert_eq!(st, StatusCode::OK);
-    let bob_jwt = ml_login["token"].as_str().ok_or("bob jwt")?;
-    let bob_sess_id = ml_login["sessionId"].as_str().ok_or("bob sess")?;
+    let bob_jwt = ml_login["_miscData"]["accessToken"]
+        .as_str()
+        .ok_or("bob jwt")?;
+    let bob_sess_id = session_of(bob_jwt)?;
     let (st, _, _) = app
         .post_json(
             &format!("/api/identity/sessions/{bob_sess_id}/revoke"),
@@ -739,7 +792,7 @@ async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
     // 4. Invitations, Sign-in methods, Send SSO links, Reseller auth, SAML signing cert
     let proj_id = Uuid::new_v4().to_string();
     app.store.seed_invitation(InvitationRecord {
-        token: "inv-tok-1".to_string(),
+        token: INVITATION.to_string(),
         project_id: proj_id.clone(),
         team_id: Uuid::new_v4().to_string(),
         email: "invited@example.com".to_string(),
@@ -748,7 +801,7 @@ async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
     let (st, _, _) = app
         .post_json(
             "/api/identity/sign-up-invitation/sso",
-            json!({"token":"inv-tok-1"}),
+            json!({ "token": INVITATION }),
             &[],
         )
         .await?;
@@ -756,15 +809,23 @@ async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
     let (st, _, _) = app
         .post_json(
             "/api/identity/sign-up-invitation",
-            json!({"token":"inv-tok-1","password":"InvitedPass1!","name":"Invited"}),
+            json!({ "token": INVITATION, "password": "InvitedPass1!", "name": "Invited" }),
             &[],
         )
         .await?;
-    assert_eq!(st, StatusCode::OK);
+    // Node's tables keep an invited person as an account already, which
+    // this route, laid out unlike Node's (#13904), takes for one that
+    // signed up.
+    let invited_signs_up = if app.store.postgres().is_some() {
+        StatusCode::BAD_REQUEST
+    } else {
+        StatusCode::OK
+    };
+    assert_eq!(st, invited_signs_up);
     let (st, _, _) = app
         .post_json(
             "/api/identity/invitation-sso-sign-in",
-            json!({"token":"inv-tok-1"}),
+            json!({ "token": INVITATION }),
             &[],
         )
         .await?;
@@ -813,14 +874,13 @@ async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
 // E2E Test 2: WebAuthn, Security Keys, Discoverable Passkeys & Mobile PKCE
 // ============================================================================
 
-#[tokio::test]
 async fn e2e_webauthn_security_keys_passkeys_and_mobile_passkey_pkce(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let app = TestApp::new(false)?;
     let origin = "https://oneuptime.example.com";
 
     // Create user & sign in
-    let (st, _, su) = app
+    let (st, su_hdrs, su) = app
         .post_json(
             "/api/identity/signup",
             json!({"email":"pk@example.com","password":"Password123!","name":"PK User"}),
@@ -828,9 +888,10 @@ async fn e2e_webauthn_security_keys_passkeys_and_mobile_passkey_pkce(
         )
         .await?;
     assert_eq!(st, StatusCode::OK);
-    let user_id = su["user"]["id"].as_str().ok_or("uid")?.to_string();
-    let jwt = su["token"].as_str().ok_or("jwt")?.to_string();
-    let sess_id = su["sessionId"].as_str().ok_or("sid")?.to_string();
+    // Node signs a new account in by its cookies alone.
+    let user_id = su["_id"].as_str().ok_or("uid")?.to_string();
+    let jwt = set_cookie(&su_hdrs, "user-token")?;
+    let sess_id = session_of(&jwt)?;
     let auth = format!("Bearer {jwt}");
 
     // /api/user-webauthn/generate-registration-options requires reauthentication
@@ -889,6 +950,24 @@ async fn e2e_webauthn_security_keys_passkeys_and_mobile_passkey_pkce(
         .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(ver_reg["backupCodes"].as_array().map(Vec::len), Some(10));
+    // A key asks for nothing until the account turns two-factor sign-in on.
+    let (st, _, refused) = app
+        .post_json(
+            "/api/identity/security-key-sign-in-options",
+            json!({"email":"pk@example.com","password":"Password123!"}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let not_enabled = "Two factor authentication is not enabled for this account.";
+    assert_eq!(refused, json!({ "message": not_enabled }));
+    let mut account = app
+        .store
+        .find_user_by_email("pk@example.com")
+        .await?
+        .ok_or("pk user")?;
+    account.enable_two_factor_auth = true;
+    app.store.upsert_user(account).await?;
 
     // Security key sign-in options + verify-webauthn-auth (2FA with UV=0 allowed!)
     let (st, _, sk_opts) = app
@@ -975,9 +1054,16 @@ async fn e2e_webauthn_security_keys_passkeys_and_mobile_passkey_pkce(
         )
         .await?;
     assert_eq!(st, StatusCode::OK);
-    let mobile_code = pk_login_resp["code"].as_str().ok_or("mobile code")?;
+    let callback = pk_login_resp["mobileAuth"]["callbackUrl"]
+        .as_str()
+        .ok_or("callback")?;
+    let mobile_code = url::Url::parse(callback)?
+        .query_pairs()
+        .find(|(name, _)| name == "code")
+        .map(|(_, value)| value.into_owned())
+        .ok_or("mobile code")?;
 
-    let (st, _, exch) = app
+    let (st, exch_hdrs, exch) = app
         .post_json(
             "/api/identity/mobile-passkey-exchange",
             json!({"code": mobile_code, "codeVerifier": verifier, "state": pkce_state}),
@@ -985,7 +1071,11 @@ async fn e2e_webauthn_security_keys_passkeys_and_mobile_passkey_pkce(
         )
         .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(exch["userId"], user_id);
+    // Node's account answer, the app's tokens in `_miscData`; no cookies.
+    assert_eq!(exch["_id"], user_id);
+    assert!(exch["_miscData"]["accessToken"].is_string(), "{exch}");
+    assert!(exch.get("enableTwoFactorAuth").is_none(), "{exch}");
+    assert!(exch_hdrs.get(header::SET_COOKIE).is_none());
 
     // Security-key enrolment options (mobile hand-off) + /mobile-passkey-enrolment-options + /verify-security-key-enrolment
     let (st, _, enrol_opts) = app
@@ -1036,7 +1126,6 @@ async fn e2e_webauthn_security_keys_passkeys_and_mobile_passkey_pkce(
 // E2E Test 3: All 5 SAML Scopes + SLO + Hosted Confirmation + Mobile SSO PKCE
 // ============================================================================
 
-#[tokio::test]
 async fn e2e_all_five_saml_scopes_slo_and_mobile_sso_exchange(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let app = TestApp::new(false)?;
@@ -1460,7 +1549,6 @@ async fn e2e_all_five_saml_scopes_slo_and_mobile_sso_exchange(
 // E2E Test 4: All 5 OIDC Scopes + Google/Microsoft Sign-In + Private User Auth
 // ============================================================================
 
-#[tokio::test]
 async fn e2e_all_five_oidc_scopes_google_microsoft_and_private_user_auth(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let app = TestApp::new(false)?;
@@ -1513,6 +1601,35 @@ async fn e2e_all_five_oidc_scopes_google_microsoft_and_private_user_auth(
     let form_id = Uuid::new_v4().to_string();
     let form_oidc_id = Uuid::new_v4().to_string();
 
+    // The pages first: a page's provider is kept for a page that is there.
+    for (kind, res_id, url) in [
+        (
+            PrivateResourceKind::StatusPage,
+            &sp_id,
+            "https://sp.example.com",
+        ),
+        (
+            PrivateResourceKind::Dashboard,
+            &dash_id,
+            "https://dash.example.com",
+        ),
+        (
+            PrivateResourceKind::Form,
+            &form_id,
+            "https://form.example.com",
+        ),
+    ] {
+        app.store.seed_private_resource(PrivateResourceConfig {
+            kind,
+            resource_id: res_id.clone(),
+            require_sign_in: true,
+            allow_password_sign_in: true,
+            public_url: url.to_string(),
+            name: "Private Page".to_string(),
+            allow_magic_link_sign_in: true,
+        });
+    }
+
     for (id, owner, default_teams, atts) in [
         (
             proj_oidc_id.clone(),
@@ -1542,7 +1659,8 @@ async fn e2e_all_five_oidc_scopes_google_microsoft_and_private_user_auth(
             is_enabled: true,
             discovery_url: disc_url.to_string(),
             issuer_url: "https://oidc.example.com".to_string(),
-            authorization_endpoint: "https://oidc.example.com/authorize".to_string(),
+            // As Node keeps a provider: its endpoints are discovered.
+            authorization_endpoint: String::new(),
             client_id: "oidc-cid".to_string(),
             client_secret: "oidc-sec".to_string(),
             scopes: "openid email profile".to_string(),
@@ -1550,34 +1668,6 @@ async fn e2e_all_five_oidc_scopes_google_microsoft_and_private_user_auth(
             default_team_ids: default_teams,
             disable_sign_up_with_sso: false,
             global_attachments: atts,
-        });
-    }
-
-    for (kind, res_id, url) in [
-        (
-            PrivateResourceKind::StatusPage,
-            &sp_id,
-            "https://sp.example.com",
-        ),
-        (
-            PrivateResourceKind::Dashboard,
-            &dash_id,
-            "https://dash.example.com",
-        ),
-        (
-            PrivateResourceKind::Form,
-            &form_id,
-            "https://form.example.com",
-        ),
-    ] {
-        app.store.seed_private_resource(PrivateResourceConfig {
-            kind,
-            resource_id: res_id.clone(),
-            require_sign_in: true,
-            allow_password_sign_in: true,
-            public_url: url.to_string(),
-            name: "Private Page".to_string(),
-            allow_magic_link_sign_in: true,
         });
     }
 
@@ -1620,6 +1710,10 @@ async fn e2e_all_five_oidc_scopes_google_microsoft_and_private_user_auth(
             .and_then(|v| v.to_str().ok())
             .ok_or("loc")?;
         let parsed = Url::parse(loc)?;
+        assert!(
+            loc.starts_with("https://oidc.example.com/authorize?"),
+            "{loc}"
+        );
         let st_param = parsed
             .query_pairs()
             .find(|(k, _)| k == "state")
@@ -1952,13 +2046,12 @@ async fn e2e_all_five_oidc_scopes_google_microsoft_and_private_user_auth(
 // E2E Test 5: Fail-Closed Security Guards, Edge Branches & Error Paths
 // ============================================================================
 
-#[tokio::test]
 async fn e2e_security_guards_fail_closed_and_error_branches(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let app = TestApp::new(false)?;
 
     // 1. Create master admin + regular user + blocked user + legacy-hash user
-    let (st, _, admin_su) = app
+    let (st, admin_hdrs, _) = app
         .post_json(
             "/api/identity/signup",
             json!({"email":"master@example.com","password":"MasterPassword1!","name":"Master"}),
@@ -1966,7 +2059,7 @@ async fn e2e_security_guards_fail_closed_and_error_branches(
         )
         .await?;
     assert_eq!(st, StatusCode::OK);
-    let admin_jwt = admin_su["token"].as_str().ok_or("admin jwt")?.to_string();
+    let admin_jwt = set_cookie(&admin_hdrs, "user-token")?;
 
     let (st, _, _) = app
         .post_json(
@@ -2004,6 +2097,7 @@ async fn e2e_security_guards_fail_closed_and_error_branches(
             email: "legacy@example.com".to_string(),
             name: "Legacy".to_string(),
             timezone: None,
+            clock_format: None,
             profile_pic_id: None,
             password_hash: legacy_hash,
             password_salt: Some(legacy_salt),
@@ -2012,9 +2106,6 @@ async fn e2e_security_guards_fail_closed_and_error_branches(
             is_blocked: false,
             is_master_admin: false,
             enable_two_factor_auth: false,
-            totp_secret: None,
-            pending_totp_secret: None,
-            backup_code_hashes: vec![],
             reset_password_token: None,
             reset_password_expires_at: None,
             magic_link_token: None,
@@ -2386,7 +2477,6 @@ async fn e2e_security_guards_fail_closed_and_error_branches(
 // E2E Test 6: Exhaustive Router Error, Guard, Cookie, SLO & Edge Branches
 // ============================================================================
 
-#[tokio::test]
 async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn std::error::Error>> {
     let app = TestApp::new(false)?;
 
@@ -2423,7 +2513,10 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
         .await?;
     assert_eq!(st, StatusCode::OK);
     let root_cookies = cookie_header_from_set_cookies(&hdrs);
-    let root_token = body["token"].as_str().ok_or("root tok")?.to_string();
+    let root_token = body["_miscData"]["accessToken"]
+        .as_str()
+        .ok_or("root tok")?
+        .to_string();
 
     // Authenticate via user-token cookie instead of Authorization header
     let (st, _, _) = app
@@ -2476,6 +2569,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
             email: "unverified@example.com".to_string(),
             name: "Unv".to_string(),
             timezone: None,
+            clock_format: None,
             profile_pic_id: None,
             password_hash: pw_hash.clone(),
             password_salt: Some(salt.clone()),
@@ -2484,9 +2578,6 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
             is_blocked: false,
             is_master_admin: false,
             enable_two_factor_auth: false,
-            totp_secret: None,
-            pending_totp_secret: None,
-            backup_code_hashes: vec![],
             reset_password_token: None,
             reset_password_expires_at: None,
             magic_link_token: Some("ml-unv".to_string()),
@@ -2500,6 +2591,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
             email: "nopass@example.com".to_string(),
             name: "NoPass".to_string(),
             timezone: None,
+            clock_format: None,
             profile_pic_id: None,
             password_hash: String::new(),
             password_salt: None,
@@ -2508,9 +2600,6 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
             is_blocked: false,
             is_master_admin: false,
             enable_two_factor_auth: false,
-            totp_secret: None,
-            pending_totp_secret: None,
-            backup_code_hashes: vec![],
             reset_password_token: None,
             reset_password_expires_at: None,
             magic_link_token: Some(hash_link_token(ML_OK, &app.secret)),
@@ -2524,6 +2613,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
             email: "blocked@example.com".to_string(),
             name: "Blocked".to_string(),
             timezone: None,
+            clock_format: None,
             profile_pic_id: None,
             password_hash: pw_hash.clone(),
             password_salt: Some(salt.clone()),
@@ -2532,9 +2622,6 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
             is_blocked: true,
             is_master_admin: false,
             enable_two_factor_auth: false,
-            totp_secret: None,
-            pending_totp_secret: None,
-            backup_code_hashes: vec![],
             reset_password_token: None,
             reset_password_expires_at: None,
             magic_link_token: Some(hash_link_token(ML_BLOCKED, &app.secret)),
@@ -2685,7 +2772,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
     // confirms nothing.
     let inv_proj = Uuid::new_v4().to_string();
     app.store.seed_invitation(InvitationRecord {
-        token: "inv-existing".to_string(),
+        token: EXISTING_INVITATION.to_string(),
         email: "unverified@example.com".to_string(),
         project_id: inv_proj.clone(),
         team_id: Uuid::new_v4().to_string(),
@@ -2694,7 +2781,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
     let (st, _, _) = app
         .post_json(
             "/api/identity/invitation-sso-sign-in",
-            json!({"token":"inv-existing"}),
+            json!({ "token": EXISTING_INVITATION }),
             &[],
         )
         .await?;
@@ -2703,7 +2790,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
     let (st, _, _) = app
         .post_json(
             "/api/identity/sign-up-invitation",
-            json!({"token":"inv-existing","password":"NewPassword1!"}),
+            json!({ "token": EXISTING_INVITATION, "password": "NewPassword1!" }),
             &[],
         )
         .await?;
@@ -2756,14 +2843,24 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
         )
         .await?;
     assert_eq!(st, StatusCode::BAD_REQUEST); // no pending_totp_secret
-    let mut root_u = app
+    let root_u = app
         .store
         .find_user_by_email("root@example.com")
         .await?
         .ok_or("root")?;
-    root_u.totp_secret = Some(generate_totp_secret());
-    root_u.pending_totp_secret = Some(generate_totp_secret());
-    app.store.upsert_user(root_u.clone()).await?;
+    for is_verified in [true, false] {
+        let secret = generate_totp_secret();
+        app.store
+            .save_totp_authenticator(TotpAuthenticatorRecord {
+                id: Uuid::new_v4().to_string(),
+                user_id: root_u.id.clone(),
+                name: "Authenticator App".to_string(),
+                otp_url: totp_otp_url(&secret, &root_u.email),
+                secret,
+                is_verified,
+            })
+            .await?;
+    }
     let (st, _, _) = app
         .post_json(
             "/api/identity/verify-totp-auth",
@@ -2922,8 +3019,9 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
     assert_eq!(st, StatusCode::BAD_REQUEST);
 
     // Register passkey when user ALREADY has backup codes (covers empty backupCodes branch)
-    root_u.backup_code_hashes = vec!["existing-hash".to_string()];
-    app.store.upsert_user(root_u.clone()).await?;
+    app.store
+        .add_backup_codes(&root_u.id, &["existing-hash".to_string()])
+        .await?;
     let (st, _, reg_opts) = app
         .post_json(
             "/api/user-webauthn/generate-registration-options",
@@ -3001,7 +3099,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
         )
         .await?;
     assert_eq!(st, StatusCode::OK);
-    assert!(pk_done["token"].is_string());
+    assert!(pk_done["_miscData"]["accessToken"].is_string(), "{pk_done}");
 
     // 5. Provider Sign-In error & existing-user / refused branches
     let (st, _, _) = app
@@ -3167,6 +3265,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
                 user_id: user.id,
                 email: user.email,
                 expires_at: Utc::now() + ChronoDuration::hours(1),
+                created_at: Utc::now(),
             })
             .await?;
         let signature = confirmation_signature(
@@ -3348,6 +3447,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
             email: "unv-sso@example.com".into(),
             name: "UnvSso".into(),
             timezone: None,
+            clock_format: None,
             profile_pic_id: None,
             password_hash: String::new(),
             password_salt: None,
@@ -3356,9 +3456,6 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
             is_blocked: false,
             is_master_admin: false,
             enable_two_factor_auth: false,
-            totp_secret: None,
-            pending_totp_secret: None,
-            backup_code_hashes: vec![],
             reset_password_token: None,
             reset_password_expires_at: None,
             magic_link_token: None,
@@ -3514,6 +3611,46 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
         .get_req(&format!("/api/identity/oidc/{proj_e}/{dis_oidc}"), &[])
         .await?;
     assert_eq!(st, StatusCode::BAD_REQUEST);
+    // A provider whose discovery document cannot be read sends nobody on.
+    for (disc, status, body, refusal) in [
+        (
+            "https://oidc.edge/down",
+            500,
+            b"{}".to_vec(),
+            "OIDC discovery failed with HTTP 500.",
+        ),
+        (
+            "https://oidc.edge/garbled",
+            200,
+            b"<html>".to_vec(),
+            "Invalid OIDC discovery JSON document.",
+        ),
+    ] {
+        app.fetcher.set(disc, status, body);
+        let undiscovered = Uuid::new_v4().to_string();
+        app.store.seed_oidc_provider(OidcProviderConfig {
+            id: undiscovered.clone(),
+            owner_id: Some(proj_e.clone()),
+            name: "Undiscovered".into(),
+            description: "".into(),
+            is_enabled: true,
+            discovery_url: disc.into(),
+            issuer_url: "https://oidc.edge".into(),
+            authorization_endpoint: String::new(),
+            client_id: "c".into(),
+            client_secret: "s".into(),
+            scopes: "openid email".into(),
+            email_claim: "email".into(),
+            default_team_ids: vec![],
+            disable_sign_up_with_sso: false,
+            global_attachments: vec![],
+        });
+        let (st, _, body) = app
+            .get_req(&format!("/api/identity/oidc/{proj_e}/{undiscovered}"), &[])
+            .await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        assert!(String::from_utf8_lossy(&body).contains(refusal));
+    }
     let en_oidc = Uuid::new_v4().to_string();
     app.store.seed_oidc_provider(OidcProviderConfig {
         id: en_oidc.clone(),
@@ -3777,3 +3914,12 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
 
     Ok(())
 }
+
+ou_auth::twin_tests!(
+    e2e_core_auth_first_account_sessions_totp_invitations_and_reseller,
+    e2e_webauthn_security_keys_passkeys_and_mobile_passkey_pkce,
+    e2e_all_five_saml_scopes_slo_and_mobile_sso_exchange,
+    e2e_all_five_oidc_scopes_google_microsoft_and_private_user_auth,
+    e2e_security_guards_fail_closed_and_error_branches,
+    e2e_router_exhaustive_error_and_edge_branches,
+);

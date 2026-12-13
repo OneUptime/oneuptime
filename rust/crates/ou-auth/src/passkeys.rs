@@ -1716,7 +1716,7 @@ mod tests {
         let cookie = build_passkey_login_cookie("chal-1", HttpProtocol::Https);
         let hdr = cookie.to_header_value();
         assert!(hdr.starts_with("oneuptime-passkey-login=chal-1;"));
-        assert!(hdr.contains("HttpOnly; SameSite=Strict; Secure"));
+        assert!(hdr.contains("HttpOnly; Secure; SameSite=Strict"));
         Ok(())
     }
 
