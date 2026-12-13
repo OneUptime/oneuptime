@@ -33,8 +33,8 @@
 
 use crate::call_keypad::{answer_keypad_press, KeypadPress};
 use crate::escalation::{
-    ExecutionLogRecord, OnCallDutyPolicyStatus, PassOnOutcome, PassOnRefusal,
-    StartExecutionRequest, TriggeredRecordKind, UserNotificationExecutionStatus,
+    ExecutionLogRecord, ExecutionLogTimelineRecord, OnCallDutyPolicyStatus, PassOnOutcome,
+    PassOnRefusal, StartExecutionRequest, TriggeredRecordKind, UserNotificationExecutionStatus,
     UserOnCallLogRecord, UserOnCallLogTimelineRecord,
 };
 use crate::fire_drill::{
@@ -1719,6 +1719,24 @@ async fn test_page_person(
         started_by_user_id: Some(caller_id.clone()),
     };
     state.oncall_store.upsert_execution_log(exec_log).await?;
+
+    // The run's line that pages the person, which their page names.
+    state
+        .oncall_store
+        .add_execution_log_timeline(ExecutionLogTimelineRecord {
+            id: Uuid::new_v4().to_string(),
+            execution_log_id: exec_id.clone(),
+            project_id: project_id.clone(),
+            on_call_duty_policy_id: String::new(),
+            escalation_rule_id: None,
+            escalation_rule_order: None,
+            alerted_user_id: Some(target_uid.clone()),
+            status: "Notification Sent".to_string(),
+            status_message: "Test page sent.".to_string(),
+            is_skipped: false,
+            created_at: now,
+        })
+        .await?;
 
     state
         .oncall_store

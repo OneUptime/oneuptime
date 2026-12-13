@@ -19,10 +19,10 @@ use ou_domain_incidents::schedule_math::{
     WeeklyRestriction,
 };
 use ou_domain_incidents::state::{
-    EscalationRuleRecord, HolidayCalendarRecord, IncidentsDomainState, OnCallPolicyRecord,
-    OnCallScheduleRecord, OnCallStore, OnCallTimeLogRecord, PagingLadderStep,
-    ReadinessCoverageCellRecord, ReadinessMethodRecord, StoredScheduleLayer,
-    StoredScheduleLayerUser, StoredUserOverride, TeamRecord, UserReadinessProfile,
+    EscalationRuleRecord, HolidayCalendarRecord, OnCallPolicyRecord, OnCallScheduleRecord,
+    OnCallTimeLogRecord, PagingLadderStep, ReadinessCoverageCellRecord, ReadinessMethodRecord,
+    StoredScheduleLayer, StoredScheduleLayerUser, StoredUserOverride, TeamRecord,
+    UserReadinessProfile,
 };
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -576,11 +576,10 @@ fn four_step_resolution_skips_priority_seam_covers_holidays_and_cap() -> TestRes
     Ok(())
 }
 
-#[tokio::test]
 async fn escalation_engine_cas_skips_off_hours_merged_pages_and_observer_seen() -> TestResult {
     let (auth, _admin_jwt, _member_jwt) = build_auth_resolver()?;
-    let (state, _inc_store, oncall_store, dispatcher, _transcripts, clock) =
-        IncidentsDomainState::in_memory(auth, "enc-secret");
+    let (state, _inc_store, oncall_store, dispatcher, _transcripts, clock, _members) =
+        ou_domain_incidents::testing::bundle(auth, "enc-secret");
     let t0 = Utc
         .with_ymd_and_hms(2026, 6, 1, 10, 0, 0)
         .single()
@@ -748,11 +747,12 @@ async fn escalation_engine_cas_skips_off_hours_merged_pages_and_observer_seen() 
     Ok(())
 }
 
+// In memory only: Node's tables hold no readiness profile the Rust store reads yet.
 #[tokio::test]
 async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
     let (auth, admin_jwt, member_jwt) = build_auth_resolver()?;
-    let (state, _inc_store, oncall_store, dispatcher, _transcripts, clock) =
-        IncidentsDomainState::in_memory(auth, "enc-secret");
+    let (state, _inc_store, oncall_store, dispatcher, _transcripts, clock, _members) =
+        ou_domain_incidents::testing::bundle(auth, "enc-secret");
     let admin = Some((admin_jwt.as_str(), false));
     let member = Some((member_jwt.as_str(), false));
     let apikey = Some((API_KEY_UUID, true));
@@ -1362,3 +1362,7 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
 
     Ok(())
 }
+
+ou_domain_incidents::twin_tests!(
+    escalation_engine_cas_skips_off_hours_merged_pages_and_observer_seen,
+);

@@ -32,7 +32,10 @@ use ou_domain_incidents::state::{
     StoredScheduleLayer, StoredScheduleLayerUser, StoredUserOverride, TeamRecord,
     UserReadinessProfile, READ_ONLY_CREDENTIAL_MESSAGE,
 };
-use ou_domain_incidents::state::{DomainClock, DomainError, FireDrillRecord, PagingLadderStep};
+use ou_domain_incidents::state::{
+    DomainClock, DomainError, FireDrillRecord, PagingLadderStep, ProjectRecord,
+};
+use ou_domain_incidents::testing::ProjectMembers;
 use ou_domain_incidents::twilio::{
     expected_twilio_signature, InMemoryTwilioAccounts, TwilioAccount, KEYPAD_CALLBACK,
     TWILIO_SIGNATURE_HEADER,
@@ -126,7 +129,8 @@ enum Who {
 struct World {
     app: axum::Router,
     state: Arc<IncidentsDomainState>,
-    store: Arc<InMemoryOnCallStore>,
+    store: Arc<dyn OnCallStore>,
+    people: ProjectMembers,
     dispatcher: Arc<RecordingNotificationDispatcher>,
     clock: Arc<ManualClock>,
     sessions: HashMap<Who, String>,
@@ -220,14 +224,20 @@ async fn world_on(encryption_secret: &str) -> Result<World, Box<dyn std::error::
             can_write: false,
         },
     );
-    let (state, _incidents, store, dispatcher, _transcripts, clock) =
-        IncidentsDomainState::in_memory(auth, encryption_secret);
+    let (state, incidents, store, dispatcher, _transcripts, clock, people) =
+        ou_domain_incidents::testing::bundle(auth, encryption_secret);
+    for (project, name) in [(PROJ, "Acme"), (OTHER_PROJ, "Other")] {
+        incidents
+            .upsert_project(ProjectRecord::new(project, name))
+            .await?;
+    }
     clock.set(t0());
     let app = ou_domain_incidents::build_router(Arc::clone(&state));
     Ok(World {
         app,
         state,
         store,
+        people,
         dispatcher,
         clock,
         sessions,
@@ -671,7 +681,6 @@ fn unchanged_layers(schedule: &OnCallScheduleRecord) -> Result<Value, serde_json
 
 const TEST_PAGE_MESSAGE_NOT_FOUND: &str = "This test page was not found. It may have been sent to you in another project, or to somebody else.";
 
-#[tokio::test]
 async fn a_test_page_is_acknowledged_only_by_its_own_person_signed_in() -> TestResult {
     let w = world().await?;
     let (run, message) = w.test_page_to(MEMBER).await?;
@@ -727,7 +736,6 @@ async fn a_test_page_is_acknowledged_only_by_its_own_person_signed_in() -> TestR
     Ok(())
 }
 
-#[tokio::test]
 async fn a_test_page_result_is_read_only_of_a_test_page_by_who_may_read_it() -> TestResult {
     let w = world().await?;
     w.policy(0).await?;
@@ -805,7 +813,6 @@ async fn a_test_page_result_is_read_only_of_a_test_page_by_who_may_read_it() -> 
 // Credentials that may not write (DatabaseCommonInteractionPropsUtil.assertCredentialCanWrite)
 // ============================================================================
 
-#[tokio::test]
 async fn a_read_only_credential_sends_no_test_page_and_saves_no_ladder() -> TestResult {
     let w = world().await?;
     w.policy(0).await?;
@@ -867,7 +874,6 @@ const FIRE_DRILL_NOT_ALLOWED: &str = "A fire drill tests every on-call policy th
 const HOLIDAY_CALENDAR_NOT_FOUND: &str =
     "Holiday calendar not found, or you do not have access to it.";
 
-#[tokio::test]
 async fn time_logs_and_schedule_layers_ask_their_tables_permissions() -> TestResult {
     let w = world().await?;
     let range = json!({ "startsAt": t0() - Duration::days(1), "endsAt": t0() });
@@ -913,6 +919,7 @@ async fn time_logs_and_schedule_layers_ask_their_tables_permissions() -> TestRes
     Ok(())
 }
 
+// In memory only: Node's tables hold no readiness profile the Rust store reads yet.
 #[tokio::test]
 async fn acting_on_another_member_asks_who_may_send_them_a_setup_reminder() -> TestResult {
     let w = world().await?;
@@ -987,7 +994,6 @@ async fn acting_on_another_member_asks_who_may_send_them_a_setup_reminder() -> T
     Ok(())
 }
 
-#[tokio::test]
 async fn a_policy_is_tested_by_who_may_edit_it_and_only_in_its_project() -> TestResult {
     let w = world().await?;
     w.policy(0).await?;
@@ -1061,9 +1067,11 @@ async fn a_policy_is_tested_by_who_may_edit_it_and_only_in_its_project() -> Test
     Ok(())
 }
 
-#[tokio::test]
 async fn a_ladder_and_a_holiday_calendar_ask_who_may_change_them() -> TestResult {
     let w = world().await?;
+    for person in [THIRD, MEMBER] {
+        w.people.add_methods(PROJ, person, &["SMS"]).await?;
+    }
     let ladder = |user: &str| json!({ "userId": user, "steps": [{ "startAfterMinutes": 0, "methodType": "SMS", "methodId": null }] });
     let (status, body) = w
         .post("/paging-ladder/apply", Who::Member, ladder(THIRD))
@@ -1137,7 +1145,6 @@ async fn line_statuses(
         .collect())
 }
 
-#[tokio::test]
 async fn pages_and_lines_are_stored_in_nodes_words() -> TestResult {
     let w = world().await?;
     w.policy(0).await?;
@@ -1203,7 +1210,6 @@ async fn pages_and_lines_are_stored_in_nodes_words() -> TestResult {
 
 const NOT_PAGED_SENTENCE: &str = "You are not being paged about this right now.";
 
-#[tokio::test]
 async fn a_page_is_passed_on_and_acknowledged_only_by_whom_it_pages() -> TestResult {
     let w = world().await?;
     w.policy(0).await?;
@@ -1308,7 +1314,6 @@ fn outcome_of(answer: &Value) -> &str {
     answer["result"]["outcome"].as_str().unwrap_or_default()
 }
 
-#[tokio::test]
 async fn passing_on_is_refused_as_node_refuses_it() -> TestResult {
     let w = world().await?;
     w.policy(0).await?;
@@ -1409,7 +1414,6 @@ async fn passing_on_is_refused_as_node_refuses_it() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
 async fn a_page_that_could_not_go_out_is_over() -> TestResult {
     let w = world().await?;
     w.policy(0).await?;
@@ -1422,7 +1426,6 @@ async fn a_page_that_could_not_go_out_is_over() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
 async fn the_run_waits_for_whoever_else_is_on_the_level() -> TestResult {
     let w = world().await?;
     w.policy(0).await?;
@@ -1454,7 +1457,6 @@ async fn the_run_waits_for_whoever_else_is_on_the_level() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
 async fn a_page_from_a_level_the_run_moved_past_moves_nothing() -> TestResult {
     let w = world().await?;
     w.policy(0).await?;
@@ -1481,7 +1483,6 @@ async fn a_page_from_a_level_the_run_moved_past_moves_nothing() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
 async fn passing_on_the_last_level_starts_the_policy_again_or_stops_it() -> TestResult {
     // With a repeat left, the policy starts again from its first level.
     let w = world().await?;
@@ -1512,8 +1513,11 @@ async fn passing_on_the_last_level_starts_the_policy_again_or_stops_it() -> Test
         again.last_executed_escalation_rule_id.as_deref(),
         Some(RULE_1)
     );
+    Ok(())
+}
 
-    // Without one, the run ends.
+async fn passing_on_the_last_level_of_a_policy_that_does_not_repeat_ends_the_run() -> TestResult {
+    // Without a repeat left, the run ends.
     let w = world().await?;
     w.policy(0).await?;
     w.rule(RULE_1, 1, 10, &[MEMBER]).await?;
@@ -1541,7 +1545,6 @@ async fn passing_on_the_last_level_starts_the_policy_again_or_stops_it() -> Test
     Ok(())
 }
 
-#[tokio::test]
 async fn what_passing_on_came_to_is_told_from_where_the_run_is() -> TestResult {
     // The next level paged nobody, and the run ended there.
     let w = world().await?;
@@ -1559,7 +1562,10 @@ async fn what_passing_on_came_to_is_told_from_where_the_run_is() -> TestResult {
         w.run(&run.id).await?.status,
         OnCallDutyPolicyStatus::ExecutionCompleted
     );
+    Ok(())
+}
 
+async fn passing_on_a_run_that_ended_while_the_page_went_out_moves_nothing() -> TestResult {
     // A run that ended while the person's page still goes out: passed on, nothing moves.
     let w = world().await?;
     w.policy(0).await?;
@@ -1578,7 +1584,10 @@ async fn what_passing_on_came_to_is_told_from_where_the_run_is() -> TestResult {
     assert_eq!(body["answers"][0]["passedOn"], true);
     assert_eq!(outcome_of(&body["answers"][0]), "PagingStopped");
     assert!(body["answers"][0].get("advance").is_none());
+    Ok(())
+}
 
+async fn passing_on_a_run_somebody_else_moves_is_told_as_moved_past() -> TestResult {
     // A run somebody else is moving on: told as moved past the person's level.
     let w = world().await?;
     w.policy(0).await?;
@@ -1600,7 +1609,6 @@ async fn what_passing_on_came_to_is_told_from_where_the_run_is() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
 async fn passing_on_answers_for_each_run_of_the_record() -> TestResult {
     let w = world().await?;
     w.policy(0).await?;
@@ -1699,6 +1707,7 @@ async fn passing_on_answers_for_each_run_of_the_record() -> TestResult {
 // Who is asked: a person, or any principal (CommonAPI.assertAuthenticatedProjectMember)
 // ============================================================================
 
+// In memory only: Node's tables hold no readiness profile the Rust store reads yet.
 #[tokio::test]
 async fn an_api_key_reads_no_person_s_on_call_and_is_asked_who_it_may_cover() -> TestResult {
     let w = world().await?;
@@ -1761,7 +1770,6 @@ async fn an_api_key_reads_no_person_s_on_call_and_is_asked_who_it_may_cover() ->
     Ok(())
 }
 
-#[tokio::test]
 async fn a_page_route_names_its_record_exactly() -> TestResult {
     let w = world().await?;
     let unknown =
@@ -1805,7 +1813,6 @@ async fn a_page_route_names_its_record_exactly() -> TestResult {
 // Ending an override now (OnCallDutyPolicyUserOverrideService.endNow, UserOverrideEdit.ts)
 // ============================================================================
 
-#[tokio::test]
 async fn an_override_ends_now_at_the_start_of_the_minute() -> TestResult {
     let w = world().await?;
     let at =
@@ -1875,7 +1882,6 @@ async fn an_override_ends_now_at_the_start_of_the_minute() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
 async fn an_override_is_ended_by_who_may_change_overrides() -> TestResult {
     let w = world().await?;
     let id = "66666666-6666-4666-8666-666666666620";
@@ -1940,7 +1946,6 @@ async fn level_lines(
         .collect())
 }
 
-#[tokio::test]
 async fn a_pass_that_reached_somebody_starts_again_past_empty_levels() -> TestResult {
     let w = world().await?;
     w.policy(1).await?;
@@ -1979,7 +1984,6 @@ async fn a_pass_that_reached_somebody_starts_again_past_empty_levels() -> TestRe
     Ok(())
 }
 
-#[tokio::test]
 async fn a_run_that_reached_nobody_ends_saying_who_can_put_it_right() -> TestResult {
     let w = world().await?;
     w.policy(2).await?;
@@ -1998,7 +2002,6 @@ async fn a_run_that_reached_nobody_ends_saying_who_can_put_it_right() -> TestRes
     Ok(())
 }
 
-#[tokio::test]
 async fn a_merged_page_counts_as_reaching_its_person() -> TestResult {
     let w = world().await?;
     w.policy(0).await?;
@@ -2023,7 +2026,6 @@ async fn a_merged_page_counts_as_reaching_its_person() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
 async fn everybody_passing_it_on_ends_the_run_saying_so() -> TestResult {
     let w = world().await?;
     w.policy(0).await?;
@@ -2039,7 +2041,6 @@ async fn everybody_passing_it_on_ends_the_run_saying_so() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
 async fn a_level_whose_pages_could_not_go_out_is_passed_at_once() -> TestResult {
     let w = world().await?;
     w.policy(0).await?;
@@ -2079,7 +2080,6 @@ async fn a_level_whose_pages_could_not_go_out_is_passed_at_once() -> TestResult 
     Ok(())
 }
 
-#[tokio::test]
 async fn a_test_page_walks_the_levels_once_and_never_waits_for_hours() -> TestResult {
     // Not started again when nobody answers it.
     let w = world().await?;
@@ -2107,7 +2107,10 @@ async fn a_test_page_walks_the_levels_once_and_never_waits_for_hours() -> TestRe
         run.status_message,
         "Test ended: it went through every escalation level and nobody acknowledged it."
     );
+    Ok(())
+}
 
+async fn a_test_page_is_never_held_for_a_schedule_s_off_hours() -> TestResult {
     // A schedule in its off hours holds a run of the policy, but never its test.
     let w = world().await?;
     w.policy(0).await?;
@@ -2149,7 +2152,6 @@ async fn a_test_page_walks_the_levels_once_and_never_waits_for_hours() -> TestRe
     Ok(())
 }
 
-#[tokio::test]
 async fn a_page_merges_only_into_another_run_s_open_page_and_never_a_test_s() -> TestResult {
     // A pass started again pages its person again, not into their page of the pass before.
     let w = world().await?;
@@ -2165,7 +2167,10 @@ async fn a_page_merges_only_into_another_run_s_open_page_and_never_a_test_s() ->
     assert_eq!(again.paged_user_ids, [MEMBER]);
     assert!(again.merged_user_ids.is_empty());
     assert_eq!(w.dispatcher.sent().len(), 2);
+    Ok(())
+}
 
+async fn a_page_still_starting_stands_for_another_run_s() -> TestResult {
     // A page still starting stands for another run's.
     let w = world().await?;
     w.policy(0).await?;
@@ -2187,7 +2192,10 @@ async fn a_page_merges_only_into_another_run_s_open_page_and_never_a_test_s() ->
         })
         .await?;
     assert_eq!(second.merged_user_ids, [MEMBER]);
+    Ok(())
+}
 
+async fn a_fire_drill_s_pages_never_merge() -> TestResult {
     // A fire drill of two policies pages MEMBER for each: a test's pages never merge.
     let w = world().await?;
     w.policy(0).await?;
@@ -2245,7 +2253,6 @@ async fn a_page_merges_only_into_another_run_s_open_page_and_never_a_test_s() ->
     Ok(())
 }
 
-#[tokio::test]
 async fn a_level_waits_as_long_as_it_did_when_it_started() -> TestResult {
     let w = world().await?;
     w.policy(0).await?;
@@ -2283,7 +2290,6 @@ async fn a_level_waits_as_long_as_it_did_when_it_started() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
 async fn the_next_level_is_read_from_where_the_run_s_level_is_now() -> TestResult {
     // The level the run is on was moved to the end: no level comes after it.
     let w = world().await?;
@@ -2300,7 +2306,10 @@ async fn the_next_level_is_read_from_where_the_run_s_level_is_now() -> TestResul
         .await?;
     assert_eq!(moved.status, OnCallDutyPolicyStatus::ExecutionCompleted);
     assert!(moved.paged_user_ids.is_empty());
+    Ok(())
+}
 
+async fn a_deleted_level_is_followed_by_the_level_at_its_place() -> TestResult {
     // The level the run is on was deleted: a level at its place comes next.
     let w = world().await?;
     w.policy(0).await?;
@@ -2325,7 +2334,6 @@ async fn the_next_level_is_read_from_where_the_run_s_level_is_now() -> TestResul
     Ok(())
 }
 
-#[tokio::test]
 async fn only_the_level_the_run_is_on_moves_it_on_undelivered() -> TestResult {
     let w = world().await?;
     w.policy(0).await?;
@@ -2378,7 +2386,6 @@ async fn only_the_level_the_run_is_on_moves_it_on_undelivered() -> TestResult {
 // Saving a schedule's layers (ScheduleLayersSave.ts)
 // ============================================================================
 
-#[tokio::test]
 async fn layers_are_saved_on_the_version_they_were_read_at() -> TestResult {
     let w = world().await?;
     let schedule = w.schedule(&[ADMIN, MEMBER]).await?;
@@ -2435,6 +2442,7 @@ async fn layers_are_saved_on_the_version_they_were_read_at() -> TestResult {
     Ok(())
 }
 
+// In memory only: Node keeps working hours on its on-call rules, not on a policy.
 #[tokio::test]
 async fn working_hours_that_never_begin_hold_nothing() -> TestResult {
     let w = world().await?;
@@ -2480,7 +2488,6 @@ async fn working_hours_that_never_begin_hold_nothing() -> TestResult {
 // User On-Call Time (OnCallTimeByUser.ts, OnCallTimeByUserQuery.ts)
 // ============================================================================
 
-#[tokio::test]
 async fn minutes_on_call_are_one_entry_a_person_as_the_page_lists_them() -> TestResult {
     let w = world().await?;
     let stint = |id: &str, user: &str, from: Duration, to: Option<Duration>| OnCallTimeLogRecord {
@@ -2601,7 +2608,6 @@ async fn minutes_on_call_are_one_entry_a_person_as_the_page_lists_them() -> Test
 // Page links (UserOnCallLogTimelineAPI.ts)
 // ============================================================================
 
-#[tokio::test]
 async fn opening_an_acknowledge_link_acknowledges_nothing() -> TestResult {
     let w = world().await?;
     w.policy(0).await?;
@@ -2720,7 +2726,6 @@ async fn opening_an_acknowledge_link_acknowledges_nothing() -> TestResult {
 // Read now (HolidayCalendarAPI.ts, HolidayCalendarRefresher.ts)
 // ============================================================================
 
-#[tokio::test]
 async fn a_holiday_calendar_is_read_now_as_the_refresher_reads_it() -> TestResult {
     let w = world().await?;
     let uri = format!("/holiday-calendar/{CALENDAR}/read-now");
@@ -2744,10 +2749,11 @@ async fn a_holiday_calendar_is_read_now_as_the_refresher_reads_it() -> TestResul
     // A read answers the calendar's status, and keeps what it found.
     w.calendar(Some("https://calendar.example.com/holidays.ics"))
         .await?;
+    // A holiday is a whole day, as Node keeps it.
     let juneteenth = HolidayDates {
         name: Some("Juneteenth".to_string()),
-        starts_at: t0() + Duration::days(18),
-        ends_at: t0() + Duration::days(19),
+        starts_at: t0() + Duration::days(18) - Duration::hours(10),
+        ends_at: t0() + Duration::days(19) - Duration::hours(10),
     };
     w.dispatcher
         .set_holiday_refresh(CALENDAR, Ok((vec![juneteenth.clone()], 200)));
@@ -2830,6 +2836,11 @@ async fn active_hours_schedule(
     schedule.id = id.to_string();
     schedule.covers_only_active_hours = true;
     for layer in &mut schedule.layers {
+        // A layer of its own, as each schedule's layers are.
+        layer.id = Uuid::new_v4().to_string();
+        for layer_user in &mut layer.layer_users {
+            layer_user.id = Uuid::new_v4().to_string();
+        }
         layer.config.restriction_times = RestrictionTimes {
             restriction_type: RestrictionType::Daily,
             day_restriction_times: Some(DailyRestriction {
@@ -2874,7 +2885,6 @@ async fn level_of(
 const TEAM: &str = "66666666-6666-4666-8666-666666666661";
 const MISSING: &str = "00000000-0000-4000-8000-000000000000";
 
-#[tokio::test]
 async fn a_level_pages_its_people_its_teams_and_who_is_next_in_rotation() -> TestResult {
     let w = world().await?;
     w.policy(0).await?;
@@ -2930,7 +2940,6 @@ async fn a_level_pages_its_people_its_teams_and_who_is_next_in_rotation() -> Tes
     Ok(())
 }
 
-#[tokio::test]
 async fn a_run_waits_for_the_first_schedule_to_begin_its_hours() -> TestResult {
     let w = world().await?;
     w.policy(0).await?;
@@ -2978,6 +2987,7 @@ async fn a_run_waits_for_the_first_schedule_to_begin_its_hours() -> TestResult {
     Ok(())
 }
 
+// In memory only: Node keeps a holiday as whole days, never hours of one.
 #[tokio::test]
 async fn a_layer_reads_its_calendar_s_holidays_in_its_schedule_s_zone() -> TestResult {
     let w = world().await?;
@@ -3052,7 +3062,6 @@ async fn a_layer_reads_its_calendar_s_holidays_in_its_schedule_s_zone() -> TestR
     Ok(())
 }
 
-#[tokio::test]
 async fn the_schedule_reads_refuse_a_range_or_schedule_they_cannot_read() -> TestResult {
     let w = world().await?;
     w.schedule(&[MEMBER]).await?;
@@ -3098,7 +3107,6 @@ async fn the_schedule_reads_refuse_a_range_or_schedule_they_cannot_read() -> Tes
 // What the engine answers about what it cannot find, or what moved under it
 // ============================================================================
 
-#[tokio::test]
 async fn the_engine_answers_a_run_policy_or_page_it_cannot_find() -> TestResult {
     let w = world().await?;
     let engine = &w.state.escalation_engine;
@@ -3170,7 +3178,6 @@ async fn the_engine_answers_a_run_policy_or_page_it_cannot_find() -> TestResult 
     Ok(())
 }
 
-#[tokio::test]
 async fn a_pass_on_already_under_way_records_its_person_once() -> TestResult {
     let w = world().await?;
     w.policy(0).await?;
@@ -3186,7 +3193,6 @@ async fn a_pass_on_already_under_way_records_its_person_once() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
 async fn a_page_over_with_nothing_still_going_out_is_not_escalated() -> TestResult {
     let w = world().await?;
     w.policy(0).await?;
@@ -3514,7 +3520,6 @@ impl OnCallStore for RacedStore {
     }
 }
 
-#[tokio::test]
 async fn a_run_another_worker_moved_on_is_left_to_it() -> TestResult {
     let w = world().await?;
     let store = Arc::new(RacedStore::default());
@@ -3579,7 +3584,6 @@ async fn a_run_another_worker_moved_on_is_left_to_it() -> TestResult {
 // The on-call reads and page links, answering what they cannot find
 // ============================================================================
 
-#[tokio::test]
 async fn on_duty_lists_only_the_policies_that_page_the_caller() -> TestResult {
     let w = world().await?;
     w.policy(0).await?;
@@ -3619,6 +3623,7 @@ async fn on_duty_lists_only_the_policies_that_page_the_caller() -> TestResult {
     Ok(())
 }
 
+// In memory only: Node's tables hold no readiness profile the Rust store reads yet.
 #[tokio::test]
 async fn readiness_reads_list_whom_they_find_in_order() -> TestResult {
     let w = world().await?;
@@ -3680,6 +3685,7 @@ async fn readiness_reads_list_whom_they_find_in_order() -> TestResult {
     Ok(())
 }
 
+// In memory only: Node's tables hold no readiness profile the Rust store reads yet.
 #[tokio::test]
 async fn a_setup_reminder_goes_to_a_person_with_a_profile_once_its_wait_is_over() -> TestResult {
     let w = world().await?;
@@ -3703,6 +3709,7 @@ async fn a_setup_reminder_goes_to_a_person_with_a_profile_once_its_wait_is_over(
     Ok(())
 }
 
+// In memory only: Node's tables hold no readiness profile the Rust store reads yet.
 #[tokio::test]
 async fn previews_read_who_a_page_or_drill_would_reach() -> TestResult {
     let w = world().await?;
@@ -3787,7 +3794,6 @@ async fn call_says(
 
 /// A key pressed on the call that pages a person acknowledges the page once the callback is
 /// checked as Twilio's and its keypad token as the call's, as Node checks both (#13872).
-#[tokio::test]
 async fn a_key_press_acknowledges_a_page_only_when_twilio_signed_it() -> TestResult {
     let w = world().await?;
     w.policy(0).await?;
@@ -3886,7 +3892,6 @@ async fn a_key_press_acknowledges_a_page_only_when_twilio_signed_it() -> TestRes
 
 /// The keypad token must be the call's: signed for this notification, or - for a call placed
 /// before keypad tokens named one - carried with the notification's page token.
-#[tokio::test]
 async fn a_key_press_is_refused_with_a_keypad_token_of_another_call() -> TestResult {
     let w = world().await?;
     w.policy(0).await?;
@@ -3965,7 +3970,6 @@ async fn a_key_press_is_refused_with_a_keypad_token_of_another_call() -> TestRes
 
 /// A key the call did not offer is answered as Node answers it: the call says so and asks
 /// again, twice, then says what it said it would (#10949).
-#[tokio::test]
 async fn a_wrong_key_is_asked_again_twice_then_answered() -> TestResult {
     let w = world().await?;
     w.policy(0).await?;
@@ -4056,7 +4060,6 @@ async fn a_wrong_key_is_asked_again_twice_then_answered() -> TestResult {
 
 /// Key 2 escalates the page from the call, and the call says what came of it in the words
 /// Node's call says, about the record the page is for.
-#[tokio::test]
 async fn a_key_press_of_2_escalates_the_page_from_the_call() -> TestResult {
     let w = world().await?;
     w.policy(0).await?;
@@ -4154,7 +4157,6 @@ async fn a_key_press_of_2_escalates_the_page_from_the_call() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
 async fn page_links_answer_an_unknown_item_and_pass_on_by_keypad_or_button() -> TestResult {
     let w = world().await?;
     for (method, uri) in [
@@ -4378,9 +4380,9 @@ async fn page_links_answer_an_unknown_item_and_pass_on_by_keypad_or_button() -> 
     Ok(())
 }
 
-#[tokio::test]
 async fn a_ladder_applies_the_project_s_default_and_needs_a_step() -> TestResult {
     let w = world().await?;
+    w.people.add_methods(PROJ, MEMBER, &["Call"]).await?;
     let steps = vec![PagingLadderStep {
         start_after_minutes: 0,
         method_type: "Call".to_string(),
@@ -4411,7 +4413,6 @@ async fn a_ladder_applies_the_project_s_default_and_needs_a_step() -> TestResult
 /// sign with a key this repository ships - but signs and checks with the installation's own
 /// key once the composing binary passes it (`TokenSigningKey`, `InstanceTokenSigningKey`): the
 /// links and the call keypad of its pages answer.
-#[tokio::test]
 async fn a_server_on_a_shipped_secret_signs_its_pages_with_its_own_key() -> TestResult {
     let shipped = "please-change-this-to-random-value";
     let w = world_on(shipped).await?;
@@ -4474,9 +4475,11 @@ async fn a_server_on_a_shipped_secret_signs_its_pages_with_its_own_key() -> Test
         w.run(&run.id).await?.acknowledged_by_user_id.as_deref(),
         Some(MEMBER)
     );
+    Ok(())
+}
 
-    // A shipped placeholder passed as the key signs nothing either.
-    let placeholder = world_on(shipped).await?;
+async fn a_shipped_placeholder_passed_as_the_key_signs_nothing() -> TestResult {
+    let placeholder = world_on("please-change-this-to-random-value").await?;
     placeholder.state.set_token_signing_key("secret")?;
     assert_eq!(placeholder.state.token_signing_key(), None);
     Ok(())
@@ -4485,7 +4488,6 @@ async fn a_server_on_a_shipped_secret_signs_its_pages_with_its_own_key() -> Test
 /// The schedule reads take what reading a schedule's layers and their people takes: a member
 /// who may read incidents but nothing on-call reads neither the layers nor the timeline
 /// (`ScheduleLayersSave.read` with the caller's props, `assertCanReadTable`).
-#[tokio::test]
 async fn reading_a_schedule_s_layers_takes_the_permission_to_read_them() -> TestResult {
     let w = world().await?;
     w.schedule(&[MEMBER]).await?;
@@ -4527,7 +4529,6 @@ async fn reading_a_schedule_s_layers_takes_the_permission_to_read_them() -> Test
 /// The timeline serves the window `ScheduleTimelineUtil.clampWindow` serves: at most 45 days,
 /// from 180 days back to 365 ahead, and the one day at the edge for a window wholly outside;
 /// a window at the end of time is read, not walked to its end.
-#[tokio::test]
 async fn the_timeline_serves_a_window_it_can_read() -> TestResult {
     let w = world().await?;
     w.schedule(&[MEMBER]).await?;
@@ -4571,7 +4572,6 @@ async fn the_timeline_serves_a_window_it_can_read() -> TestResult {
 /// A save of a schedule's layers changes their order and who takes turns in them, as Node's
 /// does - never what a layer is: a layer the schedule does not have is refused, and a name,
 /// rotation or holiday calendar sent with one is not read.
-#[tokio::test]
 async fn saving_layers_keeps_what_each_layer_is() -> TestResult {
     let w = world().await?;
     let schedule = w.schedule(&[ADMIN, MEMBER]).await?;
@@ -4621,22 +4621,27 @@ async fn saving_layers_keeps_what_each_layer_is() -> TestResult {
 
 /// A layer reads only a holiday calendar of its schedule's own project: another project's
 /// holidays are not its to keep, nor to show.
-#[tokio::test]
 async fn a_layer_keeps_no_holidays_of_another_project() -> TestResult {
     let w = world().await?;
-    w.calendar(None).await?;
-    let mut calendar = w
-        .store
-        .get_holiday_calendar(CALENDAR)
-        .await?
-        .ok_or("no calendar")?;
-    calendar.project_id = OTHER_PROJ.to_string();
-    calendar.holidays = vec![HolidayDates {
-        name: Some("Their day off".to_string()),
-        starts_at: t0() + Duration::hours(5),
-        ends_at: t0() + Duration::hours(7),
-    }];
-    w.store.upsert_holiday_calendar(calendar).await?;
+    w.store
+        .upsert_holiday_calendar(HolidayCalendarRecord {
+            id: CALENDAR.to_string(),
+            project_id: OTHER_PROJ.to_string(),
+            name: "Holidays".to_string(),
+            calendar_url: None,
+            calendar_host: None,
+            holidays: vec![HolidayDates {
+                name: Some("Their day off".to_string()),
+                starts_at: t0() - Duration::hours(10),
+                ends_at: t0() + Duration::hours(14),
+            }],
+            last_read_at: None,
+            last_read_attempt_at: None,
+            last_read_error: None,
+            last_read_http_status: None,
+            next_read_at: None,
+        })
+        .await?;
     let mut schedule = w.schedule(&[MEMBER]).await?;
     schedule.layers[0].holiday_calendar_id = Some(CALENDAR.to_string());
     w.store.upsert_schedule(schedule).await?;
@@ -4665,7 +4670,6 @@ async fn a_layer_keeps_no_holidays_of_another_project() -> TestResult {
 /// A fire drill, previewed or started, reads its monitor with the caller's props
 /// (`WhoIsToldService.getForMonitor`): who may not read monitors learns nothing of the
 /// policies a failure pages, nor who they page now.
-#[tokio::test]
 async fn a_fire_drill_takes_the_permission_to_read_its_monitor() -> TestResult {
     let w = world().await?;
     w.policy(0).await?;
@@ -4689,7 +4693,6 @@ async fn a_fire_drill_takes_the_permission_to_read_its_monitor() -> TestResult {
 
 /// A drill starts only for a monitor and a failure named as Node reads them
 /// (`readObjectId`, `readFireDrillEventKey`), and not while On-Call is switched off.
-#[tokio::test]
 async fn a_fire_drill_starts_for_a_failure_named_as_node_reads_it() -> TestResult {
     let w = world().await?;
     w.policy(0).await?;
@@ -4714,6 +4717,17 @@ async fn a_fire_drill_starts_for_a_failure_named_as_node_reads_it() -> TestResul
     let (status, body) = w.send(Method::POST, start, Who::Admin, None).await?;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert_eq!(message_of(&body), "monitorId is required.");
+    // No drill has started for the monitor yet.
+    let (status, last) = w
+        .get(
+            &format!("/on-call-test-page/fire-drill/last/{MONITOR}"),
+            Who::Admin,
+        )
+        .await?;
+    assert_eq!(
+        (status, last),
+        (StatusCode::OK, json!({ "fireDrill": null }))
+    );
     // A policy named by something other than its id is none.
     let (status, body) = w
         .post(
@@ -4738,6 +4752,24 @@ async fn a_fire_drill_starts_for_a_failure_named_as_node_reads_it() -> TestResul
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["monitorId"], MONITOR);
     assert_eq!(body["eventKey"], DRILL_KEY);
+    // It is the monitor's last drill, with the runs it started (`OnCallFireDrillHistoryService`).
+    let (status, last) = w
+        .get(
+            &format!("/on-call-test-page/fire-drill/last/{MONITOR}"),
+            Who::Admin,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{last}");
+    for key in [
+        "id",
+        "projectId",
+        "monitorId",
+        "eventKey",
+        "startedByUserId",
+        "executionLogIds",
+    ] {
+        assert_eq!(last["fireDrill"][key], body[key], "{key}: {last}");
+    }
 
     w.state
         .server_disabled_products
@@ -4753,3 +4785,67 @@ async fn a_fire_drill_starts_for_a_failure_named_as_node_reads_it() -> TestResul
     );
     Ok(())
 }
+
+ou_domain_incidents::twin_tests!(
+    a_test_page_is_acknowledged_only_by_its_own_person_signed_in,
+    a_test_page_result_is_read_only_of_a_test_page_by_who_may_read_it,
+    a_read_only_credential_sends_no_test_page_and_saves_no_ladder,
+    time_logs_and_schedule_layers_ask_their_tables_permissions,
+    a_policy_is_tested_by_who_may_edit_it_and_only_in_its_project,
+    a_ladder_and_a_holiday_calendar_ask_who_may_change_them,
+    pages_and_lines_are_stored_in_nodes_words,
+    a_page_is_passed_on_and_acknowledged_only_by_whom_it_pages,
+    passing_on_is_refused_as_node_refuses_it,
+    a_page_that_could_not_go_out_is_over,
+    the_run_waits_for_whoever_else_is_on_the_level,
+    a_page_from_a_level_the_run_moved_past_moves_nothing,
+    passing_on_the_last_level_starts_the_policy_again_or_stops_it,
+    passing_on_the_last_level_of_a_policy_that_does_not_repeat_ends_the_run,
+    what_passing_on_came_to_is_told_from_where_the_run_is,
+    passing_on_a_run_that_ended_while_the_page_went_out_moves_nothing,
+    passing_on_a_run_somebody_else_moves_is_told_as_moved_past,
+    passing_on_answers_for_each_run_of_the_record,
+    a_page_route_names_its_record_exactly,
+    an_override_ends_now_at_the_start_of_the_minute,
+    an_override_is_ended_by_who_may_change_overrides,
+    a_pass_that_reached_somebody_starts_again_past_empty_levels,
+    a_run_that_reached_nobody_ends_saying_who_can_put_it_right,
+    a_merged_page_counts_as_reaching_its_person,
+    everybody_passing_it_on_ends_the_run_saying_so,
+    a_level_whose_pages_could_not_go_out_is_passed_at_once,
+    a_test_page_walks_the_levels_once_and_never_waits_for_hours,
+    a_test_page_is_never_held_for_a_schedule_s_off_hours,
+    a_page_merges_only_into_another_run_s_open_page_and_never_a_test_s,
+    a_page_still_starting_stands_for_another_run_s,
+    a_fire_drill_s_pages_never_merge,
+    a_level_waits_as_long_as_it_did_when_it_started,
+    the_next_level_is_read_from_where_the_run_s_level_is_now,
+    a_deleted_level_is_followed_by_the_level_at_its_place,
+    only_the_level_the_run_is_on_moves_it_on_undelivered,
+    layers_are_saved_on_the_version_they_were_read_at,
+    minutes_on_call_are_one_entry_a_person_as_the_page_lists_them,
+    opening_an_acknowledge_link_acknowledges_nothing,
+    a_holiday_calendar_is_read_now_as_the_refresher_reads_it,
+    a_level_pages_its_people_its_teams_and_who_is_next_in_rotation,
+    a_run_waits_for_the_first_schedule_to_begin_its_hours,
+    the_schedule_reads_refuse_a_range_or_schedule_they_cannot_read,
+    the_engine_answers_a_run_policy_or_page_it_cannot_find,
+    a_pass_on_already_under_way_records_its_person_once,
+    a_page_over_with_nothing_still_going_out_is_not_escalated,
+    a_run_another_worker_moved_on_is_left_to_it,
+    on_duty_lists_only_the_policies_that_page_the_caller,
+    a_key_press_acknowledges_a_page_only_when_twilio_signed_it,
+    a_key_press_is_refused_with_a_keypad_token_of_another_call,
+    a_wrong_key_is_asked_again_twice_then_answered,
+    a_key_press_of_2_escalates_the_page_from_the_call,
+    page_links_answer_an_unknown_item_and_pass_on_by_keypad_or_button,
+    a_ladder_applies_the_project_s_default_and_needs_a_step,
+    a_server_on_a_shipped_secret_signs_its_pages_with_its_own_key,
+    a_shipped_placeholder_passed_as_the_key_signs_nothing,
+    reading_a_schedule_s_layers_takes_the_permission_to_read_them,
+    the_timeline_serves_a_window_it_can_read,
+    saving_layers_keeps_what_each_layer_is,
+    a_layer_keeps_no_holidays_of_another_project,
+    a_fire_drill_takes_the_permission_to_read_its_monitor,
+    a_fire_drill_starts_for_a_failure_named_as_node_reads_it,
+);

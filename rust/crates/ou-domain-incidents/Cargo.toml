@@ -7,6 +7,11 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Runs a test over each pair of stores, in memory and over Node's PostgreSQL tables
+# (`ou_domain_incidents::testing`).
+testing = ["ou-db-pg/testing", "dep:ou-testkit"]
+
 [dependencies]
 async-trait.workspace = true
 axum.workspace = true
@@ -21,12 +26,14 @@ ou-base-api.workspace = true
 ou-crypto.workspace = true
 ou-db-pg.workspace = true
 ou-i18n.workspace = true
+ou-testkit = { workspace = true, optional = true }
 ou-wire.workspace = true
 parking_lot.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha1.workspace = true
 sha2.workspace = true
+sqlx.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
@@ -35,4 +42,9 @@ uuid.workspace = true
 
 [dev-dependencies]
 http-body-util.workspace = true
+# The route and engine tests run over the Postgres stores too, each in its own
+# database copied from the Node baseline (`ou_db_pg::testing`).
+ou-db-pg = { workspace = true, features = ["testing"] }
+ou-domain-incidents = { path = ".", features = ["testing"] }
+ou-testkit.workspace = true
 tower.workspace = true

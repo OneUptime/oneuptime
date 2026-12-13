@@ -22,8 +22,8 @@ use ou_domain_incidents::sla::{
 };
 use ou_domain_incidents::state::{
     AffectedResourceEntry, AiActivityLogEntry, AlertRecord, CallSummaryStatus, EpisodeKind,
-    EpisodeRecord, FileRecord, IncidentRecord, IncidentVideoCallRecord, IncidentsDomainState,
-    IncidentsStore, MonitorSummary, NoteKind, NoteRecord, NumberKind, NumberSequenceConfig,
+    EpisodeRecord, FileRecord, IncidentRecord, IncidentVideoCallRecord, IncidentsStore,
+    MonitorSummary, NoteKind, NoteRecord, NumberKind, NumberSequenceConfig,
     PostmortemActionItemRecord, PrivacyScope, ProjectRecord, PublicNoteApprovalPolicy,
     PublicNoteApprovalPolicyStep, PublicNoteApprovalRequestRecord, PublicNoteApprovalStatus,
     PublicNoteApprovalStepRecord, StateDefinition, StateTimelineRecordKind, StatusPageSummary,
@@ -167,7 +167,6 @@ async fn seed_states(
     Ok(())
 }
 
-#[tokio::test]
 async fn state_timeline_monotonicity_numbering_privacy_and_deletion_invariants() -> TestResult {
     let states = default_states();
     let s1 = StateMoveState::from(&states[0]);
@@ -287,8 +286,8 @@ async fn state_timeline_monotonicity_numbering_privacy_and_deletion_invariants()
     assert!(NumberPrefixUtil::normalize(Some("INC-"), "Incident Prefix")?.is_some());
 
     let (resolver, _owner_jwt) = build_wave3_auth()?;
-    let (state, inc_store, _oncall, _disp, _tr, clock) =
-        IncidentsDomainState::in_memory(resolver, "enc-secret");
+    let (state, inc_store, _oncall, _disp, _tr, clock, _members) =
+        ou_domain_incidents::testing::bundle(resolver, "enc-secret");
     let t0 = Utc
         .with_ymd_and_hms(2026, 6, 1, 10, 0, 0)
         .single()
@@ -548,7 +547,6 @@ fn incident_sla_computation_at_risk_precedence_and_reminders() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
 async fn episode_grouping_private_hmac_interoperability_waiting_buffer_and_single_membership(
 ) -> TestResult {
     assert_eq!(
@@ -587,8 +585,8 @@ async fn episode_grouping_private_hmac_interoperability_waiting_buffer_and_singl
     assert!(priv_lookups.iter().any(|k| k == &pub_stored));
 
     let (resolver, _owner_jwt) = build_wave3_auth()?;
-    let (state, inc_store, _oncall, _disp, _tr, clock) =
-        IncidentsDomainState::in_memory(resolver, "enc-secret");
+    let (state, inc_store, _oncall, _disp, _tr, clock, _members) =
+        ou_domain_incidents::testing::bundle(resolver, "enc-secret");
     let t0 = Utc
         .with_ymd_and_hms(2026, 6, 1, 10, 0, 0)
         .single()
@@ -601,7 +599,7 @@ async fn episode_grouping_private_hmac_interoperability_waiting_buffer_and_singl
     seed_states(inc_store.as_ref(), StateTimelineRecordKind::IncidentEpisode).await?;
 
     let rule = GroupingRule {
-        id: "gr-1".to_string(),
+        id: "6e000000-0000-4000-8000-000000000001".to_string(),
         project_id: PROJ_ID.to_string(),
         name: "Disk alerts".to_string(),
         priority: 1,
@@ -690,11 +688,13 @@ async fn episode_grouping_private_hmac_interoperability_waiting_buffer_and_singl
     Ok(())
 }
 
+// In memory only: it reads who was told and AI activity, which the Rust store does not read
+// from Node's tables yet; the postmortem and approval tests in `domain` run over them.
 #[tokio::test]
 async fn postmortem_crdt_compaction_approval_and_wave3_http_routes() -> TestResult {
     let (resolver, owner_jwt) = build_wave3_auth()?;
-    let (state, inc_store, _oncall, _disp, _tr, clock) =
-        IncidentsDomainState::in_memory(resolver, "enc-secret");
+    let (state, inc_store, _oncall, _disp, _tr, clock, _members) =
+        ou_domain_incidents::testing::bundle(resolver, "enc-secret");
     let owner = Some(owner_jwt.as_str());
     let t0 = Utc
         .with_ymd_and_hms(2026, 6, 1, 10, 0, 0)
@@ -1370,3 +1370,8 @@ async fn postmortem_crdt_compaction_approval_and_wave3_http_routes() -> TestResu
 
     Ok(())
 }
+
+ou_domain_incidents::twin_tests!(
+    state_timeline_monotonicity_numbering_privacy_and_deletion_invariants,
+    episode_grouping_private_hmac_interoperability_waiting_buffer_and_single_membership,
+);

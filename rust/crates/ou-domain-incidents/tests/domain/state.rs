@@ -25,13 +25,12 @@ use ou_domain_incidents::state::{
     assert_tenant_scoped, get_openable_project_ids, has_project_access, holds_any_permission,
     is_resolved_among, json_no_cache, parse_uuid, schedule_layers_state_of, AffectedResourceEntry,
     AiActivityLogEntry, CallSummaryStatus, DomainClock, DomainError, EpisodeKind,
-    EscalationRuleRecord, IncidentVideoCallRecord, IncidentsDomainState, IncidentsStore,
-    ManualClock, MonitorSummary, NotificationDispatcher, OnCallPolicyRecord, OnCallScheduleRecord,
-    OnCallStore, PagingLadderStep, PostmortemActionItemRecord, ProjectRecord,
-    ProviderTranscriptResult, RecordingNotificationDispatcher, ReferenceAiDraftProvider,
-    ReferenceTranscriptProvider, StateTimelineRecordKind as Kind, StateTimelineRow,
-    StoredUserOverride, SystemClock, TeamRecord, TranscriptProvider,
-    AUTHENTICATION_REQUIRED_MESSAGE, READ_ONLY_CREDENTIAL_MESSAGE,
+    EscalationRuleRecord, IncidentVideoCallRecord, IncidentsDomainState, ManualClock,
+    MonitorSummary, NotificationDispatcher, OnCallPolicyRecord, OnCallScheduleRecord,
+    PagingLadderStep, PostmortemActionItemRecord, ProjectRecord, ProviderTranscriptResult,
+    RecordingNotificationDispatcher, ReferenceAiDraftProvider, ReferenceTranscriptProvider,
+    StateTimelineRecordKind as Kind, StateTimelineRow, StoredUserOverride, SystemClock, TeamRecord,
+    TranscriptProvider, AUTHENTICATION_REQUIRED_MESSAGE, READ_ONLY_CREDENTIAL_MESSAGE,
     SCHEDULE_LAYERS_CONFLICT_MESSAGE,
 };
 use ou_domain_incidents::twilio::{InMemoryTwilioAccounts, TwilioAccount};
@@ -755,7 +754,6 @@ fn row(
     }
 }
 
-#[tokio::test]
 async fn timeline_rows_are_read_by_start_then_end_with_open_rows_last_then_id() -> TestResult {
     let (_, store, ..) = in_memory();
     let t0 = at(2026, 5, 1, 0, 0)?;
@@ -839,7 +837,6 @@ async fn timeline_rows_are_read_by_start_then_end_with_open_rows_last_then_id() 
     Ok(())
 }
 
-#[tokio::test]
 async fn records_are_listed_newest_first_per_project() -> TestResult {
     let (_, store, ..) = in_memory();
     let t0 = at(2026, 5, 1, 0, 0)?;
@@ -896,10 +893,8 @@ async fn records_are_listed_newest_first_per_project() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
 async fn the_incidents_store_keeps_one_of_each_and_lists_in_a_stable_order() -> TestResult {
     let (_, store, ..) = in_memory();
-    let t0 = at(2026, 5, 1, 0, 0)?;
     let incident_id = "d1111111-1111-4111-8111-111111111111";
 
     for id in [
@@ -931,26 +926,12 @@ async fn the_incidents_store_keeps_one_of_each_and_lists_in_a_stable_order() -> 
         ]
     );
 
-    let resource = |name: &str| AffectedResourceEntry {
-        id: "a0000001-0000-4000-8000-000000000001".to_string(),
-        project_id: PROJ.to_string(),
-        kind: "host".to_string(),
-        name: name.to_string(),
-        subtitle: None,
-    };
-    store.upsert_affected_resource(resource("web-1")).await?;
-    store.upsert_affected_resource(resource("web-1b")).await?;
-    let mut service = resource("checkout");
-    service.kind = "service".to_string();
-    store.upsert_affected_resource(service).await?;
-    let names: Vec<String> = store
-        .list_affected_resources(PROJ)
-        .await?
-        .into_iter()
-        .map(|r| r.name)
-        .collect();
-    assert_eq!(names, vec!["web-1b".to_string(), "checkout".to_string()]);
-
+    // A monitor starts in its project's first status: its projects come first, as in Node.
+    for (project, name) in [(PROJ, "Prod"), (OTHER_PROJ, "Other")] {
+        store
+            .upsert_project(ProjectRecord::new(project, name))
+            .await?;
+    }
     let monitor = |id: &str, project: &str| MonitorSummary {
         id: id.to_string(),
         project_id: project.to_string(),
@@ -974,6 +955,36 @@ async fn the_incidents_store_keeps_one_of_each_and_lists_in_a_stable_order() -> 
         .map(|m| m.id)
         .collect();
     assert_eq!(monitors, vec!["81111111-1111-4111-8111-111111111111"]);
+
+    Ok(())
+}
+
+// In memory only: Node finds affected resources across its resource tables and reads AI
+// activity from its own logs; the Rust store reads neither yet.
+#[tokio::test]
+async fn affected_resources_and_ai_activity_are_kept_one_of_each_in_a_stable_order() -> TestResult {
+    let (_, store, ..) = in_memory();
+    let t0 = at(2026, 5, 1, 0, 0)?;
+    let incident_id = "d1111111-1111-4111-8111-111111111111";
+    let resource = |name: &str| AffectedResourceEntry {
+        id: "a0000001-0000-4000-8000-000000000001".to_string(),
+        project_id: PROJ.to_string(),
+        kind: "host".to_string(),
+        name: name.to_string(),
+        subtitle: None,
+    };
+    store.upsert_affected_resource(resource("web-1")).await?;
+    store.upsert_affected_resource(resource("web-1b")).await?;
+    let mut service = resource("checkout");
+    service.kind = "service".to_string();
+    store.upsert_affected_resource(service).await?;
+    let names: Vec<String> = store
+        .list_affected_resources(PROJ)
+        .await?
+        .into_iter()
+        .map(|r| r.name)
+        .collect();
+    assert_eq!(names, vec!["web-1b".to_string(), "checkout".to_string()]);
 
     for (id, minutes) in [
         ("a1000001-0000-4000-8000-000000000001", 0),
@@ -1042,7 +1053,6 @@ fn schedule(id: &str, name: &str) -> OnCallScheduleRecord {
     }
 }
 
-#[tokio::test]
 async fn policies_and_schedules_are_listed_by_name_then_id() -> TestResult {
     let (_, _, oncall, ..) = in_memory();
     for (id, name) in [
@@ -1090,7 +1100,6 @@ async fn policies_and_schedules_are_listed_by_name_then_id() -> TestResult {
 
 /// Layers saved to a version they are no longer at are refused in Node's words
 /// (`ScheduleLayersSave.CONFLICT_MESSAGE`), as a save another one beat to the lock is.
-#[tokio::test]
 async fn layers_saved_to_a_version_they_left_are_refused_as_node_refuses_them() -> TestResult {
     let (_, _, oncall, ..) = in_memory();
     let schedule = schedule("e0000009-0000-4000-8000-000000000009", "Primary");
@@ -1138,7 +1147,6 @@ fn execution_log(id: &str, created_at: chrono::DateTime<Utc>) -> ExecutionLogRec
     }
 }
 
-#[tokio::test]
 async fn an_escalation_step_is_claimed_once_and_given_back_only_by_its_claim() -> TestResult {
     let (_, _, oncall, ..) = in_memory();
     let t0 = at(2026, 5, 1, 0, 0)?;
@@ -1189,7 +1197,6 @@ async fn an_escalation_step_is_claimed_once_and_given_back_only_by_its_claim() -
     Ok(())
 }
 
-#[tokio::test]
 async fn an_escalation_rule_is_deleted_from_its_own_policy_only() -> TestResult {
     let (_, _, oncall, ..) = in_memory();
     let policy_id = "e0000001-0000-4000-8000-000000000001";
@@ -1227,7 +1234,6 @@ async fn an_escalation_rule_is_deleted_from_its_own_policy_only() -> TestResult 
     Ok(())
 }
 
-#[tokio::test]
 async fn overrides_are_listed_by_start_then_in_the_order_they_were_added() -> TestResult {
     // loadOverridesForProjects sorts by startsAt, then createdAt: the one added first.
     let (_, _, oncall, ..) = in_memory();
@@ -1271,9 +1277,12 @@ async fn overrides_are_listed_by_start_then_in_the_order_they_were_added() -> Te
     Ok(())
 }
 
-#[tokio::test]
 async fn teams_and_paging_ladders_are_kept_per_project_and_person() -> TestResult {
-    let (_, _, oncall, ..) = in_memory();
+    let (_, incidents, oncall, _, _, _, people) = in_memory();
+    incidents
+        .upsert_project(ProjectRecord::new(PROJ, "Acme"))
+        .await?;
+    people.add_methods(PROJ, USER_A, &["SMS"]).await?;
     let t0 = at(2026, 5, 1, 0, 0)?;
     for (id, project) in [(TEAM_1, PROJ), (TEAM_2, OTHER_PROJ)] {
         oncall
@@ -1333,7 +1342,6 @@ async fn teams_and_paging_ladders_are_kept_per_project_and_person() -> TestResul
 // The domain state
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
 async fn a_product_switched_off_on_the_server_is_refused_as_node_refuses_it() -> TestResult {
     let (domain, store, ..) = in_memory();
     assert_eq!(
@@ -1429,3 +1437,16 @@ async fn payment_tenant_sso_and_timeout_errors_keep_their_own_status() -> TestRe
     }
     Ok(())
 }
+
+ou_domain_incidents::twin_tests!(
+    timeline_rows_are_read_by_start_then_end_with_open_rows_last_then_id,
+    records_are_listed_newest_first_per_project,
+    the_incidents_store_keeps_one_of_each_and_lists_in_a_stable_order,
+    policies_and_schedules_are_listed_by_name_then_id,
+    layers_saved_to_a_version_they_left_are_refused_as_node_refuses_them,
+    an_escalation_step_is_claimed_once_and_given_back_only_by_its_claim,
+    an_escalation_rule_is_deleted_from_its_own_policy_only,
+    overrides_are_listed_by_start_then_in_the_order_they_were_added,
+    teams_and_paging_ladders_are_kept_per_project_and_person,
+    a_product_switched_off_on_the_server_is_refused_as_node_refuses_it,
+);

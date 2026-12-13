@@ -498,7 +498,6 @@ async fn seeded_states(store: &dyn IncidentsStore, kind: Kind) -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
 async fn a_transition_to_a_state_the_project_does_not_have_is_refused() -> TestResult {
     let (domain, store, ..) = in_memory();
     seeded_states(store.as_ref(), Kind::Incident).await?;
@@ -515,7 +514,6 @@ async fn a_transition_to_a_state_the_project_does_not_have_is_refused() -> TestR
     Ok(())
 }
 
-#[tokio::test]
 async fn a_backdated_state_runs_up_to_the_one_after_it_and_leaves_the_current_state() -> TestResult
 {
     let (domain, store, ..) = in_memory();
@@ -585,9 +583,8 @@ async fn episode_resolved_at(
     Ok((ep.current_state_id, ep.resolved_at))
 }
 
-#[tokio::test]
 async fn an_episode_is_resolved_when_it_first_reaches_a_resolved_state() -> TestResult {
-    let (domain, store, _, _, _, clock) = in_memory();
+    let (domain, store, _, _, _, clock, _) = in_memory();
     for kind in [Kind::IncidentEpisode, Kind::AlertEpisode] {
         seeded_states(store.as_ref(), kind).await?;
         // Placed after the resolved state, unflagged: resolved too (ResolvedStateUtil).
@@ -651,7 +648,6 @@ async fn an_episode_is_resolved_when_it_first_reaches_a_resolved_state() -> Test
     Ok(())
 }
 
-#[tokio::test]
 async fn a_change_that_brings_a_root_cause_writes_it_to_the_incident() -> TestResult {
     let (domain, store, ..) = in_memory();
     seeded_states(store.as_ref(), Kind::Incident).await?;
@@ -689,7 +685,6 @@ async fn a_change_that_brings_a_root_cause_writes_it_to_the_incident() -> TestRe
     Ok(())
 }
 
-#[tokio::test]
 async fn a_grouping_reopen_goes_back_up_the_list_only_for_the_server() -> TestResult {
     let (domain, store, ..) = in_memory();
     seeded_states(store.as_ref(), Kind::Incident).await?;
@@ -865,7 +860,6 @@ fn side_effects_are_checked_against_what_the_caller_holds() {
     );
 }
 
-#[tokio::test]
 async fn a_refused_side_effect_stops_the_change_before_anything_is_written() -> TestResult {
     let (domain, store, ..) = in_memory();
     seeded_states(store.as_ref(), Kind::Incident).await?;
@@ -885,7 +879,6 @@ async fn a_refused_side_effect_stops_the_change_before_anything_is_written() -> 
     Ok(())
 }
 
-#[tokio::test]
 async fn deleting_rows_keeps_the_record_in_a_known_state() -> TestResult {
     let (domain, store, ..) = in_memory();
     seeded_states(store.as_ref(), Kind::IncidentEpisode).await?;
@@ -973,9 +966,8 @@ async fn deleting_rows_keeps_the_record_in_a_known_state() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
 async fn deleting_a_row_leaves_an_episode_where_its_latest_row_puts_it() -> TestResult {
-    let (domain, store, _, _, _, clock) = in_memory();
+    let (domain, store, _, _, _, clock, _) = in_memory();
     let kind = Kind::AlertEpisode;
     store
         .upsert_state(kind, state(ST_CLOSED, "Closed", Some(4), false, true))
@@ -1020,7 +1012,6 @@ async fn deleting_a_row_leaves_an_episode_where_its_latest_row_puts_it() -> Test
     Ok(())
 }
 
-#[tokio::test]
 async fn a_clean_up_deletes_what_is_over_and_always_keeps_the_current_row() -> TestResult {
     let (domain, store, ..) = in_memory();
     seeded_states(store.as_ref(), Kind::Incident).await?;
@@ -1079,7 +1070,6 @@ async fn a_clean_up_deletes_what_is_over_and_always_keeps_the_current_row() -> T
     Ok(())
 }
 
-#[tokio::test]
 async fn a_row_without_an_end_is_over_from_its_start() -> TestResult {
     // Rows written before endsAt was chained: the clean-up reads their start.
     let (domain, store, ..) = in_memory();
@@ -1119,7 +1109,6 @@ async fn a_row_without_an_end_is_over_from_its_start() -> TestResult {
 
 /// A record's lock is kept while it is held, and let go after: the locks of the records a
 /// server has touched do not pile up (#13875).
-#[tokio::test]
 async fn the_engine_holds_no_lock_for_a_record_nobody_is_changing() -> TestResult {
     let (domain, store, ..) = in_memory();
     let engine = StateTimelineEngine::new(store.clone(), domain.clock.clone());
@@ -1156,7 +1145,6 @@ fn a_number_is_its_prefix_as_stored_then_the_number() {
     assert_eq!(NumberPrefixUtil::format_number(Some(" "), 3), " 3");
 }
 
-#[tokio::test]
 async fn numbers_are_taken_one_after_another_from_where_the_project_starts() -> TestResult {
     let (domain, store, ..) = in_memory();
     // A project that is not there has no numbers to give.
@@ -1262,3 +1250,18 @@ fn a_state_is_found_by_its_id_as_node_reads_it_trimmed_and_in_any_case() {
         1
     );
 }
+
+ou_domain_incidents::twin_tests!(
+    a_transition_to_a_state_the_project_does_not_have_is_refused,
+    a_backdated_state_runs_up_to_the_one_after_it_and_leaves_the_current_state,
+    an_episode_is_resolved_when_it_first_reaches_a_resolved_state,
+    a_change_that_brings_a_root_cause_writes_it_to_the_incident,
+    a_grouping_reopen_goes_back_up_the_list_only_for_the_server,
+    a_refused_side_effect_stops_the_change_before_anything_is_written,
+    deleting_rows_keeps_the_record_in_a_known_state,
+    deleting_a_row_leaves_an_episode_where_its_latest_row_puts_it,
+    a_clean_up_deletes_what_is_over_and_always_keeps_the_current_row,
+    a_row_without_an_end_is_over_from_its_start,
+    the_engine_holds_no_lock_for_a_record_nobody_is_changing,
+    numbers_are_taken_one_after_another_from_where_the_project_starts,
+);

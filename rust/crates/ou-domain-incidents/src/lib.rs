@@ -9,6 +9,7 @@ pub mod grouping;
 pub mod incidents_api;
 pub mod oncall_api;
 pub mod page_links;
+pub mod pg;
 pub mod postmortem;
 pub mod record_locks;
 pub mod schedule_layers_save;
@@ -16,6 +17,8 @@ pub mod schedule_math;
 pub mod sla;
 pub mod state;
 pub mod state_timeline;
+#[cfg(feature = "testing")]
+pub mod testing;
 pub mod twilio;
 
 use axum::Router;

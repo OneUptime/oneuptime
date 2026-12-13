@@ -10,9 +10,8 @@ use ou_domain_incidents::postmortem::{
     MAX_POSTMORTEM_DOCUMENT_UPDATE_BYTES, POSTMORTEM_DOCUMENT_TOO_LARGE, POSTMORTEM_EDIT_TOO_LARGE,
     POSTMORTEM_NOT_JOINED, POSTMORTEM_SEEN_UPDATES_KEPT,
 };
-use ou_domain_incidents::state::{
-    DomainError, InMemoryIncidentsBundle, IncidentsStore, NoteKind, WriteSource,
-};
+use ou_domain_incidents::state::{DomainError, NoteKind, WriteSource};
+use ou_domain_incidents::testing::TwinBundle;
 
 const INC: &str = "1ac1de00-0000-4000-8000-000000000001";
 const OTHER_INC: &str = "1ac1de00-0000-4000-8000-000000000002";
@@ -23,7 +22,7 @@ fn t0() -> Result<DateTime<Utc>, AnyError> {
 
 /// The in-memory domain at `t0`, holding incident `INC` whose postmortem note is `note`,
 /// and `OTHER_INC` with no note.
-async fn with_note(note: &str) -> Result<InMemoryIncidentsBundle, AnyError> {
+async fn with_note(note: &str) -> Result<TwinBundle, AnyError> {
     let bundle = in_memory();
     bundle.5.set(t0()?);
     let mut record = incident(INC, t0()?);
@@ -34,14 +33,14 @@ async fn with_note(note: &str) -> Result<InMemoryIncidentsBundle, AnyError> {
 }
 
 /// Writes `note` to the incident as the API would: somewhere other than the editor.
-async fn write_note_elsewhere(bundle: &InMemoryIncidentsBundle, note: &str) -> TestResult {
+async fn write_note_elsewhere(bundle: &TwinBundle, note: &str) -> TestResult {
     let mut record = bundle.1.get_incident(INC).await?.ok_or("incident")?;
     record.postmortem_note = note.to_string();
     bundle.1.upsert_incident(record).await?;
     Ok(())
 }
 
-async fn note_of(bundle: &InMemoryIncidentsBundle) -> Result<String, AnyError> {
+async fn note_of(bundle: &TwinBundle) -> Result<String, AnyError> {
     Ok(bundle
         .1
         .get_incident(INC)
@@ -52,7 +51,7 @@ async fn note_of(bundle: &InMemoryIncidentsBundle) -> Result<String, AnyError> {
 
 /// Keeps an edit by `user` that leaves the document saying `markdown`.
 async fn edit(
-    bundle: &InMemoryIncidentsBundle,
+    bundle: &TwinBundle,
     update: &str,
     markdown: &str,
     user: &str,
@@ -75,7 +74,6 @@ async fn edit(
 // Opening a document
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
 async fn a_postmortem_opens_from_the_incident_note_the_first_time() -> TestResult {
     let bundle = with_note("# Root cause").await?;
     let engine = &bundle.0.postmortem_engine;
@@ -98,7 +96,6 @@ async fn a_postmortem_opens_from_the_incident_note_the_first_time() -> TestResul
     Ok(())
 }
 
-#[tokio::test]
 async fn an_opened_postmortem_holds_the_edits_waiting_in_its_log() -> TestResult {
     let bundle = with_note("# A").await?;
     let engine = &bundle.0.postmortem_engine;
@@ -114,7 +111,6 @@ async fn an_opened_postmortem_holds_the_edits_waiting_in_its_log() -> TestResult
     Ok(())
 }
 
-#[tokio::test]
 async fn a_note_written_elsewhere_replaces_a_document_with_nothing_waiting() -> TestResult {
     let bundle = with_note("# A").await?;
     let engine = &bundle.0.postmortem_engine;
@@ -131,7 +127,6 @@ async fn a_note_written_elsewhere_replaces_a_document_with_nothing_waiting() -> 
     Ok(())
 }
 
-#[tokio::test]
 async fn a_note_written_elsewhere_goes_in_front_of_edits_not_written_back() -> TestResult {
     let bundle = with_note("# A").await?;
     let engine = &bundle.0.postmortem_engine;
@@ -158,7 +153,6 @@ async fn a_note_written_elsewhere_goes_in_front_of_edits_not_written_back() -> T
 // Edits
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
 async fn an_empty_edit_or_one_kept_already_changes_nothing() -> TestResult {
     let bundle = with_note("# A").await?;
     let engine = &bundle.0.postmortem_engine;
@@ -188,7 +182,6 @@ async fn an_empty_edit_or_one_kept_already_changes_nothing() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
 async fn an_edit_without_markdown_or_editor_is_kept_and_names_nobody() -> TestResult {
     let bundle = with_note("# A").await?;
     let engine = &bundle.0.postmortem_engine;
@@ -208,7 +201,6 @@ async fn an_edit_without_markdown_or_editor_is_kept_and_names_nobody() -> TestRe
     Ok(())
 }
 
-#[tokio::test]
 async fn the_first_edit_to_mention_someone_names_who_mentioned_them() -> TestResult {
     let bundle = with_note("").await?;
     let engine = &bundle.0.postmortem_engine;
@@ -256,7 +248,6 @@ async fn the_first_edit_to_mention_someone_names_who_mentioned_them() -> TestRes
     Ok(())
 }
 
-#[tokio::test]
 async fn an_edit_to_a_postmortem_nobody_opened_is_refused() -> TestResult {
     let bundle = with_note("# A").await?;
     let engine = &bundle.0.postmortem_engine;
@@ -289,7 +280,6 @@ async fn an_edit_to_a_postmortem_nobody_opened_is_refused() -> TestResult {
 // Writing back and closing the editing session
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
 async fn edits_are_written_back_once_as_the_postmortem_editor() -> TestResult {
     let bundle = with_note("# A").await?;
     let engine = &bundle.0.postmortem_engine;
@@ -313,7 +303,6 @@ async fn edits_are_written_back_once_as_the_postmortem_editor() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
 async fn writing_back_keeps_a_note_written_elsewhere_since() -> TestResult {
     let bundle = with_note("# A").await?;
     let engine = &bundle.0.postmortem_engine;
@@ -334,7 +323,6 @@ async fn writing_back_keeps_a_note_written_elsewhere_since() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
 async fn edits_that_leave_the_note_as_it_was_write_no_note() -> TestResult {
     let bundle = with_note("# A").await?;
     let engine = &bundle.0.postmortem_engine;
@@ -353,7 +341,6 @@ async fn edits_that_leave_the_note_as_it_was_write_no_note() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
 async fn a_postmortem_nobody_opened_has_nothing_to_fold_write_back_or_close() -> TestResult {
     let bundle = with_note("# A").await?;
     let engine = &bundle.0.postmortem_engine;
@@ -369,7 +356,6 @@ async fn a_postmortem_nobody_opened_has_nothing_to_fold_write_back_or_close() ->
     Ok(())
 }
 
-#[tokio::test]
 async fn a_session_closes_once_nobody_has_edited_for_two_minutes() -> TestResult {
     let bundle = with_note("# A").await?;
     let engine = &bundle.0.postmortem_engine;
@@ -408,7 +394,6 @@ async fn a_session_closes_once_nobody_has_edited_for_two_minutes() -> TestResult
     Ok(())
 }
 
-#[tokio::test]
 async fn a_session_that_changed_the_postmortem_is_a_postmortem_note_in_the_feed() -> TestResult {
     let bundle = with_note("# A").await?;
     let engine = &bundle.0.postmortem_engine;
@@ -432,7 +417,6 @@ async fn a_session_that_changed_the_postmortem_is_a_postmortem_note_in_the_feed(
     Ok(())
 }
 
-#[tokio::test]
 async fn a_session_whose_edits_cancel_out_closes_without_a_feed_item() -> TestResult {
     let bundle = with_note("# A").await?;
     let engine = &bundle.0.postmortem_engine;
@@ -456,10 +440,7 @@ async fn a_session_whose_edits_cancel_out_closes_without_a_feed_item() -> TestRe
 
 /// Keeps an edit by `USER_A` of `update`, leaving the document saying "# A": whether it
 /// changed the document.
-async fn edit_bytes(
-    bundle: &InMemoryIncidentsBundle,
-    update: Vec<u8>,
-) -> Result<bool, DomainError> {
+async fn edit_bytes(bundle: &TwinBundle, update: Vec<u8>) -> Result<bool, DomainError> {
     bundle
         .0
         .postmortem_engine
@@ -479,7 +460,6 @@ fn too_large(message: &str) -> DomainError {
     DomainError::BadData(message.to_string())
 }
 
-#[tokio::test]
 async fn an_edit_over_four_mib_is_refused_before_anything_else() -> TestResult {
     assert_eq!(MAX_POSTMORTEM_DOCUMENT_UPDATE_BYTES, 4 * 1024 * 1024);
     assert_eq!(
@@ -508,7 +488,6 @@ async fn an_edit_over_four_mib_is_refused_before_anything_else() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
 async fn an_edit_that_would_take_the_document_over_sixteen_mib_is_refused() -> TestResult {
     assert_eq!(MAX_POSTMORTEM_DOCUMENT_BYTES, 16 * 1024 * 1024);
     assert_eq!(
@@ -543,7 +522,6 @@ async fn an_edit_that_would_take_the_document_over_sixteen_mib_is_refused() -> T
     Ok(())
 }
 
-#[tokio::test]
 async fn the_same_edit_is_told_among_the_latest_thousand_only() -> TestResult {
     assert_eq!(POSTMORTEM_SEEN_UPDATES_KEPT, 1000);
     let bundle = with_note("# A").await?;
@@ -567,7 +545,6 @@ fn held(engine: &impl std::fmt::Debug, docs: usize) -> bool {
         == format!("PostmortemDocumentEngine {{ open_docs: {docs}, row_locks: 0 }}")
 }
 
-#[tokio::test]
 async fn a_postmortem_nobody_is_in_is_let_go_as_another_is_opened() -> TestResult {
     let bundle = with_note("# A").await?;
     let engine = &bundle.0.postmortem_engine;
@@ -598,7 +575,6 @@ async fn a_postmortem_nobody_is_in_is_let_go_as_another_is_opened() -> TestResul
     Ok(())
 }
 
-#[tokio::test]
 async fn a_postmortem_with_edits_or_a_session_open_is_kept() -> TestResult {
     let bundle = with_note("# A").await?;
     let engine = &bundle.0.postmortem_engine;
@@ -640,7 +616,6 @@ async fn a_postmortem_with_edits_or_a_session_open_is_kept() -> TestResult {
 // Public note approval guards and the feed helpers
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
 async fn an_internal_note_has_no_approval() -> TestResult {
     let bundle = with_note("").await?;
     let engine = &bundle.0.approval_engine;
@@ -662,10 +637,34 @@ async fn an_internal_note_has_no_approval() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
 async fn no_state_changes_make_no_feed_items() -> TestResult {
     let bundle = with_note("").await?;
     create_state_change_feed_items(bundle.1.as_ref(), PROJ, "Incident", Vec::new(), t0()?).await?;
     assert!(bundle.1.list_feed_items("Incident", INC).await?.is_empty());
     Ok(())
 }
+
+ou_domain_incidents::twin_tests!(
+    a_postmortem_opens_from_the_incident_note_the_first_time,
+    an_opened_postmortem_holds_the_edits_waiting_in_its_log,
+    a_note_written_elsewhere_replaces_a_document_with_nothing_waiting,
+    a_note_written_elsewhere_goes_in_front_of_edits_not_written_back,
+    an_empty_edit_or_one_kept_already_changes_nothing,
+    an_edit_without_markdown_or_editor_is_kept_and_names_nobody,
+    the_first_edit_to_mention_someone_names_who_mentioned_them,
+    an_edit_to_a_postmortem_nobody_opened_is_refused,
+    edits_are_written_back_once_as_the_postmortem_editor,
+    writing_back_keeps_a_note_written_elsewhere_since,
+    edits_that_leave_the_note_as_it_was_write_no_note,
+    a_postmortem_nobody_opened_has_nothing_to_fold_write_back_or_close,
+    a_session_closes_once_nobody_has_edited_for_two_minutes,
+    a_session_that_changed_the_postmortem_is_a_postmortem_note_in_the_feed,
+    a_session_whose_edits_cancel_out_closes_without_a_feed_item,
+    an_edit_over_four_mib_is_refused_before_anything_else,
+    an_edit_that_would_take_the_document_over_sixteen_mib_is_refused,
+    the_same_edit_is_told_among_the_latest_thousand_only,
+    a_postmortem_nobody_is_in_is_let_go_as_another_is_opened,
+    a_postmortem_with_edits_or_a_session_open_is_kept,
+    an_internal_note_has_no_approval,
+    no_state_changes_make_no_feed_items,
+);

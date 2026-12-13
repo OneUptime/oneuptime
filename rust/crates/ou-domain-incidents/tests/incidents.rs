@@ -11,13 +11,13 @@ use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEA
 use ou_db_pg::{PlanType, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
 use ou_domain_incidents::state::{
     AffectedResourceEntry, AiActivityLogEntry, AlertRecord, CallSummaryStatus, EpisodeKind,
-    EpisodeMemberRecord, EpisodeRecord, EscalationRuleRecord, FileRecord, InMemoryIncidentsStore,
-    InMemoryOnCallStore, IncidentRecord, IncidentVideoCallRecord, IncidentsDomainState,
-    IncidentsStore, MonitorSummary, NoteKind, NoteRecord, OnCallPolicyRecord, OnCallStore,
-    PostmortemActionItemRecord, PrivacyScope, ProjectRecord, ProviderTranscriptResult,
-    PublicNoteApprovalPolicy, PublicNoteApprovalPolicyStep, PublicNoteApprovalRequestRecord,
-    PublicNoteApprovalStatus, ReferenceTranscriptProvider, RootCauseSuggestionStatus,
-    StateDefinition, StateTimelineRecordKind, StatusPageSummary, WhoWasToldEntry,
+    EpisodeMemberRecord, EpisodeRecord, EscalationRuleRecord, FileRecord, IncidentRecord,
+    IncidentVideoCallRecord, IncidentsDomainState, IncidentsStore, MonitorSummary, NoteKind,
+    NoteRecord, OnCallPolicyRecord, OnCallStore, PostmortemActionItemRecord, PrivacyScope,
+    ProjectRecord, ProviderTranscriptResult, PublicNoteApprovalPolicy,
+    PublicNoteApprovalPolicyStep, PublicNoteApprovalRequestRecord, PublicNoteApprovalStatus,
+    ReferenceTranscriptProvider, RootCauseSuggestionStatus, StateDefinition,
+    StateTimelineRecordKind, StatusPageSummary, WhoWasToldEntry,
 };
 use ou_wire::{HEADER_API_KEY, HEADER_MULTI_TENANT};
 use serde_json::{json, Value};
@@ -60,6 +60,9 @@ const MON_2: &str = "82222222-2222-4222-8222-222222222222";
 const SP_1: &str = "71111111-1111-4111-8111-111111111111";
 const SP_2: &str = "72222222-2222-4222-8222-222222222222";
 const SP_3: &str = "73333333-3333-4333-8333-333333333333";
+// A state and a severity, as every incident, alert and episode in Node's tables has one.
+const STATE_1: &str = "5a111111-1111-4111-8111-111111111111";
+const SEV_1: &str = "5e111111-1111-4111-8111-111111111111";
 
 const OWNER_PERMS: &[&str] = &["ProjectOwner", "ProjectAdmin"];
 
@@ -88,8 +91,8 @@ fn incident(id: &str) -> IncidentRecord {
         project_id: PROJ.to_string(),
         title: "Checkout is down".to_string(),
         description: "Customers cannot pay.".to_string(),
-        current_incident_state_id: String::new(),
-        incident_severity_id: None,
+        current_incident_state_id: STATE_1.to_string(),
+        incident_severity_id: Some(SEV_1.to_string()),
         incident_number: 1,
         incident_number_with_prefix: "INC-1".to_string(),
         declared_at: Some(t0()),
@@ -113,8 +116,8 @@ fn alert(id: &str) -> AlertRecord {
         project_id: PROJ.to_string(),
         title: "CPU 91% on web-1".to_string(),
         description: String::new(),
-        current_alert_state_id: String::new(),
-        alert_severity_id: None,
+        current_alert_state_id: STATE_1.to_string(),
+        alert_severity_id: Some(SEV_1.to_string()),
         alert_number: 1,
         alert_number_with_prefix: "ALT-1".to_string(),
         created_at: t0(),
@@ -133,7 +136,7 @@ fn episode(id: &str, kind: EpisodeKind) -> EpisodeRecord {
         project_id: PROJ.to_string(),
         kind,
         title: "Payments degraded".to_string(),
-        current_state_id: String::new(),
+        current_state_id: STATE_1.to_string(),
         grouping_rule_id: None,
         grouping_key: None,
         episode_number: 1,
@@ -393,8 +396,8 @@ impl Caller {
 struct World {
     app: axum::Router,
     state: Arc<IncidentsDomainState>,
-    store: Arc<InMemoryIncidentsStore>,
-    oncall: Arc<InMemoryOnCallStore>,
+    store: Arc<dyn IncidentsStore>,
+    oncall: Arc<dyn OnCallStore>,
     transcripts: Arc<ReferenceTranscriptProvider>,
     auth: Arc<InMemoryAuthResolver>,
 }
@@ -413,8 +416,8 @@ impl World {
                 requires_sso: false,
             });
         }
-        let (state, store, oncall, _dispatcher, transcripts, clock) =
-            IncidentsDomainState::in_memory(auth.clone(), "test-encryption-secret");
+        let (state, store, oncall, _dispatcher, transcripts, clock, _members) =
+            ou_domain_incidents::testing::bundle(auth.clone(), "test-encryption-secret");
         clock.set(t0());
         store
             .upsert_project(ProjectRecord::new(PROJ, "Acme"))
@@ -431,6 +434,29 @@ impl World {
             transcripts,
             auth,
         })
+    }
+
+    /// Writes a status page, and the subscribers it counts as Node keeps them.
+    async fn put_status_page(&self, page: StatusPageSummary) -> TestResult {
+        self.store.upsert_status_page(page.clone()).await?;
+        ou_domain_incidents::testing::add_subscribers(&page).await?;
+        Ok(())
+    }
+
+    /// Puts `incident_id` in the incident episode `episode_id`: over Node's tables an episode
+    /// is on the status pages its incidents are on.
+    async fn hold(&self, episode_id: &str, incident_id: &str) -> TestResult {
+        self.store
+            .add_episode_member(EpisodeMemberRecord {
+                id: format!("3e{}", &incident_id[2..]),
+                project_id: PROJ.to_string(),
+                kind: EpisodeKind::Incident,
+                episode_id: episode_id.to_string(),
+                record_id: incident_id.to_string(),
+                added_at: t0(),
+            })
+            .await?;
+        Ok(())
     }
 
     /// Signs `user` in, holding `permissions` (allow rows) in `project_id` and on `teams`.
@@ -593,7 +619,6 @@ fn assert_refused(answer: &(StatusCode, Value), status: StatusCode, message: &st
 
 /// `AIService.assertProjectAIEnabled`: a project that switched AI off, and one with no
 /// project row, are both refused with `BadDataException`.
-#[tokio::test]
 async fn ai_drafts_refuse_a_project_without_ai_with_bad_data() -> TestResult {
     let w = World::new().await?;
     let mut project = ProjectRecord::new(PROJ, "Acme");
@@ -634,7 +659,6 @@ async fn ai_drafts_refuse_a_project_without_ai_with_bad_data() -> TestResult {
 /// `IncidentAPI.generateNoteFromAI` reads `noteType` as `(value as string) || "internal"`:
 /// every value JavaScript counts as false asks for an internal note, and any other value
 /// that is not "public" or "internal" (`true`, a number, an object) is refused.
-#[tokio::test]
 async fn generated_incident_notes_read_the_note_type_as_javascript_does() -> TestResult {
     let w = World::new().await?;
     w.store.upsert_incident(incident(INC_1)).await?;
@@ -693,7 +717,6 @@ async fn generated_incident_notes_read_the_note_type_as_javascript_does() -> Tes
 /// (`IncidentAPI.getPostmortemAttachment`, `IncidentPublicNoteAPI` and the other note
 /// APIs): without credentials the answer is 401, and a caller who may not read the table
 /// is refused as the database layer refuses a read.
-#[tokio::test]
 async fn attachments_are_read_with_the_callers_permissions() -> TestResult {
     let w = World::new().await?;
     let mut inc = incident(INC_1);
@@ -793,7 +816,6 @@ async fn attachments_are_read_with_the_callers_permissions() -> TestResult {
 /// them (`FileOwnership.findProjectAttachment`): a malformed id, a record of another
 /// project or one the caller may not see, a file the record does not list, and a listed
 /// file uploaded in another project.
-#[tokio::test]
 async fn attachments_mask_everything_missing_as_not_found() -> TestResult {
     let w = World::new().await?;
     let mut inc = incident(INC_1);
@@ -887,14 +909,11 @@ async fn attachments_mask_everything_missing_as_not_found() -> TestResult {
 /// `IncidentSubscriberAudienceBuilder.PERMISSIONS` sees the audience; an incident is read
 /// with the caller's props, so a private one they may not see is not found; and a draft's
 /// monitors and status pages all have to be the project's.
-#[tokio::test]
 async fn subscriber_audience_is_for_callers_who_may_post_about_the_incident() -> TestResult {
     let w = World::new().await?;
-    w.store
-        .upsert_status_page(status_page(SP_1, PROJ, (3, 2, 1)))
+    w.put_status_page(status_page(SP_1, PROJ, (3, 2, 1)))
         .await?;
-    w.store
-        .upsert_status_page(status_page(SP_2, OTHER_PROJ, (9, 9, 9)))
+    w.put_status_page(status_page(SP_2, OTHER_PROJ, (9, 9, 9)))
         .await?;
     w.store
         .upsert_monitor(monitor(MON_1, PROJ, &[SP_1]))
@@ -955,11 +974,9 @@ async fn subscriber_audience_is_for_callers_who_may_post_about_the_incident() ->
 /// `PublicNoteReachRoute`: only a caller who may post or edit the event's public notes asks
 /// (`PublicNoteReachBuilder.assertCallerMayAsk`), the event is named by `eventId`
 /// (`parseEventId`), and it is read with the caller's props.
-#[tokio::test]
 async fn public_note_reach_names_the_event_as_event_id_for_note_writers() -> TestResult {
     let w = World::new().await?;
-    w.store
-        .upsert_status_page(status_page(SP_1, PROJ, (3, 2, 1)))
+    w.put_status_page(status_page(SP_1, PROJ, (3, 2, 1)))
         .await?;
     let mut shown = incident(INC_1);
     shown.status_page_ids = vec![SP_1.to_string()];
@@ -971,6 +988,7 @@ async fn public_note_reach_names_the_event_as_event_id_for_note_writers() -> Tes
     ep.status_page_ids = vec![SP_1.to_string()];
     ep.is_visible_on_status_page = true;
     w.store.upsert_episode(ep).await?;
+    w.hold(EP_1, INC_1).await?;
     const NO_EVENT: &str = "This request names no event. Send the ID of the incident, episode or maintenance event as eventId.";
 
     let viewer = w.sign_in(LIMITED, &["IncidentViewer"])?;
@@ -1028,7 +1046,6 @@ async fn public_note_reach_names_the_event_as_event_id_for_note_writers() -> Tes
 /// An incident episode can be private, as an incident can (`IncidentEpisodePrivacyFilter`):
 /// to everybody but its owners - users, and members of its teams - and those who see every
 /// private record, it is not there, through any route that reads it or its notes.
-#[tokio::test]
 async fn a_private_episode_is_there_only_for_those_it_is_private_to() -> TestResult {
     let w = World::new().await?;
     w.store
@@ -1108,7 +1125,6 @@ async fn a_private_episode_is_there_only_for_those_it_is_private_to() -> TestRes
 
 /// A public note whose incident is gone is read as the privacy filter on its incident reads
 /// it: not there, but for a caller who sees every private record.
-#[tokio::test]
 async fn a_public_note_of_a_gone_incident_is_not_there() -> TestResult {
     let w = World::new().await?;
     let kind = NoteKind::IncidentPublicNote;
@@ -1142,7 +1158,6 @@ async fn a_public_note_of_a_gone_incident_is_not_there() -> TestResult {
 /// `ActiveIncidentsQuery`): credentials first (401), a project's incidents only for a
 /// caller who may read them (the database layer's refusal), and across projects only
 /// the projects where the caller may read incidents.
-#[tokio::test]
 async fn active_incidents_are_read_with_the_callers_permissions() -> TestResult {
     let w = World::new().await?;
     let created = incident_states(&w, PROJ).await?;
@@ -1195,7 +1210,6 @@ async fn active_incidents_are_read_with_the_callers_permissions() -> TestResult 
 
 /// `EpisodeMembersAdd.parseEpisodeId` and `parseIds` read the body before the project is
 /// asked for ("A project is required to add incidents to an episode.").
-#[tokio::test]
 async fn episode_member_adds_read_the_body_as_node_does() -> TestResult {
     let w = World::new().await?;
     let owner = w.owner()?;
@@ -1288,7 +1302,6 @@ async fn episode_member_adds_read_the_body_as_node_does() -> TestResult {
 /// Adding members checks the caller may create them (`checkCallerMayAddMembers`, a
 /// read-only credential included), refuses an episode the caller cannot reach, and
 /// answers each record as `added`, `alreadyInEpisode` or `notAdded` with Node's reason.
-#[tokio::test]
 async fn episode_member_adds_need_create_permission_and_say_why_a_record_is_not_added() -> TestResult
 {
     let w = World::new().await?;
@@ -1425,7 +1438,6 @@ const WORK_ON_CALLS_REFUSAL: &str = "You do not have permission to work on this 
 /// the incident's calls (`IncidentVideoCallAPI.assertCanWorkOnCalls`): a read-only
 /// credential and a caller who may not start the incident's calls are refused before
 /// the call is read, and the call is read before the transcript text is.
-#[tokio::test]
 async fn video_call_work_takes_the_permission_to_start_calls() -> TestResult {
     let w = World::new().await?;
     w.store.upsert_incident(incident(INC_1)).await?;
@@ -1513,7 +1525,6 @@ async fn video_call_work_takes_the_permission_to_start_calls() -> TestResult {
 /// text is checked first ("Write the root cause to save.", at most 50,000 JavaScript
 /// characters as sent), then `IncidentService.updateOneById` refuses a caller who may not
 /// update incidents; anyone who may (an Incident Member included) saves it.
-#[tokio::test]
 async fn accepting_a_call_root_cause_takes_the_permission_to_update_incidents() -> TestResult {
     let w = World::new().await?;
     w.store.upsert_incident(incident(INC_1)).await?;
@@ -1606,6 +1617,8 @@ async fn accepting_a_call_root_cause_takes_the_permission_to_update_incidents() 
 
 /// `WhoWasToldService` reads the incident (alert) with the caller's props: a member who may
 /// not read the table is refused as the database layer refuses a read.
+// In memory only: Node gathers who was told from its notification logs, which the Rust
+// store does not read yet.
 #[tokio::test]
 async fn who_was_told_takes_the_permission_to_read_the_record() -> TestResult {
     let w = World::new().await?;
@@ -1636,6 +1649,8 @@ async fn who_was_told_takes_the_permission_to_read_the_record() -> TestResult {
 /// the log kinds (`INCIDENT_ALERT_AI_LOG_KINDS`), the parts and each part's outcomes
 /// (`AI_OUTCOMES_PARTS`, `AI_OUTCOMES_PART_OUTCOMES`), and `skip` as a JavaScript whole
 /// number from 0 to `AI_OUTCOMES_SCAN_LIMIT` (5000).
+// In memory only: Node reads AI activity from its own logs, which the Rust store does not
+// read yet.
 #[tokio::test]
 async fn ai_activity_requests_name_kinds_parts_and_outcomes_as_node_does() -> TestResult {
     let w = World::new().await?;
@@ -1761,6 +1776,8 @@ async fn ai_activity_requests_name_kinds_parts_and_outcomes_as_node_does() -> Te
 /// Node's AI readers read with the caller's props: the logs and insights of incidents
 /// (alerts) take a permission to read them (`IncidentAlertAiLogsReader.assertCanReadSubjects`),
 /// and every entry, count and record is about an incident or alert the caller may read.
+// In memory only: Node reads AI activity from its own logs, which the Rust store does not
+// read yet.
 #[tokio::test]
 async fn ai_activity_follows_the_callers_read_access() -> TestResult {
     let w = World::new().await?;
@@ -1878,7 +1895,6 @@ const SIGNED_IN_USER_REQUIRED: &str = "A logged-in user session is required.";
 /// the incident is read with their props (the database layer's refusal, then "The incident
 /// was not found, or you cannot read it. ..."); each new item is created with their props,
 /// a checked one as done.
-#[tokio::test]
 async fn tracking_postmortem_action_items_reads_and_creates_as_the_caller() -> TestResult {
     let w = World::new().await?;
     let mut inc = incident(INC_1);
@@ -1950,7 +1966,6 @@ async fn tracking_postmortem_action_items_reads_and_creates_as_the_caller() -> T
 /// ("The action item was not found, or you cannot read it. ..."); asking takes permission
 /// to edit it; a closed item is refused; the project's AI switch is asked; and what they
 /// add is at most 3000 characters.
-#[tokio::test]
 async fn starting_an_action_item_code_task_follows_node() -> TestResult {
     let w = World::new().await?;
     w.store.upsert_incident(incident(INC_1)).await?;
@@ -2029,7 +2044,6 @@ const NOT_A_PERSON: &str =
 /// `PublicNoteApprovalRoutes.register`: `ServerProductRoutes.refuseWhileOff` runs once the
 /// caller is read, then the route asks who the caller is, and only then reads the note ID
 /// (`readNoteId`), the comment or reason (`readText`) and the note IDs (`readNoteIds`).
-#[tokio::test]
 async fn approval_routes_check_the_caller_before_reading_the_request() -> TestResult {
     let w = World::new().await?;
     let anonymous = Caller::anonymous();
@@ -2110,7 +2124,6 @@ async fn approval_routes_check_the_caller_before_reading_the_request() -> TestRe
 /// notes' product off (`ServerProductRoutes.refuseWhileOff`): Incidents for incident and
 /// episode notes, Scheduled Maintenance for maintenance notes. Before anything else, so an
 /// API key is told the product is off, not that it is not a person.
-#[tokio::test]
 async fn approval_decisions_wait_while_the_product_is_off() -> TestResult {
     let w = World::new().await?;
     let key = w.api_key(KEY_1, &["ProjectOwner"], false)?;
@@ -2170,7 +2183,6 @@ async fn approval_decisions_wait_while_the_product_is_off() -> TestResult {
 
 /// Each action answers `PublicNoteApprovalOutcome`: the note, where it stands
 /// (`PublicNoteApprovalState`) and whether it is on status pages.
-#[tokio::test]
 async fn approval_actions_answer_where_the_note_stands() -> TestResult {
     let w = World::new().await?;
     let kind = NoteKind::IncidentPublicNote;
@@ -2271,7 +2283,6 @@ fn not_an_approver(step_label: &str) -> String {
 /// a caller who may not read the kind of note is refused as the database layer refuses the
 /// read, and a note they cannot see - another project's, missing, or of an incident private
 /// to others - is "Public note not found.".
-#[tokio::test]
 async fn deciding_reads_the_note_with_the_callers_permissions() -> TestResult {
     let w = World::new().await?;
     let kind = NoteKind::IncidentPublicNote;
@@ -2355,7 +2366,6 @@ const SENT_BY_YOU: &str =
 /// `PublicNoteApproval.getDecisionRefusal` (`sentByYou`): whoever sent a note for approval -
 /// its author, or who sent it again after a rejection - may not approve or reject it, even
 /// when they are an approver, so no note reaches status pages on its sender's word alone.
-#[tokio::test]
 async fn nobody_decides_a_public_note_they_sent_for_approval() -> TestResult {
     let w = World::new().await?;
     let kind = NoteKind::IncidentPublicNote;
@@ -2431,7 +2441,6 @@ async fn nobody_decides_a_public_note_they_sent_for_approval() -> TestResult {
 /// team, a master admin no different - and an approval takes someone who did not approve an
 /// earlier step in this round; rejecting takes a reason. The steps are the project's steps as
 /// they are now, whether approval is switched on or not.
-#[tokio::test]
 async fn deciding_takes_an_approver_of_the_step_the_note_waits_for() -> TestResult {
     let w = World::new().await?;
     let kind = NoteKind::IncidentPublicNote;
@@ -2586,8 +2595,26 @@ async fn deciding_takes_an_approver_of_the_step_the_note_waits_for() -> TestResu
         NOT_WAITING,
     );
 
-    // A step taken out since: the edit waits for the last step, asked again, and its
-    // approval publishes the edit.
+    Ok(())
+}
+
+/// A step taken out since: an edit waiting for a step past the last waits for the last
+/// step, asked again, and its approval publishes the edit.
+// In memory only: Node keeps where a note stands in its approval as the approvals of its
+// round, never as a step's number, so no request waits past the last step there.
+#[tokio::test]
+async fn an_edit_waiting_past_the_last_step_is_asked_the_last_step_again() -> TestResult {
+    let w = World::new().await?;
+    let kind = NoteKind::IncidentPublicNote;
+    w.store.upsert_incident(incident(INC_1)).await?;
+    w.store
+        .upsert_approval_policy(
+            kind,
+            approval_steps(&[(2, "  ", &[], &[TEAM_1]), (1, "Comms", &[OWNER], &[])]),
+        )
+        .await?;
+    let member = w.sign_in(MEMBER, &["ProjectMember"])?;
+    let teammate = w.sign_in_to(LIMITED, PROJ, allow(&["ProjectMember"]), &[TEAM_1])?;
     let mut edited = note(NOTE_2, kind, INC_1);
     edited.pending_edit_note = Some("Fixed.".to_string());
     w.store.upsert_note(edited).await?;
@@ -2624,6 +2651,8 @@ async fn deciding_takes_an_approver_of_the_step_the_note_waits_for() -> TestResu
 /// A kind of note with no steps waits for nobody; a single step is "the approval step", by
 /// its name when it has one; a note never asked about waits for the first step; and the
 /// steps decide even once approval is switched off.
+// In memory only: Node keeps no switch for approval apart from its steps, so a policy
+// switched off is one with no steps, which nobody approves by.
 #[tokio::test]
 async fn deciding_names_the_step_as_node_does() -> TestResult {
     let w = World::new().await?;
@@ -2699,7 +2728,6 @@ const NO_EDIT_WAITING: &str = "This public note has no edit waiting for approval
 /// (`readNoteAsEditor`): a read-only credential, then a caller without an update permission
 /// on the kind of note, are refused as an update is; a note they cannot see is
 /// `getUnwrittenByIdError`'s "Incident Public Note not found.".
-#[tokio::test]
 async fn sending_again_and_withdrawing_take_who_may_edit_the_note() -> TestResult {
     let w = World::new().await?;
     let kind = NoteKind::IncidentPublicNote;
@@ -2797,7 +2825,6 @@ async fn sending_again_and_withdrawing_take_who_may_edit_the_note() -> TestResul
 /// `discardEdit`): a published note is "not waiting"; only a rejected note (or edit) is sent
 /// again, one that waits "is already waiting"; only a published note's waiting or rejected
 /// edit is withdrawn, which leaves the note as it was approved.
-#[tokio::test]
 async fn sending_again_and_withdrawing_follow_where_the_note_stands() -> TestResult {
     let w = World::new().await?;
     let kind = NoteKind::IncidentPublicNote;
@@ -2925,7 +2952,6 @@ async fn sending_again_and_withdrawing_follow_where_the_note_stands() -> TestRes
 /// `CommonAPI.assertPermittedInProject` with the model's read permissions), and where each
 /// note stands (`approval/notes`, `describeNotes` reading the notes with the caller's props:
 /// none asked about is no read, and only notes they may read are told).
-#[tokio::test]
 async fn approval_reads_take_the_permission_to_read_the_notes() -> TestResult {
     let w = World::new().await?;
     let kind = NoteKind::IncidentPublicNote;
@@ -3039,7 +3065,6 @@ fn ids_of_notes(body: &Value) -> Vec<String> {
 /// `requireUserAuthentication` and `refuseWhileOff` before reading the ID, and read the
 /// record with the caller's props (`findOneById`): a caller who may write the draft's note but
 /// not read the record is refused as the database layer refuses the read.
-#[tokio::test]
 async fn ai_drafts_read_the_record_with_the_callers_permissions() -> TestResult {
     let w = World::new().await?;
     w.store.upsert_incident(incident(INC_1)).await?;
@@ -3112,7 +3137,6 @@ async fn ai_drafts_read_the_record_with_the_callers_permissions() -> TestResult 
 
 /// Who may ask for each draft (Node's lists, refused with `BadDataException`), and a record
 /// that is missing, another project's or private to others is "not found".
-#[tokio::test]
 async fn ai_drafts_answer_who_may_ask_and_what_is_missing() -> TestResult {
     let w = World::new().await?;
     let mut secret = incident(INC_2);
@@ -3186,11 +3210,9 @@ async fn ai_drafts_answer_who_may_ask_and_what_is_missing() -> TestResult {
 
 /// `IncidentAPI.parseObjectID`: an ID is a string or a serialized `ObjectID`
 /// (`{"_type": "ObjectID", "value": ...}`); an object that is not one holds no ID.
-#[tokio::test]
 async fn subscriber_audience_reads_ids_as_node_does() -> TestResult {
     let w = World::new().await?;
-    w.store
-        .upsert_status_page(status_page(SP_1, PROJ, (3, 2, 1)))
+    w.put_status_page(status_page(SP_1, PROJ, (3, 2, 1)))
         .await?;
     w.store
         .upsert_monitor(monitor(MON_1, PROJ, &[SP_1]))
@@ -3253,15 +3275,13 @@ async fn subscriber_audience_reads_ids_as_node_does() -> TestResult {
 /// its own status pages and its monitors' (a Retry of its 'created' notification leaves out
 /// the pages told on creation, only for a real `true`); a page with notifications off is
 /// listed but tells nobody.
-#[tokio::test]
 async fn subscriber_audience_counts_who_the_pages_tell() -> TestResult {
     let w = World::new().await?;
-    w.store
-        .upsert_status_page(status_page(SP_1, PROJ, (3, 2, 1)))
+    w.put_status_page(status_page(SP_1, PROJ, (3, 2, 1)))
         .await?;
     let mut quiet = status_page(SP_3, PROJ, (4, 0, 0));
     quiet.enable_notifications = false;
-    w.store.upsert_status_page(quiet).await?;
+    w.put_status_page(quiet).await?;
     w.store
         .upsert_monitor(monitor(MON_1, PROJ, &[SP_3]))
         .await?;
@@ -3367,18 +3387,15 @@ async fn subscriber_audience_counts_who_the_pages_tell() -> TestResult {
 
 /// Where an event's public notes show: the status pages it is on, when it is shown on status
 /// pages at all, and the subscribers of those that send notifications.
-#[tokio::test]
 async fn public_note_reach_counts_the_events_pages() -> TestResult {
     let w = World::new().await?;
-    w.store
-        .upsert_status_page(status_page(SP_1, PROJ, (3, 2, 1)))
+    w.put_status_page(status_page(SP_1, PROJ, (3, 2, 1)))
         .await?;
-    w.store
-        .upsert_status_page(status_page(SP_2, PROJ, (7, 7, 7)))
+    w.put_status_page(status_page(SP_2, PROJ, (7, 7, 7)))
         .await?;
     let mut quiet = status_page(SP_3, PROJ, (4, 0, 0));
     quiet.enable_notifications = false;
-    w.store.upsert_status_page(quiet).await?;
+    w.put_status_page(quiet).await?;
     let pages = vec![SP_1.to_string(), SP_3.to_string()];
     let mut shown = incident(INC_1);
     shown.status_page_ids = pages.clone();
@@ -3395,6 +3412,8 @@ async fn public_note_reach_counts_the_events_pages() -> TestResult {
     hidden_episode.status_page_ids = pages;
     hidden_episode.is_visible_on_status_page = false;
     w.store.upsert_episode(hidden_episode).await?;
+    w.hold(EP_1, INC_1).await?;
+    w.hold(EP_2, INC_2).await?;
     let owner = w.owner()?;
 
     let reach = |visible: bool, count: usize, notified: usize| {
@@ -3424,7 +3443,6 @@ async fn public_note_reach_counts_the_events_pages() -> TestResult {
 /// `ActiveIncidentsQuery.narrowToActive`: an incident is active in one of the states its
 /// project counts as not resolved (`ResolvedStateUtil.getUnresolvedStateIds`) - not in the
 /// resolved state or one after it, and not in a state that is none of the project's.
-#[tokio::test]
 async fn active_incidents_are_those_in_a_state_not_resolved() -> TestResult {
     let w = World::new().await?;
     let created = incident_states(&w, PROJ).await?;
@@ -3438,7 +3456,6 @@ async fn active_incidents_are_those_in_a_state_not_resolved() -> TestResult {
             "d5555555-5555-4555-8555-555555555555",
             "59999999-0000-4000-8000-000000000000".to_string(),
         ),
-        ("d6666666-6666-4666-8666-666666666666", String::new()),
     ] {
         let mut inc = incident(id);
         inc.current_incident_state_id = state_id;
@@ -3467,7 +3484,6 @@ async fn active_incidents_are_those_in_a_state_not_resolved() -> TestResult {
 /// `BaseAPI.getList`'s page: `skip` and `limit` from the query string, else from the body,
 /// read as `parseInt` reads them (no number, or 0: skip 0 and limit 10); a negative one is
 /// refused as `PositiveNumber` refuses it, and a limit over 10,000 as `getList` refuses it.
-#[tokio::test]
 async fn active_incident_pages_are_read_as_node_reads_them() -> TestResult {
     let w = World::new().await?;
     let created = incident_states(&w, PROJ).await?;
@@ -3563,7 +3579,6 @@ async fn active_incident_pages_are_read_as_node_reads_them() -> TestResult {
 /// Across projects, `TenantPermission` goes through every project the caller belongs to
 /// (`userGlobalAccessPermission.projectIds`) and reads each where that project's own
 /// permissions let the caller read incidents, whichever role gives them that.
-#[tokio::test]
 async fn active_incidents_across_projects_read_each_project_the_caller_belongs_to() -> TestResult {
     let w = World::new().await?;
     let mut open = incident(INC_1);
@@ -3586,7 +3601,6 @@ async fn active_incidents_across_projects_read_each_project_the_caller_belongs_t
 /// `TenantPermission` refuses a read across projects, or one naming no project, that reaches
 /// no project: with the refusal of the last project it left out, or "Does not have permission
 /// to read Incident" for a caller in no project. The master admin is never refused.
-#[tokio::test]
 async fn active_incidents_refuse_a_read_that_reaches_no_project() -> TestResult {
     let w = World::new().await?;
     let alert_viewer = w.sign_in_to(LIMITED, PROJ, allow(&["AlertViewer"]), &[])?;
@@ -3684,7 +3698,6 @@ const GROUP_1: &str = "64444444-4444-4444-8444-444444444444";
 /// `WhoIsToldService.getForMonitor` reads the monitor with the caller's props: a caller who
 /// may not read monitors is refused, and one of no monitor of the project is told so as bad
 /// data. Only the project's own policies are read.
-#[tokio::test]
 async fn who_is_told_reads_the_monitor_as_the_caller() -> TestResult {
     let w = World::new().await?;
     policy(&w, POLICY_1, PROJ, 2).await?;
@@ -3749,7 +3762,6 @@ async fn who_is_told_reads_the_monitor_as_the_caller() -> TestResult {
 
 /// `WhoIsToldService.getForMonitorGroup` reads the group with the caller's props, and lists
 /// only the group's monitors the caller may read.
-#[tokio::test]
 async fn who_is_told_for_a_group_lists_the_monitors_the_caller_may_read() -> TestResult {
     let w = World::new().await?;
     let mut grouped = monitor(MON_1, PROJ, &[SP_1]);
@@ -3796,7 +3808,6 @@ async fn who_is_told_for_a_group_lists_the_monitors_the_caller_may_read() -> Tes
 /// `readDraftFromBody` and `WhoIsToldService.getDraftMonitor`: a type that is one of
 /// `MonitorType`'s, a saved monitor named by its ID and read with the caller's props, and for a
 /// monitor not saved yet, what creating one takes.
-#[tokio::test]
 async fn who_is_told_drafts_take_what_reading_or_creating_the_monitor_takes() -> TestResult {
     let w = World::new().await?;
     policy(&w, POLICY_1, PROJ, 1).await?;
@@ -3915,7 +3926,6 @@ async fn who_is_told_drafts_take_what_reading_or_creating_the_monitor_takes() ->
 
 /// `ServerProductRoutes.refuseWhileOff(Incidents)` comes before `getSignedInProps`: while
 /// Incidents is off, a key is told so rather than that only a person may ask.
-#[tokio::test]
 async fn action_item_routes_wait_while_incidents_is_off() -> TestResult {
     let w = World::new().await?;
     let key = w.api_key(KEY_1, &["ProjectOwner"], false)?;
@@ -3939,7 +3949,6 @@ async fn action_item_routes_wait_while_incidents_is_off() -> TestResult {
 
 /// `IncidentPostmortemActionItemAPI.readId`: each ID is text that is an ID with nothing around
 /// it, or the route says which one it needs; the kind is `PullRequest` or `Test`.
-#[tokio::test]
 async fn action_item_routes_read_ids_as_node_does() -> TestResult {
     let w = World::new().await?;
     let owner = w.owner()?;
@@ -3993,7 +4002,6 @@ async fn action_item_routes_read_ids_as_node_does() -> TestResult {
 
 /// `PublicNoteApprovalRoutes.readNoteIds`: a list of at most 100 IDs, each text that is an ID
 /// with nothing around it; each note is asked about once.
-#[tokio::test]
 async fn approval_summaries_read_note_ids_as_node_does() -> TestResult {
     let w = World::new().await?;
     w.store.upsert_incident(incident(INC_1)).await?;
@@ -4036,7 +4044,6 @@ async fn approval_summaries_read_note_ids_as_node_does() -> TestResult {
 /// `IncidentVideoCallAPI.getCall` reads the call the path names with the caller's props: an ID
 /// as `ObjectID.isValidUUID` reads one, a caller who may read calls (refused otherwise, even
 /// one who may start them), and a call of the project whose incident the caller may see.
-#[tokio::test]
 async fn video_calls_are_read_as_the_caller_reads_them() -> TestResult {
     let w = World::new().await?;
     w.store.upsert_incident(incident(INC_1)).await?;
@@ -4099,7 +4106,6 @@ async fn video_calls_are_read_as_the_caller_reads_them() -> TestResult {
 /// alert's and episode's) keep a part to those whose parent is a live record the caller may
 /// see: a note or call whose parent is gone is not found, but by a caller who sees every
 /// private record (a Project Owner or Admin).
-#[tokio::test]
 async fn parts_of_a_record_that_is_gone_are_not_found() -> TestResult {
     let w = World::new().await?;
     w.store.upsert_file(file(FILE_1, PROJ)).await?;
@@ -4155,7 +4161,6 @@ async fn parts_of_a_record_that_is_gone_are_not_found() -> TestResult {
 
 /// Accepting the root cause of a call whose incident is gone: `IncidentService.updateOneById`
 /// writes nothing, and `getUnwrittenByIdError` finds no incident to name ("Incident not found.").
-#[tokio::test]
 async fn accepting_a_root_cause_for_an_incident_that_is_gone_finds_no_incident() -> TestResult {
     let w = World::new().await?;
     w.store
@@ -4184,7 +4189,6 @@ async fn accepting_a_root_cause_for_an_incident_that_is_gone_finds_no_incident()
 /// from the call's provider is summarized and kept as the provider's, a summary is read again
 /// only from a transcript, and a review needs a decision and a root cause OneUptime AI
 /// suggested; asking for the suggestion again clears who reviewed it.
-#[tokio::test]
 async fn call_transcripts_and_reviews_follow_what_the_call_has() -> TestResult {
     let w = World::new().await?;
     w.store.upsert_incident(incident(INC_1)).await?;
@@ -4322,6 +4326,8 @@ fn told(id: &str, record: (&str, &str), restricted: bool) -> WhoWasToldEntry {
 /// `WhoWasToldService` finds no incident (alert) that is none of the project's or is private
 /// to others ("Incident not found.", "Alert not found."), and counts the entries a caller
 /// may not read rather than listing them.
+// In memory only: Node gathers who was told from its notification logs, which the Rust
+// store does not read yet.
 #[tokio::test]
 async fn who_was_told_lists_what_the_caller_may_read() -> TestResult {
     let w = World::new().await?;
@@ -4384,6 +4390,8 @@ async fn who_was_told_lists_what_the_caller_may_read() -> TestResult {
 /// `parseLogsRequest` and `parseRecordsRequest` read `before` and `windowEnd` as dates (text,
 /// none when empty) and `kinds` as a list; the logs are those before `before`, the records
 /// those at or before `windowEnd`.
+// In memory only: Node reads AI activity from its own logs, which the Rust store does not
+// read yet.
 #[tokio::test]
 async fn ai_activity_reads_its_dates_and_kinds() -> TestResult {
     let w = World::new().await?;
@@ -4471,6 +4479,8 @@ fn resource(id: &str, kind: &str, name: &str) -> AffectedResourceEntry {
 
 /// `AffectedResourceSearch` reads each kind with the caller's props: a kind the caller may not
 /// read (by its model's read permissions) is answered as unreadable and lists nothing.
+// In memory only: Node finds affected resources across its resource tables, which the Rust
+// store does not read yet.
 #[tokio::test]
 async fn affected_resources_list_only_kinds_the_caller_may_read() -> TestResult {
     let w = World::new().await?;
@@ -4554,11 +4564,10 @@ async fn affected_resources_list_only_kinds_the_caller_may_read() -> TestResult 
     Ok(())
 }
 
-/// The odd cases of the active incidents and the resource search, as Node reads them: a
-/// project listed twice is read once, a private incident the caller may not see is not
-/// counted, a page offset that is no number is none, and a kind's resources come by name.
-#[tokio::test]
-async fn active_incidents_and_resources_read_the_odd_cases_as_node_does() -> TestResult {
+/// The odd cases of the active incidents, as Node reads them: a project listed twice is read
+/// once, a private incident the caller may not see is not counted, and a page offset that is
+/// no number is none.
+async fn active_incidents_read_the_odd_cases_as_node_does() -> TestResult {
     let w = World::new().await?;
     let created = incident_states(&w, PROJ).await?;
     for (id, privacy) in [
@@ -4587,6 +4596,15 @@ async fn active_incidents_and_resources_read_the_odd_cases_as_node_does() -> Tes
     assert_eq!(body["count"], 1);
     assert_eq!(body["data"][0]["id"], INC_1);
 
+    Ok(())
+}
+
+/// A kind's resources come by name.
+// In memory only: Node finds affected resources across its resource tables, which the Rust
+// store does not read yet.
+#[tokio::test]
+async fn a_kind_s_affected_resources_come_by_name() -> TestResult {
+    let w = World::new().await?;
     for (id, name) in [
         ("a0000000-0000-4000-8000-000000000001", "Web"),
         ("a0000000-0000-4000-8000-000000000002", "Api"),
@@ -4607,3 +4625,50 @@ async fn active_incidents_and_resources_read_the_odd_cases_as_node_does() -> Tes
     assert_eq!(body["groups"][0]["items"][1]["name"], "Web");
     Ok(())
 }
+
+ou_domain_incidents::twin_tests!(
+    ai_drafts_refuse_a_project_without_ai_with_bad_data,
+    generated_incident_notes_read_the_note_type_as_javascript_does,
+    attachments_are_read_with_the_callers_permissions,
+    attachments_mask_everything_missing_as_not_found,
+    subscriber_audience_is_for_callers_who_may_post_about_the_incident,
+    public_note_reach_names_the_event_as_event_id_for_note_writers,
+    a_private_episode_is_there_only_for_those_it_is_private_to,
+    a_public_note_of_a_gone_incident_is_not_there,
+    active_incidents_are_read_with_the_callers_permissions,
+    episode_member_adds_read_the_body_as_node_does,
+    episode_member_adds_need_create_permission_and_say_why_a_record_is_not_added,
+    video_call_work_takes_the_permission_to_start_calls,
+    accepting_a_call_root_cause_takes_the_permission_to_update_incidents,
+    tracking_postmortem_action_items_reads_and_creates_as_the_caller,
+    starting_an_action_item_code_task_follows_node,
+    approval_routes_check_the_caller_before_reading_the_request,
+    approval_decisions_wait_while_the_product_is_off,
+    approval_actions_answer_where_the_note_stands,
+    deciding_reads_the_note_with_the_callers_permissions,
+    nobody_decides_a_public_note_they_sent_for_approval,
+    deciding_takes_an_approver_of_the_step_the_note_waits_for,
+    sending_again_and_withdrawing_take_who_may_edit_the_note,
+    sending_again_and_withdrawing_follow_where_the_note_stands,
+    approval_reads_take_the_permission_to_read_the_notes,
+    ai_drafts_read_the_record_with_the_callers_permissions,
+    ai_drafts_answer_who_may_ask_and_what_is_missing,
+    subscriber_audience_reads_ids_as_node_does,
+    subscriber_audience_counts_who_the_pages_tell,
+    public_note_reach_counts_the_events_pages,
+    active_incidents_are_those_in_a_state_not_resolved,
+    active_incident_pages_are_read_as_node_reads_them,
+    active_incidents_across_projects_read_each_project_the_caller_belongs_to,
+    active_incidents_refuse_a_read_that_reaches_no_project,
+    who_is_told_reads_the_monitor_as_the_caller,
+    who_is_told_for_a_group_lists_the_monitors_the_caller_may_read,
+    who_is_told_drafts_take_what_reading_or_creating_the_monitor_takes,
+    action_item_routes_wait_while_incidents_is_off,
+    action_item_routes_read_ids_as_node_does,
+    approval_summaries_read_note_ids_as_node_does,
+    video_calls_are_read_as_the_caller_reads_them,
+    parts_of_a_record_that_is_gone_are_not_found,
+    accepting_a_root_cause_for_an_incident_that_is_gone_finds_no_incident,
+    call_transcripts_and_reviews_follow_what_the_call_has,
+    active_incidents_read_the_odd_cases_as_node_does,
+);
