@@ -521,14 +521,6 @@ fn every_route() -> Vec<Route> {
             json!({}),
             true,
         ),
-        post_route("/api/network-traffic/summary", json!({}), false),
-        post_route(
-            "/api/network-traffic/find-address",
-            json!({ "address": "10.0." }),
-            false,
-        ),
-        post_route("/api/network-traffic/usage-summary", json!({}), false),
-        post_route("/api/network-traffic/usage-list", json!({}), false),
         post_route("/api/network-traffic/usage-appliances", json!({}), false),
         post_route(
             "/api/network-traffic/link-appliance",
@@ -2137,86 +2129,27 @@ async fn adding_a_connections_devices_is_not_served_yet() -> TestResult {
 // Traffic
 // ---------------------------------------------------------------------------
 
+/// The traffic summary, finding an address and the usage summary and list
+/// are not answered here: they read NetworkFlow from ClickHouse, which
+/// ou-analytics-api serves, as Node's NetworkTraffic API does.
 #[tokio::test]
-async fn the_traffic_summary_counts_the_projects_devices() -> TestResult {
+async fn the_traffic_read_from_clickhouse_is_not_answered_here() -> TestResult {
     let fx = Fixture::new()?;
     seed_network(&fx);
-    let reply = fx
-        .post("/api/network-traffic/summary")
-        .by_member()
-        .send()
-        .await?;
-    reply.assert_ok();
-    assert_eq!(
-        reply.json,
-        json!({ "projectId": PROJECT, "deviceCount": 3, "totalBytesIn": 0, "totalBytesOut": 0 })
-    );
-    Ok(())
-}
-
-/// Finding an address lists the project's devices whose address holds the
-/// text typed.
-#[tokio::test]
-async fn finding_an_address_lists_the_devices_holding_it() -> TestResult {
-    let fx = Fixture::new()?;
-    seed_network(&fx);
-    for (address, expected) in [
-        (
-            " 10.0. ",
-            vec![
-                json!({ "deviceId": DEVICE_CORE, "ipAddress": "10.0.0.1" }),
-                json!({ "deviceId": DEVICE_EDGE, "ipAddress": "10.0.1.1" }),
-            ],
-        ),
-        (
-            "192.168",
-            vec![json!({ "deviceId": DEVICE_LOBBY, "ipAddress": "192.168.5.20" })],
-        ),
-        ("172.16", Vec::new()),
-    ] {
+    for route in ["summary", "find-address", "usage-summary", "usage-list"] {
         let reply = fx
-            .post("/api/network-traffic/find-address")
+            .post(&format!("/api/network-traffic/{route}"))
             .by_member()
-            .json(json!({ "address": address }))
+            .json(json!({ "address": "10.0." }))
             .send()
             .await?;
-        reply.assert_ok();
-        assert_eq!(
-            by("deviceId", &reply.json["matches"]),
-            expected,
-            "{address}"
-        );
+        assert_eq!(reply.status, StatusCode::NOT_FOUND, "{route}");
     }
     Ok(())
 }
 
-/// Finding an address needs something to find, as Node's: nothing typed
-/// is refused, not answered with every device of the project.
-#[tokio::test]
-async fn finding_an_address_needs_something_to_find() -> TestResult {
-    let fx = Fixture::new()?;
-    seed_network(&fx);
-    for body in [
-        json!({}),
-        json!({ "address": "" }),
-        json!({ "address": "  " }),
-        json!({ "address": null }),
-    ] {
-        fx.post("/api/network-traffic/find-address")
-            .by_member()
-            .json(body)
-            .send()
-            .await?
-            .assert_error(
-                StatusCode::BAD_REQUEST,
-                "Type a name or an IP address to find.",
-            );
-    }
-    Ok(())
-}
-
-/// The linked appliances are listed, counted and offered per project, by
-/// their ids in lower case.
+/// The linked appliances are offered per project, by their ids in lower
+/// case.
 #[tokio::test]
 async fn the_linked_appliances_are_the_projects_own() -> TestResult {
     let fx = Fixture::new()?;
@@ -2229,26 +2162,10 @@ async fn the_linked_appliances_are_the_projects_own() -> TestResult {
             .set_linked_appliance(project, appliance, Some(linked.to_string()))
             .await?;
     }
-    let summary = fx
-        .post("/api/network-traffic/usage-summary")
-        .by_member()
-        .send()
-        .await?;
-    summary.assert_ok();
-    assert_eq!(
-        summary.json,
-        json!({ "projectId": PROJECT, "linkedApplianceCount": 2 })
-    );
     let expected = [
         json!({ "applianceId": "q2xx-0001", "networkDeviceId": DEVICE_CORE }),
         json!({ "applianceId": "q2xx-0002", "networkDeviceId": DEVICE_EDGE }),
     ];
-    let list = fx
-        .post("/api/network-traffic/usage-list")
-        .by_member()
-        .send()
-        .await?;
-    assert_eq!(by("applianceId", &list.json["items"]), expected);
     let appliances = fx
         .post("/api/network-traffic/usage-appliances")
         .by_member()

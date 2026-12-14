@@ -633,26 +633,6 @@ async fn wave2_network_devices_sites_discovery_hosts_cloud_and_resource_ai() -> 
         ),
         (
             Method::POST,
-            "/api/network-traffic/summary",
-            Some(json!({})),
-        ),
-        (
-            Method::POST,
-            "/api/network-traffic/find-address",
-            Some(json!({ "address": "10.10.0.1" })),
-        ),
-        (
-            Method::POST,
-            "/api/network-traffic/usage-summary",
-            Some(json!({})),
-        ),
-        (
-            Method::POST,
-            "/api/network-traffic/usage-list",
-            Some(json!({})),
-        ),
-        (
-            Method::POST,
             "/api/network-traffic/usage-appliances",
             Some(json!({})),
         ),

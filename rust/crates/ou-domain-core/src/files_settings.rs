@@ -1726,7 +1726,7 @@ async fn get_acme_challenge(
     State(state): State<Arc<CoreDomainState>>,
     Path(token): Path<String>,
 ) -> Result<Response, DomainError> {
-    let Some(challenge) = state.store.get_acme_challenge(token.trim()).await? else {
+    let Some(challenge) = state.store.get_acme_challenge(&token).await? else {
         return Err(DomainError::NotFound("Challenge not found".to_string()));
     };
     let mut resp = (StatusCode::OK, challenge.challenge).into_response();

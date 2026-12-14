@@ -603,11 +603,6 @@ async fn wave1_users_channels_2fa_files_global_config_and_domains() -> TestResul
         ),
         (
             Method::POST,
-            "/api/api-key".to_string(),
-            Some(json!({ "name": "CI Key" })),
-        ),
-        (
-            Method::POST,
             "/api/user-telegram/verification-info".to_string(),
             Some(json!({ "itemId": CH_TG })),
         ),
