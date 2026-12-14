@@ -1,0 +1,9 @@
+{
+  /*
+   * The last part of tsconfig.tests.json that `npm run compile-tests`
+   * (scripts/compile-tests.js) type-checks on its own: every App test
+   * outside Tests/Dashboard and Tests/FeatureSet.
+   */
+  "extends": "./tsconfig.tests.json",
+  "exclude": ["node_modules", "build", "Tests/Dashboard", "Tests/FeatureSet"]
+}

@@ -71,25 +71,6 @@ const PARTS_OF_LINT_PROJECT: Record<string, Array<string>> = {
     "tsconfig.tests.ui-components-t-z.json",
     "tsconfig.tests.ui-rest.json",
   ],
-  "Tests/Server/tsconfig.json": ["tsconfig.tests.server.json"],
-  "Tests/Server/API/tsconfig.json": [
-    "tsconfig.tests.server-api-a-o.json",
-    "tsconfig.tests.server-api-p-z.json",
-  ],
-  "Tests/Server/Services/tsconfig.json": [
-    "tsconfig.tests.server-services-a-l.json",
-    "tsconfig.tests.server-services-m-q.json",
-    "tsconfig.tests.server-services-r-z.json",
-  ],
-  "Tests/Server/Utils/tsconfig.json": [
-    "tsconfig.tests.server-utils-a-g.json",
-    "tsconfig.tests.server-utils-h-m.json",
-    "tsconfig.tests.server-utils-n-o.json",
-    "tsconfig.tests.server-utils-p-s.json",
-    "tsconfig.tests.server-utils-t.json",
-    "tsconfig.tests.server-utils-u-z.json",
-    "tsconfig.tests.server-utils-ai.json",
-  ],
   "Tests/Types/tsconfig.json": [
     "tsconfig.tests.types-a-m.json",
     "tsconfig.tests.types-n-z.json",

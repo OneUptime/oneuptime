@@ -98,11 +98,6 @@ CMD [ "npm", "run", "dev" ]
 COPY --chown=1000:1000 ./packages/TestServer /usr/src/app
 # Type-check app source
 RUN npm run compile
-# Compile the test server's TypeScript and Common's to JavaScript, each file
-# beside its TypeScript, as ts-node compiled them when the image ran it: it
-# runs JavaScript, and loads neither TypeScript nor ts-node. See
-# App/Dockerfile.tpl.
-RUN node /usr/src/Common/Server/Utils/TsNode/Precompile.js --project /usr/src/app/tsconfig.json --root /usr/src/app --root /usr/src/Common
 USER node
 # Per-build metadata last so the community + enterprise passes share every heavy
 # cached layer above — only this final metadata layer differs between them.
@@ -118,6 +113,6 @@ LABEL org.opencontainers.image.version="${APP_VERSION}"
 # is the container's only Node.js process, with a heap the script sizes to the
 # container's memory limit, running the JavaScript compiled above. See
 # App/Dockerfile.tpl for all three.
-CMD [ "sh", "-c", "heap=8096; found=0; for file in \"/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup 2>/dev/null)/memory.max\" /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory/memory.limit_in_bytes; do limit=$(cat \"$file\" 2>/dev/null); case $limit in ''|*[!0-9]*|????????????????*) ;; *) found=1; heap=$((limit / 1048576 * 3 / 4)); [ $heap -ge 256 ] || heap=256; case ${NODE_MAX_HEAP_MB:-} in ''|*[!0-9]*|????????*) [ $heap -le 8096 ] || heap=8096 ;; *) max_heap=$NODE_MAX_HEAP_MB; [ $max_heap -ge 256 ] || max_heap=256; [ $heap -le $max_heap ] || heap=$max_heap ;; esac; break ;; esac; done; if [ $found -eq 0 ]; then case ${NODE_MAX_HEAP_MB:-} in ''|*[!0-9]*|????????*) ;; *) heap=$NODE_MAX_HEAP_MB; [ $heap -ge 256 ] || heap=256 ;; esac; fi; export NODE_OPTIONS=\"--max-old-space-size=$heap${NODE_OPTIONS:+ $NODE_OPTIONS}\" && exec node --require Common/Server/Utils/TsNode/PrecompiledSourceMaps.js Index.js" ]
+CMD [ "node", "-r", "ts-node/register/transpile-only", "Index.ts" ]
 {{ end }}
 

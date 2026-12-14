@@ -127,7 +127,7 @@ jobs:
   # (rust/bins/oneuptime-ingress): its name stays in the check's name, which
   # a branch's required checks may name.
   compile-services:
-    name: compile-services (App, Runner, Probe, BrowserRunner, Nginx, Test Server, CLI, E2E, SipVoiceGateway, Infrastructure Agent)
+    name: compile-services (App, BrowserRunner, Nginx, Test Server, E2E, SipVoiceGateway)
     runs-on: ubuntu-latest
     env:
       CI_PIPELINE_ID: ${{github.run_number}}
@@ -142,10 +142,6 @@ jobs:
           node-version: 26
           cache: npm
           cache-dependency-path: '**/package-lock.json'
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: agents/InfrastructureAgent/go.mod
-          cache-dependency-path: agents/InfrastructureAgent/go.sum
       - name: Install Common dependencies
         uses: ./.github/actions/npm-install
         with:
@@ -161,31 +157,7 @@ jobs:
         with:
           timeout_minutes: 30
           max_attempts: 3
-          command: cd packages/App && npm run compile && npm run dep-check
-      - name: Install Runner dependencies
-        if: ${{ !cancelled() }}
-        uses: ./.github/actions/npm-install
-        with:
-          working-directory: packages/Runner
-      - name: Compile Runner
-        if: ${{ !cancelled() }}
-        uses: nick-fields/retry@v3
-        with:
-          timeout_minutes: 30
-          max_attempts: 3
-          command: cd packages/Runner && npm run compile && npm run dep-check
-      - name: Install Probe dependencies
-        if: ${{ !cancelled() }}
-        uses: ./.github/actions/npm-install
-        with:
-          working-directory: packages/Probe
-      - name: Compile Probe
-        if: ${{ !cancelled() }}
-        uses: nick-fields/retry@v3
-        with:
-          timeout_minutes: 30
-          max_attempts: 3
-          command: cd packages/Probe && npm run compile && npm run dep-check
+          command: cd packages/App && npm run compile
       - name: Install Test Server dependencies
         if: ${{ !cancelled() }}
         uses: ./.github/actions/npm-install
@@ -198,18 +170,6 @@ jobs:
           timeout_minutes: 30
           max_attempts: 3
           command: cd packages/TestServer && npm run compile && npm run dep-check
-      - name: Install CLI dependencies
-        if: ${{ !cancelled() }}
-        uses: ./.github/actions/npm-install
-        with:
-          working-directory: packages/CLI
-      - name: Compile CLI
-        if: ${{ !cancelled() }}
-        uses: nick-fields/retry@v3
-        with:
-          timeout_minutes: 30
-          max_attempts: 3
-          command: cd packages/CLI && npm run compile && npm run dep-check
       # @oneuptime/sdk: every generated model, the client written around them,
       # and the package npm would publish (npm run build). It links no
       # Common: it resolves from its own node_modules alone, as test.sdk.yaml
@@ -276,13 +236,6 @@ jobs:
           timeout_minutes: 30
           max_attempts: 3
           command: cd packages/SipVoiceGateway && npm run compile
-      - name: Compile Infrastructure Agent
-        if: ${{ !cancelled() }}
-        uses: nick-fields/retry@v3
-        with:
-          timeout_minutes: 30
-          max_attempts: 3
-          command: cd agents/InfrastructureAgent && go build .
 
   # The FeatureSet frontends, with Common installed and App not: see the
   # header. They are siblings, so one's node_modules is not on another's

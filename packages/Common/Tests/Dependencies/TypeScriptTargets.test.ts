@@ -51,13 +51,10 @@ const SERVER_TSCONFIGS: ReadonlyArray<string> = [
   "Scripts/tsconfig.json",
   "packages/Common/tsconfig.json",
   "packages/App/tsconfig.json",
-  "packages/Probe/tsconfig.json",
-  "packages/Runner/tsconfig.json",
   "packages/TestServer/tsconfig.json",
   "packages/Home/tsconfig.json",
   "packages/E2E/tsconfig.json",
-  "packages/CLI/tsconfig.json",
-  // Checks the enterprise server with App's flags; App's tsconfig runs it.
+  // Base tsconfig used by ee/jest.config.js (ts-jest).
   "ee/tsconfig.json",
 ];
 

@@ -47,7 +47,7 @@
     "skipLibCheck": true,
     "resolveJsonModule": true
   },
-  "include": ["Server/**/*", "Tests/**/*", "Scripts/**/*"],
+  "include": ["Dashboard/**/*", "AdminDashboard/**/*"],
   /*
    * Tests/UI renders React screens and has its own tsconfig
    * (Tests/UI/tsconfig.json), which `npm run compile` also runs.

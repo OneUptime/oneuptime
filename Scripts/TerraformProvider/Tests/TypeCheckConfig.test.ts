@@ -348,26 +348,8 @@ describe("the type check, jest and the dependencies agree", () => {
     }
 
     // The imports the generator is known to make were found and checked.
-    expect(resolved).toEqual(
-      expect.arrayContaining([
-        "Common/Types/JSON",
-        "Common/Server/Utils/Logger",
-      ]),
-    );
+    expect(resolved).toEqual(expect.arrayContaining(["Common/Types/JSON"]));
     expect(unresolved).toEqual([]);
-  });
-
-  test("GenerateProvider.ts's ../OpenAPI/GenerateSpec is Scripts/OpenAPI's source", () => {
-    const target: string | undefined = ts.resolveModuleName(
-      "../OpenAPI/GenerateSpec",
-      path.join(GENERATOR_DIR, "GenerateProvider.ts"),
-      generator.options,
-      ts.sys,
-    ).resolvedModule?.resolvedFileName;
-
-    expect(target).toBe(
-      path.join(REPO_ROOT, "Scripts", "OpenAPI", "GenerateSpec.ts"),
-    );
   });
 
   test("jest maps Common/* to the directory the type check reads", () => {

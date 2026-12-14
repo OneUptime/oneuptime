@@ -33,10 +33,6 @@ const COMMON_ROOT: string = path.resolve(__dirname, "..", "..");
  */
 
 const NOT_BUILT: ReadonlyArray<[string, string]> = [
-  [
-    "the server's half of the API client's routing",
-    "Utils/OutboundRequestRouting.ts",
-  ],
   ["the server's proxy agents", "Server/Utils/OutboundProxyAgents.ts"],
   ["the server's proxy rules", "Server/Utils/OutboundProxy.ts"],
   [

@@ -226,9 +226,7 @@ describe("the package root, and what is left out on purpose", () => {
       read("packages/Common/package.json"),
     ).browser;
 
-    expect(Object.keys(PUBLISHED_AS_BROWSER_TWIN)).toEqual([
-      "Utils/OutboundRequestRouting",
-    ]);
+    expect(Object.keys(PUBLISHED_AS_BROWSER_TWIN)).toEqual([]);
 
     for (const [id, { twin, reason }] of Object.entries(
       PUBLISHED_AS_BROWSER_TWIN,
@@ -240,12 +238,9 @@ describe("the package root, and what is left out on purpose", () => {
       expect(reason.length).toBeGreaterThan(20);
     }
 
-    expect(read("packages/Common/Utils/OutboundRequestRouting.ts")).toContain(
-      'from "../Server/Utils/OutboundProxyAgents"',
+    expect(read("packages/Common/Utils/OutboundRequestRouting.ts")).not.toMatch(
+      /from "\.\.\/Server\//,
     );
-    expect(
-      read("packages/Common/Utils/OutboundRequestRouting.browser.ts"),
-    ).not.toMatch(/from "\.\.\/Server\//);
   });
 
   test("pins every other module it leaves out: each exists under Types/, Utils/ or Models/, says why and what it loads, in order, and none twice", () => {

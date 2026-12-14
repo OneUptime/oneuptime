@@ -19,7 +19,6 @@
     "build",
     "Tests/App",
     "Tests/UI",
-    "Tests/Server",
     "Tests/Types",
     "Tests/Utils"
   ]

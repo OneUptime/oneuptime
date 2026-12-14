@@ -68,8 +68,6 @@ const WHOLE_PROGRAM = "tsconfig.tests.json";
 const PARTS = [
   "tsconfig.tests.dashboard.json",
   "tsconfig.tests.featureset.json",
-  "tsconfig.tests.telemetry.json",
-  "tsconfig.tests.workers.json",
   "tsconfig.tests.rest.json",
 ];
 // Per part, as the sources' own compile has (package.json).

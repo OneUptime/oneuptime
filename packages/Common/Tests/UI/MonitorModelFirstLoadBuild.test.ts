@@ -73,13 +73,13 @@ describe("a browser build of the models a status page reads", () => {
     expect(inputsUnder(built!.firstLoad, `${module}.ts`).length).toBe(1);
   });
 
-  test("declares the steps column with the browser's transformer, which needs no monitor type", () => {
+  test("does not pull in any MonitorStepsColumnTransformer file", () => {
     expect(
       inputsUnder(
-        built!.firstLoad,
-        "Types/Monitor/MonitorStepsColumnTransformer.browser.ts",
-      ).length,
-    ).toBe(1);
+        [...built!.firstLoad, ...built!.loadedLater],
+        "Types/Monitor/MonitorStepsColumnTransformer",
+      ),
+    ).toEqual([]);
   });
 
   test.each(NOT_BUILT)(

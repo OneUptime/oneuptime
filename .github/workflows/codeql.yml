@@ -19,7 +19,7 @@ name: CodeQL Advanced
 # the matrix, or to that test's LEFT_OUT_LANGUAGES with the reason.
 #
 # It also leaves out what default setup cannot: the third-party browser
-# assets vendored for offline installs (packages/Common/Server/Static/Vendor),
+# assets vendored for offline installs (packages/Common/Static/Vendor),
 # through the paths-ignore of .github/codeql/codeql-config.yml, which says
 # why. The alerts default setup raised in them close as no longer found on
 # this setup's first scan of master; none is dismissed.
@@ -98,12 +98,6 @@ jobs:
             build-mode: none
             config-file: ./.github/codeql/codeql-config-js-common.yml
             category: /language:javascript-typescript/shard:common
-          - language: javascript-typescript
-            shard: common-tests-server
-            name: javascript-typescript / common-tests-server
-            build-mode: none
-            config-file: ./.github/codeql/codeql-config-js-common-tests-server.yml
-            category: /language:javascript-typescript/shard:common-tests-server
           - language: javascript-typescript
             shard: common-tests
             name: javascript-typescript / common-tests
