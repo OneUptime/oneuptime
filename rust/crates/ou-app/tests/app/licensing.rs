@@ -779,6 +779,7 @@ async fn installation() -> TestResult<Option<Installation>> {
             tls: None,
         })?,
         cache: None,
+        blob: ou_blob::BlobStore::from_config(&ou_blob::BlobBackendConfig::Memory)?,
     };
     let database = AppDatabase::new(&env, &datastores)?;
     let resolver = Arc::new(PgAuthResolver::with_signing_key(
@@ -1090,6 +1091,7 @@ async fn the_license_is_answered_as_nodes_global_config_api_answers_it() -> Test
                     tls: None,
                 })?,
                 cache: None,
+                blob: ou_blob::BlobStore::from_config(&ou_blob::BlobBackendConfig::Memory)?,
             },
         )?
         .service(),

@@ -17,6 +17,7 @@ use ou_notifications::email_settings::{
 };
 use ou_notifications::email_store::EmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
+use ou_notifications::notification_records::NotificationRecords;
 use ou_notifications::NotificationAccountMailer;
 use parking_lot::Mutex;
 use std::sync::Arc;
@@ -28,6 +29,22 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 struct StubEmailStore {
     settings: Option<ServerEmailSettings>,
     server_logs: Mutex<Vec<PgRow>>,
+}
+
+#[async_trait]
+impl NotificationRecords for StubEmailStore {
+    async fn is_project_blocked(&self, _project_id: &str) -> Result<bool, DbError> {
+        Ok(false)
+    }
+
+    async fn record_send_result(
+        &self,
+        _user_on_call_log_timeline_id: &str,
+        _is_sent: bool,
+        _status_message: &str,
+    ) -> Result<bool, DbError> {
+        Ok(false)
+    }
 }
 
 #[async_trait]
@@ -43,15 +60,6 @@ impl EmailStore for StubEmailStore {
     async fn create_server_email_log(&self, row: PgRow) -> Result<(), DbError> {
         self.server_logs.lock().push(row);
         Ok(())
-    }
-
-    async fn record_send_result(
-        &self,
-        _user_on_call_log_timeline_id: &str,
-        _is_sent: bool,
-        _status_message: &str,
-    ) -> Result<bool, DbError> {
-        Ok(false)
     }
 }
 

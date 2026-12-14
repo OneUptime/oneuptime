@@ -19,18 +19,17 @@ use ou_auth::oidc::{GoogleSignInConfig, MicrosoftSignInConfig, SsrfGuardedOidcHt
 use ou_auth::passkeys::CacheChallengeStore;
 use ou_auth::pg_store::PgIdentityStore;
 use ou_auth::router::{build_identity_router, IdentityAppState};
-use ou_auth::session_length::SessionLengthSource;
 use ou_auth::{exposes_verification_code_for_e2e, AuthConfig, HttpProtocol};
-use ou_base_api::PgAuthResolver;
 use ou_cache::ValkeyCacheBackend;
 use ou_config::{AppConfig, EnvSource};
 use ou_security::{
     CacheRateLimitStore, ClientIpResolver, IdentityRateLimit, IdentityRateLimitConfig,
 };
-use sqlx::PgPool;
 
 use ou_frontend_host::spa::issues_free_custom_domain_certificates;
 
+use crate::enterprise::{self, EnterpriseContext};
+use crate::features::Context;
 use crate::keys::encryption_secret;
 
 /// What the installation's own setup token is derived for (Node's
@@ -106,23 +105,22 @@ pub fn first_account_setup_token(env: &EnvSource, auth: &AuthConfig) -> Option<S
     }))
 }
 
-/// The identity routers, on `postgres` and `valkey`, signing with
-/// `signing_key`, delivering account emails through `mailer`, and holding
-/// sign-ins to `session_lengths` (the Enterprise module's, where it holds
-/// some). `resolver` is told of the sessions they end and builds the
-/// permissions of whoever signs in, for every server.
+/// The identity routers on `context`'s PostgreSQL and `valkey`, signing with
+/// `context.signing_key`, delivering account emails through `mailer`, and
+/// holding sign-ins to the Enterprise module's session lengths where present.
+/// `context.auth` is told of the sessions they end and builds the permissions
+/// of whoever signs in, for every server.
 pub fn router(
-    config: &AppConfig,
-    env: &EnvSource,
-    signing_key: &TokenSigningKey,
-    postgres: PgPool,
+    context: &Context<'_>,
     valkey: Arc<ValkeyCacheBackend>,
-    session_lengths: Option<Arc<dyn SessionLengthSource>>,
-    resolver: Arc<PgAuthResolver>,
     mailer: Arc<dyn AccountMailer>,
 ) -> Result<Router, String> {
-    let auth = auth_config(config, env, signing_key);
-    let store = PgIdentityStore::new(postgres, &auth)
+    let env = context.env;
+    let auth = auth_config(context.config, env, context.signing_key);
+    let resolver = Arc::clone(context.auth);
+    let session_lengths =
+        enterprise::session_lengths(context.edition.module(), &EnterpriseContext::of(context));
+    let store = PgIdentityStore::new(context.datastores.postgres.clone(), &auth)
         .with_first_account_setup_token(first_account_setup_token(env, &auth))
         .with_free_custom_domain_certificates(issues_free_custom_domain_certificates(env))
         .with_access_changes(resolver.clone());

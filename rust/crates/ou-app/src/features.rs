@@ -665,19 +665,7 @@ fn identity(context: &Context<'_>, builder: &mut Builder) {
             builder.mount_built(
                 feature_set,
                 IDENTITY_ROUTER,
-                crate::identity::router(
-                    context.config,
-                    context.env,
-                    context.signing_key,
-                    context.datastores.postgres.clone(),
-                    valkey,
-                    crate::enterprise::session_lengths(
-                        context.edition.module(),
-                        &EnterpriseContext::of(context),
-                    ),
-                    Arc::clone(context.auth),
-                    mailer,
-                ),
+                crate::identity::router(context, valkey, mailer),
                 "a HOST a passkey's relying party can be named for",
             )
         }

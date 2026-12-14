@@ -34,7 +34,7 @@ use ou_monitor::records::MonitorRecords;
 use ou_runtime::{GateState, StartupGate};
 use ou_workers::catalog::DomainExecutorRegistry;
 use ou_workers::cron::{JobDictionary, WorkerJobContext};
-use ou_workers::execution::{CronRunReport, JobDeadline, NoopBootMigrationHooks, PgCronLeaseStore};
+use ou_workers::execution::{JobDeadline, NoopBootMigrationHooks, PgCronLeaseStore};
 use ou_workers::owner_dispatch::{
     all_owner_notification_jobs, OwnerNotificationDispatcher, OwnerProductGate, PgOwnerProbeRunner,
 };
@@ -324,14 +324,12 @@ async fn run_standby_server_alerts(
     let Some(lease) = lease else {
         return Ok(());
     };
-    let ctx = WorkerJobContext {
-        job_name: SERVER_ALERTS_TELL_MASTER_ADMINS.to_string(),
-        queue: QueueName::Worker,
-        payload: json!({}),
-        deadline: JobDeadline::with_timeout(SERVER_ALERTS_LEASE_TTL),
-        report: CronRunReport::default(),
-        attempt: 1,
-    };
+    let ctx = WorkerJobContext::new(
+        SERVER_ALERTS_TELL_MASTER_ADMINS,
+        QueueName::Worker,
+        json!({}),
+        JobDeadline::with_timeout(SERVER_ALERTS_LEASE_TTL),
+    );
     let outcome = handler.run(ctx).await.map_err(|err| err.to_string());
     if let Err(err) = lock.release(&lease).await {
         tracing::warn!(%err, "Could not release ServerAlerts:Standby lease");
