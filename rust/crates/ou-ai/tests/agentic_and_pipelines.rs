@@ -701,7 +701,7 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
         StatusCode::OK
     );
 
-    // 5. Auto-Remediation & GitOpsInspector & K8s AI Access
+    // 5. Auto-Remediation & GitOpsInspector
     assert_eq!(
         send_json(
             &app,
@@ -739,17 +739,18 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
         .0,
         StatusCode::FORBIDDEN
     );
-    assert_eq!(
-        send_json(
-            &app,
-            Method::POST,
-            "/kubernetes-cluster/ai-access/status",
-            Some(json!({"clusterId": "c1"}))
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
+
+    // A cluster's AI access is core's to answer, signed in, as Node's
+    // KubernetesClusterAiAccessAPI answers it: not these routes'.
+    for path in [
+        "/kubernetes-cluster/ai-access/status",
+        "/kubernetes-cluster/ai-access/test",
+        "/kubernetes-cluster/ai-access/reset-agent",
+    ] {
+        let (status, _) =
+            send_json(&app, Method::POST, path, Some(json!({"clusterId": "c1"}))).await?;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+    }
 
     // 6. Security AI (postsOnlyWhereTheSubjectIsRead = true)
     let (st, sec_triage) = send_json(

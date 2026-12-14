@@ -870,7 +870,7 @@ pub fn build_pipelines_router(state: Arc<AiState>) -> Router {
             "/telemetry-exception/dashboard-summary",
             post(exception_summary),
         )
-        // Auto-Remediation & K8s AI Access
+        // Auto-Remediation
         .route("/auto-remediation/approve", post(auto_remediation_action))
         .route("/auto-remediation/dry-run", post(auto_remediation_action))
         .route("/auto-remediation/dismiss", post(auto_remediation_action))
@@ -879,12 +879,6 @@ pub fn build_pipelines_router(state: Arc<AiState>) -> Router {
             post(auto_remediation_action),
         )
         .route("/auto-remediation/try-again", post(auto_remediation_action))
-        .route("/kubernetes-cluster/ai-access/status", post(k8s_ai_access))
-        .route("/kubernetes-cluster/ai-access/test", post(k8s_ai_access))
-        .route(
-            "/kubernetes-cluster/ai-access/reset-agent",
-            post(k8s_ai_access),
-        )
         // Security AI
         .route(
             "/security-case/{caseId}/ai-triage",
@@ -1560,7 +1554,7 @@ async fn exception_summary(
     Ok(Json(json!({ "summary": summary })))
 }
 
-// --- Auto-Remediation & K8s AI Access handlers ---
+// --- Auto-Remediation handlers ---
 
 async fn auto_remediation_action(
     State(state): State<Arc<AiState>>,
@@ -1594,14 +1588,6 @@ async fn auto_remediation_action(
         .remediations
         .insert(remediation_id.clone(), Value::Object(body));
     Ok(Json(json!({ "remediationId": remediation_id, "ok": true })))
-}
-
-async fn k8s_ai_access(Json(body): Json<Map<String, Value>>) -> Json<Value> {
-    Json(json!({
-        "clusterId": opt_str(&body, "clusterId").unwrap_or("default"),
-        "connected": true,
-        "readOnly": true
-    }))
 }
 
 // --- Security AI handlers ---
