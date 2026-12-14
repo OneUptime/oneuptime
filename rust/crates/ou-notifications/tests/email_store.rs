@@ -11,6 +11,7 @@ use ou_notifications::email_log::{
 use ou_notifications::email_store::{
     EmailStore, PgEmailStore, GLOBAL_CONFIG_ID, STUCK_NOTIFICATION_STATUS_MESSAGE,
 };
+use ou_notifications::notification_records::NotificationRecords;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -256,5 +257,43 @@ async fn a_send_result_is_written_only_while_the_page_still_says_sending() -> Te
     // An id that is no ObjectID is refused.
     let refused = store.record_send_result("not-an-id", true, "Sent.").await;
     assert!(matches!(refused, Err(DbError::BadData(_))), "{refused:?}");
+    Ok(())
+}
+
+/// Whether a master admin blocked a project, read as Node's `isProjectBlocked` reads it:
+/// a deleted project, or one not there, is not blocked.
+#[tokio::test]
+async fn whether_a_project_is_blocked_is_read_as_node_reads_it() -> TestResult {
+    let Some((_database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let blocked = "aaaaaaaa-0000-4000-8000-000000000001";
+    let open = "aaaaaaaa-0000-4000-8000-000000000002";
+    let deleted = "aaaaaaaa-0000-4000-8000-000000000003";
+    execute(
+        &pool,
+        &[
+            format!("INSERT INTO \"Project\" (_id, version, name, slug, \"isBlocked\") VALUES ('{blocked}', 1, 'Blocked', 'blocked', true)"),
+            format!("INSERT INTO \"Project\" (_id, version, name, slug) VALUES ('{open}', 1, 'Open', 'open')"),
+            format!("INSERT INTO \"Project\" (_id, version, name, slug, \"isBlocked\", \"deletedAt\") VALUES ('{deleted}', 1, 'Deleted', 'deleted', true, now())"),
+        ],
+    )
+    .await?;
+    let store = PgEmailStore::new(service(&pool));
+    assert!(store.is_project_blocked(blocked).await?);
+    assert!(store.is_project_blocked(&blocked.to_uppercase()).await?);
+    assert!(!store.is_project_blocked(open).await?);
+    assert!(!store.is_project_blocked(deleted).await?);
+    assert!(!store.is_project_blocked(NOWHERE).await?);
+    // Not an id: the read fails, which the check reads as not blocked.
+    let refused = store
+        .is_project_blocked("project-7")
+        .await
+        .err()
+        .ok_or("read")?;
+    assert_eq!(
+        refused.to_string(),
+        "Invalid id project-7: it is not an ObjectID."
+    );
     Ok(())
 }

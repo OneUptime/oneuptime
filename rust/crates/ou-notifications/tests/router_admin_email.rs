@@ -17,6 +17,7 @@ use ou_notifications::email_settings::{
 };
 use ou_notifications::email_store::EmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
+use ou_notifications::notification_records::NotificationRecords;
 use ou_notifications::router::admin_email::{
     send_to_every_user, BroadcastCounts, RequestSession, RequestSessions, UserEmails,
     ACCESS_TOKEN_REQUIRED_MESSAGE, BROADCAST_STARTED_MESSAGE, INVALID_ACCESS_TOKEN_MESSAGE,
@@ -60,6 +61,13 @@ impl EmailStore for SendGridSaved {
 
     async fn create_server_email_log(&self, _row: PgRow) -> Result<(), DbError> {
         Ok(())
+    }
+}
+
+#[async_trait]
+impl NotificationRecords for SendGridSaved {
+    async fn is_project_blocked(&self, _project_id: &str) -> Result<bool, DbError> {
+        Ok(false)
     }
 
     async fn record_send_result(&self, _: &str, _: bool, _: &str) -> Result<bool, DbError> {

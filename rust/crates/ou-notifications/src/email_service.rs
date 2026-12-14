@@ -3,7 +3,10 @@
 //! server's branding, its images attached within the size limit, sent with the
 //! project's mail server or the server's own settings, sent again without its images
 //! when the mail service refuses them, and kept in the project's Email Log, the
-//! server's own email log and the on-call page's timeline as Node keeps it.
+//! server's own email log and the on-call page's timeline as Node keeps it. An email
+//! sent in this process for a project a master admin blocked is refused first, as Node's
+//! `MailService.sendMail` refuses it (`BlockedProjectNotifications`); the Mail API's
+//! route sends what it is posted, as Node's does.
 //!
 //! What Node also does and this does not yet: count the outcome per server and
 //! project (`ServerSendingOutcomes`, `ProjectSendingOutcomes`), measure the dispatch
@@ -27,6 +30,7 @@ use ou_wire::ExceptionCode;
 use serde_json::{Map, Value};
 use thiserror::Error;
 
+use crate::blocked_projects::{refusal, BlockedProjectCache};
 use crate::email::{
     EmailError, EmailFileAttachment, EmailMessage, HttpMailApi, MailTransport, SmtpAuth,
     SmtpOAuthConfig, SmtpOAuthGrant, SmtpOAuthService, SmtpRetries, SmtpTimeouts, SmtpTlsMode,
@@ -157,6 +161,10 @@ pub enum EmailSendError {
     /// A plain `Error`: a request Node cannot read.
     #[error("{0}")]
     Failed(String),
+    /// Nothing is sent for a project a master admin blocked: Node's sender answers 403
+    /// with this reason (`BlockedProjectNotifications.getRefusal`).
+    #[error("{0}")]
+    ProjectBlocked(String),
 }
 
 impl EmailSendError {
@@ -168,6 +176,7 @@ impl EmailSendError {
             | Self::Mail(
                 EmailError::Validation(_) | EmailError::Provider { .. } | EmailError::OAuth(_),
             ) => Some(ExceptionCode::BadDataException),
+            Self::ProjectBlocked(_) => Some(ExceptionCode::ForbiddenException),
             Self::Mail(_) | Self::Render(_) | Self::Failed(_) => None,
             Self::Store(error) => Some(error.exception_code()),
         }
@@ -523,6 +532,7 @@ pub struct MailService {
     environment: ServerEmailEnvironmentReading,
     render_settings: EmailRenderSettings,
     admin_dashboard_url: String,
+    blocked_projects: Arc<BlockedProjectCache>,
 }
 
 impl MailService {
@@ -543,11 +553,38 @@ impl MailService {
             environment,
             render_settings,
             admin_dashboard_url,
+            blocked_projects: Arc::default(),
         }
     }
 
-    /// Sends `email` as `MailService.send` sends it, and keeps what Node keeps of it.
+    /// Sends `email` for whoever sends one in this process, as Node's
+    /// `MailService.sendMail` hands it to the Mail API: refused first for a project a
+    /// master admin blocked, the page's timeline told why
+    /// (`BlockedProjectNotifications.getRefusal`); else sent and kept as
+    /// `MailService.send` sends and keeps it.
     pub async fn send(
+        &self,
+        email: &OutgoingEmail,
+        options: &EmailSendOptions,
+    ) -> Result<(), EmailSendError> {
+        if let Some(reason) = refusal(
+            &self.blocked_projects,
+            self.store.as_ref(),
+            "Email",
+            options.project_id.as_deref(),
+            options.about.user_on_call_log_timeline_id.as_deref(),
+        )
+        .await
+        {
+            return Err(EmailSendError::ProjectBlocked(reason));
+        }
+        self.deliver(email, options).await
+    }
+
+    /// Sends `email` as the Mail API's `MailService.send` sends it, and keeps what Node
+    /// keeps of it: what `/email/send` is posted, with no check of the project's block,
+    /// as Node's route makes none.
+    pub(crate) async fn deliver(
         &self,
         email: &OutgoingEmail,
         options: &EmailSendOptions,
@@ -1021,5 +1058,5 @@ pub async fn send_mail_of_request_body(
         timeout: None,
         about,
     };
-    service.send(&email, &options).await
+    service.deliver(&email, &options).await
 }

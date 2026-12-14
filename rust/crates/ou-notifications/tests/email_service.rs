@@ -24,10 +24,11 @@ use ou_notifications::email_settings::{
 };
 use ou_notifications::email_store::EmailStore;
 use ou_notifications::email_templates::{EmailEnvelope, EmailRenderSettings};
+use ou_notifications::notification_records::NotificationRecords;
 use ou_wire::ExceptionCode;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -54,6 +55,8 @@ struct FakeStore {
     email_logs: Mutex<Vec<EmailLogRow>>,
     server_logs: Mutex<Vec<PgRow>>,
     results: Mutex<Vec<(String, bool, String)>>,
+    blocked: Mutex<HashMap<String, bool>>,
+    block_reads: AtomicUsize,
     fail_email_log: AtomicBool,
     fail_result: AtomicBool,
     fail_server_log: AtomicBool,
@@ -84,6 +87,19 @@ impl EmailStore for FakeStore {
             return Err(broken("The server's email log"));
         }
         Ok(())
+    }
+}
+
+#[async_trait]
+impl NotificationRecords for FakeStore {
+    async fn is_project_blocked(&self, project_id: &str) -> Result<bool, DbError> {
+        self.block_reads.fetch_add(1, Ordering::SeqCst);
+        Ok(self
+            .blocked
+            .lock()
+            .get(project_id)
+            .copied()
+            .unwrap_or(false))
     }
 
     async fn record_send_result(
@@ -823,5 +839,68 @@ async fn an_accounts_email_is_sent_from_its_template_with_the_servers_settings()
         refused.err().map(|error| error.to_string()),
         Some("Email nobody is not in valid format.".to_string())
     );
+    Ok(())
+}
+
+/// A project a master admin blocked sends nothing, as Node's `MailService.sendMail`
+/// refuses it (`BlockedProjectNotifications.getRefusal`): before its address is read,
+/// with nothing read, rendered, sent or kept, and only the page's timeline told why.
+#[tokio::test]
+async fn a_blocked_projects_email_is_refused_and_only_its_page_told() -> TestResult {
+    let h = harness(ServerEmailEnvironmentReading::default());
+    h.store.blocked.lock().insert(PROJECT.to_string(), true);
+    let reason =
+        "Email not sent: This project has been blocked. Please contact your administrator.";
+    let mut unaddressed = email("Hello");
+    unaddressed.to_email = "not an address".to_string();
+    for outgoing in [email("Hello"), unaddressed] {
+        let error = h
+            .service
+            .send(
+                &outgoing,
+                &for_project(Some(project_server(MailTransportType::Postmark))),
+            )
+            .await
+            .err()
+            .ok_or("sent")?;
+        assert!(
+            matches!(&error, EmailSendError::ProjectBlocked(said) if said == reason),
+            "{error}"
+        );
+        assert_eq!(error.to_string(), reason);
+        assert_eq!(
+            error.exception_code(),
+            Some(ExceptionCode::ForbiddenException)
+        );
+    }
+    assert!(h.transports.sent.lock().is_empty());
+    assert!(h.transports.servers.lock().is_empty());
+    assert_eq!(h.store.reads.load(Ordering::SeqCst), 0);
+    assert!(h.store.email_logs.lock().is_empty());
+    assert!(h.store.server_logs.lock().is_empty());
+    let told = (TIMELINE.to_string(), false, reason.to_string());
+    assert_eq!(*h.store.results.lock(), vec![told.clone(), told]);
+    // Asked once: the answer is kept for its minute.
+    assert_eq!(h.store.block_reads.load(Ordering::SeqCst), 1);
+    Ok(())
+}
+
+/// An email for no project asks nothing of a block, and one for a project that is not
+/// blocked is sent as ever.
+#[tokio::test]
+async fn an_email_for_no_project_or_one_not_blocked_is_sent() -> TestResult {
+    let h = harness(ServerEmailEnvironmentReading::default());
+    let server = Some(project_server(MailTransportType::Postmark));
+    let no_project = EmailSendOptions {
+        email_server: server.clone(),
+        ..EmailSendOptions::default()
+    };
+    h.service.send(&email("Hello"), &no_project).await?;
+    assert_eq!(h.store.block_reads.load(Ordering::SeqCst), 0);
+    h.service
+        .send(&email("Hello"), &for_project(server))
+        .await?;
+    assert_eq!(h.store.block_reads.load(Ordering::SeqCst), 1);
+    assert_eq!(h.transports.sent.lock().len(), 2);
     Ok(())
 }

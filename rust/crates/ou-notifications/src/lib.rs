@@ -1,5 +1,6 @@
 //! OneUptime Notification Delivery Engine, Channel Transports, Rules, and Routers (`ou-notifications`).
 
+pub mod blocked_projects;
 pub mod email;
 pub mod email_address;
 pub mod email_log;
@@ -14,6 +15,7 @@ pub mod handlebars;
 pub mod messaging_push;
 pub mod model_hooks;
 pub mod node_url;
+pub mod notification_records;
 pub mod router;
 pub mod rules;
 pub mod slack;

@@ -2,14 +2,14 @@
 //! keeps of each email, over Node's tables, as Node's services read and write them: the
 //! `GlobalConfig` row's email columns (`Notification/Config.ts`, decrypted as
 //! `DatabaseService` decrypts them), an email's `EmailLog` row (`EmailLogService.create`),
-//! the server's own `ServerEmailLog` row (`ServerEmailLogWriter`), and the on-call page's
-//! notification an email was sent for (`OnCallNotificationStatus.recordSendResult`).
+//! the server's own `ServerEmailLog` row (`ServerEmailLogWriter`), the on-call page's
+//! notification an email was sent for (`OnCallNotificationStatus.recordSendResult`), and
+//! whether a master admin blocked the email's project (`ProjectService.isProjectBlocked`).
 //!
 //! Every read and write goes through the server's one [`PgService`], as OneUptime itself
 //! (root): each table's hooks, column checks and emitters run as Node's `DatabaseService`
 //! runs them.
 
-use std::fmt;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -19,6 +19,7 @@ use uuid::Uuid;
 
 use crate::email_log::{js_slice, EmailLogRow, MAX_EMAIL_STATUS_MESSAGE_LENGTH};
 use crate::email_settings::ServerEmailSettings;
+use crate::notification_records::NotificationRecords;
 
 /// The row the server's settings are saved in (`ObjectID.getZeroObjectID()`).
 pub const GLOBAL_CONFIG_ID: &str = "00000000-0000-0000-0000-000000000000";
@@ -32,9 +33,10 @@ pub const MAX_NOTIFICATION_WRITE_ATTEMPTS: usize = 3;
 pub const STUCK_NOTIFICATION_STATUS_MESSAGE: &str =
     "Sending did not finish within 15 minutes, so this notification may not have been sent.";
 
-/// Where the email service reads and writes (see the top of this file).
+/// Where the email service reads and writes (see the top of this file): what every
+/// sender reads and writes ([`NotificationRecords`]), and an email's own.
 #[async_trait]
-pub trait EmailStore: Send + Sync + fmt::Debug {
+pub trait EmailStore: NotificationRecords {
     /// The server's saved email settings (`GlobalConfig`'s email columns, decrypted), or
     /// `None` when there is no row.
     async fn saved_server_email_settings(&self) -> Result<Option<ServerEmailSettings>, DbError>;
@@ -45,16 +47,6 @@ pub trait EmailStore: Send + Sync + fmt::Debug {
     /// Writes a row of the server's own email log (`ServerEmailLogService.create`, as
     /// root): `row` is [`crate::email_log::server_email_log_row`]'s.
     async fn create_server_email_log(&self, row: PgRow) -> Result<(), DbError>;
-
-    /// Writes how an on-call page's notification was sent (`recordSendResult`): Sent, or
-    /// Error, with `status_message`, while it still says Sending - or holds the stuck
-    /// check's verdict - at the version read. Whether it was written.
-    async fn record_send_result(
-        &self,
-        user_on_call_log_timeline_id: &str,
-        is_sent: bool,
-        status_message: &str,
-    ) -> Result<bool, DbError>;
 }
 
 /// The `GlobalConfig` columns the email settings are read from.
@@ -190,6 +182,36 @@ impl EmailStore for PgEmailStore {
             .await
             .map(|_| ())
     }
+}
+
+/// An id Node reads as an `ObjectID`, refused in a database error's words when it is not
+/// one.
+fn object_id(id: &str) -> Result<Uuid, DbError> {
+    Uuid::parse_str(id)
+        .map_err(|_| DbError::BadData(format!("Invalid id {id}: it is not an ObjectID.")))
+}
+
+#[async_trait]
+impl NotificationRecords for PgEmailStore {
+    async fn is_project_blocked(&self, project_id: &str) -> Result<bool, DbError> {
+        let projects = find_table("Project").ok_or(missing_table("Project"))?;
+        let props = InteractionProps {
+            ignore_hooks: true,
+            ..InteractionProps::root()
+        };
+        let project = self
+            .service
+            .find_one_by_id(
+                projects,
+                object_id(project_id)?,
+                Some(&select(&["isBlocked"])),
+                &props,
+            )
+            .await?;
+        Ok(project
+            .and_then(|row| row.get("isBlocked").and_then(Value::as_bool))
+            .unwrap_or(false))
+    }
 
     async fn record_send_result(
         &self,
@@ -199,11 +221,7 @@ impl EmailStore for PgEmailStore {
     ) -> Result<bool, DbError> {
         let timelines =
             find_table("UserOnCallLogTimeline").ok_or(missing_table("UserOnCallLogTimeline"))?;
-        let id = Uuid::parse_str(user_on_call_log_timeline_id).map_err(|_| {
-            DbError::BadData(format!(
-                "Invalid id {user_on_call_log_timeline_id}: it is not an ObjectID."
-            ))
-        })?;
+        let id = object_id(user_on_call_log_timeline_id)?;
         let read = select(&["_id", "status", "version", "statusMessage"]);
         let mut data = Map::new();
         data.insert(
