@@ -955,12 +955,16 @@ impl AiPipelineStore for InMemoryAiPipelinesStore {
     async fn try_settle_remediation_decision(
         &self,
         decision_id: &str,
+        project_id: &str,
         entries: Option<Value>,
     ) -> Result<bool, DbError> {
         let mut tables = self.tables.write();
         let Some(rec) = tables.remediation_decisions.get_mut(decision_id) else {
             return Ok(false);
         };
+        if !rec.project_id.eq_ignore_ascii_case(project_id) {
+            return Ok(false);
+        }
         if rec.stage != "WaitingForInvestigation" {
             return Ok(false);
         }
@@ -1475,17 +1479,40 @@ impl AiPipelineStore for InMemoryAiPipelinesStore {
         &self,
         input: UpsertExternalMcpServerInput,
     ) -> Result<ExternalMcpServerEntry, DbError> {
-        let id = input.id.unwrap_or_else(|| Uuid::new_v4().to_string());
+        let project_id = input
+            .project_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                DbError::BadData("projectId is required to upsert an ExternalMcpServer".to_string())
+            })?
+            .to_string();
+        let mut tables = self.tables.write();
+        let id = if let Some(existing_id) = input.id {
+            if let Some((owner_pid, _)) = tables.external_mcp_servers.get(&existing_id) {
+                let owns = owner_pid
+                    .as_deref()
+                    .is_some_and(|pid| pid.eq_ignore_ascii_case(&project_id));
+                if !owns {
+                    return Err(DbError::Forbidden(
+                        "You are not authorized to modify this ExternalMcpServer.".to_string(),
+                    ));
+                }
+            }
+            existing_id
+        } else {
+            Uuid::new_v4().to_string()
+        };
         let entry = ExternalMcpServerEntry {
             id: id.clone(),
             name: truncate_chars(&input.name, 100),
             url: input.url,
             discovered_tools: input.discovered_tools,
         };
-        self.tables
-            .write()
+        tables
             .external_mcp_servers
-            .insert(id, (input.project_id, entry.clone()));
+            .insert(id, (Some(project_id), entry.clone()));
         Ok(entry)
     }
 

@@ -1630,13 +1630,21 @@ pub fn validate_readonly_query(query: &str) -> Result<String, &'static str> {
             i += 1;
             continue;
         }
-        if b == b'\'' || b == b'"' {
-            let quote = b;
+        if matches!(b, b'E' | b'e') && bytes.get(i + 1) == Some(&b'\'') {
+            return Err("PostgreSQL escape string literals are not permitted");
+        }
+        if matches!(b, b'U' | b'u')
+            && bytes.get(i + 1) == Some(&b'&')
+            && matches!(bytes.get(i + 2), Some(b'\'' | b'"'))
+        {
+            return Err("PostgreSQL Unicode escape literals are not permitted");
+        }
+        if b == b'\'' {
             i += 1;
             let mut closed = false;
             while i < bytes.len() {
-                if bytes[i] == quote {
-                    if bytes.get(i + 1) == Some(&quote) {
+                if bytes[i] == b'\'' {
+                    if bytes.get(i + 1) == Some(&b'\'') {
                         i += 2;
                         continue;
                     }
@@ -1649,6 +1657,33 @@ pub fn validate_readonly_query(query: &str) -> Result<String, &'static str> {
             if !closed {
                 return Err("Unterminated SQL literal");
             }
+            continue;
+        }
+        if b == b'"' {
+            i += 1;
+            let mut ident = Vec::new();
+            let mut closed = false;
+            while i < bytes.len() {
+                if bytes[i] == b'"' {
+                    if bytes.get(i + 1) == Some(&b'"') {
+                        ident.push(b'"');
+                        i += 2;
+                        continue;
+                    }
+                    i += 1;
+                    closed = true;
+                    break;
+                }
+                ident.push(bytes[i]);
+                i += 1;
+            }
+            if !closed {
+                return Err("Unterminated SQL identifier");
+            }
+            let word = std::str::from_utf8(&ident)
+                .unwrap_or("")
+                .to_ascii_uppercase();
+            tokens.push(word);
             continue;
         }
         if b == b'$' {

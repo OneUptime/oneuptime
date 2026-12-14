@@ -480,16 +480,32 @@ async fn postgres_backup_tools_discovery_selection_and_execution() -> TestResult
         bad_dir.path().display(),
         unexec_dir.path().display(),
     );
-    let env = EnvSource::from_pairs([
+    // 0. Empty env (neither BACKUP_POSTGRES_BIN_DIR nor PATH) scans default system dirs only.
+    let empty_env = EnvSource::from_pairs(std::iter::empty::<(&str, &str)>());
+    assert!(!candidate_postgres_bin_dirs(&empty_env).is_empty());
+
+    // 1. Default + PATH scan (without BACKUP_POSTGRES_BIN_DIR) covers system dirs, PATH dedup,
+    //    empty entries, unparseable binary, and non-executable binary.
+    let path_env = EnvSource::from_pairs([("PATH", path_str.as_str())]);
+    assert!(!candidate_postgres_bin_dirs(&path_env).is_empty());
+    let path_sets = find_postgres_tool_sets(&path_env);
+    assert!(path_sets.iter().any(|s| s.major == 16));
+
+    // 2. Explicit BACKUP_POSTGRES_BIN_DIR honors the operator's override exclusively, so
+    //    host-installed PostgreSQL binaries never shadow or break version selection.
+    let custom_env = EnvSource::from_pairs([
         (
             BACKUP_POSTGRES_BIN_DIR_ENV,
             dir.path().to_str().ok_or("non-utf8 temp dir")?,
         ),
         ("PATH", path_str.as_str()),
     ]);
-    assert!(!candidate_postgres_bin_dirs(&env).is_empty());
-    let sets = find_postgres_tool_sets(&env);
-    assert!(!sets.is_empty());
+    assert_eq!(
+        candidate_postgres_bin_dirs(&custom_env),
+        vec![dir.path().to_path_buf()]
+    );
+    let sets = find_postgres_tool_sets(&custom_env);
+    assert_eq!(sets.len(), 1);
     let picked = pick_postgres_tool_set(&sets, 16, 15)?;
     assert_eq!(picked.major, 16);
     assert!(pick_postgres_tool_set(&sets, 17, 15).is_err());
@@ -1049,15 +1065,32 @@ async fn pg_governance_store_and_all_8_routers() -> TestResult {
     // ---- 6. Backup Router + Real pg_dump/pg_restore Execution & Path Safety ----
     let bk_storage = tempfile::TempDir::new()?;
     let bk_storage_str = bk_storage.path().to_str().ok_or("bad storage tmp dir")?;
-    let bk_env_no_tools = EnvSource::from_pairs([(BACKUP_STORAGE_DIR_ENV, bk_storage_str)]);
+    let empty_bin_dir = tempfile::TempDir::new()?;
+    let empty_bin_str = empty_bin_dir.path().to_str().ok_or("bad empty bin dir")?;
+    let bk_env_no_tools = EnvSource::from_pairs([
+        (BACKUP_STORAGE_DIR_ENV, bk_storage_str),
+        (BACKUP_POSTGRES_BIN_DIR_ENV, empty_bin_str),
+    ]);
     store.set_backup_env(bk_env_no_tools.clone());
 
-    // Safe path helpers reject traversal, NUL bytes, escaping absolute paths, and directories, and default to temp_dir when env is unset.
+    // Safe path helpers reject traversal, NUL bytes, escaping absolute paths, symlinks escaping
+    // the backup root, and directories, and default to temp_dir when env is unset.
     let default_dir = resolve_backup_storage_dir(None, &EnvSource::new())?;
     assert!(default_dir.is_dir());
     assert!(resolve_backup_storage_dir(Some("../escape"), &bk_env_no_tools).is_err());
     assert!(resolve_backup_storage_dir(Some("bad\0path"), &bk_env_no_tools).is_err());
     assert!(resolve_backup_storage_dir(Some("/etc"), &bk_env_no_tools).is_err());
+    let outside_dir = tempfile::TempDir::new()?;
+    let symlink_escape = bk_storage.path().join("escape_link");
+    std::os::unix::fs::symlink(outside_dir.path(), &symlink_escape)?;
+    assert!(resolve_backup_storage_dir(Some("escape_link"), &bk_env_no_tools).is_err());
+    assert!(resolve_backup_storage_dir(Some("escape_link/nested"), &bk_env_no_tools).is_err());
+    assert!(!outside_dir.path().join("nested").exists());
+    assert!(resolve_backup_storage_dir(
+        Some(symlink_escape.to_str().ok_or("bad symlink path")?),
+        &bk_env_no_tools,
+    )
+    .is_err());
     let sub_dir = resolve_backup_storage_dir(Some("nightly"), &bk_env_no_tools)?;
     assert!(sub_dir.starts_with(std::fs::canonicalize(bk_storage.path())?));
     let abs_inside = bk_storage.path().join("daily");
