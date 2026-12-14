@@ -115,7 +115,38 @@ pub fn run_schema_migrations_with<'a>(
     migrations: &'a [SqlMigration],
     options: MigrationOptions,
 ) -> SendFuture<'a, Result<SchemaMigrationReport, PgError>> {
-    Box::pin(run_locked(pool, baseline, migrations, options))
+    Box::pin(run_locked(pool, baseline, migrations, options, None))
+}
+
+/// What a run does in its turn once it found migrations of `migrations`
+/// pending, before it applies the first: the Node release's
+/// `beforeApplying` (`SchemaMigrationRunner`), which has the backup an
+/// upgrade takes first taken (#12908). It is handed the pending
+/// migrations' names, in order; what it refuses stops the run with none of
+/// them applied ([`PgError::BeforeApplying`]). The run borrows it for `'a`;
+/// what it borrows itself, and its futures with it, live for `'f`, so a step
+/// made just before the run is dropped after the run's borrow of it ends.
+pub type BeforeApplying<'a, 'f> =
+    &'a (dyn Fn(Vec<String>) -> SendFuture<'f, Result<(), String>> + Send + Sync + 'f);
+
+/// [`run_schema_migrations_with`], running `before_applying` in the run's
+/// turn, under the lock, once it found migrations pending and before it
+/// applies the first: after the baseline, which a new database gets first.
+/// With none pending it is not run.
+pub fn run_schema_migrations_then<'a, 'f: 'a>(
+    pool: &'a PgPool,
+    baseline: &'a Baseline,
+    migrations: &'a [SqlMigration],
+    options: MigrationOptions,
+    before_applying: BeforeApplying<'a, 'f>,
+) -> SendFuture<'a, Result<SchemaMigrationReport, PgError>> {
+    Box::pin(run_locked(
+        pool,
+        baseline,
+        migrations,
+        options,
+        Some(before_applying),
+    ))
 }
 
 async fn run_locked(
@@ -123,6 +154,7 @@ async fn run_locked(
     baseline: &Baseline,
     migrations: &[SqlMigration],
     options: MigrationOptions,
+    before_applying: Option<BeforeApplying<'_, '_>>,
 ) -> Result<SchemaMigrationReport, PgError> {
     check_migrations(migrations)?;
 
@@ -135,7 +167,7 @@ async fn run_locked(
     )
     .await?;
 
-    let result = migrate_locked(&mut conn, baseline, migrations, options).await;
+    let result = migrate_locked(&mut conn, baseline, migrations, options, before_applying).await;
 
     release_advisory_lock(&mut conn, SCHEMA_MIGRATION_ADVISORY_LOCK_ID).await;
     let _ = conn.close().await;
@@ -207,6 +239,7 @@ async fn migrate_locked(
     baseline: &Baseline,
     migrations: &[SqlMigration],
     options: MigrationOptions,
+    before_applying: Option<BeforeApplying<'_, '_>>,
 ) -> Result<SchemaMigrationReport, PgError> {
     // Looked at under the lock: another process may have just finished.
     let state = inspect_database(conn).await?;
@@ -253,6 +286,19 @@ async fn migrate_locked(
         )
         .await?;
     let applied = applied_migrations(conn).await?;
+
+    if let Some(before_applying) = before_applying {
+        let pending: Vec<String> = migrations
+            .iter()
+            .filter(|migration| !applied.contains(&migration.name))
+            .map(|migration| migration.name.clone())
+            .collect();
+        if !pending.is_empty() {
+            before_applying(pending)
+                .await
+                .map_err(PgError::BeforeApplying)?;
+        }
+    }
 
     for migration in migrations {
         if applied.contains(&migration.name) {

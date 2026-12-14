@@ -52,8 +52,9 @@ pub use project_references::{
     ProjectScopedReference, ReferenceColumn, ReferenceWriteKind,
 };
 pub use schema_migrations::{
-    plan_schema_migrations, run_schema_migrations, run_schema_migrations_with, MigrationOptions,
-    SchemaMigrationPlan, SchemaMigrationReport, SendFuture, SqlMigration,
+    plan_schema_migrations, run_schema_migrations, run_schema_migrations_then,
+    run_schema_migrations_with, BeforeApplying, MigrationOptions, SchemaMigrationPlan,
+    SchemaMigrationReport, SendFuture, SqlMigration,
 };
 pub use sql_script::split_statements;
 
@@ -204,6 +205,11 @@ pub enum PgError {
     /// Another process held the migration lock for the whole wait.
     #[error("{0}")]
     LockTimeout(AdvisoryLockTimeout),
+    /// What runs before this release's schema migrations are applied
+    /// refused them, saying why: none was applied
+    /// ([`schema_migrations::run_schema_migrations_then`]).
+    #[error("{0}")]
+    BeforeApplying(String),
 }
 
 impl From<AdvisoryLockError> for PgError {
