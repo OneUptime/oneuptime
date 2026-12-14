@@ -184,7 +184,12 @@ fn say(err: impl std::fmt::Display) -> String {
 /// anything is migrated.
 async fn check_version(run: &Run<'_>) -> Result<(Option<String>, Option<String>), String> {
     let migrated = read_migrated_version(run.pool).await;
-    let warning = check_major_version_jump(migrated.as_deref(), run.version, run.allow_major_skip)?;
+    let warning = check_major_version_jump(
+        migrated.as_deref(),
+        run.version,
+        run.allow_major_skip,
+        is_running_in_kubernetes(run.env),
+    )?;
     if let Some(warning) = &warning {
         tracing::warn!("{warning}");
     }
@@ -479,12 +484,25 @@ pub fn is_major_skip_allowed(value: Option<&str>) -> bool {
     )
 }
 
+/// Whether this runs in a Kubernetes pod, as Node's `isRunningInKubernetes`
+/// reads it: the chart's POD_NAME, or the API server's address every pod
+/// is handed.
+pub fn is_running_in_kubernetes(env: &EnvSource) -> bool {
+    ["POD_NAME", "KUBERNETES_SERVICE_HOST"]
+        .iter()
+        .any(|key| env.get_non_empty(key).is_some())
+}
+
 /// Refuses an upgrade from `migrated` to `target` that skips a major
 /// version, unless allowed; a warning for one that takes the next major.
+/// What it says to run is the Helm chart's in a Kubernetes pod
+/// (`on_kubernetes`), and npm run upgrade's anywhere else, in the words of
+/// Node's `MigratedVersion.checkMajorVersionJump`.
 pub fn check_major_version_jump(
     migrated: Option<&str>,
     target: &str,
     allowed: bool,
+    on_kubernetes: bool,
 ) -> Result<Option<String>, String> {
     let (Some([from, ..]), Some([to, ..])) = (
         parse_version_parts(migrated),
@@ -501,22 +519,48 @@ pub fn check_major_version_jump(
             "Upgrading to a new major version ({migrated} -> {target}). Its notes say what it asks of you: {UPGRADING_DOCS_URL}"
         )));
     }
-    let chain = std::iter::once(from)
-        .chain(from + 1..=to)
-        .map(|major| format!("v{major}"))
+    let majors: Vec<u64> = (from + 1..=to).collect();
+    let named = |majors: &[u64]| {
+        majors
+            .iter()
+            .map(|major| format!("v{major}"))
+            .collect::<Vec<_>>()
+    };
+    let chain = named(&[from])
+        .into_iter()
+        .chain(named(&majors))
         .collect::<Vec<_>>()
         .join(" -> ");
     if allowed {
+        let setting = if on_kubernetes {
+            "migrate.allowMajorSkip / "
+        } else {
+            ""
+        };
         return Ok(Some(format!(
-            "Skipping multiple major versions ({migrated} -> {target}: {chain}) because --allow-major-skip or ONEUPTIME_ALLOW_MAJOR_SKIP=true is set. Ensure you have a verified database backup first."
+            "Skipping multiple major versions ({migrated} -> {target}: {chain}) because {setting}ONEUPTIME_ALLOW_MAJOR_SKIP=true is set. Ensure you have a verified database backup first."
         )));
     }
-    let steps = (from + 1..=to)
-        .map(|major| format!("v{major}"))
-        .collect::<Vec<_>>()
-        .join(", ");
+    let steps = named(&majors).join(", ");
+    // On Docker Compose, npm run upgrade takes a release by its major
+    // version: ONEUPTIME_UPDATE_TO=17 is 17's newest (#13238).
+    let (in_order, override_it) = if on_kubernetes {
+        (
+            "with helm upgrade --version, and let its migrate Job finish between steps".to_string(),
+            "set migrate.allowMajorSkip: true for this one upgrade (ONEUPTIME_ALLOW_MAJOR_SKIP=true on the migrate Job), with a verified database backup.",
+        )
+    } else {
+        let upgrades = majors
+            .iter()
+            .map(|major| format!("ONEUPTIME_UPDATE_TO={major} npm run upgrade"))
+            .collect::<Vec<_>>();
+        (
+            format!("with {}", upgrades.join(", then ")),
+            "with a verified database backup, run ONEUPTIME_ALLOW_MAJOR_SKIP=true npm run upgrade.",
+        )
+    };
     Err(format!(
-        "Refusing to skip multiple major versions in one upgrade: this installation's database is migrated to OneUptime {migrated}, and this is {target}. Upgrade one major version at a time ({chain}) so each release's database migrations and setting renames run cleanly: upgrade to the latest release of each major version in order ({steps}). Nothing was migrated. See {UPGRADING_DOCS_URL}. To override this safety check anyway, with a verified database backup, run it again with --allow-major-skip or ONEUPTIME_ALLOW_MAJOR_SKIP=true."
+        "Refusing to skip multiple major versions in one upgrade: this installation's database is migrated to OneUptime {migrated}, and this is {target}. Upgrade one major version at a time ({chain}) so each release's database migrations and setting renames run cleanly: upgrade to the latest release of each major version in order ({steps}) {in_order}. Nothing was migrated. See {UPGRADING_DOCS_URL}. To override this safety check anyway, {override_it}"
     ))
 }
 
@@ -552,34 +596,87 @@ mod tests {
 
     #[test]
     fn upgrades_take_one_major_version_at_a_time() -> Result<(), String> {
-        // Nothing to compare: a new database, or an image without a version.
-        assert_eq!(check_major_version_jump(None, "18.8.0", false)?, None);
-        assert_eq!(
-            check_major_version_jump(Some("18.1.0"), "unknown", false)?,
-            None
-        );
-        // The same major, or a downgrade.
-        assert_eq!(
-            check_major_version_jump(Some("18.1.0"), "18.8.0", false)?,
-            None
-        );
-        assert_eq!(
-            check_major_version_jump(Some("19.0.0"), "18.8.0", false)?,
-            None
-        );
-        // The next major: a warning.
-        let next = check_major_version_jump(Some("17.4.0"), "18.8.0", false)?;
-        assert!(next.is_some_and(|w| w.contains("17.4.0 -> 18.8.0")));
-        // Two majors: refused, unless allowed.
-        let refused = check_major_version_jump(Some("16.2.0"), "18.8.0", false);
-        assert!(refused
-            .as_ref()
-            .is_err_and(|e| e.contains("v16 -> v17 -> v18")
-                && e.contains("(v17, v18)")
-                && e.contains("Nothing was migrated")));
-        let allowed = check_major_version_jump(Some("16.2.0"), "18.8.0", true)?;
-        assert!(allowed.is_some_and(|w| w.contains("Skipping multiple major versions")));
+        for on_kubernetes in [false, true] {
+            // Nothing to compare: a new database, or an image without a version.
+            assert_eq!(
+                check_major_version_jump(None, "18.8.0", false, on_kubernetes)?,
+                None
+            );
+            assert_eq!(
+                check_major_version_jump(Some("18.1.0"), "unknown", false, on_kubernetes)?,
+                None
+            );
+            // The same major, or a downgrade.
+            assert_eq!(
+                check_major_version_jump(Some("18.1.0"), "18.8.0", false, on_kubernetes)?,
+                None
+            );
+            assert_eq!(
+                check_major_version_jump(Some("19.0.0"), "18.8.0", false, on_kubernetes)?,
+                None
+            );
+            // The next major: a warning, in Node's words.
+            assert_eq!(
+                check_major_version_jump(Some("17.4.0"), "18.8.0", false, on_kubernetes)?.as_deref(),
+                Some("Upgrading to a new major version (17.4.0 -> 18.8.0). Its notes say what it asks of you: https://oneuptime.com/docs/installation/upgrading")
+            );
+        }
         Ok(())
+    }
+
+    #[test]
+    fn a_skipped_major_version_is_refused_with_what_each_install_runs() -> Result<(), String> {
+        // What Node's MigratedVersion.checkMajorVersionJump says (its own
+        // code, run with Node's type stripping), on Docker Compose and in
+        // a Kubernetes pod.
+        let compose = "Refusing to skip multiple major versions in one upgrade: this installation's database is migrated to OneUptime 16.2.0, and this is 18.8.0. Upgrade one major version at a time (v16 -> v17 -> v18) so each release's database migrations and setting renames run cleanly: upgrade to the latest release of each major version in order (v17, v18) with ONEUPTIME_UPDATE_TO=17 npm run upgrade, then ONEUPTIME_UPDATE_TO=18 npm run upgrade. Nothing was migrated. See https://oneuptime.com/docs/installation/upgrading. To override this safety check anyway, with a verified database backup, run ONEUPTIME_ALLOW_MAJOR_SKIP=true npm run upgrade.";
+        let kubernetes = "Refusing to skip multiple major versions in one upgrade: this installation's database is migrated to OneUptime 16.2.0, and this is 18.8.0. Upgrade one major version at a time (v16 -> v17 -> v18) so each release's database migrations and setting renames run cleanly: upgrade to the latest release of each major version in order (v17, v18) with helm upgrade --version, and let its migrate Job finish between steps. Nothing was migrated. See https://oneuptime.com/docs/installation/upgrading. To override this safety check anyway, set migrate.allowMajorSkip: true for this one upgrade (ONEUPTIME_ALLOW_MAJOR_SKIP=true on the migrate Job), with a verified database backup.";
+        assert_eq!(
+            check_major_version_jump(Some("16.2.0"), "18.8.0", false, false),
+            Err(compose.to_string())
+        );
+        assert_eq!(
+            check_major_version_jump(Some("16.2.0"), "18.8.0", false, true),
+            Err(kubernetes.to_string())
+        );
+        assert_eq!(
+            check_major_version_jump(Some("v15.0.1"), "enterprise-18.0.0", false, false),
+            Err("Refusing to skip multiple major versions in one upgrade: this installation's database is migrated to OneUptime v15.0.1, and this is enterprise-18.0.0. Upgrade one major version at a time (v15 -> v16 -> v17 -> v18) so each release's database migrations and setting renames run cleanly: upgrade to the latest release of each major version in order (v16, v17, v18) with ONEUPTIME_UPDATE_TO=16 npm run upgrade, then ONEUPTIME_UPDATE_TO=17 npm run upgrade, then ONEUPTIME_UPDATE_TO=18 npm run upgrade. Nothing was migrated. See https://oneuptime.com/docs/installation/upgrading. To override this safety check anyway, with a verified database backup, run ONEUPTIME_ALLOW_MAJOR_SKIP=true npm run upgrade.".to_string())
+        );
+        assert_eq!(
+            check_major_version_jump(Some("v15.0.1"), "enterprise-18.0.0", false, true),
+            Err("Refusing to skip multiple major versions in one upgrade: this installation's database is migrated to OneUptime v15.0.1, and this is enterprise-18.0.0. Upgrade one major version at a time (v15 -> v16 -> v17 -> v18) so each release's database migrations and setting renames run cleanly: upgrade to the latest release of each major version in order (v16, v17, v18) with helm upgrade --version, and let its migrate Job finish between steps. Nothing was migrated. See https://oneuptime.com/docs/installation/upgrading. To override this safety check anyway, set migrate.allowMajorSkip: true for this one upgrade (ONEUPTIME_ALLOW_MAJOR_SKIP=true on the migrate Job), with a verified database backup.".to_string())
+        );
+        // Allowed: a warning, which names the chart's setting in a pod.
+        assert_eq!(
+            check_major_version_jump(Some("16.2.0"), "18.8.0", true, false)?.as_deref(),
+            Some("Skipping multiple major versions (16.2.0 -> 18.8.0: v16 -> v17 -> v18) because ONEUPTIME_ALLOW_MAJOR_SKIP=true is set. Ensure you have a verified database backup first.")
+        );
+        assert_eq!(
+            check_major_version_jump(Some("16.2.0"), "18.8.0", true, true)?.as_deref(),
+            Some("Skipping multiple major versions (16.2.0 -> 18.8.0: v16 -> v17 -> v18) because migrate.allowMajorSkip / ONEUPTIME_ALLOW_MAJOR_SKIP=true is set. Ensure you have a verified database backup first.")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_kubernetes_pod_is_known_as_node_knows_it() {
+        // Node's isRunningInKubernetes, run on the same environments.
+        let cases: [(&[(&str, &str)], bool); 6] = [
+            (&[], false),
+            (&[("POD_NAME", "app-0")], true),
+            (&[("KUBERNETES_SERVICE_HOST", "10.0.0.1")], true),
+            (&[("POD_NAME", "  ")], false),
+            (&[("KUBERNETES_SERVICE_HOST", " \t")], false),
+            (
+                &[("POD_NAME", ""), ("KUBERNETES_SERVICE_HOST", " x ")],
+                true,
+            ),
+        ];
+        for (pairs, on_kubernetes) in cases {
+            let env = EnvSource::from_pairs(pairs.iter().copied());
+            assert_eq!(is_running_in_kubernetes(&env), on_kubernetes, "{pairs:?}");
+        }
     }
 
     fn settings(tls: Option<PostgresTls>) -> PostgresSettings {
@@ -1060,11 +1157,23 @@ mod tests {
         assert_eq!(plan["dataMigrations"]["ran"], json!([]));
         assert_eq!(plan["startupMigrations"], again["startupMigrations"]);
         let skip = node_env(&pg, &ch, &fixture, 2, "20.0.0", &[])?;
-        assert!(run_migrate(&skip, WET)
-            .await
-            .is_err_and(|e| e.starts_with("Refusing to skip multiple major versions")));
+        assert!(run_migrate(&skip, WET).await.is_err_and(|e| e
+            .starts_with("Refusing to skip multiple major versions")
+            && e.ends_with("run ONEUPTIME_ALLOW_MAJOR_SKIP=true npm run upgrade.")));
+        // In a pod, it says what the chart's migrate Job runs.
+        let in_pod = node_env(
+            &pg,
+            &ch,
+            &fixture,
+            2,
+            "20.0.0",
+            &[("POD_NAME", "migrate-x")],
+        )?;
+        assert!(run_migrate(&in_pod, WET).await.is_err_and(|e| e.contains(
+            "(v19, v20) with helm upgrade --version, and let its migrate Job finish between steps."
+        )));
         let refused = rows(&pool, "MigrationRun").await?;
-        assert_eq!(refused.len(), 5);
+        assert_eq!(refused.len(), 6);
         assert_eq!(refused[4]["status"], "Failed");
         assert_eq!(refused[4]["phase"], "MajorVersionCheck");
         let allowed = node_env(

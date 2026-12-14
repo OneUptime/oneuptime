@@ -537,6 +537,7 @@ async fn requests_say_errors_by_their_node_code() -> TestResult {
         body: None,
         limit: 4,
         timeout: std::time::Duration::from_secs(5),
+        ca: None,
     };
     let answer = ask(&request).await?;
     assert_eq!((answer.status, answer.body.as_str()), (200, "{\"a\""));
