@@ -60,7 +60,7 @@ pub const CORRECTION_GRACE_MS: i64 = 6 * HOUR_MS;
 pub const CORRECTION_READS_PER_TICK: usize = 12;
 
 /// Configuration for [`K8sCostCollector`].
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct K8sCostConfig {
     /// Root OneUptime URL (without trailing slash).
     pub oneuptime_url: String,
@@ -92,6 +92,28 @@ pub struct K8sCostConfig {
     pub export_max_retries: u32,
     /// Currency code (default `"USD"`).
     pub currency: String,
+}
+
+impl std::fmt::Debug for K8sCostConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("K8sCostConfig")
+            .field("oneuptime_url", &self.oneuptime_url)
+            .field("ingestion_key", &"[REDACTED]")
+            .field("cluster_name", &self.cluster_name)
+            .field("cost_engine_url", &self.cost_engine_url)
+            .field("cost_allocation_path", &self.cost_allocation_path)
+            .field("prometheus_url", &self.prometheus_url)
+            .field("cadvisor_job", &self.cadvisor_job)
+            .field("window_seconds", &self.window_seconds)
+            .field("poll_interval_seconds", &self.poll_interval_seconds)
+            .field("engine_settle_seconds", &self.engine_settle_seconds)
+            .field("lookback_windows", &self.lookback_windows)
+            .field("include_idle", &self.include_idle)
+            .field("ship_batch_size", &self.ship_batch_size)
+            .field("export_max_retries", &self.export_max_retries)
+            .field("currency", &self.currency)
+            .finish()
+    }
 }
 
 impl K8sCostConfig {
@@ -921,7 +943,6 @@ pub async fn fetch_prometheus_memory_peaks(
 }
 
 /// Ships chunked gzipped cost allocation payloads to `POST <url>/telemetry/kubernetes-cost/ingest`.
-#[derive(Debug)]
 pub struct CostShipper {
     endpoint: String,
     cluster_name: String,
@@ -931,6 +952,20 @@ pub struct CostShipper {
     max_retries: u32,
     http: Client,
     base_retry_delay: Duration,
+}
+
+impl std::fmt::Debug for CostShipper {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CostShipper")
+            .field("endpoint", &self.endpoint)
+            .field("cluster_name", &self.cluster_name)
+            .field("currency", &self.currency)
+            .field("token", &"[REDACTED]")
+            .field("batch_size", &self.batch_size)
+            .field("max_retries", &self.max_retries)
+            .field("base_retry_delay", &self.base_retry_delay)
+            .finish_non_exhaustive()
+    }
 }
 
 impl CostShipper {
@@ -1932,6 +1967,35 @@ mod tests {
         let transport = CostShipper::new("http://127.0.0.1:1", "c", "USD", "k", 10, 1, http)
             .with_base_retry_delay(Duration::from_millis(1));
         assert!(transport.ship(vec![base_row], None, false).await.is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn k8s_cost_secrets_are_redacted_in_debug() -> Result<(), Box<dyn std::error::Error>> {
+        let env = EnvSource::from_pairs([
+            ("ONEUPTIME_URL", "https://oneuptime.example.com"),
+            ("ONEUPTIME_INGESTION_KEY", "k8s-cost-secret-key-999"),
+            ("CLUSTER_NAME", "prod-cluster"),
+            ("COST_ENGINE_URL", "http://opencost.svc:9003"),
+        ]);
+        let cfg = K8sCostConfig::from_env(&env)?;
+        let cfg_dbg = format!("{cfg:?}");
+        assert!(cfg_dbg.contains("[REDACTED]"));
+        assert!(!cfg_dbg.contains("k8s-cost-secret-key-999"));
+
+        let http = build_http_client(None, Duration::from_secs(5), true)?;
+        let shipper = CostShipper::new(
+            "https://oneuptime.example.com",
+            "prod-cluster",
+            "USD",
+            "shipper-secret-tok-888",
+            100,
+            3,
+            http,
+        );
+        let shipper_dbg = format!("{shipper:?}");
+        assert!(shipper_dbg.contains("[REDACTED]"));
+        assert!(!shipper_dbg.contains("shipper-secret-tok-888"));
         Ok(())
     }
 }

@@ -16,8 +16,8 @@ use chrono::{DateTime, Utc};
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use ou_cache::CacheBackend;
 use ou_http_kit::{
-    parse_retry_after, trusting_process_roots, verify_standard_webhook, TrustRoots,
-    DEFAULT_TIMESTAMP_TOLERANCE_SECS,
+    is_forbidden_hostname, parse_retry_after, trusting_process_roots, verify_standard_webhook,
+    PinnedDnsResolver, SsrfPolicy, TrustRoots, DEFAULT_TIMESTAMP_TOLERANCE_SECS,
 };
 use ou_markdown::{
     EmailInlineImage, EmailInlineImages, EmailOwnImage, EmailPlainText, EmailSize, MAX_EMAIL_BYTES,
@@ -31,7 +31,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use std::time::Duration;
 use subtle::ConstantTimeEq;
@@ -41,7 +41,7 @@ use tokio::net::TcpStream;
 use tokio::sync::Semaphore;
 use tokio::time::{timeout_at, Instant};
 use tokio_rustls::TlsConnector;
-use url::Url;
+use url::{Host, Url};
 use uuid::Uuid;
 
 use crate::email_address::{cc_addresses, reply_to_address, to_one_line};
@@ -826,7 +826,7 @@ fn compose_with(
 }
 
 /// SMTP OAuth2 grant mode (`client_credentials` or RS256 `jwt-bearer`).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub enum SmtpOAuthGrant {
     /// Standard OAuth2 `client_credentials` grant.
     ClientCredentials {
@@ -842,6 +842,22 @@ pub enum SmtpOAuthGrant {
         /// Required: [`SmtpOAuthService::get_access_token`] refuses a config without one.
         subject: Option<String>,
     },
+}
+
+impl std::fmt::Debug for SmtpOAuthGrant {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ClientCredentials { .. } => f
+                .debug_struct("ClientCredentials")
+                .field("client_secret", &"[REDACTED]")
+                .finish(),
+            Self::JwtBearer { subject, .. } => f
+                .debug_struct("JwtBearer")
+                .field("private_key_pem", &"[REDACTED]")
+                .field("subject", subject)
+                .finish(),
+        }
+    }
 }
 
 /// Configuration for [`SmtpOAuthService`].
@@ -875,6 +891,134 @@ const OAUTH_TOKEN_EXPIRY_BUFFER_SECS: u64 = 300;
 const OAUTH_TOKEN_MIN_CACHE_SECS: u64 = 60;
 /// How long a token request may take (`30s`, Node's `FETCH_TIMEOUT_MS`).
 const OAUTH_TOKEN_TIMEOUT: Duration = Duration::from_secs(30);
+/// Maximum bytes read from an OAuth2 token endpoint response (`64 KiB`).
+const MAX_OAUTH_RESPONSE_BYTES: usize = 64 * 1024;
+/// Maximum characters reflected from an external OAuth2 error description.
+const MAX_OAUTH_ERROR_DETAIL_CHARS: usize = 200;
+
+/// Resolves and validates an OAuth2 token URL against `policy` and builds a
+/// DNS-pinned, non-redirecting HTTP client so redirects and DNS rebinding
+/// cannot pivot requests to internal or metadata hosts.
+async fn build_pinned_oauth_client(
+    policy: &SsrfPolicy,
+    raw_url: &str,
+    timeout: Duration,
+) -> Result<(Url, Client), EmailError> {
+    let parsed =
+        Url::parse(raw_url).map_err(|e| EmailError::OAuth(format!("invalid token URL: {e}")))?;
+    let scheme = parsed.scheme().to_ascii_lowercase();
+    if !policy.allowed_protocols.iter().any(|p| p == &scheme) {
+        return Err(EmailError::OAuth(format!(
+            "token URL blocked by SSRF policy: disallowed protocol '{scheme}'"
+        )));
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| EmailError::OAuth("token URL is missing a host".to_owned()))?;
+    let bare_host = host
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(host);
+    let host_allowlisted = policy.allowlist.iter().any(|e| e.matches_host(bare_host));
+    if is_forbidden_hostname(bare_host) && !host_allowlisted {
+        return Err(EmailError::OAuth(format!(
+            "token URL blocked by SSRF policy: forbidden host '{bare_host}'"
+        )));
+    }
+    let port = parsed.port_or_known_default().unwrap_or(443);
+    let resolved_ips: Vec<IpAddr> = if let Ok(ip) = bare_host.parse::<IpAddr>() {
+        vec![ip]
+    } else {
+        let mut ips = Vec::new();
+        let addrs = tokio::net::lookup_host((bare_host, port))
+            .await
+            .map_err(|e| EmailError::OAuth(format!("failed to resolve token URL host: {e}")))?;
+        for addr in addrs {
+            let ip = addr.ip();
+            if !ips.contains(&ip) {
+                ips.push(ip);
+            }
+        }
+        ips
+    };
+    let validated = policy
+        .validate_url_and_ips(raw_url, &resolved_ips)
+        .map_err(|e| EmailError::OAuth(format!("token URL blocked by SSRF policy: {e}")))?;
+    let mut builder = trusting_process_roots(Client::builder())
+        .redirect(redirect::Policy::none())
+        .timeout(timeout);
+    if let Some(Host::Domain(domain)) = validated.host() {
+        builder = builder.dns_resolver(Arc::new(PinnedDnsResolver::new(domain, resolved_ips)));
+    }
+    let client = builder
+        .build()
+        .map_err(|e| EmailError::OAuth(format!("failed to build OAuth HTTP client: {e}")))?;
+    Ok((validated, client))
+}
+
+/// Reads at most `max_bytes` from an OAuth HTTP response body.
+async fn read_bounded_oauth_body(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+) -> Result<String, EmailError> {
+    let mut buf = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| EmailError::OAuth(format!("failed to read token response: {e}")))?
+    {
+        let remaining = max_bytes.saturating_sub(buf.len());
+        if remaining == 0 {
+            break;
+        }
+        let take = chunk.len().min(remaining);
+        buf.extend_from_slice(&chunk[..take]);
+    }
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
+/// Sanitizes and truncates an external OAuth2 error body so internal HTML/raw
+/// HTTP responses are never reflected verbatim to callers.
+fn sanitize_oauth_error_detail(raw_body: &str) -> String {
+    let parsed: Value = serde_json::from_str(raw_body).unwrap_or(Value::Null);
+    let candidate = parsed
+        .get("error_description")
+        .or_else(|| parsed.get("error"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let raw_detail = match candidate {
+        Some(detail) => detail,
+        None => {
+            let trimmed = raw_body.trim();
+            if trimmed.is_empty() {
+                return "empty error response".to_owned();
+            }
+            if trimmed.starts_with('<') {
+                return "unexpected non-JSON error response".to_owned();
+            }
+            trimmed
+        }
+    };
+
+    let collapsed = raw_detail
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>();
+    if collapsed.chars().count() <= MAX_OAUTH_ERROR_DETAIL_CHARS {
+        collapsed
+    } else {
+        let truncated: String = collapsed
+            .chars()
+            .take(MAX_OAUTH_ERROR_DETAIL_CHARS)
+            .collect();
+        format!("{truncated}...")
+    }
+}
 
 /// OAuth2 access token manager for SMTP `AUTH XOAUTH2`, caching tokens in `ou-cache`.
 ///
@@ -884,7 +1028,7 @@ const OAUTH_TOKEN_TIMEOUT: Duration = Duration::from_secs(30);
 /// (Node's `SMTPOAuthService.getCacheKey`).
 #[derive(Clone)]
 pub struct SmtpOAuthService {
-    client: Client,
+    ssrf_policy: SsrfPolicy,
     cache: Arc<dyn CacheBackend>,
     cache_key_secret: lc_hmac::Key,
 }
@@ -909,10 +1053,17 @@ impl SmtpOAuthService {
     /// shares the tokens it fetched.
     pub fn with_cache_key_secret(cache: Arc<dyn CacheBackend>, secret: &[u8]) -> Self {
         Self {
-            client: no_redirect_client(OAUTH_TOKEN_TIMEOUT),
+            ssrf_policy: SsrfPolicy::default(),
             cache,
             cache_key_secret: lc_hmac::Key::new(lc_hmac::HMAC_SHA256, secret),
         }
+    }
+
+    /// Overrides the SSRF policy applied to OAuth2 token endpoint URLs.
+    /// Production defaults use strict public-only [`SsrfPolicy::default`].
+    pub fn with_ssrf_policy(mut self, ssrf_policy: SsrfPolicy) -> Self {
+        self.ssrf_policy = ssrf_policy;
+        self
     }
 
     /// Signs a compact RS256 JWT assertion for OAuth2 `jwt-bearer` grant using `aws-lc-rs`.
@@ -1032,22 +1183,19 @@ impl SmtpOAuthService {
             ],
         };
 
-        let resp = self
-            .client
-            .post(&cfg.token_url)
+        let (validated_url, client) =
+            build_pinned_oauth_client(&self.ssrf_policy, &cfg.token_url, OAUTH_TOKEN_TIMEOUT)
+                .await?;
+        let resp = client
+            .post(validated_url)
             .form(&form)
             .send()
             .await
             .map_err(|e| EmailError::OAuth(e.to_string()))?;
         let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
+        let text = read_bounded_oauth_body(resp, MAX_OAUTH_RESPONSE_BYTES).await?;
         if !status.is_success() {
-            let parsed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-            let detail = parsed
-                .get("error_description")
-                .or_else(|| parsed.get("error"))
-                .and_then(Value::as_str)
-                .unwrap_or(&text);
+            let detail = sanitize_oauth_error_detail(&text);
             return Err(EmailError::OAuth(format!(
                 "token endpoint returned HTTP {}: {detail}",
                 status.as_u16(),
@@ -1097,7 +1245,7 @@ pub enum SmtpTlsMode {
 }
 
 /// SMTP authentication mechanism.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub enum SmtpAuth {
     /// No SMTP authentication.
     None,
@@ -1117,6 +1265,29 @@ pub enum SmtpAuth {
         /// Dynamic OAuth2 configuration.
         oauth_config: Option<SmtpOAuthConfig>,
     },
+}
+
+impl std::fmt::Debug for SmtpAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::None => f.write_str("None"),
+            Self::Plain { username, .. } => f
+                .debug_struct("Plain")
+                .field("username", username)
+                .field("password", &"[REDACTED]")
+                .finish(),
+            Self::XOAuth2 {
+                username,
+                access_token,
+                oauth_config,
+            } => f
+                .debug_struct("XOAuth2")
+                .field("username", username)
+                .field("access_token", &access_token.as_ref().map(|_| "[REDACTED]"))
+                .field("oauth_config", oauth_config)
+                .finish(),
+        }
+    }
 }
 
 /// Pure-Rust async RFC 5321 SMTP transport (TCP / STARTTLS / implicit TLS 465 + XOAUTH2).
@@ -2774,5 +2945,40 @@ mod tests {
         let result = smtp_exchange(&mut conn, "NOOP").await;
         let message = result.err().map(|e| e.to_string()).unwrap_or_default();
         assert!(message.starts_with("email transport error: SMTP write error:"));
+    }
+
+    #[test]
+    fn smtp_auth_and_oauth_grant_redact_secrets_in_debug() {
+        let cc = SmtpOAuthGrant::ClientCredentials {
+            client_secret: "oauth-client-secret-777".into(),
+        };
+        let cc_dbg = format!("{cc:?}");
+        assert!(cc_dbg.contains("[REDACTED]"));
+        assert!(!cc_dbg.contains("oauth-client-secret-777"));
+
+        let jwt = SmtpOAuthGrant::JwtBearer {
+            private_key_pem: "-----BEGIN PRIVATE KEY-----\nSECRET_RSA_PEM".into(),
+            subject: Some("ops@example.com".into()),
+        };
+        let jwt_dbg = format!("{jwt:?}");
+        assert!(jwt_dbg.contains("[REDACTED]"));
+        assert!(!jwt_dbg.contains("SECRET_RSA_PEM"));
+
+        let plain = SmtpAuth::Plain {
+            username: "mailer".into(),
+            password: "smtp-password-888".into(),
+        };
+        let plain_dbg = format!("{plain:?}");
+        assert!(plain_dbg.contains("[REDACTED]"));
+        assert!(!plain_dbg.contains("smtp-password-888"));
+
+        let xoauth = SmtpAuth::XOAuth2 {
+            username: "mailer".into(),
+            access_token: Some("ya29.secret-access-token".into()),
+            oauth_config: None,
+        };
+        let xoauth_dbg = format!("{xoauth:?}");
+        assert!(xoauth_dbg.contains("[REDACTED]"));
+        assert!(!xoauth_dbg.contains("ya29.secret-access-token"));
     }
 }

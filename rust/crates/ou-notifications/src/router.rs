@@ -1305,13 +1305,25 @@ async fn handle_whatsapp_webhook_event(
         .into_response()
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 struct OutgoingWebhookRequest {
     url: String,
     resolved_ips: Option<Vec<IpAddr>>,
     secret: Option<String>,
     event_type: Option<String>,
     payload: Value,
+}
+
+impl std::fmt::Debug for OutgoingWebhookRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OutgoingWebhookRequest")
+            .field("url", &self.url)
+            .field("resolved_ips", &self.resolved_ips)
+            .field("secret", &self.secret.as_ref().map(|_| "[REDACTED]"))
+            .field("event_type", &self.event_type)
+            .field("payload", &self.payload)
+            .finish()
+    }
 }
 
 async fn handle_outgoing_webhook_send(
@@ -1605,5 +1617,24 @@ async fn handle_teams_webhook(
     {
         Ok(()) => (StatusCode::OK, Json(json!({ "ok": true }))).into_response(),
         Err(e) => provider_failure(&headers, &e),
+    }
+}
+
+#[cfg(test)]
+mod debug_redaction_tests {
+    use super::*;
+
+    #[test]
+    fn outgoing_webhook_request_redacts_secret_in_debug() {
+        let req = OutgoingWebhookRequest {
+            url: "https://hooks.example/event".into(),
+            resolved_ips: None,
+            secret: Some("whsec_super_secret_signing_key".into()),
+            event_type: Some("incident.created".into()),
+            payload: json!({"id": 1}),
+        };
+        let printed = format!("{req:?}");
+        assert!(printed.contains("[REDACTED]"));
+        assert!(!printed.contains("whsec_super_secret_signing_key"));
     }
 }

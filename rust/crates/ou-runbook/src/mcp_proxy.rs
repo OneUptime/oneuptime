@@ -218,12 +218,28 @@ pub(crate) struct HttpTarget {
 }
 
 /// A stdio server the call starts.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub(crate) struct StdioSpec {
     pub command: String,
     pub args: Vec<String>,
     pub working_directory: Option<String>,
     pub env: Vec<(String, String)>,
+}
+
+impl std::fmt::Debug for StdioSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redacted_env: Vec<(&str, &str)> = self
+            .env
+            .iter()
+            .map(|(k, _)| (k.as_str(), "[REDACTED]"))
+            .collect();
+        f.debug_struct("StdioSpec")
+            .field("command", &self.command)
+            .field("args", &self.args)
+            .field("working_directory", &self.working_directory)
+            .field("env", &redacted_env)
+            .finish()
+    }
 }
 
 /// Where the call goes: one of the two, as its transport says.
@@ -309,21 +325,48 @@ impl ProxyRequest {
 }
 
 /// The sign-in a proxied call carries (`ParsedProxyCredentials`).
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub(crate) struct Credentials {
     pub headers: Vec<(String, String)>,
     pub oauth: Option<OAuthClient>,
     pub secret_values: Vec<String>,
 }
 
+impl std::fmt::Debug for Credentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redacted_headers: Vec<(&str, &str)> = self
+            .headers
+            .iter()
+            .map(|(k, _)| (k.as_str(), "[REDACTED]"))
+            .collect();
+        f.debug_struct("Credentials")
+            .field("headers", &redacted_headers)
+            .field("oauth", &self.oauth)
+            .field("secret_values", &"[REDACTED]")
+            .finish()
+    }
+}
+
 /// OAuth client credentials the Runner trades for an access token.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub(crate) struct OAuthClient {
     pub token_url: url::Url,
     pub client_id: String,
     pub client_secret: String,
     pub scope: Option<String>,
     pub audience: Option<String>,
+}
+
+impl std::fmt::Debug for OAuthClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OAuthClient")
+            .field("token_url", &self.token_url)
+            .field("client_id", &self.client_id)
+            .field("client_secret", &"[REDACTED]")
+            .field("scope", &self.scope)
+            .field("audience", &self.audience)
+            .finish()
+    }
 }
 
 /// What a proxied call is run with, from the Runner.
@@ -1169,4 +1212,36 @@ pub(crate) fn extract_credentials(credential: Option<&Value>) -> Result<Credenti
         Some(_) => return Err("MCP proxy OAuth credential must be an object.".to_string()),
     }
     Ok(credentials)
+}
+
+#[cfg(test)]
+mod debug_redaction_tests {
+    use super::*;
+
+    #[test]
+    fn mcp_proxy_credentials_and_oauth_redact_secrets_in_debug(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let oauth = OAuthClient {
+            token_url: url::Url::parse("https://auth.example/token")?,
+            client_id: "cid".into(),
+            client_secret: "mcp-proxy-oauth-secret-999".into(),
+            scope: Some("read".into()),
+            audience: None,
+        };
+        let creds = Credentials {
+            headers: vec![("Authorization".into(), "Bearer header-secret-777".into())],
+            oauth: Some(oauth),
+            secret_values: vec!["extra-secret-value-555".into()],
+        };
+        let printed = format!("{creds:?}");
+        assert!(printed.contains("[REDACTED]"));
+        for secret in [
+            "mcp-proxy-oauth-secret-999",
+            "header-secret-777",
+            "extra-secret-value-555",
+        ] {
+            assert!(!printed.contains(secret), "leaked {secret}: {printed}");
+        }
+        Ok(())
+    }
 }

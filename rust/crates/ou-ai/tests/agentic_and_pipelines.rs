@@ -310,7 +310,21 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
     let cache = Arc::new(ou_cache::LocalCacheBackend::new(100));
     let billing = Arc::new(AIBillingService::new(cache, Arc::new(AlwaysSucceedCharger)));
     let llm = Arc::new(ScriptedLlm::new(Vec::new()));
-    let state = Arc::new(AiState::with_backends(default_provider(), billing, llm));
+    let dns = Arc::new(StaticDnsLookup::new());
+    dns.insert(
+        "api.openai.com",
+        vec![std::net::IpAddr::V4(std::net::Ipv4Addr::new(
+            104, 18, 7, 192,
+        ))],
+    );
+    dns.insert(
+        "mcp.example.com",
+        vec![std::net::IpAddr::V4(std::net::Ipv4Addr::new(
+            93, 184, 216, 34,
+        ))],
+    );
+    let state =
+        Arc::new(AiState::with_backends(default_provider(), billing, llm).with_dns_lookup(dns));
     state.register_project("proj-1", 5_000);
     let mut disabled = ProjectBillingState::enabled("proj-off", 5_000);
     disabled.enable_ai = false;

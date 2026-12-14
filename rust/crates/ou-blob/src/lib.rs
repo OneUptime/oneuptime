@@ -57,7 +57,7 @@ pub struct BlobMeta {
 }
 
 /// Supported `ou-blob` backend configurations.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum BlobBackendConfig {
     /// Default local persistent filesystem directory (zero MinIO required).
     LocalFs {
@@ -93,6 +93,49 @@ pub enum BlobBackendConfig {
         /// Access key.
         access_key: Option<String>,
     },
+}
+
+impl std::fmt::Debug for BlobBackendConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::LocalFs { root_dir } => f
+                .debug_struct("LocalFs")
+                .field("root_dir", root_dir)
+                .finish(),
+            Self::Memory => f.write_str("Memory"),
+            Self::S3 {
+                bucket,
+                region,
+                endpoint,
+                access_key_id,
+                secret_access_key,
+            } => f
+                .debug_struct("S3")
+                .field("bucket", bucket)
+                .field("region", region)
+                .field("endpoint", endpoint)
+                .field(
+                    "access_key_id",
+                    &access_key_id.as_ref().map(|_| "[REDACTED]"),
+                )
+                .field(
+                    "secret_access_key",
+                    &secret_access_key.as_ref().map(|_| "[REDACTED]"),
+                )
+                .finish(),
+            Self::Gcs { bucket } => f.debug_struct("Gcs").field("bucket", bucket).finish(),
+            Self::Azure {
+                account,
+                container,
+                access_key,
+            } => f
+                .debug_struct("Azure")
+                .field("account", account)
+                .field("container", container)
+                .field("access_key", &access_key.as_ref().map(|_| "[REDACTED]"))
+                .finish(),
+        }
+    }
 }
 
 impl BlobBackendConfig {
@@ -526,5 +569,29 @@ mod tests {
         });
         assert!(io_err.to_string().contains("boom"));
         Ok(())
+    }
+
+    #[test]
+    fn blob_backend_config_redacts_secrets_in_debug() {
+        let s3 = BlobBackendConfig::S3 {
+            bucket: "b".into(),
+            region: "us-east-1".into(),
+            endpoint: None,
+            access_key_id: Some("AKIA_SECRET_ID".into()),
+            secret_access_key: Some("S3_SUPER_SECRET".into()),
+        };
+        let s3_dbg = format!("{s3:?}");
+        assert!(s3_dbg.contains("[REDACTED]"));
+        assert!(!s3_dbg.contains("AKIA_SECRET_ID"));
+        assert!(!s3_dbg.contains("S3_SUPER_SECRET"));
+
+        let az = BlobBackendConfig::Azure {
+            account: "acct".into(),
+            container: "c".into(),
+            access_key: Some("AZURE_SUPER_SECRET".into()),
+        };
+        let az_dbg = format!("{az:?}");
+        assert!(az_dbg.contains("[REDACTED]"));
+        assert!(!az_dbg.contains("AZURE_SUPER_SECRET"));
     }
 }

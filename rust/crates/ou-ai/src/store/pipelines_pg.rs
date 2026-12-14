@@ -23,9 +23,9 @@ use crate::pipelines::{
     InvestigationRecord, InvestigationTldr, SecurityCaseAiRecord,
 };
 use crate::store::pipelines::{
-    truncate_chars, AiInsightAction, AiInsightRecord, AiPipelineStore, AiRunEventRecord,
-    AiRunRecord, AiRunUpdate, AppendRunEventInput, ApprovalDecisionInput, ApprovalDecisionRecord,
-    AutoRemediationDecisionRecord, AutoRemediationSuggestionRecord,
+    truncate_chars, AiAgentRecord, AiInsightAction, AiInsightRecord, AiPipelineStore,
+    AiRunEventRecord, AiRunRecord, AiRunUpdate, AppendRunEventInput, ApprovalDecisionInput,
+    ApprovalDecisionRecord, AutoRemediationDecisionRecord, AutoRemediationSuggestionRecord,
     AutoRemediationSuggestionUpdate, BeginInvestigationInput, CompleteInvestigationInput,
     ConversationMessageRecord, ConversationRecord, CreateConversationMessageInput,
     OpenPullRequestInput, PullRequestRecord, SecurityCaseAiActionRecord,
@@ -2560,6 +2560,35 @@ impl AiPipelineStore for PgAiPipelinesStore {
         .await
         .map_err(failed("AIAgentTaskPullRequest"))?;
         Ok(usize::try_from(count).unwrap_or(0))
+    }
+
+    async fn get_ai_agent(&self, ai_agent_id: &str) -> Result<Option<AiAgentRecord>, DbError> {
+        let Ok(id) = Uuid::parse_str(ai_agent_id.trim()) else {
+            return Ok(None);
+        };
+        let row = sqlx::query(
+            r#"SELECT "_id", "projectId", "isGlobalAIAgent", "key"
+               FROM "AIAgent"
+               WHERE "_id" = $1
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed("AIAgent"))?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let id: Uuid = row.try_get("_id").map_err(failed("AIAgent"))?;
+        let project_id: Option<Uuid> = row.try_get("projectId").map_err(failed("AIAgent"))?;
+        let is_global_ai_agent: bool = row.try_get("isGlobalAIAgent").map_err(failed("AIAgent"))?;
+        let key: String = row.try_get("key").map_err(failed("AIAgent"))?;
+        Ok(Some(AiAgentRecord {
+            id: id.to_string(),
+            project_id: project_id.map(|u| u.to_string()),
+            is_global_ai_agent,
+            key,
+        }))
     }
 
     async fn heartbeat_ai_agent(

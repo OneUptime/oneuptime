@@ -15,6 +15,7 @@ use base64::Engine as _;
 use email_support::{closed_port, der_tlv, pem, serve, TestResult};
 use http::StatusCode;
 use ou_cache::{CacheBackend, CacheError, LocalCacheBackend};
+use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_notifications::email::{EmailError, SmtpOAuthConfig, SmtpOAuthGrant, SmtpOAuthService};
 use parking_lot::Mutex;
 use sha2::{Digest, Sha256};
@@ -135,11 +136,22 @@ fn pkcs1_of(pkcs8: &[u8]) -> Option<Vec<u8>> {
     Some(pkcs1.to_vec())
 }
 
+fn loopback_ssrf_policy() -> SsrfPolicy {
+    SsrfPolicy {
+        allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
+        ..SsrfPolicy::default()
+    }
+}
+
+fn local_oauth_service(cache: Arc<dyn CacheBackend>) -> SmtpOAuthService {
+    SmtpOAuthService::new(cache).with_ssrf_policy(loopback_ssrf_policy())
+}
+
 #[tokio::test]
 async fn a_token_is_requested_with_nodes_form_and_cached_under_a_secret_free_key() -> TestResult {
     let (url, requests) = token_endpoint(200, token_per_request).await?;
     let cache = Arc::new(RecordingCache::default());
-    let service = SmtpOAuthService::new(cache.clone());
+    let service = local_oauth_service(cache.clone());
     let config = client_credentials(&url, "cc-secret-value");
 
     let first = service.get_access_token(&config).await?;
@@ -169,7 +181,7 @@ async fn another_client_secret_gets_a_token_of_its_own() -> TestResult {
     // Another tenant can enter the same token URL, client ID and scope; without
     // the secret in the cache key it was handed the first tenant's token.
     let (url, requests) = token_endpoint(200, token_per_request).await?;
-    let service = SmtpOAuthService::new(Arc::new(LocalCacheBackend::new(100)));
+    let service = local_oauth_service(Arc::new(LocalCacheBackend::new(100)));
     let owner = service
         .get_access_token(&client_credentials(&url, "owner-secret"))
         .await?;
@@ -185,7 +197,7 @@ async fn another_client_secret_gets_a_token_of_its_own() -> TestResult {
 async fn another_subject_gets_a_token_of_its_own() -> TestResult {
     let (url, requests) = token_endpoint(200, token_per_request).await?;
     let key = pem("PRIVATE KEY", &rsa_pkcs8()?);
-    let service = SmtpOAuthService::new(Arc::new(LocalCacheBackend::new(100)));
+    let service = local_oauth_service(Arc::new(LocalCacheBackend::new(100)));
     let ops = service
         .get_access_token(&jwt_bearer(&url, &key, Some("ops@example.com")))
         .await?;
@@ -202,15 +214,17 @@ async fn services_sharing_a_cache_key_secret_share_their_tokens() -> TestResult 
     let (url, requests) = token_endpoint(200, token_per_request).await?;
     let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(100));
     let config = client_credentials(&url, "shared-secret");
-    let first = SmtpOAuthService::with_cache_key_secret(Arc::clone(&cache), b"instance secret");
-    let second = SmtpOAuthService::with_cache_key_secret(Arc::clone(&cache), b"instance secret");
+    let first = SmtpOAuthService::with_cache_key_secret(Arc::clone(&cache), b"instance secret")
+        .with_ssrf_policy(loopback_ssrf_policy());
+    let second = SmtpOAuthService::with_cache_key_secret(Arc::clone(&cache), b"instance secret")
+        .with_ssrf_policy(loopback_ssrf_policy());
     assert_eq!(
         first.get_access_token(&config).await?,
         second.get_access_token(&config).await?
     );
     assert_eq!(requests.lock().len(), 1);
     // Services keyed by secrets of their own do not read each other's tokens.
-    let third = SmtpOAuthService::new(Arc::clone(&cache));
+    let third = local_oauth_service(Arc::clone(&cache));
     third.get_access_token(&config).await?;
     assert_eq!(requests.lock().len(), 2);
     Ok(())
@@ -225,7 +239,7 @@ async fn a_token_is_cached_at_least_a_minute_and_an_hour_by_default() -> TestRes
         r#"{"access_token":"plain"}"#.to_owned()
     }
     let cache = Arc::new(RecordingCache::default());
-    let service = SmtpOAuthService::new(cache.clone());
+    let service = local_oauth_service(cache.clone());
     let (short_url, _) = token_endpoint(200, short_lived).await?;
     let (plain_url, _) = token_endpoint(200, no_expiry).await?;
     service
@@ -244,7 +258,7 @@ async fn token_error(
     answer: fn(&str) -> String,
 ) -> Result<String, Box<dyn std::error::Error>> {
     let (url, _) = token_endpoint(status, answer).await?;
-    let service = SmtpOAuthService::new(Arc::new(LocalCacheBackend::new(10)));
+    let service = local_oauth_service(Arc::new(LocalCacheBackend::new(10)));
     match service
         .get_access_token(&client_credentials(&url, "secret"))
         .await
@@ -302,7 +316,7 @@ async fn a_token_answer_without_a_token_is_an_error() -> TestResult {
 #[tokio::test]
 async fn an_unreachable_token_endpoint_is_an_error() -> TestResult {
     let url = format!("http://127.0.0.1:{}/token", closed_port().await?);
-    let service = SmtpOAuthService::new(Arc::new(LocalCacheBackend::new(10)));
+    let service = local_oauth_service(Arc::new(LocalCacheBackend::new(10)));
     let result = service
         .get_access_token(&client_credentials(&url, "secret"))
         .await;
@@ -314,7 +328,7 @@ async fn an_unreachable_token_endpoint_is_an_error() -> TestResult {
 async fn jwt_bearer_without_a_subject_is_refused_before_any_request() -> TestResult {
     let (url, requests) = token_endpoint(200, token_per_request).await?;
     let key = pem("PRIVATE KEY", &rsa_pkcs8()?);
-    let service = SmtpOAuthService::new(Arc::new(LocalCacheBackend::new(10)));
+    let service = local_oauth_service(Arc::new(LocalCacheBackend::new(10)));
     for subject in [None, Some("   ")] {
         let result = service
             .get_access_token(&jwt_bearer(&url, &key, subject))
@@ -332,7 +346,7 @@ async fn jwt_bearer_without_a_subject_is_refused_before_any_request() -> TestRes
 async fn jwt_bearer_posts_a_signed_assertion() -> TestResult {
     let (url, requests) = token_endpoint(200, token_per_request).await?;
     let key = pem("PRIVATE KEY", &rsa_pkcs8()?);
-    let service = SmtpOAuthService::new(Arc::new(LocalCacheBackend::new(10)));
+    let service = local_oauth_service(Arc::new(LocalCacheBackend::new(10)));
     service
         .get_access_token(&jwt_bearer(&url, &key, Some("ops@example.com")))
         .await?;
@@ -445,4 +459,70 @@ fn a_private_key_that_is_not_one_is_refused() {
 fn the_service_shows_no_credentials_when_printed() {
     let service = SmtpOAuthService::new(Arc::new(LocalCacheBackend::new(1)));
     assert_eq!(format!("{service:?}"), "SmtpOAuthService { .. }");
+}
+
+/// Regression test for CRITICAL #6B: default `SmtpOAuthService` MUST block
+/// loopback, RFC 1918 private, and cloud metadata token URLs via SSRF policy
+/// before any network connection is attempted.
+#[tokio::test]
+async fn default_oauth_service_blocks_ssrf_token_urls() -> TestResult {
+    let (local_url, requests) = token_endpoint(200, token_per_request).await?;
+    let service = SmtpOAuthService::new(Arc::new(LocalCacheBackend::new(10)));
+
+    for blocked_url in [
+        local_url.as_str(),
+        "http://localhost:8080/token",
+        "http://127.0.0.1:9999/token",
+        "http://[::1]:8080/token",
+        "http://10.0.0.5/token",
+        "http://172.16.0.1/token",
+        "http://192.168.1.10/token",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://metadata.google.internal/computeMetadata/v1/",
+        "file:///etc/passwd",
+    ] {
+        let res = service
+            .get_access_token(&client_credentials(blocked_url, "secret"))
+            .await;
+        assert!(
+            matches!(&res, Err(EmailError::OAuth(m)) if m.contains("SSRF")),
+            "expected SSRF block for {blocked_url}, got {res:?}"
+        );
+    }
+    assert!(
+        requests.lock().is_empty(),
+        "local token server must never receive a request when SSRF-blocked"
+    );
+    Ok(())
+}
+
+/// Regression test for CRITICAL #6B: external HTML error bodies and oversized
+/// error strings must be sanitized/truncated rather than reflected verbatim.
+#[tokio::test]
+async fn oauth_error_details_are_sanitized_and_truncated() -> TestResult {
+    fn html_error(_: &str) -> String {
+        "<html><body><h1>Internal Admin Panel</h1><p>SECRET_INTERNAL_TOKEN=xyz987</p></body></html>"
+            .to_owned()
+    }
+    fn huge_error(_: &str) -> String {
+        format!(r#"{{"error_description":"{}"}}"#, "A".repeat(500))
+    }
+
+    let html_msg = token_error(500, html_error).await?;
+    assert!(
+        !html_msg.contains("SECRET_INTERNAL_TOKEN"),
+        "HTML error body leaked verbatim: {html_msg}"
+    );
+    assert!(
+        html_msg.contains("unexpected non-JSON error response"),
+        "unexpected message: {html_msg}"
+    );
+
+    let huge_msg = token_error(400, huge_error).await?;
+    assert!(
+        huge_msg.ends_with("...") && huge_msg.len() < 260,
+        "oversized error description was not truncated: len={} msg={huge_msg}",
+        huge_msg.len()
+    );
+    Ok(())
 }

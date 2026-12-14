@@ -24,6 +24,11 @@ async fn each_error_answers_with_its_exception_status_and_message() -> TestResul
             400,
         ),
         (
+            AiError::Unauthorized("sign in".into()),
+            ExceptionCode::NotAuthenticatedException,
+            401,
+        ),
+        (
             AiError::PaymentRequired("pay".into()),
             ExceptionCode::PaymentRequiredException,
             402,

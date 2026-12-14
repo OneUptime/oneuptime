@@ -1719,3 +1719,57 @@ async fn audit_log_entries_are_served_to_server_admins_only_yet(
     }
     Ok(())
 }
+
+/// Regression test for CRITICAL #5: `POST /cloud-cost/breakdown` with `by = "tag"`
+/// must bind `tagKey` as a parameterized ClickHouse value instead of interpolating
+/// raw SQL, neutralizing backslash and quote-escape SQL injection payloads.
+#[tokio::test]
+async fn cloud_cost_breakdown_tag_key_is_parameterized() -> Result<(), Box<dyn std::error::Error>> {
+    let mock = MockClickHouse::start(|_| {
+        (
+            200,
+            ndjson(&[json!({"groupKey": "prod", "billedCost": 10.0, "effectiveCost": 9.0})]),
+        )
+    })
+    .await?;
+    let router = mock.router()?;
+    let hdrs = owner_headers();
+
+    for payload in ["env", r"foo\", "foo' OR 1=1--", r"a\' UNION SELECT 1--"] {
+        mock.requests.lock().clear();
+        let (st, resp) = send_json(
+            &router,
+            Method::POST,
+            "/cloud-cost/breakdown",
+            &hdrs,
+            Some(json!({
+                "by": "tag",
+                "tagKey": payload,
+                "period": "last-30-days"
+            })),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK, "payload {payload:?} failed: {resp}");
+        let raw_req = mock.last_request().ok_or("expected ClickHouse request")?;
+        let (_, sql_body) = raw_req
+            .split_once("\r\n\r\n")
+            .ok_or("expected HTTP body containing SQL")?;
+
+        // SQL must NEVER interpolate a single-quoted tag literal or raw payload tokens.
+        assert!(
+            !sql_body.contains("tags['"),
+            "tagKey was interpolated as SQL literal for {payload:?}: {sql_body}"
+        );
+        assert!(
+            !sql_body.contains("OR 1=1") && !sql_body.contains("UNION SELECT"),
+            "hostile SQL payload leaked into statement body for {payload:?}: {sql_body}"
+        );
+        assert!(
+            sql_body.contains("SELECT tags[{p0:String}] AS groupKey")
+                || sql_body.contains("SELECT tags[unhex({p0:String})] AS groupKey"),
+            "expected bound parameter in tags[...] expression for {payload:?}, got: {sql_body}"
+        );
+    }
+
+    Ok(())
+}

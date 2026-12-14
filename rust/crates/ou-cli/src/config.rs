@@ -9,7 +9,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 /// Saved CLI connection context.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CliContext {
     /// Context name (e.g. `"default"`, `"prod"`).
@@ -18,6 +18,16 @@ pub struct CliContext {
     pub api_url: String,
     /// Project or master API key.
     pub api_key: String,
+}
+
+impl std::fmt::Debug for CliContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CliContext")
+            .field("name", &self.name)
+            .field("api_url", &self.api_url)
+            .field("api_key", &"[REDACTED]")
+            .finish()
+    }
 }
 
 /// On-disk JSON structure stored in `~/.oneuptime/config.json`.
@@ -33,7 +43,7 @@ pub struct CliConfig {
 }
 
 /// CLI flag overrides passed by the user for credential resolution.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct CredentialFlags {
     /// `--api-key <key>`
     pub api_key: Option<String>,
@@ -43,8 +53,18 @@ pub struct CredentialFlags {
     pub context: Option<String>,
 }
 
+impl std::fmt::Debug for CredentialFlags {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CredentialFlags")
+            .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
+            .field("url", &self.url)
+            .field("context", &self.context)
+            .finish()
+    }
+}
+
 /// Resolved API key + instance URL + optional context name.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ResolvedCredentials {
     /// Resolved OneUptime instance URL (trailing slash stripped).
     pub api_url: String,
@@ -52,6 +72,16 @@ pub struct ResolvedCredentials {
     pub api_key: String,
     /// Matched saved context name if credentials came directly from a saved context.
     pub context_name: Option<String>,
+}
+
+impl std::fmt::Debug for ResolvedCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ResolvedCredentials")
+            .field("api_url", &self.api_url)
+            .field("api_key", &"[REDACTED]")
+            .field("context_name", &self.context_name)
+            .finish()
+    }
 }
 
 /// Manages reading and writing `~/.oneuptime/config.json`.
@@ -916,5 +946,35 @@ mod tests {
             format!("{}…", "😀".repeat(40))
         );
         assert!(!is_valid_hostname(&"c".repeat(513)));
+    }
+
+    #[test]
+    fn cli_config_structs_redact_api_keys_in_debug() {
+        let ctx = CliContext {
+            name: "prod".to_string(),
+            api_url: "https://oneuptime.example.com".to_string(),
+            api_key: "ctx-secret-key-999".to_string(),
+        };
+        let ctx_dbg = format!("{ctx:?}");
+        assert!(ctx_dbg.contains("[REDACTED]"));
+        assert!(!ctx_dbg.contains("ctx-secret-key-999"));
+
+        let flags = CredentialFlags {
+            api_key: Some("flag-secret-key-888".to_string()),
+            url: Some("https://oneuptime.example.com".to_string()),
+            context: None,
+        };
+        let flags_dbg = format!("{flags:?}");
+        assert!(flags_dbg.contains("[REDACTED]"));
+        assert!(!flags_dbg.contains("flag-secret-key-888"));
+
+        let resolved = ResolvedCredentials {
+            api_url: "https://oneuptime.example.com".to_string(),
+            api_key: "resolved-secret-key-777".to_string(),
+            context_name: Some("prod".to_string()),
+        };
+        let resolved_dbg = format!("{resolved:?}");
+        assert!(resolved_dbg.contains("[REDACTED]"));
+        assert!(!resolved_dbg.contains("resolved-secret-key-777"));
     }
 }

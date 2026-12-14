@@ -247,7 +247,7 @@ pub struct LLMReplyReasoning {
 }
 
 /// Stored LLM provider configuration.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LLMProviderConfig {
     /// Provider wire type.
@@ -270,6 +270,23 @@ pub struct LLMProviderConfig {
     /// Optional Azure API version override.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub azure_api_version: Option<String>,
+}
+
+impl std::fmt::Debug for LLMProviderConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LLMProviderConfig")
+            .field("llm_type", &self.llm_type)
+            .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
+            .field("base_url", &self.base_url)
+            .field("model_name", &self.model_name)
+            .field("is_global_provider", &self.is_global_provider)
+            .field(
+                "request_timeout_in_seconds",
+                &self.request_timeout_in_seconds,
+            )
+            .field("azure_api_version", &self.azure_api_version)
+            .finish()
+    }
 }
 
 impl LLMProviderConfig {
@@ -2195,6 +2212,12 @@ impl LLMClient {
         // send_pinned_request checks the URL and these addresses against the
         // policy before it connects, and refuses them as HttpClientError::Ssrf.
         let policy = build_llm_ssrf_policy(cfg.is_global_provider, self.extra_allowlist.clone());
+        let host_allowlisted = policy.allowlist.iter().any(|e| e.matches_host(&host));
+        if ou_http_kit::is_forbidden_hostname(&host) && !host_allowlisted {
+            return Err(LlmError::SsrfBlocked(scrub_internal_addresses(&format!(
+                "forbidden host '{host}'"
+            ))));
+        }
         let resolved_ips = self.dns.resolve(&host, port).await?;
 
         let timeout = cfg.effective_timeout(request.request_timeout_in_ms);
@@ -3719,4 +3742,25 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
 pub(crate) fn js_substring(text: &str, length: usize) -> String {
     let units: Vec<u16> = text.encode_utf16().take(length).collect();
     String::from_utf16_lossy(&units)
+}
+
+#[cfg(test)]
+mod debug_redaction_tests {
+    use super::*;
+
+    #[test]
+    fn llm_provider_config_redacts_api_key_in_debug() {
+        let cfg = LLMProviderConfig {
+            llm_type: LlmType::OpenAI,
+            api_key: Some("sk-live-secret-999".to_string()),
+            base_url: Some("https://api.openai.com/v1".to_string()),
+            model_name: Some("gpt-5.1".to_string()),
+            is_global_provider: false,
+            request_timeout_in_seconds: None,
+            azure_api_version: None,
+        };
+        let printed = format!("{cfg:?}");
+        assert!(printed.contains("[REDACTED]"));
+        assert!(!printed.contains("sk-live-secret-999"));
+    }
 }

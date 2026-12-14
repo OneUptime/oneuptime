@@ -7,35 +7,51 @@ use crate::agentic::{
     build_observability_toolbox_definitions, AgenticStepRunRequest, AgenticStepRunner,
     InMemoryObservabilityExecutor, LlmCompletionBackend,
 };
+use crate::api::{
+    AI_RECHARGE_PERMISSIONS, AUTHENTICATION_REQUIRED_MESSAGE, NOT_AUTHORIZED_FOR_PROJECT_MESSAGE,
+};
+use crate::billing::AiBilling;
 use crate::governance::{
     frame_memory_reference, get_daily_usage_lanes, untrusted_line, AIBillingService,
-    AIRunPrivacyFilter, AiDailyUsageCounter, AlwaysSucceedCharger, LlmLogEntry, LlmLogStatus,
-    LlmLogStore, ProjectBillingState, ReadAudience, AI_ALERT_INVESTIGATION_FEATURE,
-    AI_CODE_FIX_FEATURE, AI_DETECTION_RULE_DRAFT_FEATURE, AI_INCIDENT_CALL_SUMMARY_FEATURE,
+    AIRunPrivacyFilter, AiDailyUsageCounter, AlwaysSucceedCharger, AutoRechargeCharger,
+    LlmLogEntry, LlmLogStatus, LlmLogStore, ProjectBillingState, ReadAudience,
+    AI_ALERT_INVESTIGATION_FEATURE, AI_BALANCE_INSUFFICIENT_MESSAGE, AI_CODE_FIX_FEATURE,
+    AI_DETECTION_RULE_DRAFT_FEATURE, AI_DISABLED_MESSAGE, AI_INCIDENT_CALL_SUMMARY_FEATURE,
     AI_INCIDENT_INVESTIGATION_FEATURE, AI_INSIGHT_TRIAGE_FEATURE, AI_REMEDIATION_EXECUTION_FEATURE,
     AI_SECURITY_CASE_TRIAGE_FEATURE,
 };
 use crate::llm::{
-    build_llm_ssrf_policy, LLMClient, LLMCompletionRequest, LLMMessage, LLMProviderConfig, LlmType,
+    build_llm_ssrf_policy, scrub_internal_addresses, DnsLookup, LLMClient, LLMCompletionRequest,
+    LLMMessage, LLMProviderConfig, LlmType, SystemDnsLookup,
 };
 use crate::redaction::{RedactionOptions, ToolResultSerializer};
 use crate::store::{
-    split_repository, AiInsightAction, AiPipelineStore, AiRunRecord, ApprovalDecisionInput,
-    AutoRemediationSuggestionRecord, BeginInvestigationInput, CompleteInvestigationInput,
-    CreateConversationMessageInput, InMemoryAiPipelinesStore, OpenPullRequestInput,
-    PullRequestRecord, UpsertConversationInput, UpsertExternalMcpServerInput,
+    split_repository, AiAgentRecord, AiInsightAction, AiPipelineStore, AiRunRecord,
+    ApprovalDecisionInput, AutoRemediationSuggestionRecord, BeginInvestigationInput,
+    CompleteInvestigationInput, CreateConversationMessageInput, InMemoryAiPipelinesStore,
+    OpenPullRequestInput, ProjectAiStore, PullRequestRecord, UpsertConversationInput,
+    UpsertExternalMcpServerInput,
 };
 use crate::AiError;
+use async_trait::async_trait;
+use axum::body::Bytes;
 use axum::extract::{Path, State};
+use axum::http::{HeaderMap, HeaderName};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
+use ou_base_api::{resolve_caller, AuthRequestInput, AuthResolver};
 use ou_cache::{DistributedLock, LocalCacheBackend};
+use ou_db_pg::{InteractionProps, UserType};
+use ou_http_kit::{is_forbidden_hostname, PinnedDnsResolver};
+use ou_telemetry::exception::sha256_hex;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
+use std::net::IpAddr;
 use std::sync::Arc;
+use url::Url;
 use uuid::Uuid;
 
 // ============================================================================
@@ -524,7 +540,40 @@ pub struct CodeFixTaskRecord {
     pub pull_request_url: Option<String>,
 }
 
+/// Production [`AutoRechargeCharger`] backed by [`AiBilling`] (real payment
+/// provider via `EnterpriseModule::billing_provider` when billing is enabled,
+/// failing closed if no payment provider is configured).
+#[derive(Debug, Clone)]
+pub struct LiveAiBillingCharger {
+    billing: AiBilling,
+}
+
+impl LiveAiBillingCharger {
+    /// Creates a production charger delegating to `billing`.
+    pub fn new(billing: AiBilling) -> Self {
+        Self { billing }
+    }
+}
+
+#[async_trait]
+impl AutoRechargeCharger for LiveAiBillingCharger {
+    async fn charge(&self, project_id: &str, amount_cents: i64) -> Result<(), String> {
+        if !self.billing.is_billing_enabled() {
+            return Ok(());
+        }
+        let project_uuid = Uuid::parse_str(project_id.trim())
+            .map_err(|e| format!("invalid projectId for AI credit charge: {e}"))?;
+        let amount_in_usd = (amount_cents as f64) / 100.0;
+        self.billing
+            .recharge_balance(project_uuid, amount_in_usd)
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+}
+
 /// Shared application state for `ou-ai` HTTP pipelines.
+#[derive(Clone)]
 pub struct AiState {
     /// Project kill switch & billing manager.
     pub billing: Arc<AIBillingService>,
@@ -544,6 +593,17 @@ pub struct AiState {
     pub default_provider: LLMProviderConfig,
     /// Pluggable persistence backend for AI pipelines (in-memory for tests, PostgreSQL for production).
     pub pipeline_store: Arc<dyn AiPipelineStore>,
+    /// Caller authentication & RBAC resolver (required in production via `build_app_pipelines_router`).
+    pub auth_resolver: Option<Arc<dyn AuthResolver>>,
+    /// When `true`, every user route requires an authenticated caller from `auth_resolver`
+    /// and every `/api/ai-agent*` route requires valid constant-time AI agent credentials.
+    require_auth: bool,
+    /// DNS resolver used for real SSRF validation of external MCP server and LLM provider URLs.
+    dns_lookup: Arc<dyn DnsLookup>,
+    /// Optional PostgreSQL-backed live AI billing service wired in production.
+    live_billing: Option<AiBilling>,
+    /// Optional PostgreSQL-backed project AI configuration store wired in production.
+    project_store: Option<Arc<dyn ProjectAiStore>>,
 }
 
 impl std::fmt::Debug for AiState {
@@ -552,6 +612,8 @@ impl std::fmt::Debug for AiState {
             .field("billing", &self.billing)
             .field("default_provider", &self.default_provider)
             .field("pipeline_store", &self.pipeline_store)
+            .field("has_auth_resolver", &self.auth_resolver.is_some())
+            .field("require_auth", &self.require_auth)
             .finish()
     }
 }
@@ -600,6 +662,11 @@ impl AiState {
             pr_cap: Arc::new(OpenPullRequestCap::new(5)),
             default_provider,
             pipeline_store,
+            auth_resolver: None,
+            require_auth: false,
+            dns_lookup: Arc::new(SystemDnsLookup),
+            live_billing: None,
+            project_store: None,
         }
     }
 
@@ -607,6 +674,36 @@ impl AiState {
     pub fn with_store(mut self, pipeline_store: Arc<dyn AiPipelineStore>) -> Self {
         self.pipeline_store = pipeline_store;
         self
+    }
+
+    /// Attaches an [`AuthResolver`] and enables strict authentication, tenant isolation,
+    /// RBAC, and constant-time AI agent key enforcement across all pipeline routes.
+    pub fn with_auth_resolver(mut self, resolver: Arc<dyn AuthResolver>) -> Self {
+        self.auth_resolver = Some(resolver);
+        self.require_auth = true;
+        self
+    }
+
+    /// Overrides the DNS resolver used for SSRF validation (production defaults to [`SystemDnsLookup`]).
+    pub fn with_dns_lookup(mut self, dns_lookup: Arc<dyn DnsLookup>) -> Self {
+        self.dns_lookup = dns_lookup;
+        self
+    }
+
+    /// Wires live PostgreSQL-backed [`AiBilling`] and [`ProjectAiStore`] for production AI
+    /// gating and billing enforcement.
+    pub fn with_live_billing(
+        mut self,
+        live_billing: AiBilling,
+        project_store: Arc<dyn ProjectAiStore>,
+    ) -> Self {
+        self.live_billing = Some(live_billing);
+        self.project_store = Some(project_store);
+        self
+    }
+
+    fn auth_required(&self) -> bool {
+        self.require_auth || self.auth_resolver.is_some()
     }
 
     /// Registers an enabled project with balance so pipeline routes can run for it.
@@ -624,7 +721,31 @@ impl AiState {
         alert_id: Option<&str>,
     ) -> Result<(), AiError> {
         let now = Utc::now();
-        self.billing.ensure_can_run(project_id, 0, now).await?;
+        if let (Some(live_billing), Some(project_store)) = (&self.live_billing, &self.project_store)
+        {
+            let project_uuid = Uuid::parse_str(project_id.trim())
+                .map_err(|_| AiError::BadData("Invalid projectId".to_string()))?;
+            let row = project_store
+                .project_ai_row(project_uuid)
+                .await?
+                .ok_or_else(|| AiError::NotFound(format!("project '{project_id}' not found")))?;
+            if !row.enable_ai {
+                return Err(AiError::BadData(AI_DISABLED_MESSAGE.to_string()));
+            }
+            if live_billing.is_billing_enabled() {
+                let balance = live_billing
+                    .recharge_if_balance_is_low(project_uuid, None)
+                    .await
+                    .unwrap_or(row.ai_current_balance_in_usd_cents);
+                if balance <= 0 {
+                    return Err(AiError::PaymentRequired(
+                        AI_BALANCE_INSUFFICIENT_MESSAGE.to_string(),
+                    ));
+                }
+            }
+        } else {
+            self.billing.ensure_can_run(project_id, 0, now).await?;
+        }
         let lanes = get_daily_usage_lanes(feature, incident_id, alert_id);
         self.daily_usage.check_budget(project_id, &lanes, now)?;
         Ok(())
@@ -730,6 +851,448 @@ fn opt_str<'a>(body: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
+}
+
+// ============================================================================
+// 2b. Authentication, Tenant Isolation, RBAC, AI Agent Auth & SSRF Guards
+// ============================================================================
+
+/// Spoofable internal identity/permission headers stripped before invoking `AuthResolver`.
+const SPOOFABLE_HEADERS: &[&str] = &[
+    "x-user-id",
+    "x-permissions",
+    "x-ou-user-id",
+    "x-ou-permissions",
+    "x-ou-is-master-admin",
+    "x-ou-is-root",
+    "x-is-master-admin",
+    "x-is-root",
+];
+
+/// Permissions permitting read access to project AI pipeline resources.
+const AI_PIPELINE_READ_PERMISSIONS: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "ProjectMember",
+    "Viewer",
+    "ReadProject",
+    "ReadIncident",
+    "ReadAlert",
+    "ReadLlmLog",
+    "ReadProjectLlm",
+    "ReadTelemetryException",
+    "ReadSecurityCase",
+    "ReadRunbook",
+    "SettingsAdmin",
+    "SettingsMember",
+    "SettingsViewer",
+];
+
+/// Permissions permitting mutating/executing AI pipeline operations in a project.
+const AI_PIPELINE_WRITE_PERMISSIONS: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "ProjectMember",
+    "EditProject",
+    "CreateIncident",
+    "EditIncident",
+    "CreateAlert",
+    "EditAlert",
+    "RunbookAdmin",
+    "EditRunbook",
+    "EditTelemetryException",
+    "EditSecurityCase",
+    "SettingsAdmin",
+    "SettingsMember",
+    "CreateProjectLlm",
+    "EditProjectLlm",
+    "CreateAiConversation",
+    "EditAiConversation",
+];
+
+/// Permissions permitting administrative AI configuration (LLM providers, External MCP servers).
+const AI_PIPELINE_ADMIN_PERMISSIONS: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "SettingsAdmin",
+    "CreateProjectLlm",
+    "EditProjectLlm",
+    "ManageProjectBilling",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PipelineAccess {
+    Read,
+    Write,
+    Admin,
+    Billing,
+    MasterAdmin,
+}
+
+fn holds_any_permission(props: &InteractionProps, project_id: &str, permissions: &[&str]) -> bool {
+    let Some(access) = props
+        .tenant_access(project_id)
+        .filter(|a| !a.is_sso_sign_in_awaited)
+    else {
+        return false;
+    };
+    let rows = access.permissions.as_slice();
+    let names = |row: &&ou_db_pg::UserPermission| permissions.contains(&row.permission.as_str());
+    let is_blocked = rows
+        .iter()
+        .filter(names)
+        .any(|row| row.is_block_row() && !row.has_labels());
+    let is_allowed = rows.iter().filter(names).any(|row| row.is_allow_row());
+    is_allowed && !is_blocked
+}
+
+/// Resolves and authenticates the user/API-key caller via `state.auth_resolver`,
+/// stripping spoofable identity/permission headers. Fails closed (`401`) whenever
+/// auth is required and credentials or `auth_resolver` are absent.
+async fn authenticate_user(
+    state: &AiState,
+    headers: &HeaderMap,
+    body: Option<&Map<String, Value>>,
+) -> Result<Option<InteractionProps>, AiError> {
+    if !state.auth_required() {
+        return Ok(None);
+    }
+    let Some(ref resolver) = state.auth_resolver else {
+        return Err(AiError::Unauthorized(
+            AUTHENTICATION_REQUIRED_MESSAGE.to_string(),
+        ));
+    };
+    let mut sanitized = headers.clone();
+    for name in SPOOFABLE_HEADERS {
+        sanitized.remove(*name);
+    }
+    if !sanitized.contains_key("projectid") && !sanitized.contains_key("tenantid") {
+        if let Some(pid) = headers.get("x-project-id").cloned() {
+            sanitized.insert(HeaderName::from_static("projectid"), pid);
+        }
+    }
+    let input = AuthRequestInput {
+        path_params: HashMap::new(),
+        query_params: HashMap::new(),
+        headers: sanitized,
+        body: body.cloned(),
+    };
+    let props = resolve_caller(resolver.as_ref(), &input)
+        .await
+        .map_err(|refusal| AiError::from(refusal.error))?;
+    if props.is_anonymous() {
+        return Err(AiError::Unauthorized(
+            AUTHENTICATION_REQUIRED_MESSAGE.to_string(),
+        ));
+    }
+    Ok(Some(props))
+}
+
+fn authorize_project(
+    props: &InteractionProps,
+    target_project_id: &str,
+    access: PipelineAccess,
+) -> Result<(), AiError> {
+    if props.is_root || props.is_master_admin {
+        if access != PipelineAccess::Read && props.is_read_only_credential {
+            return Err(AiError::Forbidden(
+                "Read-only credentials cannot perform write operations.".to_string(),
+            ));
+        }
+        return Ok(());
+    }
+    if access == PipelineAccess::MasterAdmin {
+        return Err(AiError::Forbidden(
+            "Only master administrators can perform this action.".to_string(),
+        ));
+    }
+    // Project-scoped API keys are pinned to their owning project.
+    if props.user_type == UserType::Api {
+        if let Some(key_tenant) = props.normalized_tenant_id() {
+            if !key_tenant.eq_ignore_ascii_case(target_project_id) {
+                return Err(AiError::Forbidden(
+                    NOT_AUTHORIZED_FOR_PROJECT_MESSAGE.to_string(),
+                ));
+            }
+        }
+    }
+    let Some(tenant_access) = props
+        .tenant_access(target_project_id)
+        .filter(|a| !a.is_sso_sign_in_awaited)
+    else {
+        return Err(AiError::Forbidden(
+            NOT_AUTHORIZED_FOR_PROJECT_MESSAGE.to_string(),
+        ));
+    };
+    if access != PipelineAccess::Read && props.is_read_only_credential {
+        return Err(AiError::Forbidden(
+            "Read-only credentials cannot perform write operations.".to_string(),
+        ));
+    }
+    let required: &[&str] = match access {
+        PipelineAccess::Read => AI_PIPELINE_READ_PERMISSIONS,
+        PipelineAccess::Write => AI_PIPELINE_WRITE_PERMISSIONS,
+        PipelineAccess::Admin => AI_PIPELINE_ADMIN_PERMISSIONS,
+        PipelineAccess::Billing => &AI_RECHARGE_PERMISSIONS,
+        PipelineAccess::MasterAdmin => &[],
+    };
+    let _ = tenant_access;
+    if !holds_any_permission(props, target_project_id, required) {
+        return Err(AiError::Forbidden(
+            "You do not have permission to perform this AI action in this project.".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Resolves the required `projectId` (from JSON body and/or authenticated tenant context),
+/// rejects cross-tenant body/header mismatches, and enforces project RBAC.
+fn require_authorized_project_id(
+    body: &Map<String, Value>,
+    caller: Option<&InteractionProps>,
+    access: PipelineAccess,
+) -> Result<String, AiError> {
+    let body_pid = opt_str(body, "projectId").map(ToString::to_string);
+    let Some(props) = caller else {
+        return body_pid.ok_or_else(|| AiError::BadData("projectId is required".to_string()));
+    };
+    let caller_tid = props.normalized_tenant_id();
+    let project_id = match (body_pid, caller_tid) {
+        (Some(bp), Some(ct)) if !bp.eq_ignore_ascii_case(&ct) => {
+            return Err(AiError::Forbidden(
+                NOT_AUTHORIZED_FOR_PROJECT_MESSAGE.to_string(),
+            ));
+        }
+        (Some(bp), _) => bp,
+        (None, Some(ct)) => ct,
+        (None, None) => return Err(AiError::BadData("projectId is required".to_string())),
+    };
+    authorize_project(props, &project_id, access)?;
+    Ok(project_id)
+}
+
+/// Authorizes access when a route targets an optional `projectId` (body or tenant header).
+fn authorize_optional_project(
+    body: Option<&Map<String, Value>>,
+    caller: Option<&InteractionProps>,
+    access: PipelineAccess,
+) -> Result<Option<String>, AiError> {
+    let body_pid = body
+        .and_then(|b| opt_str(b, "projectId"))
+        .map(ToString::to_string);
+    let Some(props) = caller else {
+        return Ok(body_pid);
+    };
+    let caller_tid = props.normalized_tenant_id();
+    let project_id = match (body_pid, caller_tid) {
+        (Some(bp), Some(ct)) if !bp.eq_ignore_ascii_case(&ct) => {
+            return Err(AiError::Forbidden(
+                NOT_AUTHORIZED_FOR_PROJECT_MESSAGE.to_string(),
+            ));
+        }
+        (Some(bp), _) => Some(bp),
+        (None, Some(ct)) => Some(ct),
+        (None, None) => None,
+    };
+    if let Some(ref pid) = project_id {
+        authorize_project(props, pid, access)?;
+    }
+    Ok(project_id)
+}
+
+/// Enforces tenant isolation and RBAC against an existing resource's owning `project_id`.
+fn authorize_resource_project(
+    body: Option<&Map<String, Value>>,
+    caller: Option<&InteractionProps>,
+    resource_project_id: &str,
+    access: PipelineAccess,
+) -> Result<(), AiError> {
+    let Some(props) = caller else {
+        return Ok(());
+    };
+    if let Some(bp) = body.and_then(|b| opt_str(b, "projectId")) {
+        if !bp.eq_ignore_ascii_case(resource_project_id) {
+            return Err(AiError::Forbidden(
+                NOT_AUTHORIZED_FOR_PROJECT_MESSAGE.to_string(),
+            ));
+        }
+    }
+    authorize_project(props, resource_project_id, access)
+}
+
+/// Returns the authoritative acting user ID: authenticated `props.user_id` when
+/// auth is active (ignoring client-supplied `body["userId"]`), or `body["userId"]`
+/// only in unauthenticated unit-test mode.
+fn effective_user_id(
+    body: &Map<String, Value>,
+    caller: Option<&InteractionProps>,
+) -> Option<String> {
+    match caller {
+        Some(props) => props.user_id.clone(),
+        None => opt_str(body, "userId").map(ToString::to_string),
+    }
+}
+
+/// Constant-time comparison of two strings via their fixed-length SHA-256 hex digests.
+fn constant_time_secret_eq(a: &str, b: &str) -> bool {
+    let da = sha256_hex(a);
+    let db = sha256_hex(b);
+    let mut diff: u8 = 0;
+    for (ba, bb) in da.as_bytes().iter().zip(db.as_bytes().iter()) {
+        diff |= std::hint::black_box(*ba ^ *bb);
+    }
+    std::hint::black_box(diff) == 0
+}
+
+/// Verifies an AI agent key in constant time against a stored plaintext or SHA-256 hex key.
+fn verify_ai_agent_key(presented: &str, stored_hash_or_plain: &str) -> bool {
+    if presented.is_empty() || stored_hash_or_plain.is_empty() {
+        return false;
+    }
+    let hashed = sha256_hex(presented);
+    let matches_hash = constant_time_secret_eq(&hashed, stored_hash_or_plain);
+    let matches_plain = constant_time_secret_eq(presented, stored_hash_or_plain);
+    matches_hash | matches_plain
+}
+
+fn extract_agent_field(
+    headers: &HeaderMap,
+    body: Option<&Map<String, Value>>,
+    header_names: &[&str],
+    body_names: &[&str],
+) -> Option<String> {
+    for &h in header_names {
+        if let Some(val) = headers
+            .get(h)
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(val.to_string());
+        }
+    }
+    if let Some(b) = body {
+        for &k in body_names {
+            if let Some(val) = opt_str(b, k) {
+                return Some(val.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Authenticates `/api/ai-agent*` callers with constant-time key verification
+/// against the `"AIAgent"` table (`pipeline_store.get_ai_agent`).
+async fn authenticate_ai_agent(
+    state: &AiState,
+    headers: &HeaderMap,
+    body: Option<&Map<String, Value>>,
+) -> Result<Option<AiAgentRecord>, AiError> {
+    if !state.auth_required() {
+        return Ok(None);
+    }
+    let agent_id = extract_agent_field(
+        headers,
+        body,
+        &["x-ai-agent-id", "x-agent-id"],
+        &["aiAgentId", "agentId"],
+    );
+    let agent_key = extract_agent_field(
+        headers,
+        body,
+        &["x-ai-agent-key", "x-agent-key"],
+        &["aiAgentKey", "agentKey"],
+    );
+    let (Some(agent_id), Some(agent_key)) = (agent_id, agent_key) else {
+        return Err(AiError::Unauthorized(
+            "aiAgentId and aiAgentKey are required.".to_string(),
+        ));
+    };
+    let agent = state.pipeline_store.get_ai_agent(&agent_id).await?;
+    let Some(agent) = agent.filter(|a| verify_ai_agent_key(&agent_key, &a.key)) else {
+        return Err(AiError::Unauthorized(
+            "Invalid aiAgentId or aiAgentKey.".to_string(),
+        ));
+    };
+    Ok(Some(agent))
+}
+
+fn authorize_agent_project(
+    agent: Option<&AiAgentRecord>,
+    requested_project: Option<&str>,
+) -> Result<Option<String>, AiError> {
+    let Some(agent) = agent else {
+        return Ok(requested_project.map(ToString::to_string));
+    };
+    if agent.is_global_ai_agent {
+        return Ok(requested_project.map(ToString::to_string));
+    }
+    let Some(ref owned_project) = agent.project_id else {
+        return Err(AiError::Forbidden(
+            "AI agent is not bound to a project.".to_string(),
+        ));
+    };
+    if let Some(req_pid) = requested_project {
+        if !req_pid.eq_ignore_ascii_case(owned_project) {
+            return Err(AiError::Forbidden(
+                "AI agent is not authorized for this project.".to_string(),
+            ));
+        }
+    }
+    Ok(Some(owned_project.clone()))
+}
+
+/// Performs real DNS resolution and SSRF policy validation (`SsrfPolicy` +
+/// `PinnedDnsResolver`) on an external MCP server or LLM provider URL, blocking
+/// loopback, link-local, metadata, and (unless `allow_private` is authorized)
+/// RFC 1918 private addresses.
+async fn validate_ssrf_url(
+    dns: &dyn DnsLookup,
+    raw_url: &str,
+    allow_private: bool,
+    label: &str,
+) -> Result<PinnedDnsResolver, AiError> {
+    let policy = build_llm_ssrf_policy(allow_private, Vec::new());
+    let parsed =
+        Url::parse(raw_url).map_err(|e| AiError::BadData(format!("{label} blocked: {e}")))?;
+    let scheme = parsed.scheme().to_ascii_lowercase();
+    if !policy.allowed_protocols.iter().any(|p| p == &scheme) {
+        return Err(AiError::BadData(format!(
+            "{label} blocked: disallowed protocol '{scheme}'"
+        )));
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| AiError::BadData(format!("{label} blocked: URL missing host")))?;
+    let bare_host = host
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(host);
+    if is_forbidden_hostname(bare_host) {
+        return Err(AiError::BadData(format!(
+            "{label} blocked: forbidden host '{bare_host}'"
+        )));
+    }
+    let port = parsed.port_or_known_default().unwrap_or(443);
+    let resolved_ips: Vec<IpAddr> = if let Ok(ip) = bare_host.parse::<IpAddr>() {
+        vec![ip]
+    } else {
+        dns.resolve(bare_host, port).await.map_err(|e| {
+            AiError::BadData(format!(
+                "{label} blocked: DNS resolution failed ({})",
+                scrub_internal_addresses(&e.to_string())
+            ))
+        })?
+    };
+    policy
+        .validate_url_and_ips(raw_url, &resolved_ips)
+        .map_err(|e| {
+            AiError::BadData(format!(
+                "{label} blocked: {}",
+                scrub_internal_addresses(&e.to_string())
+            ))
+        })?;
+    Ok(PinnedDnsResolver::new(bare_host, resolved_ips))
 }
 
 // ============================================================================
@@ -1005,6 +1568,9 @@ pub fn build_pipelines_router(state: Arc<AiState>) -> Router {
 /// `ou-domain-platform` (`/api/scheduled-maintenance/generate-note-from-ai/*`,
 /// `/api/security-case/*/ai-*`, `/api/detection-rule/draft-with-ai`).
 pub fn build_app_pipelines_router(state: Arc<AiState>) -> Router {
+    let mut enforced = (*state).clone();
+    enforced.require_auth = true;
+    let state = Arc::new(enforced);
     let nested_api = Router::new()
         // Ask AI Chat (except /ai-chat/providers, owned by api::build_ai_api_router)
         .route("/ai-chat/send-message", post(chat_send_message))
@@ -1210,14 +1776,25 @@ pub fn build_app_pipelines_router(state: Arc<AiState>) -> Router {
 
 async fn chat_send_message(
     State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
-    let project_id = require_project_id(&body)?;
+    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
+    let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
+    let acting_user = effective_user_id(&body, caller.as_ref());
     let message = opt_str(&body, "message")
         .ok_or_else(|| AiError::BadData("message is required".to_string()))?;
     let conv_id = opt_str(&body, "conversationId")
         .map(ToString::to_string)
         .unwrap_or_else(|| Uuid::new_v4().to_string());
+    if let Some(existing) = state.pipeline_store.get_conversation(&conv_id).await? {
+        authorize_resource_project(
+            Some(&body),
+            caller.as_ref(),
+            &existing.project_id,
+            PipelineAccess::Write,
+        )?;
+    }
     let run_id = Uuid::new_v4().to_string();
     let incident_id = opt_str(&body, "incidentId");
     let alert_id = opt_str(&body, "alertId");
@@ -1234,7 +1811,7 @@ async fn chat_send_message(
             project_id: project_id.clone(),
             title: Some(untrusted_line(message, 80)),
             last_message_at: Some(now),
-            created_by_user_id: opt_str(&body, "userId").map(ToString::to_string),
+            created_by_user_id: acting_user.clone(),
             llm_provider_id: opt_str(&body, "llmProviderId").map(ToString::to_string),
             permission_mode: opt_str(&body, "permissionMode").map(ToString::to_string),
             page_context: body.get("pageContext").cloned(),
@@ -1245,7 +1822,7 @@ async fn chat_send_message(
 
     let mut run = AiRunRecord::new(run_id.clone(), project_id.clone(), "Chat", "Completed");
     run.conversation_id = Some(conv_id.clone());
-    run.user_id = opt_str(&body, "userId").map(ToString::to_string);
+    run.user_id = acting_user.clone();
     run.started_at = Some(now);
     run.completed_at = Some(now);
     run.llm_call_count = 1;
@@ -1257,7 +1834,7 @@ async fn chat_send_message(
             id: None,
             project_id: project_id.clone(),
             conversation_id: conv_id.clone(),
-            user_id: opt_str(&body, "userId").map(ToString::to_string),
+            user_id: acting_user,
             role: "User".to_string(),
             content_in_markdown: Some(message.to_string()),
             status: "Completed".to_string(),
@@ -1292,19 +1869,26 @@ async fn chat_send_message(
 
 async fn chat_providers(
     State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
+    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
+    let project_id =
+        authorize_optional_project(Some(&body), caller.as_ref(), PipelineAccess::Read)?;
     let list = state
         .pipeline_store
-        .list_chat_providers(opt_str(&body, "projectId"))
+        .list_chat_providers(project_id.as_deref())
         .await?;
     Ok(Json(json!({ "providers": list })))
 }
 
 async fn chat_respond_to_approval(
     State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
+    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
+    let acting_user = effective_user_id(&body, caller.as_ref());
     let approval_id = opt_str(&body, "approvalId")
         .ok_or_else(|| AiError::BadData("approvalId is required".to_string()))?;
     let decision = opt_str(&body, "decision")
@@ -1314,16 +1898,32 @@ async fn chat_respond_to_approval(
             "decision must be 'approve' or 'reject'".to_string(),
         ));
     }
+    let mut authorized_pid =
+        authorize_optional_project(Some(&body), caller.as_ref(), PipelineAccess::Write)?;
+    if let Some(run_id) = opt_str(&body, "runId") {
+        if let Some(run) = state.pipeline_store.get_run(run_id).await? {
+            authorize_resource_project(
+                Some(&body),
+                caller.as_ref(),
+                &run.project_id,
+                PipelineAccess::Write,
+            )?;
+            authorized_pid = Some(run.project_id);
+        }
+    }
+    if caller.is_some() && authorized_pid.is_none() {
+        return Err(AiError::BadData("projectId is required".to_string()));
+    }
     let rec = state
         .pipeline_store
         .record_approval_decision(ApprovalDecisionInput {
             approval_id: approval_id.to_string(),
             decision: decision.to_string(),
-            project_id: opt_str(&body, "projectId").map(ToString::to_string),
+            project_id: authorized_pid,
             ai_run_id: opt_str(&body, "runId").map(ToString::to_string),
             message_id: opt_str(&body, "messageId").map(ToString::to_string),
             tool_name: opt_str(&body, "toolName").map(ToString::to_string),
-            user_id: opt_str(&body, "userId").map(ToString::to_string),
+            user_id: acting_user,
         })
         .await?;
     Ok(Json(json!({
@@ -1337,20 +1937,48 @@ async fn chat_respond_to_approval(
 
 async fn chat_cancel_run(
     State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
+    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
     let run_id =
         opt_str(&body, "runId").ok_or_else(|| AiError::BadData("runId is required".to_string()))?;
+    if let Some(run) = state.pipeline_store.get_run(run_id).await? {
+        authorize_resource_project(
+            Some(&body),
+            caller.as_ref(),
+            &run.project_id,
+            PipelineAccess::Write,
+        )?;
+    } else {
+        authorize_optional_project(Some(&body), caller.as_ref(), PipelineAccess::Write)?;
+    }
     state.pipeline_store.cancel_run(run_id).await?;
     Ok(Json(json!({ "runId": run_id, "cancelled": true })))
 }
 
 async fn chat_message_feedback(
     State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
+    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
     let message_id = opt_str(&body, "messageId")
         .ok_or_else(|| AiError::BadData("messageId is required".to_string()))?;
+    if let Some(msg) = state
+        .pipeline_store
+        .get_conversation_message(message_id)
+        .await?
+    {
+        authorize_resource_project(
+            Some(&body),
+            caller.as_ref(),
+            &msg.project_id,
+            PipelineAccess::Write,
+        )?;
+    } else {
+        authorize_optional_project(Some(&body), caller.as_ref(), PipelineAccess::Write)?;
+    }
     let rating = opt_str(&body, "rating").unwrap_or("up");
     state
         .pipeline_store
@@ -1363,18 +1991,38 @@ async fn chat_message_feedback(
     })))
 }
 
-async fn chat_message_test_page(Json(body): Json<Map<String, Value>>) -> Json<Value> {
-    Json(json!({ "ok": true, "path": opt_str(&body, "path").unwrap_or("/") }))
+async fn chat_message_test_page(
+    State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
+    Json(body): Json<Map<String, Value>>,
+) -> Result<Json<Value>, AiError> {
+    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
+    authorize_optional_project(Some(&body), caller.as_ref(), PipelineAccess::Read)?;
+    Ok(Json(
+        json!({ "ok": true, "path": opt_str(&body, "path").unwrap_or("/") }),
+    ))
 }
 
 async fn chat_rename_conversation(
     State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
+    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
     let conv_id = opt_str(&body, "conversationId")
         .ok_or_else(|| AiError::BadData("conversationId is required".to_string()))?;
     let title =
         opt_str(&body, "title").ok_or_else(|| AiError::BadData("title is required".to_string()))?;
+    if let Some(conv) = state.pipeline_store.get_conversation(conv_id).await? {
+        authorize_resource_project(
+            Some(&body),
+            caller.as_ref(),
+            &conv.project_id,
+            PipelineAccess::Write,
+        )?;
+    } else {
+        authorize_optional_project(Some(&body), caller.as_ref(), PipelineAccess::Write)?;
+    }
     let safe_title = untrusted_line(title, 100);
     state
         .pipeline_store
@@ -1389,9 +2037,11 @@ async fn chat_rename_conversation(
 
 async fn investigation_start(
     State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
-    let project_id = require_project_id(&body)?;
+    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
+    let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
     let (subject_kind, subject_id, feature, incident_id, alert_id) =
         if let Some(iid) = opt_str(&body, "incidentId") {
             (
@@ -1558,36 +2208,71 @@ async fn investigation_start(
 
 async fn investigation_for_incident(
     State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
+    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
+    authorize_optional_project(Some(&body), caller.as_ref(), PipelineAccess::Read)?;
     let incident_id = opt_str(&body, "incidentId")
         .ok_or_else(|| AiError::BadData("incidentId is required".to_string()))?;
     let found = state
         .pipeline_store
         .find_investigation_by_subject("incident", incident_id)
         .await?;
+    if let Some(ref inv) = found {
+        authorize_resource_project(
+            Some(&body),
+            caller.as_ref(),
+            &inv.project_id,
+            PipelineAccess::Read,
+        )?;
+    }
     Ok(Json(json!({ "investigation": found })))
 }
 
 async fn investigation_for_alert(
     State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
+    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
+    authorize_optional_project(Some(&body), caller.as_ref(), PipelineAccess::Read)?;
     let alert_id = opt_str(&body, "alertId")
         .ok_or_else(|| AiError::BadData("alertId is required".to_string()))?;
     let found = state
         .pipeline_store
         .find_investigation_by_subject("alert", alert_id)
         .await?;
+    if let Some(ref inv) = found {
+        authorize_resource_project(
+            Some(&body),
+            caller.as_ref(),
+            &inv.project_id,
+            PipelineAccess::Read,
+        )?;
+    }
     Ok(Json(json!({ "investigation": found })))
 }
 
 async fn investigation_evidence(
     State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
+    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
     let inv_id = opt_str(&body, "investigationId")
         .ok_or_else(|| AiError::BadData("investigationId is required".to_string()))?;
+    let inv = state
+        .pipeline_store
+        .get_investigation(inv_id)
+        .await?
+        .ok_or_else(|| AiError::NotFound(format!("investigation '{inv_id}' not found")))?;
+    authorize_resource_project(
+        Some(&body),
+        caller.as_ref(),
+        &inv.project_id,
+        PipelineAccess::Read,
+    )?;
     let evidence = state
         .pipeline_store
         .list_investigation_evidence(inv_id)
@@ -1598,15 +2283,29 @@ async fn investigation_evidence(
 
 async fn investigation_verdict(
     State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
+    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
+    let acting_user = effective_user_id(&body, caller.as_ref());
     let inv_id = opt_str(&body, "investigationId")
         .ok_or_else(|| AiError::BadData("investigationId is required".to_string()))?;
     let verdict = opt_str(&body, "verdict")
         .ok_or_else(|| AiError::BadData("verdict is required".to_string()))?;
+    let inv = state
+        .pipeline_store
+        .get_investigation(inv_id)
+        .await?
+        .ok_or_else(|| AiError::NotFound(format!("investigation '{inv_id}' not found")))?;
+    authorize_resource_project(
+        Some(&body),
+        caller.as_ref(),
+        &inv.project_id,
+        PipelineAccess::Write,
+    )?;
     let updated = state
         .pipeline_store
-        .record_investigation_verdict(inv_id, verdict, opt_str(&body, "userId"))
+        .record_investigation_verdict(inv_id, verdict, acting_user.as_deref())
         .await?;
     if !updated {
         return Err(AiError::NotFound(format!(
@@ -1620,9 +2319,11 @@ async fn investigation_verdict(
 
 async fn investigation_suggestion(
     State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
-    let project_id = require_project_id(&body)?;
+    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
+    let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
     let summary = state
         .generate_text(
             &project_id,
@@ -1637,9 +2338,11 @@ async fn investigation_suggestion(
 
 async fn investigation_create_task(
     State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
-    let project_id = require_project_id(&body)?;
+    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
+    let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
     state
         .gate_ai_call(&project_id, AI_CODE_FIX_FEATURE, None, None)
         .await?;
@@ -1661,16 +2364,31 @@ async fn investigation_create_task(
 
 async fn investigation_conversation_get(
     State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
+    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
+    authorize_optional_project(Some(&body), caller.as_ref(), PipelineAccess::Read)?;
     let conv_id = opt_str(&body, "conversationId").unwrap_or("");
     let conv = state.pipeline_store.get_conversation(conv_id).await?;
+    if let Some(ref record) = conv {
+        authorize_resource_project(
+            Some(&body),
+            caller.as_ref(),
+            &record.project_id,
+            PipelineAccess::Read,
+        )?;
+    }
     Ok(Json(json!({ "conversation": conv })))
 }
 
 async fn first_responder_page_now(
+    State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
+    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
+    authorize_optional_project(Some(&body), caller.as_ref(), PipelineAccess::Write)?;
     let subject_id = opt_str(&body, "incidentId")
         .or_else(|| opt_str(&body, "alertId"))
         .ok_or_else(|| AiError::BadData("incidentId or alertId is required".to_string()))?;
@@ -1685,10 +2403,12 @@ async fn first_responder_page_now(
 
 async fn generate_incident_postmortem(
     State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
     Path(incident_id): Path<String>,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
-    let project_id = require_project_id(&body)?;
+    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
+    let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
     let pm = state
         .generate_text(
             &project_id,
@@ -1708,10 +2428,12 @@ async fn generate_incident_postmortem(
 
 async fn generate_incident_note(
     State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
     Path(incident_id): Path<String>,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
-    let project_id = require_project_id(&body)?;
+    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
+    let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
     let note = state
         .generate_text(
             &project_id,
@@ -1726,10 +2448,12 @@ async fn generate_incident_note(
 
 async fn generate_episode_postmortem(
     State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
     Path(episode_id): Path<String>,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
-    let project_id = require_project_id(&body)?;
+    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
+    let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
     let pm = state
         .generate_text(
             &project_id,
@@ -1744,10 +2468,12 @@ async fn generate_episode_postmortem(
 
 async fn generate_alert_note(
     State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
     Path(alert_id): Path<String>,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
-    let project_id = require_project_id(&body)?;
+    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
+    let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
     let note = state
         .generate_text(
             &project_id,
@@ -1762,10 +2488,12 @@ async fn generate_alert_note(
 
 async fn generate_maintenance_note(
     State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
     Path(maintenance_id): Path<String>,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
-    let project_id = require_project_id(&body)?;
+    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
+    let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
     let note = state
         .generate_text(
             &project_id,
@@ -1782,10 +2510,12 @@ async fn generate_maintenance_note(
 
 async fn generate_call_summary(
     State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
     Path(call_id): Path<String>,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
-    let project_id = require_project_id(&body)?;
+    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
+    let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
     let summary = state
         .generate_text(
             &project_id,
@@ -1802,25 +2532,55 @@ async fn generate_call_summary(
 
 async fn ai_insight_verdict(
     State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
+    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
+    let acting_user = effective_user_id(&body, caller.as_ref());
     let insight_id = opt_str(&body, "insightId")
         .ok_or_else(|| AiError::BadData("insightId is required".to_string()))?;
+    if let Some(insight) = state.pipeline_store.get_insight(insight_id).await? {
+        authorize_resource_project(
+            Some(&body),
+            caller.as_ref(),
+            &insight.project_id,
+            PipelineAccess::Write,
+        )?;
+    } else {
+        authorize_optional_project(Some(&body), caller.as_ref(), PipelineAccess::Write)?;
+    }
     let verdict = opt_str(&body, "verdict").unwrap_or("Confirmed").to_string();
-    let user_id = opt_str(&body, "userId").map(ToString::to_string);
     state
         .pipeline_store
-        .apply_insight_action(insight_id, AiInsightAction::Verdict { verdict, user_id })
+        .apply_insight_action(
+            insight_id,
+            AiInsightAction::Verdict {
+                verdict,
+                user_id: acting_user,
+            },
+        )
         .await?;
     Ok(Json(json!({ "insightId": insight_id, "updated": true })))
 }
 
 async fn ai_insight_resolve(
     State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
+    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
     let insight_id = opt_str(&body, "insightId")
         .ok_or_else(|| AiError::BadData("insightId is required".to_string()))?;
+    if let Some(insight) = state.pipeline_store.get_insight(insight_id).await? {
+        authorize_resource_project(
+            Some(&body),
+            caller.as_ref(),
+            &insight.project_id,
+            PipelineAccess::Write,
+        )?;
+    } else {
+        authorize_optional_project(Some(&body), caller.as_ref(), PipelineAccess::Write)?;
+    }
     state
         .pipeline_store
         .apply_insight_action(insight_id, AiInsightAction::Resolve)
@@ -1830,10 +2590,22 @@ async fn ai_insight_resolve(
 
 async fn ai_insight_reopen(
     State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
+    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
     let insight_id = opt_str(&body, "insightId")
         .ok_or_else(|| AiError::BadData("insightId is required".to_string()))?;
+    if let Some(insight) = state.pipeline_store.get_insight(insight_id).await? {
+        authorize_resource_project(
+            Some(&body),
+            caller.as_ref(),
+            &insight.project_id,
+            PipelineAccess::Write,
+        )?;
+    } else {
+        authorize_optional_project(Some(&body), caller.as_ref(), PipelineAccess::Write)?;
+    }
     state
         .pipeline_store
         .apply_insight_action(insight_id, AiInsightAction::Reopen)
@@ -1843,11 +2615,23 @@ async fn ai_insight_reopen(
 
 async fn ai_insight_deploy_regression_revert(
     State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
+    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
     let insight_id = opt_str(&body, "insightId")
         .ok_or_else(|| AiError::BadData("insightId is required".to_string()))?
         .to_string();
+    if let Some(insight) = state.pipeline_store.get_insight(&insight_id).await? {
+        authorize_resource_project(
+            Some(&body),
+            caller.as_ref(),
+            &insight.project_id,
+            PipelineAccess::Write,
+        )?;
+    } else {
+        authorize_optional_project(Some(&body), caller.as_ref(), PipelineAccess::Write)?;
+    }
     state
         .pipeline_store
         .apply_insight_action(
@@ -1862,10 +2646,22 @@ async fn ai_insight_deploy_regression_revert(
 
 async fn ai_insight_triage(
     State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
-    let project_id = require_project_id(&body)?;
+    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
+    let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
     let explicit_insight_id = opt_str(&body, "insightId");
+    if let Some(iid) = explicit_insight_id {
+        if let Some(insight) = state.pipeline_store.get_insight(iid).await? {
+            authorize_resource_project(
+                Some(&body),
+                caller.as_ref(),
+                &insight.project_id,
+                PipelineAccess::Write,
+            )?;
+        }
+    }
     let insight_id = explicit_insight_id.unwrap_or("insight");
     let triage = state
         .generate_text(
@@ -1893,10 +2689,12 @@ async fn ai_insight_triage(
 
 async fn exception_create_task(
     State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
     Path(id): Path<String>,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
-    let project_id = require_project_id(&body)?;
+    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
+    let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
     state
         .gate_ai_call(&project_id, AI_CODE_FIX_FEATURE, None, None)
         .await?;
@@ -1914,10 +2712,12 @@ async fn exception_create_task(
 
 async fn exception_ai_explanation(
     State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
     Path(id): Path<String>,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
-    let project_id = require_project_id(&body)?;
+    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
+    let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
     let explanation = state
         .generate_text(
             &project_id,
@@ -1934,24 +2734,43 @@ async fn exception_ai_explanation(
 
 async fn exception_get_task(
     State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, AiError> {
+    let caller = authenticate_user(&state, &headers, None).await?;
+    authorize_optional_project(None, caller.as_ref(), PipelineAccess::Read)?;
     let found = state
         .pipeline_store
         .find_code_fix_task_by_source_id(&id)
         .await?;
+    if let Some(ref task) = found {
+        authorize_resource_project(
+            None,
+            caller.as_ref(),
+            &task.project_id,
+            PipelineAccess::Read,
+        )?;
+    }
     Ok(Json(json!({ "exceptionId": id, "task": found })))
 }
 
-async fn exception_fix_readiness(Path(id): Path<String>) -> Json<Value> {
-    Json(json!({ "exceptionId": id, "ready": true }))
+async fn exception_fix_readiness(
+    State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, AiError> {
+    let caller = authenticate_user(&state, &headers, None).await?;
+    authorize_optional_project(None, caller.as_ref(), PipelineAccess::Read)?;
+    Ok(Json(json!({ "exceptionId": id, "ready": true })))
 }
 
 async fn exception_summary(
     State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
-    let project_id = require_project_id(&body)?;
+    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
+    let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Read)?;
     let summary = state
         .generate_text(
             &project_id,
@@ -1968,53 +2787,77 @@ async fn exception_summary(
 
 async fn auto_remediation_approve(
     State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
-    run_auto_remediation_action(&state, body, "Approved", true, false).await
+    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
+    run_auto_remediation_action(&state, caller.as_ref(), body, "Approved", true, false).await
 }
 
 async fn auto_remediation_dry_run(
     State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
-    run_auto_remediation_action(&state, body, "Suggested", false, false).await
+    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
+    run_auto_remediation_action(&state, caller.as_ref(), body, "Suggested", false, false).await
 }
 
 async fn auto_remediation_dismiss(
     State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
-    run_auto_remediation_action(&state, body, "Dismissed", false, true).await
+    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
+    run_auto_remediation_action(&state, caller.as_ref(), body, "Dismissed", false, true).await
 }
 
 async fn auto_remediation_save_as_runbook(
     State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
-    run_auto_remediation_action(&state, body, "Suggested", false, false).await
+    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
+    run_auto_remediation_action(&state, caller.as_ref(), body, "Suggested", false, false).await
 }
 
 async fn auto_remediation_try_again(
     State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
-    run_auto_remediation_action(&state, body, "Planning", false, false).await
+    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
+    run_auto_remediation_action(&state, caller.as_ref(), body, "Planning", false, false).await
 }
 
 async fn run_auto_remediation_action(
     state: &AiState,
+    caller: Option<&InteractionProps>,
     body: Map<String, Value>,
     status: &str,
     mark_approved: bool,
     mark_dismissed: bool,
 ) -> Result<Json<Value>, AiError> {
-    let project_id = require_project_id(&body)?;
+    let project_id = require_authorized_project_id(&body, caller, PipelineAccess::Write)?;
+    let acting_user = effective_user_id(&body, caller);
     state
         .gate_ai_call(&project_id, AI_REMEDIATION_EXECUTION_FEATURE, None, None)
         .await?;
     let remediation_id = opt_str(&body, "remediationId")
         .map(ToString::to_string)
         .unwrap_or_else(|| Uuid::new_v4().to_string());
+    if let Some(existing) = state
+        .pipeline_store
+        .get_remediation_suggestion(&remediation_id)
+        .await?
+    {
+        authorize_resource_project(
+            Some(&body),
+            caller,
+            &existing.project_id,
+            PipelineAccess::Write,
+        )?;
+    }
     let mut command_plan = None;
     let mut suggestion_type = "Runbook".to_string();
     if let Some(cmd) = opt_str(&body, "command") {
@@ -2047,11 +2890,11 @@ async fn run_auto_remediation_action(
     rec.saved_as_runbook_id = opt_str(&body, "savedAsRunbookId").map(ToString::to_string);
     if mark_approved {
         rec.approved_at = Some(now);
-        rec.approved_by_user_id = opt_str(&body, "userId").map(ToString::to_string);
+        rec.approved_by_user_id = acting_user.clone();
     }
     if mark_dismissed {
         rec.dismissed_at = Some(now);
-        rec.dismissed_by_user_id = opt_str(&body, "userId").map(ToString::to_string);
+        rec.dismissed_by_user_id = acting_user;
     }
     let saved = state
         .pipeline_store
@@ -2064,10 +2907,12 @@ async fn run_auto_remediation_action(
 
 async fn security_case_triage(
     State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
     Path(case_id): Path<String>,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
-    let project_id = require_project_id(&body)?;
+    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
+    let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
     // Enforce strict security-case privacy boundary (`postsOnlyWhereTheSubjectIsRead = true`)
     let subject_aud =
         ReadAudience::restricted(vec![format!("case:{case_id}")], Vec::new(), Vec::new());
@@ -2096,9 +2941,21 @@ async fn security_case_triage(
 
 async fn security_case_evidence(
     State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
     Path(case_id): Path<String>,
 ) -> Result<Json<Value>, AiError> {
+    let caller = authenticate_user(&state, &headers, None).await?;
     let rec = state.pipeline_store.get_security_case_ai(&case_id).await?;
+    if let Some(ref existing) = rec {
+        authorize_resource_project(
+            None,
+            caller.as_ref(),
+            &existing.project_id,
+            PipelineAccess::Read,
+        )?;
+    } else {
+        authorize_optional_project(None, caller.as_ref(), PipelineAccess::Read)?;
+    }
     let has_triage = rec.is_some_and(|r| !r.triage_summary.is_empty());
     let evidence = state
         .pipeline_store
@@ -2111,10 +2968,12 @@ async fn security_case_evidence(
 
 async fn security_case_response(
     State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
     Path(case_id): Path<String>,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
-    let project_id = require_project_id(&body)?;
+    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
+    let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
     let plan = state
         .generate_text(
             &project_id,
@@ -2129,38 +2988,77 @@ async fn security_case_response(
 
 async fn security_case_take_over(
     State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
     Path(case_id): Path<String>,
 ) -> Result<Json<Value>, AiError> {
+    let caller = authenticate_user(&state, &headers, None).await?;
+    if let Some(existing) = state.pipeline_store.get_security_case_ai(&case_id).await? {
+        authorize_resource_project(
+            None,
+            caller.as_ref(),
+            &existing.project_id,
+            PipelineAccess::Write,
+        )?;
+    } else {
+        authorize_optional_project(None, caller.as_ref(), PipelineAccess::Write)?;
+    }
+    let acting_user = caller.as_ref().and_then(|c| c.user_id.as_deref());
     state
         .pipeline_store
-        .take_over_security_case(&case_id, None)
+        .take_over_security_case(&case_id, acting_user)
         .await?;
     Ok(Json(json!({ "caseId": case_id, "takenOver": true })))
 }
 
 async fn security_case_page_now(
     State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
     Path(case_id): Path<String>,
 ) -> Result<Json<Value>, AiError> {
+    let caller = authenticate_user(&state, &headers, None).await?;
+    if let Some(existing) = state.pipeline_store.get_security_case_ai(&case_id).await? {
+        authorize_resource_project(
+            None,
+            caller.as_ref(),
+            &existing.project_id,
+            PipelineAccess::Write,
+        )?;
+    } else {
+        authorize_optional_project(None, caller.as_ref(), PipelineAccess::Write)?;
+    }
+    let acting_user = caller.as_ref().and_then(|c| c.user_id.as_deref());
     state
         .pipeline_store
-        .page_now_security_case(&case_id, None)
+        .page_now_security_case(&case_id, acting_user)
         .await?;
     Ok(Json(json!({ "caseId": case_id, "paged": true })))
 }
 
 async fn security_case_action_decision(
     State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
     Path((case_id, action_id, decision)): Path<(String, String, String)>,
 ) -> Result<Json<Value>, AiError> {
+    let caller = authenticate_user(&state, &headers, None).await?;
+    if let Some(existing) = state.pipeline_store.get_security_case_ai(&case_id).await? {
+        authorize_resource_project(
+            None,
+            caller.as_ref(),
+            &existing.project_id,
+            PipelineAccess::Write,
+        )?;
+    } else {
+        authorize_optional_project(None, caller.as_ref(), PipelineAccess::Write)?;
+    }
     if !matches!(decision.as_str(), "approve" | "reject") {
         return Err(AiError::BadData(
             "decision must be 'approve' or 'reject'".to_string(),
         ));
     }
+    let acting_user = caller.as_ref().and_then(|c| c.user_id.as_deref());
     state
         .pipeline_store
-        .decide_security_case_ai_action(&case_id, &action_id, &decision, None)
+        .decide_security_case_ai_action(&case_id, &action_id, &decision, acting_user)
         .await?;
     Ok(Json(json!({
         "caseId": case_id,
@@ -2171,9 +3069,11 @@ async fn security_case_action_decision(
 
 async fn detection_rule_draft(
     State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
-    let project_id = require_project_id(&body)?;
+    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
+    let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
     let desc = opt_str(&body, "description")
         .ok_or_else(|| AiError::BadData("description is required".to_string()))?;
     let draft = state
@@ -2188,13 +3088,18 @@ async fn detection_rule_draft(
     Ok(Json(json!({ "draft": draft })))
 }
 
-// --- Code-Fix Server APIs ---
+// --- Code-Fix Server APIs (constant-time AI agent key auth against `AIAgent`) ---
 
 async fn code_fix_alive(
     State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
-    let agent_id = opt_str(&body, "aiAgentId");
+    let agent = authenticate_ai_agent(&state, &headers, Some(&body)).await?;
+    let agent_id = agent
+        .as_ref()
+        .map(|a| a.id.as_str())
+        .or_else(|| opt_str(&body, "aiAgentId"));
     if let Some(id) = agent_id {
         state
             .pipeline_store
@@ -2209,23 +3114,35 @@ async fn code_fix_alive(
 
 async fn code_fix_get_pending(
     State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
+    let agent = authenticate_ai_agent(&state, &headers, Some(&body)).await?;
+    let scoped_project = authorize_agent_project(agent.as_ref(), opt_str(&body, "projectId"))?;
+    let agent_id = agent
+        .as_ref()
+        .map(|a| a.id.as_str())
+        .or_else(|| opt_str(&body, "aiAgentId"));
     let pending = state
         .pipeline_store
-        .claim_next_pending_code_fix_task(opt_str(&body, "projectId"), opt_str(&body, "aiAgentId"))
+        .claim_next_pending_code_fix_task(scoped_project.as_deref(), agent_id)
         .await?;
     Ok(Json(json!({ "task": pending })))
 }
 
 async fn code_fix_update_status(
     State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
+    let agent = authenticate_ai_agent(&state, &headers, Some(&body)).await?;
     let task_id = opt_str(&body, "taskId")
         .ok_or_else(|| AiError::BadData("taskId is required".to_string()))?;
     let status = opt_str(&body, "status")
         .ok_or_else(|| AiError::BadData("status is required".to_string()))?;
+    if let Some(existing) = state.pipeline_store.get_code_fix_task(task_id).await? {
+        authorize_agent_project(agent.as_ref(), Some(&existing.project_id))?;
+    }
     let task = state
         .pipeline_store
         .update_code_fix_task_status(task_id, status)
@@ -2234,14 +3151,25 @@ async fn code_fix_update_status(
     Ok(Json(json!({ "task": task })))
 }
 
-async fn code_fix_data_read(Json(body): Json<Map<String, Value>>) -> Json<Value> {
-    Json(json!({ "ok": true, "request": body }))
+async fn code_fix_data_read(
+    State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
+    Json(body): Json<Map<String, Value>>,
+) -> Result<Json<Value>, AiError> {
+    let agent = authenticate_ai_agent(&state, &headers, Some(&body)).await?;
+    authorize_agent_project(agent.as_ref(), opt_str(&body, "projectId"))?;
+    let mut sanitized = body;
+    sanitized.remove("aiAgentKey");
+    sanitized.remove("agentKey");
+    Ok(Json(json!({ "ok": true, "request": sanitized })))
 }
 
 async fn code_fix_open_pr(
     State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
+    let agent = authenticate_ai_agent(&state, &headers, Some(&body)).await?;
     let repo = opt_str(&body, "repository").unwrap_or("default/repo");
     let (repo_org, repo_name) = split_repository(repo);
     let task_id = opt_str(&body, "taskId").map(ToString::to_string);
@@ -2253,14 +3181,19 @@ async fn code_fix_open_pr(
             }
         }
     }
+    let project_id = authorize_agent_project(agent.as_ref(), project_id.as_deref())?;
     let title = untrusted_line(opt_str(&body, "title").unwrap_or("AI Code Fix"), 100);
+    let acting_agent_id = agent
+        .as_ref()
+        .map(|a| a.id.clone())
+        .or_else(|| opt_str(&body, "aiAgentId").map(ToString::to_string));
     let pr = state
         .pipeline_store
         .open_pull_request_if_under_cap(
             OpenPullRequestInput {
                 project_id,
                 ai_run_id: task_id,
-                ai_agent_id: opt_str(&body, "aiAgentId").map(ToString::to_string),
+                ai_agent_id: acting_agent_id,
                 code_repository_id: opt_str(&body, "codeRepositoryId").map(ToString::to_string),
                 repo_organization_name: repo_org.to_string(),
                 repo_name: repo_name.to_string(),
@@ -2288,8 +3221,10 @@ async fn code_fix_open_pr(
 
 async fn code_fix_record_pr(
     State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
+    let agent = authenticate_ai_agent(&state, &headers, Some(&body)).await?;
     let task_id = opt_str(&body, "taskId")
         .ok_or_else(|| AiError::BadData("taskId is required".to_string()))?;
     let url = opt_str(&body, "pullRequestUrl")
@@ -2300,6 +3235,11 @@ async fn code_fix_record_pr(
             project_id = Some(task.project_id);
         }
     }
+    let project_id = authorize_agent_project(agent.as_ref(), project_id.as_deref())?;
+    let acting_agent_id = agent
+        .as_ref()
+        .map(|a| a.id.clone())
+        .or_else(|| opt_str(&body, "aiAgentId").map(ToString::to_string));
     if let Some(pid) = project_id {
         let mut pr = PullRequestRecord::new_open(
             Uuid::new_v4().to_string(),
@@ -2307,7 +3247,7 @@ async fn code_fix_record_pr(
             untrusted_line(opt_str(&body, "title").unwrap_or("AI Code Fix"), 100),
         );
         pr.ai_run_id = Some(task_id.to_string());
-        pr.ai_agent_id = opt_str(&body, "aiAgentId").map(ToString::to_string);
+        pr.ai_agent_id = acting_agent_id;
         pr.code_repository_id = opt_str(&body, "codeRepositoryId").map(ToString::to_string);
         pr.pull_request_url = Some(url.to_string());
         pr.pull_request_number = body
@@ -2333,9 +3273,12 @@ async fn code_fix_record_pr(
 
 async fn code_fix_llm_completion(
     State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
+    let agent = authenticate_ai_agent(&state, &headers, Some(&body)).await?;
     let project_id = require_project_id(&body)?;
+    authorize_agent_project(agent.as_ref(), Some(&project_id))?;
     let prompt = opt_str(&body, "prompt").unwrap_or("Continue code fix");
     let content = state
         .generate_text(&project_id, AI_CODE_FIX_FEATURE, prompt, None, None)
@@ -2343,16 +3286,28 @@ async fn code_fix_llm_completion(
     Ok(Json(json!({ "content": content })))
 }
 
-async fn code_fix_telemetry_tools() -> Json<Value> {
+async fn code_fix_telemetry_tools(
+    State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
+    raw: Bytes,
+) -> Result<Json<Value>, AiError> {
+    let body_map = match serde_json::from_slice::<Value>(&raw) {
+        Ok(Value::Object(map)) => Some(map),
+        _ => None,
+    };
+    let _agent = authenticate_ai_agent(&state, &headers, body_map.as_ref()).await?;
     let tools = build_observability_toolbox_definitions();
-    Json(json!({ "tools": tools }))
+    Ok(Json(json!({ "tools": tools })))
 }
 
 async fn code_fix_run_telemetry_tool(
     State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
+    let agent = authenticate_ai_agent(&state, &headers, Some(&body)).await?;
     let project_id = require_project_id(&body)?;
+    authorize_agent_project(agent.as_ref(), Some(&project_id))?;
     let tool_name = opt_str(&body, "toolName")
         .ok_or_else(|| AiError::BadData("toolName is required".to_string()))?;
     let req = AgenticStepRunRequest {
@@ -2374,7 +3329,13 @@ async fn code_fix_run_telemetry_tool(
     Ok(Json(json!({ "toolName": tool_name, "allowed": true })))
 }
 
-async fn code_fix_readiness(Json(body): Json<Map<String, Value>>) -> Json<Value> {
+async fn code_fix_readiness(
+    State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
+    Json(body): Json<Map<String, Value>>,
+) -> Result<Json<Value>, AiError> {
+    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
+    authorize_optional_project(Some(&body), caller.as_ref(), PipelineAccess::Read)?;
     let decision = AutoMergeEligibilityGate::evaluate(
         body.get("ciPassed")
             .and_then(Value::as_bool)
@@ -2390,45 +3351,86 @@ async fn code_fix_readiness(Json(body): Json<Map<String, Value>>) -> Json<Value>
             .and_then(Value::as_bool)
             .unwrap_or(false),
     );
-    Json(json!({ "ready": true, "autoMerge": decision }))
+    Ok(Json(json!({ "ready": true, "autoMerge": decision })))
 }
 
 // --- Billing, Usage & Provider / External MCP Config handlers ---
 
 async fn ai_recharge(
     State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
-    let project_id = require_project_id(&body)?;
+    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
+    let project_id =
+        require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Billing)?;
     let amount_cents = body
         .get("amountUsdCents")
         .and_then(Value::as_i64)
         .filter(|&a| a > 0)
         .ok_or_else(|| AiError::BadData("positive amountUsdCents is required".to_string()))?;
+    if let Some(ref live_billing) = state.live_billing {
+        let project_uuid = Uuid::parse_str(project_id.trim())
+            .map_err(|_| AiError::BadData("Invalid projectId".to_string()))?;
+        let new_balance = live_billing
+            .recharge_balance(project_uuid, (amount_cents as f64) / 100.0)
+            .await?;
+        return Ok(Json(json!({
+            "billing": {
+                "projectId": project_id,
+                "balanceUsdCents": new_balance,
+            }
+        })));
+    }
     let updated = state.billing.manual_recharge(&project_id, amount_cents)?;
     Ok(Json(json!({ "billing": updated })))
 }
 
 async fn ai_daily_usage(
     State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
-    let project_id = require_project_id(&body)?;
+    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
+    let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Read)?;
     let snap = state.daily_usage.snapshot(&project_id, Utc::now());
     Ok(Json(json!({ "usage": snap })))
 }
 
 async fn llm_provider_global_llms(
     State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, AiError> {
+    let _caller = authenticate_user(&state, &headers, None).await?;
     let list = state.pipeline_store.list_global_llms().await?;
     Ok(Json(json!({ "globalLlms": list })))
 }
 
 async fn llm_provider_test(
     State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
+    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
+    let is_global_provider = body
+        .get("isGlobalProvider")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if is_global_provider {
+        // NEVER trust `isGlobalProvider: true` from non-master-admin or unauthenticated callers,
+        // because global providers widen SSRF policy to allow RFC 1918 cluster addresses.
+        let is_master_admin = caller
+            .as_ref()
+            .is_some_and(|p| (p.is_root || p.is_master_admin) && !p.is_read_only_credential);
+        if !is_master_admin {
+            return Err(AiError::Forbidden(
+                "Only master administrators can test global LLM providers.".to_string(),
+            ));
+        }
+    } else {
+        authorize_optional_project(Some(&body), caller.as_ref(), PipelineAccess::Admin)?;
+    }
+
     let llm_type: LlmType = serde_json::from_value(
         body.get("llmType")
             .cloned()
@@ -2441,14 +3443,18 @@ async fn llm_provider_test(
         api_key: opt_str(&body, "apiKey").map(ToString::to_string),
         base_url: opt_str(&body, "baseUrl").map(ToString::to_string),
         model_name: opt_str(&body, "modelName").map(ToString::to_string),
-        is_global_provider: body
-            .get("isGlobalProvider")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
+        is_global_provider,
         request_timeout_in_seconds: body.get("requestTimeoutInSeconds").and_then(Value::as_u64),
         azure_api_version: opt_str(&body, "azureApiVersion").map(ToString::to_string),
     };
     let endpoint = LLMClient::resolve_endpoint_url(&cfg)?;
+    let _pinned = validate_ssrf_url(
+        state.dns_lookup.as_ref(),
+        &endpoint,
+        cfg.is_global_provider,
+        "LLM provider URL",
+    )
+    .await?;
     let req = LLMCompletionRequest {
         messages: vec![LLMMessage::user("ping")],
         temperature: Some(0.0),
@@ -2472,31 +3478,43 @@ async fn llm_provider_test(
 }
 
 async fn external_mcp_server_test(
+    State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
+    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
+    authorize_optional_project(Some(&body), caller.as_ref(), PipelineAccess::Admin)?;
     let url =
         opt_str(&body, "url").ok_or_else(|| AiError::BadData("url is required".to_string()))?;
-    // Strictly public-only SSRF check for project external MCP servers
-    let policy = build_llm_ssrf_policy(false, Vec::new());
-    let sample_ip = std::net::IpAddr::V4(std::net::Ipv4Addr::new(93, 184, 216, 34));
-    policy
-        .validate_url_and_ips(url, &[sample_ip])
-        .map_err(|e| AiError::BadData(format!("External MCP server URL blocked: {e}")))?;
+    // Strictly public-only real DNS + SSRF check for project external MCP servers.
+    let _pinned = validate_ssrf_url(
+        state.dns_lookup.as_ref(),
+        url,
+        false,
+        "External MCP server URL",
+    )
+    .await?;
     Ok(Json(json!({ "ok": true, "url": url })))
 }
 
 async fn external_mcp_server_discover(
     State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
+    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
+    let authorized_pid =
+        authorize_optional_project(Some(&body), caller.as_ref(), PipelineAccess::Admin)?;
     let url =
         opt_str(&body, "url").ok_or_else(|| AiError::BadData("url is required".to_string()))?;
     let name = opt_str(&body, "name").unwrap_or("External MCP");
-    let policy = build_llm_ssrf_policy(false, Vec::new());
-    let sample_ip = std::net::IpAddr::V4(std::net::Ipv4Addr::new(93, 184, 216, 34));
-    policy
-        .validate_url_and_ips(url, &[sample_ip])
-        .map_err(|e| AiError::BadData(format!("External MCP server URL blocked: {e}")))?;
+    let _pinned = validate_ssrf_url(
+        state.dns_lookup.as_ref(),
+        url,
+        false,
+        "External MCP server URL",
+    )
+    .await?;
     let discovered_tools = body
         .get("tools")
         .and_then(Value::as_array)
@@ -2514,7 +3532,7 @@ async fn external_mcp_server_discover(
             id: opt_str(&body, "serverId")
                 .or_else(|| opt_str(&body, "id"))
                 .map(ToString::to_string),
-            project_id: opt_str(&body, "projectId").map(ToString::to_string),
+            project_id: authorized_pid,
             name: name.to_string(),
             url: url.to_string(),
             discovered_tools,

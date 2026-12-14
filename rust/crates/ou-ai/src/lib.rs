@@ -123,14 +123,14 @@ pub use pipelines::{
     CodeFixTaskRecord, CommandPolicyVerdict, ConfidenceLevel, ConfidenceSignal,
     ExternalMcpServerEntry, GitOpsInspector, GlobalLlmEntry, InvestigationGrade,
     InvestigationGrader, InvestigationRecord, InvestigationSubjectLock, InvestigationTldr,
-    OpenPullRequestCap, PostmortemMemoryExtractor, RemediationHandoff, RemediationHandoffState,
-    SecurityCaseAiRecord,
+    LiveAiBillingCharger, OpenPullRequestCap, PostmortemMemoryExtractor, RemediationHandoff,
+    RemediationHandoffState, SecurityCaseAiRecord,
 };
 pub use redaction::{RedactionOptions, RedactionResult, ToolResultSerializer};
 pub use service::{AiLogRequest, AiLogResponse, AiService, ProjectLlm};
 pub use store::{
-    AiInsightAction, AiInsightRecord, AiPipelineStore, AiRunEventRecord, AiRunRecord, AiRunUpdate,
-    AppendRunEventInput, ApprovalDecisionInput, ApprovalDecisionRecord,
+    AiAgentRecord, AiInsightAction, AiInsightRecord, AiPipelineStore, AiRunEventRecord,
+    AiRunRecord, AiRunUpdate, AppendRunEventInput, ApprovalDecisionInput, ApprovalDecisionRecord,
     AutoRemediationDecisionRecord, AutoRemediationSuggestionRecord,
     AutoRemediationSuggestionUpdate, BeginInvestigationInput, CompleteInvestigationInput,
     ConversationMessageRecord, ConversationRecord, CreateConversationMessageInput,
@@ -145,6 +145,9 @@ pub enum AiError {
     /// HTTP 400 Bad Data.
     #[error("{0}")]
     BadData(String),
+    /// HTTP 401 Not Authenticated.
+    #[error("{0}")]
+    Unauthorized(String),
     /// HTTP 402 Payment Required.
     #[error("{0}")]
     PaymentRequired(String),
@@ -170,6 +173,7 @@ impl AiError {
     pub const fn exception_code(&self) -> ExceptionCode {
         match self {
             Self::BadData(_) => ExceptionCode::BadDataException,
+            Self::Unauthorized(_) => ExceptionCode::NotAuthenticatedException,
             Self::PaymentRequired(_) => ExceptionCode::PaymentRequiredException,
             Self::Forbidden(_) => ExceptionCode::ForbiddenException,
             Self::NotFound(_) => ExceptionCode::NotFoundException,
@@ -211,8 +215,8 @@ impl From<ou_db_pg::DbError> for AiError {
             ou_db_pg::DbError::NameTaken { message, .. }
             | ou_db_pg::DbError::ValueTaken { message, .. } => Self::BadData(message),
             ou_db_pg::DbError::PaymentRequired(m) => Self::PaymentRequired(m),
+            ou_db_pg::DbError::NotAuthenticated(m) => Self::Unauthorized(m),
             ou_db_pg::DbError::Forbidden(m)
-            | ou_db_pg::DbError::NotAuthenticated(m)
             | ou_db_pg::DbError::NotAuthorized(m)
             | ou_db_pg::DbError::SsoRequired(m) => Self::Forbidden(m),
             ou_db_pg::DbError::NotFound(m) | ou_db_pg::DbError::TenantNotFound(m) => {

@@ -265,18 +265,20 @@ async fn the_all_role_mounts_what_has_real_stores() -> TestResult {
     let listed = post_json(router, "/api/ai-conversation/get-list", &query, &own).await?;
     assert_eq!(listed.status, 401, "{}", listed.body);
 
-    // AI pipeline routes on PgAiPipelinesStore are mounted under /api.
-    let chat_missing_project =
+    // AI pipeline routes on PgAiPipelinesStore are mounted under /api and enforce authentication.
+    let chat_unauthenticated =
         post_json(router, "/api/ai-chat/send-message", &json!({}), &own).await?;
     assert_eq!(
-        chat_missing_project.status, 400,
+        chat_unauthenticated.status, 401,
         "{}",
-        chat_missing_project.body
+        chat_unauthenticated.body
     );
     assert!(
-        chat_missing_project.body.contains("projectId"),
+        chat_unauthenticated
+            .body
+            .contains("Authentication required"),
         "{}",
-        chat_missing_project.body
+        chat_unauthenticated.body
     );
 
     // The incidents' own routes are Node's, under /api, on Node's tables:
@@ -1214,7 +1216,7 @@ async fn single_node_zero_valkey_mode_mounts_every_feature_set_and_serves_live_r
         post_json(router, "/api/ai-chat/send-message", &json!({}), &own)
             .await?
             .status,
-        400
+        401
     );
     assert_eq!(get(router, "/ip-whitelist", &own).await?.status, 200);
     assert_eq!(

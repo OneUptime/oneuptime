@@ -51,11 +51,16 @@ fn provider() -> LLMProviderConfig {
 fn app() -> (axum::Router, Arc<AiState>) {
     let cache = Arc::new(ou_cache::LocalCacheBackend::new(100));
     let billing = Arc::new(AIBillingService::new(cache, Arc::new(AlwaysSucceedCharger)));
-    let state = Arc::new(AiState::with_backends(
-        provider(),
-        billing,
-        Arc::new(Nameless),
-    ));
+    let dns = Arc::new(StaticDnsLookup::new());
+    dns.insert(
+        "api.openai.com",
+        vec![std::net::IpAddr::V4(std::net::Ipv4Addr::new(
+            104, 18, 7, 192,
+        ))],
+    );
+    let state = Arc::new(
+        AiState::with_backends(provider(), billing, Arc::new(Nameless)).with_dns_lookup(dns),
+    );
     state.register_project("p1", 5_000);
     (pipelines::build_pipelines_router(Arc::clone(&state)), state)
 }

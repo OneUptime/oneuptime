@@ -95,11 +95,20 @@ fn transport_error(context: &'static str) -> impl Fn(reqwest::Error) -> CliError
 }
 
 /// Wire-compatible OneUptime CLI HTTP client.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ApiClient {
     base_url: String,
     api_key: String,
     http: reqwest::Client,
+}
+
+impl std::fmt::Debug for ApiClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ApiClient")
+            .field("base_url", &self.base_url)
+            .field("api_key", &"[REDACTED]")
+            .finish_non_exhaustive()
+    }
 }
 
 /// Where requests to an instance go, as `ApiClient.ts` addresses them: the protocol and
@@ -1262,6 +1271,15 @@ mod tests {
         assert!(evil_resp.is_err());
 
         server.abort();
+        Ok(())
+    }
+
+    #[test]
+    fn api_client_redacts_api_key_in_debug() -> Result<(), Box<dyn std::error::Error>> {
+        let client = ApiClient::new("https://oneuptime.example.com", "cli-secret-api-key-123")?;
+        let dbg = format!("{client:?}");
+        assert!(dbg.contains("[REDACTED]"));
+        assert!(!dbg.contains("cli-secret-api-key-123"));
         Ok(())
     }
 }

@@ -17,9 +17,9 @@ use crate::pipelines::{
     RemediationHandoff, SecurityCaseAiRecord,
 };
 use crate::store::pipelines::{
-    truncate_chars, AiInsightAction, AiInsightRecord, AiPipelineStore, AiRunEventRecord,
-    AiRunRecord, AiRunUpdate, AppendRunEventInput, ApprovalDecisionInput, ApprovalDecisionRecord,
-    AutoRemediationDecisionRecord, AutoRemediationSuggestionRecord,
+    truncate_chars, AiAgentRecord, AiInsightAction, AiInsightRecord, AiPipelineStore,
+    AiRunEventRecord, AiRunRecord, AiRunUpdate, AppendRunEventInput, ApprovalDecisionInput,
+    ApprovalDecisionRecord, AutoRemediationDecisionRecord, AutoRemediationSuggestionRecord,
     AutoRemediationSuggestionUpdate, BeginInvestigationInput, CompleteInvestigationInput,
     ConversationMessageRecord, ConversationRecord, CreateConversationMessageInput,
     OpenPullRequestInput, PullRequestRecord, SecurityCaseAiActionRecord,
@@ -41,6 +41,7 @@ struct MemoryPipelineTables {
     code_fix_tasks: HashMap<String, CodeFixTaskRecord>,
     code_fix_order: Vec<String>,
     pull_requests: HashMap<String, PullRequestRecord>,
+    ai_agents: HashMap<String, AiAgentRecord>,
     agent_heartbeats: HashMap<String, DateTime<Utc>>,
     insights: HashMap<String, AiInsightRecord>,
     security_cases: HashMap<String, SecurityCaseAiRecord>,
@@ -78,6 +79,14 @@ impl InMemoryAiPipelinesStore {
     /// Adds a global LLM entry to the in-memory catalog.
     pub fn add_global_llm(&self, entry: GlobalLlmEntry) {
         self.tables.write().global_llms.push(entry);
+    }
+
+    /// Registers an AI agent credential record for constant-time key verification.
+    pub fn register_ai_agent(&self, agent: AiAgentRecord) {
+        self.tables
+            .write()
+            .ai_agents
+            .insert(agent.id.clone(), agent);
     }
 
     /// Returns the last recorded approval decision for `approval_id`, if any.
@@ -1218,6 +1227,10 @@ impl AiPipelineStore for InMemoryAiPipelinesStore {
                     && project_id.is_none_or(|pid| pr.project_id == pid)
             })
             .count())
+    }
+
+    async fn get_ai_agent(&self, ai_agent_id: &str) -> Result<Option<AiAgentRecord>, DbError> {
+        Ok(self.tables.read().ai_agents.get(ai_agent_id).cloned())
     }
 
     async fn heartbeat_ai_agent(

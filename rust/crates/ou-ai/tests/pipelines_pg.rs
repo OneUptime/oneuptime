@@ -1284,12 +1284,17 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
     let llm = Arc::new(StaticLlm {
         reply: "- Connection pool limit hit on primary DB".to_string(),
     });
-    let state = Arc::new(AiState::with_pipeline_store(
-        default_provider(),
-        billing,
-        llm,
-        pg_store.clone(),
-    ));
+    let dns = Arc::new(StaticDnsLookup::new());
+    dns.insert(
+        "mcp.example.com",
+        vec![std::net::IpAddr::V4(std::net::Ipv4Addr::new(
+            93, 184, 216, 34,
+        ))],
+    );
+    let state = Arc::new(
+        AiState::with_pipeline_store(default_provider(), billing, llm, pg_store.clone())
+            .with_dns_lookup(dns),
+    );
     state.register_project(project_id.to_string(), 10_000);
     let app = pipelines::build_pipelines_router(Arc::clone(&state));
 

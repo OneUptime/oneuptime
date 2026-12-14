@@ -14,13 +14,14 @@ pub mod pipelines_memory;
 pub mod pipelines_pg;
 
 pub use pipelines::{
-    split_repository, truncate_chars, AiInsightAction, AiInsightRecord, AiPipelineStore,
-    AiRunEventRecord, AiRunRecord, AiRunUpdate, AppendRunEventInput, ApprovalDecisionInput,
-    ApprovalDecisionRecord, AutoRemediationDecisionRecord, AutoRemediationSuggestionRecord,
-    AutoRemediationSuggestionUpdate, BeginInvestigationInput, CompleteInvestigationInput,
-    ConversationMessageRecord, ConversationRecord, CreateConversationMessageInput,
-    OpenPullRequestInput, PullRequestRecord, SecurityCaseAiActionRecord,
-    SecurityCaseEvidenceRecord, UpsertConversationInput, UpsertExternalMcpServerInput,
+    split_repository, truncate_chars, AiAgentRecord, AiInsightAction, AiInsightRecord,
+    AiPipelineStore, AiRunEventRecord, AiRunRecord, AiRunUpdate, AppendRunEventInput,
+    ApprovalDecisionInput, ApprovalDecisionRecord, AutoRemediationDecisionRecord,
+    AutoRemediationSuggestionRecord, AutoRemediationSuggestionUpdate, BeginInvestigationInput,
+    CompleteInvestigationInput, ConversationMessageRecord, ConversationRecord,
+    CreateConversationMessageInput, OpenPullRequestInput, PullRequestRecord,
+    SecurityCaseAiActionRecord, SecurityCaseEvidenceRecord, UpsertConversationInput,
+    UpsertExternalMcpServerInput,
 };
 pub use pipelines_memory::InMemoryAiPipelinesStore;
 pub use pipelines_pg::PgAiPipelinesStore;
