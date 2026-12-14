@@ -28,8 +28,8 @@
 use ou_domain_core::pg_store::PgCoreStore;
 use ou_domain_core::{
     ApiKeyRecord, CoreDomainConfig, DomainError, GlobalConfigState, GlobalConfigStore,
-    InMemoryCoreStore, MemberOnboardingState, ProjectPlanLimits, ProjectRecord, ProjectStore,
-    TeamMemberRecord, TeamRecord, UserRecord, UserStore, UserTotpAuthenticator,
+    InMemoryCoreStore, MemberOnboardingState, PasswordRehash, ProjectPlanLimits, ProjectRecord,
+    ProjectStore, TeamMemberRecord, TeamRecord, UserRecord, UserStore, UserTotpAuthenticator,
 };
 use ou_testkit::TestPgDatabase;
 use parking_lot::Mutex;
@@ -38,6 +38,7 @@ use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{Connection, PgConnection, PgPool};
 use std::collections::HashMap;
 use std::str::FromStr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -197,6 +198,8 @@ struct Postgres {
 pub struct TwinStore {
     memory: InMemoryCoreStore,
     postgres: Option<Postgres>,
+    /// Whether a password hashed again fails to be stored.
+    rehash_fails: AtomicBool,
 }
 
 impl std::fmt::Debug for TwinStore {
@@ -219,7 +222,14 @@ impl TwinStore {
                 flushing: tokio::sync::Mutex::new(()),
                 written: Mutex::new(Written::default()),
             }),
+            rehash_fails: AtomicBool::new(false),
         }
+    }
+
+    /// From now on, a password hashed again fails to be stored, as it would
+    /// with the database out of reach.
+    pub fn fail_password_rehash(&self) {
+        self.rehash_fails.store(true, Ordering::SeqCst);
     }
 
     /// The memory every area still kept there reads and writes.
@@ -1016,6 +1026,29 @@ impl UserStore for TwinStore {
         match self.pg().await? {
             Some(pg) => pg.revoke_live_session(user_id, session_id).await,
             None => self.memory.revoke_live_session(user_id, session_id).await,
+        }
+    }
+
+    async fn rehash_password(
+        &self,
+        user_id: &str,
+        rehash: PasswordRehash<'_>,
+    ) -> Result<(), DomainError> {
+        if self.rehash_fails.load(Ordering::SeqCst) {
+            return Err(DomainError::ServiceUnavailable(
+                "The password could not be stored.".to_string(),
+            ));
+        }
+        match self.pg().await? {
+            Some(pg) => pg.rehash_password(user_id, rehash).await,
+            None => self.memory.rehash_password(user_id, rehash).await,
+        }
+    }
+
+    async fn mark_password_presented(&self, user_id: &str) {
+        match self.pg().await {
+            Ok(Some(pg)) => pg.mark_password_presented(user_id).await,
+            _ => self.memory.mark_password_presented(user_id).await,
         }
     }
 

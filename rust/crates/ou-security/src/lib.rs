@@ -4,6 +4,7 @@
 pub mod auth_middleware;
 pub mod client_ip;
 pub mod http_guards;
+pub mod malware_scan;
 mod node_env;
 mod node_text;
 pub mod rate_limit;

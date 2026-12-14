@@ -3,7 +3,7 @@
 use crate::common::{member, row, service, TestResult, PROJECT, USER_A, USER_B};
 use chrono::{DateTime, Utc};
 use ou_db_pg::metadata::find_table;
-use ou_db_pg::{CreateBy, DbError, HookContext, InteractionProps, PgHookRegistry};
+use ou_db_pg::{CreateBy, DbError, DeleteBy, HookContext, InteractionProps, PgHookRegistry};
 use ou_domain_incidents::hooks::{
     register_model_hooks, IncidentsHookDeps, NOT_A_PROJECT_MEMBER_ROLE_MESSAGE,
     PRIMARY_ROLE_TAKES_ONE_MESSAGE,
@@ -16,6 +16,10 @@ const STATE: &str = "a1a1a1a1-1111-4111-8111-111111111111";
 const SEVERITY: &str = "a2a2a2a2-2222-4222-8222-222222222222";
 const INCIDENT: &str = "a3a3a3a3-3333-4333-8333-333333333333";
 const ROLE: &str = "a4a4a4a4-4444-4444-8444-444444444444";
+/// A role that takes notes, which the project may delete.
+const SCRIBE: &str = "a5a5a5a5-5555-4555-8555-555555555555";
+/// A role incident management requires.
+const RESPONDER: &str = "a6a6a6a6-6666-4666-8666-666666666666";
 
 /// An incident of the project, a role on its incidents, and its people: Ada, who accepted
 /// her invitation, and Bo, who has not yet.
@@ -328,5 +332,67 @@ async fn an_sla_added_by_hand_starts_from_its_rule_and_the_timeline() -> TestRes
         )
         .await?;
     assert_eq!(on_create.create_by.data, data);
+    Ok(())
+}
+
+/// `IncidentRoleService.onBeforeUpdate` and `onBeforeDelete`: the primary role never takes
+/// several people and is never archived, and a role incident management requires is never
+/// deleted.
+#[tokio::test]
+async fn a_role_is_changed_and_deleted_only_as_node_lets_it_be() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(crate::common::database().await?);
+    seed(&pool).await?;
+    sqlx::query(&format!(
+        r#"INSERT INTO "IncidentRole" ("_id", "projectId", "name", "slug", "color", "isPrimaryRole", "isDeleteable", "version") VALUES
+        ('{SCRIBE}', '{PROJECT}', 'Scribe', 'scribe', '#0000FF', false, true, 1),
+        ('{RESPONDER}', '{PROJECT}', 'Responder', 'responder', '#0000FF', false, false, 1)"#
+    ))
+    .execute(&pool)
+    .await?;
+    let service = service(&pool)?;
+    let roles = find_table("IncidentRole").ok_or("no table")?;
+    let ada = member(USER_A);
+    let refused = |message: &str| Err(DbError::BadData(message.to_string()));
+    let id = |text: &str| Uuid::parse_str(text);
+
+    let many = row(json!({"canAssignMultipleUsers": true}));
+    assert_eq!(
+        service
+            .update_one_by_id(roles, id(ROLE)?, many.clone(), None, &ada)
+            .await
+            .map(drop),
+        refused(PRIMARY_ROLE_TAKES_ONE_MESSAGE)
+    );
+    service
+        .update_one_by_id(roles, id(SCRIBE)?, many, None, &ada)
+        .await?;
+
+    let archive = row(json!({"isArchived": true}));
+    assert_eq!(
+        service
+            .update_one_by_id(roles, id(ROLE)?, archive, None, &ada)
+            .await
+            .map(drop),
+        refused("\"Commander\": Every incident needs someone in charge, so this role can't be archived.")
+    );
+    let archived_lead = row(
+        json!({"projectId": PROJECT, "name": "Lead", "color": "#00FF00", "isPrimaryRole": true, "isArchived": true}),
+    );
+    assert_eq!(
+        service
+            .create(roles, archived_lead, &ada, vec![])
+            .await
+            .map(drop),
+        refused(
+            "\"Lead\": Every incident needs someone in charge, so this role can't be archived."
+        )
+    );
+
+    let delete = |role: &str| DeleteBy::new(row(json!({"_id": role})), ada.clone());
+    assert_eq!(
+        service.delete_by(roles, delete(RESPONDER)).await.map(drop),
+        refused("Responder role cannot be deleted because it is a required role for incident management.")
+    );
+    assert_eq!(service.delete_by(roles, delete(SCRIBE)).await, Ok(1));
     Ok(())
 }

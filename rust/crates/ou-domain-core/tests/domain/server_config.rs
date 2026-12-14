@@ -84,6 +84,7 @@ fn a_server_with_nothing_set_runs_with_nodes_defaults() {
     let config = CoreDomainConfig::for_server(server(), &EnvSource::new(), &mut warnings);
     assert!(warnings.is_empty(), "{warnings:?}");
     assert_eq!(config.encryption_secret, server().encryption_secret);
+    assert_eq!(config.previous_encryption_secret, None);
     assert_eq!(
         (config.host.as_str(), config.http_protocol),
         ("", HttpProtocol::Http)
@@ -289,15 +290,47 @@ fn a_whole_number_is_read_as_node_reads_one() {
     );
 }
 
+/// The secret before a rotation is the one `ENCRYPTION_SECRET_PREVIOUS`
+/// names while it is set and is another secret than the server's, as Node's
+/// `PreviousEncryptionSecret.get` reads it.
+#[test]
+fn the_secret_before_a_rotation_is_read_as_node_reads_it() {
+    let before = ["core", "secret", "before"].join("-");
+    let now = server().encryption_secret;
+    for (set, read) in [
+        (before.as_str(), Some(before.as_str())),
+        (" ", Some(" ")),
+        ("", None),
+        (now.as_str(), None),
+    ] {
+        let env = env_of(&[("ENCRYPTION_SECRET_PREVIOUS", set)]);
+        let mut warnings = Vec::new();
+        let config = CoreDomainConfig::for_server(server(), &env, &mut warnings);
+        assert_eq!(
+            config.previous_encryption_secret.as_deref(),
+            read,
+            "{set:?}"
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+}
+
 /// A server's settings print no secret.
 #[test]
 fn a_servers_settings_print_no_secret() {
     let settings = server();
     let printed = format!("{settings:?}");
     assert_eq!(printed, "ServerSettings { .. }");
-    let config = CoreDomainConfig::for_server(settings, &EnvSource::new(), &mut Vec::new());
+    let before = ["core", "secret", "before"].join("-");
+    let env = env_of(&[("ENCRYPTION_SECRET_PREVIOUS", before.as_str())]);
+    let config = CoreDomainConfig::for_server(settings, &env, &mut Vec::new());
     let printed = format!("{config:?}");
     assert!(!printed.contains(&server().encryption_secret), "{printed}");
+    assert!(!printed.contains(&before), "{printed}");
+    assert!(
+        printed.contains("previous_encryption_secret: Some(\"<redacted>\")"),
+        "{printed}"
+    );
     assert!(
         printed.contains("free_plan_active_monitor_limit: 10"),
         "{printed}"

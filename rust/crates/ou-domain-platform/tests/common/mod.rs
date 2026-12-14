@@ -2,6 +2,8 @@
 
 #![allow(dead_code)]
 
+pub mod contents;
+
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{Method, Request, Response, StatusCode};
@@ -378,6 +380,22 @@ impl PlatformStore for ScriptedStore {
     async fn find_acme_challenge(&self, token: &str) -> StoreResult<Option<String>> {
         self.gate("find_acme_challenge")?;
         self.inner.find_acme_challenge(token).await
+    }
+
+    async fn find_status_page_badge(
+        &self,
+        status_page_id: &str,
+    ) -> StoreResult<Option<StatusPageBadgeRecord>> {
+        self.gate("find_status_page_badge")?;
+        self.inner.find_status_page_badge(status_page_id).await
+    }
+
+    async fn read_content(
+        &self,
+        read: &ou_domain_platform::node_rows::ContentRead,
+    ) -> StoreResult<Vec<ou_domain_platform::node_rows::NodeRow>> {
+        self.gate("read_content")?;
+        self.inner.read_content(read).await
     }
 
     async fn find_attachment_holder(

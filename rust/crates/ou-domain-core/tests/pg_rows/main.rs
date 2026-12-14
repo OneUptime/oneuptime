@@ -21,19 +21,20 @@ use ou_auth::crypto_tokens::{hash_backup_code, totp_otp_url};
 use ou_auth::pg_store::PgIdentityStore;
 use ou_auth::router::IdentityStore;
 use ou_auth::{AuthConfig, HttpProtocol};
-use ou_db_pg::PlanType;
+use ou_db_pg::{AccessChange, AccessChangeAnnouncer, PlanType, RehashOnUse};
 use ou_domain_core::pg_store::{
     hidden_products_of, onboarding_state_json, onboarding_state_of, visible_products_of,
     PgCoreStore, API_KEY_WITHOUT_END_MS, REFERS_TO_NOTHING_MESSAGE, STORE_UNAVAILABLE_MESSAGE,
 };
 use ou_domain_core::{
-    ApiKeyRecord, DomainError, GlobalConfigStore, MemberOnboardingState, ProjectRecord,
-    ProjectStore, TeamMemberRecord, UserRecord, UserStore, UserTotpAuthenticator,
+    ApiKeyRecord, DomainError, GlobalConfigStore, MemberOnboardingState, PasswordRehash,
+    ProjectRecord, ProjectStore, TeamMemberRecord, UserRecord, UserStore, UserTotpAuthenticator,
     UserWebAuthnCredential,
 };
 use ou_testkit::or_skip;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
+use std::sync::Arc;
 use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -88,6 +89,32 @@ fn auth(pool: &PgPool) -> PgIdentityStore {
         pool.clone(),
         &AuthConfig::new("oneuptime.example.com", HttpProtocol::Http, SECRET),
     )
+}
+
+/// What every server was told, in order: what `PgAuthResolver` announces.
+#[derive(Debug, Default)]
+struct Announced(parking_lot::Mutex<Vec<AccessChange>>);
+
+#[async_trait::async_trait]
+impl AccessChangeAnnouncer for Announced {
+    async fn announce(&self, change: AccessChange) {
+        self.0.lock().push(change);
+    }
+}
+
+impl Announced {
+    /// What was announced since this was last asked.
+    fn taken(&self) -> Vec<AccessChange> {
+        std::mem::take(&mut *self.0.lock())
+    }
+}
+
+/// These sessions ended, as Node's `UserSessionService` announces them.
+fn sessions_ended(ids: &[&str]) -> AccessChange {
+    AccessChange::SessionsEnded {
+        user_id: None,
+        session_ids: Some(ids.iter().map(ToString::to_string).collect()),
+    }
 }
 
 async fn column<T>(pool: &PgPool, sql: &str) -> Result<T, Box<dyn std::error::Error>>
@@ -735,6 +762,185 @@ async fn sessions_are_ou_auths_and_end_as_node_ends_them() -> TestResult {
     Ok(())
 }
 
+/// Each session the store ends is announced to every server once it is
+/// ended, as Node's `UserSessionService.onUpdateSuccess` announces it: the
+/// sessions one write ended, newest first, and nothing when it ended none.
+#[tokio::test]
+async fn the_sessions_ended_are_announced_to_every_server() -> TestResult {
+    let (_db, pool) = or_skip!(pool().await?);
+    let announced = Arc::new(Announced::default());
+    let store = PgCoreStore::new(pool.clone()).with_access_changes(announced.clone());
+    let identity = auth(&pool);
+    store
+        .upsert_user(UserRecord::new(USER, "owner@acme.test", "Olive Owner"))
+        .await?;
+    assert!(announced.taken().is_empty(), "no session was there to end");
+    let older = identity.create_session(USER, true, None, None).await?;
+    let newer = identity.create_session(USER, true, None, None).await?;
+    let with_sso = identity.create_session(USER, false, None, None).await?;
+    let deleted = identity.create_session(USER, true, None, None).await?;
+    sqlx::query(
+        r#"UPDATE "UserSession" SET "createdAt" = now() - interval '1 hour' WHERE "_id" = $1"#,
+    )
+    .bind(Uuid::parse_str(&older.id)?)
+    .execute(&pool)
+    .await?;
+    sqlx::query(r#"UPDATE "UserSession" SET "deletedAt" = now() WHERE "_id" = $1"#)
+        .bind(Uuid::parse_str(&deleted.id)?)
+        .execute(&pool)
+        .await?;
+
+    // Too many wrong confirmations end the one session, said once.
+    assert!(store.revoke_live_session(USER, &with_sso.id).await?);
+    assert_eq!(announced.taken(), vec![sessions_ended(&[&with_sso.id])]);
+    assert!(!store.revoke_live_session(USER, &with_sso.id).await?);
+    assert!(!store.revoke_live_session(USER, &deleted.id).await?);
+    assert!(announced.taken().is_empty(), "neither session was live");
+
+    // Ending those without SSO says which, newest first.
+    let mut user = store.get_user(USER).await?.ok_or("no user")?;
+    assert_eq!(user.sessions_without_sso, 2);
+    user.sessions_without_sso = 0;
+    store.upsert_user(user.clone()).await?;
+    assert_eq!(
+        announced.taken(),
+        vec![sessions_ended(&[&newer.id, &older.id])]
+    );
+    store.upsert_user(user).await?;
+    assert!(announced.taken().is_empty(), "none was left to end");
+    Ok(())
+}
+
+/// A password hashed again is stored as Node's `verifyHashedColumnValue`
+/// stores it: in place of the hash and salt it was read with - a salt that
+/// was none among them - and not once they have changed; without touching
+/// `updatedAt` or the row's version, and as a password of the person's own.
+#[tokio::test]
+async fn a_password_hashed_again_is_stored_as_node_stores_it() -> TestResult {
+    let (_db, pool) = or_skip!(pool().await?);
+    let store = PgCoreStore::new(pool.clone());
+    node_user(&pool, USER, "owner@acme.test").await?;
+    sqlx::query(
+        r#"UPDATE "User" SET "passwordSalt" = 'salt-read', "isPasswordGenerated" = true,
+           "updatedAt" = '2026-01-01T00:00:00Z' WHERE "_id" = $1"#,
+    )
+    .bind(Uuid::parse_str(USER)?)
+    .execute(&pool)
+    .await?;
+    let row = |pool: &PgPool| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_as::<_, (Option<String>, Option<String>, bool, DateTime<Utc>, i32)>(
+                r#"SELECT "password", "passwordSalt", "isPasswordGenerated", "updatedAt",
+                   "version" FROM "User" WHERE "_id" = $1"#,
+            )
+            .bind(Uuid::parse_str(USER)?)
+            .fetch_one(&pool)
+            .await
+            .map_err(Box::<dyn std::error::Error>::from)
+        }
+    };
+    let (.., updated_at, version) = row(&pool).await?;
+
+    let changed_since = PasswordRehash {
+        read_hash: "node-hash",
+        read_salt: Some("another-salt"),
+        hash: "hash-again",
+        salt: "salt-again",
+    };
+    store.rehash_password(USER, changed_since).await?;
+    let as_it_was = row(&pool).await?;
+    assert_eq!(
+        (as_it_was.0.as_deref(), as_it_was.1.as_deref(), as_it_was.2),
+        (Some("node-hash"), Some("salt-read"), true)
+    );
+
+    let as_read = PasswordRehash {
+        read_hash: "node-hash",
+        read_salt: Some("salt-read"),
+        hash: "hash-again",
+        salt: "salt-again",
+    };
+    store.rehash_password(USER, as_read).await?;
+    assert_eq!(
+        row(&pool).await?,
+        (
+            Some("hash-again".to_string()),
+            Some("salt-again".to_string()),
+            false,
+            updated_at,
+            version
+        )
+    );
+
+    sqlx::query(r#"UPDATE "User" SET "passwordSalt" = NULL WHERE "_id" = $1"#)
+        .bind(Uuid::parse_str(USER)?)
+        .execute(&pool)
+        .await?;
+    let without_salt = PasswordRehash {
+        read_hash: "hash-again",
+        read_salt: None,
+        hash: "hash-third",
+        salt: "salt-third",
+    };
+    store.rehash_password(USER, without_salt).await?;
+    let third = row(&pool).await?;
+    assert_eq!(
+        (third.0.as_deref(), third.1.as_deref()),
+        (Some("hash-third"), Some("salt-third"))
+    );
+    Ok(())
+}
+
+/// A password that was right is taken off those still to hash again while
+/// `ENCRYPTION_SECRET` is rotated, through the process's `RehashOnUse`; a
+/// store without one takes nothing off.
+#[tokio::test]
+async fn a_password_that_was_right_is_taken_off_those_still_to_hash_again() -> TestResult {
+    let (_db, pool) = or_skip!(pool().await?);
+    let list = |id: &'static str| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query(
+                r#"INSERT INTO "EncryptionSecretPendingRehash" ("version", "credentialTable",
+                   "credentialColumn", "credentialId") VALUES (1, 'User', 'password', $1)"#,
+            )
+            .bind(Uuid::parse_str(id)?)
+            .execute(&pool)
+            .await
+            .map_err(Box::<dyn std::error::Error>::from)
+        }
+    };
+    let listed = || {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, String>(
+                r#"SELECT "credentialId"::text FROM "EncryptionSecretPendingRehash" ORDER BY 1"#,
+            )
+            .fetch_all(&pool)
+            .await
+        }
+    };
+    let other = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+    list(USER).await?;
+    list(other).await?;
+
+    PgCoreStore::new(pool.clone())
+        .mark_password_presented(USER)
+        .await;
+    assert_eq!(listed().await?, vec![USER.to_string(), other.to_string()]);
+
+    let rehash = Arc::new(RehashOnUse::new(
+        pool.clone(),
+        SECRET,
+        Some("pg-rows-before"),
+    ));
+    let store = PgCoreStore::new(pool.clone()).with_rehash_on_use(rehash);
+    store.mark_password_presented(USER).await;
+    assert_eq!(listed().await?, vec![other.to_string()]);
+    Ok(())
+}
+
 #[tokio::test]
 async fn api_keys_and_the_servers_settings_are_nodes_rows() -> TestResult {
     let (_db, pool) = or_skip!(pool().await?);
@@ -808,6 +1014,55 @@ async fn api_keys_and_the_servers_settings_are_nodes_rows() -> TestResult {
     Ok(())
 }
 
+/// What a write changes of the settings every server keeps is announced to
+/// every server, as Node's `GlobalConfigService.onUpdateSuccess` announces
+/// it: the master API key made, or turned on or off, then Require SSO to
+/// Sign In turned on or off. A write that changes neither says nothing.
+#[tokio::test]
+async fn the_settings_every_server_keeps_are_announced_when_they_change() -> TestResult {
+    let (_db, pool) = or_skip!(pool().await?);
+    let announced = Arc::new(Announced::default());
+    let store = PgCoreStore::new(pool.clone()).with_access_changes(announced.clone());
+    let mut config = store.get_global_config().await?;
+    store.set_global_config(config.clone()).await?;
+    assert!(announced.taken().is_empty(), "nothing changed");
+
+    config.master_api_key_hash = Some("master-hash".to_string());
+    config.is_master_api_key_enabled = true;
+    store.set_global_config(config.clone()).await?;
+    assert_eq!(announced.taken(), vec![AccessChange::MasterApiKeyChanged]);
+    config.master_api_key_hash = Some("the-next-hash".to_string());
+    store.set_global_config(config.clone()).await?;
+    assert_eq!(announced.taken(), vec![AccessChange::MasterApiKeyChanged]);
+    config.is_master_api_key_enabled = false;
+    store.set_global_config(config.clone()).await?;
+    assert_eq!(announced.taken(), vec![AccessChange::MasterApiKeyChanged]);
+
+    let rules_changed = AccessChange::SignInRulesChanged { project_id: None };
+    config.require_sso_for_login = true;
+    store.set_global_config(config.clone()).await?;
+    assert_eq!(announced.taken(), vec![rules_changed.clone()]);
+    config.disable_push_notifications = true;
+    config.master_api_key_hint = Some("wxyz".to_string());
+    store.set_global_config(config.clone()).await?;
+    assert!(announced.taken().is_empty(), "neither changed");
+    config.require_sso_for_login = false;
+    config.is_master_api_key_enabled = true;
+    store.set_global_config(config.clone()).await?;
+    assert_eq!(
+        announced.taken(),
+        vec![AccessChange::MasterApiKeyChanged, rules_changed]
+    );
+
+    // Without the row, the settings it gets are told against the defaults.
+    sqlx::query(r#"DELETE FROM "GlobalConfig""#)
+        .execute(&pool)
+        .await?;
+    store.set_global_config(config).await?;
+    assert_eq!(announced.taken(), vec![AccessChange::MasterApiKeyChanged]);
+    Ok(())
+}
+
 /// A database that cannot be reached is said so, in ou-auth's words.
 #[tokio::test]
 async fn a_database_that_cannot_be_reached_is_said_so() -> TestResult {
@@ -822,5 +1077,12 @@ async fn a_database_that_cannot_be_reached_is_said_so() -> TestResult {
     assert!(unavailable(store.get_global_config().await.map(|_| ())));
     assert!(unavailable(store.get_team(TEAM).await.map(|_| ())));
     assert!(unavailable(store.list_all_team_members().await.map(|_| ())));
+    let rehash = PasswordRehash {
+        read_hash: "node-hash",
+        read_salt: None,
+        hash: "hash-again",
+        salt: "salt-again",
+    };
+    assert!(unavailable(store.rehash_password(USER, rehash).await));
     Ok(())
 }

@@ -8,12 +8,15 @@
 //! its hooks in its own module.
 
 mod calendar_feeds;
+mod incident_templates;
 mod incidents;
 mod oncall;
 mod records;
 mod shift_reminder_logs;
+mod state_lists;
 
 pub use calendar_feeds::CALENDAR_FEEDS_FROM_THE_API_MESSAGE;
+pub use incident_templates::unreadable_status_pages_message;
 pub use incidents::{NOT_A_PROJECT_MEMBER_ROLE_MESSAGE, PRIMARY_ROLE_TAKES_ONE_MESSAGE};
 pub use oncall::{
     OnCallDutyPolicyCreateCarryForward, OnCallRunCreateCarryForward,
@@ -70,11 +73,13 @@ pub fn register_model_hooks(
     registry: &mut PgHookRegistry,
     deps: &IncidentsHookDeps,
 ) -> Result<(), HookRegistryError> {
+    incident_templates::register(registry)?;
     incidents::register(registry, deps)?;
     oncall::register(registry, deps)?;
     records::register(registry, deps)?;
     calendar_feeds::register(registry)?;
     shift_reminder_logs::register(registry)?;
+    state_lists::register(registry, deps.postgres.as_ref())?;
     Ok(())
 }
 

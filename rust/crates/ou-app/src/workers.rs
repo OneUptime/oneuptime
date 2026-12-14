@@ -20,11 +20,14 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use ou_cache::{CacheBackend, ValkeyCacheBackend};
+use ou_db_pg::server_products::ServerProducts;
 use ou_frontend_host::spa::ProductBrandingProvider;
 use ou_runtime::{GateState, StartupGate};
 use ou_workers::catalog::DomainExecutorRegistry;
 use ou_workers::execution::{InMemoryRunRecorder, NoopBootMigrationHooks, PgCronLeaseStore};
-use ou_workers::owner_dispatch::{OwnerNotificationDispatcher, PgOwnerProbeRunner};
+use ou_workers::owner_dispatch::{
+    all_owner_notification_jobs, OwnerNotificationDispatcher, OwnerProductGate, PgOwnerProbeRunner,
+};
 use ou_workers::{
     register_executors, BrandingSource, DriverSettings, ExecutorDeps, OneUptimeBranding,
     PgProcessRegistry, PgQueueBackend, WorkerConfig, WorkerError, WorkerRunReport, WorkerRuntime,
@@ -46,6 +49,24 @@ pub struct BackgroundJobs {
     pub runtime: Arc<WorkerRuntime>,
     /// What works them: what it did, once the server has shut down.
     pub driver: JoinHandle<Result<WorkerRunReport, WorkerError>>,
+}
+
+/// The owner notification jobs' product gate (Node's `isOwnerWorkOff`): a
+/// job whose owner table's products are all switched off on this server is
+/// not run (`ServerProducts.getOffProductOfServerWorkTable`). What is off is
+/// read as `ServerProducts` reads it: "everything on" when it cannot be read.
+#[derive(Debug, Clone)]
+pub struct ServerProductsGate(pub ServerProducts);
+
+#[async_trait]
+impl OwnerProductGate for ServerProductsGate {
+    async fn is_table_off(&self, table_name: &str) -> Result<bool, String> {
+        Ok(self
+            .0
+            .off_product_of_server_work_table(table_name)
+            .await
+            .is_some())
+    }
 }
 
 /// Makes the job queue's tables in `pool`'s database where they are not
@@ -87,6 +108,11 @@ pub async fn start(
         false,
         &mut warnings,
     );
+    // The products this server switches off (`SERVER_PRODUCTS`,
+    // `DISABLE_TELEMETRY_INGESTION` and what an admin saved), as Node's
+    // `ServerProducts` reads them.
+    let server_products =
+        ServerProducts::from_env(composition.database.service(), env, &mut warnings);
     for warning in &warnings {
         tracing::warn!(key = %warning.key, "{}", warning.message);
     }
@@ -100,9 +126,11 @@ pub async fn start(
         // Until ValkeyRunRecorder can share Valkey's client
         // (ValkeyCacheBackend::client(), the workers agent's next wave).
         Arc::new(InMemoryRunRecorder::new()),
-        Arc::new(OwnerNotificationDispatcher::with_default_jobs(Arc::new(
-            PgOwnerProbeRunner::new(pool.clone()),
-        ))),
+        Arc::new(OwnerNotificationDispatcher::new(
+            all_owner_notification_jobs(),
+            Arc::new(PgOwnerProbeRunner::new(pool.clone())),
+            Arc::new(ServerProductsGate(server_products)),
+        )),
     ));
     let deps = executor_deps(composition, valkey, announces);
     let mut executors = DomainExecutorRegistry::ported_only();

@@ -9,12 +9,15 @@ use async_trait::async_trait;
 use ou_app::datastores::Datastores;
 use ou_app::edition::decide;
 use ou_app::enterprise::{EnterpriseBranding, EnterpriseModule};
-use ou_app::workers;
+use ou_app::workers::{self, ServerProductsGate};
 use ou_cache::CacheBackend;
 use ou_config::EnvSource;
+use ou_db_pg::server_products::ServerProducts;
+use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_frontend_host::spa::ProductBranding;
 use ou_jobs::EnqueueJob;
 use ou_runtime::StartupGate;
+use ou_workers::owner_dispatch::OwnerProductGate;
 use ou_workers::{
     BrandingSource, DriverSettings, PgQueueBackend, WorkerConfig, WorkerError, WorkerQueueBackend,
     WorkerRuntime, TELEMETRY_INSERT_BACKPRESSURE_KEY,
@@ -255,5 +258,26 @@ async fn the_jobs_get_the_servers_stores_name_environment_and_billing() -> TestR
 async fn a_module_that_names_nothing_leaves_oneuptime_s_own_name() -> TestResult {
     let unnamed: Arc<dyn EnterpriseModule> = Arc::new(Branded(None));
     assert_eq!(EnterpriseBranding(unnamed).product_name().await, None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_owner_job_is_held_back_while_every_product_of_its_table_is_switched_off() -> TestResult
+{
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    sqlx::query(
+        "UPDATE \"GlobalConfig\" SET \"serverProducts\" = '{\"off\": [\"openstack\", \"data-observability\"]}' WHERE _id = '00000000-0000-0000-0000-000000000000'",
+    )
+    .execute(&pool)
+    .await?;
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let gate = ServerProductsGate(ServerProducts::new(service, "", false));
+    assert_eq!(gate.is_table_off("OpenStackCloudOwnerUser").await, Ok(true));
+    assert_eq!(gate.is_table_off("IoTFleetOwnerUser").await, Ok(false));
+    // A data store's owners are told while Data Security is on.
+    assert_eq!(gate.is_table_off("DataStoreOwnerUser").await, Ok(false));
     Ok(())
 }

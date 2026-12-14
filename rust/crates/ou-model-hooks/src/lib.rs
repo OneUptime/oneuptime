@@ -24,6 +24,7 @@ pub mod js;
 pub mod label_and_owner_rules;
 pub mod line_items;
 pub mod off_hours;
+pub mod owner_picks;
 pub mod recommendation;
 pub mod required_tags;
 pub mod service_references;

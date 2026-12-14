@@ -1,0 +1,12 @@
+//! Data Observability's background checks, as Node's do them: the pure rules
+//! against the values Node's own tests hold them to, and each check against a
+//! real PostgreSQL holding the Node release's schema (`OU_TEST_PG_URL`;
+//! skipped without it unless `OU_TEST_REQUIRE_SERVICES=1`).
+
+mod bi;
+mod js;
+mod metric_rows;
+mod pipeline;
+mod product;
+mod reconciliation;
+mod support;

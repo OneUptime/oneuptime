@@ -54,6 +54,7 @@ impl Parts {
             datastores: &self.datastores,
             signing_key: &self.key,
             database: &self.database,
+            auth: None,
         }
     }
 }

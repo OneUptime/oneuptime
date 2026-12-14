@@ -11,6 +11,9 @@
 //! resolve the monitors, alerts, episodes and calls it touches - is left to the crates that
 //! port them: the create and state path works without them.
 
+use super::incident_templates::{
+    readable_status_pages, status_pages_of_readable_templates, unreadable_status_pages_message,
+};
 use super::{
     columns, find_rows, id_of, is_project_member, is_set, is_uuid, millis_text, moment_of,
     now_text, object, read, refuse, table, IncidentsHookDeps,
@@ -28,7 +31,8 @@ use ou_db_pg::{
     OnCreate, PgHookRegistry, PgRow, PostgresErrorTranslator,
 };
 use ou_model_hooks::js;
-use serde_json::{json, Value};
+use ou_model_hooks::owner_picks::{check_owners_picked_on_create, OwnerPicks};
+use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::HashSet;
 use std::fmt::Display;
@@ -167,6 +171,18 @@ const ALERT: Names = Names {
     starts_at_column: "alertNumbersStartAt",
     prefix_column: "alertNumberPrefix",
 };
+
+impl Names {
+    /// Its owners' tables, of which the owners its create picks are asked
+    /// (`OwnerRuleAssignment.checkOwnersPickedOnCreate`).
+    const fn owner_picks(&self) -> OwnerPicks<'static> {
+        OwnerPicks {
+            owner_user_table: self.owner_user_table,
+            owner_team_table: self.owner_team_table,
+            record_column: self.record_column,
+        }
+    }
+}
 
 /// An incident's other names of what a template fills in, the ID column first.
 const TEMPLATE_KEYS: [&str; 2] = ["createdIncidentTemplateId", "createdIncidentTemplate"];
@@ -606,7 +622,20 @@ impl ModelHooks for RecordHooks {
         if self.record == Record::Incident {
             add_member_roles(ctx, &record_id, &project_id, create_by).await;
         }
-        let owners = add_owners_from_misc(ctx, names, &record_id, &project_id, create_by).await;
+        // Told of it as owners added only when OneUptime's own write asks (`notifyOwners`).
+        let misc = &create_by.misc_data_props;
+        let notifies = create_by.props.is_root && misc.get("notifyOwners") == Some(&json!(true));
+        let (picks, props) = (names.owner_picks(), &create_by.props);
+        let owners = add_owners(
+            ctx,
+            picks,
+            &record_id,
+            &project_id,
+            misc,
+            props,
+            Some(!notifies),
+        );
+        let owners = owners.await;
         or_logged(
             owners,
             (),
@@ -679,6 +708,10 @@ impl RecordHooks {
         } else if let Some(state) = template_state {
             start = starting_stage(&states, &state).map(|stage| (state, stage));
         }
+        // The status pages the declarer picked, as opposed to those its template fills in.
+        let pages_picked = data
+            .get("statusPages")
+            .is_some_and(|pages| !pages.is_null());
         let scoped_to_nothing = match &template {
             Some(template) => apply_template(data, template)?,
             None => false,
@@ -710,6 +743,16 @@ impl RecordHooks {
                 StartingStage::Open,
             ),
         };
+        // The status pages the declarer picked must be pages they can read, before its number
+        // is taken too.
+        if pages_picked {
+            check_status_pages_picked(ctx, data, &project_id, &create_by.props).await?;
+        }
+        // The owners the declarer picked, on the incident as it will be saved - with its
+        // template's labels - before its number is taken: a pick they may not add refuses it.
+        let misc = &create_by.misc_data_props;
+        check_owners_picked_on_create(ctx, names.owner_picks(), data, misc, &create_by.props)
+            .await?;
         data.insert(
             "holdsMonitors".to_string(),
             json!(stage != StartingStage::Resolved),
@@ -740,6 +783,10 @@ impl RecordHooks {
         let names = &ALERT;
         leave_out_screenshots(&mut create_by.data, "createdStateLog");
         hold_created_notification(&mut create_by.data, names.owner_notified_column);
+        // The owners picked in the form are asked about now, before anything is saved.
+        let (data, misc) = (&create_by.data, &create_by.misc_data_props);
+        check_owners_picked_on_create(ctx, names.owner_picks(), data, misc, &create_by.props)
+            .await?;
         refuse_episode_written(names, create_by)?;
         let project_id = project_of_create(names, create_by)?;
         let state_id = match read_consistent(&create_by.data, &names.state_keys, names.state_title)?
@@ -789,6 +836,37 @@ async fn incident_template(
     ]);
     let rows = find_rows(ctx, "IncidentTemplate", query, select, None, 1).await?;
     Ok(rows.into_iter().next())
+}
+
+/// `IncidentService.assertCallerCanPickStatusPagesOnCreate`: the status pages a signed-in
+/// declarer picks for a new incident must be pages they can read, but for the pages of an
+/// incident template they can read - declaring from it picks those anyway. Asked once the
+/// pages are known to be the project's, so another project's page is refused as such.
+async fn check_status_pages_picked(
+    ctx: HookContext<'_>,
+    data: &PgRow,
+    project_id: &str,
+    props: &InteractionProps,
+) -> Result<(), DbError> {
+    let pages = status_page_ids(data.get("statusPages"));
+    if props.is_root || pages.is_empty() {
+        return Ok(());
+    }
+    let readable = readable_status_pages(ctx, &pages, props).await?;
+    let mut unreadable: Vec<&String> = pages
+        .iter()
+        .filter(|page| !readable.contains(page))
+        .collect();
+    if !unreadable.is_empty() {
+        let of_templates = status_pages_of_readable_templates(ctx, project_id, props).await?;
+        unreadable.retain(|page| !of_templates.contains(page));
+    }
+    if unreadable.is_empty() {
+        return Ok(());
+    }
+    Err(DbError::NotAuthorized(unreadable_status_pages_message(
+        "incident",
+    )))
 }
 
 /// What an incident template fills in on an incident that does not say it itself: its
@@ -887,6 +965,23 @@ fn status_page_id(entry: &Value) -> Option<String> {
     (!text.is_empty() && text != "[object object]").then_some(text)
 }
 
+/// Node's `IncidentScopeAddedPagesNotification.normalizeStatusPageIds`: the status pages a
+/// write's list names - or the one page a write names alone - each once, as their ids compare.
+pub(super) fn status_page_ids(pages: Option<&Value>) -> Vec<String> {
+    let entries: Vec<&Value> = match pages {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(entries)) => entries.iter().collect(),
+        Some(entry) => vec![entry],
+    };
+    let mut ids: Vec<String> = Vec::new();
+    for id in entries.into_iter().filter_map(status_page_id) {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    ids
+}
+
 /// `IncidentService.applyStatusPageScopeToCreate`: the status pages an incident is scoped to,
 /// each once, and whether it is scoped at all; only OneUptime says which pages were told.
 fn scope_to_status_pages(data: &mut PgRow, is_root: bool, scoped_to_nothing: bool) {
@@ -894,17 +989,7 @@ fn scope_to_status_pages(data: &mut PgRow, is_root: bool, scoped_to_nothing: boo
         data.remove("statusPagesNotifiedOnCreation");
     }
     let pages = data.get("statusPages").filter(|pages| !pages.is_null());
-    let entries: Vec<Value> = match pages {
-        Some(Value::Array(entries)) => entries.clone(),
-        Some(entry) => vec![entry.clone()],
-        None => Vec::new(),
-    };
-    let mut ids: Vec<String> = Vec::new();
-    for id in entries.iter().filter_map(status_page_id) {
-        if !ids.contains(&id) {
-            ids.push(id);
-        }
-    }
+    let ids = status_page_ids(pages);
     if pages.is_some() {
         let stubs = ids.iter().map(|id| json!({"_id": id})).collect();
         data.insert("statusPages".to_string(), Value::Array(stubs));
@@ -1233,26 +1318,26 @@ fn unique_ids(list: Option<&Value>) -> Vec<String> {
         .collect()
 }
 
-/// Node's `onCreateSuccess` step that adds the owners a create names
-/// (`miscDataProps.ownerUsers` / `ownerTeams`, `OwnerRuleAssignment.addOwners`): teams first,
-/// then people, each not owning the record yet; told of it only when OneUptime's own write
-/// asks (`notifyOwners`). A person who is not a member of the project, and a team of another
-/// project, is skipped; one who owns it already, left.
-async fn add_owners_from_misc(
+/// Node's `OwnerRuleAssignment.addOwners` of the owners a create picked
+/// (`miscDataProps.ownerUsers` / `ownerTeams`) for its record `record_id` of `project_id`,
+/// added as `props`: teams first, then people, each not owning the record yet. A person who
+/// is not a member of the project, and a team of another project, is skipped; one who owns it
+/// already, left. Where its owners' rows say whether an owner was told of it, `told` says.
+pub(super) async fn add_owners(
     ctx: HookContext<'_>,
-    names: &Names,
+    picks: OwnerPicks<'_>,
     record_id: &str,
     project_id: &str,
-    create_by: &CreateBy,
+    misc: &Map<String, Value>,
+    props: &InteractionProps,
+    told: Option<bool>,
 ) -> Result<(), DbError> {
-    let misc = &create_by.misc_data_props;
     if js::is_falsy(misc.get("ownerTeams")) && js::is_falsy(misc.get("ownerUsers")) {
         return Ok(());
     }
-    let notifies = create_by.props.is_root && misc.get("notifyOwners") == Some(&json!(true));
     let kinds = [
-        (names.owner_team_table, "teamId", "ownerTeams"),
-        (names.owner_user_table, "userId", "ownerUsers"),
+        (picks.owner_team_table, "teamId", "ownerTeams"),
+        (picks.owner_user_table, "userId", "ownerUsers"),
     ];
     let mut pending = Vec::new();
     for (owner_table, owner_column, key) in kinds {
@@ -1261,7 +1346,7 @@ async fn add_owners_from_misc(
             HashSet::new()
         } else {
             let query = object([
-                (names.record_column, json!(record_id)),
+                (picks.record_column, json!(record_id)),
                 (owner_column, json!({"_type": "Includes", "value": ids})),
             ]);
             read(ctx, owner_table, query, &[owner_column], None)
@@ -1277,18 +1362,24 @@ async fn add_owners_from_misc(
         if owner_column == "userId" && !is_project_member(ctx, project_id, &owner_id).await? {
             continue;
         }
-        let owner = object([
-            (names.record_column, json!(record_id)),
+        let mut owner = object([
+            (picks.record_column, json!(record_id)),
             ("projectId", json!(project_id)),
             (owner_column, json!(owner_id)),
-            ("isOwnerNotified", json!(!notifies)),
         ]);
+        if let Some(told) = told {
+            owner.insert("isOwnerNotified".to_string(), json!(told));
+        }
         let added = ctx
             .service
-            .create(table(owner_table)?, owner, &create_by.props, Vec::new())
+            .create(table(owner_table)?, owner, props, Vec::new())
             .await;
         match added {
-            Ok(added) => told_as_asked(ctx, owner_table, &added.record, !notifies).await?,
+            Ok(added) => {
+                if let Some(told) = told {
+                    told_as_asked(ctx, owner_table, &added.record, told).await?;
+                }
+            }
             Err(DbError::ValueTaken { .. } | DbError::NameTaken { .. }) => {}
             Err(DbError::BadData(message)) if message.contains(NOT_IN_PROJECT) => {}
             Err(error) => return Err(error),

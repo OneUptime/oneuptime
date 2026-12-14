@@ -24,7 +24,7 @@
 //! sign-in, and its prompt offers the sign-in page; and the emails Node sends
 //! when a session is signed out or a backup code is spent are not sent.
 
-use crate::state::{CoreDomainState, UserRecord};
+use crate::state::{CoreDomainState, PasswordRehash, UserRecord};
 use crate::users::{iso_millis, require_user};
 use crate::{DomainError, REFUSAL_CODE_FIELD};
 use async_trait::async_trait;
@@ -32,7 +32,7 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use ou_auth::crypto_tokens::{
     hash_backup_code, normalize_backup_code, verify_totp_code, MasterAdminTwoFactorRequirement,
-    TwoFactorRequirementAccount,
+    PasswordHash, TwoFactorRequirementAccount,
 };
 use ou_auth::passkeys::{RelyingPartyConfig, StoredWebAuthnCredential};
 use ou_auth::reauthentication::{
@@ -41,7 +41,6 @@ use ou_auth::reauthentication::{
 };
 use ou_auth::AuthError;
 use ou_cache::{CacheBackend, CacheError, DistributedLock};
-use ou_crypto::verify_password;
 use ou_db_pg::InteractionProps;
 use ou_security::{Clock, IdentityRateLimitBucket, RateLimitDecision};
 use parking_lot::Mutex;
@@ -792,7 +791,7 @@ async fn check_proof(
         return check_key(state, session, user, passkey, answer).await;
     }
     let password = proof.password.as_deref().unwrap_or_default();
-    if !password_is_right(state, user, password) {
+    if !password_is_right(state, user, password).await {
         return Ok(Some(WRONG_PASSWORD_MESSAGE.to_string()));
     }
     if methods.second_step.is_none() {
@@ -865,11 +864,54 @@ fn misconfigured(err: AuthError) -> DomainError {
     DomainError::Internal(err.to_string())
 }
 
-/// The password, checked against the account's own salt as a sign-in checks it.
-fn password_is_right(state: &CoreDomainState, user: &UserRecord, password: &str) -> bool {
+/// The password, checked against the account's own salt as a sign-in checks
+/// it (Node's `verifyHashedColumnValue`): its hash under `ENCRYPTION_SECRET`
+/// or, while that is rotated, under the secret before. A password that is
+/// right is taken off those still to hash again, and one whose hash was not
+/// written as today's are - under the secret before, or by an older scheme -
+/// is hashed again ([`hash_password_again`]).
+async fn password_is_right(state: &CoreDomainState, user: &UserRecord, password: &str) -> bool {
     let stored = user.password_hash.as_deref().unwrap_or_default();
     let salt = user.password_salt.as_deref();
-    verify_password(password, stored, salt, &state.config.encryption_secret).unwrap_or(false)
+    let checked = PasswordHash::verify_with_rotation(
+        password,
+        stored,
+        salt,
+        &state.config.encryption_secret,
+        state.config.previous_encryption_secret.as_deref(),
+    );
+    let outcome = match checked {
+        Ok(outcome) if outcome.matched => outcome,
+        _ => return false,
+    };
+    state.store.mark_password_presented(&user.id).await;
+    if outcome.needs_upgrade {
+        let rehashed = hash_password_again(state, user, password).await;
+        if let Err(error) = rehashed {
+            tracing::error!(%error, "A password could not be hashed again with ENCRYPTION_SECRET: it is hashed again when it is next right.");
+        }
+    }
+    true
+}
+
+/// `user`'s `password`, hashed again with `ENCRYPTION_SECRET` and a new
+/// salt, stored in place of the hash it was read with unless that has
+/// changed since (Node's `verifyHashedColumnValue` upgrade).
+async fn hash_password_again(
+    state: &CoreDomainState,
+    user: &UserRecord,
+    password: &str,
+) -> Result<(), DomainError> {
+    let salt = PasswordHash::generate_salt();
+    let hash = PasswordHash::hash(password, &salt, &state.config.encryption_secret)
+        .map_err(misconfigured)?;
+    let rehash = PasswordRehash {
+        read_hash: user.password_hash.as_deref().unwrap_or_default(),
+        read_salt: user.password_salt.as_deref(),
+        hash: &hash,
+        salt: &salt,
+    };
+    state.store.rehash_password(&user.id, rehash).await
 }
 
 /// A code any of the account's verified authenticator apps shows now.

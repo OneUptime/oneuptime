@@ -1436,8 +1436,13 @@ pub fn is_server_owned_on_create(col: &PgColumnDescriptor) -> bool {
 }
 
 /// Returns `true` if `col` is server-owned on Update (refused with `400 BadData`).
+///
+/// Matches Node's `ColumnsOnlyOneUptimeWrites` and `ColumnPermission`: a `computed`
+/// column that declares `update` permissions (such as `IncidentTemplate.isScopedToStatusPages`,
+/// which the service's `onBeforeUpdate` derives into the caller's update) is checked against
+/// those permissions rather than refused as server-owned.
 pub fn is_server_owned_on_update(col: &PgColumnDescriptor) -> bool {
-    col.computed
+    (col.computed && col.update_permissions().is_empty())
         || matches!(col.server_owned, Some("always" | "after-create"))
         || SYSTEM_SERVER_OWNED_COLUMNS.contains(&col.name)
 }
@@ -1728,6 +1733,22 @@ mod tests {
             .ok_or("missing createdAt")?;
         assert!(is_server_owned_on_create(created_at));
         assert!(is_server_owned_on_update(created_at));
+
+        // Computed columns with empty update permissions stay server-owned on update,
+        // while computed columns that grant update permissions (for hook-derived writes)
+        // defer to their update permissions.
+        let incident_number = incident
+            .find_column("incidentNumber")
+            .ok_or("missing incidentNumber")?;
+        assert!(is_server_owned_on_create(incident_number));
+        assert!(is_server_owned_on_update(incident_number));
+
+        let template = find_table("IncidentTemplate").ok_or("missing IncidentTemplate")?;
+        let is_scoped = template
+            .find_column("isScopedToStatusPages")
+            .ok_or("missing isScopedToStatusPages")?;
+        assert!(is_server_owned_on_create(is_scoped));
+        assert!(!is_server_owned_on_update(is_scoped));
 
         // List order registry (5 numbered + 40 @ListOrderColumn = 45)
         assert_eq!(LIST_ORDER_SPECS.len(), 45);

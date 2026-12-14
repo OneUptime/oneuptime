@@ -13,6 +13,7 @@ use ou_db_pg::{
     InteractionProps, ModelHooks, OnCreate, OnDelete, OnFind, OnUpdate, PgHookRegistry, PgRow,
     UpdateBy,
 };
+use ou_security::malware_scan::MalwareScanner;
 use serde_json::{Map, Value};
 use std::sync::Arc;
 
@@ -44,18 +45,46 @@ pub const VIEW_DELETE_REFUSED_MESSAGE: &str = "You can only delete your own pers
 /// Registers the hooks of `File`, `Project` and `TableView` into
 /// `registry`.
 pub fn register_model_hooks(registry: &mut PgHookRegistry) -> Result<(), HookRegistryError> {
-    registry.register("File", Arc::new(FileHooks))?;
+    registry.register("File", Arc::new(FileHooks::from_process_env()))?;
     registry.register("Project", Arc::new(ProjectHooks))?;
     registry.register("TableView", Arc::new(TableViewHooks))?;
     Ok(())
 }
 
-/// `File`'s hooks (Node's `FileService`).
-#[derive(Debug, Clone, Copy, Default)]
-pub struct FileHooks;
+/// `File`'s hooks (Node's `FileService`), scanning uploads with their
+/// malware scanner.
+#[derive(Debug, Clone)]
+pub struct FileHooks {
+    scanner: MalwareScanner,
+}
+
+impl FileHooks {
+    /// The hooks, scanning uploads with the ClamAV daemon the process's
+    /// environment names (`CLAMAV_HOST`, `CLAMAV_PORT`), as Node's
+    /// `MalwareScanner` reads it: without one, nothing is scanned.
+    pub fn from_process_env() -> Self {
+        Self::with_scanner(MalwareScanner::from_process_env())
+    }
+
+    /// The hooks, scanning uploads with `scanner`.
+    pub fn with_scanner(scanner: MalwareScanner) -> Self {
+        Self { scanner }
+    }
+}
 
 #[async_trait]
 impl ModelHooks for FileHooks {
+    /// An upload is of a type OneUptime takes, private, in the project it
+    /// was sent from, and scanned when the installation scans files
+    /// (`FileService.onBeforeCreate`, [`crate::file_uploads`]).
+    async fn on_before_create(
+        &self,
+        _ctx: HookContext<'_>,
+        create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        crate::file_uploads::on_before_create(&self.scanner, create_by).await
+    }
+
     /// Whoever is not OneUptime itself reads public files only, whatever
     /// the query asks of `isPublic` (`FileService.onBeforeFind`).
     async fn on_before_find(

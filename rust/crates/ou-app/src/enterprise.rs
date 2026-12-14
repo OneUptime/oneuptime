@@ -27,19 +27,17 @@
 //!   route, as Node's contract has it;
 //! - and asks it what Community code asks the Enterprise Edition: how the
 //!   product is branded ([`EnterpriseBranding`]), the billing provider,
-//!   where help and support send people, and the session lengths sessions
+//!   where help and support send people, the session lengths sessions
 //!   are held to, one source the session checks and the identity routes
-//!   share ([`session_lengths`]). Each answer the module does not give is
-//!   the Community Edition's.
+//!   share ([`session_lengths`]), and the license, one the license answer
+//!   and every other reader share ([`licensing`]). Each answer the module
+//!   does not give is the Community Edition's.
 //!
 //! Not here yet, each with the port of its area: the module's worker jobs
 //! (Node's `registerWorkerJobs`; until then the background jobs report each
 //! Enterprise job as unported, and neither schedule nor take it), the
-//! licensing Community code reads (Node's `licensing`: the license
-//! snapshot, seats and feature checks, whose types are Node's
-//! `Common/Types/Enterprise`), the project billing hooks
-//! (`getProjectBillingHooks`) and the seeding of help and support from the
-//! configuration (`seedHelpAndSupportFromConfiguration`).
+//! project billing hooks (`getProjectBillingHooks`) and the seeding of help
+//! and support from the configuration (`seedHelpAndSupportFromConfiguration`).
 
 use std::fmt;
 use std::sync::Arc;
@@ -49,6 +47,7 @@ use async_trait::async_trait;
 use axum::Router;
 use ou_auth::crypto_tokens::TokenSigningKey;
 use ou_auth::session_length::SessionLengthSource;
+use ou_base_api::PgAuthResolver;
 use ou_billing::BillingProvider;
 use ou_config::{AppConfig, EnvSource, FeatureSet};
 use ou_db_pg::{AuditEmitter, HookRegistryError, PgHookRegistry};
@@ -58,6 +57,7 @@ use serde_json::Value;
 use crate::database::AppDatabase;
 use crate::datastores::Datastores;
 use crate::features::{Builder, Composition, Context};
+use crate::licensing::EnterpriseLicensing;
 
 /// How long the boot waits for the module's `init` (Node's
 /// `DEFAULT_ENTERPRISE_INIT_TIMEOUT_IN_MS`).
@@ -82,6 +82,11 @@ pub struct EnterpriseContext<'a> {
     pub signing_key: &'a TokenSigningKey,
     /// The config every `PgService` is built from, and the shared service.
     pub database: &'a AppDatabase,
+    /// The resolver every router that tells callers apart shares
+    /// ([`crate::auth`]). None while the server is composed
+    /// ([`Self::of_composition`]), before the resolver exists: a router
+    /// that needs it then reports what it lacks rather than panicking.
+    pub auth: Option<&'a Arc<PgAuthResolver>>,
 }
 
 impl<'a> EnterpriseContext<'a> {
@@ -93,6 +98,7 @@ impl<'a> EnterpriseContext<'a> {
             datastores: context.datastores,
             signing_key: context.signing_key,
             database: context.database,
+            auth: Some(context.auth),
         }
     }
 
@@ -105,6 +111,7 @@ impl<'a> EnterpriseContext<'a> {
             datastores: &composition.datastores,
             signing_key,
             database: &composition.database,
+            auth: None,
         }
     }
 }
@@ -271,6 +278,15 @@ pub trait EnterpriseModule: Send + Sync + fmt::Debug {
         let _ = context;
         None
     }
+
+    /// The license, on the server's `context` (Node's `licensing`: the
+    /// license snapshot and the seats), or `None`, as on the Community
+    /// Edition. The module gives the same one each time it is asked
+    /// ([`licensing`]), so what one reader loads, every other reads.
+    fn licensing(&self, context: &EnterpriseContext<'_>) -> Option<Arc<dyn EnterpriseLicensing>> {
+        let _ = context;
+        None
+    }
 }
 
 /// Registers `module`'s model hooks into `registry`; nothing without one.
@@ -301,6 +317,17 @@ pub fn session_lengths(
     context: &EnterpriseContext<'_>,
 ) -> Option<Arc<dyn SessionLengthSource>> {
     module?.session_lengths(context)
+}
+
+/// The license of `module` on `context`: what the license answer
+/// (`GET /api/global-config/license`) reads, as every reader of Node's
+/// `EnterpriseEdition` does. None without a module: the Community Edition
+/// has no license.
+pub fn licensing(
+    module: Option<&Arc<dyn EnterpriseModule>>,
+    context: &EnterpriseContext<'_>,
+) -> Option<Arc<dyn EnterpriseLicensing>> {
+    module?.licensing(context)
 }
 
 /// Runs `module`'s `init` on `context`, if there is a module, as Node's

@@ -7,12 +7,13 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{
-    CreateBy, DbError, HookContext, InteractionProps, ModelHooks, OnCreate, PgHookRegistry, PgRow,
-    PgService, PgServiceConfig, PlanType, SqlxPgExecutor, UserPermission,
+    CreateBy, DbError, HookContext, InteractionProps, ModelHooks, OnCreate, PermissionScope,
+    PgHookRegistry, PgRow, PgService, PgServiceConfig, PlanType, SqlxPgExecutor, UserPermission,
     UserTenantAccessPermission,
 };
 use ou_domain_incidents::hooks::{
-    register_model_hooks, IncidentsHookDeps, MISSING_ON_CALL_POLICY_MESSAGE, NO_POSTGRES_MESSAGE,
+    register_model_hooks, unreadable_status_pages_message, IncidentsHookDeps,
+    MISSING_ON_CALL_POLICY_MESSAGE, NO_POSTGRES_MESSAGE,
 };
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -44,6 +45,13 @@ const ODD_TEMPLATE: &str = "c9c9c9c9-0002-4000-8000-000000000002";
 const MISSING_TEMPLATE: &str = "c9c9c9c9-0003-4000-8000-000000000003";
 const STATUS_PAGE: &str = "cacacaca-0001-4000-8000-000000000001";
 const EPISODE: &str = "cbcbcbcb-0001-4000-8000-000000000001";
+const KEY: &str = "cccccccc-0001-4000-8000-000000000001";
+/// A status page with the label `LABEL`.
+const LABELLED_PAGE: &str = "cacacaca-0002-4000-8000-000000000002";
+/// A status page `TEMPLATE` is limited to.
+const TEMPLATE_PAGE: &str = "cacacaca-0003-4000-8000-000000000003";
+/// A label no template has.
+const UNUSED_LABEL: &str = "c8c8c8c8-0002-4000-8000-000000000002";
 
 /// The project's incident and alert states, severities, postmortem statuses, people, teams,
 /// roles, an on-call policy, a label, templates, a status page and an episode; and another
@@ -863,12 +871,11 @@ async fn a_monitor_hands_over_roles_and_owners_with_the_incident_it_opens() -> T
     Ok(())
 }
 
-/// `OwnerRuleAssignment.addOwners` for a person's create: the owners they pick are added as
-/// their own permission to add owners allows - told of the incident by its "Created"
-/// notification, not as owners added - each once, and a person may not hand over a monitor's
-/// roles.
+/// `OwnerRuleAssignment.addOwners` for a person's create: the owners they pick are added -
+/// told of the incident by its "Created" notification, not as owners added - each once, and a
+/// person may not hand over a monitor's roles.
 #[tokio::test]
-async fn the_owners_a_person_picks_are_added_as_their_permission_allows() -> TestResult {
+async fn the_owners_a_person_picks_are_added_once_the_incident_is_saved() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(crate::common::database().await?);
     seed(&pool).await?;
     let service = records(&pool)?;
@@ -880,8 +887,7 @@ async fn the_owners_a_person_picks_are_added_as_their_permission_allows() -> Tes
         "notifyOwners": true,
         "monitorCreateAdditions": {"memberRoles": [{"userId": USER_A, "roleId": ROLE}]},
     });
-    let created =
-        create_with_misc(&service, "Incident", data.clone(), misc, member(USER_A)).await?;
+    let created = create_with_misc(&service, "Incident", data, misc, member(USER_A)).await?;
     let incident = id(&created);
     for (owner_table, owner_column, owner) in [
         ("IncidentOwnerUser", "userId", USER_A),
@@ -903,18 +909,92 @@ async fn the_owners_a_person_picks_are_added_as_their_permission_allows() -> Tes
     .fetch_one(&pool)
     .await?;
     assert_eq!(roles, 0);
+    Ok(())
+}
 
-    // One who may declare incidents but not add owners declares it with none.
-    let declarer = allowed(USER_A, "CreateProjectIncident");
-    let misc = json!({"ownerUsers": [USER_A]});
-    let created = create_with_misc(&service, "Incident", data, misc, declarer).await?;
-    let owners: i64 = sqlx::query_scalar(
-        r#"SELECT count(*) FROM "IncidentOwnerUser" WHERE "incidentId" = $1::uuid"#,
-    )
-    .bind(id(&created))
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(owners, 0);
+/// `user` signed in to the project, or a key of it when `user` is `None`, holding `grants`.
+fn holding(user: Option<&str>, grants: Vec<UserPermission>) -> InteractionProps {
+    let mut props = match user {
+        Some(user) => InteractionProps::for_user(user, Some(PROJECT)),
+        None => InteractionProps::for_api_key(PROJECT, KEY, Some("Deploys")),
+    };
+    props.current_plan = Some(PlanType::Enterprise);
+    props.user_tenant_access_permission.insert(
+        PROJECT.to_string(),
+        UserTenantAccessPermission {
+            permissions: grants,
+            is_sso_sign_in_awaited: false,
+        },
+    );
+    props
+}
+
+/// How many incidents and alerts the project has, and the numbers it has handed out.
+async fn records_and_numbers(pool: &PgPool) -> Result<(i64, i64, i64, i64), sqlx::Error> {
+    sqlx::query_as(&format!(
+        r#"SELECT (SELECT count(*) FROM "Incident"), (SELECT count(*) FROM "Alert"),
+            COALESCE("incidentCounter", 0)::bigint, COALESCE("alertCounter", 0)::bigint
+            FROM "Project" WHERE "_id" = '{PROJECT}'"#
+    ))
+    .fetch_one(pool)
+    .await
+}
+
+/// `OwnerRuleAssignment.checkOwnersPickedOnCreate`, from `IncidentService.onBeforeCreate` and
+/// `AlertService.onBeforeCreate`: an owner picked that the caller may not add refuses the
+/// create before anything is saved or numbered - for want of the permission to add owners, or
+/// where that permission reaches only the records the caller owns and the record is not one
+/// its creator will own.
+#[tokio::test]
+async fn owners_a_caller_may_not_add_refuse_the_create() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(crate::common::database().await?);
+    seed(&pool).await?;
+    let service = records(&pool)?;
+    let incident = json!({"title": "Checkout is down", "incidentSeverityId": SEVERITY});
+    let alert = json!({"title": "Disk full", "alertSeverityId": ALERT_SEVERITY});
+    let picked = json!({"ownerUsers": [USER_A]});
+    let cases = [
+        ("Incident", &incident, "CreateProjectIncident", "Incident"),
+        ("Alert", &alert, "CreateAlert", "Alert"),
+    ];
+
+    for (table_name, data, create, owner) in cases {
+        let before = records_and_numbers(&pool).await?;
+        // One who may create the record but not add owners to it.
+        let declarer = allowed(USER_A, create);
+        assert_eq!(
+            create_with_misc(&service, table_name, data.clone(), picked.clone(), declarer)
+                .await
+                .map(|_| ()),
+            Err(DbError::NotAuthorized(format!(
+                "You do not have permission to create {owner} User Owner."
+            ))),
+            "{table_name}"
+        );
+
+        // A key whose permission to add owners reaches only what it owns: it owns nothing it
+        // creates.
+        let mut add_owners = UserPermission::allow(format!("Create{owner}OwnerUser"))
+            .with_scope(PermissionScope::Owned);
+        add_owners.team_id = Some(TEAM.to_string());
+        let grants = vec![UserPermission::allow(create), add_owners];
+        let key = holding(None, grants.clone());
+        assert_eq!(
+            create_with_misc(&service, table_name, data.clone(), picked.clone(), key)
+                .await
+                .map(|_| ()),
+            Err(DbError::NotAuthorized(format!(
+                "Your access lets you add owners only to the {owner}s you or your teams own."
+            ))),
+            "{table_name}"
+        );
+        assert_eq!(records_and_numbers(&pool).await?, before, "{table_name}");
+
+        // A person with the same grants is let through: what they create is one its creator
+        // will own.
+        let person = holding(Some(USER_A), grants);
+        create_with_misc(&service, table_name, data.clone(), picked.clone(), person).await?;
+    }
     Ok(())
 }
 
@@ -1020,5 +1100,76 @@ async fn what_a_hook_that_ran_first_wrote_is_not_written_again() -> TestResult {
     .fetch_all(&pool)
     .await?;
     assert_eq!(owners, [USER_A]);
+    Ok(())
+}
+
+/// `IncidentService.assertCallerCanPickStatusPagesOnCreate`: the status pages a signed-in
+/// declarer picks must be pages they can read, but for the pages of an incident template they
+/// can read. A refused pick saves and numbers nothing; OneUptime picks any page.
+#[tokio::test]
+async fn the_status_pages_a_declarer_picks_are_pages_they_can_read() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(crate::common::database().await?);
+    seed(&pool).await?;
+    let statements = [
+        format!(
+            r#"INSERT INTO "StatusPage" ("_id", "version", "projectId", "name", "slug") VALUES ('{LABELLED_PAGE}', 1, '{PROJECT}', 'Shop', 'shop'), ('{TEMPLATE_PAGE}', 1, '{PROJECT}', 'Database', 'database')"#
+        ),
+        format!(
+            r#"INSERT INTO "StatusPageLabel" ("statusPageId", "labelId") VALUES ('{LABELLED_PAGE}', '{LABEL}')"#
+        ),
+        format!(
+            r#"INSERT INTO "IncidentTemplateStatusPage" ("incidentTemplateId", "statusPageId") VALUES ('{TEMPLATE}', '{TEMPLATE_PAGE}')"#
+        ),
+        format!(
+            r#"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color") VALUES ('{UNUSED_LABEL}', 1, '{PROJECT}', 'Unused', 'unused', '#000000')"#
+        ),
+    ];
+    for statement in statements {
+        sqlx::query(&statement).execute(&pool).await?;
+    }
+    let service = records(&pool)?;
+    let picking = |pages: Value| json!({"title": "Checkout is down", "incidentSeverityId": SEVERITY, "statusPages": pages});
+    // One who declares incidents and reads the status pages labelled `LABEL`, and `templates`.
+    let declarer = |templates: Option<UserPermission>| {
+        let mut shop_pages = UserPermission::allow("ReadProjectStatusPage");
+        shop_pages.label_ids = vec![LABEL.to_string()];
+        let mut grants = vec![UserPermission::allow("CreateProjectIncident"), shop_pages];
+        grants.extend(templates);
+        holding(Some(USER_A), grants)
+    };
+    let reads_templates = declarer(Some(UserPermission::allow("ReadIncidentTemplate")));
+    let mut unused_label = UserPermission::allow("ReadIncidentTemplate");
+    unused_label.label_ids = vec![UNUSED_LABEL.to_string()];
+    let unreadable = Err(DbError::NotAuthorized(unreadable_status_pages_message(
+        "incident",
+    )));
+
+    // Pages they can read, a template's page, and none at all.
+    for pages in [
+        json!([{"_id": LABELLED_PAGE}]),
+        json!([{"_id": TEMPLATE_PAGE}]),
+        json!([]),
+    ] {
+        create(&service, "Incident", picking(pages), &reads_templates).await?;
+    }
+    // A page they cannot read and no template they can read is limited to: refused, whether
+    // they read the template it is on or not, or read templates at all.
+    let before = records_and_numbers(&pool).await?;
+    let cases = [
+        (json!([{"_id": STATUS_PAGE}]), reads_templates.clone()),
+        (
+            json!([{"_id": TEMPLATE_PAGE}]),
+            declarer(Some(unused_label)),
+        ),
+        (json!([{"_id": TEMPLATE_PAGE}]), declarer(None)),
+    ];
+    for (pages, props) in cases {
+        let refused = create(&service, "Incident", picking(pages), &props).await;
+        assert_eq!(refused.map(drop), unreadable);
+    }
+    assert_eq!(records_and_numbers(&pool).await?, before);
+    // OneUptime picks any page.
+    let any = picking(json!([{"_id": STATUS_PAGE}]));
+    create(&service, "Incident", any, &root_in_project()).await?;
     Ok(())
 }

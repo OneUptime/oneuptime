@@ -14,11 +14,14 @@ use ou_app::database::AppDatabase;
 use ou_app::datastores::{clickhouse_client, Datastores};
 use ou_app::edition::{decide, Edition};
 use ou_app::enterprise::{
-    audit_log_recorder, init, init_within, register_model_hooks, session_lengths,
+    audit_log_recorder, init, init_within, licensing, register_model_hooks, session_lengths,
     EnterpriseBranding, EnterpriseContext, EnterpriseError, EnterpriseModule, EnterpriseMount,
     EnterpriseRouter, INIT_FAILED, INIT_TIMEOUT,
 };
 use ou_app::features::{mount, Composition, Context, FeatureMounts, Started};
+use ou_app::licensing::{
+    EnterpriseLicenseSnapshot, EnterpriseLicenseStatus, EnterpriseLicensing, SeatUsage,
+};
 use ou_app::{AppFiles, BootPolicy, ServerInputs};
 use ou_auth::crypto_tokens::TokenSigningKey;
 use ou_auth::session_length::{SessionLengthRule, SessionLengthSource, SessionLengths};
@@ -26,7 +29,7 @@ use ou_auth::AuthError;
 use ou_base_api::{PgAuthResolver, PgAuthSettings};
 use ou_config::{AppConfig, AppRole, ClickHouseSettings, EnvSource, FeatureSet};
 use ou_db_pg::{
-    AuditEmitter, HookRegistryError, ModelHooks, PgHookRegistry, RecordingAuditEmitter,
+    AuditEmitter, DbError, HookRegistryError, ModelHooks, PgHookRegistry, RecordingAuditEmitter,
 };
 use ou_frontend_host::spa::{ProductBranding, ProductBrandingProvider};
 use ou_runtime::{RuntimeState, StartupGate};
@@ -59,6 +62,7 @@ struct Module {
     inits: AtomicUsize,
     lengths: Arc<HeldLengths>,
     lengths_asked: AtomicUsize,
+    license: Arc<Unread>,
 }
 
 impl Module {
@@ -158,6 +162,33 @@ impl EnterpriseModule for Module {
     fn session_lengths(&self, _: &EnterpriseContext<'_>) -> Option<Arc<dyn SessionLengthSource>> {
         self.lengths_asked.fetch_add(1, Ordering::SeqCst);
         Some(self.lengths.clone())
+    }
+
+    fn licensing(&self, _: &EnterpriseContext<'_>) -> Option<Arc<dyn EnterpriseLicensing>> {
+        Some(self.license.clone())
+    }
+}
+
+/// The test module's license: none installed, no seat limit.
+#[derive(Debug, Default)]
+struct Unread;
+
+#[async_trait]
+impl EnterpriseLicensing for Unread {
+    async fn snapshot(&self) -> Result<EnterpriseLicenseSnapshot, DbError> {
+        Ok(EnterpriseLicenseSnapshot::missing(None))
+    }
+
+    fn cached_snapshot(&self) -> Option<EnterpriseLicenseSnapshot> {
+        None
+    }
+
+    async fn seat_usage(&self) -> Result<Option<SeatUsage>, DbError> {
+        Ok(None)
+    }
+
+    async fn assert_seat_available_for_new_user(&self) -> Result<(), DbError> {
+        Ok(())
     }
 }
 
@@ -272,6 +303,7 @@ impl Parts {
             datastores: &self.datastores,
             signing_key: key,
             database: &self.database,
+            auth: Some(&self.auth),
         }
     }
 }
@@ -437,6 +469,8 @@ async fn init_is_isolated_as_nodes_loader_isolates_it() -> TestResult {
     // are built.
     let of = EnterpriseContext::of(&parts.context(&key));
     assert_eq!(of.config.role, AppRole::All);
+    // As they are built, with the resolver they share.
+    assert!(of.auth.is_some_and(|auth| std::ptr::eq(auth, &parts.auth)));
     assert!(format!("{of:?}").contains("EnterpriseContext"));
     let composition = Composition {
         config: parts.config.clone(),
@@ -452,6 +486,9 @@ async fn init_is_isolated_as_nodes_loader_isolates_it() -> TestResult {
     let before = EnterpriseContext::of_composition(&composition, &key);
     assert_eq!(before.config.role, AppRole::All);
     assert!(std::ptr::eq(before.signing_key, &key));
+    // Before, the resolver does not exist yet: it takes the module's
+    // session lengths.
+    assert!(before.auth.is_none());
     Ok(())
 }
 
@@ -533,6 +570,19 @@ async fn community_code_asks_the_module_what_it_asks_nodes() -> TestResult {
     assert_eq!(held.lengths.forgotten.load(Ordering::SeqCst), 1);
     assert!(session_lengths(None, &context).is_none());
 
+    // The license is one too, which every reader shares.
+    let read = licensing(Some(&module), &context).ok_or("no license")?;
+    let again = licensing(Some(&module), &context).ok_or("no license")?;
+    assert!(Arc::ptr_eq(&read, &again));
+    assert_eq!(
+        read.snapshot().await?.status,
+        EnterpriseLicenseStatus::Missing
+    );
+    assert_eq!(read.cached_snapshot(), None);
+    assert_eq!(read.seat_usage().await?, None);
+    assert_eq!(read.assert_seat_available_for_new_user().await, Ok(()));
+    assert!(licensing(None, &context).is_none());
+
     // A module that answers nothing gives the Community Edition's answers.
     let bare: Arc<dyn EnterpriseModule> = Arc::new(Bare);
     assert_eq!(bare.version(), "0.0.1");
@@ -547,6 +597,7 @@ async fn community_code_asks_the_module_what_it_asks_nodes() -> TestResult {
     assert_eq!(bare.help_and_support_settings().await, Ok(None));
     bare.forget_help_and_support_settings();
     assert!(session_lengths(Some(&bare), &context).is_none());
+    assert!(licensing(Some(&bare), &context).is_none());
     assert!(module.billing_provider(&context).is_none());
     Ok(())
 }
@@ -598,6 +649,13 @@ async fn the_composed_server_runs_the_modules_init_and_serves_its_routers() -> T
         (answer.status, answer.body.as_str()),
         (StatusCode::OK, "api")
     );
+    // The license answer reads the module's license.
+    let license = get_answer(&server.router, "/api/global-config/license", &[])
+        .await?
+        .json()?;
+    assert_eq!(license["edition"], "enterprise");
+    assert_eq!(license["status"], "missing");
+    assert_eq!(license["licenseValid"], false);
     let info = get_answer(&server.router, "/api/runtime-info", &[])
         .await?
         .json()?;

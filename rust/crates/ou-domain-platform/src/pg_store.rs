@@ -12,14 +12,15 @@
 //! overview, incidents and the rest), which Node computes from monitors and
 //! incidents this crate does not read.
 
+use crate::node_rows::{ContentRead, NodeRow};
 use crate::state::{
     AttachmentHolder, AttachmentOwner, CalendarFeedKind, CalendarFeedRecord, CalendarShiftEvent,
     DashboardRecord, DataSourceRecord, FormFollowUpRecord, FormRecord, HashedSecret,
     PlatformConfig, PlatformStore, PlaybookRunStatus, ScheduledMaintenanceRecord,
     SecurityBlocklistFeedRecord, SecurityCaseRecord, SecurityPlaybookRunRecord, ShortLinkRecord,
-    SloBurnRateRuleRecord, SloErrorBudgetPolicyTierRecord, SloRecord, StatusPageContent,
-    StatusPageDomainRecord, StatusPageRecord, StatusPageSubscriberRecord, StoreResult, StoredFile,
-    ToolImportRunRecord,
+    SloBurnRateRuleRecord, SloErrorBudgetPolicyTierRecord, SloRecord, StatusPageBadgeRecord,
+    StatusPageContent, StatusPageDomainRecord, StatusPageRecord, StatusPageSubscriberRecord,
+    StoreResult, StoredFile, ToolImportRunRecord,
 };
 use crate::PlatformError;
 use async_trait::async_trait;
@@ -61,24 +62,32 @@ impl PgPlatformStore {
         &self.pool
     }
 
+    /// A value as Node keeps an encrypted column (`Encryption.encrypt`).
+    pub(crate) fn encrypted(&self, value: &str) -> String {
+        ou_crypto::encrypt(value, &self.encryption_secret)
+    }
+
+    /// An encrypted column as Node reads it (`Encryption.decrypt`): a value
+    /// that is not ciphertext was kept before the column was encrypted and
+    /// is read as it is; ciphertext that decrypts under neither secret is
+    /// read as nothing, which matches nothing.
+    fn decrypted(&self, stored: String) -> String {
+        if stored.starts_with(ou_crypto::ENCRYPTED_VALUE_PREFIX) {
+            ou_crypto::decrypt_with_rotation(
+                &stored,
+                &self.encryption_secret,
+                self.previous_encryption_secret.as_deref(),
+            )
+            .unwrap_or_default()
+        } else {
+            stored
+        }
+    }
+
     fn subscriber_of(&self, row: &PgRow) -> Result<StatusPageSubscriberRecord, sqlx::Error> {
-        // `Encryption.decrypt`: a value that is not ciphertext is a token
-        // kept before the column was encrypted, read as it is; ciphertext
-        // that decrypts under neither secret matches nothing.
         let unsubscribe_token = row
             .try_get::<Option<String>, _>("unsubscribeToken")?
-            .map(|stored| {
-                if stored.starts_with(ou_crypto::ENCRYPTED_VALUE_PREFIX) {
-                    ou_crypto::decrypt_with_rotation(
-                        &stored,
-                        &self.encryption_secret,
-                        self.previous_encryption_secret.as_deref(),
-                    )
-                    .unwrap_or_default()
-                } else {
-                    stored
-                }
-            })
+            .map(|stored| self.decrypted(stored))
             .unwrap_or_default();
         Ok(StatusPageSubscriberRecord {
             id: id_text(row, "_id")?,
@@ -393,10 +402,7 @@ impl PgPlatformStore {
         .bind(project_id)
         .bind(status_page_id)
         .bind(&subscriber.subscriber_email)
-        .bind(ou_crypto::encrypt(
-            &subscriber.unsubscribe_token,
-            &self.encryption_secret,
-        ))
+        .bind(self.encrypted(&subscriber.unsubscribe_token))
         .bind(subscriber.is_confirmed)
         .bind(subscriber.is_unsubscribed)
         .bind(resources.is_empty())
@@ -595,6 +601,38 @@ impl PlatformStore for PgPlatformStore {
         .bind(token)
         .fetch_optional(&self.pool)
         .await
+        .map_err(failed)
+    }
+
+    async fn read_content(&self, read: &ContentRead) -> StoreResult<Vec<NodeRow>> {
+        self.read_content_rows(read).await
+    }
+
+    async fn find_status_page_badge(
+        &self,
+        status_page_id: &str,
+    ) -> StoreResult<Option<StatusPageBadgeRecord>> {
+        let Some(id) = id_of(status_page_id) else {
+            return Ok(None);
+        };
+        let row = sqlx::query(
+            r#"SELECT "projectId", "embeddedOverallStatusToken" FROM "StatusPage"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL
+                 AND "enableEmbeddedOverallStatus" = true AND "isArchived" = false"#,
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed)?;
+        row.map(|row| {
+            Ok(StatusPageBadgeRecord {
+                project_id: id_text(&row, "projectId")?,
+                token: row
+                    .try_get::<Option<String>, _>("embeddedOverallStatusToken")?
+                    .map(|stored| self.decrypted(stored)),
+            })
+        })
+        .transpose()
         .map_err(failed)
     }
 

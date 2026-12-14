@@ -26,6 +26,7 @@ use ou_notifications::email_settings::{
 };
 use ou_notifications::email_store::EmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
+use ou_notifications::notification_records::NotificationRecords;
 use ou_notifications::router::{EmailEventSecrets, NotificationRouterState};
 use router_support::{
     assert_unexplained, post_json, router, send, RecordingMailTransport, Reply, TestResult,
@@ -77,6 +78,15 @@ impl EmailStore for NoTables {
 
     async fn create_server_email_log(&self, _row: PgRow) -> Result<(), DbError> {
         Ok(())
+    }
+}
+
+#[async_trait]
+impl NotificationRecords for NoTables {
+    // Every project reads as blocked, and the Mail API's route sends what it is posted
+    // all the same, as Node's does: the check is its callers' (`MailService.sendMail`).
+    async fn is_project_blocked(&self, _project_id: &str) -> Result<bool, DbError> {
+        Ok(true)
     }
 
     async fn record_send_result(&self, _: &str, _: bool, _: &str) -> Result<bool, DbError> {

@@ -2,6 +2,7 @@
 //! Wave 2 (`#13740` — Monitors, Probes, PacketCapture, Network Devices/Sites/Traffic,
 //! Infrastructure & Cloud Inventory) domain logic and Axum HTTP routers (`ou-domain-core`).
 
+pub mod file_uploads;
 pub mod files_settings;
 pub mod hooks;
 pub mod infra_jobs;
@@ -39,11 +40,11 @@ pub use state::{
     MonitorTemplateChangeRecord, MonitorTemplateRecord, NetworkDeviceRecord,
     NetworkDiscoveredDeviceRecord, NetworkDiscoveryImportRecord, NetworkInventoryStore,
     NetworkSiteRecord, NotificationChannelRecord, OpenStackNoticeRecord, PacketCaptureRecord,
-    ProbeNotifier, ProbeRecord, ProjectInvoice, ProjectNumbering, ProjectPlanLimits, ProjectRecord,
-    ProjectRetentionConfig, ProjectStore, ProjectTelemetryLimits, PushDeviceRecord,
-    ResourceAiAgentRecord, ServerAlertDestination, SettingsStore, SslOrderer, StoredFileRecord,
-    TeamMemberRecord, TeamRecord, TelegramChannelRecord, TestableChannelRecord, UserRecord,
-    UserStore, UserTotpAuthenticator, UserWebAuthnCredential, VerificationChannelKind,
+    PasswordRehash, ProbeNotifier, ProbeRecord, ProjectInvoice, ProjectNumbering,
+    ProjectPlanLimits, ProjectRecord, ProjectRetentionConfig, ProjectStore, ProjectTelemetryLimits,
+    PushDeviceRecord, ResourceAiAgentRecord, ServerAlertDestination, SettingsStore, SslOrderer,
+    StoredFileRecord, TeamMemberRecord, TeamRecord, TelegramChannelRecord, TestableChannelRecord,
+    UserRecord, UserStore, UserTotpAuthenticator, UserWebAuthnCredential, VerificationChannelKind,
 };
 
 use axum::body::Bytes;
@@ -52,7 +53,9 @@ use axum::http::request::Parts;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
+use ou_base_api::session_token::is_uuid_text;
 use ou_base_api::{authenticate_request, AuthRequestInput, MASTER_API_KEY_AUDIT_NAME};
+use ou_config::js;
 use ou_crypto::{legacy_hash_bare, timing_safe_equal};
 use ou_db_pg::{DbError, InteractionProps, UserType};
 use ou_wire::{build_error_response, ErrorField, ExceptionCode, HEADER_API_KEY};
@@ -283,16 +286,45 @@ async fn assert_master_api_key_is_current(
     headers: &HeaderMap,
 ) -> Result<(), DomainError> {
     let presented = headers.get(HEADER_API_KEY).and_then(|v| v.to_str().ok());
-    let hash = master_api_key_hash(
-        presented.unwrap_or_default(),
-        &state.config.encryption_secret,
-    );
     let config = state.store.get_global_config().await?;
-    let stored = config.master_api_key_hash.unwrap_or_default();
-    if config.is_master_api_key_enabled && timing_safe_equal(&hash, &stored) {
+    let is_the_key = config.is_master_api_key_enabled
+        && master_api_key_matches(
+            presented.unwrap_or_default(),
+            config.master_api_key_hash.as_deref().unwrap_or_default(),
+            &state.config.encryption_secret,
+            state.config.previous_encryption_secret.as_deref(),
+        );
+    if is_the_key {
         return Ok(());
     }
     Err(DomainError::BadData(INVALID_API_KEY_MESSAGE.to_string()))
+}
+
+/// Whether `presented` is the master API key the server keeps as `stored`
+/// (Node's `HashedApiKey.matches`, then
+/// `RehashOnUse.matchesUnderPreviousSecret`): a uuid, in either case and
+/// with any spaces around it, that is the key itself where the key is still
+/// stored as it was written, or whose hash under `secret` is what is stored,
+/// or, while `ENCRYPTION_SECRET` is rotated, whose hash under the `previous`
+/// secret is. Whoever found it under the previous secret first - the
+/// resolver - has stored it again under the current one.
+fn master_api_key_matches(
+    presented: &str,
+    stored: &str,
+    secret: &str,
+    previous: Option<&str>,
+) -> bool {
+    let presented = js::trim(presented).to_ascii_lowercase();
+    let kept = js::trim(stored);
+    if !is_uuid_text(&presented) || kept.is_empty() {
+        return false;
+    }
+    if is_uuid_text(kept) {
+        return timing_safe_equal(&presented, &kept.to_ascii_lowercase());
+    }
+    let under = |secret: &str| legacy_hash_bare(&presented, secret);
+    timing_safe_equal(&under(secret), kept)
+        || previous.is_some_and(|previous| timing_safe_equal(&under(previous), stored))
 }
 
 /// How the server keeps an API key, a project's or the master one (Node's

@@ -126,6 +126,19 @@ async fn seeded_records_read_back_as_they_were_kept() -> TwinResult {
     assert_eq!(store.find_status_page_domains("page").await?, Vec::new());
 
     store
+        .seed_status_page_badge(&page.id, Some("badge"))
+        .await?;
+    assert_eq!(
+        store.find_status_page_badge(&page.id).await?,
+        Some(StatusPageBadgeRecord {
+            project_id: project.clone(),
+            token: Some("badge".to_string()),
+        })
+    );
+    assert_eq!(store.find_status_page_badge(&plain.id).await?, None);
+    assert_eq!(store.find_status_page_badge("page").await?, None);
+
+    store
         .seed_acme_challenge("acme-token", "acme-token.print")
         .await?;
     assert_eq!(
@@ -785,6 +798,7 @@ async fn rows_the_store_writes_are_the_rows_node_reads() -> TestResult {
         store.find_status_page("status.example.test").await.err(),
         store.find_status_page_domains(&page.id).await.err(),
         store.find_acme_challenge("token").await.err(),
+        store.find_status_page_badge(&page.id).await.err(),
         store.get_subscriber(&record.id).await.err(),
         store.list_subscribers(&page.id).await.err(),
         store.upsert_subscriber(record.clone()).await.err(),
