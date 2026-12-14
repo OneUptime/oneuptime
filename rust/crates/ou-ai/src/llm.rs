@@ -1,5 +1,5 @@
 //! Multi-provider LLM client, SSE stream reassembler, reasoning extractor,
-//! per-endpoint 400 adaptation cache, and DNS-pinned SSRF egress guard.
+//! per-endpoint adaptation to what a provider refused, and DNS-pinned SSRF egress guard.
 
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -17,6 +17,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use thiserror::Error;
 use url::Url;
+
+use crate::rejected_parameter;
 
 /// Hard response body cap for any LLM provider answer (`16 MiB`).
 pub const LLM_PROVIDER_MAX_ANSWER_BYTES: usize = 16 * 1024 * 1024;
@@ -1084,7 +1086,7 @@ fn read_part_text(part: &Map<String, Value>) -> String {
 }
 
 // ============================================================================
-// 3. Per-Endpoint Request Adaptation Cache (400 error learning)
+// 3. Per-Endpoint Request Adaptation (what an endpoint refused, and what it took)
 // ============================================================================
 
 /// Which output-token parameter spelling an OpenAI-style endpoint accepts.
@@ -1109,17 +1111,6 @@ pub enum AnthropicPromptCache {
     ToolsAndSystem,
     /// Omit all `cache_control` markers.
     Off,
-}
-
-impl AnthropicPromptCache {
-    /// Steps down one prompt-cache level; returns `None` when already `Off`.
-    pub const fn step_down(self) -> Option<Self> {
-        match self {
-            Self::Conversation => Some(Self::ToolsAndSystem),
-            Self::ToolsAndSystem => Some(Self::Off),
-            Self::Off => None,
-        }
-    }
 }
 
 /// Learned per-endpoint compatibility profile.
@@ -1169,74 +1160,357 @@ impl RequestAdaptation {
             anthropic_prompt_cache: AnthropicPromptCache::Conversation,
         }
     }
-
-    /// Inspects an HTTP 400 error body and mutates `self` if a known compatibility rule applies.
-    /// Returns `true` when the adaptation changed and retrying the request is worthwhile.
-    pub fn learn_from_400(&mut self, llm_type: LlmType, error_body: &str) -> bool {
-        let lower = error_body.to_ascii_lowercase();
-        let mut changed = false;
-
-        // 1. max_tokens <-> max_completion_tokens adaptation
-        if lower.contains("max_completion_tokens")
-            && (lower.contains("max_tokens") || lower.contains("unsupported parameter"))
-            && self.token_limit_param != TokenLimitParam::MaxCompletionTokens
-        {
-            self.token_limit_param = TokenLimitParam::MaxCompletionTokens;
-            changed = true;
-        } else if lower.contains("max_completion_tokens")
-            && (lower.contains("unrecognized")
-                || lower.contains("unknown")
-                || lower.contains("extra_forbidden"))
-            && self.token_limit_param != TokenLimitParam::MaxTokens
-        {
-            self.token_limit_param = TokenLimitParam::MaxTokens;
-            changed = true;
-        }
-
-        // 2. Rejected sampling or prompt_cache_key params
-        for param in [
-            "temperature",
-            "top_p",
-            "prompt_cache_key",
-            "presence_penalty",
-            "frequency_penalty",
-        ] {
-            if lower.contains(param)
-                && (lower.contains("unsupported")
-                    || lower.contains("not supported")
-                    || lower.contains("unrecognized")
-                    || lower.contains("unknown")
-                    || lower.contains("does not support")
-                    || lower.contains("invalid"))
-                && self.unsupported_params.insert(param.to_string())
-            {
-                changed = true;
-            }
-        }
-
-        // 3. Anthropic thinking headroom & cache_control step-down
-        if llm_type == LlmType::Anthropic {
-            if lower.contains("cache_control") {
-                if let Some(next_tier) = self.anthropic_prompt_cache.step_down() {
-                    self.anthropic_prompt_cache = next_tier;
-                    changed = true;
-                }
-            }
-            if (lower.contains("thinking") || lower.contains("budget_tokens"))
-                && lower.contains("max_tokens")
-                && !self.reserves_thinking_room
-            {
-                self.reserves_thinking_room = true;
-                changed = true;
-            }
-        }
-
-        changed
-    }
 }
 
 /// The sampling parameters a current Claude model refuses (`ANTHROPIC_SAMPLING_PARAMETERS`).
 const ANTHROPIC_SAMPLING_PARAMETERS: [&str; 3] = ["temperature", "top_p", "top_k"];
+
+/// The parameters a request is sent again without when its endpoint refuses one
+/// (`DROPPABLE_UNSUPPORTED_PARAMETERS`): a model that will not take `top_k` answers the same
+/// request without it, while one that refuses the conversation or the tools has nothing left to
+/// answer.
+pub const DROPPABLE_UNSUPPORTED_PARAMETERS: [&str; 10] = [
+    "frequency_penalty",
+    "logit_bias",
+    "logprobs",
+    "presence_penalty",
+    "stream_options",
+    "temperature",
+    "top_k",
+    "top_logprobs",
+    "top_p",
+    "prompt_cache_key",
+];
+
+/// How many times a refused request is adapted and sent again at most
+/// (`MAX_REQUEST_ADAPTATION_ATTEMPTS`): both token-limit spellings, one drop for each droppable
+/// parameter, and the Anthropic prompt cache's two steps down. A backstop only: no rule
+/// suggests again what it has applied.
+pub const MAX_REQUEST_ADAPTATION_ATTEMPTS: usize = 2 + DROPPABLE_UNSUPPORTED_PARAMETERS.len() + 2;
+
+/// The token-limit spellings that have gone out on the wire (`attemptedTokenLimitParams`), read
+/// off the bodies sent rather than the adaptation: [`TokenLimitParam::Default`] sends whatever
+/// the body carried, and marks neither as tried.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AttemptedTokenLimitParams {
+    /// A body sent `max_tokens`.
+    pub max_tokens: bool,
+    /// A body sent `max_completion_tokens`.
+    pub max_completion_tokens: bool,
+}
+
+impl AttemptedTokenLimitParams {
+    /// Records the spelling `body` sends.
+    pub fn record(&mut self, body: &Value) {
+        if body.get("max_completion_tokens").is_some() {
+            self.max_completion_tokens = true;
+        } else if body.get("max_tokens").is_some() {
+            self.max_tokens = true;
+        }
+    }
+}
+
+/// How to reshape an OpenAI-wire request its endpoint refused (`getRequestAdaptationForError`):
+/// as OpenAI's error names the parameter (`param`, `code`, `message`), else by the parameter a
+/// gateway's words say the model refuses. `None` when the refusal is about something else (a
+/// bad key, an unknown model, a rate limit) or names only what was already changed: then it is
+/// the answer. `status` and `body` are the refusal; `sent_body` the request it refused.
+pub fn request_adaptation_for_error(
+    status: u16,
+    body: &[u8],
+    adaptation: &RequestAdaptation,
+    attempted: AttemptedTokenLimitParams,
+    sent_body: &Value,
+) -> Option<RequestAdaptation> {
+    let structured = provider_error_object(body)
+        .and_then(|error| request_adaptation_for_openai_error(&error, adaptation, attempted));
+    structured.or_else(|| {
+        adaptation_dropping_rejected_parameter(
+            status,
+            &provider_error_text(body),
+            adaptation,
+            sent_body,
+        )
+    })
+}
+
+/// How to reshape an Anthropic-wire request its endpoint refused (`postAnthropicMessages`):
+/// without the sampling parameter its words say the model refuses, else with fewer prompt-cache
+/// markers. `None` when the refusal says neither.
+pub fn anthropic_adaptation_for_error(
+    status: u16,
+    body: &[u8],
+    adaptation: &RequestAdaptation,
+    sent_body: &Value,
+) -> Option<RequestAdaptation> {
+    let text = provider_error_text(body);
+    adaptation_dropping_rejected_parameter(status, &text, adaptation, sent_body)
+        .or_else(|| adaptation_leaving_out_prompt_cache(status, &text, adaptation, sent_body))
+}
+
+/// OpenAI's own refusals (`getRequestAdaptationForOpenAIError`), which name the parameter in
+/// `param` and say what is wrong with it in `code`.
+fn request_adaptation_for_openai_error(
+    error: &Map<String, Value>,
+    adaptation: &RequestAdaptation,
+    attempted: AttemptedTokenLimitParams,
+) -> Option<RequestAdaptation> {
+    let text_of = |key: &str| error.get(key).and_then(Value::as_str).unwrap_or_default();
+    let (param, code, message) = (text_of("param"), text_of("code"), text_of("message"));
+    // "Unsupported parameter: 'max_tokens' is not supported with this model. Use
+    // 'max_completion_tokens' instead." A value too large is reported with this param too,
+    // and renaming the parameter would not fix it.
+    if param == "max_tokens"
+        && (code == "unsupported_parameter" || message.contains("max_completion_tokens"))
+        && !attempted.max_completion_tokens
+    {
+        return Some(RequestAdaptation {
+            token_limit_param: TokenLimitParam::MaxCompletionTokens,
+            ..adaptation.clone()
+        });
+    }
+    // The reverse: older models and Azure API versions refuse max_completion_tokens, with no
+    // param and no code. Each spelling is tried once: an endpoint refusing both has no
+    // request that works, and its own error says so.
+    if (message.contains("Unrecognized request argument")
+        || (param == "max_completion_tokens" && code == "unsupported_parameter"))
+        && message.contains("max_completion_tokens")
+        && !attempted.max_tokens
+    {
+        return Some(RequestAdaptation {
+            token_limit_param: TokenLimitParam::MaxTokens,
+            reserves_thinking_room: false,
+            ..adaptation.clone()
+        });
+    }
+    // Reasoning models refuse temperature, top_p and the penalty and logprob parameters, as
+    // either code.
+    if (code == "unsupported_parameter" || code == "unsupported_value")
+        && DROPPABLE_UNSUPPORTED_PARAMETERS.contains(&param)
+        && !adaptation.unsupported_params.contains(param)
+    {
+        return Some(leaving_out(adaptation, param));
+    }
+    None
+}
+
+/// `adaptation`, leaving out `param` as well.
+fn leaving_out(adaptation: &RequestAdaptation, param: &str) -> RequestAdaptation {
+    let mut next = adaptation.clone();
+    next.unsupported_params.insert(param.to_string());
+    next
+}
+
+/// Whether `status` is a refusal of the request's fields: 400, or 422, which is how gateways
+/// built on FastAPI refuse a field they do not know.
+fn refuses_fields(status: u16) -> bool {
+    status == 400 || status == 422
+}
+
+/// The adaptation leaving out the droppable parameter a refusal's words say the model does not
+/// accept (`getAdaptationDroppingRejectedParameter`). Only a parameter the refused request sent
+/// can be the one refused.
+fn adaptation_dropping_rejected_parameter(
+    status: u16,
+    error_text: &str,
+    adaptation: &RequestAdaptation,
+    sent_body: &Value,
+) -> Option<RequestAdaptation> {
+    if !refuses_fields(status) {
+        return None;
+    }
+    let candidates = DROPPABLE_UNSUPPORTED_PARAMETERS
+        .into_iter()
+        .filter(|param| {
+            sent_body.get(*param).is_some() && !adaptation.unsupported_params.contains(*param)
+        });
+    rejected_parameter::find_in(error_text, candidates).map(|param| leaving_out(adaptation, param))
+}
+
+/// The adaptation sending fewer prompt-cache markers when an Anthropic-wire endpoint refused one
+/// (`getAdaptationLeavingOutPromptCache`): first only the markers in the conversation, which
+/// are newer than those on the system prompt and the tools, then every one.
+fn adaptation_leaving_out_prompt_cache(
+    status: u16,
+    error_text: &str,
+    adaptation: &RequestAdaptation,
+    sent_body: &Value,
+) -> Option<RequestAdaptation> {
+    if !refuses_fields(status) {
+        return None;
+    }
+    rejected_parameter::find_in(error_text, ["cache_control"])?;
+    let messages = sent_body.get("messages");
+    let step = if adaptation.anthropic_prompt_cache == AnthropicPromptCache::Conversation
+        && has_cache_control_in_messages(messages)
+    {
+        AnthropicPromptCache::ToolsAndSystem
+    } else if adaptation.anthropic_prompt_cache != AnthropicPromptCache::Off
+        && (sent_body.get("cache_control").is_some()
+            || has_cache_control_in_blocks(sent_body.get("system"))
+            || has_cache_control_in_blocks(sent_body.get("tools"))
+            || has_cache_control_in_messages(messages))
+    {
+        AnthropicPromptCache::Off
+    } else {
+        return None;
+    };
+    Some(RequestAdaptation {
+        anthropic_prompt_cache: step,
+        ..adaptation.clone()
+    })
+}
+
+/// Whether any of `blocks` (or tools) carries a `cache_control` marker.
+fn has_cache_control_in_blocks(blocks: Option<&Value>) -> bool {
+    blocks.and_then(Value::as_array).is_some_and(|blocks| {
+        blocks.iter().any(|block| {
+            block
+                .as_object()
+                .is_some_and(|block| block.contains_key("cache_control"))
+        })
+    })
+}
+
+/// Whether any block of any of `messages` carries a `cache_control` marker.
+fn has_cache_control_in_messages(messages: Option<&Value>) -> bool {
+    messages.and_then(Value::as_array).is_some_and(|messages| {
+        messages
+            .iter()
+            .any(|message| has_cache_control_in_blocks(message.get("content")))
+    })
+}
+
+/// Whether an Anthropic answer has a thinking block in it (`hasAnthropicThinking`).
+fn has_anthropic_thinking(body: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(body)
+        .ok()
+        .as_ref()
+        .and_then(|answer| answer.get("content"))
+        .and_then(Value::as_array)
+        .is_some_and(|blocks| {
+            blocks.iter().any(|block| {
+                matches!(
+                    block.get("type").and_then(Value::as_str),
+                    Some("thinking" | "redacted_thinking")
+                )
+            })
+        })
+}
+
+/// The `error` object of an OpenAI-style refusal, as `getRequestAdaptationForError` reads it.
+fn provider_error_object(body: &[u8]) -> Option<Map<String, Value>> {
+    match serde_json::from_slice::<Value>(body) {
+        Ok(Value::Object(mut answer)) => match answer.remove("error") {
+            Some(Value::Object(error)) => Some(error),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The words of a provider's refusal (`getProviderErrorText`): the message where the answer has
+/// one where Node's client looks for it (`HTTPErrorResponse.message`), and otherwise the whole
+/// answer as JSON, an answer that is no JSON kept as `{"data": ...}` as Node's client keeps it.
+pub fn provider_error_text(body: &[u8]) -> String {
+    let text = String::from_utf8_lossy(body);
+    let answer = serde_json::from_str::<Value>(&text);
+    let stated = match &answer {
+        Ok(Value::Object(_)) => stated_message(&text),
+        Ok(Value::String(words)) => words.clone(),
+        Ok(_) => String::new(),
+        Err(_) => text.to_string(),
+    };
+    if !stated.is_empty() {
+        return stated;
+    }
+    match answer {
+        Ok(Value::String(_)) | Err(_) => json!({ "data": "" }).to_string(),
+        Ok(_) => compact_json(&text),
+    }
+}
+
+/// `HTTPErrorResponse.message` of an answer that is a JSON object: the first of its `data`,
+/// `message` and `error` that says something.
+fn stated_message(text: &str) -> String {
+    serde_json::from_str::<HashMap<String, Box<serde_json::value::RawValue>>>(text)
+        .ok()
+        .and_then(|fields| {
+            ["data", "message", "error"]
+                .into_iter()
+                .filter_map(|key| fields.get(key))
+                .map(|raw| coerce_to_message(raw.get()))
+                .find(|message| !message.is_empty())
+        })
+        .unwrap_or_default()
+}
+
+/// `HTTPErrorResponse.coerceToMessage` of the JSON `raw`: text as it is; an object's own
+/// `message` (else its `error`) when that is text, else the object as JSON; any other value as
+/// text.
+fn coerce_to_message(raw: &str) -> String {
+    match serde_json::from_str::<Value>(raw) {
+        Ok(Value::String(words)) => words,
+        Ok(Value::Object(fields)) => {
+            let nested = match fields.get("message") {
+                None | Some(Value::Null) => fields.get("error"),
+                message => message,
+            };
+            match nested {
+                Some(Value::String(words)) if !words.is_empty() => words.clone(),
+                _ => compact_json(raw),
+            }
+        }
+        Ok(Value::Array(_)) => compact_json(raw),
+        Ok(Value::Bool(value)) => value.to_string(),
+        Ok(Value::Number(value)) => value.to_string(),
+        Ok(Value::Null) | Err(_) => String::new(),
+    }
+}
+
+/// Node's `logRequestAdaptation`: one debug line per reshaped request, naming only parameters
+/// from OneUptime's own lists, never the provider's words.
+fn log_request_adaptation(
+    llm_type: LlmType,
+    model: &str,
+    previous: &RequestAdaptation,
+    next: &RequestAdaptation,
+) {
+    let mut changes: Vec<String> = next
+        .unsupported_params
+        .difference(&previous.unsupported_params)
+        .map(|param| format!("leaving out {param}"))
+        .collect();
+    if next.token_limit_param != previous.token_limit_param {
+        changes.push(
+            if next.token_limit_param == TokenLimitParam::MaxCompletionTokens {
+                "sending max_completion_tokens instead of max_tokens"
+            } else {
+                "sending max_tokens instead of max_completion_tokens"
+            }
+            .to_string(),
+        );
+    }
+    if next.anthropic_prompt_cache != previous.anthropic_prompt_cache {
+        changes.push(
+            if next.anthropic_prompt_cache == AnthropicPromptCache::Off {
+                "leaving out every cache_control marker"
+            } else {
+                "leaving out the cache_control markers in the conversation"
+            }
+            .to_string(),
+        );
+    }
+    let changes = if changes.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", changes.join(", "))
+    };
+    let message = format!(
+        "{llm_type:?} rejected a request parameter for model {model}. Retrying with a request adapted to what the model accepts{changes}."
+    );
+    tracing::debug!("{message}");
+}
 
 /// Whether `model` names a reasoning model, which takes `max_completion_tokens` and refuses
 /// `max_tokens` (`REASONING_MODEL_NAME_REGEX`, `/^(?:o\d+(?:[-_.]|$)|gpt-?5|codex-mini)/i`).
@@ -1775,7 +2049,8 @@ struct ProviderCall<'a> {
 // 5. Unified 7-Provider LLM Client
 // ============================================================================
 
-/// Multi-provider SSRF-guarded LLM client with streaming SSE fallback and 400 adaptation.
+/// Multi-provider SSRF-guarded LLM client with streaming SSE fallback, adapting a refused
+/// request to what its endpoint accepts.
 #[derive(Debug)]
 pub struct LLMClient {
     adaptations: RequestAdaptationCache,
@@ -1910,20 +2185,26 @@ impl LLMClient {
 
         let base_url = cfg.base_url.as_deref().unwrap_or_default();
         let mut adaptation = self.adaptations.get_or_init(cfg.llm_type, base_url, &model);
-
-        // Up to 4 adaptation rounds on HTTP 400 (token param, sampling params,
-        // cache_control tiers, thinking room); a 400 after them is the answer.
-        let mut adaptations_left = 4u8;
+        // A refused request is adapted to what its endpoint accepts and sent again on the OpenAI
+        // and Anthropic wires (`postOpenAIChatCompletion`, `postAnthropicMessages`); Ollama's is
+        // sent once.
+        let adapts = cfg.llm_type != LlmType::Ollama;
+        let mut adaptations_left = if adapts {
+            MAX_REQUEST_ADAPTATION_ATTEMPTS
+        } else {
+            0
+        };
+        let mut attempted = AttemptedTokenLimitParams::default();
         loop {
+            let body = build_provider_request_body(request, &model, &adaptation);
+            attempted.record(&body);
             let call = ProviderCall {
                 policy: &policy,
                 attempt: &attempt_cfg,
                 endpoint: &endpoint,
                 resolved_ips: &resolved_ips,
                 headers: &headers,
-                body: Bytes::from(
-                    build_provider_request_body(request, &model, &adaptation).to_string(),
-                ),
+                body: Bytes::from(body.to_string()),
             };
             let response = self
                 .send_with_retries(&call, retries, retry_deadline(timeout))
@@ -1944,19 +2225,29 @@ impl LLMClient {
                 return Err(LlmError::RedirectRefused(response.status.as_u16()));
             }
 
-            if response.status == StatusCode::BAD_REQUEST
-                && adaptations_left > 0
-                && adaptation.learn_from_400(cfg.llm_type, &String::from_utf8_lossy(&response.body))
-            {
-                adaptations_left -= 1;
-                self.adaptations
-                    .store(cfg.llm_type, base_url, &model, adaptation.clone());
-                continue;
-            }
-
             if !response.status.is_success() {
+                let status = response.status.as_u16();
+                let next = match (adaptations_left, cfg.llm_type) {
+                    (0, _) => None,
+                    (_, LlmType::Anthropic) => {
+                        anthropic_adaptation_for_error(status, &response.body, &adaptation, &body)
+                    }
+                    _ => request_adaptation_for_error(
+                        status,
+                        &response.body,
+                        &adaptation,
+                        attempted,
+                        &body,
+                    ),
+                };
+                if let Some(next) = next {
+                    log_request_adaptation(cfg.llm_type, &model, &adaptation, &next);
+                    adaptations_left -= 1;
+                    adaptation = next;
+                    continue;
+                }
                 return Err(LlmError::ProviderHttp {
-                    status: response.status.as_u16(),
+                    status,
                     message: describe_provider_http_error(
                         cfg.llm_type,
                         &response.body,
@@ -1965,11 +2256,46 @@ impl LLMClient {
                 });
             }
 
-            return parse_provider_response(
+            // What the endpoint took is remembered for the next request to it; an answer with
+            // a thinking block comes from a model that thinks, whatever it is called.
+            if adapts {
+                if cfg.llm_type == LlmType::Anthropic
+                    && !adaptation.reserves_thinking_room
+                    && has_anthropic_thinking(&response.body)
+                {
+                    adaptation.reserves_thinking_room = true;
+                }
+                self.adaptations
+                    .store(cfg.llm_type, base_url, &model, adaptation);
+            }
+
+            let answer = parse_provider_response(
                 cfg.llm_type,
                 &model,
                 &response.body,
                 request.include_provider_error_details,
+            )?;
+            if answer.reasoning.is_some() {
+                self.remember_thinking_model(cfg.llm_type, base_url, &model);
+            }
+            return Ok(answer);
+        }
+    }
+
+    /// Remembers that `model` reasons (`rememberThinkingModelIfReasoned`): an answer with its
+    /// reasoning in it (tags, a field of its own, thinking blocks), so later short calls leave
+    /// room for thinking on top of the caller's cap.
+    fn remember_thinking_model(&self, llm_type: LlmType, base_url: &str, model: &str) {
+        let adaptation = self.adaptations.get_or_init(llm_type, base_url, model);
+        if !adaptation.reserves_thinking_room {
+            self.adaptations.store(
+                llm_type,
+                base_url,
+                model,
+                RequestAdaptation {
+                    reserves_thinking_room: true,
+                    ..adaptation
+                },
             );
         }
     }

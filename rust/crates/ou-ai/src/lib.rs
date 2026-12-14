@@ -1,7 +1,10 @@
 //! OneUptime AI Engine (`ou-ai`, Phase 6.5 / `#13750`):
 //! - `llm`: 7 LLM providers (`OpenAI`, `AzureOpenAI`, `Anthropic`, `Groq`, `Mistral`, `Ollama`,
 //!   `OpenAICompatible`), SSE `chat.completion.chunk` reassembly, reasoning stripping,
-//!   per-endpoint 400 `RequestAdaptation` cache, and DNS-pinned SSRF egress guard.
+//!   per-endpoint `RequestAdaptation` learned from a provider's refusals, and DNS-pinned SSRF
+//!   egress guard.
+//! - `rejected_parameter`: Node's `RejectedRequestParameter`, the parameter a provider's words say
+//!   a model refuses.
 //! - `governance`: `Project.enableAi` kill switch, atomic billing & locked auto-recharge with 1h
 //!   backoff, stable `LlmLog` feature ledger, UTC-midnight `AiDailyUsageCounter`,
 //!   `AIAgentRunLimits`, `ToolOutputPager`, `AgentLoopDetector` (cyrb53), `UntrustedText`, and
@@ -32,6 +35,7 @@ pub mod llm;
 pub mod pipelines;
 pub mod prompt_text;
 pub mod redaction;
+pub mod rejected_parameter;
 pub mod store;
 pub mod tokens;
 pub mod usage;
@@ -91,17 +95,19 @@ pub use governance::{
     RUNBOOK_AI_STEP_FEATURE, TOOL_OUTPUT_PAGE_CHARS, WORKFLOW_AI_FEATURE,
 };
 pub use llm::{
-    build_llm_ssrf_policy, build_provider_request_body, describe_provider_http_error,
-    is_retryable_status, parse_provider_response, parse_tool_arguments, retry_deadline,
-    retry_delay, scrub_internal_addresses, AnthropicPromptCache, DnsLookup, LLMClient,
-    LLMCompletionRequest, LLMCompletionResponse, LLMMessage, LLMProviderConfig, LLMReplyReasoning,
-    LLMStreamedAnswer, LLMStreamedAnswerReading, LLMToolCall, LLMToolDefinition, LLMUsage,
-    LlmError, LlmType, MessageRole, ModelReasoning, ModelReasoningReading, RequestAdaptation,
-    RequestAdaptationCache, RetryClock, StaticDnsLookup, StopReason, SystemDnsLookup,
-    SystemRetryClock, TokenLimitParam, ADAPTATION_CACHE_TTL, DEFAULT_REQUEST_ATTEMPTS,
-    DEFAULT_RETRY_DEADLINE, INTERACTIVE_AI_GENERATION_TIMEOUT_MS,
-    LLM_PROVIDER_DEFAULT_TIMEOUT_SECS, LLM_PROVIDER_MAX_ANSWER_BYTES, MAX_ADAPTATION_CACHE_ENTRIES,
-    MAX_ANTHROPIC_CACHE_BREAKPOINTS, MAX_PROVIDER_TIMEOUT_SECS, MAX_RETRY_BACKOFF,
+    anthropic_adaptation_for_error, build_llm_ssrf_policy, build_provider_request_body,
+    describe_provider_http_error, is_retryable_status, parse_provider_response,
+    parse_tool_arguments, provider_error_text, request_adaptation_for_error, retry_deadline,
+    retry_delay, scrub_internal_addresses, AnthropicPromptCache, AttemptedTokenLimitParams,
+    DnsLookup, LLMClient, LLMCompletionRequest, LLMCompletionResponse, LLMMessage,
+    LLMProviderConfig, LLMReplyReasoning, LLMStreamedAnswer, LLMStreamedAnswerReading, LLMToolCall,
+    LLMToolDefinition, LLMUsage, LlmError, LlmType, MessageRole, ModelReasoning,
+    ModelReasoningReading, RequestAdaptation, RequestAdaptationCache, RetryClock, StaticDnsLookup,
+    StopReason, SystemDnsLookup, SystemRetryClock, TokenLimitParam, ADAPTATION_CACHE_TTL,
+    DEFAULT_REQUEST_ATTEMPTS, DEFAULT_RETRY_DEADLINE, DROPPABLE_UNSUPPORTED_PARAMETERS,
+    INTERACTIVE_AI_GENERATION_TIMEOUT_MS, LLM_PROVIDER_DEFAULT_TIMEOUT_SECS,
+    LLM_PROVIDER_MAX_ANSWER_BYTES, MAX_ADAPTATION_CACHE_ENTRIES, MAX_ANTHROPIC_CACHE_BREAKPOINTS,
+    MAX_PROVIDER_TIMEOUT_SECS, MAX_REQUEST_ADAPTATION_ATTEMPTS, MAX_RETRY_BACKOFF,
     MAX_STREAMED_TOOL_CALLS, MIN_PROVIDER_TIMEOUT_SECS, OLLAMA_DEFAULT_TIMEOUT_SECS,
     THINKING_ROOM_TOKENS,
 };

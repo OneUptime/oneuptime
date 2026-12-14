@@ -313,7 +313,9 @@ fn assert_permitted_in_project(
     Err(DbError::NotAuthorized(message.to_string()))
 }
 
-/// `POST /ai/daily-usage`.
+/// `POST /ai/daily-usage`. The figures are sums of the project's AI Logs read by no filter, as
+/// Node sums them (`getProjectUsageByModelSince`), so who may ask is held to LlmLog's read
+/// list instead.
 async fn daily_usage(
     State(state): State<Arc<AiApiState>>,
     headers: HeaderMap,

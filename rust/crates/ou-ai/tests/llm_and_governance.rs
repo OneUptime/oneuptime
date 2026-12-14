@@ -96,14 +96,24 @@ async fn start_mock_llm_server(
                     if attempt == 0 && body.get("max_tokens").is_some() {
                         return (
                             StatusCode::BAD_REQUEST,
-                            "Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead.",
+                            Json(json!({"error": {
+                                "message": "Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead.",
+                                "type": "invalid_request_error",
+                                "param": "max_tokens",
+                                "code": "unsupported_parameter"
+                            }})),
                         )
                             .into_response();
                     }
                     if body.get("temperature").is_some() {
                         return (
                             StatusCode::BAD_REQUEST,
-                            "Unsupported parameter: 'temperature' does not support custom values",
+                            Json(json!({"error": {
+                                "message": "Unsupported value: 'temperature' does not support 0.5 with this model. Only the default (1) value is supported.",
+                                "type": "invalid_request_error",
+                                "param": "temperature",
+                                "code": "unsupported_value"
+                            }})),
                         )
                             .into_response();
                     }
@@ -120,7 +130,7 @@ async fn start_mock_llm_server(
                 }
             }),
         )
-        // 3. Anthropic (400 cache_control step-down Conversation -> ToolsAndSystem -> Off + thinking room + cached usage)
+        // 3. Anthropic (a refused cache_control steps down to ToolsAndSystem; a thinking block teaches the thinking room; cached usage)
         .route(
             "/anthropic/v1/messages",
             post(move |headers: HeaderMap, Json(body): Json<Value>| {
@@ -134,13 +144,6 @@ async fn start_mock_llm_server(
                         return (
                             StatusCode::BAD_REQUEST,
                             "messages.0.content.0.cache_control: Extra inputs are not permitted",
-                        )
-                            .into_response();
-                    }
-                    if hit == 1 {
-                        return (
-                            StatusCode::BAD_REQUEST,
-                            "thinking budget_tokens must be less than max_tokens",
                         )
                             .into_response();
                     }
@@ -408,8 +411,11 @@ async fn all_seven_llm_providers_streaming_adaptation_and_ssrf_guards(
         },
     };
     let anth_resp = client.complete(&anth_req).await?;
+    assert_eq!(anth_resp.content, "anthropic-max=1000");
+    // The answer had a thinking block in it: the model is given room to think from now on.
+    let again = client.complete(&anth_req).await?;
     assert_eq!(
-        anth_resp.content,
+        again.content,
         format!("anthropic-max={}", 1000 + THINKING_ROOM_TOKENS)
     );
     assert_eq!(anth_resp.stop_reason, Some(StopReason::Length));
@@ -727,29 +733,41 @@ fn model_reasoning_sse_stream_and_adaptation_edge_cases() -> Result<(), Box<dyn 
     );
 
     // RequestAdaptation heuristics & step-downs
-    let mut adapt = RequestAdaptation::for_model(LlmType::OpenAI, "o3-mini");
+    let adapt = RequestAdaptation::for_model(LlmType::OpenAI, "o3-mini");
     assert_eq!(
         adapt.token_limit_param,
         TokenLimitParam::MaxCompletionTokens
     );
     assert!(adapt.unsupported_params.is_empty());
-    assert!(adapt.learn_from_400(LlmType::OpenAI, "unknown parameter max_completion_tokens"));
+    let refused = br#"{"error":{"message":"Unrecognized request argument supplied: max_completion_tokens","param":null,"code":null}}"#;
+    let mut attempted = AttemptedTokenLimitParams::default();
+    attempted.record(&json!({"max_completion_tokens": 1}));
+    let adapt = request_adaptation_for_error(400, refused, &adapt, attempted, &json!({}))
+        .ok_or("max_tokens again")?;
     assert_eq!(adapt.token_limit_param, TokenLimitParam::MaxTokens);
 
-    let mut anth = RequestAdaptation::for_model(LlmType::Anthropic, "claude-sonnet-5-5");
+    let anth = RequestAdaptation::for_model(LlmType::Anthropic, "claude-sonnet-5-5");
     assert!(anth.reserves_thinking_room);
     assert_eq!(
         anth.anthropic_prompt_cache,
         AnthropicPromptCache::Conversation
     );
-    assert!(anth.learn_from_400(LlmType::Anthropic, "invalid cache_control block"));
+    let marked = json!({
+        "system": [{"type": "text", "text": "s", "cache_control": {"type": "ephemeral"}}],
+        "messages": [{"role": "user", "content": [{"type": "text", "text": "q", "cache_control": {"type": "ephemeral"}}]}]
+    });
+    let refused = br#"{"type":"error","error":{"type":"invalid_request_error","message":"messages.0.content.0.cache_control: Extra inputs are not permitted"}}"#;
+    let anth = anthropic_adaptation_for_error(400, refused, &anth, &marked).ok_or("step down")?;
     assert_eq!(
         anth.anthropic_prompt_cache,
         AnthropicPromptCache::ToolsAndSystem
     );
-    assert!(anth.learn_from_400(LlmType::Anthropic, "invalid cache_control block"));
+    let anth = anthropic_adaptation_for_error(422, refused, &anth, &marked).ok_or("none")?;
     assert_eq!(anth.anthropic_prompt_cache, AnthropicPromptCache::Off);
-    assert!(!anth.learn_from_400(LlmType::Anthropic, "invalid cache_control block"));
+    assert_eq!(
+        anthropic_adaptation_for_error(400, refused, &anth, &marked),
+        None
+    );
 
     // Interactive helper & parse_tool_arguments edge cases
     let req = LLMCompletionRequest {
