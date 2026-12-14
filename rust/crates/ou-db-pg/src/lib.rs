@@ -12,6 +12,7 @@ pub mod metadata;
 pub mod migration_lock;
 pub mod owned_scope;
 pub mod permission_refresh;
+pub mod project_people;
 pub mod project_reference_json;
 mod project_reference_tables;
 pub mod project_references;
