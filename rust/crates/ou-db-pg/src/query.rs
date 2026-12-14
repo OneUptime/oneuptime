@@ -3728,6 +3728,9 @@ mod tests {
             join_table,
             nullable: true,
             on_delete: None,
+            description: None,
+            server_owned: None,
+            read_only: false,
         };
         let filter = |rel: &PgRelationDescriptor, val: Value| {
             compile_relation_filter(incident, "t0", rel, &val, &props, &mut ParamBinder::new())
