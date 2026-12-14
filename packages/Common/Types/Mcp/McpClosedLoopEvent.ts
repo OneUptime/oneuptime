@@ -2,7 +2,7 @@ import { replacePrivateKeyBlocks } from "../../Utils/PrivateKeyBlocks";
 import {
   getSecretTextPattern,
   getStatementSecretPatterns,
-} from "../../Server/Utils/SecretPatternRules";
+} from "../../Utils/SecretPatternRules";
 
 /*
  * Closed-loop MCP event types emitted over SSE (`GET /mcp/events`) and signed

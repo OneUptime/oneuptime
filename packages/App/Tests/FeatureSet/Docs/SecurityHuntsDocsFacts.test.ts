@@ -113,7 +113,7 @@ const SOURCES: Record<string, string> = {
   notificationSettingService:
     "Common/Server/Services/UserNotificationSettingService.ts",
   evidenceApi: "Common/Server/API/SecurityCaseEvidenceAPI.ts",
-  template: "App/FeatureSet/Notification/Templates/SecurityHuntFound.hbs",
+  template: "../rust/crates/ou-notifications/templates/SecurityHuntFound.hbs",
 };
 
 const LINE_BREAK: RegExp = /\n/;

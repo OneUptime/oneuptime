@@ -62,11 +62,11 @@ const DASHBOARD_LOCALES: string = path.join(
 const DOCS_EN: string = path.join(PACKAGES, "App/FeatureSet/Docs/Content/en");
 const EMAIL_TEMPLATES: string = path.join(
   PACKAGES,
-  "App/FeatureSet/Notification/Templates",
+  "../rust/crates/ou-notifications/templates",
 );
 const SERVER_ENGLISH: string = path.join(
   PACKAGES,
-  "Common/Server/Locales/en.json",
+  "../rust/locales/en.json",
 );
 /*
  * Every front end's English locale but the Dashboard's, which the

@@ -40,10 +40,8 @@ export const REPOSITORY_ROOT: string = path.resolve(
 
 export const SERVER_LOCALES_DIRECTORY: string = path.join(
   REPOSITORY_ROOT,
-  "packages",
-  "Common",
-  "Server",
-  "Locales",
+  "rust",
+  "locales",
 );
 
 export const ENGLISH: string = "en";
@@ -256,7 +254,7 @@ export const SERVER_TEXT_SOURCES: ReadonlyArray<string> = [
   "packages/Common/Types/InstanceCapacity/InstanceCapacity.ts",
   "packages/Common/Types/InstanceCapacity/QueueWait.ts",
   "packages/App/FeatureSet/Workers/Jobs",
-  "packages/App/FeatureSet/Notification/Templates",
+  "rust/crates/ou-notifications/templates",
   // Sentences the Dashboard writes too, worded as it words them (above).
   ...DASHBOARD_SHARED_TEXT_SOURCES,
 ];

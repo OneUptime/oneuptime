@@ -1,4 +1,4 @@
-import { WorkspaceChannel } from "../../../Server/Utils/Workspace/WorkspaceBase";
+import { WorkspaceChannel } from "../WorkspaceChannel";
 
 export default interface NotificationRuleWorkspaceChannel
   extends WorkspaceChannel {

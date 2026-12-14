@@ -4973,7 +4973,7 @@ describe("Your Account", () => {
     expect(YOUR_ACCOUNT).toContain("The sign-in pages use the same theme.");
     expect(
       readSource(path.join(APP_DIR, "FeatureSet/Accounts"), "views/index.ejs"),
-    ).toContain("Common/Server/Views/Partials/Theme");
+    ).toContain("Common/Views/Partials/Theme");
     expect(YOUR_ACCOUNT).toContain(
       "the dashboard starts in your browser's language. To change it, use the language menu at the bottom of any page.",
     );

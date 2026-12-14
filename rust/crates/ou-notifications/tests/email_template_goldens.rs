@@ -21,10 +21,9 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 const RENDERS: &str = include_str!("fixtures/node_email_templates/renders.json");
 const RENDERS_DE_AR: &str = include_str!("fixtures/node_email_templates/renders_de_ar.json");
 
-/// Node's templates, where the repository keeps them.
+/// Email templates, where `ou-notifications` keeps them.
 fn templates_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../packages/App/FeatureSet/Notification/Templates")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("templates")
 }
 
 fn file_names(dir: &PathBuf, strip: &str) -> Result<BTreeSet<String>, Box<dyn std::error::Error>> {

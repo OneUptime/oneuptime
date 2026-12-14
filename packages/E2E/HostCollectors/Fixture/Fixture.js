@@ -96,7 +96,7 @@ import {
   getHostCollectorConfigRestoredNote,
 } from "Common/Types/HostCollector/HostCollector";
 import { getHostCollectorDefaultConfig } from "Common/Utils/HostCollector/HostCollectorDefaultConfig";
-import HostCollectorConfigPolicy from "Common/Server/Utils/HostCollector/HostCollectorConfigPolicy";
+import HostCollectorConfigPolicy from "../../Helpers/HostCollectorConfigPolicy";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import Navigation from "Common/UI/Utils/Navigation";

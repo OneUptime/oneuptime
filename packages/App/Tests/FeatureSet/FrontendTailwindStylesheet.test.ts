@@ -9,7 +9,7 @@ import {
   FrontendTailwindStylesheetLocator,
   TAILWIND_STYLESHEET_FILE_PATTERN,
   TAILWIND_STYLESHEET_RETRY_MS,
-} from "../../FeatureSet/Frontend/FrontendTailwindStylesheet";
+} from "../../scripts/FrontendTailwindStylesheet";
 import { IMMUTABLE_DIST_CHUNK_PATTERN } from "../../FeatureSet/Frontend/FrontendStaticFiles";
 
 /*

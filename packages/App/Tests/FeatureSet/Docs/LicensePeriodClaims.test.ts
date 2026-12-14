@@ -183,7 +183,7 @@ function scannedFiles(): Array<string> {
     fromRepository("config.example.env"),
     fromRepository("Scripts/Install/MergeEnvTemplate.js"),
     ...filesUnder(
-      path.join(PACKAGES_ROOT, "App/FeatureSet/Notification/Templates"),
+      path.join(PACKAGES_ROOT, "../rust/crates/ou-notifications/templates"),
       [".hbs"],
     ),
     fromRepository("ee/README.md"),
@@ -255,7 +255,7 @@ describe("no licensing text states the wrong trial or grace length", () => {
       "HelmChart/Public/oneuptime/docs/configuration.md",
       "README.md",
       "config.example.env",
-      "packages/App/FeatureSet/Notification/Templates/EnterpriseLicenseExpiryReminder.hbs",
+      "rust/crates/ou-notifications/templates/EnterpriseLicenseExpiryReminder.hbs",
     ]) {
       expect({ file: expected, scanned: files.includes(expected) }).toEqual({
         file: expected,
@@ -434,7 +434,7 @@ describe("the key pages state both lengths, from the constants", () => {
   it("the license expiry reminder email", () => {
     expect(
       read(
-        "packages/App/FeatureSet/Notification/Templates/EnterpriseLicenseExpiryReminder.hbs",
+        "rust/crates/ou-notifications/templates/EnterpriseLicenseExpiryReminder.hbs",
       ),
     ).toContain(
       `keep every enterprise feature for ${GRACE} days after the expiry date above (the grace period)`,

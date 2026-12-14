@@ -26,8 +26,8 @@ pub const VENDOR_ASSET_CACHE_CONTROL: &str = "public, max-age=31536000";
 /// A brand image or mermaid's entry, kept for an hour (Node's `REVALIDATE_CACHE_CONTROL`).
 pub const REVALIDATE_CACHE_CONTROL: &str = "public, max-age=3600";
 
-/// Where the assets are: Node's `Common/Server/Static/Vendor`,
-/// `Common/Server/Static/Brand` and `Common/build/mermaid-browser`.
+/// Where the assets are: `Common/Static/Vendor`,
+/// `Common/Static/Brand` and `Common/build/mermaid-browser`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VendorAssets {
     vendor: PathBuf,
@@ -39,8 +39,8 @@ impl VendorAssets {
     /// The assets of the Common package at `common`.
     pub fn new(common: PathBuf) -> Self {
         Self {
-            vendor: common.join("Server").join("Static").join("Vendor"),
-            brand: common.join("Server").join("Static").join("Brand"),
+            vendor: common.join("Static").join("Vendor"),
+            brand: common.join("Static").join("Brand"),
             mermaid: common.join("build").join("mermaid-browser"),
         }
     }

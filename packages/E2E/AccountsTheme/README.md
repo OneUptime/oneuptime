@@ -5,7 +5,7 @@ Run `npm run test-accounts-theme-ui` from `packages/E2E` after installing its an
 
 This suite serves the real sign-in pages: Accounts' own `views/index.ejs`, rendered
 the way the App server renders it - its first script is Common's theme partial,
-`Common/Server/Views/Partials/Theme.ejs` - and Accounts' own app (`src/Index.tsx`),
+`Common/Views/Partials/Theme.ejs` - and Accounts' own app (`src/Index.tsx`),
 with only what the pages ask a server answered (`Fixture/MockApi.js`,
 `Fixture/Data.js`). It needs no database or running OneUptime services. The fixture
 listens only on `127.0.0.1:4346`, or on the port in `ACCOUNTS_THEME_FIXTURE_PORT`

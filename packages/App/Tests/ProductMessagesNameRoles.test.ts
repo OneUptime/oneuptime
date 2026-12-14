@@ -61,7 +61,7 @@ const ENGLISH_LOCALES: ReadonlyArray<string> = [
   "App/FeatureSet/StatusPage/src/Locales/en.json",
   "App/FeatureSet/Accounts/src/Locales/en.json",
   "App/FeatureSet/PublicDashboard/src/Locales/en.json",
-  "Common/Server/Locales/en.json",
+  "../rust/locales/en.json",
 ];
 
 // General words in the product that are not OneUptime's built-in roles.
@@ -291,7 +291,7 @@ describe("the product's English names the built-in roles it means", () => {
       "Common/UI/",
       "MobileApp/src/",
       "App/FeatureSet/Dashboard/src/Locales/en.json",
-      "Common/Server/Locales/en.json",
+      "../rust/locales/en.json",
     ]) {
       expect([
         place,

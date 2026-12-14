@@ -42,7 +42,7 @@ const LOCALE_DIRECTORIES: ReadonlyArray<string> = [
   "App/FeatureSet/StatusPage/src/Locales",
   "App/FeatureSet/Accounts/src/Locales",
   "App/FeatureSet/PublicDashboard/src/Locales",
-  "Common/Server/Locales",
+  "../rust/locales",
 ];
 
 const LOCALE_FILE: RegExp = /^[a-z]{2}(-[A-Z]{2})?\.json$/;

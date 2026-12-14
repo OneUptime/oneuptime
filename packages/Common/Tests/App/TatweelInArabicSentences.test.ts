@@ -39,7 +39,7 @@ const LOCALE_DIRS: Record<string, string> = {
   Accounts: "App/FeatureSet/Accounts/src/Locales",
   AdminDashboard: "App/FeatureSet/AdminDashboard/src/Locales",
   PublicDashboard: "App/FeatureSet/PublicDashboard/src/Locales",
-  Server: "Common/Server/Locales",
+  Server: "../rust/locales",
 };
 
 const TATWEEL: string = String.fromCharCode(0x0640);

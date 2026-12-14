@@ -208,7 +208,7 @@ describe("the page the sign-in pages are drawn in", () => {
 
   test("draws the person's theme before anything paints, with the public form's addresses kept light", () => {
     const theme: number = template.indexOf(
-      "Common/Server/Views/Partials/Theme'",
+      "Common/Views/Partials/Theme'",
     );
 
     expect(theme).toBeGreaterThan(-1);

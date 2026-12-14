@@ -216,7 +216,7 @@ describe("the Escalation Rules page, on escalating a page", () => {
   it("names the email's button as the four emails draw it", () => {
     for (const template of EMAIL_TEMPLATES) {
       const source: string = readRepoFile(
-        `App/FeatureSet/Notification/Templates/${template}.hbs`,
+        `../rust/crates/ou-notifications/templates/${template}.hbs`,
       );
 
       // In the language of the person it pages (Utils/EmailLanguage), English by default.

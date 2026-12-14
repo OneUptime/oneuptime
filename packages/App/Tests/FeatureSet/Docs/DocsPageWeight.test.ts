@@ -42,7 +42,7 @@ const DOCS_ROOT: string = path.resolve(__dirname, "../../../FeatureSet/Docs");
 
 const CONSENT_PARTIAL: string = path.resolve(
   __dirname,
-  "../../../../Common/Server/Views/Partials/AnalyticsConsent.ejs",
+  "../../../../Common/Views/Partials/AnalyticsConsent.ejs",
 );
 
 // Half of the getting-started page as it was, about 690 KB (#12600).

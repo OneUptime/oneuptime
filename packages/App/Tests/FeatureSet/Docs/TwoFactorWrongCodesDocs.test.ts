@@ -306,7 +306,7 @@ describe("the code the docs describe", () => {
 
   it("tells the owner in the email which of the two it was", () => {
     const email: string = source(
-      "App/FeatureSet/Notification/Templates/TwoFactorWrongCodes.hbs",
+      "../rust/crates/ou-notifications/templates/TwoFactorWrongCodes.hbs",
     );
 
     expect(email).toContain('{{#ifCond isMagicLinkSignIn "true"}}');

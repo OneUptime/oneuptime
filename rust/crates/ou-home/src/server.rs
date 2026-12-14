@@ -81,9 +81,9 @@ pub struct HomeServerConfig {
     pub compose_quickstart_path: Option<PathBuf>,
     /// Path to `compose.quickstart.seccomp.json` (optional).
     pub compose_seccomp_path: Option<PathBuf>,
-    /// Path to `packages/Common/Server/Static/Vendor` directory (optional).
+    /// Path to `packages/Common/Static/Vendor` directory (optional).
     pub vendor_assets_dir: Option<PathBuf>,
-    /// Path to `packages/Common/Server/Static/Brand` directory (optional).
+    /// Path to `packages/Common/Static/Brand` directory (optional).
     pub brand_assets_dir: Option<PathBuf>,
     /// Path to `packages/Common/build/mermaid-browser` directory (optional).
     pub mermaid_assets_dir: Option<PathBuf>,

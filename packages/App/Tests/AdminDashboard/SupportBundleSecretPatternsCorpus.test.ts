@@ -31,7 +31,7 @@ const CORPUS: { lines: Array<CorpusLine> } = JSON.parse(
   fs.readFileSync(
     path.resolve(
       __dirname,
-      "../../../Common/Tests/Server/Utils/SecretPatternsCorpus.json",
+      "../../../Common/Tests/Utils/SecretPatternsCorpus.json",
     ),
     "utf8",
   ),

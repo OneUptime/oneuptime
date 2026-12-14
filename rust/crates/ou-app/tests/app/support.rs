@@ -235,14 +235,14 @@ pub fn image() -> TestResult<TempDir> {
         "app/FeatureSet/APIReference/Static/style.css",
         "body{}",
     )?;
-    let vendor = "Common/Server/Static/Vendor";
+    let vendor = "Common/Static/Vendor";
     write(
         root,
         &format!("{vendor}/fonts/inter/inter-latin.0123456789.woff2"),
         "font",
     )?;
     write(root, &format!("{vendor}/highlight/highlight.min.js"), "hl")?;
-    write(root, "Common/Server/Static/Brand/logo.svg", "<svg/>")?;
+    write(root, "Common/Static/Brand/logo.svg", "<svg/>")?;
     write(
         root,
         "Common/build/mermaid-browser/mermaid.esm.min.mjs",

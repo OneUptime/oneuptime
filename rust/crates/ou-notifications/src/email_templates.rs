@@ -1,7 +1,7 @@
 //! Node's email templates, rendered as Node's `MailService.render` renders them.
 //!
-//! Every template and partial is Node's own file
-//! (`packages/App/FeatureSet/Notification/Templates`), compiled in, and rendered by the
+//! Every template and partial is bundled under
+//! `rust/crates/ou-notifications/templates`, compiled in, and rendered by the
 //! Handlebars of [`crate::handlebars`] with the helpers Node registers
 //! (`Notification/Utils/Handlebars.ts`, `EmailDetailCard.ts`, `EmailLanguage.ts`).
 //! [`render_email`] is `MailService.renderEmail`: the defaults every email gets (its
@@ -38,12 +38,7 @@ macro_rules! node_files {
     ($dir:literal, $suffix:literal, [$($name:literal),* $(,)?]) => {
         &[$((
             $name,
-            include_str!(concat!(
-                "../../../../packages/App/FeatureSet/Notification/Templates/",
-                $dir,
-                $name,
-                $suffix
-            )),
+            include_str!(concat!("../templates/", $dir, $name, $suffix)),
         )),*]
     };
 }

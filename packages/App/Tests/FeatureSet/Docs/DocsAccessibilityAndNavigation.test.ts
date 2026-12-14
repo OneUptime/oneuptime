@@ -29,7 +29,7 @@ const CODE_HIGHLIGHT_PATH: string = path.join(
 );
 const VENDOR_HLJS: string = path.resolve(
   __dirname,
-  "../../../../Common/Server/Static/Vendor/highlight/highlight.min.js",
+  "../../../../Common/Static/Vendor/highlight/highlight.min.js",
 );
 
 async function renderDocsTemplate(

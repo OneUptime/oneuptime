@@ -1,7 +1,13 @@
 import type { Config } from "tailwindcss";
 import path from "path";
-import { BlogRootPath } from "./Utils/Config";
-import { ArchitectureTier, ArchitectureTiers } from "./Utils/SelfHosted";
+
+const BlogRootPath: string = process.env["BLOG_ROOT_PATH"] || "/usr/src/blog";
+const ArchitectureTierAccents: Array<string> = [
+  "blue",
+  "emerald",
+  "violet",
+  "amber",
+];
 
 /*
  * Tailwind for the marketing site, compiled when the image is built
@@ -33,18 +39,12 @@ export const HomeContentFiles: Array<string> = [
   path.join(HOME_ROOT, "Views", "**", "*.ejs"),
   // Client scripts that add and remove classes after the page has loaded.
   path.join(HOME_ROOT, "Static", "js", "**", "*.js"),
-  // Data and helpers the templates read class names from.
-  path.join(HOME_ROOT, "Utils", "**", "*.ts"),
-  path.join(HOME_ROOT, "API", "**", "*.ts"),
-  path.join(HOME_ROOT, "Routes.ts"),
 ];
 
 // Files outside this package whose markup ends up on its pages.
 export const CommonContentFiles: Array<string> = [
-  // The blog's Markdown renderer (getBlogRenderer, getBlogValidationRenderer).
-  path.join(COMMON_ROOT, "Server", "Types", "Markdown.ts"),
   // Included by head-basic.ejs on every page.
-  path.join(COMMON_ROOT, "Server", "Views", "Partials", "AnalyticsConsent.ejs"),
+  path.join(COMMON_ROOT, "Views", "Partials", "AnalyticsConsent.ejs"),
 ];
 
 /*
@@ -110,13 +110,13 @@ export const ReviewGlowColors: Array<string> = [
 export const DynamicClasses: Array<string> = [
   /*
    * Views/self-hosted.ejs: bg-<%= tier.accent %>-50, text-<%= tier.accent %>-600,
-   * ring-<%= tier.accent %>-100, for every accent in Utils/SelfHosted.ts.
+   * ring-<%= tier.accent %>-100, for every self-hosted tier accent.
    */
-  ...ArchitectureTiers.flatMap((tier: ArchitectureTier): Array<string> => {
+  ...ArchitectureTierAccents.flatMap((accent: string): Array<string> => {
     return [
-      `bg-${tier.accent}-50`,
-      `text-${tier.accent}-600`,
-      `ring-${tier.accent}-100`,
+      `bg-${accent}-50`,
+      `text-${accent}-600`,
+      `ring-${accent}-100`,
     ];
   }),
   // Views/Partials/review.ejs: hover:ring-<%= color %>-200.

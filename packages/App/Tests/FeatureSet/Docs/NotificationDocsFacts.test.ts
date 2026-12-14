@@ -2819,7 +2819,7 @@ describe("notification settings", () => {
 
   it("names the link every owner email ends with, in the email's own English words", () => {
     const footer: string = readPackageFile(
-      "App/FeatureSet/Notification/Templates/Partials/UnsubscribeOwnerEmail.hbs",
+      "../rust/crates/ou-notifications/templates/Partials/UnsubscribeOwnerEmail.hbs",
     );
 
     for (const text of ENGLISH_TEXT[NOTIFICATION_SETTINGS] || []) {

@@ -7,7 +7,7 @@
  */
 import serviceLogs from "openstack-service-logs";
 import SortOrder from "../../../Common/Types/BaseDatabase/SortOrder";
-import { buildOpenStackChangeEntry } from "../../../Common/Server/Utils/OpenStack/OpenStackEventEntries";
+import { buildOpenStackChangeEntry } from "../../Helpers/OpenStackEventEntries";
 import { OpenStackEventImportance } from "../../../Common/Utils/OpenStack/OpenStackNotifications";
 import { OpenStackLogAttribute } from "../../../Common/Utils/OpenStack/OpenStackLogs";
 import {

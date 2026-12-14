@@ -190,7 +190,7 @@ describe("Following Up on a Submission", () => {
       fs.existsSync(
         path.join(
           PACKAGES_DIR,
-          "App/FeatureSet/Notification/Templates",
+          "../rust/crates/ou-notifications/templates",
           EmailTemplateType.FormFollowUpStateChanged,
         ),
       ),

@@ -1862,7 +1862,7 @@ describe("the overview", () => {
       getInstallScriptEntry(InstallScriptName.Cli);
     const installer: string = readRepoFile("CLI/Install/install.sh");
 
-    expect(entry?.sourceDirectory).toBe("packages/CLI/Install");
+    expect(entry?.sourceDirectory).toBe("Install/CLI");
 
     for (const shown of [CLI_OVERVIEW, AI_AGENTS]) {
       expect({

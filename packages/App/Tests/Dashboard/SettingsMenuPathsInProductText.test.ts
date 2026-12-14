@@ -369,7 +369,7 @@ describe("every path OneUptime writes is one a reader can follow", () => {
     );
 
     for (const expected of [
-      "App/FeatureSet/Notification/Templates/Partials/UnsubscribeOwnerEmail.hbs",
+      "../rust/crates/ou-notifications/templates/Partials/UnsubscribeOwnerEmail.hbs",
       "App/FeatureSet/Dashboard/src/Components/NotificationMethods/Slack.tsx",
       "App/FeatureSet/Dashboard/src/Components/NotificationMethods/MicrosoftTeams.tsx",
       "App/FeatureSet/Dashboard/src/Components/NotificationMethods/Mattermost.tsx",
@@ -387,7 +387,7 @@ describe("every path OneUptime writes is one a reader can follow", () => {
 
   test.each([
     [
-      "App/FeatureSet/Notification/Templates/Partials/UnsubscribeOwnerEmail.hbs",
+      "../rust/crates/ou-notifications/templates/Partials/UnsubscribeOwnerEmail.hbs",
       [[USER_SETTINGS, "Notification Settings"]],
     ],
     [

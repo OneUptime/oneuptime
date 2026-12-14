@@ -12,4 +12,4 @@ paths:
   - packages/Common/Tests/Server
 
 paths-ignore:
-  - packages/Common/Server/Static/Vendor
+  - packages/Common/Static/Vendor

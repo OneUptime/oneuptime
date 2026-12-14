@@ -1870,7 +1870,7 @@ async fn install_scripts_are_served_as_node_serves_them() -> TestResult {
     use tower::ServiceExt;
 
     let root = tempfile::tempdir()?;
-    let cli = root.path().join("packages/CLI/Install");
+    let cli = root.path().join("Install/CLI");
     std::fs::create_dir_all(&cli)?;
     std::fs::write(cli.join("install.sh"), b"#!/bin/sh\necho cli\n")?;
     let public = root.path().join("HelmChart/Public");

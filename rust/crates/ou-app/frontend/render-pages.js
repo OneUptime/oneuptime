@@ -68,9 +68,9 @@ const featureSets = path.join(appRoot, "FeatureSet");
 
 const {
   createFrontendEntryScriptLocator,
-} = require("Common/Server/Utils/FrontendEntryScript");
+} = require(path.join(appRoot, "scripts", "FrontendEntryScript"));
 const { findFrontendTailwindStylesheet } = require(
-  path.join(featureSets, "Frontend", "FrontendTailwindStylesheet"),
+  path.join(appRoot, "scripts", "FrontendTailwindStylesheet"),
 );
 const ProductBrandingUtil =
   require("Common/Types/Branding/ProductBranding").default;

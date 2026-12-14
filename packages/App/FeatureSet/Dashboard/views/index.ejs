@@ -29,7 +29,7 @@
     CSS or React load, so the page never opens in the wrong one (Common/
     Types/Theme/ThemePreference.ts). It writes the page's theme-color tag.
   -%>
-  <%- include('../../../../Common/Server/Views/Partials/Theme') -%>
+  <%- include('../../../../Common/Views/Partials/Theme') -%>
 
   <!-- PWA Meta Tags -->
   <meta name="apple-mobile-web-app-capable" content="yes">
@@ -112,7 +112,7 @@
     or visitor identification tool runs in the product. The partial loads it
     once consent allows.
   -%>
-  <%- include('../../../../Common/Server/Views/Partials/AnalyticsConsent', {
+  <%- include('../../../../Common/Views/Partials/AnalyticsConsent', {
     enableGoogleTagManager: typeof enableGoogleTagManager !== 'undefined' ? enableGoogleTagManager : false,
     googleTagMode: 'analytics-only'
   }) -%>
@@ -133,12 +133,12 @@
   <% } %>
 
   <!-- Preload critical resources -->
-  <%- include('../../../../Common/Server/Views/Partials/InterFontPreload') -%>
+  <%- include('../../../../Common/Views/Partials/InterFontPreload') -%>
   <link rel="preload" href="/dashboard/assets/fonts/CourierPrime-Regular.woff2" as="font" type="font/woff2" crossorigin>
 
   <style>
-    <%- include('../../../../Common/Server/Views/Partials/InterFontFaces') -%>
-    <%- include('../../../../Common/Server/Views/Partials/ArabicScriptFontFace') -%>
+    <%- include('../../../../Common/Views/Partials/InterFontFaces') -%>
+    <%- include('../../../../Common/Views/Partials/ArabicScriptFontFace') -%>
     @font-face {
       font-family: 'Courier Prime';
       font-style: normal;
@@ -197,7 +197,7 @@
     the page loads Tailwind's runtime, as before.
   -%>
   <%
-    var tailwindStylesheet = include('../../../../Common/Server/Views/Partials/TailwindStylesheet', {
+    var tailwindStylesheet = include('../../../../Common/Views/Partials/TailwindStylesheet', {
       href: typeof tailwindStylesheetHref === 'string' ? tailwindStylesheetHref : '',
       runtimeDirectory: '/dashboard/assets/js/'
     }).trim();
@@ -258,7 +258,7 @@
   <noscript>You need to enable JavaScript to run this app.</noscript>
   <div id="root"></div>
   <%# The card a page draws when its app cannot start (Partials/EntryLoadFailure.ejs) -%>
-  <%- include('../../../../Common/Server/Views/Partials/EntryLoadFailure', {
+  <%- include('../../../../Common/Views/Partials/EntryLoadFailure', {
     languageStorageKey: 'oneuptimeLang'
   }) -%>
 

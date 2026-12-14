@@ -659,9 +659,9 @@ describe("CodeScanning - which files are product code", () => {
       "agents/Agent/F.ts",
       "Scripts/G.js",
       // Named like the directory code scanning leaves out, but not in it.
-      "packages/Common/Server/Static/Vendor.ts",
-      "packages/Common/Server/Static/VendorExtras/w.js",
-      "packages/Common/Server/Static/Brand/x.js",
+      "packages/Common/Static/Vendor.ts",
+      "packages/Common/Static/VendorExtras/w.js",
+      "packages/Common/Static/Brand/x.js",
       "packages/Home/Static/Vendor/u.js",
       // Not product code.
       "packages/Common/Tests/Utils/A.test.ts",
@@ -675,8 +675,8 @@ describe("CodeScanning - which files are product code", () => {
       "packages/Common/node_modules/n/index.js",
       "packages/Common/build/o.js",
       "packages/App/dist/p.js",
-      "packages/Common/Server/Static/Vendor/tailwind/q.js",
-      "packages/Common/Server/Static/Vendor/highlight/languages/y.js",
+      "packages/Common/Static/Vendor/tailwind/q.js",
+      "packages/Common/Static/Vendor/highlight/languages/y.js",
       "packages/Home/Static/js/r.min.js",
       "packages/Common/Types/s.d.ts",
       "packages/Common/.hidden/t.ts",
@@ -697,9 +697,9 @@ describe("CodeScanning - which files are product code", () => {
       "agents/Agent/F.ts",
       "ee/Server/E.ts",
       "packages/App/FeatureSet/X/public/index.html",
-      "packages/Common/Server/Static/Brand/x.js",
-      "packages/Common/Server/Static/Vendor.ts",
-      "packages/Common/Server/Static/VendorExtras/w.js",
+      "packages/Common/Static/Brand/x.js",
+      "packages/Common/Static/Vendor.ts",
+      "packages/Common/Static/VendorExtras/w.js",
       "packages/Common/UI/B.tsx",
       "packages/Common/Utils/A.ts",
       "packages/Home/Static/Vendor/u.js",
@@ -796,7 +796,7 @@ interface Workflow {
 
 // Where code scanning's open alerts in vendored code were.
 const VENDORED_TAILWIND: string =
-  "packages/Common/Server/Static/Vendor/tailwind/tailwind-3.4.5.js";
+  "packages/Common/Static/Vendor/tailwind/tailwind-3.4.5.js";
 // The range of /^grid-([A-z]+-)?gap/, as this reading words it.
 const A_TO_LOWER_Z_RANGE: RegExp = /^Suspicious character range A-z: /;
 
@@ -836,7 +836,7 @@ describe("CodeScanning - the directories code scanning leaves out", () => {
 
     expect(CODE_SCANNING_IGNORED_PATHS).toEqual(config["paths-ignore"]);
     expect(CODE_SCANNING_IGNORED_PATHS).toEqual([
-      "packages/Common/Server/Static/Vendor",
+      "packages/Common/Static/Vendor",
     ]);
     expect(
       initSteps.map((step: WorkflowStep): string | undefined => {
@@ -866,10 +866,10 @@ describe("CodeScanning - the directories code scanning leaves out", () => {
 
   test("hold what is in one of them, and nothing that only begins the same way", () => {
     for (const relativePath of [
-      "packages/Common/Server/Static/Vendor",
-      "packages/Common/Server/Static/Vendor/README.md",
+      "packages/Common/Static/Vendor",
+      "packages/Common/Static/Vendor/README.md",
       VENDORED_TAILWIND,
-      "packages/Common/Server/Static/Vendor/highlight/languages/go.min.js",
+      "packages/Common/Static/Vendor/highlight/languages/go.min.js",
     ]) {
       expect([relativePath, isIgnoredByCodeScanning(relativePath)]).toEqual([
         relativePath,
@@ -878,10 +878,10 @@ describe("CodeScanning - the directories code scanning leaves out", () => {
     }
 
     for (const relativePath of [
-      "packages/Common/Server/Static",
-      "packages/Common/Server/Static/Vendor.ts",
-      "packages/Common/Server/Static/VendorExtras/a.js",
-      "packages/Common/Server/Static/Brand/a.js",
+      "packages/Common/Static",
+      "packages/Common/Static/Vendor.ts",
+      "packages/Common/Static/VendorExtras/a.js",
+      "packages/Common/Static/Brand/a.js",
       "packages/Common/Server/Utils/VendorAssets.ts",
       "packages/Home/Static/Vendor/a.js",
       "Vendor/a.js",

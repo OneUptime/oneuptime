@@ -415,7 +415,7 @@ function scannedFiles(): Array<string> {
     ...filesUnder(fromRepository("Docs/translations"), [".md"]),
     fromRepository("config.example.env"),
     ...filesUnder(
-      path.join(PACKAGES_ROOT, "App/FeatureSet/Notification/Templates"),
+      path.join(PACKAGES_ROOT, "../rust/crates/ou-notifications/templates"),
       [".hbs"],
     ),
     ...filesUnder(
@@ -544,7 +544,7 @@ describe("no doc, Helm text, README, template or UI string claims SCIM or audit 
       "HelmChart/Public/oneuptime/docs/configuration.md",
       "README.md",
       "config.example.env",
-      "packages/App/FeatureSet/Notification/Templates/EnterpriseLicenseExpiryReminder.hbs",
+      "rust/crates/ou-notifications/templates/EnterpriseLicenseExpiryReminder.hbs",
       "packages/Common/UI/Components/EditionLabel/EditionLabel.tsx",
       "packages/App/FeatureSet/Dashboard/src/Locales/en.json",
       "packages/App/FeatureSet/AdminDashboard/src/Locales/de.json",

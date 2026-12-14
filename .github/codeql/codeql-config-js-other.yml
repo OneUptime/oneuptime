@@ -13,6 +13,6 @@
 # analysis stay unchanged.
 
 paths-ignore:
-  - packages/Common/Server/Static/Vendor
+  - packages/Common/Static/Vendor
   - packages/Common
   - packages/App

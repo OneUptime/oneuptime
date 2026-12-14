@@ -140,7 +140,7 @@ const SOURCES: Record<string, string> = {
   mobileAlarmSounds: `${MOBILE_APP}/src/notifications/criticalAlertSounds.ts`,
   mobileAlarmSoundScreen: `${MOBILE_APP}/src/screens/settings/CriticalAlertSoundScreen.tsx`,
   emailLogoPartial:
-    "packages/App/FeatureSet/Notification/Templates/Partials/Logo.hbs",
+    "rust/crates/ou-notifications/templates/Partials/Logo.hbs",
   emailLogo: `${COMMON_SERVER}/Utils/Mail/EmailLogo.ts`,
   emailBranding: "packages/App/FeatureSet/Notification/Utils/EmailBranding.ts",
   statusPageEmailLogo: `${COMMON_SERVER}/Utils/StatusPage/StatusPageEmailLogo.ts`,

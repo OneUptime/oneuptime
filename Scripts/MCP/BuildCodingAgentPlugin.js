@@ -48,7 +48,7 @@ const CHATGPT_DIRECTORY = path.join(MCP_DIRECTORY, "ChatGPTPlugin");
 // OneUptime's own icon: the Dashboard's browser tab and the Upbound listing.
 const BRAND_ICON = path.join(
   REPO_ROOT,
-  "packages/Common/Server/Static/Brand/favicons/oneuptime-up-v1.svg",
+  "packages/Common/Static/Brand/favicons/oneuptime-up-v1.svg",
 );
 
 const ICON = "assets/logo.png";

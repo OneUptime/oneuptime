@@ -1296,7 +1296,7 @@ describe("the AI agent emails send their owners to a page that exists", () => {
     const template: string = fs.readFileSync(
       path.join(
         PACKAGES_ROOT,
-        "App/FeatureSet/Notification/Templates/AIAgentConnectionStatusChange.hbs",
+        "../rust/crates/ou-notifications/templates/AIAgentConnectionStatusChange.hbs",
       ),
       "utf8",
     );

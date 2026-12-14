@@ -803,7 +803,7 @@ describe("isTestCodeFile and listTestCodeFiles, on a tree written here", () => {
     "packages/E2E/playwright-report/index.html",
     "packages/E2E/test-results/Some-spec/fixture.js",
     "packages/Common/.hidden/Tests/t.test.ts",
-    "packages/Common/Server/Static/Vendor/tailwind/Tests/q.test.js",
+    "packages/Common/Static/Vendor/tailwind/Tests/q.test.js",
   ];
 
   let root: string = "";

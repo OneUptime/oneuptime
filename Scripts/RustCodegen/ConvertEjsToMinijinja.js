@@ -23,7 +23,7 @@ const REPO_ROOT = path.resolve(__dirname, "../..");
 const VIEWS_ROOT = path.join(REPO_ROOT, "packages/Home/Views");
 const COMMON_ANALYTICS_CONSENT = path.join(
   REPO_ROOT,
-  "packages/Common/Server/Views/Partials/AnalyticsConsent.ejs",
+  "packages/Common/Views/Partials/AnalyticsConsent.ejs",
 );
 const OUT_ROOT = path.join(REPO_ROOT, "rust/crates/ou-home/templates");
 

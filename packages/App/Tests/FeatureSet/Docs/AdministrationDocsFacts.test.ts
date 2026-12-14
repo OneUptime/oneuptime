@@ -777,7 +777,7 @@ describe("Inviting People", () => {
       "Types/Team/InvitationEmailWords.ts",
     );
     const template: string = readPackageFile(
-      "App/FeatureSet/Notification/Templates/InviteMember.hbs",
+      "../rust/crates/ou-notifications/templates/InviteMember.hbs",
     );
 
     // The subject says who invited them, or what it always said (#7471).
@@ -872,7 +872,7 @@ describe("Inviting People", () => {
    */
   it("says an invitation for someone SSO will sign in offers SSO, and that signing in with it joins", () => {
     const template: string = readPackageFile(
-      "App/FeatureSet/Notification/Templates/InviteMember.hbs",
+      "../rust/crates/ou-notifications/templates/InviteMember.hbs",
     );
     const service: string = collapsed(
       readCommonSource("Server/Services/TeamMemberService.ts"),

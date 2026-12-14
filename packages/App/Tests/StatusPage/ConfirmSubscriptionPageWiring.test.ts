@@ -205,7 +205,7 @@ describe("what a subscriber reads about how long the link works", () => {
     const template: string = fs.readFileSync(
       path.join(
         __dirname,
-        "../../FeatureSet/Notification/Templates/ConfirmStatusPageSubscription.hbs",
+        "../../../rust/crates/ou-notifications/templates/ConfirmStatusPageSubscription.hbs",
       ),
       "utf8",
     );

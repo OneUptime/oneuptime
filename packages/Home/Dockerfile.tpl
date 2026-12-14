@@ -56,49 +56,6 @@ SHELL ["/bin/bash", "-c"]
 
 RUN mkdir /usr/src
 
-{{ if eq .Env.ENVIRONMENT "development" }}
-# Build toolchain (.gyp virtual) is installed temporarily for native npm modules
-# and removed after all npm installs complete.
-RUN apk add --no-cache --virtual .gyp python3 make g++
-
-WORKDIR /usr/src/Common
-COPY ./packages/Common/package*.json /usr/src/Common/
-RUN --mount=type=cache,target=/tmp/npm npm ci --prefer-offline
-# Common without its tests, which no image runs (see packages/Probe/Dockerfile.tpl).
-COPY --exclude=Tests ./packages/Common /usr/src/Common
-# mermaid for the blog, built from mermaid's ES module source with the
-# packages npm just installed (Common/Scripts/build-mermaid-browser.js) and
-# served at /oneuptime-assets/mermaid. A build that fails stops the image here
-# rather than leaving a post without its diagrams. It runs after the COPY
-# above so that it replaces any Common/build/mermaid-browser the build
-# context brought along (a build made on a developer's machine).
-RUN node /usr/src/Common/Scripts/build-mermaid-browser.js
-
-ENV PRODUCTION=true
-
-WORKDIR /usr/src/app
-
-# Install app dependencies
-COPY ./packages/Home/package*.json /usr/src/app/
-RUN --mount=type=cache,target=/tmp/npm npm ci --prefer-offline
-
-# Remove the build toolchain (python3/make/g++) now that all native npm modules
-# have been compiled. This keeps build-time CVEs out of the runtime image.
-RUN apk del .gyp
-
-# Expose ports.
-#   - 1444: OneUptime-home
-EXPOSE 1444
-
-# Clone blog repo (dev container runs as root). The dev image has no Home
-# sources of its own (they are mounted), so the script is copied in for it.
-COPY ./packages/Home/Scripts/CloneBlog.sh /usr/src/CloneBlog.sh
-RUN bash /usr/src/CloneBlog.sh /usr/src/blog && rm /usr/src/CloneBlog.sh
-COPY ./compose.quickstart.yml /usr/src/compose.quickstart.yml
-COPY ./compose.quickstart.seccomp.json /usr/src/compose.quickstart.seccomp.json
-#Run the app
-CMD [ "npm", "run", "dev" ]
-{{ else }}
 # ---------------------------------------------------------------------------
 # blog: clones (or seeds and incrementally fetches) the ~4 GB OneUptime blog
 # with its full history as the non-root `node` user in an isolated stage.
@@ -162,8 +119,8 @@ RUN node /usr/src/Common/Scripts/build-mermaid-browser.js
 # (Common/UI/esbuild-precompress.js, #12519). --write fails where a folder is
 # not there or holds nothing to compress.
 RUN node /usr/src/Common/UI/esbuild-precompress.js --write \
-    /usr/src/Common/Server/Static/Vendor \
-    /usr/src/Common/Server/Static/Brand \
+    /usr/src/Common/Static/Vendor \
+    /usr/src/Common/Static/Brand \
     /usr/src/Common/build/mermaid-browser
 
 WORKDIR /usr/src/app
@@ -219,7 +176,7 @@ RUN apk upgrade --no-cache \
     && apk add --no-cache ca-certificates git \
     && addgroup -g 1000 -S node \
     && adduser -u 1000 -S node -G node \
-    && mkdir -p /usr/src/app/Scripts /usr/src/Common/Server/Static /usr/src/Common/build \
+    && mkdir -p /usr/src/app/Scripts /usr/src/Common/Static /usr/src/Common/build \
     && chown 1000:1000 /usr/src /usr/src/app
 
 ENV PRODUCTION=true \
@@ -237,8 +194,8 @@ COPY --from=blog-history /usr/src/blog-history /usr/src/blog-history
 COPY --from=build --chown=1000:1000 /usr/src/app/Static /usr/src/app/Static
 COPY --from=build --chown=1000:1000 /usr/src/app/build/tailwind /usr/src/app/build/tailwind
 COPY --from=build --chown=1000:1000 /usr/src/app/Scripts/Install.sh /usr/src/app/Scripts/Install.sh
-COPY --from=build --chown=1000:1000 /usr/src/Common/Server/Static/Vendor /usr/src/Common/Server/Static/Vendor
-COPY --from=build --chown=1000:1000 /usr/src/Common/Server/Static/Brand /usr/src/Common/Server/Static/Brand
+COPY --from=build --chown=1000:1000 /usr/src/Common/Static/Vendor /usr/src/Common/Static/Vendor
+COPY --from=build --chown=1000:1000 /usr/src/Common/Static/Brand /usr/src/Common/Static/Brand
 COPY --from=build --chown=1000:1000 /usr/src/Common/build/mermaid-browser /usr/src/Common/build/mermaid-browser
 COPY --from=build --chown=1000:1000 /usr/src/compose.quickstart.yml /usr/src/compose.quickstart.yml
 COPY --from=build --chown=1000:1000 /usr/src/compose.quickstart.seccomp.json /usr/src/compose.quickstart.seccomp.json
@@ -257,4 +214,3 @@ ENV IS_ENTERPRISE_EDITION=${IS_ENTERPRISE_EDITION}
 LABEL org.opencontainers.image.revision="${GIT_SHA}"
 LABEL org.opencontainers.image.version="${APP_VERSION}"
 ENTRYPOINT ["/usr/local/bin/oneuptime-home"]
-{{ end }}

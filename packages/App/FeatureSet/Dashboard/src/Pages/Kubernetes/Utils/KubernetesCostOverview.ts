@@ -2,7 +2,7 @@ import AggregatedResult from "Common/Types/BaseDatabase/AggregatedResult";
 import AggregatedModel from "Common/Types/BaseDatabase/AggregatedModel";
 import AggregationInterval from "Common/Types/BaseDatabase/AggregationInterval";
 import AggregationType from "Common/Types/BaseDatabase/AggregationType";
-import GroupBy from "Common/Server/Types/Database/GroupBy";
+import GroupBy from "Common/Types/BaseDatabase/GroupBy";
 import KubernetesCostAllocation from "Common/Models/AnalyticsModels/KubernetesCostAllocation";
 import ObjectID from "Common/Types/ObjectID";
 import {

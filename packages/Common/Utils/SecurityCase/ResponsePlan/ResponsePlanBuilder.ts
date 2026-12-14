@@ -14,7 +14,7 @@ import {
   canonicalAddress,
   getSecurityAddressScope,
 } from "../SecurityConnectionMatch";
-import { isSecurityCaseTriageDecisionLine } from "../../../Server/Utils/AI/Security/SecurityCaseTriageDecision";
+import { isSecurityCaseTriageDecisionLine } from "../../AI/Security/SecurityCaseTriageDecision";
 import {
   ResponseEventsLink,
   ResponseLinkKind,

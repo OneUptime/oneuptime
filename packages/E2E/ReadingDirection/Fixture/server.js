@@ -51,7 +51,7 @@ config.minify = false;
 config.logLevel = "warning";
 const tailwind = path.join(
   repository,
-  "packages/Common/Server/Static/Vendor/tailwind/tailwind-3.4.5.js",
+  "packages/Common/Static/Vendor/tailwind/tailwind-3.4.5.js",
 );
 // What every index.ejs loads right after the runtime.
 const readingDirection = path.join(
@@ -61,7 +61,7 @@ const readingDirection = path.join(
 // The Dashboard's own font, so the components are measured as they are drawn.
 const font = path.join(
   repository,
-  "packages/Common/Server/Static/Vendor/fonts/InterVariable.woff2",
+  "packages/Common/Static/Vendor/fonts/InterVariable.woff2",
 );
 /*
  * Arabic and Persian letters, which Inter does not have, in Vazirmatn: the

@@ -11,5 +11,5 @@ paths:
   - packages/Common/Tests
 
 paths-ignore:
-  - packages/Common/Server/Static/Vendor
+  - packages/Common/Static/Vendor
   - packages/Common/Tests/Server

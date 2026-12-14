@@ -206,11 +206,11 @@ async function main() {
       ),
       VENDOR_ASSETS_DIR: path.join(
         REPO_ROOT,
-        "packages/Common/Server/Static/Vendor",
+        "packages/Common/Static/Vendor",
       ),
       BRAND_ASSETS_DIR: path.join(
         REPO_ROOT,
-        "packages/Common/Server/Static/Brand",
+        "packages/Common/Static/Brand",
       ),
       MERMAID_ASSETS_DIR: fx.mermaidDir,
     };

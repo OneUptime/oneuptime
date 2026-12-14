@@ -77,7 +77,7 @@ const APP_SHELL_FILES: ReadonlyArray<string> = [
   "packages/App/FeatureSet/Identity/Views/Partials/Head.ejs",
   "packages/App/FeatureSet/PublicDashboard/views/index.ejs",
   "packages/App/FeatureSet/StatusPage/views/index.ejs",
-  "packages/Common/Server/Views/Partials/Head.ejs",
+  "packages/Common/Views/Partials/Head.ejs",
   "packages/Home/Views/head-basic.ejs",
 ];
 

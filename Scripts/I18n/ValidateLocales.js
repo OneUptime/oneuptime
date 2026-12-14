@@ -48,7 +48,7 @@ const LOCALE_DIRS = {
   Docs: "packages/App/FeatureSet/Docs/Locales",
   APIReference: "packages/App/FeatureSet/APIReference/Locales",
   // What the server writes in a reader's language (Common/Server/Locales/README.md).
-  Server: "packages/Common/Server/Locales",
+  Server: "rust/locales",
 };
 
 // en.json is the source of truth; these 17 locales must mirror it.

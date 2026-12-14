@@ -70,7 +70,7 @@ describe("Subscribers & Announcements: the language subscribers are written in",
 
     // The report's words are looked up in the email's language.
     const report: string = readSource(
-      "App/FeatureSet/Notification/Templates/StatusPageSubscriberReport.hbs",
+      "../rust/crates/ou-notifications/templates/StatusPageSubscriberReport.hbs",
     );
 
     expect(report).toContain('(tt "Uptime Report: {{statusPageName}}"');

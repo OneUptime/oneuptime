@@ -42,7 +42,7 @@ const port = Number(process.env["DIAGRAMS_FIXTURE_PORT"] || 4271);
 
 const vendorDirectory = path.join(
   repository,
-  "packages/Common/Server/Static/Vendor",
+  "packages/Common/Static/Vendor",
 );
 const docsStaticDirectory = path.join(
   repository,

@@ -23,7 +23,7 @@ import {
   bufferOpenStackSnapshotMetric,
   finishOpenStackBatch,
   isOpenStackSnapshotDatapoint,
-} from "../../../Common/Server/Utils/Telemetry/OpenStackSnapshotScan";
+} from "../../Helpers/OpenStackSnapshotScan";
 
 export const RECORDING_NAMES = Object.keys(RECORDINGS).sort();
 

@@ -109,7 +109,7 @@ function build(name, frontend, pluginSpecifier, eeSubdir, internalSpecifier) {
 
 const tailwind = path.join(
   repository,
-  "packages/Common/Server/Static/Vendor/tailwind/tailwind-3.4.5.js",
+  "packages/Common/Static/Vendor/tailwind/tailwind-3.4.5.js",
 );
 // What every index.ejs loads right after the runtime.
 const readingDirection = path.join(
@@ -119,7 +119,7 @@ const readingDirection = path.join(
 // The product's own font, so every page is drawn as production draws it.
 const font = path.join(
   repository,
-  "packages/Common/Server/Static/Vendor/fonts/InterVariable.woff2",
+  "packages/Common/Static/Vendor/fonts/InterVariable.woff2",
 );
 // Avatars load from /api/user/profile-picture/:userId: the blank picture.
 const blankProfilePicture = path.join(

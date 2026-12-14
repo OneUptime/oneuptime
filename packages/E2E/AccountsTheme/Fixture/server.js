@@ -4,7 +4,7 @@
  * only what the pages ask a server answered (MockApi.js, Data.js). No app,
  * database or Docker stack.
  *
- * The page's first script, Common/Server/Views/Partials/Theme.ejs, runs as it
+ * The page's first script, Common/Views/Partials/Theme.ejs, runs as it
  * runs in production, so what the browser draws before anything else loads
  * is the person's theme: what their browser kept under the theme key, or
  * their device's setting (the spec sets both).

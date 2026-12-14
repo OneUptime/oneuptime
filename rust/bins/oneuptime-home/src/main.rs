@@ -166,13 +166,13 @@ pub fn build_home_config(
             None,
             env,
             "VENDOR_ASSETS_DIR",
-            &["/usr/src/Common/Server/Static/Vendor"],
+            &["/usr/src/Common/Static/Vendor"],
         ),
         brand_assets_dir: resolve_opt_dir(
             None,
             env,
             "BRAND_ASSETS_DIR",
-            &["/usr/src/Common/Server/Static/Brand"],
+            &["/usr/src/Common/Static/Brand"],
         ),
         mermaid_assets_dir: resolve_opt_dir(
             None,

@@ -1598,7 +1598,7 @@ describe("Subscribers & Announcements: a confirmation link works for a day", () 
     );
     expect(
       readSource(
-        "App/FeatureSet/Notification/Templates/ConfirmStatusPageSubscription.hbs",
+        "../rust/crates/ou-notifications/templates/ConfirmStatusPageSubscription.hbs",
       ),
     ).toContain(`This link expires in ${hours} hours.`);
     // The text message's sentence, written in the subscriber's language.
