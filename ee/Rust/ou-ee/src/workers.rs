@@ -1,0 +1,414 @@
+//! Enterprise Edition background worker job executors (`#13706`).
+//!
+//! Registers real PostgreSQL / ClickHouse / Valkey / Stripe executors for all
+//! **21** Enterprise worker jobs in `ou_workers::catalog::enterprise_job_catalog()`.
+
+use crate::license::LicenseProvider;
+use crate::marketplace::{
+    run_self_hosted_usage_job, SelfHostedMarketplaceConfig, SelfHostedReportOutcome,
+    SelfHostedUsageTransport,
+};
+use crate::pg_billing::PgBillingStore;
+use crate::pg_governance::{PgAuditLogRecorder, PgGovernanceStore};
+use crate::pg_license::{run_report_user_count, PgLicenseStore};
+use crate::pg_marketplace::PgMarketplaceStore;
+use crate::session_length::SessionLengthProvider;
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use ou_auth::session_length::SessionLengthSource;
+use ou_billing::BillingProvider;
+use ou_cache::{DistributedLock, LocalCacheBackend};
+use ou_config::EnvSource;
+use ou_workers::catalog::{
+    enterprise_job_catalog, DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec,
+};
+use ou_workers::cron::{HandlerError, WorkerJobContext};
+use sqlx::PgPool;
+use std::fmt;
+use std::sync::Arc;
+use uuid::Uuid;
+
+/// Default self-hosted marketplace transport used when no cloud metering SDK
+/// transport is attached to the worker context.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct UnconfiguredSelfHostedTransport;
+
+#[async_trait]
+impl SelfHostedUsageTransport for UnconfiguredSelfHostedTransport {
+    async fn report_usage(
+        &self,
+        _hour: DateTime<Utc>,
+        _user_count: u64,
+    ) -> SelfHostedReportOutcome {
+        SelfHostedReportOutcome::TransientError
+    }
+}
+
+/// Shared dependencies for all 21 Enterprise worker job executors.
+pub struct EnterpriseJobContext {
+    /// PostgreSQL pool.
+    pub pool: PgPool,
+    /// Distributed lock (Valkey when configured, local fallback otherwise).
+    pub lock: Arc<dyn DistributedLock>,
+    /// Environment settings.
+    pub env: EnvSource,
+    /// Process-wide Enterprise license provider.
+    pub license: Arc<LicenseProvider>,
+    /// Process-wide session length provider.
+    pub session_lengths: Arc<SessionLengthProvider>,
+    /// ClickHouse + PG audit log recorder.
+    pub audit_recorder: Arc<PgAuditLogRecorder>,
+    /// PG-backed governance store.
+    pub governance_store: Arc<PgGovernanceStore>,
+    /// Optional Stripe billing provider (`BILLING_ENABLED=true`).
+    pub billing_provider: Option<Arc<dyn BillingProvider>>,
+    /// Self-hosted Kubernetes marketplace metering transport.
+    pub self_hosted_transport: Arc<dyn SelfHostedUsageTransport>,
+}
+
+impl fmt::Debug for EnterpriseJobContext {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EnterpriseJobContext")
+            .field("has_billing_provider", &self.billing_provider.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl EnterpriseJobContext {
+    /// Creates an [`EnterpriseJobContext`] with the default local lock fallback
+    /// when `lock` is `None`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        pool: PgPool,
+        lock: Option<Arc<dyn DistributedLock>>,
+        env: EnvSource,
+        license: Arc<LicenseProvider>,
+        session_lengths: Arc<SessionLengthProvider>,
+        audit_recorder: Arc<PgAuditLogRecorder>,
+        governance_store: Arc<PgGovernanceStore>,
+        billing_provider: Option<Arc<dyn BillingProvider>>,
+    ) -> Self {
+        Self {
+            pool,
+            lock: lock.unwrap_or_else(|| Arc::new(LocalCacheBackend::new(64))),
+            env,
+            license,
+            session_lengths,
+            audit_recorder,
+            governance_store,
+            billing_provider,
+            self_hosted_transport: Arc::new(UnconfiguredSelfHostedTransport),
+        }
+    }
+
+    /// Replaces the outbound self-hosted Kubernetes marketplace transport.
+    pub fn with_self_hosted_transport(
+        mut self,
+        transport: Arc<dyn SelfHostedUsageTransport>,
+    ) -> Self {
+        self.self_hosted_transport = transport;
+        self
+    }
+}
+
+/// Executor dispatching all 21 Enterprise Edition worker jobs to their
+/// PostgreSQL / ClickHouse / Valkey / Stripe domain stores.
+#[derive(Debug)]
+pub struct EnterpriseJobExecutor {
+    ctx: Arc<EnterpriseJobContext>,
+}
+
+impl EnterpriseJobExecutor {
+    /// Creates a new Enterprise job executor backed by `ctx`.
+    pub fn new(ctx: Arc<EnterpriseJobContext>) -> Self {
+        Self { ctx }
+    }
+}
+
+fn job_err(err: impl fmt::Display) -> HandlerError {
+    HandlerError::Failed(err.to_string())
+}
+
+fn payload_project_id(ctx: &WorkerJobContext) -> Option<Uuid> {
+    ctx.payload
+        .get("projectId")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|s| Uuid::parse_str(s).ok())
+}
+
+#[async_trait]
+impl DomainJobExecutor for EnterpriseJobExecutor {
+    async fn execute(
+        &self,
+        spec: &'static JobSpec,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        let now = Utc::now();
+        let billing_store = PgBillingStore::new(self.ctx.pool.clone());
+        let license_store = PgLicenseStore::from_env(self.ctx.pool.clone(), &self.ctx.env);
+        let marketplace_store = PgMarketplaceStore::new(self.ctx.pool.clone());
+
+        let (records, summary) = match spec.name {
+            "ActiveMonitoring:ReportUsage" => {
+                let count = billing_store
+                    .report_active_monitor_usage(payload_project_id(ctx))
+                    .await
+                    .map_err(job_err)?;
+                (
+                    count,
+                    format!("updated active monitor meters for {count} project(s)"),
+                )
+            }
+            "AuditLog:EndSessionsThatRanOut" => {
+                let lengths = self
+                    .ctx
+                    .session_lengths
+                    .user_session_lengths()
+                    .await
+                    .map_err(job_err)?;
+                let count = self
+                    .ctx
+                    .audit_recorder
+                    .end_sessions_that_ran_out(lengths, now)
+                    .await
+                    .map_err(job_err)?;
+                (count, format!("ended {count} expired user session(s)"))
+            }
+            "AuditLogExport:ExportAuditLogs" => {
+                let count = self
+                    .ctx
+                    .governance_store
+                    .run_pending_audit_exports(now)
+                    .await
+                    .map_err(job_err)?;
+                (count, format!("processed {count} audit log export(s)"))
+            }
+            "Backup:RunBackups" => {
+                let count = self
+                    .ctx
+                    .governance_store
+                    .process_scheduled_backups(&self.ctx.env, now)
+                    .await
+                    .map_err(job_err)?;
+                (
+                    count,
+                    format!("processed {count} backup schedule/run item(s)"),
+                )
+            }
+            "EnterpriseLicense:ReconcileInstanceUsage" => {
+                let ids = license_store.list_license_ids().await.map_err(job_err)?;
+                let mut reconciled = 0u64;
+                for id in ids {
+                    let _ = license_store
+                        .reconcile_license_usage(id, now)
+                        .await
+                        .map_err(job_err)?;
+                    reconciled += 1;
+                }
+                (
+                    reconciled,
+                    format!("reconciled {reconciled} enterprise license(s)"),
+                )
+            }
+            "EnterpriseLicense:ReportUserCount" => {
+                let outcome =
+                    run_report_user_count(&license_store, &self.ctx.license, &self.ctx.env, now)
+                        .await
+                        .map_err(job_err)?;
+                (
+                    u64::from(outcome.reported),
+                    format!(
+                        "user count report: reported={}, local_users={}",
+                        outcome.reported, outcome.local_user_count
+                    ),
+                )
+            }
+            "EnterpriseLicense:SendCustomerLicenseEmails" => {
+                let count = license_store
+                    .process_pending_customer_emails(now)
+                    .await
+                    .map_err(job_err)?;
+                (
+                    count,
+                    format!("processed {count} customer license email(s)"),
+                )
+            }
+            "EnterpriseLicense:SendLicenseNotificationEmails" => {
+                let count = license_store
+                    .process_expiry_reminders(now)
+                    .await
+                    .map_err(job_err)?;
+                (
+                    count,
+                    format!("processed {count} license expiry reminder(s)"),
+                )
+            }
+            "EnterpriseMarketplace:ReportUsage" => {
+                let configured =
+                    SelfHostedMarketplaceConfig::from_env(&self.ctx.env).map_err(job_err)?;
+                if configured.is_none() {
+                    (0, "self-hosted marketplace not configured".to_string())
+                } else {
+                    let (hashes, _) = license_store
+                        .collect_user_report_data()
+                        .await
+                        .map_err(job_err)?;
+                    let changed = run_self_hosted_usage_job(
+                        self.ctx.lock.as_ref(),
+                        &marketplace_store,
+                        self.ctx.self_hosted_transport.as_ref(),
+                        hashes.len() as u64,
+                        now,
+                    )
+                    .await
+                    .map_err(job_err)?;
+                    if changed {
+                        self.ctx.license.invalidate();
+                        let _ = self.ctx.license.get_snapshot(now).await;
+                    }
+                    (
+                        u64::from(changed),
+                        format!("self-hosted marketplace usage job: changed={changed}"),
+                    )
+                }
+            }
+            "InstanceHealth:EvaluatePostgresHealth" => {
+                let snap = self
+                    .ctx
+                    .governance_store
+                    .postgres_health_snapshot()
+                    .await
+                    .map_err(job_err)?;
+                (1, format!("postgres health evaluated: {snap}"))
+            }
+            "InstanceHealth:EvaluateRedisHealth" => {
+                let snap = self.ctx.governance_store.redis_health_snapshot().await;
+                (1, format!("redis health evaluated: {snap}"))
+            }
+            "Marketplace:ReportUsage" => {
+                let count = marketplace_store
+                    .report_cloud_usage(now)
+                    .await
+                    .map_err(job_err)?;
+                (
+                    count,
+                    format!("filed {count} cloud marketplace usage report(s)"),
+                )
+            }
+            "Marketplace:SyncPurchases" => {
+                let count = marketplace_store.sync_purchases().await.map_err(job_err)?;
+                (
+                    count,
+                    format!("synced {count} cloud marketplace purchase(s)"),
+                )
+            }
+            "Marketplace:VercelBilling" => {
+                let count = marketplace_store
+                    .bill_vercel_installations()
+                    .await
+                    .map_err(job_err)?;
+                (count, format!("billed {count} Vercel installation(s)"))
+            }
+            "MeteredPlan:ReportTelemetryMeteredPlan" => {
+                let count = billing_store
+                    .report_telemetry_metered_plan(now)
+                    .await
+                    .map_err(job_err)?;
+                (
+                    count,
+                    format!("reported {count} telemetry metered billing row(s)"),
+                )
+            }
+            "OnCallDutyPolicy:AddCustomChannelToEveryonesRules" => {
+                let count = self
+                    .ctx
+                    .governance_store
+                    .add_custom_channels_to_everyones_rules(now)
+                    .await
+                    .map_err(job_err)?;
+                (
+                    count,
+                    format!("added {count} custom notification channel(s) to rules"),
+                )
+            }
+            "PaymentProvider:CheckSubscriptionStatus" => {
+                let count = billing_store
+                    .check_subscription_statuses(self.ctx.billing_provider.as_deref(), now)
+                    .await
+                    .map_err(job_err)?;
+                (
+                    count,
+                    format!("reconciled {count} subscription/trial status(es)"),
+                )
+            }
+            "PaymentProvider:PopulatePlanNameInProject" => {
+                let count = billing_store
+                    .populate_missing_plan_names()
+                    .await
+                    .map_err(job_err)?;
+                (count, format!("populated plan name for {count} project(s)"))
+            }
+            "PaymentProvider:SendDailyEmailsToOwnersIfSubscriptionIsOverdue" => {
+                let count = billing_store
+                    .process_overdue_subscriptions()
+                    .await
+                    .map_err(job_err)?;
+                (count, format!("notified {count} overdue project(s)"))
+            }
+            "PaymentProvider:UpdateTeamMembersIfNull" => {
+                let count = billing_store
+                    .update_team_members_if_null()
+                    .await
+                    .map_err(job_err)?;
+                (
+                    count,
+                    format!("updated team seat count on {count} project(s)"),
+                )
+            }
+            "TeamMember:SyncSubscriptionSeats" => {
+                let project_ids: Vec<Uuid> = match payload_project_id(ctx) {
+                    Some(pid) => vec![pid],
+                    None => sqlx::query_scalar(
+                        r#"SELECT _id FROM "Project" WHERE "deletedAt" IS NULL ORDER BY "createdAt" ASC"#,
+                    )
+                    .fetch_all(&self.ctx.pool)
+                    .await
+                    .map_err(job_err)?,
+                };
+                let mut synced = 0u64;
+                for pid in project_ids {
+                    let _ = billing_store
+                        .sync_project_seats(pid, self.ctx.billing_provider.as_deref())
+                        .await
+                        .map_err(job_err)?;
+                    synced += 1;
+                }
+                (
+                    synced,
+                    format!("synced subscription seats for {synced} project(s)"),
+                )
+            }
+            unknown => {
+                return Err(HandlerError::Failed(format!(
+                    "unknown enterprise worker job: {unknown}"
+                )));
+            }
+        };
+
+        Ok(JobExecutionResult {
+            records_processed: records,
+            summary,
+        })
+    }
+}
+
+/// Registers all **21** Enterprise Edition worker jobs into `executors`.
+pub fn register_enterprise_worker_jobs(
+    executors: &mut DomainExecutorRegistry,
+    ctx: Arc<EnterpriseJobContext>,
+) {
+    let executor: Arc<dyn DomainJobExecutor> = Arc::new(EnterpriseJobExecutor::new(ctx));
+    for spec in enterprise_job_catalog() {
+        executors.register_job(spec.name, Arc::clone(&executor));
+    }
+}

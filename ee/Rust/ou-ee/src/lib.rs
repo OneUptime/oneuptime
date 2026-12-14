@@ -22,11 +22,17 @@ pub mod governance;
 pub mod license;
 pub mod license_hooks;
 pub mod marketplace;
+pub mod pg_billing;
+pub mod pg_governance;
+pub mod pg_license;
+pub mod pg_marketplace;
+pub mod pg_scim;
 pub mod scim;
 pub mod server;
 pub mod session_length;
 mod stripe_api;
 mod stripe_calls;
+pub mod workers;
 
 use async_trait::async_trait;
 use axum::Router;

@@ -1,19 +1,32 @@
-//! The module `oneuptime-ee` hands the server (`server::OneUptimeEnterprise`):
-//! Node's `ee/Server/Index.ts` as the Rust server takes it.
+//! The module `oneuptime-enterprise` hands the server (`server::OneUptimeEnterprise`):
+//! Node's `ee/Server/Index.ts` as the Rust server takes it, backed by PostgreSQL,
+//! ClickHouse, Valkey, and Stripe.
 
 use std::sync::Arc;
 use std::time::Duration;
 
+use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
+use base64::engine::general_purpose::STANDARD as BASE64_STD;
+use base64::Engine;
+use chrono::{Duration as ChronoDuration, Utc};
 use ou_app::database::AppDatabase;
 use ou_app::datastores::Datastores;
 use ou_app::enterprise::{EnterpriseContext, EnterpriseError, EnterpriseModule, EnterpriseMount};
 use ou_auth::crypto_tokens::TokenSigningKey;
+use ou_base_api::{PgAuthResolver, PgAuthSettings};
+use ou_cache::{LocalCacheBackend, ValkeyCacheBackend};
 use ou_config::{AppConfig, AppRole, EnvSource};
+use ou_ee::license::{
+    compute_ed25519_jwk_thumbprint, issue_license_token, LicenseTokenClaims, TrustedLicenseKeyRing,
+    LICENSE_TOKEN_AUDIENCE, LICENSE_TOKEN_ISSUER,
+};
 use ou_ee::server::{
     init_outcome, is_billing_enabled, OneUptimeEnterprise, ENTERPRISE_ROUTERS,
     ENTERPRISE_SERVER_MODULE_NAME, SERVER_MODULE_SENTINEL,
 };
 use ou_ee::{FaultIsolatedReport, ENTERPRISE_AREAS};
+use ou_workers::catalog::{enterprise_job_catalog, DomainExecutorRegistry};
+use ou_workers::ExecutorDeps;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -26,6 +39,7 @@ struct Parts {
     datastores: Datastores,
     database: AppDatabase,
     key: TokenSigningKey,
+    auth: Option<Arc<PgAuthResolver>>,
 }
 
 impl Parts {
@@ -48,6 +62,7 @@ impl Parts {
             datastores,
             database,
             key,
+            auth: None,
         })
     }
 
@@ -58,7 +73,7 @@ impl Parts {
             datastores: &self.datastores,
             signing_key: &self.key,
             database: &self.database,
-            auth: None,
+            auth: self.auth.as_ref(),
         }
     }
 }
@@ -69,7 +84,14 @@ async fn it_is_nodes_enterprise_module_and_readies_every_area() -> TestResult {
     assert_eq!(module.name(), ENTERPRISE_SERVER_MODULE_NAME);
     assert_eq!(module.name(), "oneuptime-enterprise");
     assert_eq!(module.version(), env!("CARGO_PKG_VERSION"));
+    // Before init, branding & help-and-support return None cleanly.
+    assert!(module.product_branding().await.is_none());
+    assert!(module.product_branding_logo().is_none());
+    assert_eq!(module.help_and_support_settings().await?, None);
+    module.forget_help_and_support_settings();
+
     let parts = Parts::new(&[]).await?;
+    assert!(module.audit_log_recorder(&parts.datastores).is_some());
     assert_eq!(module.init(&parts.context()).await, Ok(()));
     // One source of session lengths, for the identity routes and the
     // session checks alike: the provider the SessionLength area read.
@@ -82,6 +104,9 @@ async fn it_is_nodes_enterprise_module_and_readies_every_area() -> TestResult {
     assert!(Arc::ptr_eq(&lengths, &again));
     // Nothing could be read: a session check that cannot know them refuses.
     assert!(lengths.user_session_lengths().await.is_err());
+    // Closed PG: help_and_support returns Err, product_branding returns None.
+    assert!(module.help_and_support_settings().await.is_err());
+    assert!(module.product_branding().await.is_none());
     // The marker the image checks find in a binary with the module in it.
     assert_eq!(SERVER_MODULE_SENTINEL, "ONEUPTIME_EE_SERVER_MODULE_v1");
     assert!(format!("{module:?}").contains(SERVER_MODULE_SENTINEL));
@@ -112,26 +137,52 @@ fn a_failing_area_is_reported_in_nodes_words_and_stops_no_other() {
 }
 
 #[tokio::test]
-async fn every_router_is_reported_with_what_it_lacks_and_billings_only_with_billing() -> TestResult
-{
+async fn every_router_is_mounted_and_billings_only_with_billing() -> TestResult {
     let module = OneUptimeEnterprise::default();
     let community = Parts::new(&[]).await?;
     let routers = module.routers(&community.context());
     assert_eq!(routers.len(), 11);
-    assert!(routers.iter().all(|router| router.router.is_err()));
+    assert!(routers.iter().all(|router| router.router.is_ok()));
     assert!(!routers
         .iter()
         .any(|router| router.name.contains("license server")
+            || router.name.contains("billing")
             || router.name.contains("marketplaces")
             || router.name.contains("Vercel")));
 
-    let saas = Parts::new(&[("BILLING_ENABLED", "true")]).await?;
+    // Exercise with explicit shared PgAuthResolver, signing private key, and Valkey cache.
+    let pkcs8 = Ed25519KeyPair::generate_pkcs8(&aws_lc_rs::rand::SystemRandom::new())
+        .map_err(|_| "pkcs8 failed")?;
+    let priv_pem = format!(
+        "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+        BASE64_STD.encode(pkcs8.as_ref())
+    );
+    let mut saas = Parts::new(&[
+        ("BILLING_ENABLED", "true"),
+        ("ENTERPRISE_LICENSE_SIGNING_PRIVATE_KEY", &priv_pem),
+    ])
+    .await?;
+    let resolver = Arc::new(PgAuthResolver::with_signing_key(
+        saas.datastores.postgres.clone(),
+        PgAuthSettings::default(),
+        saas.key.active_key().to_string(),
+    ));
+    saas.auth = Some(resolver);
+    if let Ok(url) = std::env::var("OU_TEST_VALKEY_URL") {
+        if let Ok(valkey) = ValkeyCacheBackend::connect(&url).await {
+            saas.datastores.cache = Some(Arc::new(valkey));
+        }
+    }
     let routers = module.routers(&saas.context());
     assert_eq!(routers.len(), ENTERPRISE_ROUTERS.len());
-    assert_eq!(routers.len(), 14);
+    assert_eq!(routers.len(), 15);
     for (router, spec) in routers.iter().zip(ENTERPRISE_ROUTERS) {
         assert_eq!((router.mount, router.name), (spec.mount, spec.name));
-        assert_eq!(router.router.as_ref().err(), Some(&spec.lacks));
+        assert!(
+            router.router.is_ok(),
+            "router {} was not mounted",
+            spec.name
+        );
         assert!(ENTERPRISE_AREAS.contains(&spec.area), "{}", spec.area);
     }
     assert_eq!(
@@ -176,43 +227,180 @@ async fn billing_goes_to_one_stripe_provider_and_only_with_billing() -> TestResu
     Ok(())
 }
 
-/// The lengths a master admin sets, where Node keeps them: read at boot by
-/// the SessionLength area, held until a change is told, then read again.
 #[tokio::test]
-async fn sessions_are_held_to_the_lengths_a_master_admin_sets() -> TestResult {
+async fn registers_all_21_enterprise_worker_jobs() -> TestResult {
+    let mut parts = Parts::new(&[("BILLING_ENABLED", "true")]).await?;
+    if let Ok(url) = std::env::var("OU_TEST_VALKEY_URL") {
+        if let Ok(valkey) = ValkeyCacheBackend::connect(&url).await {
+            parts.datastores.cache = Some(Arc::new(valkey));
+        }
+    }
+    let module = OneUptimeEnterprise::default();
+    let mut executors = DomainExecutorRegistry::ported_only();
+    let deps = ExecutorDeps::new(
+        parts.datastores.postgres.clone(),
+        parts.database.service(),
+        Arc::new(LocalCacheBackend::new(64)),
+    );
+    module.register_worker_jobs(&mut executors, &deps, &parts.env, &parts.datastores);
+    for spec in enterprise_job_catalog() {
+        assert!(
+            executors.runs(spec),
+            "Enterprise job {} was not registered",
+            spec.name
+        );
+    }
+    assert_eq!(executors.job_overrides().len(), 21);
+    Ok(())
+}
+
+/// The lengths, branding, and help-and-support settings a master admin sets in
+/// GlobalConfig: read at boot and forgotten on write.
+#[tokio::test]
+async fn sessions_branding_and_help_are_read_from_global_config() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
-    let mut parts = Parts::new(&[]).await?;
+    let mut parts = Parts::new(&[("BILLING_ENABLED", "false")]).await?;
     parts.datastores.postgres = pool.clone();
-    let set = |minutes: i32| {
+    if let Ok(url) = std::env::var("OU_TEST_VALKEY_URL") {
+        if let Ok(valkey) = ValkeyCacheBackend::connect(&url).await {
+            parts.datastores.cache = Some(Arc::new(valkey));
+        }
+    }
+
+    let set_session = |minutes: i32| {
         sqlx::query(
             r#"UPDATE "GlobalConfig" SET "sessionLengthInMinutes" = $1 WHERE "_id" = '00000000-0000-0000-0000-000000000000'"#,
         )
         .bind(minutes)
         .execute(&pool)
     };
-    set(600).await?;
+    set_session(600).await?;
+
+    // Minimal valid 1x1 PNG data URL.
+    let png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    let logo_data_url = format!("data:image/png;base64,{png_b64}");
+    sqlx::query(
+        r#"UPDATE "GlobalConfig"
+           SET "brandingProductName" = 'AcmeStatus',
+               "brandingLogo" = $1,
+               "brandingDarkLogo" = $1,
+               "brandingFavicon" = $1,
+               "helpAndSupport" = '{"supportEmail":"help@acme.example"}'::jsonb
+           WHERE "_id" = '00000000-0000-0000-0000-000000000000'"#,
+    )
+    .bind(&logo_data_url)
+    .execute(&pool)
+    .await?;
+
     let module = OneUptimeEnterprise::default();
     assert_eq!(module.init(&parts.context()).await, Ok(()));
+
+    // Session lengths read at boot and re-read after forget.
     let lengths = module
         .session_lengths(&parts.context())
         .ok_or("no session lengths")?;
-    // A change written elsewhere is not read until it is told (or the 30 s
-    // Node keeps the lengths for run out): what was read at boot holds.
-    set(120).await?;
+    set_session(120).await?;
     let held = lengths
         .user_session_lengths()
         .await?
         .ok_or("no lengths read at boot")?;
     assert_eq!(held.standard.length_in_minutes, Some(600));
     assert_eq!(held.sso.length_in_minutes, Some(600));
-    // Told (Node's forgetUserSessionLengths), the next ask reads it.
     lengths.forget_user_session_lengths();
     let read = lengths
         .user_session_lengths()
         .await?
         .ok_or("no lengths after the change")?;
     assert_eq!(read.standard.length_in_minutes, Some(120));
+
+    // Help and support cached at boot and re-read after forget.
+    let help = module
+        .help_and_support_settings()
+        .await?
+        .ok_or("no help settings")?;
+    assert_eq!(help["supportEmail"], "help@acme.example");
+    sqlx::query(
+        r#"UPDATE "GlobalConfig"
+           SET "helpAndSupport" = '{"supportEmail":"new@acme.example"}'::jsonb
+           WHERE "_id" = '00000000-0000-0000-0000-000000000000'"#,
+    )
+    .execute(&pool)
+    .await?;
+    module.forget_help_and_support_settings();
+    let updated_help = module
+        .help_and_support_settings()
+        .await?
+        .ok_or("no updated help settings")?;
+    assert_eq!(updated_help["supportEmail"], "new@acme.example");
+
+    // Without a white-label license (in trial without canBeWhiteLabelled), branding is gated off,
+    // while logo bytes are decoded from cached branding.
+    assert!(module.product_branding().await.is_none());
+    let logo_bytes = module.product_branding_logo().ok_or("no cached logo")?;
+    assert!(logo_bytes.starts_with(b"\x89PNG"));
+
+    // With a signed Ed25519 white-label token trusted by a custom key ring, product_branding()
+    // returns the product name and all three asset URLs.
+    let pkcs8 = Ed25519KeyPair::generate_pkcs8(&aws_lc_rs::rand::SystemRandom::new())
+        .map_err(|_| "pkcs8 failed")?;
+    let kp = Ed25519KeyPair::from_pkcs8_maybe_unchecked(pkcs8.as_ref()).map_err(|_| "kp failed")?;
+    let mut spki = vec![
+        0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
+    ];
+    spki.extend_from_slice(kp.public_key().as_ref());
+    let pub_pem = format!(
+        "-----BEGIN PUBLIC KEY-----\n{}\n-----END PUBLIC KEY-----\n",
+        BASE64_STD.encode(&spki)
+    );
+    let raw_pub: [u8; 32] = kp.public_key().as_ref().try_into()?;
+    let kid = compute_ed25519_jwk_thumbprint(&raw_pub);
+    let mut ring = TrustedLicenseKeyRing::empty();
+    ring.insert_verified_pem(&kid, &pub_pem)?;
+    let now = Utc::now();
+    let (_, wl_token) = issue_license_token(
+        &kp,
+        LicenseTokenClaims {
+            iss: LICENSE_TOKEN_ISSUER.to_string(),
+            aud: LICENSE_TOKEN_AUDIENCE.to_string(),
+            sub: "lic-wl".to_string(),
+            license_key: "wl-key".to_string(),
+            company_name: "Acme".to_string(),
+            user_limit: Some(50),
+            is_evaluation: false,
+            features: vec!["*".to_string()],
+            exp: (now + ChronoDuration::days(30)).timestamp(),
+            iat: Some(now.timestamp()),
+            instance_id: None,
+            environment: None,
+            can_be_white_labelled: Some(true),
+        },
+    )?;
+    sqlx::query(
+        r#"UPDATE "GlobalConfig"
+           SET "enterpriseLicenseToken" = $1
+           WHERE "_id" = '00000000-0000-0000-0000-000000000000'"#,
+    )
+    .bind(&wl_token)
+    .execute(&pool)
+    .await?;
+
+    let wl_module = OneUptimeEnterprise::with_license_key_ring(ring);
+    assert_eq!(wl_module.init(&parts.context()).await, Ok(()));
+    let branding = wl_module
+        .product_branding()
+        .await
+        .ok_or("expected white-label branding")?;
+    assert_eq!(branding.product_name.as_deref(), Some("AcmeStatus"));
+    assert_eq!(branding.logo_url.as_deref(), Some("/api/branding/logo"));
+    assert_eq!(
+        branding.dark_logo_url.as_deref(),
+        Some("/api/branding/dark-logo")
+    );
+    assert_eq!(
+        branding.favicon_url.as_deref(),
+        Some("/api/branding/favicon")
+    );
     Ok(())
 }

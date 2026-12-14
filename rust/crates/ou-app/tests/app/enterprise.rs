@@ -14,9 +14,9 @@ use ou_app::database::AppDatabase;
 use ou_app::datastores::{clickhouse_client, Datastores};
 use ou_app::edition::{decide, Edition};
 use ou_app::enterprise::{
-    audit_log_recorder, init, init_within, licensing, register_model_hooks, session_lengths,
-    EnterpriseBranding, EnterpriseContext, EnterpriseError, EnterpriseModule, EnterpriseMount,
-    EnterpriseRouter, INIT_FAILED, INIT_TIMEOUT,
+    audit_log_recorder, init, init_within, licensing, register_model_hooks, register_worker_jobs,
+    session_lengths, EnterpriseBranding, EnterpriseContext, EnterpriseError, EnterpriseModule,
+    EnterpriseMount, EnterpriseRouter, INIT_FAILED, INIT_TIMEOUT,
 };
 use ou_app::features::{mount, Composition, Context, FeatureMounts, Started};
 use ou_app::licensing::{
@@ -27,12 +27,15 @@ use ou_auth::crypto_tokens::TokenSigningKey;
 use ou_auth::session_length::{SessionLengthRule, SessionLengthSource, SessionLengths};
 use ou_auth::AuthError;
 use ou_base_api::{PgAuthResolver, PgAuthSettings};
+use ou_cache::LocalCacheBackend;
 use ou_config::{AppConfig, AppRole, ClickHouseSettings, EnvSource, FeatureSet};
 use ou_db_pg::{
     AuditEmitter, DbError, HookRegistryError, ModelHooks, PgHookRegistry, RecordingAuditEmitter,
 };
 use ou_frontend_host::spa::{ProductBranding, ProductBrandingProvider};
 use ou_runtime::{RuntimeState, StartupGate};
+use ou_workers::catalog::{DomainExecutorRegistry, InMemoryDomainExecutor};
+use ou_workers::ExecutorDeps;
 use serde_json::json;
 
 use crate::support::{
@@ -166,6 +169,19 @@ impl EnterpriseModule for Module {
 
     fn licensing(&self, _: &EnterpriseContext<'_>) -> Option<Arc<dyn EnterpriseLicensing>> {
         Some(self.license.clone())
+    }
+
+    fn register_worker_jobs(
+        &self,
+        executors: &mut DomainExecutorRegistry,
+        _deps: &ExecutorDeps,
+        _env: &EnvSource,
+        _datastores: &Datastores,
+    ) {
+        executors.register_job(
+            "AuditLog:EndSessionsThatRanOut",
+            Arc::new(InMemoryDomainExecutor::new()),
+        );
     }
 }
 
@@ -600,6 +616,34 @@ async fn community_code_asks_the_module_what_it_asks_nodes() -> TestResult {
     assert!(session_lengths(Some(&bare), &context).is_none());
     assert!(licensing(Some(&bare), &context).is_none());
     assert!(module.billing_provider(&context).is_none());
+
+    // Worker job registration delegates to the module and is a no-op without one.
+    let deps = ExecutorDeps::new(
+        parts.datastores.postgres.clone(),
+        parts.database.service(),
+        Arc::new(LocalCacheBackend::new(64)),
+    );
+    let mut executors = DomainExecutorRegistry::ported_only();
+    register_worker_jobs(None, &mut executors, &deps, &parts.env, &parts.datastores);
+    register_worker_jobs(
+        Some(&bare),
+        &mut executors,
+        &deps,
+        &parts.env,
+        &parts.datastores,
+    );
+    assert!(executors.job_overrides().is_empty());
+    register_worker_jobs(
+        Some(&module),
+        &mut executors,
+        &deps,
+        &parts.env,
+        &parts.datastores,
+    );
+    assert_eq!(
+        executors.job_overrides(),
+        vec!["AuditLog:EndSessionsThatRanOut"]
+    );
     Ok(())
 }
 

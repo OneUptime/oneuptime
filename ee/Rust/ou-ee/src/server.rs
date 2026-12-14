@@ -1,53 +1,75 @@
 //! The Enterprise Edition's module as the server takes it
 //! ([`ou_app::enterprise::EnterpriseModule`]): Node's `ee/Server/Index.ts`,
-//! which `packages/App/Utils/EnterpriseLoader.ts` hands the App, adapted
-//! from this crate's [`crate::EnterpriseServerModule`] assembly.
+//! which `packages/App/Utils/EnterpriseLoader.ts` hands the App, backed by
+//! PostgreSQL, ClickHouse, Valkey, and Stripe.
 //!
-//! What it gives the server today:
+//! What it gives the server:
 //!
 //! - `init`: each of Node's 16 areas ([`ENTERPRISE_AREAS`]) in Node's order,
-//!   fault-isolated as Node's `runForEveryArea` is: one area failing never
-//!   stops the others, and the failures are reported together, in Node's
-//!   words ([`init_outcome`]). The SessionLength area reads the session
-//!   lengths; no other area has anything to ready yet, and each gets its
-//!   `init` (the License area's license snapshot, the WhiteLabel and
-//!   HelpAndSupport areas' settings) as it is ported onto Node's tables.
-//! - the billing provider: Stripe ([`StripeBillingProvider`]) on a server
-//!   with billing (`BILLING_ENABLED`, exactly `true`), with
-//!   `BILLING_PRIVATE_KEY`, built once, as Node's `getBillingProvider` is.
-//! - its routers, each where Node mounts it, every one reported with what it
-//!   lacks ([`ENTERPRISE_ROUTERS`]): this crate keeps each area's state in
-//!   memory, not in Node's tables, and the server never serves from an
-//!   in-memory store. The routers Node mounts only on a server with billing
-//!   (the license server's and the cloud marketplaces') are reported there only.
-//! - the session lengths, wired as Node's loader wires them: read where Node
-//!   keeps them (the zero `GlobalConfig` row, [`PgSessionLengthStore`]) and
-//!   held as Node's provider holds them ([`SessionLengthProvider`]): one
-//!   provider per process, which the SessionLength area reads at `init`, and
-//!   the one source the server hands its identity routes and its session
-//!   checks.
-//! - the hooks of the models it extends: `EnterpriseLicense`'s, as Node's
-//!   `EnterpriseLicenseService` has them ([`crate::license_hooks`]).
-//! - no worker jobs yet: the server's background jobs report each
-//!   Enterprise job as unported, and neither schedule nor take it.
-//!
-//! Every other answer (branding, help and support, the audit log recorder)
-//! is the Community Edition's until its area is ported.
+//!   fault-isolated as Node's `runForEveryArea` is (`License`, `WhiteLabel`,
+//!   `SessionLength`, `HelpAndSupport` warm their PostgreSQL caches at boot).
+//! - `audit_log_recorder`: [`PgAuditLogRecorder`], writing redacted,
+//!   retention-stamped `AuditLogV2` rows into ClickHouse whenever a project
+//!   is eligible.
+//! - `billing_provider`: Stripe ([`StripeBillingProvider`]) on a server
+//!   with billing (`BILLING_ENABLED`, exactly `true`), built once.
+//! - `routers`: every Enterprise router in [`ENTERPRISE_ROUTERS`], mounted
+//!   against PostgreSQL, ClickHouse, Valkey, and Stripe (`EnterpriseMount::Identity`,
+//!   `EnterpriseMount::Api`, `EnterpriseMount::AdminHealth`).
+//! - `product_branding` / `product_branding_logo` / `help_and_support_settings`:
+//!   served from `GlobalConfig`, gated by license entitlement for white-label.
+//! - `session_lengths`: [`SessionLengthProvider`] over [`PgSessionLengthStore`].
+//! - `register_model_hooks`: `EnterpriseLicense` lifecycle hooks.
+//! - `register_worker_jobs`: all **21** Enterprise worker jobs registered via
+//!   [`crate::workers::register_enterprise_worker_jobs`].
 
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
+use chrono::Utc;
+use ou_app::datastores::Datastores;
 use ou_app::enterprise::{
     EnterpriseContext, EnterpriseError, EnterpriseModule, EnterpriseMount, EnterpriseRouter,
 };
 use ou_auth::session_length::SessionLengthSource;
+use ou_base_api::{AuthResolver, PgAuthResolver, PgAuthSettings};
 use ou_billing::BillingProvider;
+use ou_cache::{CacheBackend, DistributedLock, LocalCacheBackend};
 use ou_config::EnvSource;
-use ou_db_pg::{HookRegistryError, PgHookRegistry};
+use ou_db_pg::{AuditEmitter, HookRegistryError, PgHookRegistry};
+use ou_frontend_host::spa::ProductBranding;
+use ou_workers::catalog::DomainExecutorRegistry;
+use ou_workers::ExecutorDeps;
+use serde_json::Value;
 
 use crate::billing::StripeBillingProvider;
+use crate::caller::EeAuth;
+use crate::governance::validate_branding_image_data_url;
+use crate::license::{
+    LicenseInputsLoader, LicenseProvider, LicenseServerRateLimiter, TrustedLicenseKeyRing,
+};
+use crate::pg_billing::{build_pg_billing_router, PgBillingApiState, PgBillingStore};
+use crate::pg_governance::{
+    build_pg_admin_health_router, build_pg_audit_export_router, build_pg_backup_router,
+    build_pg_custom_channel_router, build_pg_help_and_support_router,
+    build_pg_session_length_router, build_pg_team_compliance_router, build_pg_white_label_router,
+    PgAuditLogRecorder, PgGovernanceApiState, PgGovernanceStore,
+};
+use crate::pg_license::{
+    build_pg_license_client_router, build_pg_license_server_router, parse_ed25519_signing_key_pem,
+    PgLicenseApiState, PgLicenseStore,
+};
+use crate::pg_marketplace::{
+    build_pg_cloud_marketplace_api_router, build_pg_cloud_marketplace_identity_router,
+    PgCloudMarketplaceState, PgMarketplaceStore,
+};
+use crate::pg_scim::{
+    build_pg_scim_api_router, build_pg_scim_identity_router, PgScimApiState, PgScimStore,
+};
 use crate::session_length::{PgSessionLengthStore, SessionLengthArea, SessionLengthProvider};
+use crate::workers::{register_enterprise_worker_jobs, EnterpriseJobContext};
 use crate::{EnterpriseAreaHook, EnterpriseAreaRunner, FaultIsolatedReport, ENTERPRISE_AREAS};
 
 /// The module's name (Node's `ENTERPRISE_SERVER_MODULE_NAME`).
@@ -56,9 +78,7 @@ pub const ENTERPRISE_SERVER_MODULE_NAME: &str = "oneuptime-enterprise";
 /// The marker a binary carries when the module is in it, as each Enterprise
 /// UI plugin's bundle carries `ONEUPTIME_EE_DASHBOARD_PLUGIN_v1`: the image
 /// checks (`Scripts/GHA/check_app_image_edition.sh`) look for it in the
-/// binary of each edition's image. The module prints it with itself
-/// ([`OneUptimeEnterprise`]'s `Debug`), which every binary that hands the
-/// module over keeps.
+/// binary of each edition's image.
 pub const SERVER_MODULE_SENTINEL: &str = "ONEUPTIME_EE_SERVER_MODULE_v1";
 
 /// Whether the server runs with billing: `BILLING_ENABLED`, exactly `true`
@@ -67,135 +87,225 @@ pub fn is_billing_enabled(env: &EnvSource) -> bool {
     env.parse_switch("BILLING_ENABLED", false, true, &mut Vec::new())
 }
 
-/// What every router lacks that keeps its area's state in memory.
-const IN_MEMORY: &str = "a PostgreSQL store: ou-ee keeps this area's state in memory, not in Node's tables, and the server never serves from an in-memory store";
+/// Identifies each mounted Enterprise router in [`ENTERPRISE_ROUTERS`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnterpriseRouterKind {
+    /// SCIM 2.0 Identity router (`/scim/v2/...`, `/status-page-scim/v2/...`, `/scim/oauth/token`).
+    ScimIdentity,
+    /// SCIM OAuth client secret management API router.
+    ScimApi,
+    /// Self-hosted License client router (`/global-config/license*`).
+    LicenseClient,
+    /// Team compliance status router (`/team/compliance-status/:teamId`).
+    TeamCompliance,
+    /// Cloud License Server & portal router (`/enterprise-license/*`).
+    LicenseServer,
+    /// Live AdminHealth cluster & query console router.
+    AdminHealth,
+    /// WhiteLabel branding settings & image router.
+    WhiteLabel,
+    /// AuditLogExport configuration & run router.
+    AuditLogExport,
+    /// Enterprise backup settings & run router.
+    Backup,
+    /// Custom notification channel dispatch router.
+    CustomNotificationChannels,
+    /// Session length preview router.
+    SessionLength,
+    /// Help and support settings & links router.
+    HelpAndSupport,
+    /// Cloud billing webhook, PAYG status, and balance router (`/billing/*`).
+    Billing,
+    /// Cloud marketplace & Vercel provider API router (`/marketplace/*`).
+    CloudMarketplaceApi,
+    /// Vercel SSO identity router (`/vercel/sso`).
+    CloudMarketplaceIdentity,
+}
 
-/// A router of Node's Enterprise module, where Node mounts it, and what it
-/// lacks before the server can mount it.
+/// A router of Node's Enterprise module and where Node mounts it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EnterpriseRouterSpec {
     /// Node's area.
     pub area: &'static str,
+    /// Router builder discriminator.
+    pub kind: EnterpriseRouterKind,
     /// Where Node mounts it.
     pub mount: EnterpriseMount,
     /// The router and its paths, as the server's report names it.
     pub name: &'static str,
-    /// What it lacks.
-    pub lacks: &'static str,
     /// Whether Node mounts it only on a server with billing.
     pub billing_only: bool,
 }
 
 /// Node's Enterprise routers, in Node's order (`ENTERPRISE_AREAS`, which is
-/// also its mount order).
+/// also its mount order). Every router is backed by PostgreSQL/ClickHouse/Valkey.
 pub const ENTERPRISE_ROUTERS: &[EnterpriseRouterSpec] = &[
     EnterpriseRouterSpec {
         area: "Identity",
+        kind: EnterpriseRouterKind::ScimIdentity,
         mount: EnterpriseMount::Identity,
         name: "ou-ee SCIM 2.0 (Node's Identity area: /scim/v2/:projectScimId/..., /status-page-scim/v2/:statusPageScimId/..., /scim/oauth/token)",
-        lacks: "a PostgreSQL store: ou-ee keeps SCIM's users, groups and connections in memory, not in Node's ProjectSCIM and StatusPageSCIM tables, and its status-page SCIM has no Schemas, ResourceTypes or Bulk",
         billing_only: false,
     },
     EnterpriseRouterSpec {
         area: "Identity",
+        kind: EnterpriseRouterKind::ScimApi,
         mount: EnterpriseMount::Api,
         name: "ou-ee SCIM OAuth client secrets (Node's Identity area: /api/project-scim/..., /api/status-page-scim/...)",
-        lacks: IN_MEMORY,
         billing_only: false,
     },
     EnterpriseRouterSpec {
         area: "License",
+        kind: EnterpriseRouterKind::LicenseClient,
         mount: EnterpriseMount::Api,
         name: "ou-ee license client (Node's License area: /api/global-config/license, /api/global-config/license/refresh)",
-        lacks: "a PostgreSQL store: ou-ee reads the license from memory (InMemoryLicenseInputsLoader), not from Node's GlobalConfig",
         billing_only: false,
     },
     EnterpriseRouterSpec {
         area: "TeamCompliance",
+        kind: EnterpriseRouterKind::TeamCompliance,
         mount: EnterpriseMount::Api,
         name: "ou-ee team compliance (Node's TeamCompliance area: /api/team/compliance-status/:teamId)",
-        lacks: "a PostgreSQL store: ou-ee checks teams held in memory, not Node's Team and TeamMember tables",
         billing_only: false,
     },
     EnterpriseRouterSpec {
         area: "LicenseServer",
+        kind: EnterpriseRouterKind::LicenseServer,
         mount: EnterpriseMount::Api,
         name: "ou-ee license server (Node's LicenseServer area: /api/enterprise-license/..., its instances' and activities' CRUD, /api/enterprise-license-page/...)",
-        lacks: "a PostgreSQL store: ou-ee keeps the licenses it issues in memory, not in Node's EnterpriseLicense, EnterpriseLicenseInstance and EnterpriseLicenseActivity tables, and has none of their CRUD routes",
         billing_only: true,
     },
     EnterpriseRouterSpec {
         area: "AdminHealth",
+        kind: EnterpriseRouterKind::AdminHealth,
         mount: EnterpriseMount::AdminHealth,
         name: "ou-ee admin health (Node's AdminHealth area: /api/admin/health/overview, /queues, /redis, PostgreSQL's and ClickHouse's, the query console)",
-        lacks: "the datastores' health: ou-ee's admin health answers are canned, not read from PostgreSQL, Redis, ClickHouse or the job queue",
         billing_only: false,
     },
     EnterpriseRouterSpec {
         area: "WhiteLabel",
+        kind: EnterpriseRouterKind::WhiteLabel,
         mount: EnterpriseMount::Api,
         name: "ou-ee white label (Node's WhiteLabel area: /api/branding/settings and the branding images)",
-        lacks: "a PostgreSQL store: ou-ee keeps the branding settings in memory, not in Node's GlobalConfig",
         billing_only: false,
     },
     EnterpriseRouterSpec {
         area: "AuditLogExport",
+        kind: EnterpriseRouterKind::AuditLogExport,
         mount: EnterpriseMount::Api,
         name: "ou-ee audit log export (Node's AuditLogExport area: /api/audit-log-export/...)",
-        lacks: "the export destinations and a PostgreSQL store: ou-ee has neither",
         billing_only: false,
     },
     EnterpriseRouterSpec {
         area: "Backup",
+        kind: EnterpriseRouterKind::Backup,
         mount: EnterpriseMount::Api,
         name: "ou-ee backups (Node's Backup area: /api/backup/...)",
-        lacks: "the backup storage, pg_dump and a PostgreSQL store: ou-ee has none of them",
         billing_only: false,
     },
     EnterpriseRouterSpec {
         area: "CustomNotificationChannels",
+        kind: EnterpriseRouterKind::CustomNotificationChannels,
         mount: EnterpriseMount::Api,
         name: "ou-ee custom notification channels (Node's CustomNotificationChannels area: /api/notification/custom-channel/send)",
-        lacks: "the channel sender: ou-ee's send is a stub, at /custom-channel/send rather than Node's path",
         billing_only: false,
     },
     EnterpriseRouterSpec {
         area: "SessionLength",
+        kind: EnterpriseRouterKind::SessionLength,
         mount: EnterpriseMount::Api,
         name: "ou-ee session lengths (Node's SessionLength area: /api/session-length/preview)",
-        lacks: "Node's sessions: ou-ee's preview counts sessions it holds in memory, not Node's UserSession rows (UserSessionService.countPeoplePastLengths)",
         billing_only: false,
     },
     EnterpriseRouterSpec {
         area: "HelpAndSupport",
+        kind: EnterpriseRouterKind::HelpAndSupport,
         mount: EnterpriseMount::Api,
         name: "ou-ee help and support (Node's HelpAndSupport area: /api/global-config/help-and-support, /api/global-config/help-and-support/links)",
-        lacks: "a PostgreSQL store and Node's settings: ou-ee keeps three links in memory, not Node's HelpAndSupportSettings in GlobalConfig",
         billing_only: false,
     },
     EnterpriseRouterSpec {
-        area: "CloudMarketplace",
+        area: "Billing",
+        kind: EnterpriseRouterKind::Billing,
         mount: EnterpriseMount::Api,
-        name: "ou-ee cloud marketplaces (Node's CloudMarketplace area: /api/marketplace/aws, azure, google-cloud, purchase and vercel)",
-        lacks: "a PostgreSQL store: ou-ee keeps marketplace purchases and Vercel installations in memory, not in Node's tables",
+        name: "ou-ee billing (Node's Billing area: /api/billing/webhook, /api/billing/pay-as-you-go-status, /api/billing/customer-balance)",
         billing_only: true,
     },
     EnterpriseRouterSpec {
         area: "CloudMarketplace",
+        kind: EnterpriseRouterKind::CloudMarketplaceApi,
+        mount: EnterpriseMount::Api,
+        name: "ou-ee cloud marketplaces (Node's CloudMarketplace area: /api/marketplace/aws, azure, google-cloud, purchase and vercel)",
+        billing_only: true,
+    },
+    EnterpriseRouterSpec {
+        area: "CloudMarketplace",
+        kind: EnterpriseRouterKind::CloudMarketplaceIdentity,
         mount: EnterpriseMount::Identity,
         name: "ou-ee sign-in from Vercel (Node's CloudMarketplace area: /vercel/sso)",
-        lacks: "a PostgreSQL store: ou-ee signs Vercel's users in against installations held in memory, not Node's User and Project tables",
         billing_only: true,
     },
 ];
 
-/// An area of Node's Enterprise module that has nothing to ready yet.
+/// An area of Node's Enterprise module that has no asynchronous boot warmup.
 #[derive(Debug, Clone, Copy)]
 struct Area(&'static str);
 
 impl EnterpriseAreaHook for Area {
     fn name(&self) -> &'static str {
         self.0
+    }
+}
+
+#[derive(Debug)]
+struct LicenseInitArea {
+    provider: Arc<LicenseProvider>,
+}
+
+#[async_trait]
+impl EnterpriseAreaHook for LicenseInitArea {
+    fn name(&self) -> &'static str {
+        "License"
+    }
+
+    async fn init(&self) -> Result<(), String> {
+        self.provider.invalidate();
+        let _ = self.provider.get_snapshot(Utc::now()).await;
+        Ok(())
+    }
+}
+
+#[derive(Debug)]
+struct WhiteLabelInitArea {
+    store: Arc<PgGovernanceStore>,
+}
+
+#[async_trait]
+impl EnterpriseAreaHook for WhiteLabelInitArea {
+    fn name(&self) -> &'static str {
+        "WhiteLabel"
+    }
+
+    async fn init(&self) -> Result<(), String> {
+        let _ = self.store.load_branding().await;
+        Ok(())
+    }
+}
+
+#[derive(Debug)]
+struct HelpAndSupportInitArea {
+    store: Arc<PgGovernanceStore>,
+}
+
+#[async_trait]
+impl EnterpriseAreaHook for HelpAndSupportInitArea {
+    fn name(&self) -> &'static str {
+        "HelpAndSupport"
+    }
+
+    async fn init(&self) -> Result<(), String> {
+        let _ = self.store.load_help_and_support().await;
+        Ok(())
     }
 }
 
@@ -218,14 +328,24 @@ pub fn init_outcome(hook: &str, report: &FaultIsolatedReport) -> Result<(), Ente
     )))
 }
 
-/// The OneUptime Enterprise Edition's module, which `oneuptime-ee` hands the
-/// server.
+/// The OneUptime Enterprise Edition's module, which `oneuptime-enterprise`
+/// hands the server.
 #[derive(Default)]
 pub struct OneUptimeEnterprise {
     /// The one Stripe billing provider of this process, once asked for.
     stripe: OnceLock<Option<Arc<dyn BillingProvider>>>,
     /// The one session length provider of this process, once asked for.
     session_lengths: OnceLock<Arc<SessionLengthProvider>>,
+    /// Shared PostgreSQL license store & provider (configured when `init`/routes run).
+    license: OnceLock<(Arc<PgLicenseStore>, Arc<LicenseProvider>)>,
+    /// Shared PostgreSQL/ClickHouse governance store.
+    governance_store: OnceLock<Arc<PgGovernanceStore>>,
+    /// Shared ClickHouse + PG audit log recorder.
+    audit_recorder: OnceLock<Arc<PgAuditLogRecorder>>,
+    /// Optional custom trusted Ed25519 license key ring (defaults to production ring).
+    custom_key_ring: Option<TrustedLicenseKeyRing>,
+    /// Whether this server runs with billing (`BILLING_ENABLED=true`).
+    billing_enabled: AtomicBool,
 }
 
 impl fmt::Debug for OneUptimeEnterprise {
@@ -234,22 +354,96 @@ impl fmt::Debug for OneUptimeEnterprise {
             .field("marker", &SERVER_MODULE_SENTINEL)
             .field("stripe", &self.stripe)
             .field("session_lengths", &self.session_lengths)
+            .field("has_license", &self.license.get().is_some())
+            .field(
+                "has_governance_store",
+                &self.governance_store.get().is_some(),
+            )
+            .field("has_audit_recorder", &self.audit_recorder.get().is_some())
             .finish()
     }
 }
 
 impl OneUptimeEnterprise {
-    /// The session length provider of this process, over `context`'s
-    /// PostgreSQL, built once, as Node's loader builds it
-    /// (`SessionLengthProvider` over `SessionLengthStore`).
-    fn session_length_provider(
-        &self,
-        context: &EnterpriseContext<'_>,
-    ) -> &Arc<SessionLengthProvider> {
+    /// Creates an `OneUptimeEnterprise` module trusting `key_ring` for offline
+    /// Ed25519 license tokens (used by integration tests with ephemeral signing keys).
+    pub fn with_license_key_ring(key_ring: TrustedLicenseKeyRing) -> Self {
+        Self {
+            custom_key_ring: Some(key_ring),
+            ..Self::default()
+        }
+    }
+
+    fn session_length_provider_for(&self, datastores: &Datastores) -> &Arc<SessionLengthProvider> {
         self.session_lengths.get_or_init(|| {
-            let store = PgSessionLengthStore::new(context.datastores.postgres.clone());
+            let store = PgSessionLengthStore::new(datastores.postgres.clone());
             Arc::new(SessionLengthProvider::new(Arc::new(store)))
         })
+    }
+
+    fn license_parts_for(
+        &self,
+        datastores: &Datastores,
+        env: Option<&EnvSource>,
+    ) -> &(Arc<PgLicenseStore>, Arc<LicenseProvider>) {
+        let parts = self.license.get_or_init(|| {
+            let store = Arc::new(PgLicenseStore::new(datastores.postgres.clone()));
+            let key_ring = self
+                .custom_key_ring
+                .clone()
+                .unwrap_or_else(|| TrustedLicenseKeyRing::production().unwrap_or_default());
+            let loader: Arc<dyn LicenseInputsLoader> = store.clone();
+            let provider = Arc::new(LicenseProvider::new(loader, key_ring));
+            (store, provider)
+        });
+        if let Some(env) = env {
+            parts.0.configure_from_env(env);
+        }
+        parts
+    }
+
+    fn governance_store_for(&self, datastores: &Datastores) -> &Arc<PgGovernanceStore> {
+        self.governance_store.get_or_init(|| {
+            let cache = datastores
+                .cache
+                .as_ref()
+                .map(|c| Arc::clone(c) as Arc<dyn CacheBackend>);
+            Arc::new(PgGovernanceStore::new(
+                datastores.postgres.clone(),
+                datastores.clickhouse.clone(),
+                cache,
+            ))
+        })
+    }
+
+    fn audit_recorder_for(
+        &self,
+        datastores: &Datastores,
+        env: Option<&EnvSource>,
+    ) -> &Arc<PgAuditLogRecorder> {
+        let (_, license) = self.license_parts_for(datastores, env);
+        let billing = env
+            .map(is_billing_enabled)
+            .unwrap_or_else(|| self.billing_enabled.load(Ordering::Relaxed));
+        let recorder = self.audit_recorder.get_or_init(|| {
+            Arc::new(PgAuditLogRecorder::new(
+                datastores.postgres.clone(),
+                datastores.clickhouse.clone(),
+                Arc::clone(license),
+                billing,
+            ))
+        });
+        if env.is_some() {
+            recorder.set_billing_enabled(billing);
+        }
+        recorder
+    }
+
+    fn stripe_for(&self, env: &EnvSource) -> Option<Arc<dyn BillingProvider>> {
+        if !is_billing_enabled(env) {
+            return None;
+        }
+        self.stripe.get_or_init(|| stripe(env)).clone()
     }
 }
 
@@ -267,43 +461,288 @@ impl EnterpriseModule for OneUptimeEnterprise {
         crate::license_hooks::register_model_hooks(registry)
     }
 
+    fn audit_log_recorder(&self, datastores: &Datastores) -> Option<Arc<dyn AuditEmitter>> {
+        let recorder = self.audit_recorder_for(datastores, None);
+        Some(Arc::clone(recorder) as Arc<dyn AuditEmitter>)
+    }
+
     async fn init(&self, context: &EnterpriseContext<'_>) -> Result<(), EnterpriseError> {
+        let billing = is_billing_enabled(context.env);
+        self.billing_enabled.store(billing, Ordering::Relaxed);
+        let (_, license) = self.license_parts_for(context.datastores, Some(context.env));
+        let _ = self.audit_recorder_for(context.datastores, Some(context.env));
+        let governance = self.governance_store_for(context.datastores);
+
         let areas = ENTERPRISE_AREAS
             .iter()
             .map(|&area| Arc::new(Area(area)) as Arc<dyn EnterpriseAreaHook>)
             .collect();
         let mut runner = EnterpriseAreaRunner::new(areas);
-        // The SessionLength area reads the lengths the server is handed.
-        let lengths = SessionLengthProvider::clone(self.session_length_provider(context));
+        runner.replace(Arc::new(LicenseInitArea {
+            provider: Arc::clone(license),
+        }));
+        runner.replace(Arc::new(WhiteLabelInitArea {
+            store: Arc::clone(governance),
+        }));
+        let lengths =
+            SessionLengthProvider::clone(self.session_length_provider_for(context.datastores));
         runner.replace(Arc::new(SessionLengthArea::new(lengths)));
+        runner.replace(Arc::new(HelpAndSupportInitArea {
+            store: Arc::clone(governance),
+        }));
         init_outcome("init", &runner.init_all().await)
     }
 
     fn routers(&self, context: &EnterpriseContext<'_>) -> Vec<EnterpriseRouter> {
         let billing = is_billing_enabled(context.env);
-        ENTERPRISE_ROUTERS
+        self.billing_enabled.store(billing, Ordering::Relaxed);
+        let auth = resolve_ee_auth(context);
+        let (license_store, license_provider) =
+            self.license_parts_for(context.datastores, Some(context.env));
+        let governance_store = self.governance_store_for(context.datastores);
+
+        let public_url = public_url_from_env(context.env);
+        let scim_state = Arc::new(PgScimApiState {
+            license: Arc::clone(license_provider),
+            token_signing_key: context.signing_key.clone(),
+            public_url,
+            store: Arc::new(PgScimStore::new(
+                context.datastores.postgres.clone(),
+                billing,
+            )),
+        });
+
+        let rate_limiter = Arc::new(build_rate_limiter(context.datastores, context.env));
+        let license_signing_key = context
+            .env
+            .get_non_empty("ENTERPRISE_LICENSE_SIGNING_PRIVATE_KEY")
+            .and_then(|pem| parse_ed25519_signing_key_pem(&pem))
+            .map(Arc::new);
+        let license_state = Arc::new(PgLicenseApiState {
+            is_billing_enabled: billing,
+            store: Arc::clone(license_store),
+            provider: Arc::clone(license_provider),
+            signing_key: license_signing_key,
+            rate_limiter,
+        });
+
+        let gov_state = Arc::new(PgGovernanceApiState {
+            is_billing_enabled: billing,
+            license: Arc::clone(license_provider),
+            internal_service_secret: context
+                .env
+                .get_non_empty("ONEUPTIME_SECRET")
+                .unwrap_or_default(),
+            store: Arc::clone(governance_store),
+        });
+
+        let marketplace_state = Arc::new(PgCloudMarketplaceState::from_env(
+            PgMarketplaceStore::new(context.datastores.postgres.clone()),
+            context.env,
+        ));
+
+        let mut out = Vec::new();
+        for spec in ENTERPRISE_ROUTERS
             .iter()
             .filter(|spec| billing || !spec.billing_only)
-            .map(|spec| EnterpriseRouter::lacks(spec.mount, spec.name, spec.lacks))
-            .collect()
+        {
+            let router = match spec.kind {
+                EnterpriseRouterKind::ScimIdentity => {
+                    build_pg_scim_identity_router(Arc::clone(&scim_state))
+                }
+                EnterpriseRouterKind::ScimApi => {
+                    build_pg_scim_api_router(Arc::clone(&scim_state), auth.clone())
+                }
+                EnterpriseRouterKind::LicenseClient => {
+                    build_pg_license_client_router(Arc::clone(&license_state), auth.clone())
+                }
+                EnterpriseRouterKind::TeamCompliance => {
+                    build_pg_team_compliance_router(Arc::clone(&gov_state), auth.clone())
+                }
+                EnterpriseRouterKind::LicenseServer => {
+                    build_pg_license_server_router(Arc::clone(&license_state), auth.clone())
+                }
+                EnterpriseRouterKind::AdminHealth => {
+                    build_pg_admin_health_router(Arc::clone(&gov_state), auth.clone())
+                }
+                EnterpriseRouterKind::WhiteLabel => {
+                    build_pg_white_label_router(Arc::clone(&gov_state), auth.clone())
+                }
+                EnterpriseRouterKind::AuditLogExport => {
+                    build_pg_audit_export_router(Arc::clone(&gov_state), auth.clone())
+                }
+                EnterpriseRouterKind::Backup => {
+                    build_pg_backup_router(Arc::clone(&gov_state), auth.clone())
+                }
+                EnterpriseRouterKind::CustomNotificationChannels => {
+                    build_pg_custom_channel_router(Arc::clone(&gov_state), auth.clone())
+                }
+                EnterpriseRouterKind::SessionLength => {
+                    build_pg_session_length_router(Arc::clone(&gov_state), auth.clone())
+                }
+                EnterpriseRouterKind::HelpAndSupport => {
+                    build_pg_help_and_support_router(Arc::clone(&gov_state), auth.clone())
+                }
+                EnterpriseRouterKind::Billing => {
+                    let billing_state = Arc::new(PgBillingApiState {
+                        is_billing_enabled: billing,
+                        webhook_secret: context
+                            .env
+                            .get_non_empty("BILLING_WEBHOOK_SECRET")
+                            .unwrap_or_default(),
+                        provider: self.stripe_for(context.env),
+                        store: Arc::new(PgBillingStore::new(context.datastores.postgres.clone())),
+                    });
+                    build_pg_billing_router(billing_state, auth.clone())
+                }
+                EnterpriseRouterKind::CloudMarketplaceApi => build_pg_cloud_marketplace_api_router(
+                    Arc::clone(&marketplace_state),
+                    auth.clone(),
+                ),
+                EnterpriseRouterKind::CloudMarketplaceIdentity => {
+                    build_pg_cloud_marketplace_identity_router(Arc::clone(&marketplace_state))
+                }
+            };
+            out.push(EnterpriseRouter::mounted(spec.mount, spec.name, router));
+        }
+        out
+    }
+
+    async fn product_branding(&self) -> Option<ProductBranding> {
+        let store = self.governance_store.get()?;
+        let (_, license) = self.license.get()?;
+        let billing = self.billing_enabled.load(Ordering::Relaxed);
+        if !license
+            .get_snapshot(Utc::now())
+            .await
+            .is_white_label_allowed(billing)
+        {
+            return None;
+        }
+        let settings = match store.cached_branding() {
+            Some(cached) => cached,
+            None => store.load_branding().await.ok()?,
+        };
+        let branding = ProductBranding {
+            product_name: settings.product_name,
+            favicon_url: settings
+                .favicon_data_url
+                .map(|_| "/api/branding/favicon".to_string()),
+            logo_url: settings
+                .logo_data_url
+                .map(|_| "/api/branding/logo".to_string()),
+            dark_logo_url: settings
+                .dark_logo_data_url
+                .map(|_| "/api/branding/dark-logo".to_string()),
+        };
+        (branding.product_name.is_some()
+            || branding.favicon_url.is_some()
+            || branding.logo_url.is_some()
+            || branding.dark_logo_url.is_some())
+        .then_some(branding)
+    }
+
+    fn product_branding_logo(&self) -> Option<Vec<u8>> {
+        let store = self.governance_store.get()?;
+        let data_url = store.cached_branding()?.logo_data_url?;
+        validate_branding_image_data_url(&data_url, false)
+            .ok()
+            .map(|img| img.bytes)
     }
 
     fn billing_provider(
         &self,
         context: &EnterpriseContext<'_>,
     ) -> Option<Arc<dyn BillingProvider>> {
-        if !is_billing_enabled(context.env) {
-            return None;
+        self.stripe_for(context.env)
+    }
+
+    async fn help_and_support_settings(&self) -> Result<Option<Value>, EnterpriseError> {
+        let Some(store) = self.governance_store.get() else {
+            return Ok(None);
+        };
+        store
+            .load_help_and_support()
+            .await
+            .map_err(|e| EnterpriseError(e.to_string()))
+    }
+
+    fn forget_help_and_support_settings(&self) {
+        if let Some(store) = self.governance_store.get() {
+            store.forget_help_and_support();
         }
-        self.stripe.get_or_init(|| stripe(context.env)).clone()
     }
 
     fn session_lengths(
         &self,
         context: &EnterpriseContext<'_>,
     ) -> Option<Arc<dyn SessionLengthSource>> {
-        let lengths: Arc<dyn SessionLengthSource> = self.session_length_provider(context).clone();
+        let lengths: Arc<dyn SessionLengthSource> =
+            self.session_length_provider_for(context.datastores).clone();
         Some(lengths)
+    }
+
+    fn register_worker_jobs(
+        &self,
+        executors: &mut DomainExecutorRegistry,
+        _deps: &ExecutorDeps,
+        env: &EnvSource,
+        datastores: &Datastores,
+    ) {
+        let billing = is_billing_enabled(env);
+        self.billing_enabled.store(billing, Ordering::Relaxed);
+        let (_, license) = self.license_parts_for(datastores, Some(env));
+        let session_lengths = self.session_length_provider_for(datastores);
+        let audit_recorder = self.audit_recorder_for(datastores, Some(env));
+        let governance_store = self.governance_store_for(datastores);
+        let billing_provider = self.stripe_for(env);
+        let lock = datastores
+            .cache
+            .as_ref()
+            .map(|c| Arc::clone(c) as Arc<dyn DistributedLock>);
+
+        let job_ctx = Arc::new(EnterpriseJobContext::new(
+            datastores.postgres.clone(),
+            lock,
+            env.clone(),
+            Arc::clone(license),
+            Arc::clone(session_lengths),
+            Arc::clone(audit_recorder),
+            Arc::clone(governance_store),
+            billing_provider,
+        ));
+        register_enterprise_worker_jobs(executors, job_ctx);
+    }
+}
+
+fn resolve_ee_auth(context: &EnterpriseContext<'_>) -> EeAuth {
+    match context.auth {
+        Some(auth) => EeAuth::new(Arc::clone(auth) as Arc<dyn AuthResolver>),
+        None => {
+            let resolver = PgAuthResolver::with_signing_key(
+                context.datastores.postgres.clone(),
+                PgAuthSettings::default(),
+                context.signing_key.active_key().to_string(),
+            );
+            EeAuth::new(Arc::new(resolver))
+        }
+    }
+}
+
+fn public_url_from_env(env: &EnvSource) -> String {
+    let host = env
+        .get_non_empty("HOST")
+        .unwrap_or_else(|| "localhost".to_string());
+    let protocol = env
+        .get_non_empty("HTTP_PROTOCOL")
+        .unwrap_or_else(|| "https".to_string());
+    format!("{}://{}", protocol.trim_end_matches("://"), host)
+}
+
+fn build_rate_limiter(datastores: &Datastores, env: &EnvSource) -> LicenseServerRateLimiter {
+    match &datastores.cache {
+        Some(valkey) => LicenseServerRateLimiter::from_env(Arc::clone(valkey), env),
+        None => LicenseServerRateLimiter::from_env(Arc::new(LocalCacheBackend::new(1024)), env),
     }
 }
 

@@ -20,6 +20,8 @@ use subtle::ConstantTimeEq;
 
 use crate::caller::{thrown, unexplained, with_callers, Caller, EeAuth};
 
+pub use crate::pg_billing::*;
+
 /// Pinned Stripe API version (`Stripe-Version` header).
 pub const PINNED_STRIPE_VERSION: &str = "2022-08-01";
 
