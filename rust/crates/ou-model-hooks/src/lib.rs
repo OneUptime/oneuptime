@@ -11,11 +11,14 @@
 //! dashboard is and where access changes are announced, is a [`ModelHookDeps`] the app builds
 //! once and hands to each crate's `register_model_hooks`.
 
+pub mod alert_episode_feed;
+pub mod alert_feed;
 pub mod archivable_value_guard;
 pub mod archivable_values;
 pub mod budgets;
 pub mod deps;
 pub mod feed;
+pub mod incident_episode_feed;
 pub mod incident_feed;
 pub mod js;
 pub mod label_and_owner_rules;
