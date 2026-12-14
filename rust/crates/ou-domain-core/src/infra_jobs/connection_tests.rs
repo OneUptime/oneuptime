@@ -10,6 +10,7 @@
 //! Each kind writes as Node's raw SQL does, past the records' hooks: its statements are Node's,
 //! word for word ([`ConnectionTestKind`]).
 
+use super::error_message;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
@@ -229,15 +230,6 @@ async fn expire(
         .execute(pool)
         .await?;
     Ok(done.rows_affected())
-}
-
-/// What Node's job logs of a failed sweep: the database's own words, as node-postgres hands
-/// them over as the error's message, or the error itself when the database said nothing.
-pub fn error_message(err: &sqlx::Error) -> String {
-    match err.as_database_error() {
-        Some(db) => db.message().to_string(),
-        None => err.to_string(),
-    }
 }
 
 /// Puts the connection test jobs on the worker's executors, reading and writing through

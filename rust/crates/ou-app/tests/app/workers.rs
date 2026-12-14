@@ -52,12 +52,13 @@ async fn the_background_jobs_work_node_s_queues_until_the_server_shuts_down() ->
         "{info}"
     );
     assert!(info["unportedJobs"].is_array(), "{info}");
-    // The on-call policy runs' jobs, the packet capture retention sweep and the host
-    // connection tests' expiry run here.
+    // The on-call policy runs' jobs, the packet capture retention sweep, the host connection
+    // tests' expiry and the discovered devices' age-out run here.
     for ported in [
         ou_domain_incidents::policy_runs::stuck::TIMEOUT_STUCK_EXECUTIONS,
         ou_domain_core::infra_jobs::packet_capture::DELETE_EXPIRED_CAPTURES,
         ou_domain_core::infra_jobs::connection_tests::HOST.job_name,
+        ou_domain_core::infra_jobs::discovered_device_age_out::AGE_OUT_DISCOVERED_DEVICES,
     ] {
         assert!(
             !jobs

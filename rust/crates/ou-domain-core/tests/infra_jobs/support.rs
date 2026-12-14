@@ -6,7 +6,7 @@ use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_testkit::TestPgDatabase;
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry, JobExecutionResult};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
-use ou_workers::execution::JobDeadline;
+use ou_workers::execution::{CronRunReport, JobDeadline};
 use ou_workers::ExecutorDeps;
 use parking_lot::Mutex;
 use serde_json::json;
@@ -38,11 +38,21 @@ pub async fn run_job(
     deps: &ExecutorDeps,
     job_name: &str,
 ) -> Result<Result<JobExecutionResult, HandlerError>, AnyError> {
+    Ok(run_job_with_report(deps, job_name).await?.0)
+}
+
+/// [`run_job`], with the run's report: what a run that ends as failed once every step ran
+/// recorded.
+pub async fn run_job_with_report(
+    deps: &ExecutorDeps,
+    job_name: &str,
+) -> Result<(Result<JobExecutionResult, HandlerError>, CronRunReport), AnyError> {
     let mut registry = DomainExecutorRegistry::ported_only();
     ou_domain_core::register_executors(&mut registry, deps);
     let spec = find_job_spec(job_name, false).ok_or("the catalog has the job")?;
     let ctx = WorkerJobContext::new(job_name, spec.queue, json!({}), JobDeadline::none());
-    Ok(registry.resolve(spec).execute(spec, &ctx).await)
+    let ran = registry.resolve(spec).execute(spec, &ctx).await;
+    Ok((ran, ctx.report))
 }
 
 /// What `work` returns, and what the jobs log while it runs, one line for each event, as a

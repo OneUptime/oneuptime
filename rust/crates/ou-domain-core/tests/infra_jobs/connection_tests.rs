@@ -6,9 +6,9 @@
 use crate::support::{deps, keyless, logged_while, run_job, TestResult};
 use chrono::{DateTime, Duration, Utc};
 use ou_domain_core::infra_jobs::connection_tests::{
-    error_message, expire_stale_tests, ConnectionTestKind, HOST, KINDS, OPENSTACK, STORAGE_ARRAY,
-    VMWARE, XCP_NG,
+    expire_stale_tests, ConnectionTestKind, HOST, KINDS, OPENSTACK, STORAGE_ARRAY, VMWARE, XCP_NG,
 };
+use ou_domain_core::infra_jobs::error_message;
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry, JobKind};
 use ou_workers::cron::HandlerError;
 use ou_workers::queues::QueueName;

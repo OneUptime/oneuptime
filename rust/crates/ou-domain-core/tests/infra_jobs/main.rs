@@ -4,5 +4,6 @@
 //! baseline; what it writes is what Node's job writes, as Node's tests pin it.
 
 mod connection_tests;
+mod discovered_device_age_out;
 mod packet_capture;
 mod support;
