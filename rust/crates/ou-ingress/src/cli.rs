@@ -22,6 +22,7 @@ use std::time::Duration;
 use ou_admin::certificates::{EncryptionSecrets, PgCertificateRows};
 use ou_config::datastores::{DatastoreConfig, PostgresSettings};
 use ou_config::EnvSource;
+use ou_http_kit::process_extra_certificates_pem;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use sqlx::{ConnectOptions, Connection};
 use tokio::sync::watch;
@@ -166,8 +167,12 @@ pub fn postgres_options(settings: &PostgresSettings) -> PgConnectOptions {
     } else {
         PgSslMode::Require
     });
-    if let Some(ca) = &tls.ca_pem {
-        options = options.ssl_root_cert_from_pem(ca.as_bytes().to_vec());
+    // Without a CA of its own, the server's certificate chains to this process's
+    // roots, as Node checks it: sqlx trusts the certificates of the file
+    // NODE_EXTRA_CA_CERTS names beside the web PKI's.
+    let ca = tls.ca_pem.as_ref().map(|ca| ca.as_bytes().to_vec());
+    if let Some(ca) = ca.or_else(process_extra_certificates_pem) {
+        options = options.ssl_root_cert_from_pem(ca);
     }
     if let Some(cert) = &tls.cert_pem {
         options = options.ssl_client_cert_from_pem(cert.as_bytes());

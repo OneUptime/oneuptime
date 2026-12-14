@@ -34,6 +34,7 @@ rcgen.workspace = true
 tempfile.workspace = true
 ou-crypto.workspace = true
 ou-db-pg = { workspace = true, features = ["testing"] }
+ou-http-kit = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
 # The commands' timeouts are checked on a clock the tests move.
 tokio = { workspace = true, features = ["test-util"] }

@@ -35,6 +35,7 @@ use ou_db_pg::{
     plan_schema_migrations, run_schema_migrations_with, Baseline, BaselineStep, MigrationOptions,
     SchemaMigrationReport,
 };
+use ou_http_kit::process_extra_certificates_pem;
 use ou_jobs::PgJobQueue;
 use ou_setup::change_event::record_schema_migrations_ran;
 use ou_setup::clickhouse_sync::record_clickhouse_schema_sync;
@@ -150,8 +151,12 @@ pub fn postgres_options(settings: &PostgresSettings) -> PgConnectOptions {
     } else {
         PgSslMode::Require
     });
-    if let Some(ca) = &tls.ca_pem {
-        options = options.ssl_root_cert_from_pem(ca.as_bytes().to_vec());
+    // Without a CA of its own, the server's certificate chains to this process's
+    // roots, as Node checks it: sqlx trusts the certificates of the file
+    // NODE_EXTRA_CA_CERTS names beside the web PKI's.
+    let ca = tls.ca_pem.as_ref().map(|ca| ca.as_bytes().to_vec());
+    if let Some(ca) = ca.or_else(process_extra_certificates_pem) {
+        options = options.ssl_root_cert_from_pem(ca);
     }
     if let Some(cert) = &tls.cert_pem {
         options = options.ssl_client_cert_from_pem(cert.as_bytes());
@@ -569,7 +574,10 @@ mod tests {
     use super::*;
     use ou_config::{ClickHouseTls, PostgresTls};
     use ou_db_ch::tls::testing::TestTls;
+    use ou_http_kit::testing::{run_again, TestCa};
     use ou_testkit::{TestClickHouseDatabase, TestPgDatabase};
+    use sqlx::ConnectOptions;
+    use std::ffi::OsString;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -715,6 +723,52 @@ mod tests {
             verify: false,
         })));
         assert!(matches!(unchecked.get_ssl_mode(), PgSslMode::Require));
+    }
+
+    /// Set in the child: the certificates the root certificate must hold
+    /// without DATABASE_SSL_CA, as PEM, or none.
+    const CHILD_EXTRA: &str = "OU_MIGRATE_POSTGRES_ROOTS_CHILD_EXTRA";
+
+    /// Without DATABASE_SSL_CA, PostgreSQL's TLS trusts the certificates of the
+    /// file NODE_EXTRA_CA_CERTS names beside the public CAs, as Node's does; with
+    /// it, that CA. A process reads the file once, so each case is a child's.
+    #[tokio::test]
+    async fn postgres_tls_without_a_ca_trusts_the_certificates_node_extra_ca_certs_names(
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let root = |ca_pem: Option<String>| {
+            let tls = PostgresTls {
+                ca_pem,
+                cert_pem: None,
+                key_pem: None,
+                verify: true,
+            };
+            postgres_options(&settings(Some(tls)))
+                .to_url_lossy()
+                .query_pairs()
+                .find(|(name, _)| name == "sslrootcert")
+                .map(|(_, pem)| pem.split_whitespace().collect::<String>())
+        };
+        if let Some(extra) = std::env::var_os(CHILD_EXTRA) {
+            let extra = extra.into_string().map_err(|_| "not text")?;
+            let expected =
+                Some(extra.split_whitespace().collect()).filter(|pem: &String| !pem.is_empty());
+            assert_eq!(root(None), expected);
+            assert_eq!(root(Some("OWN".into())), Some("OWN".to_string()));
+            return Ok(());
+        }
+        let test =
+            "migrate::tests::postgres_tls_without_a_ca_trusts_the_certificates_node_extra_ca_certs_names";
+        let ca = TestCa::new("Internal PostgreSQL Root")?;
+        let file = ca.pem_file()?;
+        let extra = ("NODE_EXTRA_CA_CERTS", OsString::from(file.path()));
+        run_again(test, &[(CHILD_EXTRA, OsString::from(ca.pem())), extra], &[]).await?;
+        run_again(
+            test,
+            &[(CHILD_EXTRA, OsString::new())],
+            &["NODE_EXTRA_CA_CERTS"],
+        )
+        .await?;
+        Ok(())
     }
 
     #[tokio::test]
