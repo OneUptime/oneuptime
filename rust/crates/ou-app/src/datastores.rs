@@ -12,6 +12,7 @@
 //! Blob storage defaults to a local directory (`./data/blobs`) and supports
 //! S3, GCS, Azure Blob, and in-memory backends.
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -253,11 +254,61 @@ impl Datastores {
 }
 
 /// Builds the [`BlobStore`] named by `BLOB_STORE_*` in `env`.
+///
+/// When neither `BLOB_STORE_BACKEND` nor `BLOB_STORE_LOCAL_DIR` is explicitly
+/// set, tries the default `./data/blobs` directory first, then falls back to
+/// `<temp_dir>/oneuptime-blobs` when the working directory is not writable
+/// (e.g., distroless non-root containers), and finally to an in-memory store
+/// when the entire filesystem is read-only (e.g., hardened Kubernetes pods).
+/// Explicitly configured backends or directories still fail loudly on error.
 pub fn blob_store(env: &EnvSource) -> Result<BlobStore, AppError> {
-    let config = BlobBackendConfig::from_env(env)
+    let fallback_dir = std::env::temp_dir().join("oneuptime-blobs");
+    blob_store_with_fallbacks(env, None, &fallback_dir)
+}
+
+/// Inner helper for [`blob_store`] allowing deterministic fallback tests.
+pub fn blob_store_with_fallbacks(
+    env: &EnvSource,
+    default_dir_override: Option<&Path>,
+    temp_fallback_dir: &Path,
+) -> Result<BlobStore, AppError> {
+    let (mut config, is_explicit) = BlobBackendConfig::from_env_with_explicit(env)
         .map_err(|error| AppError::Datastore(format!("BlobStore: {error}")))?;
-    BlobStore::from_config(&config)
-        .map_err(|error| AppError::Datastore(format!("BlobStore: {error}")))
+    if !is_explicit {
+        if let Some(dir) = default_dir_override {
+            config = BlobBackendConfig::LocalFs {
+                root_dir: dir.to_path_buf(),
+            };
+        }
+    }
+    match BlobStore::from_config(&config) {
+        Ok(store) => Ok(store),
+        Err(first_err) if !is_explicit => {
+            let fallback_cfg = BlobBackendConfig::LocalFs {
+                root_dir: temp_fallback_dir.to_path_buf(),
+            };
+            match BlobStore::from_config(&fallback_cfg) {
+                Ok(store) => {
+                    tracing::warn!(
+                        error = %first_err,
+                        fallback_dir = %temp_fallback_dir.display(),
+                        "default blob directory is not writable; using temp directory (set BLOB_STORE_BACKEND or BLOB_STORE_LOCAL_DIR for persistent blob storage)"
+                    );
+                    Ok(store)
+                }
+                Err(temp_err) => {
+                    tracing::warn!(
+                        error = %first_err,
+                        temp_error = %temp_err,
+                        "default and temp blob directories are not writable; falling back to in-memory blob store (set BLOB_STORE_BACKEND or BLOB_STORE_LOCAL_DIR for persistent blob storage)"
+                    );
+                    BlobStore::from_config(&BlobBackendConfig::Memory)
+                        .map_err(|error| AppError::Datastore(format!("BlobStore: {error}")))
+                }
+            }
+        }
+        Err(error) => Err(AppError::Datastore(format!("BlobStore: {error}"))),
+    }
 }
 
 /// How the app connects to the PostgreSQL in `settings`: its TLS as Node's

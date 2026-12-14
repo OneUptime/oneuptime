@@ -142,25 +142,31 @@ impl BlobBackendConfig {
     /// Resolves `BlobBackendConfig` from environment variables (`BLOB_STORE_BACKEND`),
     /// defaulting to `LocalFs` at `BLOB_STORE_LOCAL_DIR` (default `./data/blobs`).
     pub fn from_env(env: &EnvSource) -> Result<Self, BlobError> {
-        let backend = env
-            .get_non_empty("BLOB_STORE_BACKEND")
+        Self::from_env_with_explicit(env).map(|(config, _)| config)
+    }
+
+    /// Resolves `BlobBackendConfig` from environment variables alongside whether
+    /// the caller explicitly configured `BLOB_STORE_BACKEND` or `BLOB_STORE_LOCAL_DIR`.
+    pub fn from_env_with_explicit(env: &EnvSource) -> Result<(Self, bool), BlobError> {
+        let explicit_backend = env.get_non_empty("BLOB_STORE_BACKEND");
+        let explicit_dir = env.get_non_empty("BLOB_STORE_LOCAL_DIR");
+        let is_explicit = explicit_backend.is_some() || explicit_dir.is_some();
+        let backend = explicit_backend
             .unwrap_or_else(|| "local".to_string())
             .to_ascii_lowercase();
-        match backend.as_str() {
+        let config = match backend.as_str() {
             "local" | "fs" => {
-                let dir = env
-                    .get_non_empty("BLOB_STORE_LOCAL_DIR")
-                    .unwrap_or_else(|| "./data/blobs".to_string());
-                Ok(Self::LocalFs {
+                let dir = explicit_dir.unwrap_or_else(|| "./data/blobs".to_string());
+                Self::LocalFs {
                     root_dir: PathBuf::from(dir),
-                })
+                }
             }
-            "memory" => Ok(Self::Memory),
+            "memory" => Self::Memory,
             "s3" | "r2" | "minio" => {
                 let bucket = env.get_non_empty("BLOB_STORE_S3_BUCKET").ok_or_else(|| {
                     BlobError::Config("BLOB_STORE_S3_BUCKET is required".to_string())
                 })?;
-                Ok(Self::S3 {
+                Self::S3 {
                     bucket,
                     region: env
                         .get_non_empty("BLOB_STORE_S3_REGION")
@@ -168,13 +174,13 @@ impl BlobBackendConfig {
                     endpoint: env.get_non_empty("BLOB_STORE_S3_ENDPOINT"),
                     access_key_id: env.get_non_empty("BLOB_STORE_S3_ACCESS_KEY_ID"),
                     secret_access_key: env.get_non_empty("BLOB_STORE_S3_SECRET_ACCESS_KEY"),
-                })
+                }
             }
             "gcs" => {
                 let bucket = env.get_non_empty("BLOB_STORE_GCS_BUCKET").ok_or_else(|| {
                     BlobError::Config("BLOB_STORE_GCS_BUCKET is required".to_string())
                 })?;
-                Ok(Self::Gcs { bucket })
+                Self::Gcs { bucket }
             }
             "azure" => {
                 let account = env
@@ -187,16 +193,19 @@ impl BlobBackendConfig {
                         .ok_or_else(|| {
                             BlobError::Config("BLOB_STORE_AZURE_CONTAINER is required".to_string())
                         })?;
-                Ok(Self::Azure {
+                Self::Azure {
                     account,
                     container,
                     access_key: env.get_non_empty("BLOB_STORE_AZURE_ACCESS_KEY"),
-                })
+                }
             }
-            other => Err(BlobError::Config(format!(
-                "unsupported BLOB_STORE_BACKEND '{other}'"
-            ))),
-        }
+            other => {
+                return Err(BlobError::Config(format!(
+                    "unsupported BLOB_STORE_BACKEND '{other}'"
+                )));
+            }
+        };
+        Ok((config, is_explicit))
     }
 }
 

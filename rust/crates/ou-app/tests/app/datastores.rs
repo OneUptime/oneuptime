@@ -5,7 +5,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ou_app::datastores::{
-    blob_store, clickhouse_client, connect_valkey, postgres_options, Datastores,
+    blob_store, blob_store_with_fallbacks, clickhouse_client, connect_valkey, postgres_options,
+    Datastores,
 };
 use ou_app::AppError;
 use ou_cache::ValkeyTls;
@@ -273,6 +274,49 @@ fn blob_store_is_built_from_blob_store_env_settings() -> TestResult {
     let missing_bucket = blob_store(&EnvSource::from_pairs([("BLOB_STORE_BACKEND", "s3")]));
     assert!(
         matches!(missing_bucket, Err(AppError::Datastore(message)) if message.contains("BLOB_STORE_S3_BUCKET"))
+    );
+    Ok(())
+}
+
+#[test]
+fn blob_store_falls_back_when_default_dirs_are_not_writable_but_fails_loudly_when_explicit(
+) -> TestResult {
+    let dir = tempfile::tempdir()?;
+    // A regular file as parent forces create_dir_all to fail deterministically (even as root).
+    let blocker = dir.path().join("not-a-dir");
+    std::fs::write(&blocker, b"readonly-sentinel")?;
+    let unwritable_default = blocker.join("blobs");
+    let writable_temp = dir.path().join("temp-blobs");
+
+    // 1. Implicit default unwritable -> falls back to temp local-fs directory.
+    let via_temp = blob_store_with_fallbacks(
+        &EnvSource::from_pairs(std::iter::empty::<(&str, &str)>()),
+        Some(&unwritable_default),
+        &writable_temp,
+    )?;
+    assert_eq!(via_temp.backend_name(), "local-fs");
+    assert!(writable_temp.is_dir());
+
+    // 2. Both implicit default and temp unwritable (readOnlyRootFilesystem) -> falls back to memory.
+    let unwritable_temp = blocker.join("temp-blobs");
+    let via_mem = blob_store_with_fallbacks(
+        &EnvSource::from_pairs(std::iter::empty::<(&str, &str)>()),
+        Some(&unwritable_default),
+        &unwritable_temp,
+    )?;
+    assert_eq!(via_mem.backend_name(), "memory");
+
+    // 3. Explicit BLOB_STORE_LOCAL_DIR unwritable -> fails loudly, never silently falls back.
+    let explicit_err = blob_store_with_fallbacks(
+        &EnvSource::from_pairs([(
+            "BLOB_STORE_LOCAL_DIR",
+            unwritable_default.to_string_lossy().as_ref(),
+        )]),
+        None,
+        &writable_temp,
+    );
+    assert!(
+        matches!(explicit_err, Err(AppError::Datastore(message)) if message.starts_with("BlobStore:"))
     );
     Ok(())
 }
