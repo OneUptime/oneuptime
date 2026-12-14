@@ -1590,6 +1590,9 @@ fn private_page(
     id: &str,
     project_id: &str,
     master_password: Option<&str>,
+    incident_id: &str,
+    episode_id: &str,
+    maintenance_id: &str,
 ) -> (StatusPageRecord, StatusPageContent) {
     (
         StatusPageRecord {
@@ -1612,11 +1615,11 @@ fn private_page(
         StatusPageContent {
             overall_status: "Degraded".to_string(),
             uptime_percentage: 97.5,
-            resources: vec![json!({ "id": "res-1", "name": "Internal API" })],
-            incidents: vec![json!({ "id": "inc-1", "title": "Internal outage" })],
-            episodes: vec![json!({ "id": "ep-1", "title": "Episode" })],
-            scheduled_maintenances: vec![json!({ "id": "sm-1", "title": "Upgrade" })],
-            announcements: vec![json!({ "id": "ann-1", "title": "Notice" })],
+            resources: vec![json!({ "id": Uuid::new_v4().to_string(), "name": "Internal API" })],
+            incidents: vec![json!({ "id": incident_id, "title": "Internal outage" })],
+            episodes: vec![json!({ "id": episode_id, "title": "Episode" })],
+            scheduled_maintenances: vec![json!({ "id": maintenance_id, "title": "Upgrade" })],
+            announcements: vec![json!({ "id": Uuid::new_v4().to_string(), "title": "Notice" })],
         },
     )
 }
@@ -1630,9 +1633,28 @@ async fn a_private_status_page_is_read_only_with_its_master_password() -> TestRe
     let project_id = Uuid::new_v4().to_string();
     let guarded = Uuid::new_v4().to_string();
     let unguarded = Uuid::new_v4().to_string();
+    let (inc_id, ep_id, sm_item_id) = (
+        Uuid::new_v4().to_string(),
+        Uuid::new_v4().to_string(),
+        Uuid::new_v4().to_string(),
+    );
     for page in [
-        private_page(&guarded, &project_id, Some("correct-horse")),
-        private_page(&unguarded, &project_id, None),
+        private_page(
+            &guarded,
+            &project_id,
+            Some("correct-horse"),
+            &inc_id,
+            &ep_id,
+            &sm_item_id,
+        ),
+        private_page(
+            &unguarded,
+            &project_id,
+            None,
+            &Uuid::new_v4().to_string(),
+            &Uuid::new_v4().to_string(),
+            &Uuid::new_v4().to_string(),
+        ),
     ] {
         common::seed_twin_page(&store, page).await?;
     }
@@ -1679,11 +1701,11 @@ async fn a_private_status_page_is_read_only_with_its_master_password() -> TestRe
             (Method::GET, format!("/api/status-page/overview/{id}")),
             (Method::POST, format!("/api/status-page/summary/{id}")),
             (Method::GET, format!("/api/status-page/incidents/{id}")),
-            (Method::GET, format!("/api/status-page/incidents/{id}/inc-1")),
+            (Method::GET, format!("/api/status-page/incidents/{id}/{inc_id}")),
             (Method::GET, format!("/api/status-page/episodes/{id}")),
-            (Method::GET, format!("/api/status-page/episodes/{id}/ep-1")),
+            (Method::GET, format!("/api/status-page/episodes/{id}/{ep_id}")),
             (Method::GET, format!("/api/status-page/scheduled-maintenance-events/{id}")),
-            (Method::GET, format!("/api/status-page/scheduled-maintenance-events/{id}/sm-1")),
+            (Method::GET, format!("/api/status-page/scheduled-maintenance-events/{id}/{sm_item_id}")),
             (Method::GET, format!("/api/status-page/announcements/{id}")),
             (Method::GET, format!("/api/status-page/announcements/{id}/{sm_id}")),
             (Method::POST, format!("/api/status-page/resources/{id}")),

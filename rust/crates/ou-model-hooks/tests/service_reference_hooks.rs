@@ -522,7 +522,7 @@ async fn a_probe_is_held_to_the_rule_of_the_service_that_uses_it() -> TestResult
         &pool,
         &[
             format!("INSERT INTO \"MonitorStatus\" (_id, version, \"projectId\", name, slug, color, priority) VALUES ('{MONITOR_STATUS}', 1, '{PROJECT}', 'Operational', 'operational', '#00ff00', 1)"),
-            format!("INSERT INTO \"Monitor\" (_id, version, \"projectId\", name, slug, \"monitorType\", \"currentMonitorStatusId\") VALUES ('{MONITOR}', 1, '{PROJECT}', 'API', 'api', 'Manual', '{MONITOR_STATUS}')"),
+            format!("INSERT INTO \"Monitor\" (_id, version, \"projectId\", name, slug, \"monitorType\", \"currentMonitorStatusId\") VALUES ('{MONITOR}', 1, '{PROJECT}', 'API', 'api', 'API', '{MONITOR_STATUS}')"),
         ],
     )
     .await?;

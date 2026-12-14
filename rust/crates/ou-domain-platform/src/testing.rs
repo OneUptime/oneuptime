@@ -4,9 +4,7 @@
 //! Node's release keeps its rows.
 //!
 //! A test seeds its records through [`TwinStore`]: in memory as records, on
-//! PostgreSQL as the rows Node's services write for them. What a status page
-//! shows (its overview, incidents and the rest) is not read from Node's
-//! tables by this crate, so both runs keep it in memory.
+//! PostgreSQL as the rows Node's services write for them.
 
 use crate::node_rows::{ContentRead, NodeRow};
 use crate::pg_store::{id_of, PgPlatformStore, SYSTEM_ACTOR};
@@ -269,10 +267,382 @@ impl TwinStore {
         Ok(())
     }
 
-    /// Keeps what a status page shows: in memory on both runs.
-    pub fn seed_status_page_content(&self, status_page_id: &str, content: StatusPageContent) {
-        self.memory
-            .seed_status_page_content(status_page_id, content);
+    /// Keeps what a status page shows: on PostgreSQL, seeds the underlying
+    /// status page resources, monitors, incidents, episodes, scheduled
+    /// maintenances, and announcements.
+    pub async fn seed_status_page_content(
+        &self,
+        status_page_id: &str,
+        content: StatusPageContent,
+    ) -> SeedResult {
+        let Some(pool) = self.pool() else {
+            self.memory
+                .seed_status_page_content(status_page_id, content);
+            return Ok(());
+        };
+        let Some(page_id) = id_of(status_page_id) else {
+            return Ok(());
+        };
+        let Some(project_id) = sqlx::query_scalar::<_, Uuid>(
+            r#"SELECT "projectId" FROM "StatusPage" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(page_id)
+        .fetch_optional(pool)
+        .await?
+        else {
+            return Ok(());
+        };
+
+        let status_name = if content.overall_status.trim().is_empty() {
+            "Operational".to_string()
+        } else {
+            content.overall_status.clone()
+        };
+        let status_id = Uuid::new_v4();
+        let is_operational = status_name.eq_ignore_ascii_case("Operational");
+        sqlx::query(
+            r#"INSERT INTO "MonitorStatus" (
+                   "_id", "projectId", "name", "slug", "color",
+                   "isOperationalState", "isOfflineState", "priority",
+                   "version", "createdByActorType", "createdAt", "updatedAt"
+               )
+               VALUES ($1, $2, $3, $4, '#22C55E', $5, $6, $7, 1, $8, now(), now())"#,
+        )
+        .bind(status_id)
+        .bind(project_id)
+        .bind(&status_name)
+        .bind(slug_of(&status_name, "monitor-status"))
+        .bind(is_operational)
+        .bind(!is_operational)
+        .bind(if is_operational { 1i32 } else { 3i32 })
+        .bind(SYSTEM_ACTOR)
+        .execute(pool)
+        .await?;
+
+        let resource_items = if content.resources.is_empty() && !is_operational {
+            vec![serde_json::json!({ "name": "Primary Monitor" })]
+        } else {
+            content.resources.clone()
+        };
+        for (idx, res) in resource_items.iter().enumerate() {
+            let res_id = res
+                .get("id")
+                .and_then(serde_json::Value::as_str)
+                .and_then(id_of)
+                .unwrap_or_else(Uuid::new_v4);
+            let res_name = res
+                .get("displayName")
+                .or_else(|| res.get("name"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("Resource");
+            let monitor_id = Uuid::new_v4();
+            sqlx::query(
+                r#"INSERT INTO "Monitor" (
+                       "_id", "projectId", "name", "slug", "monitorType",
+                       "currentMonitorStatusId", "version", "createdByActorType",
+                       "createdAt", "updatedAt"
+                   )
+                   VALUES ($1, $2, $3, $4, 'Website', $5, 1, $6, now(), now())"#,
+            )
+            .bind(monitor_id)
+            .bind(project_id)
+            .bind(res_name)
+            .bind(slug_of(res_name, "monitor"))
+            .bind(status_id)
+            .bind(SYSTEM_ACTOR)
+            .execute(pool)
+            .await?;
+
+            sqlx::query(
+                r#"INSERT INTO "StatusPageResource" (
+                       "_id", "projectId", "statusPageId", "monitorId",
+                       "displayName", "order", "version", "createdByActorType",
+                       "createdAt", "updatedAt"
+                   )
+                   VALUES ($1, $2, $3, $4, $5, $6, 1, $7, now(), now())
+                   ON CONFLICT ("_id") DO NOTHING"#,
+            )
+            .bind(res_id)
+            .bind(project_id)
+            .bind(page_id)
+            .bind(monitor_id)
+            .bind(res_name)
+            .bind(i32::try_from(idx + 1).unwrap_or(1))
+            .bind(SYSTEM_ACTOR)
+            .execute(pool)
+            .await?;
+        }
+
+        let mut first_incident_id: Option<Uuid> = None;
+        if !content.incidents.is_empty() || !content.episodes.is_empty() {
+            let inc_state_id = Uuid::new_v4();
+            sqlx::query(
+                r#"INSERT INTO "IncidentState" (
+                       "_id", "projectId", "name", "slug", "color",
+                       "isCreatedState", "order", "version", "createdByActorType",
+                       "createdAt", "updatedAt"
+                   )
+                   VALUES ($1, $2, 'Investigating', $3, '#EF4444', true, 1, 1, $4, now(), now())"#,
+            )
+            .bind(inc_state_id)
+            .bind(project_id)
+            .bind(slug_of("Investigating", "incident-state"))
+            .bind(SYSTEM_ACTOR)
+            .execute(pool)
+            .await?;
+
+            let inc_sev_id = Uuid::new_v4();
+            sqlx::query(
+                r#"INSERT INTO "IncidentSeverity" (
+                       "_id", "projectId", "name", "slug", "color",
+                       "order", "version", "createdByActorType", "createdAt", "updatedAt"
+                   )
+                   VALUES ($1, $2, 'Critical', $3, '#EF4444', 1, 1, $4, now(), now())"#,
+            )
+            .bind(inc_sev_id)
+            .bind(project_id)
+            .bind(slug_of("Critical", "incident-severity"))
+            .bind(SYSTEM_ACTOR)
+            .execute(pool)
+            .await?;
+
+            for inc in &content.incidents {
+                let inc_id = inc
+                    .get("id")
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(id_of)
+                    .unwrap_or_else(Uuid::new_v4);
+                if first_incident_id.is_none() {
+                    first_incident_id = Some(inc_id);
+                }
+                let title = inc
+                    .get("title")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("Incident");
+                let desc = inc
+                    .get("description")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("");
+                sqlx::query(
+                    r#"INSERT INTO "Incident" (
+                           "_id", "projectId", "title", "description", "slug",
+                           "currentIncidentStateId", "incidentSeverityId",
+                           "isVisibleOnStatusPage", "isPrivate", "declaredAt",
+                           "version", "createdByActorType", "createdAt", "updatedAt"
+                       )
+                       VALUES ($1, $2, $3, $4, $5, $6, $7, true, false, now(), 1, $8, now(), now())
+                       ON CONFLICT ("_id") DO NOTHING"#,
+                )
+                .bind(inc_id)
+                .bind(project_id)
+                .bind(title)
+                .bind(desc)
+                .bind(slug_of(title, "incident"))
+                .bind(inc_state_id)
+                .bind(inc_sev_id)
+                .bind(SYSTEM_ACTOR)
+                .execute(pool)
+                .await?;
+                sqlx::query(
+                    r#"INSERT INTO "IncidentStatusPage" ("incidentId", "statusPageId")
+                       VALUES ($1, $2) ON CONFLICT DO NOTHING"#,
+                )
+                .bind(inc_id)
+                .bind(page_id)
+                .execute(pool)
+                .await?;
+            }
+
+            if !content.episodes.is_empty() {
+                let member_inc_id = match first_incident_id {
+                    Some(id) => id,
+                    None => {
+                        let helper_id = Uuid::new_v4();
+                        sqlx::query(
+                            r#"INSERT INTO "Incident" (
+                                   "_id", "projectId", "title", "slug",
+                                   "currentIncidentStateId", "incidentSeverityId",
+                                   "isVisibleOnStatusPage", "isPrivate", "declaredAt",
+                                   "version", "createdByActorType", "createdAt", "updatedAt"
+                               )
+                               VALUES ($1, $2, 'Episode Incident', $3, $4, $5, true, false, now(), 1, $6, now(), now())"#,
+                        )
+                        .bind(helper_id)
+                        .bind(project_id)
+                        .bind(slug_of("Episode Incident", "incident"))
+                        .bind(inc_state_id)
+                        .bind(inc_sev_id)
+                        .bind(SYSTEM_ACTOR)
+                        .execute(pool)
+                        .await?;
+                        sqlx::query(
+                            r#"INSERT INTO "IncidentStatusPage" ("incidentId", "statusPageId")
+                               VALUES ($1, $2) ON CONFLICT DO NOTHING"#,
+                        )
+                        .bind(helper_id)
+                        .bind(page_id)
+                        .execute(pool)
+                        .await?;
+                        helper_id
+                    }
+                };
+
+                for ep in &content.episodes {
+                    let ep_id = ep
+                        .get("id")
+                        .and_then(serde_json::Value::as_str)
+                        .and_then(id_of)
+                        .unwrap_or_else(Uuid::new_v4);
+                    let title = ep
+                        .get("title")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("Episode");
+                    let desc = ep
+                        .get("description")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("");
+                    sqlx::query(
+                        r#"INSERT INTO "IncidentEpisode" (
+                               "_id", "projectId", "title", "description",
+                               "currentIncidentStateId", "incidentSeverityId",
+                               "isVisibleOnStatusPage", "isPrivate", "declaredAt",
+                               "version", "createdByActorType", "createdAt", "updatedAt"
+                           )
+                           VALUES ($1, $2, $3, $4, $5, $6, true, false, now(), 1, $7, now(), now())
+                           ON CONFLICT ("_id") DO NOTHING"#,
+                    )
+                    .bind(ep_id)
+                    .bind(project_id)
+                    .bind(title)
+                    .bind(desc)
+                    .bind(inc_state_id)
+                    .bind(inc_sev_id)
+                    .bind(SYSTEM_ACTOR)
+                    .execute(pool)
+                    .await?;
+                    sqlx::query(
+                        r#"INSERT INTO "IncidentEpisodeMember" (
+                               "_id", "projectId", "incidentEpisodeId", "incidentId",
+                               "version", "createdByActorType", "createdAt", "updatedAt"
+                           )
+                           VALUES ($1, $2, $3, $4, 1, $5, now(), now())"#,
+                    )
+                    .bind(Uuid::new_v4())
+                    .bind(project_id)
+                    .bind(ep_id)
+                    .bind(member_inc_id)
+                    .bind(SYSTEM_ACTOR)
+                    .execute(pool)
+                    .await?;
+                }
+            }
+        }
+
+        if !content.scheduled_maintenances.is_empty() {
+            let sm_state_id = Uuid::new_v4();
+            sqlx::query(
+                r#"INSERT INTO "ScheduledMaintenanceState" (
+                       "_id", "projectId", "name", "slug", "color",
+                       "isScheduledState", "order", "version", "createdByActorType",
+                       "createdAt", "updatedAt"
+                   )
+                   VALUES ($1, $2, 'Scheduled', $3, '#4A90E2', true, 1, 1, $4, now(), now())"#,
+            )
+            .bind(sm_state_id)
+            .bind(project_id)
+            .bind(slug_of("Scheduled", "sm-state"))
+            .bind(SYSTEM_ACTOR)
+            .execute(pool)
+            .await?;
+
+            for sm in &content.scheduled_maintenances {
+                let sm_id = sm
+                    .get("id")
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(id_of)
+                    .unwrap_or_else(Uuid::new_v4);
+                let title = sm
+                    .get("title")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("Scheduled Maintenance");
+                let desc = sm
+                    .get("description")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("");
+                sqlx::query(
+                    r#"INSERT INTO "ScheduledMaintenance" (
+                           "_id", "projectId", "title", "description", "slug",
+                           "currentScheduledMaintenanceStateId", "startsAt", "endsAt",
+                           "isVisibleOnStatusPage", "version", "createdByActorType",
+                           "createdAt", "updatedAt"
+                       )
+                       VALUES (
+                           $1, $2, $3, $4, $5, $6, now(), now() + interval '1 hour',
+                           true, 1, $7, now(), now()
+                       )
+                       ON CONFLICT ("_id") DO NOTHING"#,
+                )
+                .bind(sm_id)
+                .bind(project_id)
+                .bind(title)
+                .bind(desc)
+                .bind(slug_of(title, "scheduled-maintenance"))
+                .bind(sm_state_id)
+                .bind(SYSTEM_ACTOR)
+                .execute(pool)
+                .await?;
+                sqlx::query(
+                    r#"INSERT INTO "ScheduledMaintenanceStatusPage"
+                           ("scheduledMaintenanceId", "statusPageId")
+                       VALUES ($1, $2) ON CONFLICT DO NOTHING"#,
+                )
+                .bind(sm_id)
+                .bind(page_id)
+                .execute(pool)
+                .await?;
+            }
+        }
+
+        for ann in &content.announcements {
+            let ann_id = ann
+                .get("id")
+                .and_then(serde_json::Value::as_str)
+                .and_then(id_of)
+                .unwrap_or_else(Uuid::new_v4);
+            let title = ann
+                .get("title")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("Announcement");
+            let desc = ann
+                .get("description")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
+            sqlx::query(
+                r#"INSERT INTO "StatusPageAnnouncement" (
+                       "_id", "projectId", "title", "description", "showAnnouncementAt",
+                       "version", "createdByActorType", "createdAt", "updatedAt"
+                   )
+                   VALUES ($1, $2, $3, $4, now() - interval '1 minute', 1, $5, now(), now())
+                   ON CONFLICT ("_id") DO NOTHING"#,
+            )
+            .bind(ann_id)
+            .bind(project_id)
+            .bind(title)
+            .bind(desc)
+            .bind(SYSTEM_ACTOR)
+            .execute(pool)
+            .await?;
+            sqlx::query(
+                r#"INSERT INTO "AnnouncementStatusPage" ("announcementId", "statusPageId")
+                   VALUES ($1, $2) ON CONFLICT DO NOTHING"#,
+            )
+            .bind(ann_id)
+            .bind(page_id)
+            .execute(pool)
+            .await?;
+        }
+
+        Ok(())
     }
 
     /// Keeps an ACME challenge's answer (`AcmeChallenge`).
@@ -687,9 +1057,10 @@ impl PlatformStore for TwinStore {
     }
 
     async fn status_page_content(&self, status_page_id: &str) -> StoreResult<StatusPageContent> {
-        // What a page shows is not read from Node's tables here: both
-        // runs keep it in memory.
-        self.memory.status_page_content(status_page_id).await
+        match &self.postgres {
+            Some(store) => store.status_page_content(status_page_id).await,
+            None => self.memory.status_page_content(status_page_id).await,
+        }
     }
 
     async fn find_status_page_domains(

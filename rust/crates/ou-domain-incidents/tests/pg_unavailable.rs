@@ -1,10 +1,9 @@
-//! What the PostgreSQL stores answer when their database cannot be reached, and for what they
-//! do not keep in Node's tables yet: that it cannot be done here now, never a made-up answer.
+//! What the PostgreSQL stores answer when their database cannot be reached or when given
+//! non-UUID identifiers: a gone database always says to try again later, and non-UUID read
+//! identifiers find nothing without hitting PostgreSQL.
 
 use chrono::Utc;
-use ou_domain_incidents::pg::{
-    PgIncidentsStore, PgOnCallStore, NOT_PORTED_MESSAGE, READINESS_NOT_PORTED_MESSAGE,
-};
+use ou_domain_incidents::pg::{PgIncidentsStore, PgOnCallStore, STORE_UNAVAILABLE_MESSAGE};
 use ou_domain_incidents::state::{
     AffectedResourceEntry, AiActivityLogEntry, DomainError, EpisodeKind, IncidentsStore, NoteKind,
     OnCallStore, StateTimelineRecordKind, UserReadinessProfile, WhoWasToldEntry,
@@ -36,37 +35,28 @@ async fn a_store_whose_database_is_gone_says_to_try_again_later() -> TestResult 
     let pool = gone().await?;
     let incidents = PgIncidentsStore::new(pool.clone());
     let oncall = PgOnCallStore::new(pool, "secret".to_string(), None);
-    let try_again =
-        "Your request could not be completed right now. Please try again in a few minutes.";
-    assert_eq!(
-        unavailable(incidents.get_incident(PROJECT).await).as_deref(),
-        Some(try_again)
-    );
-    assert_eq!(
-        unavailable(incidents.list_incidents(PROJECT).await).as_deref(),
-        Some(try_again)
-    );
-    assert_eq!(
-        unavailable(oncall.list_policies(PROJECT).await).as_deref(),
-        Some(try_again)
-    );
-    assert_eq!(
-        unavailable(oncall.get_execution_log(PROJECT).await).as_deref(),
-        Some(try_again)
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn what_node_s_tables_do_not_hold_yet_is_not_made_up() -> TestResult {
-    let pool = gone().await?;
-    let incidents = PgIncidentsStore::new(pool.clone());
-    let oncall = PgOnCallStore::new(pool, "secret".to_string(), None);
+    let try_again = Some(STORE_UNAVAILABLE_MESSAGE.to_string());
     let now = Utc::now();
-    let not_ported = Some(NOT_PORTED_MESSAGE.to_string());
+
+    assert_eq!(
+        unavailable(incidents.get_incident(PROJECT).await),
+        try_again
+    );
+    assert_eq!(
+        unavailable(incidents.list_incidents(PROJECT).await),
+        try_again
+    );
+    assert_eq!(unavailable(oncall.list_policies(PROJECT).await), try_again);
+    assert_eq!(
+        unavailable(oncall.get_execution_log(PROJECT).await),
+        try_again
+    );
+
+    // Every newly ported IncidentsStore and OnCallStore method hits PostgreSQL and maps a
+    // gone database to STORE_UNAVAILABLE_MESSAGE rather than a stub or made-up answer.
     assert_eq!(
         unavailable(incidents.list_who_was_told(PROJECT, "incident", USER).await),
-        not_ported
+        try_again
     );
     assert_eq!(
         unavailable(
@@ -84,11 +74,11 @@ async fn what_node_s_tables_do_not_hold_yet_is_not_made_up() -> TestResult {
                 })
                 .await
         ),
-        not_ported
+        try_again
     );
     assert_eq!(
         unavailable(incidents.list_ai_activity_logs(PROJECT).await),
-        not_ported
+        try_again
     );
     assert_eq!(
         unavailable(
@@ -106,11 +96,11 @@ async fn what_node_s_tables_do_not_hold_yet_is_not_made_up() -> TestResult {
                 })
                 .await
         ),
-        not_ported
+        try_again
     );
     assert_eq!(
         unavailable(incidents.list_affected_resources(PROJECT).await),
-        not_ported
+        try_again
     );
     assert_eq!(
         unavailable(
@@ -124,17 +114,16 @@ async fn what_node_s_tables_do_not_hold_yet_is_not_made_up() -> TestResult {
                 })
                 .await
         ),
-        not_ported
+        try_again
     );
 
-    let readiness = Some(READINESS_NOT_PORTED_MESSAGE.to_string());
     assert_eq!(
         unavailable(oncall.get_user_readiness(PROJECT, USER).await),
-        readiness
+        try_again
     );
     assert_eq!(
         unavailable(oncall.list_user_readiness(PROJECT).await),
-        readiness
+        try_again
     );
     assert_eq!(
         unavailable(
@@ -152,7 +141,7 @@ async fn what_node_s_tables_do_not_hold_yet_is_not_made_up() -> TestResult {
                 })
                 .await
         ),
-        readiness
+        try_again
     );
     Ok(())
 }
@@ -192,6 +181,16 @@ async fn an_id_that_is_no_uuid_finds_nothing_without_asking_the_database() -> Te
     assert!(incidents.get_action_item(bad).await?.is_none());
     assert!(incidents.get_video_call(bad).await?.is_none());
     assert!(incidents.list_status_pages(bad).await?.is_empty());
+    assert!(incidents.list_affected_resources(bad).await?.is_empty());
+    assert!(incidents
+        .list_who_was_told(bad, "incident", USER)
+        .await?
+        .is_empty());
+    assert!(incidents
+        .list_who_was_told(PROJECT, "incident", bad)
+        .await?
+        .is_empty());
+    assert!(incidents.list_ai_activity_logs(bad).await?.is_empty());
     assert!(oncall.list_policies(bad).await?.is_empty());
     assert!(oncall.list_escalation_rules(bad).await?.is_empty());
     assert!(oncall.get_schedule(bad).await?.is_none());
@@ -203,6 +202,9 @@ async fn an_id_that_is_no_uuid_finds_nothing_without_asking_the_database() -> Te
     assert!(oncall.list_overrides(bad).await?.is_empty());
     assert!(oncall.get_override(bad).await?.is_none());
     assert!(oncall.list_time_logs(bad).await?.is_empty());
+    assert!(oncall.get_user_readiness(bad, USER).await?.is_none());
+    assert!(oncall.get_user_readiness(PROJECT, bad).await?.is_none());
+    assert!(oncall.list_user_readiness(bad).await?.is_empty());
     assert!(oncall.get_default_paging_ladder(bad).await?.is_empty());
     assert!(oncall.get_holiday_calendar(bad).await?.is_none());
     assert!(oncall.get_execution_log(bad).await?.is_none());

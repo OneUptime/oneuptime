@@ -1,0 +1,3316 @@
+//! PostgreSQL-backed [`AiPipelineStore`] (`PgAiPipelinesStore`) over Node's
+//! exact PostgreSQL tables in `rust/crates/ou-db-pg/baseline/schema.sql`:
+//! `"AIConversation"`, `"AIConversationMessage"`, `"AIRun"`, `"AIRunEvent"`,
+//! `"AutoRemediationSuggestion"`, `"AutoRemediationDecision"`,
+//! `"AIAgentTaskPullRequest"`, `"AIInsight"`, `"ExternalMcpServer"`,
+//! `"SecurityCase"`, `"SecurityCaseAiAction"`, `"SecurityCaseEvidence"`,
+//! `"LlmProvider"`, and `"AIAgent"`.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use ou_db_pg::{DbError, PgService, PostgresErrorTranslator};
+use serde_json::{json, Value};
+use sqlx::{PgPool, Row};
+use uuid::Uuid;
+
+use crate::external_mcp_tools::read_external_mcp_server_tools;
+use crate::llm::LlmType;
+use crate::pipelines::{
+    CodeFixTaskRecord, ConfidenceLevel, ConfidenceSignal, ExternalMcpServerEntry, GlobalLlmEntry,
+    InvestigationRecord, InvestigationTldr, SecurityCaseAiRecord,
+};
+use crate::store::pipelines::{
+    truncate_chars, AiInsightAction, AiInsightRecord, AiPipelineStore, AiRunEventRecord,
+    AiRunRecord, AiRunUpdate, AppendRunEventInput, ApprovalDecisionInput, ApprovalDecisionRecord,
+    AutoRemediationDecisionRecord, AutoRemediationSuggestionRecord,
+    AutoRemediationSuggestionUpdate, BeginInvestigationInput, CompleteInvestigationInput,
+    ConversationMessageRecord, ConversationRecord, CreateConversationMessageInput,
+    OpenPullRequestInput, PullRequestRecord, SecurityCaseAiActionRecord,
+    SecurityCaseEvidenceRecord, UpsertConversationInput, UpsertExternalMcpServerInput,
+};
+use crate::store::pipelines_memory::apply_tool_action_decision;
+
+/// PostgreSQL persistence store for all `ou_ai::pipelines` operations.
+#[derive(Debug, Clone)]
+pub struct PgAiPipelinesStore {
+    pool: PgPool,
+    service: Option<Arc<PgService>>,
+}
+
+impl PgAiPipelinesStore {
+    /// Creates a `PgAiPipelinesStore` directly over a PostgreSQL connection pool.
+    pub fn new(pool: PgPool) -> Self {
+        Self {
+            pool,
+            service: None,
+        }
+    }
+
+    /// Creates a `PgAiPipelinesStore` over `pool` alongside a shared `PgService`.
+    pub fn with_service(pool: PgPool, service: Arc<PgService>) -> Self {
+        Self {
+            pool,
+            service: Some(service),
+        }
+    }
+
+    /// Returns a reference to the underlying PostgreSQL pool.
+    pub fn pool(&self) -> &PgPool {
+        &self.pool
+    }
+
+    /// Returns the optional attached `PgService`, if constructed via [`Self::with_service`].
+    pub fn service(&self) -> Option<&Arc<PgService>> {
+        self.service.as_ref()
+    }
+}
+
+fn failed(table: &'static str) -> impl Fn(sqlx::Error) -> DbError {
+    move |err| PostgresErrorTranslator::translate_sqlx(&err, Some(table))
+}
+
+fn parse_uuid(field: &str, raw: &str) -> Result<Uuid, DbError> {
+    Uuid::parse_str(raw.trim())
+        .map_err(|_| DbError::BadData(format!("Invalid UUID for {field}: '{raw}'")))
+}
+
+fn parse_opt_uuid(field: &str, raw: Option<&str>) -> Result<Option<Uuid>, DbError> {
+    match raw {
+        Some(s) if !s.trim().is_empty() => parse_uuid(field, s).map(Some),
+        _ => Ok(None),
+    }
+}
+
+fn parse_or_new_uuid(field: &str, raw: Option<&str>) -> Result<Uuid, DbError> {
+    match raw {
+        Some(s) if !s.trim().is_empty() => parse_uuid(field, s),
+        _ => Ok(Uuid::new_v4()),
+    }
+}
+
+fn parse_lookup_uuid(raw: &str) -> Option<Uuid> {
+    Uuid::parse_str(raw.trim()).ok()
+}
+
+fn opt_uuid_str(id: Option<Uuid>) -> Option<String> {
+    id.map(|u| u.to_string())
+}
+
+fn parse_llm_type(raw: &str) -> LlmType {
+    match raw {
+        "OpenAI" => LlmType::OpenAI,
+        "AzureOpenAI" => LlmType::AzureOpenAI,
+        "Anthropic" => LlmType::Anthropic,
+        "Groq" => LlmType::Groq,
+        "Mistral" => LlmType::Mistral,
+        "Ollama" => LlmType::Ollama,
+        _ => LlmType::OpenAICompatible,
+    }
+}
+
+fn map_message_row(row: &sqlx::postgres::PgRow) -> Result<ConversationMessageRecord, sqlx::Error> {
+    Ok(ConversationMessageRecord {
+        id: row.try_get::<Uuid, _>("_id")?.to_string(),
+        project_id: row.try_get::<Uuid, _>("projectId")?.to_string(),
+        conversation_id: row.try_get::<Uuid, _>("conversationId")?.to_string(),
+        user_id: opt_uuid_str(row.try_get("userId")?),
+        role: row.try_get("role")?,
+        content_in_markdown: row.try_get("contentInMarkdown")?,
+        status: row.try_get("status")?,
+        ai_run_id: opt_uuid_str(row.try_get("aiRunId")?),
+        citations: row.try_get("citations")?,
+        error_message: row.try_get("errorMessage")?,
+        widgets: row.try_get("widgets")?,
+        tool_actions: row.try_get("toolActions")?,
+        user_feedback: row.try_get("userFeedback")?,
+        created_at: row.try_get("createdAt")?,
+    })
+}
+
+const AIRUN_COLUMNS: &str = r#""_id", "projectId", "runType", "status", "userId", "conversationId", "startedAt", "completedAt", "lastHeartbeatAt", "llmCallCount", "toolCallCount", "totalTokens", "totalCostInUSDCents", "errorMessage", "pausedState", "triggeredByIncidentId", "triggeredByAlertId", "triggeredByTelemetryExceptionId", "triggeredByAiInsightId", "triggeredByAutoRemediationSuggestionId", "triggeredBySecurityCaseId", "aiAgentId", "codeFixTaskType", "taskContext", "humanVerdict", "humanVerdictAt", "humanVerdictByUserId", "autoGrade", "autoGradeAt", "analysisTldr", "codeRepositoryId", "title", "needsUserInput", "taskOutcome", "attemptCount", "llmProviderId", "modelName", "llmProviderType", "createdAt", "updatedAt""#;
+
+fn map_run_row(row: &sqlx::postgres::PgRow) -> Result<AiRunRecord, sqlx::Error> {
+    Ok(AiRunRecord {
+        id: row.try_get::<Uuid, _>("_id")?.to_string(),
+        project_id: row.try_get::<Uuid, _>("projectId")?.to_string(),
+        run_type: row.try_get("runType")?,
+        status: row.try_get("status")?,
+        user_id: opt_uuid_str(row.try_get("userId")?),
+        conversation_id: opt_uuid_str(row.try_get("conversationId")?),
+        started_at: row.try_get("startedAt")?,
+        completed_at: row.try_get("completedAt")?,
+        last_heartbeat_at: row.try_get("lastHeartbeatAt")?,
+        llm_call_count: row.try_get::<Option<i32>, _>("llmCallCount")?.unwrap_or(0),
+        tool_call_count: row.try_get::<Option<i32>, _>("toolCallCount")?.unwrap_or(0),
+        total_tokens: row.try_get::<Option<i32>, _>("totalTokens")?.unwrap_or(0),
+        total_cost_in_usd_cents: row
+            .try_get::<Option<i32>, _>("totalCostInUSDCents")?
+            .unwrap_or(0),
+        error_message: row.try_get("errorMessage")?,
+        paused_state: row.try_get("pausedState")?,
+        triggered_by_incident_id: opt_uuid_str(row.try_get("triggeredByIncidentId")?),
+        triggered_by_alert_id: opt_uuid_str(row.try_get("triggeredByAlertId")?),
+        triggered_by_telemetry_exception_id: opt_uuid_str(
+            row.try_get("triggeredByTelemetryExceptionId")?,
+        ),
+        triggered_by_ai_insight_id: opt_uuid_str(row.try_get("triggeredByAiInsightId")?),
+        triggered_by_auto_remediation_suggestion_id: opt_uuid_str(
+            row.try_get("triggeredByAutoRemediationSuggestionId")?,
+        ),
+        triggered_by_security_case_id: opt_uuid_str(row.try_get("triggeredBySecurityCaseId")?),
+        ai_agent_id: opt_uuid_str(row.try_get("aiAgentId")?),
+        code_fix_task_type: row.try_get("codeFixTaskType")?,
+        task_context: row.try_get("taskContext")?,
+        human_verdict: row.try_get("humanVerdict")?,
+        human_verdict_at: row.try_get("humanVerdictAt")?,
+        human_verdict_by_user_id: opt_uuid_str(row.try_get("humanVerdictByUserId")?),
+        auto_grade: row.try_get("autoGrade")?,
+        auto_grade_at: row.try_get("autoGradeAt")?,
+        analysis_tldr: row.try_get("analysisTldr")?,
+        code_repository_id: opt_uuid_str(row.try_get("codeRepositoryId")?),
+        title: row.try_get("title")?,
+        needs_user_input: row.try_get("needsUserInput")?,
+        task_outcome: row.try_get("taskOutcome")?,
+        attempt_count: row.try_get("attemptCount")?,
+        llm_provider_id: opt_uuid_str(row.try_get("llmProviderId")?),
+        model_name: row.try_get("modelName")?,
+        llm_provider_type: row.try_get("llmProviderType")?,
+        created_at: row.try_get("createdAt")?,
+        updated_at: row.try_get("updatedAt")?,
+    })
+}
+
+fn map_run_event_row(row: &sqlx::postgres::PgRow) -> Result<AiRunEventRecord, sqlx::Error> {
+    Ok(AiRunEventRecord {
+        id: row.try_get::<Uuid, _>("_id")?.to_string(),
+        project_id: row.try_get::<Uuid, _>("projectId")?.to_string(),
+        ai_run_id: row.try_get::<Uuid, _>("aiRunId")?.to_string(),
+        user_id: opt_uuid_str(row.try_get("userId")?),
+        sequence: row.try_get("sequence")?,
+        event_type: row.try_get("eventType")?,
+        tool_name: row.try_get("toolName")?,
+        tool_arguments: row.try_get("toolArguments")?,
+        result_summary: row.try_get("resultSummary")?,
+        citation_id: row.try_get("citationId")?,
+        content_payload: row.try_get("contentPayload")?,
+        created_at: row.try_get("createdAt")?,
+    })
+}
+
+fn investigation_from_run(run: &AiRunRecord, evidence: Vec<Value>) -> InvestigationRecord {
+    let (subject_kind, subject_id) = if let Some(iid) = &run.triggered_by_incident_id {
+        ("incident".to_string(), iid.clone())
+    } else if let Some(aid) = &run.triggered_by_alert_id {
+        ("alert".to_string(), aid.clone())
+    } else {
+        ("unknown".to_string(), String::new())
+    };
+    let outcome = run.task_outcome.as_ref().and_then(Value::as_object);
+    let analysis = outcome
+        .and_then(|o| o.get("analysis"))
+        .and_then(Value::as_str)
+        .map(ToString::to_string)
+        .unwrap_or_default();
+    let confidence = outcome
+        .and_then(|o| o.get("confidence"))
+        .and_then(|v| serde_json::from_value::<ConfidenceSignal>(v.clone()).ok())
+        .unwrap_or_else(|| ConfidenceSignal {
+            level: ConfidenceLevel::Low,
+            rationale: "Confidence unavailable.".to_string(),
+            evidence_count: evidence.len(),
+        });
+    let tldr = outcome
+        .and_then(|o| o.get("tldr"))
+        .and_then(|v| serde_json::from_value::<Option<InvestigationTldr>>(v.clone()).ok())
+        .flatten()
+        .or_else(|| {
+            run.analysis_tldr
+                .as_deref()
+                .and_then(InvestigationTldr::summarize)
+        });
+    InvestigationRecord {
+        id: run.id.clone(),
+        project_id: run.project_id.clone(),
+        subject_kind,
+        subject_id,
+        status: run.status.clone(),
+        analysis,
+        confidence,
+        tldr,
+        evidence,
+        verdict: run.human_verdict.clone(),
+        created_at: run.created_at,
+    }
+}
+
+fn code_fix_task_from_row(row: &sqlx::postgres::PgRow) -> Result<CodeFixTaskRecord, sqlx::Error> {
+    let id = row.try_get::<Uuid, _>("_id")?.to_string();
+    let project_id = row.try_get::<Uuid, _>("projectId")?.to_string();
+    let task_type = row
+        .try_get::<Option<String>, _>("codeFixTaskType")?
+        .unwrap_or_else(|| "FixException".to_string());
+    let status: String = row.try_get("status")?;
+    let exc_id = opt_uuid_str(row.try_get("triggeredByTelemetryExceptionId")?);
+    let inc_id = opt_uuid_str(row.try_get("triggeredByIncidentId")?);
+    let task_context: Option<Value> = row.try_get("taskContext")?;
+    let ctx_source = task_context
+        .as_ref()
+        .and_then(|v| v.get("sourceId"))
+        .and_then(Value::as_str)
+        .map(ToString::to_string);
+    let source_id = exc_id.or(inc_id).or(ctx_source);
+    let task_outcome: Option<Value> = row.try_get("taskOutcome")?;
+    let pull_request_url = task_outcome
+        .as_ref()
+        .and_then(|v| v.get("pullRequestUrl"))
+        .and_then(Value::as_str)
+        .map(ToString::to_string);
+    Ok(CodeFixTaskRecord {
+        id,
+        project_id,
+        task_type,
+        status,
+        source_id,
+        pull_request_url,
+    })
+}
+
+const SUGGESTION_COLUMNS: &str = r#""_id", "projectId", "incidentId", "alertId", "ruleNameSnapshot", "runbookId", "runbookNameSnapshot", "status", "executionMode", "suggestionType", "rationaleMarkdown", "aiRunId", "commandPlan", "mcpToolCallPlan", "approvedByUserId", "approvedAt", "dismissedByUserId", "dismissedAt", "savedAsRunbookId", "createdAt", "updatedAt""#;
+
+fn map_suggestion_row(
+    row: &sqlx::postgres::PgRow,
+) -> Result<AutoRemediationSuggestionRecord, sqlx::Error> {
+    Ok(AutoRemediationSuggestionRecord {
+        id: row.try_get::<Uuid, _>("_id")?.to_string(),
+        project_id: row.try_get::<Uuid, _>("projectId")?.to_string(),
+        incident_id: opt_uuid_str(row.try_get("incidentId")?),
+        alert_id: opt_uuid_str(row.try_get("alertId")?),
+        rule_name_snapshot: row.try_get("ruleNameSnapshot")?,
+        runbook_id: opt_uuid_str(row.try_get("runbookId")?),
+        runbook_name_snapshot: row.try_get("runbookNameSnapshot")?,
+        status: row.try_get("status")?,
+        execution_mode: row.try_get("executionMode")?,
+        suggestion_type: row.try_get("suggestionType")?,
+        rationale_markdown: row.try_get("rationaleMarkdown")?,
+        ai_run_id: opt_uuid_str(row.try_get("aiRunId")?),
+        command_plan: row.try_get("commandPlan")?,
+        mcp_tool_call_plan: row.try_get("mcpToolCallPlan")?,
+        approved_by_user_id: opt_uuid_str(row.try_get("approvedByUserId")?),
+        approved_at: row.try_get("approvedAt")?,
+        dismissed_by_user_id: opt_uuid_str(row.try_get("dismissedByUserId")?),
+        dismissed_at: row.try_get("dismissedAt")?,
+        saved_as_runbook_id: opt_uuid_str(row.try_get("savedAsRunbookId")?),
+        created_at: row.try_get("createdAt")?,
+        updated_at: row.try_get("updatedAt")?,
+    })
+}
+
+fn map_decision_row(
+    row: &sqlx::postgres::PgRow,
+) -> Result<AutoRemediationDecisionRecord, sqlx::Error> {
+    Ok(AutoRemediationDecisionRecord {
+        id: row.try_get::<Uuid, _>("_id")?.to_string(),
+        project_id: row.try_get::<Uuid, _>("projectId")?.to_string(),
+        incident_id: opt_uuid_str(row.try_get("incidentId")?),
+        alert_id: opt_uuid_str(row.try_get("alertId")?),
+        stage: row.try_get("stage")?,
+        entries: row.try_get("entries")?,
+        created_at: row.try_get("createdAt")?,
+        updated_at: row.try_get("updatedAt")?,
+    })
+}
+
+const PR_COLUMNS: &str = r#""_id", "projectId", "aiAgentId", "codeRepositoryId", "aiRunId", "title", "description", "pullRequestUrl", "pullRequestNumber", "pullRequestId", "pullRequestState", "headRefName", "baseRefName", "repoOrganizationName", "repoName", "createdAt""#;
+
+fn map_pr_row(row: &sqlx::postgres::PgRow) -> Result<PullRequestRecord, sqlx::Error> {
+    Ok(PullRequestRecord {
+        id: row.try_get::<Uuid, _>("_id")?.to_string(),
+        project_id: row.try_get::<Uuid, _>("projectId")?.to_string(),
+        ai_agent_id: opt_uuid_str(row.try_get("aiAgentId")?),
+        code_repository_id: opt_uuid_str(row.try_get("codeRepositoryId")?),
+        ai_run_id: opt_uuid_str(row.try_get("aiRunId")?),
+        title: row.try_get("title")?,
+        description: row.try_get("description")?,
+        pull_request_url: row.try_get("pullRequestUrl")?,
+        pull_request_number: row.try_get("pullRequestNumber")?,
+        pull_request_id: row.try_get("pullRequestId")?,
+        pull_request_state: row.try_get("pullRequestState")?,
+        head_ref_name: row.try_get("headRefName")?,
+        base_ref_name: row.try_get("baseRefName")?,
+        repo_organization_name: row.try_get("repoOrganizationName")?,
+        repo_name: row.try_get("repoName")?,
+        created_at: row.try_get("createdAt")?,
+    })
+}
+
+const INSIGHT_COLUMNS: &str = r#""_id", "projectId", "insightType", "status", "severity", "fingerprint", "title", "detailMarkdown", "serviceName", "evidence", "firstSeenAt", "lastSeenAt", "occurrenceCount", "triageAiRunId", "fixAiRunId", "triageSummaryMarkdown", "triageCompletedAt", "humanVerdict", "humanVerdictAt", "humanVerdictByUserId", "classification""#;
+
+fn map_insight_row(row: &sqlx::postgres::PgRow) -> Result<AiInsightRecord, sqlx::Error> {
+    Ok(AiInsightRecord {
+        id: row.try_get::<Uuid, _>("_id")?.to_string(),
+        project_id: row.try_get::<Uuid, _>("projectId")?.to_string(),
+        insight_type: row.try_get("insightType")?,
+        status: row.try_get("status")?,
+        severity: row.try_get("severity")?,
+        fingerprint: row.try_get("fingerprint")?,
+        title: row.try_get("title")?,
+        detail_markdown: row.try_get("detailMarkdown")?,
+        service_name: row.try_get("serviceName")?,
+        evidence: row.try_get("evidence")?,
+        first_seen_at: row.try_get("firstSeenAt")?,
+        last_seen_at: row.try_get("lastSeenAt")?,
+        occurrence_count: row.try_get("occurrenceCount")?,
+        triage_ai_run_id: opt_uuid_str(row.try_get("triageAiRunId")?),
+        fix_ai_run_id: opt_uuid_str(row.try_get("fixAiRunId")?),
+        triage_summary_markdown: row.try_get("triageSummaryMarkdown")?,
+        triage_completed_at: row.try_get("triageCompletedAt")?,
+        human_verdict: row.try_get("humanVerdict")?,
+        human_verdict_at: row.try_get("humanVerdictAt")?,
+        human_verdict_by_user_id: opt_uuid_str(row.try_get("humanVerdictByUserId")?),
+        classification: row.try_get("classification")?,
+    })
+}
+
+fn map_security_evidence_row(
+    row: &sqlx::postgres::PgRow,
+) -> Result<SecurityCaseEvidenceRecord, sqlx::Error> {
+    Ok(SecurityCaseEvidenceRecord {
+        id: row.try_get::<Uuid, _>("_id")?.to_string(),
+        project_id: row.try_get::<Uuid, _>("projectId")?.to_string(),
+        security_case_id: row.try_get::<Uuid, _>("securityCaseId")?.to_string(),
+        kind: row.try_get("kind")?,
+        name: row.try_get("name")?,
+        description: row.try_get("description")?,
+        url: row.try_get("url")?,
+        event_uid: row.try_get("eventUid")?,
+        event_time: row.try_get("eventTime")?,
+        event_snapshot: row.try_get("eventSnapshot")?,
+        created_at: row.try_get("createdAt")?,
+    })
+}
+
+const SECURITY_ACTION_COLUMNS: &str = r#""_id", "projectId", "securityCaseId", "aiRunId", "kind", "area", "mode", "status", "reason", "stepKey", "target", "evidence", "report", "askedAt", "decidedAt", "decidedByUserId", "doneAt""#;
+
+fn map_security_action_row(
+    row: &sqlx::postgres::PgRow,
+) -> Result<SecurityCaseAiActionRecord, sqlx::Error> {
+    Ok(SecurityCaseAiActionRecord {
+        id: row.try_get::<Uuid, _>("_id")?.to_string(),
+        project_id: row.try_get::<Uuid, _>("projectId")?.to_string(),
+        security_case_id: row.try_get::<Uuid, _>("securityCaseId")?.to_string(),
+        ai_run_id: opt_uuid_str(row.try_get("aiRunId")?),
+        kind: row.try_get("kind")?,
+        area: row.try_get("area")?,
+        mode: row.try_get("mode")?,
+        status: row.try_get("status")?,
+        reason: row.try_get("reason")?,
+        step_key: row.try_get("stepKey")?,
+        target: row.try_get("target")?,
+        evidence: row.try_get("evidence")?,
+        report: row.try_get("report")?,
+        asked_at: row.try_get("askedAt")?,
+        decided_at: row.try_get("decidedAt")?,
+        decided_by_user_id: opt_uuid_str(row.try_get("decidedByUserId")?),
+        done_at: row.try_get("doneAt")?,
+    })
+}
+
+fn map_external_mcp_row(
+    row: &sqlx::postgres::PgRow,
+) -> Result<ExternalMcpServerEntry, sqlx::Error> {
+    let tools_json: Option<Value> = row.try_get("tools")?;
+    let discovered_tools = match tools_json {
+        Some(ref value) => {
+            let parsed = read_external_mcp_server_tools(value);
+            if !parsed.is_empty() {
+                parsed.into_iter().map(|t| t.name).collect()
+            } else {
+                value
+                    .as_array()
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(ToString::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            }
+        }
+        None => Vec::new(),
+    };
+    Ok(ExternalMcpServerEntry {
+        id: row.try_get::<Uuid, _>("_id")?.to_string(),
+        name: row.try_get("name")?,
+        url: row.try_get("url")?,
+        discovered_tools,
+    })
+}
+
+fn map_global_llm_row(row: &sqlx::postgres::PgRow) -> Result<GlobalLlmEntry, sqlx::Error> {
+    let llm_type_str: String = row.try_get("llmType")?;
+    let llm_type = parse_llm_type(&llm_type_str);
+    let model_name = row
+        .try_get::<Option<String>, _>("modelName")?
+        .filter(|m| !m.is_empty())
+        .unwrap_or_else(|| llm_type.default_model().to_string());
+    Ok(GlobalLlmEntry {
+        id: row.try_get::<Uuid, _>("_id")?.to_string(),
+        name: row.try_get("name")?,
+        llm_type,
+        model_name,
+        is_default: row.try_get("isDefault")?,
+    })
+}
+
+impl PgAiPipelinesStore {
+    async fn load_investigation_evidence(&self, run_id: Uuid) -> Result<Vec<Value>, DbError> {
+        let rows = sqlx::query(
+            r#"SELECT "contentPayload", "resultSummary"
+               FROM "AIRunEvent"
+               WHERE "aiRunId" = $1
+                 AND "eventType" IN ('Evidence', 'ToolCallCompleted')
+                 AND "deletedAt" IS NULL
+               ORDER BY "sequence" ASC, "createdAt" ASC"#,
+        )
+        .bind(run_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed("AIRunEvent"))?;
+        let mut evidence = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let payload: Option<Value> = row
+                .try_get("contentPayload")
+                .map_err(failed("AIRunEvent"))?;
+            let summary: Option<Value> =
+                row.try_get("resultSummary").map_err(failed("AIRunEvent"))?;
+            if let Some(val) = payload.or(summary) {
+                evidence.push(val);
+            }
+        }
+        Ok(evidence)
+    }
+
+    async fn load_security_case_actions_map(
+        &self,
+        case_uuid: Uuid,
+    ) -> Result<HashMap<String, String>, DbError> {
+        let rows = sqlx::query(
+            r#"SELECT "_id", "status"
+               FROM "SecurityCaseAiAction"
+               WHERE "securityCaseId" = $1
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(case_uuid)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed("SecurityCaseAiAction"))?;
+        let mut map = HashMap::with_capacity(rows.len());
+        for row in &rows {
+            let id = row
+                .try_get::<Uuid, _>("_id")
+                .map_err(failed("SecurityCaseAiAction"))?
+                .to_string();
+            let status: String = row
+                .try_get("status")
+                .map_err(failed("SecurityCaseAiAction"))?;
+            map.insert(id, status);
+        }
+        Ok(map)
+    }
+}
+
+#[async_trait]
+impl AiPipelineStore for PgAiPipelinesStore {
+    async fn upsert_conversation(
+        &self,
+        input: UpsertConversationInput,
+    ) -> Result<ConversationRecord, DbError> {
+        let conv_id = parse_uuid("conversationId", &input.conversation_id)?;
+        let project_id = parse_uuid("projectId", &input.project_id)?;
+        let created_by_user_id =
+            parse_opt_uuid("createdByUserId", input.created_by_user_id.as_deref())?;
+        let llm_provider_id = parse_opt_uuid("llmProviderId", input.llm_provider_id.as_deref())?;
+        let incident_id = parse_opt_uuid("incidentId", input.incident_id.as_deref())?;
+        let alert_id = parse_opt_uuid("alertId", input.alert_id.as_deref())?;
+        let title = input.title.as_deref().map(|t| truncate_chars(t, 100));
+        let permission_mode = input
+            .permission_mode
+            .as_deref()
+            .map(|p| truncate_chars(p, 100));
+        let last_message_at = input.last_message_at.unwrap_or_else(Utc::now);
+
+        let row = sqlx::query(
+            r#"INSERT INTO "AIConversation" (
+                   "_id", "version", "projectId", "title", "lastMessageAt",
+                   "createdByUserId", "llmProviderId", "permissionMode",
+                   "pageContext", "incidentId", "alertId"
+               )
+               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+               ON CONFLICT ("_id") DO UPDATE SET
+                   "title" = COALESCE("AIConversation"."title", EXCLUDED."title"),
+                   "lastMessageAt" = COALESCE(EXCLUDED."lastMessageAt", CURRENT_TIMESTAMP),
+                   "llmProviderId" = COALESCE(EXCLUDED."llmProviderId", "AIConversation"."llmProviderId"),
+                   "permissionMode" = COALESCE(EXCLUDED."permissionMode", "AIConversation"."permissionMode"),
+                   "pageContext" = COALESCE(EXCLUDED."pageContext", "AIConversation"."pageContext"),
+                   "version" = "AIConversation"."version" + 1,
+                   "updatedAt" = CURRENT_TIMESTAMP
+               WHERE "AIConversation"."deletedAt" IS NULL
+               RETURNING "_id", "projectId", "title", "lastMessageAt", "createdByUserId",
+                         "llmProviderId", "permissionMode", "pageContext", "incidentId",
+                         "alertId", "createdAt", "updatedAt""#,
+        )
+        .bind(conv_id)
+        .bind(project_id)
+        .bind(title)
+        .bind(last_message_at)
+        .bind(created_by_user_id)
+        .bind(llm_provider_id)
+        .bind(permission_mode)
+        .bind(input.page_context)
+        .bind(incident_id)
+        .bind(alert_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed("AIConversation"))?;
+
+        let Some(row) = row else {
+            return Err(DbError::NotFound(format!(
+                "Conversation '{conv_id}' has been deleted."
+            )));
+        };
+        Ok(ConversationRecord {
+            conversation_id: row
+                .try_get::<Uuid, _>("_id")
+                .map_err(failed("AIConversation"))?
+                .to_string(),
+            project_id: row
+                .try_get::<Uuid, _>("projectId")
+                .map_err(failed("AIConversation"))?
+                .to_string(),
+            title: row.try_get("title").map_err(failed("AIConversation"))?,
+            last_message_at: row
+                .try_get("lastMessageAt")
+                .map_err(failed("AIConversation"))?,
+            created_by_user_id: opt_uuid_str(
+                row.try_get("createdByUserId")
+                    .map_err(failed("AIConversation"))?,
+            ),
+            llm_provider_id: opt_uuid_str(
+                row.try_get("llmProviderId")
+                    .map_err(failed("AIConversation"))?,
+            ),
+            permission_mode: row
+                .try_get("permissionMode")
+                .map_err(failed("AIConversation"))?,
+            page_context: row
+                .try_get("pageContext")
+                .map_err(failed("AIConversation"))?,
+            incident_id: opt_uuid_str(
+                row.try_get("incidentId")
+                    .map_err(failed("AIConversation"))?,
+            ),
+            alert_id: opt_uuid_str(row.try_get("alertId").map_err(failed("AIConversation"))?),
+            last_run_id: None,
+            last_answer: None,
+            messages: Vec::new(),
+            created_at: row.try_get("createdAt").map_err(failed("AIConversation"))?,
+            updated_at: row.try_get("updatedAt").map_err(failed("AIConversation"))?,
+        })
+    }
+
+    async fn create_conversation_message(
+        &self,
+        input: CreateConversationMessageInput,
+    ) -> Result<ConversationMessageRecord, DbError> {
+        let id = parse_or_new_uuid("messageId", input.id.as_deref())?;
+        let project_id = parse_uuid("projectId", &input.project_id)?;
+        let conversation_id = parse_uuid("conversationId", &input.conversation_id)?;
+        let user_id = parse_opt_uuid("userId", input.user_id.as_deref())?;
+        let ai_run_id = parse_opt_uuid("aiRunId", input.ai_run_id.as_deref())?;
+        let role = truncate_chars(&input.role, 100);
+        let status = if input.status.is_empty() {
+            "Completed".to_string()
+        } else {
+            truncate_chars(&input.status, 100)
+        };
+        let error_message = input
+            .error_message
+            .as_deref()
+            .map(|e| truncate_chars(e, 500));
+        let user_feedback = input
+            .user_feedback
+            .as_deref()
+            .map(|f| truncate_chars(f, 100));
+
+        let row = sqlx::query(
+            r#"INSERT INTO "AIConversationMessage" (
+                   "_id", "version", "projectId", "conversationId", "userId",
+                   "role", "contentInMarkdown", "status", "aiRunId",
+                   "citations", "errorMessage", "widgets", "toolActions", "userFeedback"
+               )
+               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+               RETURNING "_id", "projectId", "conversationId", "userId", "role",
+                         "contentInMarkdown", "status", "aiRunId", "citations",
+                         "errorMessage", "widgets", "toolActions", "userFeedback", "createdAt""#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(conversation_id)
+        .bind(user_id)
+        .bind(role)
+        .bind(input.content_in_markdown)
+        .bind(status)
+        .bind(ai_run_id)
+        .bind(input.citations)
+        .bind(error_message)
+        .bind(input.widgets)
+        .bind(input.tool_actions)
+        .bind(user_feedback)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(failed("AIConversationMessage"))?;
+
+        sqlx::query(
+            r#"UPDATE "AIConversation"
+               SET "lastMessageAt" = CURRENT_TIMESTAMP,
+                   "version" = "version" + 1,
+                   "updatedAt" = CURRENT_TIMESTAMP
+               WHERE "_id" = $1
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(conversation_id)
+        .execute(&self.pool)
+        .await
+        .map_err(failed("AIConversation"))?;
+
+        map_message_row(&row).map_err(failed("AIConversationMessage"))
+    }
+
+    async fn get_conversation(
+        &self,
+        conversation_id: &str,
+    ) -> Result<Option<ConversationRecord>, DbError> {
+        let Some(conv_uuid) = parse_lookup_uuid(conversation_id) else {
+            return Ok(None);
+        };
+        let row = sqlx::query(
+            r#"SELECT "_id", "projectId", "title", "lastMessageAt", "createdByUserId",
+                      "llmProviderId", "permissionMode", "pageContext", "incidentId",
+                      "alertId", "createdAt", "updatedAt"
+               FROM "AIConversation"
+               WHERE "_id" = $1
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(conv_uuid)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed("AIConversation"))?;
+
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let msg_rows = sqlx::query(
+            r#"SELECT "_id", "projectId", "conversationId", "userId", "role",
+                      "contentInMarkdown", "status", "aiRunId", "citations",
+                      "errorMessage", "widgets", "toolActions", "userFeedback", "createdAt"
+               FROM "AIConversationMessage"
+               WHERE "conversationId" = $1
+                 AND "deletedAt" IS NULL
+               ORDER BY "createdAt" ASC, "_id" ASC"#,
+        )
+        .bind(conv_uuid)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed("AIConversationMessage"))?;
+
+        let mut messages = Vec::with_capacity(msg_rows.len());
+        for mrow in &msg_rows {
+            messages.push(map_message_row(mrow).map_err(failed("AIConversationMessage"))?);
+        }
+
+        let mut last_run_id = messages.iter().rev().find_map(|m| m.ai_run_id.clone());
+        if last_run_id.is_none() {
+            last_run_id = sqlx::query_scalar::<_, Uuid>(
+                r#"SELECT "_id"
+                   FROM "AIRun"
+                   WHERE "conversationId" = $1
+                     AND "deletedAt" IS NULL
+                   ORDER BY "createdAt" DESC
+                   LIMIT 1"#,
+            )
+            .bind(conv_uuid)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(failed("AIRun"))?
+            .map(|u| u.to_string());
+        }
+        let last_answer = messages
+            .iter()
+            .rev()
+            .find(|m| m.role.eq_ignore_ascii_case("assistant") && m.content_in_markdown.is_some())
+            .and_then(|m| m.content_in_markdown.clone());
+
+        Ok(Some(ConversationRecord {
+            conversation_id: row
+                .try_get::<Uuid, _>("_id")
+                .map_err(failed("AIConversation"))?
+                .to_string(),
+            project_id: row
+                .try_get::<Uuid, _>("projectId")
+                .map_err(failed("AIConversation"))?
+                .to_string(),
+            title: row.try_get("title").map_err(failed("AIConversation"))?,
+            last_message_at: row
+                .try_get("lastMessageAt")
+                .map_err(failed("AIConversation"))?,
+            created_by_user_id: opt_uuid_str(
+                row.try_get("createdByUserId")
+                    .map_err(failed("AIConversation"))?,
+            ),
+            llm_provider_id: opt_uuid_str(
+                row.try_get("llmProviderId")
+                    .map_err(failed("AIConversation"))?,
+            ),
+            permission_mode: row
+                .try_get("permissionMode")
+                .map_err(failed("AIConversation"))?,
+            page_context: row
+                .try_get("pageContext")
+                .map_err(failed("AIConversation"))?,
+            incident_id: opt_uuid_str(
+                row.try_get("incidentId")
+                    .map_err(failed("AIConversation"))?,
+            ),
+            alert_id: opt_uuid_str(row.try_get("alertId").map_err(failed("AIConversation"))?),
+            last_run_id,
+            last_answer,
+            messages,
+            created_at: row.try_get("createdAt").map_err(failed("AIConversation"))?,
+            updated_at: row.try_get("updatedAt").map_err(failed("AIConversation"))?,
+        }))
+    }
+
+    async fn get_conversation_message(
+        &self,
+        message_id: &str,
+    ) -> Result<Option<ConversationMessageRecord>, DbError> {
+        let Some(msg_uuid) = parse_lookup_uuid(message_id) else {
+            return Ok(None);
+        };
+        let row = sqlx::query(
+            r#"SELECT "_id", "projectId", "conversationId", "userId", "role",
+                      "contentInMarkdown", "status", "aiRunId", "citations",
+                      "errorMessage", "widgets", "toolActions", "userFeedback", "createdAt"
+               FROM "AIConversationMessage"
+               WHERE "_id" = $1
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(msg_uuid)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed("AIConversationMessage"))?;
+        row.as_ref()
+            .map(map_message_row)
+            .transpose()
+            .map_err(failed("AIConversationMessage"))
+    }
+
+    async fn rename_conversation(
+        &self,
+        conversation_id: &str,
+        title: &str,
+    ) -> Result<bool, DbError> {
+        let conv_uuid = parse_uuid("conversationId", conversation_id)?;
+        let safe_title = truncate_chars(title, 100);
+        let res = sqlx::query(
+            r#"UPDATE "AIConversation"
+               SET "title" = $1,
+                   "version" = "version" + 1,
+                   "updatedAt" = CURRENT_TIMESTAMP
+               WHERE "_id" = $2
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(safe_title)
+        .bind(conv_uuid)
+        .execute(&self.pool)
+        .await
+        .map_err(failed("AIConversation"))?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    async fn record_message_feedback(
+        &self,
+        message_id: &str,
+        feedback: &str,
+    ) -> Result<bool, DbError> {
+        let msg_uuid = parse_uuid("messageId", message_id)?;
+        let safe_feedback = truncate_chars(feedback, 100);
+        let res = sqlx::query(
+            r#"UPDATE "AIConversationMessage"
+               SET "userFeedback" = $1,
+                   "version" = "version" + 1,
+                   "updatedAt" = CURRENT_TIMESTAMP
+               WHERE "_id" = $2
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(safe_feedback)
+        .bind(msg_uuid)
+        .execute(&self.pool)
+        .await
+        .map_err(failed("AIConversationMessage"))?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    async fn create_run(&self, run: AiRunRecord) -> Result<AiRunRecord, DbError> {
+        let id = parse_uuid("runId", &run.id)?;
+        let project_id = parse_uuid("projectId", &run.project_id)?;
+        let user_id = parse_opt_uuid("userId", run.user_id.as_deref())?;
+        let conversation_id = parse_opt_uuid("conversationId", run.conversation_id.as_deref())?;
+        let incident_id = parse_opt_uuid(
+            "triggeredByIncidentId",
+            run.triggered_by_incident_id.as_deref(),
+        )?;
+        let alert_id = parse_opt_uuid("triggeredByAlertId", run.triggered_by_alert_id.as_deref())?;
+        let exception_id = parse_opt_uuid(
+            "triggeredByTelemetryExceptionId",
+            run.triggered_by_telemetry_exception_id.as_deref(),
+        )?;
+        let insight_id = parse_opt_uuid(
+            "triggeredByAiInsightId",
+            run.triggered_by_ai_insight_id.as_deref(),
+        )?;
+        let suggestion_id = parse_opt_uuid(
+            "triggeredByAutoRemediationSuggestionId",
+            run.triggered_by_auto_remediation_suggestion_id.as_deref(),
+        )?;
+        let security_case_id = parse_opt_uuid(
+            "triggeredBySecurityCaseId",
+            run.triggered_by_security_case_id.as_deref(),
+        )?;
+        let ai_agent_id = parse_opt_uuid("aiAgentId", run.ai_agent_id.as_deref())?;
+        let verdict_user_id = parse_opt_uuid(
+            "humanVerdictByUserId",
+            run.human_verdict_by_user_id.as_deref(),
+        )?;
+        let code_repo_id = parse_opt_uuid("codeRepositoryId", run.code_repository_id.as_deref())?;
+        let llm_provider_id = parse_opt_uuid("llmProviderId", run.llm_provider_id.as_deref())?;
+
+        let sql = format!(
+            r#"INSERT INTO "AIRun" (
+                   "_id", "version", "projectId", "runType", "status", "userId", "conversationId",
+                   "startedAt", "completedAt", "lastHeartbeatAt", "llmCallCount", "toolCallCount",
+                   "totalTokens", "totalCostInUSDCents", "errorMessage", "pausedState",
+                   "triggeredByIncidentId", "triggeredByAlertId", "triggeredByTelemetryExceptionId",
+                   "triggeredByAiInsightId", "triggeredByAutoRemediationSuggestionId",
+                   "triggeredBySecurityCaseId", "aiAgentId", "codeFixTaskType", "taskContext",
+                   "humanVerdict", "humanVerdictAt", "humanVerdictByUserId", "autoGrade",
+                   "autoGradeAt", "analysisTldr", "codeRepositoryId", "title", "needsUserInput",
+                   "taskOutcome", "attemptCount", "llmProviderId", "modelName", "llmProviderType"
+               )
+               VALUES (
+                   $1, 1, $2, $3, $4, $5, $6,
+                   $7, $8, $9, $10, $11,
+                   $12, $13, $14, $15,
+                   $16, $17, $18,
+                   $19, $20,
+                   $21, $22, $23, $24,
+                   $25, $26, $27, $28,
+                   $29, $30, $31, $32, $33,
+                   $34, $35, $36, $37, $38
+               )
+               RETURNING {AIRUN_COLUMNS}"#
+        );
+        let row = sqlx::query(&sql)
+            .bind(id)
+            .bind(project_id)
+            .bind(truncate_chars(&run.run_type, 100))
+            .bind(truncate_chars(&run.status, 100))
+            .bind(user_id)
+            .bind(conversation_id)
+            .bind(run.started_at)
+            .bind(run.completed_at)
+            .bind(run.last_heartbeat_at)
+            .bind(run.llm_call_count)
+            .bind(run.tool_call_count)
+            .bind(run.total_tokens)
+            .bind(run.total_cost_in_usd_cents)
+            .bind(run.error_message.as_deref().map(|e| truncate_chars(e, 500)))
+            .bind(run.paused_state)
+            .bind(incident_id)
+            .bind(alert_id)
+            .bind(exception_id)
+            .bind(insight_id)
+            .bind(suggestion_id)
+            .bind(security_case_id)
+            .bind(ai_agent_id)
+            .bind(
+                run.code_fix_task_type
+                    .as_deref()
+                    .map(|t| truncate_chars(t, 100)),
+            )
+            .bind(run.task_context)
+            .bind(run.human_verdict.as_deref().map(|v| truncate_chars(v, 100)))
+            .bind(run.human_verdict_at)
+            .bind(verdict_user_id)
+            .bind(run.auto_grade.as_deref().map(|g| truncate_chars(g, 100)))
+            .bind(run.auto_grade_at)
+            .bind(run.analysis_tldr.as_deref().map(|t| truncate_chars(t, 500)))
+            .bind(code_repo_id)
+            .bind(run.title.as_deref().map(|t| truncate_chars(t, 500)))
+            .bind(run.needs_user_input)
+            .bind(run.task_outcome)
+            .bind(run.attempt_count)
+            .bind(llm_provider_id)
+            .bind(run.model_name.as_deref().map(|m| truncate_chars(m, 100)))
+            .bind(
+                run.llm_provider_type
+                    .as_deref()
+                    .map(|t| truncate_chars(t, 100)),
+            )
+            .fetch_one(&self.pool)
+            .await
+            .map_err(failed("AIRun"))?;
+
+        map_run_row(&row).map_err(failed("AIRun"))
+    }
+
+    async fn get_run(&self, run_id: &str) -> Result<Option<AiRunRecord>, DbError> {
+        let Some(run_uuid) = parse_lookup_uuid(run_id) else {
+            return Ok(None);
+        };
+        let sql = format!(
+            r#"SELECT {AIRUN_COLUMNS} FROM "AIRun" WHERE "_id" = $1 AND "deletedAt" IS NULL"#
+        );
+        let row = sqlx::query(&sql)
+            .bind(run_uuid)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(failed("AIRun"))?;
+        row.as_ref()
+            .map(map_run_row)
+            .transpose()
+            .map_err(failed("AIRun"))
+    }
+
+    async fn update_run(
+        &self,
+        run_id: &str,
+        update: AiRunUpdate,
+    ) -> Result<Option<AiRunRecord>, DbError> {
+        let run_uuid = parse_uuid("runId", run_id)?;
+        let ai_agent_id = parse_opt_uuid("aiAgentId", update.ai_agent_id.as_deref())?;
+        let sql = format!(
+            r#"UPDATE "AIRun"
+               SET "status" = COALESCE($1, "status"),
+                   "startedAt" = COALESCE($2, "startedAt"),
+                   "completedAt" = COALESCE($3, "completedAt"),
+                   "lastHeartbeatAt" = COALESCE($4, "lastHeartbeatAt"),
+                   "llmCallCount" = COALESCE($5, "llmCallCount"),
+                   "toolCallCount" = COALESCE($6, "toolCallCount"),
+                   "totalTokens" = COALESCE($7, "totalTokens"),
+                   "totalCostInUSDCents" = COALESCE($8, "totalCostInUSDCents"),
+                   "errorMessage" = COALESCE($9, "errorMessage"),
+                   "pausedState" = COALESCE($10, "pausedState"),
+                   "analysisTldr" = COALESCE($11, "analysisTldr"),
+                   "taskOutcome" = COALESCE($12, "taskOutcome"),
+                   "autoGrade" = COALESCE($13, "autoGrade"),
+                   "autoGradeAt" = COALESCE($14, "autoGradeAt"),
+                   "needsUserInput" = COALESCE($15, "needsUserInput"),
+                   "aiAgentId" = COALESCE($16, "aiAgentId"),
+                   "attemptCount" = COALESCE($17, "attemptCount"),
+                   "version" = "version" + 1,
+                   "updatedAt" = CURRENT_TIMESTAMP
+               WHERE "_id" = $18
+                 AND "deletedAt" IS NULL
+               RETURNING {AIRUN_COLUMNS}"#
+        );
+        let row = sqlx::query(&sql)
+            .bind(update.status.as_deref().map(|s| truncate_chars(s, 100)))
+            .bind(update.started_at)
+            .bind(update.completed_at)
+            .bind(update.last_heartbeat_at)
+            .bind(update.llm_call_count)
+            .bind(update.tool_call_count)
+            .bind(update.total_tokens)
+            .bind(update.total_cost_in_usd_cents)
+            .bind(
+                update
+                    .error_message
+                    .as_deref()
+                    .map(|e| truncate_chars(e, 500)),
+            )
+            .bind(update.paused_state)
+            .bind(
+                update
+                    .analysis_tldr
+                    .as_deref()
+                    .map(|t| truncate_chars(t, 500)),
+            )
+            .bind(update.task_outcome)
+            .bind(update.auto_grade.as_deref().map(|g| truncate_chars(g, 100)))
+            .bind(update.auto_grade_at)
+            .bind(update.needs_user_input)
+            .bind(ai_agent_id)
+            .bind(update.attempt_count)
+            .bind(run_uuid)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(failed("AIRun"))?;
+
+        row.as_ref()
+            .map(map_run_row)
+            .transpose()
+            .map_err(failed("AIRun"))
+    }
+
+    async fn cancel_run(&self, run_id: &str) -> Result<bool, DbError> {
+        let run_uuid = parse_uuid("runId", run_id)?;
+        let res = sqlx::query(
+            r#"UPDATE "AIRun"
+               SET "status" = 'Cancelled',
+                   "completedAt" = COALESCE("completedAt", CURRENT_TIMESTAMP),
+                   "version" = "version" + 1,
+                   "updatedAt" = CURRENT_TIMESTAMP
+               WHERE "_id" = $1
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(run_uuid)
+        .execute(&self.pool)
+        .await
+        .map_err(failed("AIRun"))?;
+
+        sqlx::query(
+            r#"UPDATE "AIConversationMessage"
+               SET "status" = 'Cancelled',
+                   "version" = "version" + 1,
+                   "updatedAt" = CURRENT_TIMESTAMP
+               WHERE "aiRunId" = $1
+                 AND "status" IN ('Pending', 'InProgress', 'WaitingForApproval')
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(run_uuid)
+        .execute(&self.pool)
+        .await
+        .map_err(failed("AIConversationMessage"))?;
+
+        Ok(res.rows_affected() > 0)
+    }
+
+    async fn is_run_cancelled(&self, run_id: &str) -> Result<bool, DbError> {
+        let Some(run_uuid) = parse_lookup_uuid(run_id) else {
+            return Ok(false);
+        };
+        let status: Option<String> = sqlx::query_scalar(
+            r#"SELECT "status" FROM "AIRun" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(run_uuid)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed("AIRun"))?;
+        Ok(status.as_deref() == Some("Cancelled"))
+    }
+
+    async fn append_run_event(
+        &self,
+        event: AppendRunEventInput,
+    ) -> Result<AiRunEventRecord, DbError> {
+        let id = parse_or_new_uuid("eventId", event.id.as_deref())?;
+        let project_id = parse_uuid("projectId", &event.project_id)?;
+        let ai_run_id = parse_uuid("aiRunId", &event.ai_run_id)?;
+        let user_id = parse_opt_uuid("userId", event.user_id.as_deref())?;
+        let row = sqlx::query(
+            r#"INSERT INTO "AIRunEvent" (
+                   "_id", "version", "projectId", "aiRunId", "userId",
+                   "sequence", "eventType", "toolName", "toolArguments",
+                   "resultSummary", "citationId", "contentPayload"
+               )
+               VALUES (
+                   $1, 1, $2, $3, $4,
+                   COALESCE(
+                       $5,
+                       (SELECT COALESCE(MAX("sequence") + 1, 0)
+                        FROM "AIRunEvent"
+                        WHERE "aiRunId" = $3 AND "deletedAt" IS NULL)
+                   ),
+                   $6, $7, $8, $9, $10, $11
+               )
+               RETURNING "_id", "projectId", "aiRunId", "userId", "sequence", "eventType",
+                         "toolName", "toolArguments", "resultSummary", "citationId",
+                         "contentPayload", "createdAt""#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(ai_run_id)
+        .bind(user_id)
+        .bind(event.sequence)
+        .bind(truncate_chars(&event.event_type, 100))
+        .bind(event.tool_name.as_deref().map(|t| truncate_chars(t, 100)))
+        .bind(event.tool_arguments)
+        .bind(event.result_summary)
+        .bind(event.citation_id.as_deref().map(|c| truncate_chars(c, 100)))
+        .bind(event.content_payload)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(failed("AIRunEvent"))?;
+
+        map_run_event_row(&row).map_err(failed("AIRunEvent"))
+    }
+
+    async fn list_run_events(&self, run_id: &str) -> Result<Vec<AiRunEventRecord>, DbError> {
+        let Some(run_uuid) = parse_lookup_uuid(run_id) else {
+            return Ok(Vec::new());
+        };
+        let rows = sqlx::query(
+            r#"SELECT "_id", "projectId", "aiRunId", "userId", "sequence", "eventType",
+                      "toolName", "toolArguments", "resultSummary", "citationId",
+                      "contentPayload", "createdAt"
+               FROM "AIRunEvent"
+               WHERE "aiRunId" = $1
+                 AND "deletedAt" IS NULL
+               ORDER BY "sequence" ASC, "createdAt" ASC"#,
+        )
+        .bind(run_uuid)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed("AIRunEvent"))?;
+
+        let mut events = Vec::with_capacity(rows.len());
+        for row in &rows {
+            events.push(map_run_event_row(row).map_err(failed("AIRunEvent"))?);
+        }
+        Ok(events)
+    }
+
+    async fn record_approval_decision(
+        &self,
+        input: ApprovalDecisionInput,
+    ) -> Result<ApprovalDecisionRecord, DbError> {
+        if !matches!(input.decision.as_str(), "approve" | "reject") {
+            return Err(DbError::BadData(
+                "decision must be 'approve' or 'reject'".to_string(),
+            ));
+        }
+        let event_type = if input.decision == "approve" {
+            "ActionExecuted"
+        } else {
+            "ActionDenied"
+        };
+        let tool_status = if input.decision == "approve" {
+            "approved"
+        } else {
+            "denied"
+        };
+
+        let mut resolved_project_id = parse_opt_uuid("projectId", input.project_id.as_deref())?;
+        let mut resolved_run_id = parse_opt_uuid("aiRunId", input.ai_run_id.as_deref())?;
+        let requested_msg_id = parse_opt_uuid("messageId", input.message_id.as_deref())?;
+        let user_id = parse_opt_uuid("userId", input.user_id.as_deref())?;
+
+        // Locate the message either by explicit messageId or via aiRunId.
+        let msg_row = if let Some(mid) = requested_msg_id {
+            sqlx::query(
+                r#"SELECT "_id", "projectId", "aiRunId", "toolActions"
+                   FROM "AIConversationMessage"
+                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+            )
+            .bind(mid)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(failed("AIConversationMessage"))?
+        } else if let Some(rid) = resolved_run_id {
+            sqlx::query(
+                r#"SELECT "_id", "projectId", "aiRunId", "toolActions"
+                   FROM "AIConversationMessage"
+                   WHERE "aiRunId" = $1 AND "deletedAt" IS NULL
+                   ORDER BY "createdAt" DESC
+                   LIMIT 1"#,
+            )
+            .bind(rid)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(failed("AIConversationMessage"))?
+        } else {
+            None
+        };
+
+        let mut message_updated = false;
+        if let Some(row) = msg_row {
+            let mid: Uuid = row
+                .try_get("_id")
+                .map_err(failed("AIConversationMessage"))?;
+            let mproj: Uuid = row
+                .try_get("projectId")
+                .map_err(failed("AIConversationMessage"))?;
+            let mrun: Option<Uuid> = row
+                .try_get("aiRunId")
+                .map_err(failed("AIConversationMessage"))?;
+            let existing_actions: Option<Value> = row
+                .try_get("toolActions")
+                .map_err(failed("AIConversationMessage"))?;
+
+            if resolved_project_id.is_none() {
+                resolved_project_id = Some(mproj);
+            }
+            if resolved_run_id.is_none() {
+                resolved_run_id = mrun;
+            }
+
+            let updated_actions = apply_tool_action_decision(
+                existing_actions,
+                &input.approval_id,
+                tool_status,
+                input.tool_name.as_deref(),
+            );
+            let res = sqlx::query(
+                r#"UPDATE "AIConversationMessage"
+                   SET "toolActions" = $1,
+                       "version" = "version" + 1,
+                       "updatedAt" = CURRENT_TIMESTAMP
+                   WHERE "_id" = $2
+                     AND "deletedAt" IS NULL"#,
+            )
+            .bind(updated_actions)
+            .bind(mid)
+            .execute(&self.pool)
+            .await
+            .map_err(failed("AIConversationMessage"))?;
+            message_updated = res.rows_affected() > 0;
+        }
+
+        // Resolve projectId from AIRun if still unknown.
+        if resolved_project_id.is_none() {
+            if let Some(rid) = resolved_run_id {
+                resolved_project_id = sqlx::query_scalar::<_, Uuid>(
+                    r#"SELECT "projectId" FROM "AIRun" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+                )
+                .bind(rid)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(failed("AIRun"))?;
+            }
+        }
+
+        let event_id = match (resolved_run_id, resolved_project_id) {
+            (Some(rid), Some(pid)) => {
+                let ev = self
+                    .append_run_event(AppendRunEventInput {
+                        id: None,
+                        project_id: pid.to_string(),
+                        ai_run_id: rid.to_string(),
+                        user_id: user_id.map(|u| u.to_string()),
+                        sequence: None,
+                        event_type: event_type.to_string(),
+                        tool_name: input.tool_name,
+                        tool_arguments: None,
+                        result_summary: Some(json!({
+                            "approvalId": input.approval_id,
+                            "decision": input.decision,
+                        })),
+                        citation_id: None,
+                        content_payload: None,
+                    })
+                    .await?;
+                Some(ev.id)
+            }
+            _ => None,
+        };
+
+        Ok(ApprovalDecisionRecord {
+            approval_id: input.approval_id,
+            decision: input.decision,
+            event_type: event_type.to_string(),
+            event_id,
+            message_updated,
+        })
+    }
+
+    async fn has_active_investigation(
+        &self,
+        subject_kind: &str,
+        subject_id: &str,
+    ) -> Result<bool, DbError> {
+        let Some(subject_uuid) = parse_lookup_uuid(subject_id) else {
+            return Ok(false);
+        };
+        let column = match subject_kind {
+            "incident" => r#""triggeredByIncidentId""#,
+            "alert" => r#""triggeredByAlertId""#,
+            _ => return Ok(false),
+        };
+        let sql = format!(
+            r#"SELECT EXISTS (
+                   SELECT 1
+                   FROM "AIRun"
+                   WHERE "runType" = 'Investigation'
+                     AND "status" IN ('Queued', 'Running')
+                     AND {column} = $1
+                     AND "deletedAt" IS NULL
+               )"#
+        );
+        let active: bool = sqlx::query_scalar(&sql)
+            .bind(subject_uuid)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(failed("AIRun"))?;
+        Ok(active)
+    }
+
+    async fn try_begin_investigation(
+        &self,
+        input: BeginInvestigationInput,
+    ) -> Result<Option<AiRunRecord>, DbError> {
+        let id = parse_or_new_uuid("investigationId", input.id.as_deref())?;
+        let project_id = parse_uuid("projectId", &input.project_id)?;
+        let subject_uuid = parse_uuid("subjectId", &input.subject_id)?;
+        let (column, incident_id, alert_id) = match input.subject_kind.as_str() {
+            "incident" => (r#""triggeredByIncidentId""#, Some(subject_uuid), None),
+            "alert" => (r#""triggeredByAlertId""#, None, Some(subject_uuid)),
+            other => {
+                return Err(DbError::BadData(format!(
+                    "Unsupported investigation subject_kind: '{other}'"
+                )));
+            }
+        };
+
+        let mut tx = self.pool.begin().await.map_err(failed("AIRun"))?;
+        let lock_key = format!("ai-investigation:{}:{}", input.subject_kind, subject_uuid);
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+            .bind(&lock_key)
+            .execute(&mut *tx)
+            .await
+            .map_err(failed("AIRun"))?;
+
+        let check_sql = format!(
+            r#"SELECT EXISTS (
+                   SELECT 1
+                   FROM "AIRun"
+                   WHERE "runType" = 'Investigation'
+                     AND "status" IN ('Queued', 'Running')
+                     AND {column} = $1
+                     AND "deletedAt" IS NULL
+               )"#
+        );
+        let active: bool = sqlx::query_scalar(&check_sql)
+            .bind(subject_uuid)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(failed("AIRun"))?;
+        if active {
+            tx.rollback().await.map_err(failed("AIRun"))?;
+            return Ok(None);
+        }
+
+        let insert_sql = format!(
+            r#"INSERT INTO "AIRun" (
+                   "_id", "version", "projectId", "runType", "status",
+                   "startedAt", "triggeredByIncidentId", "triggeredByAlertId", "title"
+               )
+               VALUES ($1, 1, $2, 'Investigation', 'Running', CURRENT_TIMESTAMP, $3, $4, $5)
+               RETURNING {AIRUN_COLUMNS}"#
+        );
+        let row = sqlx::query(&insert_sql)
+            .bind(id)
+            .bind(project_id)
+            .bind(incident_id)
+            .bind(alert_id)
+            .bind(input.title.as_deref().map(|t| truncate_chars(t, 500)))
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(failed("AIRun"))?;
+
+        tx.commit().await.map_err(failed("AIRun"))?;
+        let run = map_run_row(&row).map_err(failed("AIRun"))?;
+        Ok(Some(run))
+    }
+
+    async fn complete_investigation(
+        &self,
+        investigation_id: &str,
+        input: CompleteInvestigationInput,
+    ) -> Result<Option<InvestigationRecord>, DbError> {
+        let run_uuid = parse_uuid("investigationId", investigation_id)?;
+        let analysis_tldr = input.tldr.as_ref().map(|t| truncate_chars(&t.summary, 500));
+        let task_outcome = json!({
+            "analysis": input.analysis,
+            "confidence": input.confidence,
+            "tldr": input.tldr,
+        });
+        let sql = format!(
+            r#"UPDATE "AIRun"
+               SET "status" = 'Completed',
+                   "completedAt" = CURRENT_TIMESTAMP,
+                   "analysisTldr" = $1,
+                   "taskOutcome" = $2,
+                   "version" = "version" + 1,
+                   "updatedAt" = CURRENT_TIMESTAMP
+               WHERE "_id" = $3
+                 AND "runType" = 'Investigation'
+                 AND "deletedAt" IS NULL
+               RETURNING {AIRUN_COLUMNS}"#
+        );
+        let row = sqlx::query(&sql)
+            .bind(analysis_tldr)
+            .bind(task_outcome)
+            .bind(run_uuid)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(failed("AIRun"))?;
+
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let run = map_run_row(&row).map_err(failed("AIRun"))?;
+        for item in &input.evidence {
+            self.append_investigation_evidence(&run.id, &run.project_id, item.clone())
+                .await?;
+        }
+        let all_evidence = self.load_investigation_evidence(run_uuid).await?;
+        Ok(Some(investigation_from_run(&run, all_evidence)))
+    }
+
+    async fn fail_investigation(
+        &self,
+        investigation_id: &str,
+        error_message: &str,
+    ) -> Result<bool, DbError> {
+        let run_uuid = parse_uuid("investigationId", investigation_id)?;
+        let res = sqlx::query(
+            r#"UPDATE "AIRun"
+               SET "status" = 'Error',
+                   "completedAt" = CURRENT_TIMESTAMP,
+                   "errorMessage" = $1,
+                   "version" = "version" + 1,
+                   "updatedAt" = CURRENT_TIMESTAMP
+               WHERE "_id" = $2
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(truncate_chars(error_message, 500))
+        .bind(run_uuid)
+        .execute(&self.pool)
+        .await
+        .map_err(failed("AIRun"))?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    async fn create_investigation(
+        &self,
+        record: InvestigationRecord,
+    ) -> Result<InvestigationRecord, DbError> {
+        let mut run = AiRunRecord::new(
+            record.id.clone(),
+            record.project_id.clone(),
+            "Investigation",
+            record.status.clone(),
+        );
+        match record.subject_kind.as_str() {
+            "incident" => run.triggered_by_incident_id = Some(record.subject_id.clone()),
+            "alert" => run.triggered_by_alert_id = Some(record.subject_id.clone()),
+            other => {
+                return Err(DbError::BadData(format!(
+                    "Unsupported investigation subject_kind: '{other}'"
+                )));
+            }
+        }
+        run.started_at = Some(record.created_at);
+        if record.status == "Completed" {
+            run.completed_at = Some(Utc::now());
+        }
+        run.human_verdict = record.verdict.clone();
+        run.analysis_tldr = record
+            .tldr
+            .as_ref()
+            .map(|t| truncate_chars(&t.summary, 500));
+        run.task_outcome = Some(json!({
+            "analysis": record.analysis,
+            "confidence": record.confidence,
+            "tldr": record.tldr,
+        }));
+
+        let saved_run = self.create_run(run).await?;
+        for (idx, item) in record.evidence.iter().enumerate() {
+            self.append_run_event(AppendRunEventInput {
+                id: None,
+                project_id: saved_run.project_id.clone(),
+                ai_run_id: saved_run.id.clone(),
+                user_id: None,
+                sequence: Some(i32::try_from(idx).unwrap_or(i32::MAX)),
+                event_type: "Evidence".to_string(),
+                tool_name: None,
+                tool_arguments: None,
+                result_summary: Some(item.clone()),
+                citation_id: None,
+                content_payload: Some(item.clone()),
+            })
+            .await?;
+        }
+        let run_uuid = parse_uuid("investigationId", &saved_run.id)?;
+        let evidence = self.load_investigation_evidence(run_uuid).await?;
+        Ok(investigation_from_run(&saved_run, evidence))
+    }
+
+    async fn get_investigation(
+        &self,
+        investigation_id: &str,
+    ) -> Result<Option<InvestigationRecord>, DbError> {
+        let Some(run_uuid) = parse_lookup_uuid(investigation_id) else {
+            return Ok(None);
+        };
+        let sql = format!(
+            r#"SELECT {AIRUN_COLUMNS}
+               FROM "AIRun"
+               WHERE "_id" = $1
+                 AND "runType" = 'Investigation'
+                 AND "deletedAt" IS NULL"#
+        );
+        let row = sqlx::query(&sql)
+            .bind(run_uuid)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(failed("AIRun"))?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let run = map_run_row(&row).map_err(failed("AIRun"))?;
+        let evidence = self.load_investigation_evidence(run_uuid).await?;
+        Ok(Some(investigation_from_run(&run, evidence)))
+    }
+
+    async fn find_investigation_by_subject(
+        &self,
+        subject_kind: &str,
+        subject_id: &str,
+    ) -> Result<Option<InvestigationRecord>, DbError> {
+        let Some(subject_uuid) = parse_lookup_uuid(subject_id) else {
+            return Ok(None);
+        };
+        let column = match subject_kind {
+            "incident" => r#""triggeredByIncidentId""#,
+            "alert" => r#""triggeredByAlertId""#,
+            _ => return Ok(None),
+        };
+        let sql = format!(
+            r#"SELECT {AIRUN_COLUMNS}
+               FROM "AIRun"
+               WHERE "runType" = 'Investigation'
+                 AND {column} = $1
+                 AND "deletedAt" IS NULL
+               ORDER BY "createdAt" DESC
+               LIMIT 1"#
+        );
+        let row = sqlx::query(&sql)
+            .bind(subject_uuid)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(failed("AIRun"))?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let run = map_run_row(&row).map_err(failed("AIRun"))?;
+        let run_uuid = parse_uuid("investigationId", &run.id)?;
+        let evidence = self.load_investigation_evidence(run_uuid).await?;
+        Ok(Some(investigation_from_run(&run, evidence)))
+    }
+
+    async fn append_investigation_evidence(
+        &self,
+        investigation_id: &str,
+        project_id: &str,
+        evidence: Value,
+    ) -> Result<AiRunEventRecord, DbError> {
+        self.append_run_event(AppendRunEventInput {
+            id: None,
+            project_id: project_id.to_string(),
+            ai_run_id: investigation_id.to_string(),
+            user_id: None,
+            sequence: None,
+            event_type: "Evidence".to_string(),
+            tool_name: None,
+            tool_arguments: None,
+            result_summary: Some(evidence.clone()),
+            citation_id: None,
+            content_payload: Some(evidence),
+        })
+        .await
+    }
+
+    async fn list_investigation_evidence(
+        &self,
+        investigation_id: &str,
+    ) -> Result<Option<Vec<Value>>, DbError> {
+        let Some(run_uuid) = parse_lookup_uuid(investigation_id) else {
+            return Ok(None);
+        };
+        let exists: bool = sqlx::query_scalar(
+            r#"SELECT EXISTS (
+                   SELECT 1 FROM "AIRun"
+                   WHERE "_id" = $1
+                     AND "runType" = 'Investigation'
+                     AND "deletedAt" IS NULL
+               )"#,
+        )
+        .bind(run_uuid)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(failed("AIRun"))?;
+        if !exists {
+            return Ok(None);
+        }
+        let evidence = self.load_investigation_evidence(run_uuid).await?;
+        Ok(Some(evidence))
+    }
+
+    async fn record_investigation_verdict(
+        &self,
+        investigation_id: &str,
+        verdict: &str,
+        user_id: Option<&str>,
+    ) -> Result<bool, DbError> {
+        let run_uuid = parse_uuid("investigationId", investigation_id)?;
+        let user_uuid = parse_opt_uuid("humanVerdictByUserId", user_id)?;
+        let res = sqlx::query(
+            r#"UPDATE "AIRun"
+               SET "humanVerdict" = $1,
+                   "humanVerdictAt" = CURRENT_TIMESTAMP,
+                   "humanVerdictByUserId" = COALESCE($2, "humanVerdictByUserId"),
+                   "version" = "version" + 1,
+                   "updatedAt" = CURRENT_TIMESTAMP
+               WHERE "_id" = $3
+                 AND "runType" = 'Investigation'
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(truncate_chars(verdict, 100))
+        .bind(user_uuid)
+        .bind(run_uuid)
+        .execute(&self.pool)
+        .await
+        .map_err(failed("AIRun"))?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    async fn create_remediation_suggestion(
+        &self,
+        suggestion: AutoRemediationSuggestionRecord,
+    ) -> Result<AutoRemediationSuggestionRecord, DbError> {
+        let id = parse_uuid("suggestionId", &suggestion.id)?;
+        let project_id = parse_uuid("projectId", &suggestion.project_id)?;
+        let incident_id = parse_opt_uuid("incidentId", suggestion.incident_id.as_deref())?;
+        let alert_id = parse_opt_uuid("alertId", suggestion.alert_id.as_deref())?;
+        let runbook_id = parse_opt_uuid("runbookId", suggestion.runbook_id.as_deref())?;
+        let ai_run_id = parse_opt_uuid("aiRunId", suggestion.ai_run_id.as_deref())?;
+        let approved_by = parse_opt_uuid(
+            "approvedByUserId",
+            suggestion.approved_by_user_id.as_deref(),
+        )?;
+        let dismissed_by = parse_opt_uuid(
+            "dismissedByUserId",
+            suggestion.dismissed_by_user_id.as_deref(),
+        )?;
+        let saved_runbook_id = parse_opt_uuid(
+            "savedAsRunbookId",
+            suggestion.saved_as_runbook_id.as_deref(),
+        )?;
+
+        let sql = format!(
+            r#"INSERT INTO "AutoRemediationSuggestion" (
+                   "_id", "version", "projectId", "incidentId", "alertId",
+                   "ruleNameSnapshot", "runbookId", "runbookNameSnapshot",
+                   "status", "executionMode", "suggestionType", "rationaleMarkdown",
+                   "aiRunId", "commandPlan", "mcpToolCallPlan",
+                   "approvedByUserId", "approvedAt", "dismissedByUserId", "dismissedAt",
+                   "savedAsRunbookId"
+               )
+               VALUES (
+                   $1, 1, $2, $3, $4,
+                   $5, $6, $7,
+                   $8, $9, $10, $11,
+                   $12, $13, $14,
+                   $15, $16, $17, $18,
+                   $19
+               )
+               RETURNING {SUGGESTION_COLUMNS}"#
+        );
+        let row = sqlx::query(&sql)
+            .bind(id)
+            .bind(project_id)
+            .bind(incident_id)
+            .bind(alert_id)
+            .bind(
+                suggestion
+                    .rule_name_snapshot
+                    .as_deref()
+                    .map(|s| truncate_chars(s, 100)),
+            )
+            .bind(runbook_id)
+            .bind(
+                suggestion
+                    .runbook_name_snapshot
+                    .as_deref()
+                    .map(|s| truncate_chars(s, 100)),
+            )
+            .bind(truncate_chars(&suggestion.status, 100))
+            .bind(truncate_chars(&suggestion.execution_mode, 100))
+            .bind(truncate_chars(&suggestion.suggestion_type, 100))
+            .bind(suggestion.rationale_markdown)
+            .bind(ai_run_id)
+            .bind(suggestion.command_plan)
+            .bind(suggestion.mcp_tool_call_plan)
+            .bind(approved_by)
+            .bind(suggestion.approved_at)
+            .bind(dismissed_by)
+            .bind(suggestion.dismissed_at)
+            .bind(saved_runbook_id)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(failed("AutoRemediationSuggestion"))?;
+
+        map_suggestion_row(&row).map_err(failed("AutoRemediationSuggestion"))
+    }
+
+    async fn upsert_remediation_suggestion(
+        &self,
+        suggestion: AutoRemediationSuggestionRecord,
+    ) -> Result<AutoRemediationSuggestionRecord, DbError> {
+        let id = parse_uuid("suggestionId", &suggestion.id)?;
+        let project_id = parse_uuid("projectId", &suggestion.project_id)?;
+        let incident_id = parse_opt_uuid("incidentId", suggestion.incident_id.as_deref())?;
+        let alert_id = parse_opt_uuid("alertId", suggestion.alert_id.as_deref())?;
+        let runbook_id = parse_opt_uuid("runbookId", suggestion.runbook_id.as_deref())?;
+        let ai_run_id = parse_opt_uuid("aiRunId", suggestion.ai_run_id.as_deref())?;
+        let approved_by = parse_opt_uuid(
+            "approvedByUserId",
+            suggestion.approved_by_user_id.as_deref(),
+        )?;
+        let dismissed_by = parse_opt_uuid(
+            "dismissedByUserId",
+            suggestion.dismissed_by_user_id.as_deref(),
+        )?;
+        let saved_runbook_id = parse_opt_uuid(
+            "savedAsRunbookId",
+            suggestion.saved_as_runbook_id.as_deref(),
+        )?;
+
+        let sql = format!(
+            r#"INSERT INTO "AutoRemediationSuggestion" (
+                   "_id", "version", "projectId", "incidentId", "alertId",
+                   "ruleNameSnapshot", "runbookId", "runbookNameSnapshot",
+                   "status", "executionMode", "suggestionType", "rationaleMarkdown",
+                   "aiRunId", "commandPlan", "mcpToolCallPlan",
+                   "approvedByUserId", "approvedAt", "dismissedByUserId", "dismissedAt",
+                   "savedAsRunbookId"
+               )
+               VALUES (
+                   $1, 1, $2, $3, $4,
+                   $5, $6, $7,
+                   $8, $9, $10, $11,
+                   $12, $13, $14,
+                   $15, $16, $17, $18,
+                   $19
+               )
+               ON CONFLICT ("_id") DO UPDATE SET
+                   "status" = EXCLUDED."status",
+                   "suggestionType" = EXCLUDED."suggestionType",
+                   "rationaleMarkdown" = COALESCE(EXCLUDED."rationaleMarkdown", "AutoRemediationSuggestion"."rationaleMarkdown"),
+                   "commandPlan" = COALESCE(EXCLUDED."commandPlan", "AutoRemediationSuggestion"."commandPlan"),
+                   "mcpToolCallPlan" = COALESCE(EXCLUDED."mcpToolCallPlan", "AutoRemediationSuggestion"."mcpToolCallPlan"),
+                   "approvedByUserId" = COALESCE(EXCLUDED."approvedByUserId", "AutoRemediationSuggestion"."approvedByUserId"),
+                   "approvedAt" = COALESCE(EXCLUDED."approvedAt", "AutoRemediationSuggestion"."approvedAt"),
+                   "dismissedByUserId" = COALESCE(EXCLUDED."dismissedByUserId", "AutoRemediationSuggestion"."dismissedByUserId"),
+                   "dismissedAt" = COALESCE(EXCLUDED."dismissedAt", "AutoRemediationSuggestion"."dismissedAt"),
+                   "savedAsRunbookId" = COALESCE(EXCLUDED."savedAsRunbookId", "AutoRemediationSuggestion"."savedAsRunbookId"),
+                   "version" = "AutoRemediationSuggestion"."version" + 1,
+                   "updatedAt" = CURRENT_TIMESTAMP
+               WHERE "AutoRemediationSuggestion"."deletedAt" IS NULL
+               RETURNING {SUGGESTION_COLUMNS}"#
+        );
+        let row = sqlx::query(&sql)
+            .bind(id)
+            .bind(project_id)
+            .bind(incident_id)
+            .bind(alert_id)
+            .bind(
+                suggestion
+                    .rule_name_snapshot
+                    .as_deref()
+                    .map(|s| truncate_chars(s, 100)),
+            )
+            .bind(runbook_id)
+            .bind(
+                suggestion
+                    .runbook_name_snapshot
+                    .as_deref()
+                    .map(|s| truncate_chars(s, 100)),
+            )
+            .bind(truncate_chars(&suggestion.status, 100))
+            .bind(truncate_chars(&suggestion.execution_mode, 100))
+            .bind(truncate_chars(&suggestion.suggestion_type, 100))
+            .bind(suggestion.rationale_markdown)
+            .bind(ai_run_id)
+            .bind(suggestion.command_plan)
+            .bind(suggestion.mcp_tool_call_plan)
+            .bind(approved_by)
+            .bind(suggestion.approved_at)
+            .bind(dismissed_by)
+            .bind(suggestion.dismissed_at)
+            .bind(saved_runbook_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(failed("AutoRemediationSuggestion"))?;
+
+        let Some(row) = row else {
+            return Err(DbError::NotFound(format!(
+                "AutoRemediationSuggestion '{id}' has been deleted."
+            )));
+        };
+        map_suggestion_row(&row).map_err(failed("AutoRemediationSuggestion"))
+    }
+
+    async fn get_remediation_suggestion(
+        &self,
+        suggestion_id: &str,
+    ) -> Result<Option<AutoRemediationSuggestionRecord>, DbError> {
+        let Some(id) = parse_lookup_uuid(suggestion_id) else {
+            return Ok(None);
+        };
+        let sql = format!(
+            r#"SELECT {SUGGESTION_COLUMNS}
+               FROM "AutoRemediationSuggestion"
+               WHERE "_id" = $1
+                 AND "deletedAt" IS NULL"#
+        );
+        let row = sqlx::query(&sql)
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(failed("AutoRemediationSuggestion"))?;
+        row.as_ref()
+            .map(map_suggestion_row)
+            .transpose()
+            .map_err(failed("AutoRemediationSuggestion"))
+    }
+
+    async fn update_remediation_suggestion(
+        &self,
+        suggestion_id: &str,
+        update: AutoRemediationSuggestionUpdate,
+    ) -> Result<Option<AutoRemediationSuggestionRecord>, DbError> {
+        let id = parse_uuid("suggestionId", suggestion_id)?;
+        let approved_by =
+            parse_opt_uuid("approvedByUserId", update.approved_by_user_id.as_deref())?;
+        let dismissed_by =
+            parse_opt_uuid("dismissedByUserId", update.dismissed_by_user_id.as_deref())?;
+        let saved_runbook_id =
+            parse_opt_uuid("savedAsRunbookId", update.saved_as_runbook_id.as_deref())?;
+        let sql = format!(
+            r#"UPDATE "AutoRemediationSuggestion"
+               SET "status" = COALESCE($1, "status"),
+                   "rationaleMarkdown" = COALESCE($2, "rationaleMarkdown"),
+                   "commandPlan" = COALESCE($3, "commandPlan"),
+                   "mcpToolCallPlan" = COALESCE($4, "mcpToolCallPlan"),
+                   "approvedByUserId" = COALESCE($5, "approvedByUserId"),
+                   "approvedAt" = COALESCE($6, "approvedAt"),
+                   "dismissedByUserId" = COALESCE($7, "dismissedByUserId"),
+                   "dismissedAt" = COALESCE($8, "dismissedAt"),
+                   "savedAsRunbookId" = COALESCE($9, "savedAsRunbookId"),
+                   "version" = "version" + 1,
+                   "updatedAt" = CURRENT_TIMESTAMP
+               WHERE "_id" = $10
+                 AND "deletedAt" IS NULL
+               RETURNING {SUGGESTION_COLUMNS}"#
+        );
+        let row = sqlx::query(&sql)
+            .bind(update.status.as_deref().map(|s| truncate_chars(s, 100)))
+            .bind(update.rationale_markdown)
+            .bind(update.command_plan)
+            .bind(update.mcp_tool_call_plan)
+            .bind(approved_by)
+            .bind(update.approved_at)
+            .bind(dismissed_by)
+            .bind(update.dismissed_at)
+            .bind(saved_runbook_id)
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(failed("AutoRemediationSuggestion"))?;
+
+        row.as_ref()
+            .map(map_suggestion_row)
+            .transpose()
+            .map_err(failed("AutoRemediationSuggestion"))
+    }
+
+    async fn create_remediation_decision(
+        &self,
+        decision: AutoRemediationDecisionRecord,
+    ) -> Result<AutoRemediationDecisionRecord, DbError> {
+        let id = parse_uuid("decisionId", &decision.id)?;
+        let project_id = parse_uuid("projectId", &decision.project_id)?;
+        let incident_id = parse_opt_uuid("incidentId", decision.incident_id.as_deref())?;
+        let alert_id = parse_opt_uuid("alertId", decision.alert_id.as_deref())?;
+        let row = sqlx::query(
+            r#"INSERT INTO "AutoRemediationDecision" (
+                   "_id", "version", "projectId", "incidentId", "alertId", "stage", "entries"
+               )
+               VALUES ($1, 1, $2, $3, $4, $5, $6)
+               RETURNING "_id", "projectId", "incidentId", "alertId", "stage", "entries",
+                         "createdAt", "updatedAt""#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(incident_id)
+        .bind(alert_id)
+        .bind(truncate_chars(&decision.stage, 100))
+        .bind(decision.entries)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(failed("AutoRemediationDecision"))?;
+
+        map_decision_row(&row).map_err(failed("AutoRemediationDecision"))
+    }
+
+    async fn get_remediation_decision(
+        &self,
+        decision_id: &str,
+    ) -> Result<Option<AutoRemediationDecisionRecord>, DbError> {
+        let Some(id) = parse_lookup_uuid(decision_id) else {
+            return Ok(None);
+        };
+        let row = sqlx::query(
+            r#"SELECT "_id", "projectId", "incidentId", "alertId", "stage", "entries",
+                      "createdAt", "updatedAt"
+               FROM "AutoRemediationDecision"
+               WHERE "_id" = $1
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed("AutoRemediationDecision"))?;
+        row.as_ref()
+            .map(map_decision_row)
+            .transpose()
+            .map_err(failed("AutoRemediationDecision"))
+    }
+
+    async fn find_latest_remediation_decision_for_subject(
+        &self,
+        subject_kind: &str,
+        subject_id: &str,
+    ) -> Result<Option<AutoRemediationDecisionRecord>, DbError> {
+        let Some(subject_uuid) = parse_lookup_uuid(subject_id) else {
+            return Ok(None);
+        };
+        let column = match subject_kind {
+            "incident" => r#""incidentId""#,
+            "alert" => r#""alertId""#,
+            _ => return Ok(None),
+        };
+        let sql = format!(
+            r#"SELECT "_id", "projectId", "incidentId", "alertId", "stage", "entries",
+                      "createdAt", "updatedAt"
+               FROM "AutoRemediationDecision"
+               WHERE {column} = $1
+                 AND "deletedAt" IS NULL
+               ORDER BY "createdAt" DESC
+               LIMIT 1"#
+        );
+        let row = sqlx::query(&sql)
+            .bind(subject_uuid)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(failed("AutoRemediationDecision"))?;
+        row.as_ref()
+            .map(map_decision_row)
+            .transpose()
+            .map_err(failed("AutoRemediationDecision"))
+    }
+
+    async fn update_remediation_decision(
+        &self,
+        decision_id: &str,
+        stage: &str,
+        entries: Option<Value>,
+    ) -> Result<Option<AutoRemediationDecisionRecord>, DbError> {
+        let id = parse_uuid("decisionId", decision_id)?;
+        let row = sqlx::query(
+            r#"UPDATE "AutoRemediationDecision"
+               SET "stage" = $1,
+                   "entries" = COALESCE($2, "entries"),
+                   "version" = "version" + 1,
+                   "updatedAt" = CURRENT_TIMESTAMP
+               WHERE "_id" = $3
+                 AND "deletedAt" IS NULL
+               RETURNING "_id", "projectId", "incidentId", "alertId", "stage", "entries",
+                         "createdAt", "updatedAt""#,
+        )
+        .bind(truncate_chars(stage, 100))
+        .bind(entries)
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed("AutoRemediationDecision"))?;
+        row.as_ref()
+            .map(map_decision_row)
+            .transpose()
+            .map_err(failed("AutoRemediationDecision"))
+    }
+
+    async fn try_settle_remediation_decision(
+        &self,
+        decision_id: &str,
+        entries: Option<Value>,
+    ) -> Result<bool, DbError> {
+        let id = parse_uuid("decisionId", decision_id)?;
+        let res = sqlx::query(
+            r#"UPDATE "AutoRemediationDecision"
+               SET "stage" = 'Evaluated',
+                   "entries" = COALESCE($1, "entries"),
+                   "version" = "version" + 1,
+                   "updatedAt" = CURRENT_TIMESTAMP
+               WHERE "_id" = $2
+                 AND "stage" = 'WaitingForInvestigation'
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(entries)
+        .bind(id)
+        .execute(&self.pool)
+        .await
+        .map_err(failed("AutoRemediationDecision"))?;
+        Ok(res.rows_affected() == 1)
+    }
+
+    async fn create_code_fix_task(
+        &self,
+        task: CodeFixTaskRecord,
+    ) -> Result<CodeFixTaskRecord, DbError> {
+        let id = parse_uuid("taskId", &task.id)?;
+        let project_id = parse_uuid("projectId", &task.project_id)?;
+        let source_uuid = match task.source_id.as_deref() {
+            Some(s) if !s.trim().is_empty() => Some(parse_uuid("sourceId", s)?),
+            _ => None,
+        };
+        let (exception_id, incident_id) = if task.task_type == "FixException" {
+            (source_uuid, None)
+        } else {
+            (None, source_uuid)
+        };
+        let task_context = task.source_id.as_ref().map(|s| json!({ "sourceId": s }));
+        let task_outcome = task
+            .pull_request_url
+            .as_ref()
+            .map(|url| json!({ "pullRequestUrl": url }));
+
+        let row = sqlx::query(
+            r#"INSERT INTO "AIRun" (
+                   "_id", "version", "projectId", "runType", "status",
+                   "codeFixTaskType", "triggeredByTelemetryExceptionId",
+                   "triggeredByIncidentId", "taskContext", "taskOutcome"
+               )
+               VALUES ($1, 1, $2, 'CodeFix', $3, $4, $5, $6, $7, $8)
+               RETURNING "_id", "projectId", "codeFixTaskType", "status",
+                         "triggeredByTelemetryExceptionId", "triggeredByIncidentId",
+                         "taskContext", "taskOutcome""#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(truncate_chars(&task.status, 100))
+        .bind(truncate_chars(&task.task_type, 100))
+        .bind(exception_id)
+        .bind(incident_id)
+        .bind(task_context)
+        .bind(task_outcome)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(failed("AIRun"))?;
+
+        code_fix_task_from_row(&row).map_err(failed("AIRun"))
+    }
+
+    async fn get_code_fix_task(&self, task_id: &str) -> Result<Option<CodeFixTaskRecord>, DbError> {
+        let Some(id) = parse_lookup_uuid(task_id) else {
+            return Ok(None);
+        };
+        let row = sqlx::query(
+            r#"SELECT "_id", "projectId", "codeFixTaskType", "status",
+                      "triggeredByTelemetryExceptionId", "triggeredByIncidentId",
+                      "taskContext", "taskOutcome"
+               FROM "AIRun"
+               WHERE "_id" = $1
+                 AND "runType" = 'CodeFix'
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed("AIRun"))?;
+        row.as_ref()
+            .map(code_fix_task_from_row)
+            .transpose()
+            .map_err(failed("AIRun"))
+    }
+
+    async fn find_code_fix_task_by_source_id(
+        &self,
+        source_id: &str,
+    ) -> Result<Option<CodeFixTaskRecord>, DbError> {
+        let source_uuid = parse_lookup_uuid(source_id);
+        let row = sqlx::query(
+            r#"SELECT "_id", "projectId", "codeFixTaskType", "status",
+                      "triggeredByTelemetryExceptionId", "triggeredByIncidentId",
+                      "taskContext", "taskOutcome"
+               FROM "AIRun"
+               WHERE "runType" = 'CodeFix'
+                 AND "deletedAt" IS NULL
+                 AND (
+                     ($1::uuid IS NOT NULL AND ("triggeredByTelemetryExceptionId" = $1 OR "triggeredByIncidentId" = $1))
+                     OR "taskContext"->>'sourceId' = $2
+                 )
+               ORDER BY "createdAt" DESC
+               LIMIT 1"#,
+        )
+        .bind(source_uuid)
+        .bind(source_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed("AIRun"))?;
+        row.as_ref()
+            .map(code_fix_task_from_row)
+            .transpose()
+            .map_err(failed("AIRun"))
+    }
+
+    async fn get_pending_code_fix_task(
+        &self,
+        project_id: Option<&str>,
+    ) -> Result<Option<CodeFixTaskRecord>, DbError> {
+        let project_uuid = match project_id {
+            Some(pid) => match parse_lookup_uuid(pid) {
+                Some(u) => Some(u),
+                None => return Ok(None),
+            },
+            None => None,
+        };
+        let row = sqlx::query(
+            r#"SELECT "_id", "projectId", "codeFixTaskType", "status",
+                      "triggeredByTelemetryExceptionId", "triggeredByIncidentId",
+                      "taskContext", "taskOutcome"
+               FROM "AIRun"
+               WHERE "runType" = 'CodeFix'
+                 AND "status" IN ('Scheduled', 'Queued')
+                 AND "deletedAt" IS NULL
+                 AND ($1::uuid IS NULL OR "projectId" = $1)
+               ORDER BY "createdAt" ASC
+               LIMIT 1"#,
+        )
+        .bind(project_uuid)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed("AIRun"))?;
+        row.as_ref()
+            .map(code_fix_task_from_row)
+            .transpose()
+            .map_err(failed("AIRun"))
+    }
+
+    async fn claim_next_pending_code_fix_task(
+        &self,
+        project_id: Option<&str>,
+        ai_agent_id: Option<&str>,
+    ) -> Result<Option<CodeFixTaskRecord>, DbError> {
+        let project_uuid = parse_opt_uuid("projectId", project_id)?;
+        let agent_uuid = parse_opt_uuid("aiAgentId", ai_agent_id)?;
+        let row = sqlx::query(
+            r#"WITH candidate AS (
+                   SELECT "_id"
+                   FROM "AIRun"
+                   WHERE "runType" = 'CodeFix'
+                     AND "status" IN ('Scheduled', 'Queued')
+                     AND "deletedAt" IS NULL
+                     AND ($1::uuid IS NULL OR "projectId" = $1)
+                   ORDER BY "createdAt" ASC
+                   FOR UPDATE SKIP LOCKED
+                   LIMIT 1
+               )
+               UPDATE "AIRun" AS r
+               SET "status" = 'Running',
+                   "startedAt" = COALESCE(r."startedAt", CURRENT_TIMESTAMP),
+                   "aiAgentId" = COALESCE($2, r."aiAgentId"),
+                   "attemptCount" = r."attemptCount" + 1,
+                   "version" = r."version" + 1,
+                   "updatedAt" = CURRENT_TIMESTAMP
+               FROM candidate
+               WHERE r."_id" = candidate."_id"
+               RETURNING r."_id", r."projectId", r."codeFixTaskType", r."status",
+                         r."triggeredByTelemetryExceptionId", r."triggeredByIncidentId",
+                         r."taskContext", r."taskOutcome""#,
+        )
+        .bind(project_uuid)
+        .bind(agent_uuid)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed("AIRun"))?;
+        row.as_ref()
+            .map(code_fix_task_from_row)
+            .transpose()
+            .map_err(failed("AIRun"))
+    }
+
+    async fn update_code_fix_task_status(
+        &self,
+        task_id: &str,
+        status: &str,
+    ) -> Result<Option<CodeFixTaskRecord>, DbError> {
+        let id = parse_uuid("taskId", task_id)?;
+        let is_terminal = matches!(
+            status,
+            "Completed" | "NoFixFound" | "Error" | "Failed" | "Cancelled"
+        );
+        let row = sqlx::query(
+            r#"UPDATE "AIRun"
+               SET "status" = $1,
+                   "completedAt" = CASE WHEN $2 THEN COALESCE("completedAt", CURRENT_TIMESTAMP) ELSE "completedAt" END,
+                   "version" = "version" + 1,
+                   "updatedAt" = CURRENT_TIMESTAMP
+               WHERE "_id" = $3
+                 AND "runType" = 'CodeFix'
+                 AND "deletedAt" IS NULL
+               RETURNING "_id", "projectId", "codeFixTaskType", "status",
+                         "triggeredByTelemetryExceptionId", "triggeredByIncidentId",
+                         "taskContext", "taskOutcome""#,
+        )
+        .bind(truncate_chars(status, 100))
+        .bind(is_terminal)
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed("AIRun"))?;
+        row.as_ref()
+            .map(code_fix_task_from_row)
+            .transpose()
+            .map_err(failed("AIRun"))
+    }
+
+    async fn record_pull_request(
+        &self,
+        pr: PullRequestRecord,
+    ) -> Result<PullRequestRecord, DbError> {
+        let id = parse_uuid("pullRequestRecordId", &pr.id)?;
+        let project_id = parse_uuid("projectId", &pr.project_id)?;
+        let ai_agent_id = parse_opt_uuid("aiAgentId", pr.ai_agent_id.as_deref())?;
+        let code_repo_id = parse_opt_uuid("codeRepositoryId", pr.code_repository_id.as_deref())?;
+        let ai_run_id = parse_opt_uuid("aiRunId", pr.ai_run_id.as_deref())?;
+        let state = if pr.pull_request_state.is_empty() {
+            "open".to_string()
+        } else {
+            truncate_chars(&pr.pull_request_state, 100)
+        };
+
+        let sql = format!(
+            r#"INSERT INTO "AIAgentTaskPullRequest" (
+                   "_id", "version", "projectId", "aiAgentId", "codeRepositoryId",
+                   "aiRunId", "title", "description", "pullRequestUrl",
+                   "pullRequestNumber", "pullRequestId", "pullRequestState",
+                   "headRefName", "baseRefName", "repoOrganizationName", "repoName"
+               )
+               VALUES (
+                   $1, 1, $2, $3, $4,
+                   $5, $6, $7, $8,
+                   $9, $10, $11,
+                   $12, $13, $14, $15
+               )
+               RETURNING {PR_COLUMNS}"#
+        );
+        let row = sqlx::query(&sql)
+            .bind(id)
+            .bind(project_id)
+            .bind(ai_agent_id)
+            .bind(code_repo_id)
+            .bind(ai_run_id)
+            .bind(truncate_chars(&pr.title, 100))
+            .bind(pr.description)
+            .bind(pr.pull_request_url)
+            .bind(pr.pull_request_number)
+            .bind(pr.pull_request_id)
+            .bind(state)
+            .bind(pr.head_ref_name.as_deref().map(|s| truncate_chars(s, 500)))
+            .bind(pr.base_ref_name.as_deref().map(|s| truncate_chars(s, 500)))
+            .bind(pr.repo_organization_name)
+            .bind(pr.repo_name.as_deref().map(|s| truncate_chars(s, 100)))
+            .fetch_one(&self.pool)
+            .await
+            .map_err(failed("AIAgentTaskPullRequest"))?;
+
+        let saved = map_pr_row(&row).map_err(failed("AIAgentTaskPullRequest"))?;
+
+        if let Some(run_uuid) = ai_run_id {
+            let outcome_patch = json!({
+                "pullRequestUrl": saved.pull_request_url,
+                "pullRequestId": saved.pull_request_id,
+                "pullRequestNumber": saved.pull_request_number,
+                "pullRequestRecordId": saved.id,
+            });
+            sqlx::query(
+                r#"UPDATE "AIRun"
+                   SET "taskOutcome" = COALESCE("taskOutcome", '{}'::jsonb) || $1,
+                       "version" = "version" + 1,
+                       "updatedAt" = CURRENT_TIMESTAMP
+                   WHERE "_id" = $2
+                     AND "deletedAt" IS NULL"#,
+            )
+            .bind(outcome_patch)
+            .bind(run_uuid)
+            .execute(&self.pool)
+            .await
+            .map_err(failed("AIRun"))?;
+        }
+
+        Ok(saved)
+    }
+
+    async fn open_pull_request_if_under_cap(
+        &self,
+        input: OpenPullRequestInput,
+        max_open_prs: usize,
+    ) -> Result<Option<PullRequestRecord>, DbError> {
+        let project_id_str = input.project_id.as_deref().ok_or_else(|| {
+            DbError::BadData("projectId is required to open a pull request".to_string())
+        })?;
+        let project_id = parse_uuid("projectId", project_id_str)?;
+        let ai_agent_id = parse_opt_uuid("aiAgentId", input.ai_agent_id.as_deref())?;
+        let code_repo_id = parse_opt_uuid("codeRepositoryId", input.code_repository_id.as_deref())?;
+        let ai_run_id = parse_opt_uuid("aiRunId", input.ai_run_id.as_deref())?;
+        let repo_name = truncate_chars(&input.repo_name, 100);
+        let cap = max_open_prs.max(1);
+
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(failed("AIAgentTaskPullRequest"))?;
+        let lock_key = format!(
+            "ai-pr-cap:{}:{}/{}",
+            project_id, input.repo_organization_name, repo_name
+        );
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+            .bind(&lock_key)
+            .execute(&mut *tx)
+            .await
+            .map_err(failed("AIAgentTaskPullRequest"))?;
+
+        let open_count: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*)
+               FROM "AIAgentTaskPullRequest"
+               WHERE "projectId" = $1
+                 AND "repoOrganizationName" = $2
+                 AND "repoName" = $3
+                 AND "pullRequestState" = 'open'
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(project_id)
+        .bind(&input.repo_organization_name)
+        .bind(&repo_name)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(failed("AIAgentTaskPullRequest"))?;
+
+        if usize::try_from(open_count).unwrap_or(0) >= cap {
+            tx.rollback()
+                .await
+                .map_err(failed("AIAgentTaskPullRequest"))?;
+            return Ok(None);
+        }
+
+        let pr_number = i32::try_from(open_count + 1).unwrap_or(i32::MAX);
+        let repo_path = if input.repo_organization_name.is_empty() {
+            repo_name.clone()
+        } else {
+            format!("{}/{}", input.repo_organization_name, repo_name)
+        };
+        let pr_url = format!("https://github.com/{repo_path}/pull/{pr_number}");
+        let pr_id = Uuid::new_v4();
+
+        let sql = format!(
+            r#"INSERT INTO "AIAgentTaskPullRequest" (
+                   "_id", "version", "projectId", "aiAgentId", "codeRepositoryId",
+                   "aiRunId", "title", "description", "pullRequestUrl",
+                   "pullRequestNumber", "pullRequestId", "pullRequestState",
+                   "headRefName", "baseRefName", "repoOrganizationName", "repoName"
+               )
+               VALUES (
+                   $1, 1, $2, $3, $4,
+                   $5, $6, $7, $8,
+                   $9, $10, 'open',
+                   $11, $12, $13, $14
+               )
+               RETURNING {PR_COLUMNS}"#
+        );
+        let row = sqlx::query(&sql)
+            .bind(pr_id)
+            .bind(project_id)
+            .bind(ai_agent_id)
+            .bind(code_repo_id)
+            .bind(ai_run_id)
+            .bind(truncate_chars(&input.title, 100))
+            .bind(input.description)
+            .bind(&pr_url)
+            .bind(pr_number)
+            .bind(input.pull_request_id)
+            .bind(
+                input
+                    .head_ref_name
+                    .as_deref()
+                    .map(|s| truncate_chars(s, 500)),
+            )
+            .bind(
+                input
+                    .base_ref_name
+                    .as_deref()
+                    .map(|s| truncate_chars(s, 500)),
+            )
+            .bind(&input.repo_organization_name)
+            .bind(&repo_name)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(failed("AIAgentTaskPullRequest"))?;
+
+        let saved = map_pr_row(&row).map_err(failed("AIAgentTaskPullRequest"))?;
+
+        if let Some(run_uuid) = ai_run_id {
+            let outcome_patch = json!({
+                "pullRequestUrl": saved.pull_request_url,
+                "pullRequestId": saved.pull_request_id,
+                "pullRequestNumber": saved.pull_request_number,
+                "pullRequestRecordId": saved.id,
+            });
+            sqlx::query(
+                r#"UPDATE "AIRun"
+                   SET "taskOutcome" = COALESCE("taskOutcome", '{}'::jsonb) || $1,
+                       "version" = "version" + 1,
+                       "updatedAt" = CURRENT_TIMESTAMP
+                   WHERE "_id" = $2
+                     AND "deletedAt" IS NULL"#,
+            )
+            .bind(outcome_patch)
+            .bind(run_uuid)
+            .execute(&mut *tx)
+            .await
+            .map_err(failed("AIRun"))?;
+        }
+
+        tx.commit()
+            .await
+            .map_err(failed("AIAgentTaskPullRequest"))?;
+        Ok(Some(saved))
+    }
+
+    async fn update_pull_request_state(
+        &self,
+        pull_request_record_id: &str,
+        state: &str,
+    ) -> Result<bool, DbError> {
+        let id = parse_uuid("pullRequestRecordId", pull_request_record_id)?;
+        let safe_state = truncate_chars(state, 100);
+        let is_merged = safe_state.eq_ignore_ascii_case("merged");
+        let res = sqlx::query(
+            r#"UPDATE "AIAgentTaskPullRequest"
+               SET "pullRequestState" = $1,
+                   "mergedAt" = CASE WHEN $2 THEN COALESCE("mergedAt", CURRENT_TIMESTAMP) ELSE "mergedAt" END,
+                   "version" = "version" + 1,
+                   "updatedAt" = CURRENT_TIMESTAMP
+               WHERE "_id" = $3
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(safe_state)
+        .bind(is_merged)
+        .bind(id)
+        .execute(&self.pool)
+        .await
+        .map_err(failed("AIAgentTaskPullRequest"))?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    async fn count_open_pull_requests_for_repo(
+        &self,
+        project_id: Option<&str>,
+        repo_org: &str,
+        repo_name: &str,
+    ) -> Result<usize, DbError> {
+        let project_uuid = match project_id {
+            Some(pid) => match parse_lookup_uuid(pid) {
+                Some(u) => Some(u),
+                None => return Ok(0),
+            },
+            None => None,
+        };
+        let count: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*)
+               FROM "AIAgentTaskPullRequest"
+               WHERE "pullRequestState" = 'open'
+                 AND "repoOrganizationName" = $1
+                 AND "repoName" = $2
+                 AND ($3::uuid IS NULL OR "projectId" = $3)
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(repo_org)
+        .bind(repo_name)
+        .bind(project_uuid)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(failed("AIAgentTaskPullRequest"))?;
+        Ok(usize::try_from(count).unwrap_or(0))
+    }
+
+    async fn heartbeat_ai_agent(
+        &self,
+        ai_agent_id: &str,
+        at: DateTime<Utc>,
+    ) -> Result<bool, DbError> {
+        let id = parse_uuid("aiAgentId", ai_agent_id)?;
+        let res = sqlx::query(
+            r#"UPDATE "AIAgent"
+               SET "lastAlive" = $1,
+                   "connectionStatus" = 'connected',
+                   "version" = "version" + 1,
+                   "updatedAt" = CURRENT_TIMESTAMP
+               WHERE "_id" = $2
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(at)
+        .bind(id)
+        .execute(&self.pool)
+        .await
+        .map_err(failed("AIAgent"))?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    async fn create_insight(&self, insight: AiInsightRecord) -> Result<AiInsightRecord, DbError> {
+        let id = parse_uuid("insightId", &insight.id)?;
+        let project_id = parse_uuid("projectId", &insight.project_id)?;
+        let triage_run_id = parse_opt_uuid("triageAiRunId", insight.triage_ai_run_id.as_deref())?;
+        let fix_run_id = parse_opt_uuid("fixAiRunId", insight.fix_ai_run_id.as_deref())?;
+        let verdict_user = parse_opt_uuid(
+            "humanVerdictByUserId",
+            insight.human_verdict_by_user_id.as_deref(),
+        )?;
+
+        let sql = format!(
+            r#"INSERT INTO "AIInsight" (
+                   "_id", "version", "projectId", "insightType", "status", "severity",
+                   "fingerprint", "title", "detailMarkdown", "serviceName", "evidence",
+                   "firstSeenAt", "lastSeenAt", "occurrenceCount",
+                   "triageAiRunId", "fixAiRunId", "triageSummaryMarkdown", "triageCompletedAt",
+                   "humanVerdict", "humanVerdictAt", "humanVerdictByUserId", "classification"
+               )
+               VALUES (
+                   $1, 1, $2, $3, $4, $5,
+                   $6, $7, $8, $9, $10,
+                   $11, $12, $13,
+                   $14, $15, $16, $17,
+                   $18, $19, $20, $21
+               )
+               RETURNING {INSIGHT_COLUMNS}"#
+        );
+        let row = sqlx::query(&sql)
+            .bind(id)
+            .bind(project_id)
+            .bind(truncate_chars(&insight.insight_type, 100))
+            .bind(truncate_chars(&insight.status, 100))
+            .bind(truncate_chars(&insight.severity, 100))
+            .bind(truncate_chars(&insight.fingerprint, 500))
+            .bind(truncate_chars(&insight.title, 500))
+            .bind(insight.detail_markdown)
+            .bind(
+                insight
+                    .service_name
+                    .as_deref()
+                    .map(|s| truncate_chars(s, 500)),
+            )
+            .bind(insight.evidence)
+            .bind(insight.first_seen_at)
+            .bind(insight.last_seen_at)
+            .bind(insight.occurrence_count)
+            .bind(triage_run_id)
+            .bind(fix_run_id)
+            .bind(insight.triage_summary_markdown)
+            .bind(insight.triage_completed_at)
+            .bind(
+                insight
+                    .human_verdict
+                    .as_deref()
+                    .map(|v| truncate_chars(v, 100)),
+            )
+            .bind(insight.human_verdict_at)
+            .bind(verdict_user)
+            .bind(
+                insight
+                    .classification
+                    .as_deref()
+                    .map(|c| truncate_chars(c, 100)),
+            )
+            .fetch_one(&self.pool)
+            .await
+            .map_err(failed("AIInsight"))?;
+
+        map_insight_row(&row).map_err(failed("AIInsight"))
+    }
+
+    async fn get_insight(&self, insight_id: &str) -> Result<Option<AiInsightRecord>, DbError> {
+        let Some(id) = parse_lookup_uuid(insight_id) else {
+            return Ok(None);
+        };
+        let sql = format!(
+            r#"SELECT {INSIGHT_COLUMNS} FROM "AIInsight" WHERE "_id" = $1 AND "deletedAt" IS NULL"#
+        );
+        let row = sqlx::query(&sql)
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(failed("AIInsight"))?;
+        row.as_ref()
+            .map(map_insight_row)
+            .transpose()
+            .map_err(failed("AIInsight"))
+    }
+
+    async fn apply_insight_action(
+        &self,
+        insight_id: &str,
+        action: AiInsightAction,
+    ) -> Result<Option<AiInsightRecord>, DbError> {
+        let id = parse_uuid("insightId", insight_id)?;
+        let row = match action {
+            AiInsightAction::Verdict { verdict, user_id } => {
+                let user_uuid = parse_opt_uuid("humanVerdictByUserId", user_id.as_deref())?;
+                let sql = format!(
+                    r#"UPDATE "AIInsight"
+                       SET "humanVerdict" = $1,
+                           "humanVerdictAt" = CURRENT_TIMESTAMP,
+                           "humanVerdictByUserId" = COALESCE($2, "humanVerdictByUserId"),
+                           "version" = "version" + 1,
+                           "updatedAt" = CURRENT_TIMESTAMP
+                       WHERE "_id" = $3
+                         AND "deletedAt" IS NULL
+                       RETURNING {INSIGHT_COLUMNS}"#
+                );
+                sqlx::query(&sql)
+                    .bind(truncate_chars(&verdict, 100))
+                    .bind(user_uuid)
+                    .bind(id)
+                    .fetch_optional(&self.pool)
+                    .await
+                    .map_err(failed("AIInsight"))?
+            }
+            AiInsightAction::Resolve => {
+                let sql = format!(
+                    r#"UPDATE "AIInsight"
+                       SET "status" = 'Resolved',
+                           "version" = "version" + 1,
+                           "updatedAt" = CURRENT_TIMESTAMP
+                       WHERE "_id" = $1
+                         AND "deletedAt" IS NULL
+                       RETURNING {INSIGHT_COLUMNS}"#
+                );
+                sqlx::query(&sql)
+                    .bind(id)
+                    .fetch_optional(&self.pool)
+                    .await
+                    .map_err(failed("AIInsight"))?
+            }
+            AiInsightAction::Reopen => {
+                let sql = format!(
+                    r#"UPDATE "AIInsight"
+                       SET "status" = 'ActionRequired',
+                           "version" = "version" + 1,
+                           "updatedAt" = CURRENT_TIMESTAMP
+                       WHERE "_id" = $1
+                         AND "deletedAt" IS NULL
+                       RETURNING {INSIGHT_COLUMNS}"#
+                );
+                sqlx::query(&sql)
+                    .bind(id)
+                    .fetch_optional(&self.pool)
+                    .await
+                    .map_err(failed("AIInsight"))?
+            }
+            AiInsightAction::DeployRegressionRevert { payload } => {
+                let patch = json!({ "deployRegressionRevert": payload });
+                let sql = format!(
+                    r#"UPDATE "AIInsight"
+                       SET "status" = 'Resolved',
+                           "evidence" = COALESCE("evidence", '{{}}'::jsonb) || $1,
+                           "version" = "version" + 1,
+                           "updatedAt" = CURRENT_TIMESTAMP
+                       WHERE "_id" = $2
+                         AND "deletedAt" IS NULL
+                       RETURNING {INSIGHT_COLUMNS}"#
+                );
+                sqlx::query(&sql)
+                    .bind(patch)
+                    .bind(id)
+                    .fetch_optional(&self.pool)
+                    .await
+                    .map_err(failed("AIInsight"))?
+            }
+            AiInsightAction::RecordTriage {
+                triage_ai_run_id,
+                summary_markdown,
+            } => {
+                let run_uuid = parse_opt_uuid("triageAiRunId", triage_ai_run_id.as_deref())?;
+                let sql = format!(
+                    r#"UPDATE "AIInsight"
+                       SET "triageAiRunId" = COALESCE($1, "triageAiRunId"),
+                           "triageSummaryMarkdown" = $2,
+                           "triageCompletedAt" = CURRENT_TIMESTAMP,
+                           "version" = "version" + 1,
+                           "updatedAt" = CURRENT_TIMESTAMP
+                       WHERE "_id" = $3
+                         AND "deletedAt" IS NULL
+                       RETURNING {INSIGHT_COLUMNS}"#
+                );
+                sqlx::query(&sql)
+                    .bind(run_uuid)
+                    .bind(summary_markdown)
+                    .bind(id)
+                    .fetch_optional(&self.pool)
+                    .await
+                    .map_err(failed("AIInsight"))?
+            }
+        };
+
+        row.as_ref()
+            .map(map_insight_row)
+            .transpose()
+            .map_err(failed("AIInsight"))
+    }
+
+    async fn record_security_case_triage(
+        &self,
+        case_id: &str,
+        _project_id: &str,
+        triage_summary: &str,
+        ai_verdict: Option<&str>,
+    ) -> Result<Option<SecurityCaseAiRecord>, DbError> {
+        let case_uuid = parse_uuid("caseId", case_id)?;
+        let row = sqlx::query(
+            r#"UPDATE "SecurityCase"
+               SET "aiTriageReport" = $1,
+                   "aiTriagedAt" = CURRENT_TIMESTAMP,
+                   "aiVerdict" = COALESCE($2, "aiVerdict"),
+                   "version" = "version" + 1,
+                   "updatedAt" = CURRENT_TIMESTAMP
+               WHERE "_id" = $3
+                 AND "deletedAt" IS NULL
+               RETURNING "_id", "projectId", "aiTriageReport",
+                         "aiResponseState", "aiHandOffReason", "aiHoldOutcome""#,
+        )
+        .bind(triage_summary)
+        .bind(ai_verdict.map(|v| truncate_chars(v, 100)))
+        .bind(case_uuid)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed("SecurityCase"))?;
+
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let actions = self.load_security_case_actions_map(case_uuid).await?;
+        let response_state: Option<String> = row
+            .try_get("aiResponseState")
+            .map_err(failed("SecurityCase"))?;
+        let hand_off: Option<String> = row
+            .try_get("aiHandOffReason")
+            .map_err(failed("SecurityCase"))?;
+        let hold_outcome: Option<String> = row
+            .try_get("aiHoldOutcome")
+            .map_err(failed("SecurityCase"))?;
+        Ok(Some(SecurityCaseAiRecord {
+            case_id: row
+                .try_get::<Uuid, _>("_id")
+                .map_err(failed("SecurityCase"))?
+                .to_string(),
+            project_id: row
+                .try_get::<Uuid, _>("projectId")
+                .map_err(failed("SecurityCase"))?
+                .to_string(),
+            triage_summary: row
+                .try_get::<Option<String>, _>("aiTriageReport")
+                .map_err(failed("SecurityCase"))?
+                .unwrap_or_default(),
+            actions,
+            taken_over: response_state.as_deref() == Some("HandedToPeople")
+                && hand_off.as_deref() == Some("TakenOver")
+                || hold_outcome.as_deref() == Some("TakenByPerson"),
+            paged: hold_outcome.as_deref() == Some("PageNow"),
+        }))
+    }
+
+    async fn get_security_case_ai(
+        &self,
+        case_id: &str,
+    ) -> Result<Option<SecurityCaseAiRecord>, DbError> {
+        let Some(case_uuid) = parse_lookup_uuid(case_id) else {
+            return Ok(None);
+        };
+        let row = sqlx::query(
+            r#"SELECT "_id", "projectId", "aiTriageReport",
+                      "aiResponseState", "aiHandOffReason", "aiHoldOutcome"
+               FROM "SecurityCase"
+               WHERE "_id" = $1
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(case_uuid)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed("SecurityCase"))?;
+
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let actions = self.load_security_case_actions_map(case_uuid).await?;
+        let response_state: Option<String> = row
+            .try_get("aiResponseState")
+            .map_err(failed("SecurityCase"))?;
+        let hand_off: Option<String> = row
+            .try_get("aiHandOffReason")
+            .map_err(failed("SecurityCase"))?;
+        let hold_outcome: Option<String> = row
+            .try_get("aiHoldOutcome")
+            .map_err(failed("SecurityCase"))?;
+        Ok(Some(SecurityCaseAiRecord {
+            case_id: row
+                .try_get::<Uuid, _>("_id")
+                .map_err(failed("SecurityCase"))?
+                .to_string(),
+            project_id: row
+                .try_get::<Uuid, _>("projectId")
+                .map_err(failed("SecurityCase"))?
+                .to_string(),
+            triage_summary: row
+                .try_get::<Option<String>, _>("aiTriageReport")
+                .map_err(failed("SecurityCase"))?
+                .unwrap_or_default(),
+            actions,
+            taken_over: response_state.as_deref() == Some("HandedToPeople")
+                && hand_off.as_deref() == Some("TakenOver")
+                || hold_outcome.as_deref() == Some("TakenByPerson"),
+            paged: hold_outcome.as_deref() == Some("PageNow"),
+        }))
+    }
+
+    async fn add_security_case_evidence(
+        &self,
+        evidence: SecurityCaseEvidenceRecord,
+    ) -> Result<SecurityCaseEvidenceRecord, DbError> {
+        let id = parse_uuid("evidenceId", &evidence.id)?;
+        let project_id = parse_uuid("projectId", &evidence.project_id)?;
+        let case_id = parse_uuid("securityCaseId", &evidence.security_case_id)?;
+        let row = sqlx::query(
+            r#"INSERT INTO "SecurityCaseEvidence" (
+                   "_id", "version", "projectId", "securityCaseId",
+                   "kind", "name", "description", "url",
+                   "eventUid", "eventTime", "eventSnapshot"
+               )
+               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+               RETURNING "_id", "projectId", "securityCaseId", "kind", "name",
+                         "description", "url", "eventUid", "eventTime",
+                         "eventSnapshot", "createdAt""#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(case_id)
+        .bind(truncate_chars(&evidence.kind, 100))
+        .bind(truncate_chars(&evidence.name, 500))
+        .bind(evidence.description)
+        .bind(evidence.url)
+        .bind(
+            evidence
+                .event_uid
+                .as_deref()
+                .map(|s| truncate_chars(s, 500)),
+        )
+        .bind(evidence.event_time)
+        .bind(evidence.event_snapshot)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(failed("SecurityCaseEvidence"))?;
+
+        map_security_evidence_row(&row).map_err(failed("SecurityCaseEvidence"))
+    }
+
+    async fn list_security_case_evidence(
+        &self,
+        case_id: &str,
+    ) -> Result<Vec<SecurityCaseEvidenceRecord>, DbError> {
+        let Some(case_uuid) = parse_lookup_uuid(case_id) else {
+            return Ok(Vec::new());
+        };
+        let rows = sqlx::query(
+            r#"SELECT "_id", "projectId", "securityCaseId", "kind", "name",
+                      "description", "url", "eventUid", "eventTime",
+                      "eventSnapshot", "createdAt"
+               FROM "SecurityCaseEvidence"
+               WHERE "securityCaseId" = $1
+                 AND "deletedAt" IS NULL
+               ORDER BY "createdAt" ASC"#,
+        )
+        .bind(case_uuid)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed("SecurityCaseEvidence"))?;
+
+        let mut list = Vec::with_capacity(rows.len());
+        for row in &rows {
+            list.push(map_security_evidence_row(row).map_err(failed("SecurityCaseEvidence"))?);
+        }
+        Ok(list)
+    }
+
+    async fn take_over_security_case(
+        &self,
+        case_id: &str,
+        user_id: Option<&str>,
+    ) -> Result<bool, DbError> {
+        let case_uuid = parse_uuid("caseId", case_id)?;
+        let user_uuid = parse_opt_uuid("userId", user_id)?;
+        let res = sqlx::query(
+            r#"UPDATE "SecurityCase"
+               SET "aiResponseState" = 'HandedToPeople',
+                   "aiHandOffReason" = 'TakenOver',
+                   "aiHoldOutcome" = 'TakenByPerson',
+                   "aiHoldEndedAt" = COALESCE("aiHoldEndedAt", CURRENT_TIMESTAMP),
+                   "aiHoldEndedByUserId" = COALESCE($1, "aiHoldEndedByUserId"),
+                   "version" = "version" + 1,
+                   "updatedAt" = CURRENT_TIMESTAMP
+               WHERE "_id" = $2
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(user_uuid)
+        .bind(case_uuid)
+        .execute(&self.pool)
+        .await
+        .map_err(failed("SecurityCase"))?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    async fn page_now_security_case(
+        &self,
+        case_id: &str,
+        user_id: Option<&str>,
+    ) -> Result<bool, DbError> {
+        let case_uuid = parse_uuid("caseId", case_id)?;
+        let user_uuid = parse_opt_uuid("userId", user_id)?;
+        let res = sqlx::query(
+            r#"UPDATE "SecurityCase"
+               SET "aiHoldOutcome" = 'PageNow',
+                   "aiHoldEndedAt" = COALESCE("aiHoldEndedAt", CURRENT_TIMESTAMP),
+                   "aiHoldEndedByUserId" = COALESCE($1, "aiHoldEndedByUserId"),
+                   "version" = "version" + 1,
+                   "updatedAt" = CURRENT_TIMESTAMP
+               WHERE "_id" = $2
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(user_uuid)
+        .bind(case_uuid)
+        .execute(&self.pool)
+        .await
+        .map_err(failed("SecurityCase"))?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    async fn create_security_case_ai_action(
+        &self,
+        action: SecurityCaseAiActionRecord,
+    ) -> Result<SecurityCaseAiActionRecord, DbError> {
+        let id = parse_uuid("actionId", &action.id)?;
+        let project_id = parse_uuid("projectId", &action.project_id)?;
+        let case_id = parse_uuid("securityCaseId", &action.security_case_id)?;
+        let ai_run_id = parse_opt_uuid("aiRunId", action.ai_run_id.as_deref())?;
+        let decided_by = parse_opt_uuid("decidedByUserId", action.decided_by_user_id.as_deref())?;
+
+        let sql = format!(
+            r#"INSERT INTO "SecurityCaseAiAction" (
+                   "_id", "version", "projectId", "securityCaseId", "aiRunId",
+                   "kind", "area", "mode", "status", "reason",
+                   "stepKey", "target", "evidence", "report",
+                   "askedAt", "decidedAt", "decidedByUserId", "doneAt"
+               )
+               VALUES (
+                   $1, 1, $2, $3, $4,
+                   $5, $6, $7, $8, $9,
+                   $10, $11, $12, $13,
+                   $14, $15, $16, $17
+               )
+               RETURNING {SECURITY_ACTION_COLUMNS}"#
+        );
+        let row = sqlx::query(&sql)
+            .bind(id)
+            .bind(project_id)
+            .bind(case_id)
+            .bind(ai_run_id)
+            .bind(truncate_chars(&action.kind, 100))
+            .bind(action.area.as_deref().map(|s| truncate_chars(s, 100)))
+            .bind(action.mode.as_deref().map(|s| truncate_chars(s, 100)))
+            .bind(truncate_chars(&action.status, 100))
+            .bind(truncate_chars(&action.reason, 100))
+            .bind(action.step_key.as_deref().map(|s| truncate_chars(s, 100)))
+            .bind(action.target.as_deref().map(|s| truncate_chars(s, 500)))
+            .bind(action.evidence)
+            .bind(action.report)
+            .bind(action.asked_at)
+            .bind(action.decided_at)
+            .bind(decided_by)
+            .bind(action.done_at)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(failed("SecurityCaseAiAction"))?;
+
+        map_security_action_row(&row).map_err(failed("SecurityCaseAiAction"))
+    }
+
+    async fn decide_security_case_ai_action(
+        &self,
+        case_id: &str,
+        action_id: &str,
+        decision: &str,
+        user_id: Option<&str>,
+    ) -> Result<Option<SecurityCaseAiActionRecord>, DbError> {
+        if !matches!(decision, "approve" | "reject") {
+            return Err(DbError::BadData(
+                "decision must be 'approve' or 'reject'".to_string(),
+            ));
+        }
+        let case_uuid = parse_uuid("caseId", case_id)?;
+        let action_uuid = parse_uuid("actionId", action_id)?;
+        let user_uuid = parse_opt_uuid("decidedByUserId", user_id)?;
+        let (status, reason, mark_done) = if decision == "approve" {
+            ("Done", "Approved", true)
+        } else {
+            ("Declined", "DeclinedByPerson", false)
+        };
+        let sql = format!(
+            r#"UPDATE "SecurityCaseAiAction"
+               SET "status" = $1,
+                   "reason" = $2,
+                   "decidedAt" = CURRENT_TIMESTAMP,
+                   "decidedByUserId" = COALESCE($3, "decidedByUserId"),
+                   "doneAt" = CASE WHEN $4 THEN COALESCE("doneAt", CURRENT_TIMESTAMP) ELSE "doneAt" END,
+                   "version" = "version" + 1,
+                   "updatedAt" = CURRENT_TIMESTAMP
+               WHERE "_id" = $5
+                 AND "securityCaseId" = $6
+                 AND "deletedAt" IS NULL
+               RETURNING {SECURITY_ACTION_COLUMNS}"#
+        );
+        let row = sqlx::query(&sql)
+            .bind(status)
+            .bind(reason)
+            .bind(user_uuid)
+            .bind(mark_done)
+            .bind(action_uuid)
+            .bind(case_uuid)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(failed("SecurityCaseAiAction"))?;
+
+        row.as_ref()
+            .map(map_security_action_row)
+            .transpose()
+            .map_err(failed("SecurityCaseAiAction"))
+    }
+
+    async fn list_global_llms(&self) -> Result<Vec<GlobalLlmEntry>, DbError> {
+        let rows = sqlx::query(
+            r#"SELECT "_id", "name", "llmType", "modelName", "isDefault"
+               FROM "LlmProvider"
+               WHERE "isGlobalLlm" = true
+                 AND "deletedAt" IS NULL
+               ORDER BY "isDefault" DESC, "createdAt" DESC"#,
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed("LlmProvider"))?;
+
+        let mut list = Vec::with_capacity(rows.len());
+        for row in &rows {
+            list.push(map_global_llm_row(row).map_err(failed("LlmProvider"))?);
+        }
+        Ok(list)
+    }
+
+    async fn list_chat_providers(
+        &self,
+        project_id: Option<&str>,
+    ) -> Result<Vec<GlobalLlmEntry>, DbError> {
+        let Some(project_uuid) = project_id.and_then(parse_lookup_uuid) else {
+            return self.list_global_llms().await;
+        };
+        let rows = sqlx::query(
+            r#"SELECT "_id", "name", "llmType", "modelName", "isDefault"
+               FROM "LlmProvider"
+               WHERE (
+                   "projectId" = $1
+                   OR ("projectId" IS NULL AND "isGlobalLlm" = true)
+               )
+                 AND "deletedAt" IS NULL
+               ORDER BY ("projectId" IS NULL) ASC, "isDefault" DESC, "name" ASC"#,
+        )
+        .bind(project_uuid)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed("LlmProvider"))?;
+
+        let mut list = Vec::with_capacity(rows.len());
+        for row in &rows {
+            list.push(map_global_llm_row(row).map_err(failed("LlmProvider"))?);
+        }
+        Ok(list)
+    }
+
+    async fn upsert_external_mcp_server(
+        &self,
+        input: UpsertExternalMcpServerInput,
+    ) -> Result<ExternalMcpServerEntry, DbError> {
+        let tools_json = Value::Array(
+            input
+                .discovered_tools
+                .iter()
+                .map(|name| {
+                    json!({
+                        "name": name,
+                        "readsOnly": true
+                    })
+                })
+                .collect(),
+        );
+        let safe_name = truncate_chars(&input.name, 100);
+
+        if let Some(id_str) = input.id.as_deref() {
+            let server_uuid = parse_uuid("serverId", id_str)?;
+            let updated = sqlx::query(
+                r#"UPDATE "ExternalMcpServer"
+                   SET "name" = $1,
+                       "url" = $2,
+                       "tools" = $3,
+                       "lastCheckedAt" = CURRENT_TIMESTAMP,
+                       "lastConnectedAt" = CURRENT_TIMESTAMP,
+                       "lastError" = NULL,
+                       "version" = "version" + 1,
+                       "updatedAt" = CURRENT_TIMESTAMP
+                   WHERE "_id" = $4
+                     AND "deletedAt" IS NULL
+                   RETURNING "_id", "name", "url", "tools""#,
+            )
+            .bind(&safe_name)
+            .bind(&input.url)
+            .bind(&tools_json)
+            .bind(server_uuid)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(failed("ExternalMcpServer"))?;
+
+            if let Some(row) = updated {
+                return map_external_mcp_row(&row).map_err(failed("ExternalMcpServer"));
+            }
+
+            let Some(pid_str) = input.project_id.as_deref() else {
+                return Err(DbError::NotFound(format!(
+                    "ExternalMcpServer '{server_uuid}' not found."
+                )));
+            };
+            let project_uuid = parse_uuid("projectId", pid_str)?;
+            let row = sqlx::query(
+                r#"INSERT INTO "ExternalMcpServer" (
+                       "_id", "version", "projectId", "name", "url",
+                       "authType", "isEnabled", "tools",
+                       "lastCheckedAt", "lastConnectedAt"
+                   )
+                   VALUES ($1, 1, $2, $3, $4, 'None', true, $5, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                   RETURNING "_id", "name", "url", "tools""#,
+            )
+            .bind(server_uuid)
+            .bind(project_uuid)
+            .bind(&safe_name)
+            .bind(&input.url)
+            .bind(&tools_json)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(failed("ExternalMcpServer"))?;
+            return map_external_mcp_row(&row).map_err(failed("ExternalMcpServer"));
+        }
+
+        let pid_str = input.project_id.as_deref().ok_or_else(|| {
+            DbError::BadData("projectId is required to create an ExternalMcpServer".to_string())
+        })?;
+        let project_uuid = parse_uuid("projectId", pid_str)?;
+        let server_uuid = Uuid::new_v4();
+        let row = sqlx::query(
+            r#"INSERT INTO "ExternalMcpServer" (
+                   "_id", "version", "projectId", "name", "url",
+                   "authType", "isEnabled", "tools",
+                   "lastCheckedAt", "lastConnectedAt"
+               )
+               VALUES ($1, 1, $2, $3, $4, 'None', true, $5, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+               RETURNING "_id", "name", "url", "tools""#,
+        )
+        .bind(server_uuid)
+        .bind(project_uuid)
+        .bind(&safe_name)
+        .bind(&input.url)
+        .bind(&tools_json)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(failed("ExternalMcpServer"))?;
+
+        map_external_mcp_row(&row).map_err(failed("ExternalMcpServer"))
+    }
+
+    async fn get_external_mcp_server(
+        &self,
+        server_id: &str,
+    ) -> Result<Option<ExternalMcpServerEntry>, DbError> {
+        let Some(server_uuid) = parse_lookup_uuid(server_id) else {
+            return Ok(None);
+        };
+        let row = sqlx::query(
+            r#"SELECT "_id", "name", "url", "tools"
+               FROM "ExternalMcpServer"
+               WHERE "_id" = $1
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(server_uuid)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed("ExternalMcpServer"))?;
+        row.as_ref()
+            .map(map_external_mcp_row)
+            .transpose()
+            .map_err(failed("ExternalMcpServer"))
+    }
+
+    async fn list_external_mcp_servers(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<ExternalMcpServerEntry>, DbError> {
+        let Some(project_uuid) = parse_lookup_uuid(project_id) else {
+            return Ok(Vec::new());
+        };
+        let rows = sqlx::query(
+            r#"SELECT "_id", "name", "url", "tools"
+               FROM "ExternalMcpServer"
+               WHERE "projectId" = $1
+                 AND "deletedAt" IS NULL
+               ORDER BY "createdAt" ASC"#,
+        )
+        .bind(project_uuid)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed("ExternalMcpServer"))?;
+        let mut list = Vec::with_capacity(rows.len());
+        for row in &rows {
+            list.push(map_external_mcp_row(row).map_err(failed("ExternalMcpServer"))?);
+        }
+        Ok(list)
+    }
+}

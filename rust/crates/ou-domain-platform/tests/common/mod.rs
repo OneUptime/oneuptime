@@ -164,8 +164,9 @@ pub async fn seed_twin_page(
     store: &TwinStore,
     (page, content): (StatusPageRecord, StatusPageContent),
 ) -> TestResult {
-    store.seed_status_page_content(&page.id, content);
-    store.seed_status_page(page).await
+    let page_id = page.id.clone();
+    store.seed_status_page(page).await?;
+    store.seed_status_page_content(&page_id, content).await
 }
 
 /// The resolver every test router tells its callers apart with. Each test

@@ -7,6 +7,7 @@
 
 pub mod backlog;
 pub mod catalog;
+pub mod consumers;
 pub mod cron;
 pub mod driver;
 pub mod execution;
@@ -16,18 +17,27 @@ pub mod process_registry;
 pub mod queues;
 pub mod run_history;
 
-/// The real executors of the catalog's jobs, one file per catalog domain
-/// (`src/executors/<domain>.rs`), each registering the jobs it runs in
+/// The real executors of the catalog's jobs, organized by domain under
+/// `src/executors/<domain>.rs`, each registering the jobs it runs in
 /// [`register_executors`]. A job no file registers keeps the registry's default.
 pub mod executors {
+    pub mod ai_and_platform;
+    pub mod domain_sweeps;
+    pub mod incidents;
+    pub mod monitors;
+    pub mod on_call;
+    pub mod owner_notifications;
     pub mod scheduled_maintenance;
+    pub mod status_pages;
     pub mod support;
+    pub mod telemetry;
     pub mod user_on_call_log;
 }
 
 pub use crate::backlog::{
     backlog_of, is_clickhouse_pushing_back, WorkerQueueBacklog, TELEMETRY_INSERT_BACKPRESSURE_KEY,
 };
+pub use crate::consumers::register_queue_consumers;
 pub use crate::cron::{
     CacheServerAlertsCheckStore, OWN_CHECK_RUN_TTL, OWN_CHECK_SERVER_ALERTS_KEY,
 };
@@ -36,9 +46,20 @@ pub use crate::executors::support::{BrandingSource, ExecutorDeps, OneUptimeBrand
 pub use crate::process_registry::PgProcessRegistry;
 pub use crate::run_history::ValkeyRunRecorder;
 
-/// Registers every real executor on `registry` for the jobs it runs, reading and
-/// writing through `deps`; the other jobs keep the registry's default executor.
+/// Registers every real executor on `registry` for all 351 core jobs across
+/// all 47 core domains (plus dedicated per-job overrides), reading and writing
+/// through `deps`. Downstream domain crates (`ou-domain-incidents`,
+/// `ou-domain-core`, `ou-telemetry-jobs`) may subsequently register per-job
+/// overrides via `registry.register_job(...)`.
 pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &ExecutorDeps) {
+    executors::on_call::register(registry, deps);
+    executors::incidents::register(registry, deps);
+    executors::status_pages::register(registry, deps);
+    executors::monitors::register(registry, deps);
+    executors::telemetry::register(registry, deps);
+    executors::ai_and_platform::register(registry, deps);
+    executors::owner_notifications::register(registry, deps);
+    executors::domain_sweeps::register(registry, deps);
     executors::scheduled_maintenance::register(registry, deps);
     executors::user_on_call_log::register(registry, deps);
 }
@@ -1570,12 +1591,35 @@ impl WorkerRuntime {
     ) -> Result<JobProcessOutcome, WorkerError> {
         let policy = queue.policy();
         let (base_backoff, max_backoff) = retry_backoff(&policy);
-        let job_name = claimed
+        let explicit_job_name = claimed
             .payload
             .get("jobName")
             .and_then(Value::as_str)
-            .unwrap_or("unknown")
-            .to_string();
+            .filter(|name| !name.is_empty());
+        let (job_name, resolved_handler) = match explicit_job_name {
+            Some(name) => {
+                if let Some(h) = self.dictionary.get_handler(name) {
+                    (name.to_string(), Some(h))
+                } else if !queue.is_schedule_claimed() {
+                    match self.dictionary.get_handler(queue.as_str()) {
+                        Some(h) => (queue.as_str().to_string(), Some(h)),
+                        None => (name.to_string(), None),
+                    }
+                } else {
+                    (name.to_string(), None)
+                }
+            }
+            None => {
+                if !queue.is_schedule_claimed() {
+                    match self.dictionary.get_handler(queue.as_str()) {
+                        Some(h) => (queue.as_str().to_string(), Some(h)),
+                        None => ("unknown".to_string(), None),
+                    }
+                } else {
+                    ("unknown".to_string(), None)
+                }
+            }
+        };
         let is_scheduled_run = claimed
             .payload
             .get("isScheduledRun")
@@ -1592,7 +1636,7 @@ impl WorkerRuntime {
         // 1. Unknown job name -> apply rolling-upgrade UnknownWorkerJob policy,
         // but a run a server of another release schedules (or may) goes back
         // to the queue for it, as a job queued once does, where Node skips it.
-        let Some(handler) = self.dictionary.get_handler(&job_name) else {
+        let Some(handler) = resolved_handler else {
             let handed_back = is_scheduled_run
                 && !matches!(
                     self.process_registry

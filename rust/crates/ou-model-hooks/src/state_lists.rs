@@ -1,0 +1,425 @@
+//! Hooks for the five remaining project state/priority/label list tables not owned by
+//! `ou-domain-incidents`:
+//! - `MonitorStatus` (`state_order::MONITOR_STATUS` + `archivable_values::MONITOR_STATUS`)
+//! - `ScheduledMaintenanceState` (`state_order::SCHEDULED_MAINTENANCE_STATE` + `archivable_values::SCHEDULED_MAINTENANCE_STATE`)
+//! - `SecurityCaseStatus` (`state_order::SECURITY_CASE_STATUS` + `archivable_values::SECURITY_CASE_STATUS`)
+//! - `SecurityCasePriority` (`state_order::SECURITY_CASE_PRIORITY` + `archivable_values::SECURITY_CASE_PRIORITY`)
+//! - `Label` (`archivable_values::LABEL`)
+//!
+//! `IncidentState`, `AlertState`, `IncidentPostmortemStatus`, `IncidentSeverity`, `AlertSeverity`,
+//! and `IncidentRole` are owned by `ou-domain-incidents` and MUST NOT be registered here.
+
+use crate::archivable_value_guard;
+use crate::archivable_values::{self, ArchivableValueDefinition};
+use crate::js;
+use crate::state_order::{self, StateListDefinition};
+use crate::state_order_guard::{self, Placement};
+use async_trait::async_trait;
+use ou_db_pg::{
+    CarryForward, CreateBy, DbError, DeleteBy, HookContext, HookRegistryError, InteractionProps,
+    ModelHooks, MovedRow, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, UpdateBy,
+};
+use ou_schema_ir::find_pg_table;
+use serde_json::{json, Map, Value};
+use sqlx::PgPool;
+use std::sync::Arc;
+use uuid::Uuid;
+
+/// Maximum response target in minutes for `SecurityCasePriority` (`365 * 24 * 60` = 1 year),
+/// matching `MAX_SECURITY_CASE_TARGET_IN_MINUTES` in `SecurityCaseTargets.ts`.
+pub const MAX_SECURITY_CASE_TARGET_IN_MINUTES: i64 = 365 * 24 * 60;
+
+/// Extra table-specific checks on top of the shared state-order and archivable-value guards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExtraCheck {
+    None,
+    /// `SecurityCaseStatus`: refuse non-root delete while any `SecurityCase` references the status.
+    SecurityCaseStatus,
+    /// `SecurityCasePriority`: validate response targets on create/update and refuse non-root
+    /// delete while any `SecurityCase` or `SecurityPlaybook` references the priority.
+    SecurityCasePriority,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct StateListService {
+    table_name: &'static str,
+    list: &'static StateListDefinition,
+    values: &'static ArchivableValueDefinition,
+    delete_names_no_row: &'static str,
+    keeps_order: bool,
+    extra: ExtraCheck,
+}
+
+const STATE_LIST_SERVICES: [StateListService; 4] = [
+    StateListService {
+        table_name: "MonitorStatus",
+        list: &state_order::MONITOR_STATUS,
+        values: &archivable_values::MONITOR_STATUS,
+        delete_names_no_row: "_id should be present when deleting Monitor Status. Please try the delete with objectId",
+        keeps_order: false,
+        extra: ExtraCheck::None,
+    },
+    StateListService {
+        table_name: "ScheduledMaintenanceState",
+        list: &state_order::SCHEDULED_MAINTENANCE_STATE,
+        values: &archivable_values::SCHEDULED_MAINTENANCE_STATE,
+        delete_names_no_row: "_id should be present when deleting scheduled maintenance states. Please try the delete with objectId",
+        keeps_order: true,
+        extra: ExtraCheck::None,
+    },
+    StateListService {
+        table_name: "SecurityCaseStatus",
+        list: &state_order::SECURITY_CASE_STATUS,
+        values: &archivable_values::SECURITY_CASE_STATUS,
+        delete_names_no_row: "_id should be present when deleting security case statuses. Please try the delete with objectId",
+        keeps_order: true,
+        extra: ExtraCheck::SecurityCaseStatus,
+    },
+    StateListService {
+        table_name: "SecurityCasePriority",
+        list: &state_order::SECURITY_CASE_PRIORITY,
+        values: &archivable_values::SECURITY_CASE_PRIORITY,
+        delete_names_no_row: "_id should be present when deleting security case priorities. Please try the delete with objectId",
+        keeps_order: true,
+        extra: ExtraCheck::SecurityCasePriority,
+    },
+];
+
+/// Registers hooks for `MonitorStatus`, `ScheduledMaintenanceState`, `SecurityCaseStatus`,
+/// `SecurityCasePriority`, and `Label`.
+pub fn register_state_list_hooks(
+    registry: &mut PgHookRegistry,
+    postgres: Option<&PgPool>,
+) -> Result<(), HookRegistryError> {
+    for service in STATE_LIST_SERVICES {
+        let hooks = StateListHooks {
+            service,
+            postgres: postgres.cloned(),
+        };
+        registry.register(service.table_name, Arc::new(hooks))?;
+    }
+    registry.register("Label", Arc::new(LabelHooks))?;
+    Ok(())
+}
+
+/// Hooks for one ordered state/priority table.
+#[derive(Debug, Clone)]
+pub struct StateListHooks {
+    service: StateListService,
+    postgres: Option<PgPool>,
+}
+
+fn root_no_hooks() -> InteractionProps {
+    let mut props = InteractionProps::root();
+    props.ignore_hooks = true;
+    props
+}
+
+fn validate_response_target(field: &str, value: &Value) -> Result<(), DbError> {
+    if value.is_null() {
+        return Ok(());
+    }
+    let minutes = match value {
+        Value::Number(num) => {
+            if let Some(i) = num.as_i64() {
+                i
+            } else if let Some(f) = num.as_f64() {
+                if f.is_finite() && f.fract() == 0.0 && f >= 0.0 && f <= i64::MAX as f64 {
+                    f as i64
+                } else {
+                    return Err(DbError::BadData(format!(
+                        "{field} must be a whole number of minutes between 1 and {MAX_SECURITY_CASE_TARGET_IN_MINUTES}."
+                    )));
+                }
+            } else {
+                return Err(DbError::BadData(format!(
+                    "{field} must be a whole number of minutes between 1 and {MAX_SECURITY_CASE_TARGET_IN_MINUTES}."
+                )));
+            }
+        }
+        _ => {
+            return Err(DbError::BadData(format!(
+                "{field} must be a whole number of minutes between 1 and {MAX_SECURITY_CASE_TARGET_IN_MINUTES}."
+            )));
+        }
+    };
+
+    if !(1..=MAX_SECURITY_CASE_TARGET_IN_MINUTES).contains(&minutes) {
+        return Err(DbError::BadData(format!(
+            "{field} must be between 1 and {MAX_SECURITY_CASE_TARGET_IN_MINUTES} minutes."
+        )));
+    }
+    Ok(())
+}
+
+fn check_priority_response_targets(data: &PgRow) -> Result<(), DbError> {
+    if let Some(val) = data.get("acknowledgeWithinInMinutes") {
+        validate_response_target("acknowledgeWithinInMinutes", val)?;
+    }
+    if let Some(val) = data.get("containWithinInMinutes") {
+        validate_response_target("containWithinInMinutes", val)?;
+    }
+    Ok(())
+}
+
+async fn count_referencing(
+    ctx: HookContext<'_>,
+    ref_table_name: &str,
+    fk_column: &str,
+    ids: &[String],
+) -> Result<u64, DbError> {
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    let Some(ref_table) = find_pg_table(ref_table_name) else {
+        return Ok(0);
+    };
+    let mut query = Map::new();
+    query.insert(
+        fk_column.to_string(),
+        json!({ "_type": "Includes", "value": ids }),
+    );
+    Ok(ctx
+        .service
+        .count_by(ref_table, query, None, &root_no_hooks(), false)
+        .await?
+        .count)
+}
+
+#[async_trait]
+impl ModelHooks for StateListHooks {
+    async fn on_before_create(
+        &self,
+        ctx: HookContext<'_>,
+        mut create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        if self.service.extra == ExtraCheck::SecurityCasePriority {
+            check_priority_response_targets(&create_by.data)?;
+        }
+        let placement =
+            state_order_guard::before_create(ctx, self.service.list, &mut create_by).await?;
+        archivable_value_guard::before_create(ctx, self.service.values, &create_by).await?;
+        Ok(match placement {
+            Some(placement) => {
+                OnCreate::with_carry_forward(create_by, CarryForward::new(placement))
+            }
+            None => OnCreate::new(create_by),
+        })
+    }
+
+    async fn on_create_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+        created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        if let Some(placement) = on_create.carry_forward.get::<Placement>() {
+            state_order_guard::make_room(self.postgres.as_ref(), ctx.table.table_name, placement)
+                .await;
+        }
+        Ok(created)
+    }
+
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        if self.service.extra == ExtraCheck::SecurityCasePriority {
+            check_priority_response_targets(&update_by.data)?;
+        }
+        if self.service.keeps_order {
+            state_order_guard::before_update(ctx, self.service.list, &mut update_by).await?;
+        }
+        archivable_value_guard::before_update(ctx, self.service.values, &mut update_by).await?;
+        Ok(OnUpdate::new(update_by))
+    }
+
+    async fn on_before_move_in_list(
+        &self,
+        ctx: HookContext<'_>,
+        _id: Uuid,
+        changed_rows: &[MovedRow],
+        props: &InteractionProps,
+    ) -> Result<(), DbError> {
+        if self.service.keeps_order {
+            state_order_guard::before_move(ctx, self.service.list, changed_rows, props).await?;
+        }
+        Ok(())
+    }
+
+    async fn on_before_delete(
+        &self,
+        ctx: HookContext<'_>,
+        mut delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        if js::is_falsy(delete_by.query.get("_id")) && !delete_by.props.is_root {
+            return Err(DbError::BadData(
+                self.service.delete_names_no_row.to_string(),
+            ));
+        }
+
+        // Run state_order_guard::before_delete on all four tables (including MonitorStatus,
+        // which protects built-in operational/offline rows even though keeps_order is false).
+        state_order_guard::before_delete(ctx, self.service.list, &mut delete_by).await?;
+
+        if !delete_by.props.is_root {
+            match self.service.extra {
+                ExtraCheck::None => {}
+                ExtraCheck::SecurityCaseStatus => {
+                    let select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
+                    let targets = ctx
+                        .service
+                        .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
+                        .await?;
+                    let ids: Vec<String> = targets
+                        .iter()
+                        .filter_map(|row| row.get("_id").and_then(Value::as_str).map(String::from))
+                        .collect();
+                    let in_use =
+                        count_referencing(ctx, "SecurityCase", "securityCaseStatusId", &ids)
+                            .await?;
+                    if in_use > 0 {
+                        let noun = if in_use == 1 {
+                            "security case"
+                        } else {
+                            "security cases"
+                        };
+                        return Err(DbError::BadData(format!(
+                            "This status cannot be deleted because {in_use} {noun} currently use it. Archive it instead or move those cases first."
+                        )));
+                    }
+                }
+                ExtraCheck::SecurityCasePriority => {
+                    let select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
+                    let targets = ctx
+                        .service
+                        .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
+                        .await?;
+                    let ids: Vec<String> = targets
+                        .iter()
+                        .filter_map(|row| row.get("_id").and_then(Value::as_str).map(String::from))
+                        .collect();
+                    let case_count =
+                        count_referencing(ctx, "SecurityCase", "securityCasePriorityId", &ids)
+                            .await?;
+                    if case_count > 0 {
+                        let noun = if case_count == 1 {
+                            "security case"
+                        } else {
+                            "security cases"
+                        };
+                        return Err(DbError::BadData(format!(
+                            "This priority cannot be deleted because {case_count} {noun} currently use it. Archive it instead or change their priority first."
+                        )));
+                    }
+                    let playbook_count = count_referencing(
+                        ctx,
+                        "SecurityPlaybook",
+                        "minimumSecurityCasePriorityId",
+                        &ids,
+                    )
+                    .await?;
+                    if playbook_count > 0 {
+                        let noun = if playbook_count == 1 {
+                            "security playbook"
+                        } else {
+                            "security playbooks"
+                        };
+                        return Err(DbError::BadData(format!(
+                            "This priority cannot be deleted because {playbook_count} {noun} reference it as a minimum priority."
+                        )));
+                    }
+                }
+            }
+        }
+
+        Ok(OnDelete::new(delete_by))
+    }
+}
+
+/// Hooks for `Label` (Node's `LabelService`): enforces `archivable_values::LABEL` and
+/// case-insensitive duplicate name rejection within a project.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct LabelHooks;
+
+#[async_trait]
+impl ModelHooks for LabelHooks {
+    async fn on_before_create(
+        &self,
+        ctx: HookContext<'_>,
+        create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        let project_id = create_by
+            .data
+            .get("projectId")
+            .and_then(Value::as_str)
+            .map(js::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+
+        let Some(project_id) = project_id else {
+            return Err(DbError::BadData("Label projectId is required".to_string()));
+        };
+
+        archivable_value_guard::before_create(ctx, &archivable_values::LABEL, &create_by).await?;
+
+        if let Some(raw_name) = create_by
+            .data
+            .get("name")
+            .and_then(Value::as_str)
+            .map(js::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let mut query = Map::new();
+            query.insert("projectId".to_string(), Value::String(project_id));
+            query.insert(
+                "name".to_string(),
+                json!({ "_type": "Search", "value": raw_name }),
+            );
+            let select = Map::from_iter([
+                ("_id".to_string(), Value::Bool(true)),
+                ("name".to_string(), Value::Bool(true)),
+            ]);
+            let existing = ctx
+                .service
+                .find_by(
+                    ctx.table,
+                    query,
+                    Some(&select),
+                    None,
+                    0,
+                    ou_wire::LIMIT_MAX,
+                    &root_no_hooks(),
+                    false,
+                )
+                .await?;
+            let target = raw_name.to_lowercase();
+            let duplicate = existing.rows.iter().any(|row| {
+                row.get("name")
+                    .and_then(Value::as_str)
+                    .map(|n| js::trim(n).to_lowercase())
+                    .is_some_and(|n| n == target)
+            });
+            if duplicate {
+                return Err(DbError::NameTaken {
+                    message: "Label with this name already exists in this project.".to_string(),
+                    key_columns: vec!["projectId".to_string(), "name".to_string()],
+                    constraint: None,
+                });
+            }
+        }
+
+        Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        archivable_value_guard::before_update(ctx, &archivable_values::LABEL, &mut update_by)
+            .await?;
+        Ok(OnUpdate::new(update_by))
+    }
+}

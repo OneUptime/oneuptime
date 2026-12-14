@@ -1741,9 +1741,6 @@ async fn accepting_a_call_root_cause_takes_the_permission_to_update_incidents() 
 
 /// `WhoWasToldService` reads the incident (alert) with the caller's props: a member who may
 /// not read the table is refused as the database layer refuses a read.
-// In memory only: Node gathers who was told from its notification logs, which the Rust
-// store does not read yet.
-#[tokio::test]
 async fn who_was_told_takes_the_permission_to_read_the_record() -> TestResult {
     let w = World::new().await?;
     w.store.upsert_incident(incident(INC_1)).await?;
@@ -1773,15 +1770,14 @@ async fn who_was_told_takes_the_permission_to_read_the_record() -> TestResult {
 /// the log kinds (`INCIDENT_ALERT_AI_LOG_KINDS`), the parts and each part's outcomes
 /// (`AI_OUTCOMES_PARTS`, `AI_OUTCOMES_PART_OUTCOMES`), and `skip` as a JavaScript whole
 /// number from 0 to `AI_OUTCOMES_SCAN_LIMIT` (5000).
-// In memory only: Node reads AI activity from its own logs, which the Rust store does not
-// read yet.
-#[tokio::test]
 async fn ai_activity_requests_name_kinds_parts_and_outcomes_as_node_does() -> TestResult {
+    const AI_1: &str = "c1000000-0000-4000-8000-000000000001";
+    const AI_2: &str = "c1000000-0000-4000-8000-000000000002";
     let w = World::new().await?;
     w.store.upsert_incident(incident(INC_1)).await?;
     w.store
         .add_ai_activity_log(ai_log(
-            "ai-1",
+            AI_1,
             ("incident", INC_1),
             "Investigation",
             "confirmed",
@@ -1790,7 +1786,7 @@ async fn ai_activity_requests_name_kinds_parts_and_outcomes_as_node_does() -> Te
         .await?;
     w.store
         .add_ai_activity_log(ai_log(
-            "ai-2",
+            AI_2,
             ("incident", INC_1),
             "FixTask",
             "verified",
@@ -1819,7 +1815,7 @@ async fn ai_activity_requests_name_kinds_parts_and_outcomes_as_node_does() -> Te
         )
         .await?;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(ids_of(&body["logs"]), vec!["ai-2"]);
+    assert_eq!(ids_of(&body["logs"]), vec![AI_2]);
 
     let uri = "/ai-activity/outcomes/records";
     let answer = w
@@ -1884,7 +1880,7 @@ async fn ai_activity_requests_name_kinds_parts_and_outcomes_as_node_does() -> Te
         )
         .await?;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(ids_of(&body["records"]), vec!["ai-1"]);
+    assert_eq!(ids_of(&body["records"]), vec![AI_1]);
     let (status, body) = w
         .post(
             uri,
@@ -1900,10 +1896,11 @@ async fn ai_activity_requests_name_kinds_parts_and_outcomes_as_node_does() -> Te
 /// Node's AI readers read with the caller's props: the logs and insights of incidents
 /// (alerts) take a permission to read them (`IncidentAlertAiLogsReader.assertCanReadSubjects`),
 /// and every entry, count and record is about an incident or alert the caller may read.
-// In memory only: Node reads AI activity from its own logs, which the Rust store does not
-// read yet.
-#[tokio::test]
 async fn ai_activity_follows_the_callers_read_access() -> TestResult {
+    const AI_1: &str = "c1000000-0000-4000-8000-000000000001";
+    const AI_2: &str = "c1000000-0000-4000-8000-000000000002";
+    const AI_3: &str = "c1000000-0000-4000-8000-000000000003";
+    const AI_4: &str = "c1000000-0000-4000-8000-000000000004";
     let w = World::new().await?;
     w.store.upsert_incident(incident(INC_1)).await?;
     let mut secret = incident(INC_2);
@@ -1912,11 +1909,11 @@ async fn ai_activity_follows_the_callers_read_access() -> TestResult {
     w.store.upsert_alert(alert(ALERT_1)).await?;
     let hours = chrono::Duration::hours;
     for (id, subject, created_at) in [
-        ("ai-1", ("incident", INC_1), t0()),
-        ("ai-2", ("incident", INC_2), t0() - hours(1)),
-        ("ai-3", ("alert", ALERT_1), t0() - hours(2)),
+        (AI_1, ("incident", INC_1), t0()),
+        (AI_2, ("incident", INC_2), t0() - hours(1)),
+        (AI_3, ("alert", ALERT_1), t0() - hours(2)),
         (
-            "ai-4",
+            AI_4,
             ("incident", "d9999999-9999-4999-8999-999999999999"),
             t0() - hours(3),
         ),
@@ -1957,7 +1954,7 @@ async fn ai_activity_follows_the_callers_read_access() -> TestResult {
     let (_, logs) = w
         .post("/ai-activity/incident/logs", &incident_viewer, json!({}))
         .await?;
-    assert_eq!(ids_of(&logs["logs"]), vec!["ai-1"]);
+    assert_eq!(ids_of(&logs["logs"]), vec![AI_1]);
     let (_, insights) = w
         .post(
             "/ai-activity/incident/insights",
@@ -1977,12 +1974,12 @@ async fn ai_activity_follows_the_callers_read_access() -> TestResult {
             records.clone(),
         )
         .await?;
-    assert_eq!(ids_of(&listed["records"]), vec!["ai-1"]);
+    assert_eq!(ids_of(&listed["records"]), vec![AI_1]);
 
     let (_, logs) = w
         .post("/ai-activity/alert/logs", &alert_viewer, json!({}))
         .await?;
-    assert_eq!(ids_of(&logs["logs"]), vec!["ai-3"]);
+    assert_eq!(ids_of(&logs["logs"]), vec![AI_3]);
     let (_, listed) = w
         .post(
             "/ai-activity/outcomes/records",
@@ -1990,17 +1987,17 @@ async fn ai_activity_follows_the_callers_read_access() -> TestResult {
             records.clone(),
         )
         .await?;
-    assert_eq!(ids_of(&listed["records"]), vec!["ai-3"]);
+    assert_eq!(ids_of(&listed["records"]), vec![AI_3]);
 
     let owner = w.owner()?;
     let (_, logs) = w
         .post("/ai-activity/incident/logs", &owner, json!({}))
         .await?;
-    assert_eq!(ids_of(&logs["logs"]), vec!["ai-1", "ai-2"]);
+    assert_eq!(ids_of(&logs["logs"]), vec![AI_1, AI_2]);
     let (_, listed) = w
         .post("/ai-activity/outcomes/records", &owner, records)
         .await?;
-    assert_eq!(ids_of(&listed["records"]), vec!["ai-1", "ai-2", "ai-3"]);
+    assert_eq!(ids_of(&listed["records"]), vec![AI_1, AI_2, AI_3]);
     let (_, outcomes) = w.post("/ai-activity/outcomes", &owner, json!({})).await?;
     assert_eq!(
         outcomes,
@@ -4450,8 +4447,8 @@ fn told(id: &str, record: (&str, &str), restricted: bool) -> WhoWasToldEntry {
 /// `WhoWasToldService` finds no incident (alert) that is none of the project's or is private
 /// to others ("Incident not found.", "Alert not found."), and counts the entries a caller
 /// may not read rather than listing them.
-// In memory only: Node gathers who was told from its notification logs, which the Rust
-// store does not read yet.
+// In memory only: tests the synthetic `restricted: true` flag on in-memory entries (Node's
+// notification log tables have no `restricted` column).
 #[tokio::test]
 async fn who_was_told_lists_what_the_caller_may_read() -> TestResult {
     let w = World::new().await?;
@@ -4514,13 +4511,12 @@ async fn who_was_told_lists_what_the_caller_may_read() -> TestResult {
 /// `parseLogsRequest` and `parseRecordsRequest` read `before` and `windowEnd` as dates (text,
 /// none when empty) and `kinds` as a list; the logs are those before `before`, the records
 /// those at or before `windowEnd`.
-// In memory only: Node reads AI activity from its own logs, which the Rust store does not
-// read yet.
-#[tokio::test]
 async fn ai_activity_reads_its_dates_and_kinds() -> TestResult {
+    const AI_1: &str = "c1000000-0000-4000-8000-000000000001";
+    const AI_2: &str = "c1000000-0000-4000-8000-000000000002";
     let w = World::new().await?;
     w.store.upsert_incident(incident(INC_1)).await?;
-    for (id, minutes) in [("ai-1", 0), ("ai-2", 60)] {
+    for (id, minutes) in [(AI_1, 0), (AI_2, 60)] {
         let at = t0() - chrono::Duration::minutes(minutes);
         w.store
             .add_ai_activity_log(ai_log(
@@ -4572,14 +4568,14 @@ async fn ai_activity_reads_its_dates_and_kinds() -> TestResult {
     let (_, body) = w
         .post(logs, &owner, json!({ "before": at_t0, "kinds": null }))
         .await?;
-    assert_eq!(ids_of(&body["logs"]), vec!["ai-2"]);
+    assert_eq!(ids_of(&body["logs"]), vec![AI_2]);
     let (_, body) = w.post(logs, &owner, json!({ "before": "" })).await?;
     assert_eq!(ids_of(&body["logs"]).len(), 2);
     let an_hour_ago = (t0() - chrono::Duration::minutes(60)).to_rfc3339();
     let (_, body) = w
         .post(records, &owner, ask(("windowEnd", json!(an_hour_ago))))
         .await?;
-    assert_eq!(ids_of(&body["records"]), vec!["ai-2"]);
+    assert_eq!(ids_of(&body["records"]), vec![AI_2]);
     let (_, body) = w
         .post(records, &owner, ask(("windowEnd", json!(""))))
         .await?;
@@ -4603,8 +4599,7 @@ fn resource(id: &str, kind: &str, name: &str) -> AffectedResourceEntry {
 
 /// `AffectedResourceSearch` reads each kind with the caller's props: a kind the caller may not
 /// read (by its model's read permissions) is answered as unreadable and lists nothing.
-// In memory only: Node finds affected resources across its resource tables, which the Rust
-// store does not read yet.
+// In memory only: seeds an unknown `"printer"` kind (which PG rejects with BadData).
 #[tokio::test]
 async fn affected_resources_list_only_kinds_the_caller_may_read() -> TestResult {
     let w = World::new().await?;
@@ -4724,9 +4719,6 @@ async fn active_incidents_read_the_odd_cases_as_node_does() -> TestResult {
 }
 
 /// A kind's resources come by name.
-// In memory only: Node finds affected resources across its resource tables, which the Rust
-// store does not read yet.
-#[tokio::test]
 async fn a_kind_s_affected_resources_come_by_name() -> TestResult {
     let w = World::new().await?;
     for (id, name) in [
@@ -4797,4 +4789,9 @@ ou_domain_incidents::twin_tests!(
     accepting_a_root_cause_for_an_incident_that_is_gone_finds_no_incident,
     call_transcripts_and_reviews_follow_what_the_call_has,
     active_incidents_read_the_odd_cases_as_node_does,
+    who_was_told_takes_the_permission_to_read_the_record,
+    ai_activity_requests_name_kinds_parts_and_outcomes_as_node_does,
+    ai_activity_follows_the_callers_read_access,
+    ai_activity_reads_its_dates_and_kinds,
+    a_kind_s_affected_resources_come_by_name,
 );

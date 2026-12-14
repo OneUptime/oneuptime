@@ -1,0 +1,2652 @@
+//! Comprehensive live PostgreSQL + Valkey integration tests for all core table hooks and
+//! notification log hooks registered by `ou-model-hooks`:
+//! `ApiKey`, `GlobalConfig`, `Runner`, `Workflow`, `RunbookExecution`, `RunnerJob`,
+//! `MonitorProbe`, `UserTotpAuth`, `BackupSetting`, `DataAlert`, `MetricType`,
+//! `TelemetryException`, `TelemetrySourceMap`, `WorkspaceNotificationLog`,
+//! `CallLog`, `EmailLog`, `LlmLog`, `PushNotificationLog`, `SmsLog`, `TelegramLog`,
+//! `WebhookLog`, `WhatsAppLog`, and `WorkspaceProjectAuthToken`.
+
+use async_trait::async_trait;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use base64::Engine;
+use ou_cache::{LocalCacheBackend, ValkeyCacheBackend};
+use ou_db_pg::{
+    AccessChange, AccessChangeAnnouncer, AccessChangeRelay, DbError, DeleteBy, InteractionProps,
+    PgHookRegistry, PgRow, PgService, PgServiceConfig, SqlxPgExecutor, UpdateBy, UserPermission,
+    UserTenantAccessPermission,
+};
+use ou_model_hooks::api_key::API_KEY_CACHE_GENERATION_NAMESPACE;
+use ou_model_hooks::cache_generations::format_cache_key;
+use ou_model_hooks::global_config::{
+    NOTIFICATION_GLOBAL_CONFIG_GENERATION_KEY, NOTIFICATION_GLOBAL_CONFIG_GENERATION_NAMESPACE,
+    TELEGRAM_WEBHOOK_SECRET_GENERATION_KEY, TELEGRAM_WEBHOOK_SECRET_GENERATION_NAMESPACE,
+};
+use ou_model_hooks::metric_type::METRIC_TYPE_CATALOG_GENERATION_NAMESPACE;
+use ou_model_hooks::monitor_probe::PROBE_PENDING_WORK_KEY_PREFIX;
+use ou_model_hooks::notification_logs::NOTIFICATION_LOG_TABLES;
+use ou_model_hooks::runner::BUNDLED_GLOBAL_RUNNER_ID;
+use ou_model_hooks::telemetry_exception::GROUP_FINGERPRINTS_GENERATION_NAMESPACE;
+use ou_model_hooks::telemetry_source_map::TelemetrySourceMapHooks;
+use ou_model_hooks::{register_model_hooks, HookCache, ModelHookDeps};
+use ou_schema_ir::{find_pg_table, PgTableDescriptor};
+use parking_lot::Mutex;
+use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
+use sqlx::PgPool;
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+use uuid::Uuid;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+#[derive(Default)]
+struct RecordingAnnouncer(Mutex<Vec<AccessChange>>);
+
+#[async_trait]
+impl AccessChangeAnnouncer for RecordingAnnouncer {
+    async fn announce(&self, change: AccessChange) {
+        self.0.lock().push(change);
+    }
+}
+
+struct TestHarness {
+    service: PgService,
+    cache: Arc<dyn HookCache>,
+    announced: Arc<RecordingAnnouncer>,
+    project_id: Uuid,
+    user_id: Uuid,
+    other_user_id: Uuid,
+}
+
+fn table(name: &str) -> Result<&'static PgTableDescriptor, String> {
+    find_pg_table(name).ok_or_else(|| format!("missing table descriptor: {name}"))
+}
+
+fn row(v: Value) -> PgRow {
+    v.as_object().cloned().unwrap_or_default()
+}
+
+fn sha256_hex(raw: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(raw.as_bytes());
+    hex::encode(hasher.finalize())
+}
+
+async fn connect_cache() -> Result<Arc<dyn HookCache>, Box<dyn std::error::Error>> {
+    if let Ok(url) = std::env::var("OU_TEST_VALKEY_URL") {
+        let trimmed = url.trim();
+        if !trimmed.is_empty() {
+            let backend = ValkeyCacheBackend::connect(trimmed).await?;
+            return Ok(Arc::new(backend));
+        }
+    }
+    Ok(Arc::new(LocalCacheBackend::new(1024)))
+}
+
+async fn build_harness(pool: &PgPool) -> Result<TestHarness, Box<dyn std::error::Error>> {
+    let project_id = Uuid::new_v4();
+    let user_id = Uuid::new_v4();
+    let other_user_id = Uuid::new_v4();
+
+    sqlx::query(
+        "INSERT INTO \"Project\" (_id, version, name, slug) VALUES ($1, 1, 'CoreHooksCo', $2)",
+    )
+    .bind(project_id)
+    .bind(format!("proj-{}", project_id.simple()))
+    .execute(pool)
+    .await?;
+
+    sqlx::query(
+        "INSERT INTO \"User\" (_id, version, name, email, slug) VALUES ($1, 1, 'Alice', $2, $3)",
+    )
+    .bind(user_id)
+    .bind(format!("alice-{}@example.com", user_id.simple()))
+    .bind(format!("alice-{}", user_id.simple()))
+    .execute(pool)
+    .await?;
+
+    sqlx::query(
+        "INSERT INTO \"User\" (_id, version, name, email, slug) VALUES ($1, 1, 'Bob', $2, $3)",
+    )
+    .bind(other_user_id)
+    .bind(format!("bob-{}@example.com", other_user_id.simple()))
+    .bind(format!("bob-{}", other_user_id.simple()))
+    .execute(pool)
+    .await?;
+
+    // Make both users accepted project team members so project-reference checks pass.
+    let team_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO \"Team\" (_id, version, \"projectId\", name, slug) VALUES ($1, 1, $2, 'Core', $3)",
+    )
+    .bind(team_id)
+    .bind(project_id)
+    .bind(format!("core-{}", team_id.simple()))
+    .execute(pool)
+    .await?;
+    for uid in [user_id, other_user_id] {
+        sqlx::query(
+            "INSERT INTO \"TeamMember\" (_id, version, \"projectId\", \"teamId\", \"userId\", \"hasAcceptedInvitation\") \
+             VALUES ($1, 1, $2, $3, $4, true)",
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(team_id)
+        .bind(uid)
+        .execute(pool)
+        .await?;
+    }
+
+    let cache = connect_cache().await?;
+    let relay = AccessChangeRelay::new();
+    let announced = Arc::new(RecordingAnnouncer::default());
+    relay.relay_to(announced.clone());
+
+    let deps = ModelHookDeps::new()
+        .with_postgres(pool.clone())
+        .with_cache(Arc::clone(&cache))
+        .with_access_changes(relay);
+
+    let mut hooks = PgHookRegistry::new();
+    register_model_hooks(&mut hooks, &deps)?;
+
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    );
+
+    Ok(TestHarness {
+        service,
+        cache,
+        announced,
+        project_id,
+        user_id,
+        other_user_id,
+    })
+}
+
+fn user_props_with_perms(
+    user_id: Uuid,
+    project_id: Uuid,
+    perms: Vec<UserPermission>,
+) -> InteractionProps {
+    let mut props = InteractionProps::for_user(user_id.to_string(), Some(project_id.to_string()));
+    let mut tenants = HashMap::new();
+    tenants.insert(
+        project_id.to_string(),
+        UserTenantAccessPermission {
+            permissions: perms,
+            is_sso_sign_in_awaited: false,
+        },
+    );
+    props.user_tenant_access_permission = tenants;
+    props
+}
+
+fn owner_props(h: &TestHarness) -> InteractionProps {
+    user_props_with_perms(
+        h.user_id,
+        h.project_id,
+        vec![UserPermission::allow("ProjectOwner")],
+    )
+}
+
+fn member_props(h: &TestHarness, user_id: Uuid, extra_perms: &[&str]) -> InteractionProps {
+    let mut perms = vec![UserPermission::allow("ProjectMember")];
+    for p in extra_perms {
+        perms.push(UserPermission::allow(*p));
+    }
+    user_props_with_perms(user_id, h.project_id, perms)
+}
+
+// ---------------------------------------------------------------------------
+// 1. ApiKey
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn api_key_lifecycle_hashing_hiding_and_cache_invalidation() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let h = build_harness(&pool).await?;
+    let tbl = table("ApiKey")?;
+    let owner = owner_props(&h);
+    let root = InteractionProps::root();
+
+    // Non-root create generates a random 32-byte key (64 hex chars), returns raw key ONCE,
+    // persists SHA-256 digest in DB and last 4 chars in apiKeyHint.
+    let created = h
+        .service
+        .create(
+            tbl,
+            row(json!({
+                "projectId": h.project_id.to_string(),
+                "name": "CI Key",
+                "expiresAt": "2030-01-01T00:00:00Z"
+            })),
+            &owner,
+            vec![],
+        )
+        .await?;
+
+    let key_id_str = created
+        .record
+        .get("_id")
+        .and_then(Value::as_str)
+        .ok_or("missing _id")?
+        .to_string();
+    let key_id = Uuid::parse_str(&key_id_str)?;
+    let raw_key = created
+        .record
+        .get("apiKey")
+        .and_then(Value::as_str)
+        .ok_or("expected one-time raw apiKey on create response")?
+        .to_string();
+    assert_eq!(raw_key.len(), 64);
+    let expected_digest = sha256_hex(&raw_key);
+    let expected_hint = &raw_key[raw_key.len() - 4..];
+
+    let (stored_digest, stored_hint): (String, Option<String>) =
+        sqlx::query_as("SELECT \"apiKey\", \"apiKeyHint\" FROM \"ApiKey\" WHERE _id = $1")
+            .bind(key_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(stored_digest, expected_digest);
+    assert_eq!(stored_hint.as_deref(), Some(expected_hint));
+
+    // Non-root find strips apiKey even when explicitly requested
+    let found_non_root = h
+        .service
+        .find_by(
+            tbl,
+            row(json!({ "_id": key_id_str })),
+            Some(&row(
+                json!({ "_id": true, "name": true, "apiKey": true, "apiKeyHint": true }),
+            )),
+            None,
+            0,
+            1,
+            &owner,
+            false,
+        )
+        .await?;
+    let non_root_row = found_non_root.rows.first().ok_or("missing key row")?;
+    assert!(!non_root_row.contains_key("apiKey"));
+    assert_eq!(
+        non_root_row.get("apiKeyHint").and_then(Value::as_str),
+        Some(expected_hint)
+    );
+
+    // Root find sees the stored digest
+    let found_root = h
+        .service
+        .find_by(
+            tbl,
+            row(json!({ "_id": key_id_str })),
+            Some(&row(json!({ "_id": true, "apiKey": true }))),
+            None,
+            0,
+            1,
+            &root,
+            false,
+        )
+        .await?;
+    assert_eq!(
+        found_root
+            .rows
+            .first()
+            .and_then(|r| r.get("apiKey"))
+            .and_then(Value::as_str),
+        Some(expected_digest.as_str())
+    );
+
+    // Non-root direct update to apiKey or apiKeyHint is refused with NotAuthorized
+    let bad_upd = h
+        .service
+        .update_by(
+            tbl,
+            UpdateBy::by_id(key_id, row(json!({ "apiKeyHint": "abcd" })), owner.clone()),
+        )
+        .await;
+    assert!(matches!(bad_upd, Err(DbError::NotAuthorized(_))));
+
+    // Root create with pre-hashed key + valid hint preserves digest without overwriting response
+    let pre_hash = sha256_hex("preset-raw-value-1234");
+    let root_created = h
+        .service
+        .create(
+            tbl,
+            row(json!({
+                "projectId": h.project_id.to_string(),
+                "name": "PreHashed Key",
+                "expiresAt": "2030-01-01T00:00:00Z",
+                "apiKey": pre_hash,
+                "apiKeyHint": "1234"
+            })),
+            &root,
+            vec![],
+        )
+        .await?;
+    assert_eq!(
+        root_created.record.get("apiKey").and_then(Value::as_str),
+        Some(pre_hash.as_str())
+    );
+
+    // Seed Valkey cache entries and verify update + delete invalidate them
+    let id_cache_key = format!("api-key:{key_id}");
+    let hash_cache_key = format!("api-key:hash:{expected_digest}");
+    h.cache
+        .set(&id_cache_key, "cached".to_string(), Duration::from_secs(60))
+        .await?;
+    h.cache
+        .set(
+            &hash_cache_key,
+            "cached".to_string(),
+            Duration::from_secs(60),
+        )
+        .await?;
+
+    let updated = h
+        .service
+        .update_by(
+            tbl,
+            UpdateBy::by_id(
+                key_id,
+                row(json!({ "name": "CI Key Renamed" })),
+                owner.clone(),
+            ),
+        )
+        .await?;
+    assert_eq!(updated, 1);
+    assert_eq!(h.cache.get(&id_cache_key).await?, None);
+    assert_eq!(h.cache.get(&hash_cache_key).await?, None);
+    let gen_key = format_cache_key(API_KEY_CACHE_GENERATION_NAMESPACE, "all");
+    assert!(h.cache.get(&gen_key).await?.is_some());
+
+    // Re-seed and verify delete also invalidates
+    h.cache
+        .set(
+            &id_cache_key,
+            "cached2".to_string(),
+            Duration::from_secs(60),
+        )
+        .await?;
+    let deleted = h
+        .service
+        .delete_by(tbl, DeleteBy::by_id(key_id, owner))
+        .await?;
+    assert_eq!(deleted, 1);
+    assert_eq!(h.cache.get(&id_cache_key).await?, None);
+
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// 2. GlobalConfig
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn global_config_root_columns_validations_announcements_and_cache() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let h = build_harness(&pool).await?;
+    let tbl = table("GlobalConfig")?;
+    let root = InteractionProps::root();
+    let admin = InteractionProps::master_admin(Some(h.user_id.to_string()));
+
+    // Clear any pre-seeded GlobalConfig row in the fresh DB so create tests run cleanly.
+    sqlx::query("DELETE FROM \"GlobalConfig\"")
+        .execute(&pool)
+        .await?;
+
+    // Non-root create attempting to write root-only columns is refused
+    let bad_create = h
+        .service
+        .create(
+            tbl,
+            row(json!({ "masterApiKey": "secret", "brandingProductName": "Evil" })),
+            &admin,
+            vec![],
+        )
+        .await;
+    assert!(matches!(bad_create, Err(DbError::NotAuthorized(_))));
+
+    // Root creates GlobalConfig with root-only fields populated
+    let created = h
+        .service
+        .create(
+            tbl,
+            row(json!({
+                "masterApiKey": "root-master-key-hash",
+                "masterApiKeyHint": "beef",
+                "brandingProductName": "AcmeStatus",
+                "helpAndSupport": { "email": "help@acme.com" },
+                "selfMonitoring": { "enabled": true },
+                "clickhouseDataPruningThresholdPercent": 90,
+                "clickhouseDataPruningTargetPercent": 75,
+                "maxTelemetryRetentionInDays": 90,
+                "defaultTelemetryRetentionInDays": 60
+            })),
+            &root,
+            vec![],
+        )
+        .await?;
+    let gc_id = Uuid::parse_str(
+        created
+            .record
+            .get("_id")
+            .and_then(Value::as_str)
+            .ok_or("missing GlobalConfig _id")?,
+    )?;
+
+    // Master admin find strips all root-only read columns
+    let admin_rows = h
+        .service
+        .find_by(
+            tbl,
+            row(json!({ "_id": gc_id.to_string() })),
+            Some(&row(json!({
+                "_id": true,
+                "masterApiKey": true,
+                "masterApiKeyHint": true,
+                "brandingProductName": true,
+                "helpAndSupport": true,
+                "selfMonitoring": true,
+                "clickhouseDataPruningThresholdPercent": true
+            }))),
+            None,
+            0,
+            1,
+            &admin,
+            false,
+        )
+        .await?;
+    let admin_row = admin_rows.rows.first().ok_or("missing admin row")?;
+    assert!(!admin_row.contains_key("masterApiKey"));
+    assert!(!admin_row.contains_key("masterApiKeyHint"));
+    assert!(!admin_row.contains_key("brandingProductName"));
+    assert!(!admin_row.contains_key("helpAndSupport"));
+    assert!(!admin_row.contains_key("selfMonitoring"));
+    assert_eq!(
+        admin_row
+            .get("clickhouseDataPruningThresholdPercent")
+            .and_then(Value::as_i64),
+        Some(90)
+    );
+
+    // Master admin cannot update root-only groups
+    for col in [
+        "enterpriseLicenseKey",
+        "latestReleaseVersion",
+        "lastMigratedVersion",
+        "serverSendingHealth",
+        "brandingLogo",
+    ] {
+        let err = h
+            .service
+            .update_by(
+                tbl,
+                UpdateBy::by_id(gc_id, row(json!({ col: "tamper" })), admin.clone()),
+            )
+            .await;
+        assert!(
+            matches!(err, Err(DbError::NotAuthorized(_))),
+            "expected NotAuthorized for {col}"
+        );
+    }
+
+    // Telegram secret validation
+    assert!(matches!(
+        h.service
+            .update_by(
+                tbl,
+                UpdateBy::by_id(
+                    gc_id,
+                    row(json!({ "telegramWebhookSecretToken": "too-short" })),
+                    admin.clone()
+                )
+            )
+            .await,
+        Err(DbError::BadData(_))
+    ));
+    assert!(matches!(
+        h.service
+            .update_by(
+                tbl,
+                UpdateBy::by_id(
+                    gc_id,
+                    row(json!({ "telegramWebhookSecretToken": "invalid$chars_012345678901234567890123" })),
+                    admin.clone()
+                )
+            )
+            .await,
+        Err(DbError::BadData(_))
+    ));
+
+    // ClickHouse pruning percentage validation (target must be < threshold)
+    assert!(matches!(
+        h.service
+            .update_by(
+                tbl,
+                UpdateBy::by_id(
+                    gc_id,
+                    row(json!({ "clickhouseDataPruningTargetPercent": 90 })),
+                    admin.clone()
+                )
+            )
+            .await,
+        Err(DbError::BadData(_))
+    ));
+    assert!(matches!(
+        h.service
+            .update_by(
+                tbl,
+                UpdateBy::by_id(
+                    gc_id,
+                    row(json!({ "clickhouseDataPruningThresholdPercent": 105 })),
+                    admin.clone()
+                )
+            )
+            .await,
+        Err(DbError::BadData(_))
+    ));
+
+    // Retention bounds: default > max rejected; lowering max clamps stored default
+    assert!(matches!(
+        h.service
+            .update_by(
+                tbl,
+                UpdateBy::by_id(
+                    gc_id,
+                    row(json!({ "defaultTelemetryRetentionInDays": 120 })),
+                    admin.clone()
+                )
+            )
+            .await,
+        Err(DbError::BadData(_))
+    ));
+    h.service
+        .update_by(
+            tbl,
+            UpdateBy::by_id(
+                gc_id,
+                row(json!({ "maxTelemetryRetentionInDays": 30 })),
+                admin.clone(),
+            ),
+        )
+        .await?;
+    let (clamped_default,): (Option<i32>,) = sqlx::query_as(
+        "SELECT \"defaultTelemetryRetentionInDays\" FROM \"GlobalConfig\" WHERE _id = $1",
+    )
+    .bind(gc_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(clamped_default, Some(30));
+
+    // Session length validation
+    assert!(matches!(
+        h.service
+            .update_by(
+                tbl,
+                UpdateBy::by_id(
+                    gc_id,
+                    row(json!({ "sessionLengthInMinutes": 5 })),
+                    admin.clone()
+                )
+            )
+            .await,
+        Err(DbError::BadData(_))
+    ));
+
+    // Gateway URL SSRF validation
+    for bad_url in [
+        "ftp://gateway.example.com/hook",
+        "http://localhost:8080/hook",
+        "http://127.0.0.1/hook",
+        "http://169.254.169.254/latest/meta-data/",
+        "https://user:pass@gateway.example.com/hook",
+    ] {
+        let err = h
+            .service
+            .update_by(
+                tbl,
+                UpdateBy::by_id(
+                    gc_id,
+                    row(json!({ "callAndSmsGatewayUrl": bad_url })),
+                    admin.clone(),
+                ),
+            )
+            .await;
+        assert!(
+            matches!(err, Err(DbError::BadData(_))),
+            "expected SSRF/URL rejection for {bad_url}"
+        );
+    }
+
+    // Valid update touching gateway URL, telegram secret, sign-in rules, session lengths, and
+    // master API key toggle -> announces all 3 AccessChange variants + bumps both Valkey gens!
+    let valid_secret = "Valid_Telegram_Webhook_Secret_Token_123456";
+    h.service
+        .update_by(
+            tbl,
+            UpdateBy::by_id(
+                gc_id,
+                row(json!({
+                    "callAndSmsGatewayUrl": "https://gateway.example.com/v1/send",
+                    "telegramWebhookSecretToken": valid_secret,
+                    "requireSsoForLogin": true,
+                    "sessionLengthInMinutes": 120,
+                    "isMasterApiKeyEnabled": true
+                })),
+                root.clone(),
+            ),
+        )
+        .await?;
+
+    let events = h.announced.0.lock().clone();
+    assert!(events.contains(&AccessChange::MasterApiKeyChanged));
+    assert!(events.contains(&AccessChange::SignInRulesChanged { project_id: None }));
+    assert!(events.contains(&AccessChange::SessionLengthsChanged));
+
+    let tg_key = format_cache_key(
+        TELEGRAM_WEBHOOK_SECRET_GENERATION_NAMESPACE,
+        TELEGRAM_WEBHOOK_SECRET_GENERATION_KEY,
+    );
+    let notif_key = format_cache_key(
+        NOTIFICATION_GLOBAL_CONFIG_GENERATION_NAMESPACE,
+        NOTIFICATION_GLOBAL_CONFIG_GENERATION_KEY,
+    );
+    assert!(h.cache.get(&tg_key).await?.is_some());
+    assert!(h.cache.get(&notif_key).await?.is_some());
+
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// 3. Runner
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn runner_invariants_default_clearing_cache_and_bundled_delete_guard() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let h = build_harness(&pool).await?;
+    let tbl = table("Runner")?;
+    let root = InteractionProps::root();
+    let owner = owner_props(&h);
+
+    // Non-root cannot create kubernetes-agent/ runner
+    let bad_k8s = h
+        .service
+        .create(
+            tbl,
+            row(json!({
+                "projectId": h.project_id.to_string(),
+                "name": "kubernetes-agent/prod"
+            })),
+            &owner,
+            vec![],
+        )
+        .await;
+    assert!(matches!(bad_k8s, Err(DbError::BadData(_))));
+
+    // Global runner cannot have projectId or canRunAiCommands=true
+    let bad_global_proj = h
+        .service
+        .create(
+            tbl,
+            row(json!({
+                "projectId": h.project_id.to_string(),
+                "name": "Bad Global",
+                "isGlobalRunner": true
+            })),
+            &root,
+            vec![],
+        )
+        .await;
+    assert!(matches!(bad_global_proj, Err(DbError::BadData(_))));
+
+    let bad_global_ai = h
+        .service
+        .create(
+            tbl,
+            row(json!({
+                "name": "Bad Global AI",
+                "isGlobalRunner": true,
+                "canRunAiCommands": true
+            })),
+            &root,
+            vec![],
+        )
+        .await;
+    assert!(matches!(bad_global_ai, Err(DbError::BadData(_))));
+
+    // Placeholder shipped key is rejected
+    let bad_key = h
+        .service
+        .create(
+            tbl,
+            row(json!({
+                "projectId": h.project_id.to_string(),
+                "name": "PlaceholderRunner",
+                "key": "please-change-this-to-something-random"
+            })),
+            &owner,
+            vec![],
+        )
+        .await;
+    assert!(matches!(bad_key, Err(DbError::BadData(_))));
+
+    // Create Runner 1 as project default -> defaults agentVersion/connectionStatus/key
+    let r1 = h
+        .service
+        .create(
+            tbl,
+            row(json!({
+                "projectId": h.project_id.to_string(),
+                "name": "Runner One",
+                "isProjectDefault": true,
+                "canRunRunbooks": true
+            })),
+            &owner,
+            vec![],
+        )
+        .await?;
+    let r1_id = Uuid::parse_str(
+        r1.record
+            .get("_id")
+            .and_then(Value::as_str)
+            .ok_or("missing r1 _id")?,
+    )?;
+    assert_eq!(
+        r1.record.get("agentVersion").and_then(Value::as_str),
+        Some("1.0.0")
+    );
+    assert_eq!(
+        r1.record.get("connectionStatus").and_then(Value::as_str),
+        Some("Disconnected")
+    );
+    assert!(r1
+        .record
+        .get("key")
+        .and_then(Value::as_str)
+        .is_some_and(|k| !k.is_empty()));
+
+    // Create Runner 2 as project default -> clears Runner 1's isProjectDefault!
+    let r2 = h
+        .service
+        .create(
+            tbl,
+            row(json!({
+                "projectId": h.project_id.to_string(),
+                "name": "Runner Two",
+                "isProjectDefault": true,
+                "canRunRunbooks": true
+            })),
+            &owner,
+            vec![],
+        )
+        .await?;
+    let r2_id = Uuid::parse_str(
+        r2.record
+            .get("_id")
+            .and_then(Value::as_str)
+            .ok_or("missing r2 _id")?,
+    )?;
+
+    let (r1_default,): (bool,) =
+        sqlx::query_as("SELECT \"isProjectDefault\" FROM \"Runner\" WHERE _id = $1")
+            .bind(r1_id)
+            .fetch_one(&pool)
+            .await?;
+    assert!(!r1_default);
+
+    // Mutating isGlobalRunner or projectId on update is forbidden
+    assert!(matches!(
+        h.service
+            .update_by(
+                tbl,
+                UpdateBy::by_id(r2_id, row(json!({ "isGlobalRunner": true })), root.clone())
+            )
+            .await,
+        Err(DbError::BadData(_))
+    ));
+
+    // Seed Valkey auth cache & idle marker, then change capability -> invalidates auth & bumps enq-seq!
+    let auth_key = format!("runner:auth:{r1_id}");
+    let idle_key = format!("runner:idle:runner:{r1_id}");
+    let seq_key = format!("runner:enq-seq:runner:{r1_id}");
+    h.cache
+        .set(&auth_key, "ok".to_string(), Duration::from_secs(60))
+        .await?;
+    h.cache
+        .set(&idle_key, "1".to_string(), Duration::from_secs(60))
+        .await?;
+
+    h.service
+        .update_by(
+            tbl,
+            UpdateBy::by_id(
+                r1_id,
+                row(json!({ "canRunRunbooks": false })),
+                owner.clone(),
+            ),
+        )
+        .await?;
+    assert_eq!(h.cache.get(&auth_key).await?, None);
+    assert_eq!(h.cache.get(&idle_key).await?, None);
+    assert!(h.cache.get(&seq_key).await?.is_some());
+    let _ = h.cache.delete(&seq_key).await;
+
+    // Seed bundled global runner and verify non-root delete is refused
+    let bundled_uuid = Uuid::parse_str(BUNDLED_GLOBAL_RUNNER_ID)?;
+    h.service
+        .create(
+            tbl,
+            row(json!({
+                "_id": BUNDLED_GLOBAL_RUNNER_ID,
+                "name": "OneUptime Global Runner",
+                "isGlobalRunner": true
+            })),
+            &root,
+            vec![],
+        )
+        .await?;
+    let admin = InteractionProps::master_admin(Some(h.user_id.to_string()));
+    let del_bundled = h
+        .service
+        .delete_by(tbl, DeleteBy::by_id(bundled_uuid, admin))
+        .await;
+    assert!(matches!(
+        del_bundled,
+        Err(DbError::BadData(msg)) if msg.contains("bundled global runner")
+    ));
+
+    // Deleting r2 invalidates runner:auth:<r2_id>
+    let r2_auth = format!("runner:auth:{r2_id}");
+    h.cache
+        .set(&r2_auth, "ok".to_string(), Duration::from_secs(60))
+        .await?;
+    assert_eq!(
+        h.service
+            .delete_by(tbl, DeleteBy::by_id(r2_id, owner))
+            .await?,
+        1
+    );
+    assert_eq!(h.cache.get(&r2_auth).await?, None);
+
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// 4. Workflow
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn workflow_signing_secret_run_as_trigger_denorm_and_graph_revision() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let h = build_harness(&pool).await?;
+    let tbl = table("Workflow")?;
+    let owner = owner_props(&h);
+
+    // Invalid webhookSigningSecret (no whsec_ prefix, bad base64, too short) rejected
+    for bad in ["not-prefixed", "whsec_not*valid*b64", "whsec_c2hvcnQ="] {
+        let err = h
+            .service
+            .create(
+                tbl,
+                row(json!({
+                    "projectId": h.project_id.to_string(),
+                    "name": "Bad WF",
+                    "webhookSigningSecret": bad
+                })),
+                &owner,
+                vec![],
+            )
+            .await;
+        assert!(
+            matches!(err, Err(DbError::BadData(_))),
+            "expected BadData for secret {bad}"
+        );
+    }
+
+    // Valid whsec_ secret (24 bytes base64) + graph with trigger + runAs=ProjectOwner
+    let valid_secret = format!("whsec_{}", BASE64_STANDARD.encode([0x5au8; 24]));
+    let graph_v1 = json!({
+        "nodes": [
+            {
+                "id": "n1",
+                "data": {
+                    "componentType": "Trigger",
+                    "nodeType": "Node",
+                    "metadataId": "webhook",
+                    "arguments": { "path": "/hook" }
+                }
+            }
+        ],
+        "edges": []
+    });
+
+    let created = h
+        .service
+        .create(
+            tbl,
+            row(json!({
+                "projectId": h.project_id.to_string(),
+                "name": "Incident Alert Flow",
+                "webhookSigningSecret": valid_secret,
+                "runAs": "ProjectOwner",
+                "graph": graph_v1
+            })),
+            &owner,
+            vec![],
+        )
+        .await?;
+
+    let wf_id = Uuid::parse_str(
+        created
+            .record
+            .get("_id")
+            .and_then(Value::as_str)
+            .ok_or("missing wf _id")?,
+    )?;
+
+    let (is_set, rev, trigger_id, hash_present, given_by): (
+        bool,
+        i32,
+        Option<String>,
+        Option<String>,
+        Option<Uuid>,
+    ) = sqlx::query_as(
+        "SELECT \"isWebhookSigningSecretSet\", \"graphRevision\", \"triggerId\", \
+         \"webhookSecretKeyHash\", \"runAsGivenByUserId\" FROM \"Workflow\" WHERE _id = $1",
+    )
+    .bind(wf_id)
+    .fetch_one(&pool)
+    .await?;
+    assert!(is_set);
+    assert_eq!(rev, 0);
+    assert_eq!(trigger_id.as_deref(), Some("webhook"));
+    assert!(hash_present.is_some_and(|h| h.len() == 64));
+    assert_eq!(given_by, Some(h.user_id));
+
+    // Stale optimistic misc_data_props.graphRevision -> 409 Conflict
+    let mut stale_upd = UpdateBy::by_id(
+        wf_id,
+        row(json!({ "graph": { "nodes": [], "edges": [] } })),
+        owner.clone(),
+    );
+    stale_upd
+        .misc_data_props
+        .insert("graphRevision".to_string(), json!(5));
+    let conflict = h.service.update_by(tbl, stale_upd).await;
+    assert!(matches!(conflict, Err(DbError::Conflict(_))));
+
+    // Matching optimistic graphRevision=0 -> succeeds and bumps graphRevision to 1 + updates triggerId
+    let graph_v2 = json!({
+        "nodes": [
+            {
+                "id": "n2",
+                "data": {
+                    "componentType": "Trigger",
+                    "nodeType": "Node",
+                    "metadataId": "schedule",
+                    "arguments": { "cron": "*/5 * * * *" }
+                }
+            }
+        ],
+        "edges": []
+    });
+    let mut good_upd = UpdateBy::by_id(wf_id, row(json!({ "graph": graph_v2 })), owner.clone());
+    good_upd
+        .misc_data_props
+        .insert("graphRevision".to_string(), json!(0));
+    assert_eq!(h.service.update_by(tbl, good_upd).await?, 1);
+
+    let (new_rev, new_trigger): (i32, Option<String>) =
+        sqlx::query_as("SELECT \"graphRevision\", \"triggerId\" FROM \"Workflow\" WHERE _id = $1")
+            .bind(wf_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(new_rev, 1);
+    assert_eq!(new_trigger.as_deref(), Some("schedule"));
+
+    // Lowering runAs back to Default clears runAsGivenByUserId
+    h.service
+        .update_by(
+            tbl,
+            UpdateBy::by_id(wf_id, row(json!({ "runAs": "Default" })), owner),
+        )
+        .await?;
+    let (cleared_giver,): (Option<Uuid>,) =
+        sqlx::query_as("SELECT \"runAsGivenByUserId\" FROM \"Workflow\" WHERE _id = $1")
+            .bind(wf_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(cleared_giver, None);
+
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// 5 & 6. RunbookExecution & RunnerJob (privacy + AI Chat + Valkey hints)
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn runbook_execution_and_runner_job_privacy_and_pending_hints() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let h = build_harness(&pool).await?;
+    let root = InteractionProps::root();
+    let rb_exec_tbl = table("RunbookExecution")?;
+    let job_tbl = table("RunnerJob")?;
+
+    // Seed IncidentState, IncidentSeverity, a private Incident (owned by user_id), a Runbook,
+    // a RunbookExecution linked to the private Incident, and an AI Chat AIRun owned by other_user_id.
+    let inc_state_id = Uuid::new_v4();
+    let inc_sev_id = Uuid::new_v4();
+    let priv_inc_id = Uuid::new_v4();
+    let runbook_id = Uuid::new_v4();
+    let ai_run_id = Uuid::new_v4();
+    let target_agent_id = Uuid::new_v4();
+
+    sqlx::query(
+        "INSERT INTO \"IncidentState\" (_id, version, \"projectId\", name, slug, color, \"order\", \"isCreatedState\") \
+         VALUES ($1, 1, $2, 'Created', 'created', '#ff0000', 1, true)",
+    )
+    .bind(inc_state_id)
+    .bind(h.project_id)
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        "INSERT INTO \"IncidentSeverity\" (_id, version, \"projectId\", name, slug, color, \"order\") \
+         VALUES ($1, 1, $2, 'SEV1', 'sev1', '#ff0000', 1)",
+    )
+    .bind(inc_sev_id)
+    .bind(h.project_id)
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        "INSERT INTO \"Incident\" (_id, version, \"projectId\", title, slug, \"currentIncidentStateId\", \"incidentSeverityId\", \"isPrivate\") \
+         VALUES ($1, 1, $2, 'Secret Breach', 'secret-breach', $3, $4, true)",
+    )
+    .bind(priv_inc_id)
+    .bind(h.project_id)
+    .bind(inc_state_id)
+    .bind(inc_sev_id)
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        "INSERT INTO \"IncidentOwnerUser\" (_id, version, \"projectId\", \"incidentId\", \"userId\") \
+         VALUES ($1, 1, $2, $3, $4)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(h.project_id)
+    .bind(priv_inc_id)
+    .bind(h.user_id)
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        "INSERT INTO \"Runbook\" (_id, version, \"projectId\", name, slug) VALUES ($1, 1, $2, 'Restart', 'restart')",
+    )
+    .bind(runbook_id)
+    .bind(h.project_id)
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        "INSERT INTO \"Runner\" (_id, version, \"projectId\", name, slug, key) \
+         VALUES ($1, 1, $2, 'Target Runner', 'target-runner', $3)",
+    )
+    .bind(target_agent_id)
+    .bind(h.project_id)
+    .bind(Uuid::new_v4().to_string())
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        "INSERT INTO \"AIRun\" (_id, version, \"projectId\", \"runType\", status, \"userId\") \
+         VALUES ($1, 1, $2, 'Chat', 'Running', $3)",
+    )
+    .bind(ai_run_id)
+    .bind(h.project_id)
+    .bind(h.other_user_id)
+    .execute(&pool)
+    .await?;
+
+    // Create RunbookExecution & transition it into terminal status ("Completed")
+    let exec_created = h
+        .service
+        .create(
+            rb_exec_tbl,
+            row(json!({
+                "projectId": h.project_id.to_string(),
+                "runbookId": runbook_id.to_string(),
+                "runbookNameSnapshot": "Restart",
+                "status": "Running",
+                "incidentId": priv_inc_id.to_string()
+            })),
+            &root,
+            vec![],
+        )
+        .await?;
+    let exec_id = Uuid::parse_str(
+        exec_created
+            .record
+            .get("_id")
+            .and_then(Value::as_str)
+            .ok_or("missing exec _id")?,
+    )?;
+    assert_eq!(
+        h.service
+            .update_by(
+                rb_exec_tbl,
+                UpdateBy::by_id(exec_id, row(json!({ "status": "Completed" })), root.clone())
+            )
+            .await?,
+        1
+    );
+
+    // Create 3 RunnerJobs:
+    //  - job_priv: linked to exec_id (private incident owned by user_id) + targetAgentId
+    //  - job_chat: linked to ai_run_id (Chat owned by other_user_id) + runsOnGlobalRunner
+    //  - job_pub: unlinked public job
+    let job_priv = h
+        .service
+        .create(
+            job_tbl,
+            row(json!({
+                "projectId": h.project_id.to_string(),
+                "runbookExecutionId": exec_id.to_string(),
+                "stepId": "step-1",
+                "status": "Pending",
+                "script": "echo hi",
+                "timeoutInMs": 30000,
+                "claimDeadlineAt": "2030-01-01T00:00:00Z",
+                "stepType": "Shell",
+                "targetAgentId": target_agent_id.to_string()
+            })),
+            &root,
+            vec![],
+        )
+        .await?;
+    let job_priv_id = job_priv
+        .record
+        .get("_id")
+        .and_then(Value::as_str)
+        .ok_or("missing job_priv _id")?
+        .to_string();
+
+    // Verify Valkey pending hint published for targetAgentId
+    let runner_seq_key = format!("runner:enq-seq:runner:{target_agent_id}");
+    assert!(h.cache.get(&runner_seq_key).await?.is_some());
+    let _ = h.cache.delete(&runner_seq_key).await;
+
+    let job_chat = h
+        .service
+        .create(
+            job_tbl,
+            row(json!({
+                "projectId": h.project_id.to_string(),
+                "aiRunId": ai_run_id.to_string(),
+                "stepId": "step-chat",
+                "status": "Pending",
+                "script": "kubectl get pods",
+                "timeoutInMs": 30000,
+                "claimDeadlineAt": "2030-01-01T00:00:00Z",
+                "stepType": "Shell",
+                "runsOnGlobalRunner": true
+            })),
+            &root,
+            vec![],
+        )
+        .await?;
+    let job_chat_id = job_chat
+        .record
+        .get("_id")
+        .and_then(Value::as_str)
+        .ok_or("missing job_chat _id")?
+        .to_string();
+    assert!(h.cache.get("runner:enq-seq:global").await?.is_some());
+
+    let job_pub = h
+        .service
+        .create(
+            job_tbl,
+            row(json!({
+                "projectId": h.project_id.to_string(),
+                "stepId": "step-pub",
+                "status": "Pending",
+                "script": "echo ok",
+                "timeoutInMs": 30000,
+                "claimDeadlineAt": "2030-01-01T00:00:00Z",
+                "stepType": "Shell"
+            })),
+            &root,
+            vec![],
+        )
+        .await?;
+    let job_pub_id = job_pub
+        .record
+        .get("_id")
+        .and_then(Value::as_str)
+        .ok_or("missing job_pub _id")?
+        .to_string();
+
+    // user_id (private incident owner, NOT owner of Bob's AI Chat run) sees job_priv + job_pub, NOT job_chat!
+    let alice_member = member_props(&h, h.user_id, &["ReadRunnerJob", "ReadRunbookExecution"]);
+    let alice_jobs = h
+        .service
+        .find_by(
+            job_tbl,
+            row(json!({ "projectId": h.project_id.to_string() })),
+            Some(&row(json!({ "_id": true }))),
+            None,
+            0,
+            50,
+            &alice_member,
+            false,
+        )
+        .await?;
+    let alice_ids: Vec<&str> = alice_jobs
+        .rows
+        .iter()
+        .filter_map(|r| r.get("_id").and_then(Value::as_str))
+        .collect();
+    assert!(alice_ids.contains(&job_priv_id.as_str()));
+    assert!(alice_ids.contains(&job_pub_id.as_str()));
+    assert!(!alice_ids.contains(&job_chat_id.as_str()));
+    assert_eq!(
+        h.service
+            .count_by(
+                job_tbl,
+                row(json!({ "projectId": h.project_id.to_string() })),
+                None,
+                &alice_member,
+                false
+            )
+            .await?
+            .count,
+        2
+    );
+
+    // other_user_id (Bob: owner of AI Chat run, NOT owner of private incident) sees job_chat + job_pub, NOT job_priv!
+    let bob_member = member_props(
+        &h,
+        h.other_user_id,
+        &["ReadRunnerJob", "ReadRunbookExecution"],
+    );
+    let bob_jobs = h
+        .service
+        .find_by(
+            job_tbl,
+            row(json!({ "projectId": h.project_id.to_string() })),
+            Some(&row(json!({ "_id": true }))),
+            None,
+            0,
+            50,
+            &bob_member,
+            false,
+        )
+        .await?;
+    let bob_ids: Vec<&str> = bob_jobs
+        .rows
+        .iter()
+        .filter_map(|r| r.get("_id").and_then(Value::as_str))
+        .collect();
+    assert!(bob_ids.contains(&job_chat_id.as_str()));
+    assert!(bob_ids.contains(&job_pub_id.as_str()));
+    assert!(!bob_ids.contains(&job_priv_id.as_str()));
+
+    // Master admin sees all 3
+    let admin = InteractionProps::master_admin(Some(h.user_id.to_string()));
+    assert_eq!(
+        h.service
+            .count_by(
+                job_tbl,
+                row(json!({ "projectId": h.project_id.to_string() })),
+                None,
+                &admin,
+                false
+            )
+            .await?
+            .count,
+        3
+    );
+
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// 7. MonitorProbe
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn monitor_probe_probable_duplicate_reset_redaction_and_hints() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let h = build_harness(&pool).await?;
+    let tbl = table("MonitorProbe")?;
+    let root = InteractionProps::root();
+    let owner = owner_props(&h);
+
+    let status_id = Uuid::new_v4();
+    let api_mon_id = Uuid::new_v4();
+    let manual_mon_id = Uuid::new_v4();
+    let probe1_id = Uuid::new_v4();
+    let probe2_id = Uuid::new_v4();
+
+    sqlx::query(
+        "INSERT INTO \"MonitorStatus\" (_id, version, \"projectId\", name, slug, color, priority, \"isOperationalState\") \
+         VALUES ($1, 1, $2, 'Up', 'up', '#00ff00', 1, true)",
+    )
+    .bind(status_id)
+    .bind(h.project_id)
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        "INSERT INTO \"Monitor\" (_id, version, \"projectId\", name, slug, \"monitorType\", \"currentMonitorStatusId\", \"keepResponseContent\") \
+         VALUES ($1, 1, $2, 'API Mon', 'api-mon', 'API', $3, false)",
+    )
+    .bind(api_mon_id)
+    .bind(h.project_id)
+    .bind(status_id)
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        "INSERT INTO \"Monitor\" (_id, version, \"projectId\", name, slug, \"monitorType\", \"currentMonitorStatusId\") \
+         VALUES ($1, 1, $2, 'Manual Mon', 'manual-mon', 'Manual', $3)",
+    )
+    .bind(manual_mon_id)
+    .bind(h.project_id)
+    .bind(status_id)
+    .execute(&pool)
+    .await?;
+
+    for (pid, name, slug) in [
+        (probe1_id, "US East", "us-east"),
+        (probe2_id, "EU West", "eu-west"),
+    ] {
+        sqlx::query(
+            "INSERT INTO \"Probe\" (_id, version, \"projectId\", key, name, slug, \"probeVersion\") \
+             VALUES ($1, 1, $2, $3, $4, $5, '1.0.0')",
+        )
+        .bind(pid)
+        .bind(h.project_id)
+        .bind(Uuid::new_v4().to_string())
+        .bind(name)
+        .bind(slug)
+        .execute(&pool)
+        .await?;
+    }
+
+    // Non-probable monitor (Manual) rejected
+    let non_prob = h
+        .service
+        .create(
+            tbl,
+            row(json!({
+                "projectId": h.project_id.to_string(),
+                "monitorId": manual_mon_id.to_string(),
+                "probeId": probe1_id.to_string()
+            })),
+            &owner,
+            vec![],
+        )
+        .await;
+    assert!(matches!(
+        non_prob,
+        Err(DbError::BadData(msg)) if msg.contains("cannot be monitored by a probe")
+    ));
+
+    // Probable monitor (API) succeeds, defaults nextPingAt/lastPingAt, marks probe pending hint
+    let mp = h
+        .service
+        .create(
+            tbl,
+            row(json!({
+                "projectId": h.project_id.to_string(),
+                "monitorId": api_mon_id.to_string(),
+                "probeId": probe1_id.to_string()
+            })),
+            &owner,
+            vec![],
+        )
+        .await?;
+    let mp_id = Uuid::parse_str(
+        mp.record
+            .get("_id")
+            .and_then(Value::as_str)
+            .ok_or("missing mp _id")?,
+    )?;
+    assert!(mp.record.get("nextPingAt").is_some_and(|v| !v.is_null()));
+    assert!(mp.record.get("lastPingAt").is_some_and(|v| !v.is_null()));
+
+    let p1_hint = format!("{PROBE_PENDING_WORK_KEY_PREFIX}{probe1_id}:monitors");
+    assert_eq!(h.cache.get(&p1_hint).await?.as_deref(), Some("1"));
+    let _ = h.cache.delete(&p1_hint).await;
+
+    // Duplicate (monitorId, probeId) rejected
+    let dup = h
+        .service
+        .create(
+            tbl,
+            row(json!({
+                "projectId": h.project_id.to_string(),
+                "monitorId": api_mon_id.to_string(),
+                "probeId": probe1_id.to_string()
+            })),
+            &owner,
+            vec![],
+        )
+        .await;
+    assert!(matches!(
+        dup,
+        Err(DbError::BadData(msg)) if msg.contains("already added")
+    ));
+
+    // Populate sensitive lastMonitoringLog directly; non-root find redacts it (keepResponseContent=false)
+    sqlx::query(
+        "UPDATE \"MonitorProbe\" SET \"lastMonitoringLog\" = $1::jsonb, \"lastCheckTimes\" = '{\"step1\": 123}'::jsonb WHERE _id = $2",
+    )
+    .bind(
+        json!({
+            "step-1": {
+                "responseCode": 200,
+                "responseBody": "TOP_SECRET_BODY",
+                "requestBody": "SECRET_REQ",
+                "responseHeaders": { "x-secret": "1" },
+                "requestHeaders": { "authorization": "Bearer xyz" }
+            }
+        })
+        .to_string(),
+    )
+    .bind(mp_id)
+    .execute(&pool)
+    .await?;
+
+    let non_root_found = h
+        .service
+        .find_by(
+            tbl,
+            row(json!({ "_id": mp_id.to_string() })),
+            Some(&row(json!({ "_id": true, "lastMonitoringLog": true }))),
+            None,
+            0,
+            1,
+            &owner,
+            false,
+        )
+        .await?;
+    let log_step = non_root_found
+        .rows
+        .first()
+        .and_then(|r| r.get("lastMonitoringLog"))
+        .and_then(|v| v.get("step-1"))
+        .and_then(Value::as_object)
+        .ok_or("missing redacted step-1")?;
+    assert_eq!(log_step.get("responseCode"), Some(&json!(200)));
+    assert!(!log_step.contains_key("responseBody"));
+    assert!(!log_step.contains_key("requestBody"));
+    assert!(!log_step.contains_key("responseHeaders"));
+    assert!(!log_step.contains_key("requestHeaders"));
+    assert_eq!(
+        log_step.get("isResponseContentOmitted"),
+        Some(&Value::Bool(true))
+    );
+
+    // Root find keeps unredacted body
+    let root_found = h
+        .service
+        .find_by(
+            tbl,
+            row(json!({ "_id": mp_id.to_string() })),
+            Some(&row(json!({ "_id": true, "lastMonitoringLog": true }))),
+            None,
+            0,
+            1,
+            &root,
+            false,
+        )
+        .await?;
+    assert_eq!(
+        root_found
+            .rows
+            .first()
+            .and_then(|r| r.get("lastMonitoringLog"))
+            .and_then(|v| v.get("step-1"))
+            .and_then(|s| s.get("responseBody"))
+            .and_then(Value::as_str),
+        Some("TOP_SECRET_BODY")
+    );
+
+    // Switching probeId to probe2 resets lastMonitoringLog & lastCheckTimes and marks probe2 pending
+    h.service
+        .update_by(
+            tbl,
+            UpdateBy::by_id(
+                mp_id,
+                row(json!({ "probeId": probe2_id.to_string() })),
+                owner,
+            ),
+        )
+        .await?;
+    let (reset_log, reset_checks): (Value, Value) = sqlx::query_as(
+        "SELECT \"lastMonitoringLog\", \"lastCheckTimes\" FROM \"MonitorProbe\" WHERE _id = $1",
+    )
+    .bind(mp_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(reset_log, json!({}));
+    assert_eq!(reset_checks, json!({}));
+
+    let p2_hint = format!("{PROBE_PENDING_WORK_KEY_PREFIX}{probe2_id}:monitors");
+    assert_eq!(h.cache.get(&p2_hint).await?.as_deref(), Some("1"));
+    let _ = h.cache.delete(&p1_hint).await;
+    let _ = h.cache.delete(&p2_hint).await;
+
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// 8. UserTotpAuth
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn user_totp_auth_secret_generation_read_hiding_and_last_method_guard() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let h = build_harness(&pool).await?;
+    let tbl = table("UserTotpAuth")?;
+    let root = InteractionProps::root();
+
+    let mut alice_props = InteractionProps::for_user(h.user_id.to_string(), None::<String>);
+    alice_props.user_global_access_permission = Some(ou_db_pg::UserGlobalAccessPermission {
+        project_ids: vec![h.project_id.to_string()],
+        global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
+    });
+
+    // Non-root create generates base32 secret & otpauth URL, forces isVerified = false
+    let created = h
+        .service
+        .create(
+            tbl,
+            row(json!({ "name": "Phone Authenticator", "isVerified": true })),
+            &alice_props,
+            vec![],
+        )
+        .await?;
+    let totp_id = Uuid::parse_str(
+        created
+            .record
+            .get("_id")
+            .and_then(Value::as_str)
+            .ok_or("missing totp _id")?,
+    )?;
+    assert_eq!(created.record.get("isVerified"), Some(&Value::Bool(false)));
+    let otp_url = created
+        .record
+        .get("twoFactorOtpUrl")
+        .and_then(Value::as_str)
+        .ok_or("missing twoFactorOtpUrl")?;
+    assert!(otp_url.starts_with("otpauth://totp/OneUptime"));
+    assert!(otp_url.contains("issuer=OneUptime"));
+
+    // Owner reading unverified row sees twoFactorOtpUrl but NEVER twoFactorSecret
+    let owner_unverified = h
+        .service
+        .find_by(
+            tbl,
+            row(json!({ "_id": totp_id.to_string() })),
+            Some(&row(
+                json!({ "_id": true, "twoFactorOtpUrl": true, "twoFactorSecret": true }),
+            )),
+            None,
+            0,
+            1,
+            &alice_props,
+            false,
+        )
+        .await?;
+    let urow = owner_unverified.rows.first().ok_or("missing totp row")?;
+    assert!(!urow.contains_key("twoFactorSecret"));
+    assert!(urow.contains_key("twoFactorOtpUrl"));
+
+    // Master admin viewing ANOTHER user's row gets neither twoFactorSecret nor twoFactorOtpUrl
+    let other_admin = InteractionProps::master_admin(Some(h.other_user_id.to_string()));
+    let admin_view = h
+        .service
+        .find_by(
+            tbl,
+            row(json!({ "_id": totp_id.to_string() })),
+            Some(&row(
+                json!({ "_id": true, "twoFactorOtpUrl": true, "twoFactorSecret": true }),
+            )),
+            None,
+            0,
+            1,
+            &other_admin,
+            false,
+        )
+        .await?;
+    let arow = admin_view.rows.first().ok_or("missing admin totp row")?;
+    assert!(!arow.contains_key("twoFactorSecret"));
+    assert!(!arow.contains_key("twoFactorOtpUrl"));
+
+    // Non-root cannot directly update isVerified or secret (test with master_admin since
+    // column ACL blocks regular user update before hook)
+    let admin_self = InteractionProps::master_admin(Some(h.user_id.to_string()));
+    let bad_upd = h
+        .service
+        .update_by(
+            tbl,
+            UpdateBy::by_id(
+                totp_id,
+                row(json!({ "isVerified": true })),
+                admin_self.clone(),
+            ),
+        )
+        .await;
+    assert!(matches!(bad_upd, Err(DbError::NotAuthorized(_))));
+
+    // Root sets isVerified = true -> automatically clears twoFactorOtpUrl to ""
+    h.service
+        .update_by(
+            tbl,
+            UpdateBy::by_id(totp_id, row(json!({ "isVerified": true })), root.clone()),
+        )
+        .await?;
+    let (cleared_url,): (String,) =
+        sqlx::query_as("SELECT \"twoFactorOtpUrl\" FROM \"UserTotpAuth\" WHERE _id = $1")
+            .bind(totp_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(cleared_url, "");
+
+    // Turn on User.enableTwoFactorAuth -> deleting sole verified method is refused!
+    sqlx::query("UPDATE \"User\" SET \"enableTwoFactorAuth\" = true WHERE _id = $1")
+        .bind(h.user_id)
+        .execute(&pool)
+        .await?;
+
+    let del_last = h
+        .service
+        .delete_by(tbl, DeleteBy::by_id(totp_id, alice_props.clone()))
+        .await;
+    assert!(matches!(
+        del_last,
+        Err(DbError::BadData(msg)) if msg.contains("last verified two-factor")
+    ));
+
+    // Add a second verified TOTP method -> now deleting the first one succeeds!
+    let second = h
+        .service
+        .create(
+            tbl,
+            row(json!({ "name": "Backup Key" })),
+            &alice_props,
+            vec![],
+        )
+        .await?;
+    let second_id = Uuid::parse_str(
+        second
+            .record
+            .get("_id")
+            .and_then(Value::as_str)
+            .ok_or("missing second totp _id")?,
+    )?;
+    h.service
+        .update_by(
+            tbl,
+            UpdateBy::by_id(second_id, row(json!({ "isVerified": true })), root),
+        )
+        .await?;
+
+    assert_eq!(
+        h.service
+            .delete_by(tbl, DeleteBy::by_id(totp_id, alice_props))
+            .await?,
+        1
+    );
+
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// 9. BackupSetting
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn backup_setting_singleton_validation_secrets_and_schedule_recompute() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let h = build_harness(&pool).await?;
+    let tbl = table("BackupSetting")?;
+    let admin = InteractionProps::master_admin(Some(h.user_id.to_string()));
+    let owner = owner_props(&h);
+
+    // Non-admin create refused
+    assert!(matches!(
+        h.service
+            .create(tbl, row(json!({ "destinationType": "s3" })), &owner, vec![],)
+            .await,
+        Err(DbError::NotAuthorized(_))
+    ));
+
+    // Non-root bookkeeping column refused
+    assert!(matches!(
+        h.service
+            .create(
+                tbl,
+                row(json!({
+                    "destinationType": "s3",
+                    "nextBackupAt": "2030-01-01T00:00:00Z"
+                })),
+                &admin,
+                vec![],
+            )
+            .await,
+        Err(DbError::BadData(_))
+    ));
+
+    // Invalid timeOfDay / dayOfWeek / retentionInDays / frequency / destinationType refused
+    for bad in [
+        json!({ "destinationType": "ftp" }),
+        json!({ "destinationType": "s3", "frequency": "monthly" }),
+        json!({ "destinationType": "s3", "timeOfDay": "25:99" }),
+        json!({ "destinationType": "s3", "dayOfWeek": 9 }),
+        json!({ "destinationType": "s3", "retentionInDays": 0 }),
+    ] {
+        assert!(matches!(
+            h.service.create(tbl, row(bad), &admin, vec![]).await,
+            Err(DbError::BadData(_))
+        ));
+    }
+
+    // Valid master admin create sets defaults and computes nextBackupAt
+    let created = h
+        .service
+        .create(
+            tbl,
+            row(json!({
+                "destinationType": "s3",
+                "frequency": "daily",
+                "timeOfDay": "03:30",
+                "retentionInDays": 45,
+                "secrets": "{\"accessKey\":\"shh\"}"
+            })),
+            &admin,
+            vec![],
+        )
+        .await?;
+    let bs_id = Uuid::parse_str(
+        created
+            .record
+            .get("_id")
+            .and_then(Value::as_str)
+            .ok_or("missing bs _id")?,
+    )?;
+    assert_eq!(created.record.get("isEnabled"), Some(&Value::Bool(true)));
+    assert_eq!(
+        created.record.get("includesClickhouse"),
+        Some(&Value::Bool(true))
+    );
+    assert!(created
+        .record
+        .get("nextBackupAt")
+        .is_some_and(|v| !v.is_null()));
+
+    // Singleton guard refuses second row
+    assert!(matches!(
+        h.service
+            .create(
+                tbl,
+                row(json!({ "destinationType": "s3" })),
+                &admin,
+                vec![],
+            )
+            .await,
+        Err(DbError::BadData(msg)) if msg.contains("already exist")
+    ));
+
+    // Non-root find strips secrets
+    let admin_found = h
+        .service
+        .find_by(
+            tbl,
+            row(json!({ "_id": bs_id.to_string() })),
+            Some(&row(
+                json!({ "_id": true, "destinationType": true, "secrets": true }),
+            )),
+            None,
+            0,
+            1,
+            &admin,
+            false,
+        )
+        .await?;
+    assert!(!admin_found
+        .rows
+        .first()
+        .ok_or("missing bs row")?
+        .contains_key("secrets"));
+
+    // Seed nextDrillAt, then update schedule -> recomputes nextBackupAt & clears nextDrillAt
+    sqlx::query("UPDATE \"BackupSetting\" SET \"nextDrillAt\" = now() WHERE _id = $1")
+        .bind(bs_id)
+        .execute(&pool)
+        .await?;
+    h.service
+        .update_by(
+            tbl,
+            UpdateBy::by_id(
+                bs_id,
+                row(json!({ "frequency": "weekly", "dayOfWeek": 3 })),
+                admin,
+            ),
+        )
+        .await?;
+    let (next_backup, next_drill): (
+        Option<chrono::DateTime<chrono::Utc>>,
+        Option<chrono::DateTime<chrono::Utc>>,
+    ) = sqlx::query_as(
+        "SELECT \"nextBackupAt\", \"nextDrillAt\" FROM \"BackupSetting\" WHERE _id = $1",
+    )
+    .bind(bs_id)
+    .fetch_one(&pool)
+    .await?;
+    assert!(next_backup.is_some());
+    assert!(next_drill.is_none());
+
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// 10 & 11. DataAlert & MetricType
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn data_alert_and_metric_type_hooks() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let h = build_harness(&pool).await?;
+    let root = InteractionProps::root();
+    let owner = owner_props(&h);
+
+    // DataAlert requires alertId on create
+    let da_tbl = table("DataAlert")?;
+    let missing_alert = h
+        .service
+        .create(
+            da_tbl,
+            row(json!({ "projectId": h.project_id.to_string() })),
+            &root,
+            vec![],
+        )
+        .await;
+    assert!(matches!(missing_alert, Err(DbError::BadData(_))));
+
+    // Seed an Alert so FK succeeds
+    let alert_state_id = Uuid::new_v4();
+    let alert_sev_id = Uuid::new_v4();
+    let alert_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO \"AlertState\" (_id, version, \"projectId\", name, color, \"order\", \"isCreatedState\") \
+         VALUES ($1, 1, $2, 'Fired', '#ff0000', 1, true)",
+    )
+    .bind(alert_state_id)
+    .bind(h.project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        "INSERT INTO \"AlertSeverity\" (_id, version, \"projectId\", name, slug, color, \"order\") \
+         VALUES ($1, 1, $2, 'High', 'high', '#ff0000', 1)",
+    )
+    .bind(alert_sev_id)
+    .bind(h.project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        "INSERT INTO \"Alert\" (_id, version, \"projectId\", title, \"currentAlertStateId\", \"alertSeverityId\") \
+         VALUES ($1, 1, $2, 'Freshness lag', $3, $4)",
+    )
+    .bind(alert_id)
+    .bind(h.project_id)
+    .bind(alert_state_id)
+    .bind(alert_sev_id)
+    .execute(&pool)
+    .await?;
+
+    let da_created = h
+        .service
+        .create(
+            da_tbl,
+            row(json!({
+                "projectId": h.project_id.to_string(),
+                "alertId": alert_id.to_string()
+            })),
+            &root,
+            vec![],
+        )
+        .await?;
+    assert!(da_created.record.get("_id").is_some());
+
+    // MetricType bumps Valkey generation key on create, update, and delete
+    let mt_tbl = table("MetricType")?;
+    let gen_key = format_cache_key(
+        METRIC_TYPE_CATALOG_GENERATION_NAMESPACE,
+        &h.project_id.to_string(),
+    );
+    let _ = h.cache.delete(&gen_key).await;
+
+    let mt = h
+        .service
+        .create(
+            mt_tbl,
+            row(json!({
+                "projectId": h.project_id.to_string(),
+                "name": "http.server.duration"
+            })),
+            &owner,
+            vec![],
+        )
+        .await?;
+    let mt_id = Uuid::parse_str(
+        mt.record
+            .get("_id")
+            .and_then(Value::as_str)
+            .ok_or("missing mt _id")?,
+    )?;
+    let tok1 = h
+        .cache
+        .get(&gen_key)
+        .await?
+        .ok_or("expected generation token after MetricType create")?;
+
+    h.service
+        .update_by(
+            mt_tbl,
+            UpdateBy::by_id(mt_id, row(json!({ "unit": "ms" })), owner.clone()),
+        )
+        .await?;
+    let tok2 = h
+        .cache
+        .get(&gen_key)
+        .await?
+        .ok_or("expected generation token after MetricType update")?;
+    assert_ne!(tok1, tok2);
+
+    h.service
+        .delete_by(mt_tbl, DeleteBy::by_id(mt_id, owner))
+        .await?;
+    let tok3 = h
+        .cache
+        .get(&gen_key)
+        .await?
+        .ok_or("expected generation token after MetricType delete")?;
+    assert_ne!(tok2, tok3);
+    let _ = h.cache.delete(&gen_key).await;
+
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// 12. TelemetryException
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn telemetry_exception_hide_merged_stamps_activities_and_cache_bump() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let h = build_harness(&pool).await?;
+    let tbl = table("TelemetryException")?;
+    let root = InteractionProps::root();
+    let owner = owner_props(&h);
+
+    let entity_id = Uuid::new_v4();
+    let primary_exc = h
+        .service
+        .create(
+            tbl,
+            row(json!({
+                "projectId": h.project_id.to_string(),
+                "primaryEntityId": entity_id.to_string(),
+                "message": "NullPointerException",
+                "fingerprint": "fp-primary"
+            })),
+            &root,
+            vec![],
+        )
+        .await?;
+    let primary_id = Uuid::parse_str(
+        primary_exc
+            .record
+            .get("_id")
+            .and_then(Value::as_str)
+            .ok_or("missing primary exc _id")?,
+    )?;
+
+    let merged_exc = h
+        .service
+        .create(
+            tbl,
+            row(json!({
+                "projectId": h.project_id.to_string(),
+                "primaryEntityId": entity_id.to_string(),
+                "message": "NullPointerException dup",
+                "fingerprint": "fp-merged",
+                "mergedIntoTelemetryExceptionId": primary_id.to_string()
+            })),
+            &root,
+            vec![],
+        )
+        .await?;
+    let merged_id = Uuid::parse_str(
+        merged_exc
+            .record
+            .get("_id")
+            .and_then(Value::as_str)
+            .ok_or("missing merged exc _id")?,
+    )?;
+
+    // Default find & count hide merged_exc
+    let list = h
+        .service
+        .find_by(
+            tbl,
+            row(json!({ "projectId": h.project_id.to_string() })),
+            Some(&row(json!({ "_id": true }))),
+            None,
+            0,
+            50,
+            &owner,
+            false,
+        )
+        .await?;
+    assert_eq!(list.rows.len(), 1);
+    assert_eq!(
+        h.service
+            .count_by(
+                tbl,
+                row(json!({ "projectId": h.project_id.to_string() })),
+                None,
+                &owner,
+                false
+            )
+            .await?
+            .count,
+        1
+    );
+
+    // Explicit query by _id or mergedIntoTelemetryExceptionId DOES find merged_exc
+    let by_id = h
+        .service
+        .find_by(
+            tbl,
+            row(json!({ "_id": merged_id.to_string() })),
+            Some(&row(json!({ "_id": true }))),
+            None,
+            0,
+            10,
+            &owner,
+            false,
+        )
+        .await?;
+    assert_eq!(by_id.rows.len(), 1);
+
+    // Resolving, archiving, and assigning stamps columns, writes TelemetryExceptionActivity rows,
+    // and bumps Valkey groupFingerprints generation!
+    let gen_key = format_cache_key(
+        GROUP_FINGERPRINTS_GENERATION_NAMESPACE,
+        &h.project_id.to_string(),
+    );
+    let _ = h.cache.delete(&gen_key).await;
+
+    h.service
+        .update_by(
+            tbl,
+            UpdateBy::by_id(
+                primary_id,
+                row(json!({
+                    "isResolved": true,
+                    "isArchived": true,
+                    "assignToUserId": h.user_id.to_string()
+                })),
+                owner.clone(),
+            ),
+        )
+        .await?;
+
+    let (resolved_by, archived_by): (Option<Uuid>, Option<Uuid>) = sqlx::query_as(
+        "SELECT \"markedAsResolvedByUserId\", \"markedAsArchivedByUserId\" FROM \"TelemetryException\" WHERE _id = $1",
+    )
+    .bind(primary_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(resolved_by, Some(h.user_id));
+    assert_eq!(archived_by, Some(h.user_id));
+
+    let activities: Vec<(String,)> = sqlx::query_as(
+        "SELECT \"activityType\" FROM \"TelemetryExceptionActivity\" WHERE \"telemetryExceptionId\" = $1 ORDER BY \"activityType\"",
+    )
+    .bind(primary_id)
+    .fetch_all(&pool)
+    .await?;
+    let types: Vec<&str> = activities.iter().map(|(t,)| t.as_str()).collect();
+    assert_eq!(types, vec!["Archived", "Assigned", "Resolved"]);
+
+    let tok1 = h
+        .cache
+        .get(&gen_key)
+        .await?
+        .ok_or("expected groupFingerprints bump on update")?;
+
+    // Deleting bumps generation again
+    h.service
+        .delete_by(tbl, DeleteBy::by_id(primary_id, owner))
+        .await?;
+    let tok2 = h
+        .cache
+        .get(&gen_key)
+        .await?
+        .ok_or("expected groupFingerprints bump on delete")?;
+    assert_ne!(tok1, tok2);
+    let _ = h.cache.delete(&gen_key).await;
+
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// 13. TelemetrySourceMap
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn telemetry_source_map_validation_gzip_storage_hydration_and_cleanup() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let h = build_harness(&pool).await?;
+    let tbl = table("TelemetrySourceMap")?;
+    let owner = owner_props(&h);
+
+    let service_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO \"Service\" (_id, version, \"projectId\", name, slug) VALUES ($1, 1, $2, 'web-app', 'web-app')",
+    )
+    .bind(service_id)
+    .bind(h.project_id)
+    .execute(&pool)
+    .await?;
+
+    // Invalid payloads rejected
+    for bad in [
+        json!({ "projectId": h.project_id.to_string(), "serviceId": service_id.to_string(), "serviceVersion": "1.0.0", "bundlePath": "app.js", "content": "" }),
+        json!({ "projectId": h.project_id.to_string(), "serviceId": service_id.to_string(), "serviceVersion": "1.0.0", "bundlePath": "app.js", "content": "not json" }),
+        json!({ "projectId": h.project_id.to_string(), "serviceId": service_id.to_string(), "serviceVersion": "1.0.0", "bundlePath": "app.js", "content": "{\"version\":2,\"mappings\":\"AAAA\"}" }),
+        json!({ "projectId": h.project_id.to_string(), "serviceId": service_id.to_string(), "serviceVersion": "1.0.0", "bundlePath": "app.js", "content": "{\"version\":3}" }),
+    ] {
+        assert!(matches!(
+            h.service.create(tbl, row(bad), &owner, vec![]).await,
+            Err(DbError::BadData(_))
+        ));
+    }
+
+    // Valid source map v3 -> strips inline content, stores gzipped blob in TelemetrySourceMapContent,
+    // returns full content on create response
+    let sm_content = json!({
+        "version": 3,
+        "file": "app.min.js",
+        "sources": ["src/index.ts"],
+        "names": ["main"],
+        "mappings": "AAAA,SAASA"
+    })
+    .to_string();
+
+    let created = h
+        .service
+        .create(
+            tbl,
+            row(json!({
+                "projectId": h.project_id.to_string(),
+                "serviceId": service_id.to_string(),
+                "serviceVersion": "1.0.0",
+                "bundlePath": "dist/app.min.js",
+                "content": sm_content
+            })),
+            &owner,
+            vec![],
+        )
+        .await?;
+    let sm_id = Uuid::parse_str(
+        created
+            .record
+            .get("_id")
+            .and_then(Value::as_str)
+            .ok_or("missing sm _id")?,
+    )?;
+    assert_eq!(
+        created.record.get("content").and_then(Value::as_str),
+        Some(sm_content.as_str())
+    );
+    assert_eq!(
+        created.record.get("sizeInBytes").and_then(Value::as_i64),
+        Some(sm_content.len() as i64)
+    );
+
+    // Inline content column in TelemetrySourceMap is NULL; blob exists in TelemetrySourceMapContent
+    let (inline_content, hash): (Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT content, \"contentHash\" FROM \"TelemetrySourceMap\" WHERE _id = $1",
+    )
+    .bind(sm_id)
+    .fetch_one(&pool)
+    .await?;
+    assert!(inline_content.is_none());
+    let expected_hash = sha256_hex(&sm_content);
+    assert_eq!(hash.as_deref(), Some(expected_hash.as_str()));
+
+    let (blob_count,): (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM \"TelemetrySourceMapContent\" WHERE \"contentHash\" = $1",
+    )
+    .bind(&expected_hash)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(blob_count, 1);
+
+    // find_by re-hydrates & gunzips content transparently when requested
+    let found = h
+        .service
+        .find_by(
+            tbl,
+            row(json!({ "_id": sm_id.to_string() })),
+            Some(&row(
+                json!({ "_id": true, "bundlePath": true, "content": true }),
+            )),
+            None,
+            0,
+            1,
+            &owner,
+            false,
+        )
+        .await?;
+    let hydrated = found.rows.first().ok_or("missing hydrated map")?;
+    assert_eq!(
+        hydrated.get("content").and_then(Value::as_str),
+        Some(sm_content.as_str())
+    );
+
+    // Deleting the sole referencing TelemetrySourceMap cleans up TelemetrySourceMapContent!
+    h.service
+        .delete_by(tbl, DeleteBy::by_id(sm_id, owner.clone()))
+        .await?;
+    let (remaining_blobs,): (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM \"TelemetrySourceMapContent\" WHERE \"contentHash\" = $1",
+    )
+    .bind(&expected_hash)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(remaining_blobs, 0);
+
+    // Verify per-release ceiling using custom-limit TelemetrySourceMapHooks
+    let mut custom_registry = PgHookRegistry::new();
+    custom_registry.register(
+        "TelemetrySourceMap",
+        Arc::new(TelemetrySourceMapHooks::with_limits(
+            Some(pool.clone()),
+            1024,
+            1,
+        )),
+    )?;
+    let custom_service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks: custom_registry,
+            ..PgServiceConfig::default()
+        },
+    );
+
+    custom_service
+        .create(
+            tbl,
+            row(json!({
+                "projectId": h.project_id.to_string(),
+                "serviceId": service_id.to_string(),
+                "serviceVersion": "2.0.0",
+                "bundlePath": "a.js",
+                "content": sm_content
+            })),
+            &owner,
+            vec![],
+        )
+        .await?;
+
+    // Second distinct bundle in same release exceeds limit=1
+    let over_limit = custom_service
+        .create(
+            tbl,
+            row(json!({
+                "projectId": h.project_id.to_string(),
+                "serviceId": service_id.to_string(),
+                "serviceVersion": "2.0.0",
+                "bundlePath": "b.js",
+                "content": sm_content
+            })),
+            &owner,
+            vec![],
+        )
+        .await;
+    assert!(matches!(
+        over_limit,
+        Err(DbError::BadData(msg)) if msg.contains("limit of 1 per release")
+    ));
+
+    // Content exceeding size limit=1024 bytes is rejected
+    let big_content = format!("{{\"version\":3,\"mappings\":\"{}\"}}", "A".repeat(2000));
+    let too_big = custom_service
+        .create(
+            tbl,
+            row(json!({
+                "projectId": h.project_id.to_string(),
+                "serviceId": service_id.to_string(),
+                "serviceVersion": "3.0.0",
+                "bundlePath": "big.js",
+                "content": big_content
+            })),
+            &owner,
+            vec![],
+        )
+        .await;
+    assert!(matches!(too_big, Err(DbError::BadData(_))));
+
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// 14. Notification Logs (WorkspaceNotificationLog + all 8 channel logs)
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn notification_log_hooks_fit_oversized_columns_across_all_9_tables() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let h = build_harness(&pool).await?;
+    let root = InteractionProps::root();
+
+    let long_600 = "x".repeat(600);
+
+    // WorkspaceNotificationLog: removes >500 channelId & threadId, truncates channelName & statusMessage to 500
+    let wnl_tbl = table("WorkspaceNotificationLog")?;
+    let wnl = h
+        .service
+        .create(
+            wnl_tbl,
+            row(json!({
+                "projectId": h.project_id.to_string(),
+                "workspaceType": "Slack",
+                "status": "Success",
+                "channelId": long_600,
+                "threadId": long_600,
+                "channelName": long_600,
+                "statusMessage": long_600
+            })),
+            &root,
+            vec![],
+        )
+        .await?;
+    let wnl_id = Uuid::parse_str(
+        wnl.record
+            .get("_id")
+            .and_then(Value::as_str)
+            .ok_or("missing wnl _id")?,
+    )?;
+    let (ch_id, th_id, ch_name, st_msg): (
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    ) = sqlx::query_as(
+        "SELECT \"channelId\", \"threadId\", \"channelName\", \"statusMessage\" \
+         FROM \"WorkspaceNotificationLog\" WHERE _id = $1",
+    )
+    .bind(wnl_id)
+    .fetch_one(&pool)
+    .await?;
+    assert!(ch_id.is_none());
+    assert!(th_id.is_none());
+    assert_eq!(ch_name.as_deref().map(str::len), Some(500));
+    assert_eq!(st_msg.as_deref().map(str::len), Some(500));
+
+    // All 8 other notification log tables fit oversized statusMessage cleanly
+    let payloads: [(&str, Value); 8] = [
+        (
+            "CallLog",
+            json!({
+                "projectId": h.project_id.to_string(),
+                "toNumber": "+15551234567",
+                "callData": { "say": "Alert" },
+                "status": "Success",
+                "statusMessage": long_600
+            }),
+        ),
+        (
+            "EmailLog",
+            json!({
+                "projectId": h.project_id.to_string(),
+                "subject": "Incident Alert",
+                "status": "Success",
+                "statusMessage": long_600
+            }),
+        ),
+        (
+            "LlmLog",
+            json!({
+                "projectId": h.project_id.to_string(),
+                "status": "Success",
+                "statusMessage": long_600
+            }),
+        ),
+        (
+            "PushNotificationLog",
+            json!({
+                "projectId": h.project_id.to_string(),
+                "title": "New Alert",
+                "status": "Success",
+                "statusMessage": long_600
+            }),
+        ),
+        (
+            "SmsLog",
+            json!({
+                "projectId": h.project_id.to_string(),
+                "toNumber": "+15551234567",
+                "status": "Success",
+                "statusMessage": long_600
+            }),
+        ),
+        (
+            "TelegramLog",
+            json!({
+                "projectId": h.project_id.to_string(),
+                "toChatId": "123456",
+                "status": "Success",
+                "statusMessage": long_600
+            }),
+        ),
+        (
+            "WebhookLog",
+            json!({
+                "projectId": h.project_id.to_string(),
+                "webhookUrl": "https://hooks.example.com/1",
+                "status": "Success",
+                "statusMessage": long_600
+            }),
+        ),
+        (
+            "WhatsAppLog",
+            json!({
+                "projectId": h.project_id.to_string(),
+                "toNumber": "+15551234567",
+                "status": "Success",
+                "statusMessage": long_600
+            }),
+        ),
+    ];
+
+    assert_eq!(payloads.len(), NOTIFICATION_LOG_TABLES.len());
+    for (table_name, payload) in payloads {
+        let t = table(table_name)?;
+        let created = h.service.create(t, row(payload), &root, vec![]).await?;
+        let fitted = created
+            .record
+            .get("statusMessage")
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("missing statusMessage on {table_name}"))?;
+        assert_eq!(
+            fitted.len(),
+            500,
+            "wrong statusMessage len for {table_name}"
+        );
+    }
+
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// 15. WorkspaceProjectAuthToken
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn workspace_project_auth_token_strips_legacy_keys_for_root_and_cascades_delete() -> TestResult
+{
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let h = build_harness(&pool).await?;
+    let proj_tok_tbl = table("WorkspaceProjectAuthToken")?;
+    let user_tok_tbl = table("WorkspaceUserAuthToken")?;
+    let root = InteractionProps::root();
+    let owner = owner_props(&h);
+
+    let created = h
+        .service
+        .create(
+            proj_tok_tbl,
+            row(json!({
+                "projectId": h.project_id.to_string(),
+                "authToken": "xoxb-secret-token",
+                "workspaceType": "MicrosoftTeams",
+                "workspaceProjectId": "tenant-123",
+                "miscData": {
+                    "teamName": "Engineering",
+                    "appAccessToken": "legacy-secret-graph-token",
+                    "appAccessTokenExpiresAt": "2030-01-01T00:00:00Z",
+                    "lastAppTokenIssuedAt": "2026-01-01T00:00:00Z"
+                }
+            })),
+            &root,
+            vec![],
+        )
+        .await?;
+    let ptok_id = Uuid::parse_str(
+        created
+            .record
+            .get("_id")
+            .and_then(Value::as_str)
+            .ok_or("missing project token _id")?,
+    )?;
+
+    // Root find STILL strips legacy server-only keys from miscData while keeping teamName!
+    let found_root = h
+        .service
+        .find_by(
+            proj_tok_tbl,
+            row(json!({ "_id": ptok_id.to_string() })),
+            Some(&row(json!({ "_id": true, "miscData": true }))),
+            None,
+            0,
+            1,
+            &root,
+            false,
+        )
+        .await?;
+    let misc = found_root
+        .rows
+        .first()
+        .and_then(|r| r.get("miscData"))
+        .and_then(Value::as_object)
+        .ok_or("missing miscData")?;
+    assert_eq!(
+        misc.get("teamName").and_then(Value::as_str),
+        Some("Engineering")
+    );
+    assert!(!misc.contains_key("appAccessToken"));
+    assert!(!misc.contains_key("appAccessTokenExpiresAt"));
+    assert!(!misc.contains_key("lastAppTokenIssuedAt"));
+
+    // Seed two WorkspaceUserAuthTokens: one MicrosoftTeams (should cascade), one Slack (should stay!)
+    h.service
+        .create(
+            user_tok_tbl,
+            row(json!({
+                "projectId": h.project_id.to_string(),
+                "userId": h.user_id.to_string(),
+                "authToken": "teams-user-token",
+                "workspaceUserId": "aad-user-1",
+                "workspaceType": "MicrosoftTeams",
+                "miscData": {}
+            })),
+            &root,
+            vec![],
+        )
+        .await?;
+    h.service
+        .create(
+            user_tok_tbl,
+            row(json!({
+                "projectId": h.project_id.to_string(),
+                "userId": h.user_id.to_string(),
+                "authToken": "slack-user-token",
+                "workspaceUserId": "U12345",
+                "workspaceType": "Slack",
+                "miscData": {}
+            })),
+            &root,
+            vec![],
+        )
+        .await?;
+
+    // Delete MicrosoftTeams WorkspaceProjectAuthToken -> cascades delete to MicrosoftTeams user token only!
+    assert_eq!(
+        h.service
+            .delete_by(proj_tok_tbl, DeleteBy::by_id(ptok_id, owner))
+            .await?,
+        1
+    );
+
+    let teams_remaining = h
+        .service
+        .count_by(
+            user_tok_tbl,
+            Map::from_iter([
+                ("projectId".to_string(), json!(h.project_id.to_string())),
+                ("workspaceType".to_string(), json!("MicrosoftTeams")),
+            ]),
+            None,
+            &root,
+            false,
+        )
+        .await?
+        .count;
+    let slack_remaining = h
+        .service
+        .count_by(
+            user_tok_tbl,
+            Map::from_iter([
+                ("projectId".to_string(), json!(h.project_id.to_string())),
+                ("workspaceType".to_string(), json!("Slack")),
+            ]),
+            None,
+            &root,
+            false,
+        )
+        .await?
+        .count;
+    assert_eq!(teams_remaining, 0);
+    assert_eq!(slack_remaining, 1);
+
+    Ok(())
+}

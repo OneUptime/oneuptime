@@ -13,33 +13,51 @@
 
 pub mod alert_episode_feed;
 pub mod alert_feed;
+pub mod api_key;
 pub mod archivable_value_guard;
 pub mod archivable_values;
+pub mod backup_setting;
 pub mod budgets;
+pub mod cache_generations;
+pub mod data_alert;
 pub mod deps;
 pub mod feed;
+pub mod global_config;
 pub mod incident_episode_feed;
 pub mod incident_feed;
 pub mod js;
 pub mod label_and_owner_rules;
 pub mod line_items;
+pub mod metric_type;
+pub mod monitor_probe;
+pub mod notification_logs;
 pub mod off_hours;
 pub mod owner_picks;
 pub mod recommendation;
 pub mod required_tags;
+pub mod runbook_execution;
+pub mod runner;
+pub mod runner_job;
 pub mod service_references;
 pub mod settings;
+pub mod state_lists;
 pub mod state_order;
 pub mod state_order_guard;
+pub mod telemetry_exception;
+pub mod telemetry_source_map;
+pub mod user_totp_auth;
 pub mod views;
+pub mod workflow;
+pub mod workspace_project_auth_token;
 
 pub use deps::{DashboardUrl, HookCache, ModelHookDeps};
 use ou_db_pg::{HookRegistryError, ModelHooks, PgHookRegistry};
 use std::sync::Arc;
 
-/// The tables whose hooks this crate holds, each with them.
-fn model_hooks() -> [(&'static str, Arc<dyn ModelHooks>); 7] {
-    [
+/// The tables whose own hooks this crate registers directly (beside state lists, notification logs,
+/// and base-class hooks).
+fn model_hooks(deps: &ModelHookDeps) -> Vec<(&'static str, Arc<dyn ModelHooks>)> {
+    vec![
         (
             "CloudCostLineItem",
             Arc::new(line_items::CloudCostLineItemHooks),
@@ -62,18 +80,74 @@ fn model_hooks() -> [(&'static str, Arc<dyn ModelHooks>); 7] {
             "RecommendationDismissal",
             Arc::new(recommendation::RecommendationDismissalHooks),
         ),
+        (
+            "ApiKey",
+            Arc::new(api_key::ApiKeyHooks::new(deps.cache.clone())),
+        ),
+        (
+            "GlobalConfig",
+            Arc::new(global_config::GlobalConfigHooks::new(
+                deps.cache.clone(),
+                deps.access_changes.clone(),
+            )),
+        ),
+        (
+            "Runner",
+            Arc::new(runner::RunnerHooks::new(deps.cache.clone())),
+        ),
+        ("Workflow", Arc::new(workflow::WorkflowHooks)),
+        (
+            "RunbookExecution",
+            Arc::new(runbook_execution::RunbookExecutionHooks),
+        ),
+        (
+            "RunnerJob",
+            Arc::new(runner_job::RunnerJobHooks::new(deps.cache.clone())),
+        ),
+        (
+            "MonitorProbe",
+            Arc::new(monitor_probe::MonitorProbeHooks::new(deps.cache.clone())),
+        ),
+        ("UserTotpAuth", Arc::new(user_totp_auth::UserTotpAuthHooks)),
+        (
+            "BackupSetting",
+            Arc::new(backup_setting::BackupSettingHooks),
+        ),
+        ("DataAlert", Arc::new(data_alert::DataAlertHooks)),
+        (
+            "MetricType",
+            Arc::new(metric_type::MetricTypeHooks::new(deps.cache.clone())),
+        ),
+        (
+            "TelemetryException",
+            Arc::new(telemetry_exception::TelemetryExceptionHooks::new(
+                deps.cache.clone(),
+            )),
+        ),
+        (
+            "TelemetrySourceMap",
+            Arc::new(telemetry_source_map::TelemetrySourceMapHooks::new(
+                deps.postgres.clone(),
+            )),
+        ),
+        (
+            "WorkspaceProjectAuthToken",
+            Arc::new(workspace_project_auth_token::WorkspaceProjectAuthTokenHooks),
+        ),
     ]
 }
 
 /// Registers the hooks of every model this crate owns into `registry`, and those of Node's
-/// generic base classes under the tables of their subclasses. None of them uses `_deps` yet.
+/// generic base classes under the tables of their subclasses.
 pub fn register_model_hooks(
     registry: &mut PgHookRegistry,
-    _deps: &ModelHookDeps,
+    deps: &ModelHookDeps,
 ) -> Result<(), HookRegistryError> {
-    for (table, hooks) in model_hooks() {
+    for (table, hooks) in model_hooks(deps) {
         registry.register(table, hooks)?;
     }
+    state_lists::register_state_list_hooks(registry, deps.postgres.as_ref())?;
+    notification_logs::register_notification_log_hooks(registry)?;
     label_and_owner_rules::register_label_and_owner_rule_hooks(registry)?;
     service_references::register_service_reference_hooks(registry)?;
     Ok(())
@@ -88,6 +162,7 @@ mod tests {
         let mut registry = PgHookRegistry::new();
         register_model_hooks(&mut registry, &ModelHookDeps::default())?;
         let mut tables = vec![
+            // Cloud & budget hooks
             "CloudCostLineItem",
             "CloudCostSetting",
             "CloudCostView",
@@ -95,7 +170,31 @@ mod tests {
             "CloudRequiredTag",
             "OpenStackBudget",
             "RecommendationDismissal",
+            // Core hooks
+            "ApiKey",
+            "GlobalConfig",
+            "Runner",
+            "Workflow",
+            "RunbookExecution",
+            "RunnerJob",
+            "MonitorProbe",
+            "UserTotpAuth",
+            "BackupSetting",
+            "DataAlert",
+            "MetricType",
+            "TelemetryException",
+            "TelemetrySourceMap",
+            "WorkspaceProjectAuthToken",
+            // Remaining state list & archivable value hooks
+            "MonitorStatus",
+            "ScheduledMaintenanceState",
+            "SecurityCaseStatus",
+            "SecurityCasePriority",
+            "Label",
+            // Notification log hooks
+            "WorkspaceNotificationLog",
         ];
+        tables.extend(notification_logs::NOTIFICATION_LOG_TABLES);
         tables.extend(label_and_owner_rules::LABEL_AND_OWNER_RULE_TABLES);
         tables.extend(
             service_references::TAKEOVERS
@@ -103,6 +202,7 @@ mod tests {
                 .map(|takeover| takeover.table),
         );
         tables.sort_unstable();
+        tables.dedup();
         assert_eq!(registry.table_names(), tables);
         assert_eq!(
             register_model_hooks(&mut registry, &ModelHookDeps::default()),

@@ -19,8 +19,9 @@ use crate::schedule_math::{
 use crate::state::{
     schedule_layers_state_of, DomainError, EscalationRuleRecord, FireDrillRecord,
     HolidayCalendarRecord, OnCallPolicyRecord, OnCallScheduleRecord, OnCallStore,
-    OnCallTimeLogRecord, PagingLadderStep, StoredScheduleLayer, StoredScheduleLayerUser,
-    StoredUserOverride, TeamRecord, UserReadinessProfile, SCHEDULE_LAYERS_CONFLICT_MESSAGE,
+    OnCallTimeLogRecord, PagingLadderStep, ReadinessCoverageCellRecord, ReadinessMethodRecord,
+    StoredScheduleLayer, StoredScheduleLayerUser, StoredUserOverride, TeamRecord,
+    UserReadinessProfile, SCHEDULE_LAYERS_CONFLICT_MESSAGE,
 };
 use async_trait::async_trait;
 use chrono::{
@@ -28,17 +29,25 @@ use chrono::{
 };
 use chrono_tz::Tz;
 use ou_db_pg::Slug;
+use parking_lot::RwLock;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Postgres, Transaction};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 use uuid::Uuid;
 
-/// What a read of a person's readiness answers on Postgres: Node works it out from their
-/// notification methods and rules, and what failed to reach them (`OnCallReadinessService`),
-/// which is not ported yet.
-pub const READINESS_NOT_PORTED_MESSAGE: &str =
-    "On-call readiness is not available here yet. Please use the OneUptime dashboard served by Node.";
+/// The mask token used by Node's `OnCallReadinessService.IDENTIFIER_MASK`.
+const IDENTIFIER_MASK: &str = "•••";
+
+/// How many trailing digits of a phone number are revealed by `mask_identifier`.
+const REVEALED_PHONE_DIGITS: usize = 4;
+
+/// How many consecutive failed deliveries in 30 days mark a method undelivered (`#12946`).
+const UNDELIVERED_FAILED_PAGE_COUNT: usize = 3;
+
+/// The row the server's settings are saved in (`ObjectID.getZeroObjectID()`).
+const GLOBAL_CONFIG_ID: Uuid = Uuid::nil();
 
 /// How long Node holds a schedule's change before its workers tell it
 /// (`ScheduleLayerChanges.QUIET_PERIOD_IN_SECONDS`).
@@ -236,6 +245,9 @@ fn status_text<T: serde::Serialize>(status: T) -> Result<String, DomainError> {
     decode(serde_json::to_value(status).map_err(super::undecodable)?)
 }
 
+/// In-process tracker of recent setup reminders keyed by `(project_id, user_id)`.
+type SetupReminderMap = Arc<RwLock<HashMap<(Uuid, Uuid), DateTime<Utc>>>>;
+
 /// [`OnCallStore`] over Node's tables, through `pool`. A holiday calendar's link is kept
 /// encrypted, as Node keeps it: with `encryption_secret`, read with the previous secret too
 /// while it is being rotated.
@@ -244,6 +256,7 @@ pub struct PgOnCallStore {
     pool: PgPool,
     encryption_secret: String,
     previous_encryption_secret: Option<String>,
+    setup_reminders: SetupReminderMap,
 }
 
 /// The secrets are not printed.
@@ -266,6 +279,7 @@ impl PgOnCallStore {
             pool,
             encryption_secret: encryption_secret.into(),
             previous_encryption_secret: previous_encryption_secret.filter(|s| !s.is_empty()),
+            setup_reminders: Arc::new(RwLock::new(HashMap::new())),
         }
     }
 
@@ -1617,24 +1631,264 @@ impl OnCallStore for PgOnCallStore {
 
     async fn get_user_readiness(
         &self,
-        _project_id: &str,
-        _user_id: &str,
+        project_id: &str,
+        user_id: &str,
     ) -> Result<Option<UserReadinessProfile>, DomainError> {
-        Err(readiness_not_ported())
+        let (Some(project_id), Some(user_id)) = (uuid_of(project_id), uuid_of(user_id)) else {
+            return Ok(None);
+        };
+        Ok(self
+            .read_user_readiness(project_id, Some(user_id))
+            .await?
+            .into_iter()
+            .next())
     }
 
     async fn list_user_readiness(
         &self,
-        _project_id: &str,
+        project_id: &str,
     ) -> Result<Vec<UserReadinessProfile>, DomainError> {
-        Err(readiness_not_ported())
+        let Some(project_id) = uuid_of(project_id) else {
+            return Ok(Vec::new());
+        };
+        self.read_user_readiness(project_id, None).await
     }
 
     async fn upsert_user_readiness(
         &self,
-        _profile: UserReadinessProfile,
+        profile: UserReadinessProfile,
     ) -> Result<(), DomainError> {
-        Err(readiness_not_ported())
+        let project_id = id_to_write(&profile.project_id)?;
+        let user_id = id_to_write(&profile.user_id)?;
+        let email = if profile.user_email.trim().is_empty() {
+            format!("{user_id}@example.com")
+        } else {
+            fit(profile.user_email.trim(), 100)
+        };
+        let name = fit(&profile.user_name, 50);
+        let slug = {
+            let base = Slug::get_slug(
+                if profile.user_name.trim().is_empty() {
+                    &email
+                } else {
+                    &profile.user_name
+                },
+                Some(100),
+            );
+            if base.is_empty() {
+                user_id.to_string()
+            } else {
+                base
+            }
+        };
+        let timezone = profile
+            .timezone
+            .as_deref()
+            .map(str::trim)
+            .filter(|tz| !tz.is_empty())
+            .map(|tz| fit(tz, 100));
+
+        let mut tx = self.begin().await?;
+        sqlx::query(&format!(
+            r#"INSERT INTO "User" ("_id", "name", "email", "slug", "timezone", "version",
+                   "createdByActorType", "createdAt", "updatedAt")
+               VALUES ($1, NULLIF($2, ''), $3, $4, $5, 1, '{SYSTEM_ACTOR}', now(), now())
+               ON CONFLICT ("_id") DO UPDATE SET
+                   "name" = COALESCE(NULLIF(EXCLUDED."name", ''), "User"."name"),
+                   "email" = EXCLUDED."email",
+                   "timezone" = EXCLUDED."timezone",
+                   "deletedAt" = NULL,
+                   "version" = "User"."version" + 1, "updatedAt" = now()"#
+        ))
+        .bind(user_id)
+        .bind(&name)
+        .bind(&email)
+        .bind(&slug)
+        .bind(&timezone)
+        .execute(&mut *tx)
+        .await
+        .map_err(failed)?;
+
+        // Ensure accepted TeamMember rows in this project.
+        if profile.team_ids.is_empty() {
+            sqlx::query(&format!(
+                r#"INSERT INTO "TeamMember" ("_id", "projectId", "userId",
+                       "hasAcceptedInvitation", "invitationAcceptedAt", "version",
+                       "createdByActorType", "createdAt", "updatedAt")
+                   SELECT gen_random_uuid(), $1, $2, true, now(), 1, '{SYSTEM_ACTOR}', now(), now()
+                   WHERE NOT EXISTS (
+                       SELECT 1 FROM "TeamMember" m
+                       WHERE m."projectId" = $1 AND m."userId" = $2
+                         AND m."hasAcceptedInvitation" = true AND m."deletedAt" IS NULL
+                   )"#
+            ))
+            .bind(project_id)
+            .bind(user_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(failed)?;
+        } else {
+            let team_ids = ids_to_write(&profile.team_ids)?;
+            for team_id in team_ids {
+                sqlx::query(&format!(
+                    r#"INSERT INTO "TeamMember" ("_id", "teamId", "projectId", "userId",
+                           "hasAcceptedInvitation", "invitationAcceptedAt", "version",
+                           "createdByActorType", "createdAt", "updatedAt")
+                       SELECT gen_random_uuid(), $1, $2, $3, true, now(), 1, '{SYSTEM_ACTOR}', now(), now()
+                       WHERE NOT EXISTS (
+                           SELECT 1 FROM "TeamMember" m
+                           WHERE m."teamId" = $1 AND m."projectId" = $2 AND m."userId" = $3
+                             AND m."deletedAt" IS NULL
+                       )"#
+                ))
+                .bind(team_id)
+                .bind(project_id)
+                .bind(user_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(failed)?;
+                sqlx::query(
+                    r#"UPDATE "TeamMember"
+                       SET "hasAcceptedInvitation" = true,
+                           "invitationAcceptedAt" = COALESCE("invitationAcceptedAt", now()),
+                           "version" = "version" + 1, "updatedAt" = now()
+                       WHERE "teamId" = $1 AND "projectId" = $2 AND "userId" = $3
+                         AND "deletedAt" IS NULL AND NOT "hasAcceptedInvitation""#,
+                )
+                .bind(team_id)
+                .bind(project_id)
+                .bind(user_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(failed)?;
+            }
+        }
+
+        // Upsert personal notification method rows (preserving raw stored identifiers if
+        // the incoming profile carries an already-masked value containing "•••").
+        let mut first_method: Option<(&'static str, Uuid)> = None;
+        for method in &profile.methods {
+            let method_id = id_to_write(&method.method_id)?;
+            let table = method_table(&method.method_type).ok_or_else(|| {
+                DomainError::BadData(format!(
+                    "Unsupported readiness method type: {}",
+                    method.method_type
+                ))
+            })?;
+            if first_method.is_none() {
+                first_method = Some((table.column, method_id));
+            }
+            let raw_ident = method.masked_identifier.trim();
+            let is_masked = raw_ident.contains(IDENTIFIER_MASK);
+            upsert_readiness_method(
+                &mut tx,
+                table,
+                project_id,
+                user_id,
+                method_id,
+                raw_ident,
+                is_masked,
+                method.is_verified,
+                method.is_added_by_admin,
+            )
+            .await?;
+        }
+
+        // Upsert coverage cells as UserNotificationRule rows where requested.
+        for cell in &profile.coverage {
+            if !cell.has_rule && !cell.is_opt_out {
+                continue;
+            }
+            let severity_id = optional_id(cell.severity_id.as_deref())?;
+            let is_incident = cell.rule_type.to_ascii_lowercase().contains("incident");
+            let (inc_sev, alert_sev) = if is_incident {
+                (severity_id, None)
+            } else {
+                (None, severity_id)
+            };
+            let existing: Option<Uuid> = sqlx::query_scalar(
+                r#"SELECT "_id" FROM "UserNotificationRule"
+                   WHERE "projectId" = $1 AND "userId" = $2 AND "ruleType" = $3
+                     AND "incidentSeverityId" IS NOT DISTINCT FROM $4
+                     AND "alertSeverityId" IS NOT DISTINCT FROM $5
+                     AND COALESCE("isOptOut", false) = $6
+                     AND "deletedAt" IS NULL
+                   LIMIT 1"#,
+            )
+            .bind(project_id)
+            .bind(user_id)
+            .bind(fit(&cell.rule_type, 100))
+            .bind(inc_sev)
+            .bind(alert_sev)
+            .bind(cell.is_opt_out)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(failed)?;
+            if existing.is_none() {
+                if cell.is_opt_out {
+                    sqlx::query(&format!(
+                        r#"INSERT INTO "UserNotificationRule" ("_id", "projectId", "userId",
+                               "ruleType", "notifyAfterMinutes", "incidentSeverityId",
+                               "alertSeverityId", "isOptOut", "version", "createdByActorType",
+                               "createdAt", "updatedAt")
+                           VALUES (gen_random_uuid(), $1, $2, $3, 0, $4, $5, true, 1,
+                               '{SYSTEM_ACTOR}', now(), now())"#
+                    ))
+                    .bind(project_id)
+                    .bind(user_id)
+                    .bind(fit(&cell.rule_type, 100))
+                    .bind(inc_sev)
+                    .bind(alert_sev)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(failed)?;
+                } else if let Some((col, mid)) = first_method {
+                    sqlx::query(&format!(
+                        r#"INSERT INTO "UserNotificationRule" ("_id", "projectId", "userId",
+                               "ruleType", "notifyAfterMinutes", "incidentSeverityId",
+                               "alertSeverityId", "isOptOut", "{col}", "version",
+                               "createdByActorType", "createdAt", "updatedAt")
+                           VALUES (gen_random_uuid(), $1, $2, $3, 0, $4, $5, false, $6, 1,
+                               '{SYSTEM_ACTOR}', now(), now())"#
+                    ))
+                    .bind(project_id)
+                    .bind(user_id)
+                    .bind(fit(&cell.rule_type, 100))
+                    .bind(inc_sev)
+                    .bind(alert_sev)
+                    .bind(mid)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(failed)?;
+                } else {
+                    sqlx::query(&format!(
+                        r#"INSERT INTO "UserNotificationRule" ("_id", "projectId", "userId",
+                               "ruleType", "notifyAfterMinutes", "incidentSeverityId",
+                               "alertSeverityId", "isOptOut", "version", "createdByActorType",
+                               "createdAt", "updatedAt")
+                           VALUES (gen_random_uuid(), $1, $2, $3, 0, $4, $5, false, 1,
+                               '{SYSTEM_ACTOR}', now(), now())"#
+                    ))
+                    .bind(project_id)
+                    .bind(user_id)
+                    .bind(fit(&cell.rule_type, 100))
+                    .bind(inc_sev)
+                    .bind(alert_sev)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(failed)?;
+                }
+            }
+        }
+
+        tx.commit().await.map_err(failed)?;
+
+        if let Some(sent_at) = profile.last_setup_reminder_sent_at {
+            self.setup_reminders
+                .write()
+                .insert((project_id, user_id), sent_at);
+        }
+        Ok(())
     }
 
     /// The project's default ladder (`Project.defaultPagingLadder`, `readPagingLadderDefault`):
@@ -2394,6 +2648,716 @@ impl OnCallStore for PgOnCallStore {
     }
 }
 
-fn readiness_not_ported() -> DomainError {
-    DomainError::ServiceUnavailable(READINESS_NOT_PORTED_MESSAGE.to_string())
+#[derive(Clone, Copy)]
+enum MaskedIdentifierKind {
+    Email,
+    Phone,
+    Handle,
+}
+
+/// Masks a personal notification identifier as Node's `OnCallReadinessService.maskIdentifier`
+/// does, never double-masking values that already contain `•••`.
+fn mask_identifier(value: Option<&str>, kind: MaskedIdentifierKind) -> String {
+    let trimmed = value.map(str::trim).unwrap_or("");
+    if trimmed.is_empty() {
+        return IDENTIFIER_MASK.to_string();
+    }
+    if trimmed.contains(IDENTIFIER_MASK) {
+        return trimmed.to_string();
+    }
+    match kind {
+        MaskedIdentifierKind::Email => {
+            let Some(at_idx) = trimmed.rfind('@') else {
+                return mask_identifier(Some(trimmed), MaskedIdentifierKind::Handle);
+            };
+            if at_idx == 0 {
+                return mask_identifier(Some(trimmed), MaskedIdentifierKind::Handle);
+            }
+            let local = &trimmed[..at_idx];
+            let domain = &trimmed[at_idx + 1..];
+            let first: String = local.chars().take(1).collect();
+            format!("{first}{IDENTIFIER_MASK}@{domain}")
+        }
+        MaskedIdentifierKind::Phone => {
+            let digits: String = trimmed.chars().filter(char::is_ascii_digit).collect();
+            if digits.len() <= REVEALED_PHONE_DIGITS {
+                return IDENTIFIER_MASK.to_string();
+            }
+            let last_four = &digits[digits.len() - REVEALED_PHONE_DIGITS..];
+            let prefix = if digits.len() > 10 {
+                format!("+{} ", &digits[..digits.len() - 10])
+            } else {
+                String::new()
+            };
+            format!("{prefix}{IDENTIFIER_MASK} {IDENTIFIER_MASK} {last_four}")
+        }
+        MaskedIdentifierKind::Handle => {
+            let (prefix, body) = match trimmed.strip_prefix('@') {
+                Some(rest) => ("@", rest),
+                None => ("", trimmed),
+            };
+            let head: String = body.chars().take(2).collect();
+            format!("{prefix}{head}{IDENTIFIER_MASK}")
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn upsert_readiness_method(
+    tx: &mut Transaction<'static, Postgres>,
+    table: &MethodTable,
+    project_id: Uuid,
+    user_id: Uuid,
+    method_id: Uuid,
+    raw_ident: &str,
+    is_masked: bool,
+    is_verified: bool,
+    is_added_by_admin: bool,
+) -> Result<(), DomainError> {
+    match table.table {
+        "UserPush" => {
+            let device_name = fit(raw_ident, 100);
+            let token = method_id.to_string();
+            sqlx::query(&format!(
+                r#"INSERT INTO "UserPush" ("_id", "projectId", "userId", "deviceToken",
+                       "deviceType", "deviceName", "isVerified", "version",
+                       "createdByActorType", "createdAt", "updatedAt")
+                   VALUES ($1, $2, $3, $4, 'iOS', NULLIF($5, ''), $6, 1, '{SYSTEM_ACTOR}', now(), now())
+                   ON CONFLICT ("_id") DO UPDATE SET
+                       "deviceName" = CASE WHEN $7 THEN "UserPush"."deviceName" ELSE EXCLUDED."deviceName" END,
+                       "isVerified" = EXCLUDED."isVerified", "deletedAt" = NULL,
+                       "version" = "UserPush"."version" + 1, "updatedAt" = now()"#
+            ))
+            .bind(method_id)
+            .bind(project_id)
+            .bind(user_id)
+            .bind(&token)
+            .bind(&device_name)
+            .bind(is_verified)
+            .bind(is_masked)
+            .execute(&mut **tx)
+            .await
+            .map_err(failed)?;
+        }
+        "UserEmail" => {
+            let email = if raw_ident.is_empty() {
+                format!("{user_id}@example.com")
+            } else {
+                fit(raw_ident, 100)
+            };
+            sqlx::query(&format!(
+                r#"INSERT INTO "UserEmail" ("_id", "projectId", "userId", "email",
+                       "isVerified", "isAddedByAdmin", "verificationCode", "version",
+                       "createdByActorType", "createdAt", "updatedAt")
+                   VALUES ($1, $2, $3, $4, $5, $6, 'verified', 1, '{SYSTEM_ACTOR}', now(), now())
+                   ON CONFLICT ("_id") DO UPDATE SET
+                       "email" = CASE WHEN $7 THEN "UserEmail"."email" ELSE EXCLUDED."email" END,
+                       "isVerified" = EXCLUDED."isVerified",
+                       "isAddedByAdmin" = EXCLUDED."isAddedByAdmin", "deletedAt" = NULL,
+                       "version" = "UserEmail"."version" + 1, "updatedAt" = now()"#
+            ))
+            .bind(method_id)
+            .bind(project_id)
+            .bind(user_id)
+            .bind(&email)
+            .bind(is_verified)
+            .bind(is_added_by_admin)
+            .bind(is_masked)
+            .execute(&mut **tx)
+            .await
+            .map_err(failed)?;
+        }
+        "UserSMS" | "UserCall" | "UserWhatsApp" => {
+            let phone = if raw_ident.is_empty() {
+                "+14155550100".to_string()
+            } else {
+                fit(raw_ident, 30)
+            };
+            let tbl = table.table;
+            sqlx::query(&format!(
+                r#"INSERT INTO "{tbl}" ("_id", "projectId", "userId", "phone",
+                       "isVerified", "isAddedByAdmin", "verificationCode", "version",
+                       "createdByActorType", "createdAt", "updatedAt")
+                   VALUES ($1, $2, $3, $4, $5, $6, 'verified', 1, '{SYSTEM_ACTOR}', now(), now())
+                   ON CONFLICT ("_id") DO UPDATE SET
+                       "phone" = CASE WHEN $7 THEN "{tbl}"."phone" ELSE EXCLUDED."phone" END,
+                       "isVerified" = EXCLUDED."isVerified",
+                       "isAddedByAdmin" = EXCLUDED."isAddedByAdmin", "deletedAt" = NULL,
+                       "version" = "{tbl}"."version" + 1, "updatedAt" = now()"#
+            ))
+            .bind(method_id)
+            .bind(project_id)
+            .bind(user_id)
+            .bind(&phone)
+            .bind(is_verified)
+            .bind(is_added_by_admin)
+            .bind(is_masked)
+            .execute(&mut **tx)
+            .await
+            .map_err(failed)?;
+        }
+        "UserTelegram" => {
+            let handle = fit(raw_ident, 100);
+            sqlx::query(&format!(
+                r#"INSERT INTO "UserTelegram" ("_id", "projectId", "userId",
+                       "telegramUserHandle", "isVerified", "verificationCode", "version",
+                       "createdByActorType", "createdAt", "updatedAt")
+                   VALUES ($1, $2, $3, NULLIF($4, ''), $5, 'verified', 1, '{SYSTEM_ACTOR}', now(), now())
+                   ON CONFLICT ("_id") DO UPDATE SET
+                       "telegramUserHandle" = CASE WHEN $6 THEN "UserTelegram"."telegramUserHandle" ELSE EXCLUDED."telegramUserHandle" END,
+                       "isVerified" = EXCLUDED."isVerified", "deletedAt" = NULL,
+                       "version" = "UserTelegram"."version" + 1, "updatedAt" = now()"#
+            ))
+            .bind(method_id)
+            .bind(project_id)
+            .bind(user_id)
+            .bind(&handle)
+            .bind(is_verified)
+            .bind(is_masked)
+            .execute(&mut **tx)
+            .await
+            .map_err(failed)?;
+        }
+        "UserSlack" => {
+            let handle = fit(raw_ident, 100);
+            sqlx::query(&format!(
+                r#"INSERT INTO "UserSlack" ("_id", "projectId", "userId", "slackUserName",
+                       "isVerified", "version", "createdByActorType", "createdAt", "updatedAt")
+                   VALUES ($1, $2, $3, NULLIF($4, ''), $5, 1, '{SYSTEM_ACTOR}', now(), now())
+                   ON CONFLICT ("_id") DO UPDATE SET
+                       "slackUserName" = CASE WHEN $6 THEN "UserSlack"."slackUserName" ELSE EXCLUDED."slackUserName" END,
+                       "isVerified" = EXCLUDED."isVerified", "deletedAt" = NULL,
+                       "version" = "UserSlack"."version" + 1, "updatedAt" = now()"#
+            ))
+            .bind(method_id)
+            .bind(project_id)
+            .bind(user_id)
+            .bind(&handle)
+            .bind(is_verified)
+            .bind(is_masked)
+            .execute(&mut **tx)
+            .await
+            .map_err(failed)?;
+        }
+        "UserMicrosoftTeams" => {
+            let handle = fit(raw_ident, 100);
+            sqlx::query(&format!(
+                r#"INSERT INTO "UserMicrosoftTeams" ("_id", "projectId", "userId",
+                       "microsoftTeamsUserName", "isVerified", "version",
+                       "createdByActorType", "createdAt", "updatedAt")
+                   VALUES ($1, $2, $3, NULLIF($4, ''), $5, 1, '{SYSTEM_ACTOR}', now(), now())
+                   ON CONFLICT ("_id") DO UPDATE SET
+                       "microsoftTeamsUserName" = CASE WHEN $6 THEN "UserMicrosoftTeams"."microsoftTeamsUserName" ELSE EXCLUDED."microsoftTeamsUserName" END,
+                       "isVerified" = EXCLUDED."isVerified", "deletedAt" = NULL,
+                       "version" = "UserMicrosoftTeams"."version" + 1, "updatedAt" = now()"#
+            ))
+            .bind(method_id)
+            .bind(project_id)
+            .bind(user_id)
+            .bind(&handle)
+            .bind(is_verified)
+            .bind(is_masked)
+            .execute(&mut **tx)
+            .await
+            .map_err(failed)?;
+        }
+        "UserMattermost" => {
+            let handle = fit(raw_ident, 100);
+            sqlx::query(&format!(
+                r#"INSERT INTO "UserMattermost" ("_id", "projectId", "userId",
+                       "mattermostUserName", "isVerified", "version",
+                       "createdByActorType", "createdAt", "updatedAt")
+                   VALUES ($1, $2, $3, NULLIF($4, ''), $5, 1, '{SYSTEM_ACTOR}', now(), now())
+                   ON CONFLICT ("_id") DO UPDATE SET
+                       "mattermostUserName" = CASE WHEN $6 THEN "UserMattermost"."mattermostUserName" ELSE EXCLUDED."mattermostUserName" END,
+                       "isVerified" = EXCLUDED."isVerified", "deletedAt" = NULL,
+                       "version" = "UserMattermost"."version" + 1, "updatedAt" = now()"#
+            ))
+            .bind(method_id)
+            .bind(project_id)
+            .bind(user_id)
+            .bind(&handle)
+            .bind(is_verified)
+            .bind(is_masked)
+            .execute(&mut **tx)
+            .await
+            .map_err(failed)?;
+        }
+        "UserWebhook" => {
+            let name = if raw_ident.is_empty() {
+                "Webhook".to_string()
+            } else {
+                fit(raw_ident, 100)
+            };
+            sqlx::query(&format!(
+                r#"INSERT INTO "UserWebhook" ("_id", "projectId", "userId", "name",
+                       "webhookUrl", "version", "createdByActorType", "createdAt", "updatedAt")
+                   VALUES ($1, $2, $3, $4, 'https://example.com/webhook', 1, '{SYSTEM_ACTOR}', now(), now())
+                   ON CONFLICT ("_id") DO UPDATE SET
+                       "name" = CASE WHEN $5 THEN "UserWebhook"."name" ELSE EXCLUDED."name" END,
+                       "deletedAt" = NULL,
+                       "version" = "UserWebhook"."version" + 1, "updatedAt" = now()"#
+            ))
+            .bind(method_id)
+            .bind(project_id)
+            .bind(user_id)
+            .bind(&name)
+            .bind(is_masked)
+            .execute(&mut **tx)
+            .await
+            .map_err(failed)?;
+        }
+        "CustomNotificationChannel" => {
+            let name = if raw_ident.is_empty() {
+                "Custom Channel".to_string()
+            } else {
+                fit(raw_ident, 100)
+            };
+            sqlx::query(&format!(
+                r#"INSERT INTO "CustomNotificationChannel" ("_id", "name", "secret",
+                       "isEnabled", "pageEveryoneByDefault", "version",
+                       "createdByActorType", "createdAt", "updatedAt")
+                   VALUES ($1, $2, 'secret', true, true, 1, '{SYSTEM_ACTOR}', now(), now())
+                   ON CONFLICT ("_id") DO UPDATE SET
+                       "name" = CASE WHEN $3 THEN "CustomNotificationChannel"."name" ELSE EXCLUDED."name" END,
+                       "isEnabled" = true, "deletedAt" = NULL,
+                       "version" = "CustomNotificationChannel"."version" + 1, "updatedAt" = now()"#
+            ))
+            .bind(method_id)
+            .bind(&name)
+            .bind(is_masked)
+            .execute(&mut **tx)
+            .await
+            .map_err(failed)?;
+        }
+        _ => {
+            return Err(DomainError::BadData(format!(
+                "Unsupported readiness method table: {}",
+                table.table
+            )));
+        }
+    }
+    Ok(())
+}
+
+impl PgOnCallStore {
+    async fn read_user_readiness(
+        &self,
+        project_id: Uuid,
+        filter_user_id: Option<Uuid>,
+    ) -> Result<Vec<UserReadinessProfile>, DomainError> {
+        // 1. Accepted project members (`TeamMember.hasAcceptedInvitation = true`).
+        let member_rows: Vec<(Uuid, Option<Uuid>)> = sqlx::query_as(
+            r#"SELECT m."userId", m."teamId"
+               FROM "TeamMember" m
+               WHERE m."projectId" = $1
+                 AND m."deletedAt" IS NULL
+                 AND m."hasAcceptedInvitation" = true
+                 AND ($2::uuid IS NULL OR m."userId" = $2)
+               ORDER BY m."userId", m."teamId""#,
+        )
+        .bind(project_id)
+        .bind(filter_user_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
+
+        let mut teams_by_user: BTreeMap<Uuid, BTreeSet<String>> = BTreeMap::new();
+        for (uid, team_id) in member_rows {
+            let entry = teams_by_user.entry(uid).or_default();
+            if let Some(tid) = team_id {
+                entry.insert(tid.to_string());
+            }
+        }
+        if teams_by_user.is_empty() {
+            return Ok(Vec::new());
+        }
+        let user_ids: Vec<Uuid> = teams_by_user.keys().copied().collect();
+
+        // 2. Load User rows.
+        let user_rows: Vec<(Uuid, String, String, Option<String>)> = sqlx::query_as(
+            r#"SELECT u."_id", COALESCE(u."name", ''), u."email", u."timezone"
+               FROM "User" u
+               WHERE u."_id" = ANY($1) AND u."deletedAt" IS NULL
+               ORDER BY u."_id""#,
+        )
+        .bind(&user_ids)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
+        if user_rows.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        // 3. GlobalConfig.allowUnverifiedAdminPhoneNotifications.
+        let allow_unverified_admin_phone: bool = sqlx::query_scalar(
+            r#"SELECT "allowUnverifiedAdminPhoneNotifications"
+               FROM "GlobalConfig"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(GLOBAL_CONFIG_ID)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed)?
+        .unwrap_or(false);
+
+        // 4. All 10 personal notification method tables (never selecting UserWebhook.webhookUrl).
+        type MethodQueryRow = (Uuid, Uuid, String, i32, Option<String>, bool, bool, String);
+        let personal_methods: Vec<MethodQueryRow> = sqlx::query_as(
+            r#"SELECT m."userId", m."_id", 'Push'::text, 0, m."deviceName"::text,
+                      m."isVerified", false, 'handle'::text
+               FROM "UserPush" m
+               WHERE m."projectId" = $1 AND m."userId" = ANY($2) AND m."deletedAt" IS NULL
+
+               UNION ALL
+
+               SELECT m."userId", m."_id", 'Email'::text, 1, m."email"::text,
+                      m."isVerified", m."isAddedByAdmin", 'email'::text
+               FROM "UserEmail" m
+               WHERE m."projectId" = $1 AND m."userId" = ANY($2) AND m."deletedAt" IS NULL
+
+               UNION ALL
+
+               SELECT m."userId", m."_id", 'Slack'::text, 2, m."slackUserName"::text,
+                      m."isVerified", false, 'handle'::text
+               FROM "UserSlack" m
+               WHERE m."projectId" = $1 AND m."userId" = ANY($2) AND m."deletedAt" IS NULL
+
+               UNION ALL
+
+               SELECT m."userId", m."_id", 'Microsoft Teams'::text, 3, m."microsoftTeamsUserName"::text,
+                      m."isVerified", false, 'handle'::text
+               FROM "UserMicrosoftTeams" m
+               WHERE m."projectId" = $1 AND m."userId" = ANY($2) AND m."deletedAt" IS NULL
+
+               UNION ALL
+
+               SELECT m."userId", m."_id", 'Mattermost'::text, 4, m."mattermostUserName"::text,
+                      m."isVerified", false, 'handle'::text
+               FROM "UserMattermost" m
+               WHERE m."projectId" = $1 AND m."userId" = ANY($2) AND m."deletedAt" IS NULL
+
+               UNION ALL
+
+               SELECT m."userId", m."_id", 'SMS'::text, 6, m."phone"::text,
+                      m."isVerified", m."isAddedByAdmin", 'phone'::text
+               FROM "UserSMS" m
+               WHERE m."projectId" = $1 AND m."userId" = ANY($2) AND m."deletedAt" IS NULL
+
+               UNION ALL
+
+               SELECT m."userId", m."_id", 'Call'::text, 7, m."phone"::text,
+                      m."isVerified", m."isAddedByAdmin", 'phone'::text
+               FROM "UserCall" m
+               WHERE m."projectId" = $1 AND m."userId" = ANY($2) AND m."deletedAt" IS NULL
+
+               UNION ALL
+
+               SELECT m."userId", m."_id", 'WhatsApp'::text, 8, m."phone"::text,
+                      m."isVerified", m."isAddedByAdmin", 'phone'::text
+               FROM "UserWhatsApp" m
+               WHERE m."projectId" = $1 AND m."userId" = ANY($2) AND m."deletedAt" IS NULL
+
+               UNION ALL
+
+               SELECT m."userId", m."_id", 'Telegram'::text, 9, m."telegramUserHandle"::text,
+                      m."isVerified", false, 'handle'::text
+               FROM "UserTelegram" m
+               WHERE m."projectId" = $1 AND m."userId" = ANY($2) AND m."deletedAt" IS NULL
+
+               UNION ALL
+
+               SELECT m."userId", m."_id", 'Webhook'::text, 10, m."name"::text,
+                      true, false, 'handle'::text
+               FROM "UserWebhook" m
+               WHERE m."projectId" = $1 AND m."userId" = ANY($2) AND m."deletedAt" IS NULL"#,
+        )
+        .bind(project_id)
+        .bind(&user_ids)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
+
+        // 5. Enabled server-level custom notification channels.
+        let custom_channels: Vec<(Uuid, String, bool)> = sqlx::query_as(
+            r#"SELECT "_id", "name", "pageEveryoneByDefault"
+               FROM "CustomNotificationChannel"
+               WHERE "isEnabled" = true AND "deletedAt" IS NULL
+               ORDER BY "name", "_id""#,
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
+
+        // 6. Severities for the coverage grid.
+        let incident_severities: Vec<(Uuid, String)> = sqlx::query_as(
+            r#"SELECT "_id", "name"
+               FROM "IncidentSeverity"
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL AND NOT "isArchived"
+               ORDER BY "order", "_id""#,
+        )
+        .bind(project_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
+
+        let alert_severities: Vec<(Uuid, String)> = sqlx::query_as(
+            r#"SELECT "_id", "name"
+               FROM "AlertSeverity"
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL AND NOT "isArchived"
+               ORDER BY "order", "_id""#,
+        )
+        .bind(project_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
+
+        // 7. User notification rules for coverage & custom channel association.
+        let rule_types: Vec<&str> = LADDER_RULE_TYPES.iter().map(|(name, _)| *name).collect();
+        type RuleQueryRow = (Uuid, String, Option<Uuid>, Option<Uuid>, bool, Option<Uuid>);
+        let rule_rows: Vec<RuleQueryRow> = sqlx::query_as(
+            r#"SELECT "userId", "ruleType", "incidentSeverityId", "alertSeverityId",
+                      COALESCE("isOptOut", false), "customNotificationChannelId"
+               FROM "UserNotificationRule"
+               WHERE "projectId" = $1 AND "userId" = ANY($2)
+                 AND "ruleType" = ANY($3) AND "deletedAt" IS NULL"#,
+        )
+        .bind(project_id)
+        .bind(&user_ids)
+        .bind(&rule_types)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
+
+        let mut coverage_index: HashMap<(Uuid, String, Option<Uuid>), (bool, bool)> =
+            HashMap::new();
+        let mut custom_channels_by_user: HashMap<Uuid, HashSet<Uuid>> = HashMap::new();
+        for (uid, rule_type, inc_sev, alert_sev, is_opt_out, custom_ch_id) in rule_rows {
+            if let Some(cid) = custom_ch_id {
+                custom_channels_by_user.entry(uid).or_default().insert(cid);
+            }
+            let is_incident = LADDER_RULE_TYPES
+                .iter()
+                .find(|(name, _)| *name == rule_type.as_str())
+                .is_some_and(|(_, is_inc)| *is_inc);
+            let sev = if is_incident { inc_sev } else { alert_sev };
+            let entry = coverage_index
+                .entry((uid, rule_type, sev))
+                .or_insert((false, false));
+            if is_opt_out {
+                entry.1 = true;
+            } else {
+                entry.0 = true;
+            }
+        }
+
+        // 8. 3-strike undelivered check over the latest 3 UserOnCallLogTimeline rows
+        // in the last 30 days for verified/usable SMS, WhatsApp, and Email methods.
+        let mut sms_ids = Vec::new();
+        let mut whatsapp_ids = Vec::new();
+        let mut email_ids = Vec::new();
+        for (_, mid, mtype, _, _, is_verified, is_added_by_admin, _) in &personal_methods {
+            let usable = *is_verified
+                || (allow_unverified_admin_phone
+                    && *is_added_by_admin
+                    && matches!(mtype.as_str(), "SMS" | "Call"));
+            if !usable {
+                continue;
+            }
+            match mtype.as_str() {
+                "SMS" => sms_ids.push(*mid),
+                "WhatsApp" => whatsapp_ids.push(*mid),
+                "Email" => email_ids.push(*mid),
+                _ => {}
+            }
+        }
+        let mut undelivered_ids: HashSet<Uuid> = HashSet::new();
+        for (col, ids) in [
+            ("userSmsId", &sms_ids),
+            ("userWhatsAppId", &whatsapp_ids),
+            ("userEmailId", &email_ids),
+        ] {
+            if ids.is_empty() {
+                continue;
+            }
+            let rows: Vec<(Uuid, String)> = sqlx::query_as(&format!(
+                r#"SELECT sub.method_id, sub.status
+                   FROM (
+                       SELECT t."{col}" AS method_id, t."status",
+                              ROW_NUMBER() OVER (
+                                  PARTITION BY t."{col}"
+                                  ORDER BY t."createdAt" DESC, t."_id" DESC
+                              ) AS rn
+                       FROM "UserOnCallLogTimeline" t
+                       WHERE t."projectId" = $1
+                         AND t."{col}" = ANY($2)
+                         AND t."deletedAt" IS NULL
+                         AND t."createdAt" >= now() - interval '30 days'
+                         AND t."status" IN ('Sent', 'Error', 'Not Answered', 'Acknowledged', 'Passed On', 'Success')
+                   ) sub
+                   WHERE sub.rn <= $3"#
+            ))
+            .bind(project_id)
+            .bind(ids)
+            .bind(i64::try_from(UNDELIVERED_FAILED_PAGE_COUNT).unwrap_or(3))
+            .fetch_all(&self.pool)
+            .await
+            .map_err(failed)?;
+            let mut by_method: HashMap<Uuid, Vec<String>> = HashMap::new();
+            for (mid, status) in rows {
+                by_method.entry(mid).or_default().push(status);
+            }
+            for (mid, statuses) in by_method {
+                if statuses.len() == UNDELIVERED_FAILED_PAGE_COUNT
+                    && statuses.iter().all(|s| s == "Error")
+                {
+                    undelivered_ids.insert(mid);
+                }
+            }
+        }
+
+        // 9. Setup reminder timestamps: in-store map + EmailLog fallback.
+        let email_reminders: Vec<(Uuid, DateTime<Utc>)> = sqlx::query_as(
+            r#"SELECT "userId", MAX("createdAt")
+               FROM "EmailLog"
+               WHERE "projectId" = $1
+                 AND "userId" = ANY($2)
+                 AND "deletedAt" IS NULL
+                 AND "status" = 'Success'
+                 AND (
+                     "subject" ILIKE 'Finish setting up your on-call notifications%'
+                     OR "subject" ILIKE 'Finish your on-call notification setup%'
+                     OR "subject" ILIKE 'Action needed: nothing can page you%'
+                 )
+               GROUP BY "userId""#,
+        )
+        .bind(project_id)
+        .bind(&user_ids)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
+        let mut reminder_by_user: HashMap<Uuid, DateTime<Utc>> =
+            email_reminders.into_iter().collect();
+        {
+            let guard = self.setup_reminders.read();
+            for uid in &user_ids {
+                if let Some(&mem_ts) = guard.get(&(project_id, *uid)) {
+                    reminder_by_user
+                        .entry(*uid)
+                        .and_modify(|existing| {
+                            if mem_ts > *existing {
+                                *existing = mem_ts;
+                            }
+                        })
+                        .or_insert(mem_ts);
+                }
+            }
+        }
+
+        // 10. Group methods per user in display order.
+        let mut methods_by_user: HashMap<Uuid, Vec<(i32, ReadinessMethodRecord)>> = HashMap::new();
+        for (uid, mid, mtype, rank, raw_ident, is_verified, is_added_by_admin, mask_kind) in
+            personal_methods
+        {
+            let kind = match mask_kind.as_str() {
+                "email" => MaskedIdentifierKind::Email,
+                "phone" => MaskedIdentifierKind::Phone,
+                _ => MaskedIdentifierKind::Handle,
+            };
+            let is_usable_unverified = !is_verified
+                && is_added_by_admin
+                && allow_unverified_admin_phone
+                && matches!(mtype.as_str(), "SMS" | "Call");
+            methods_by_user.entry(uid).or_default().push((
+                rank,
+                ReadinessMethodRecord {
+                    method_id: mid.to_string(),
+                    method_type: mtype,
+                    masked_identifier: mask_identifier(raw_ident.as_deref(), kind),
+                    is_verified,
+                    is_added_by_admin,
+                    is_usable_unverified,
+                    is_undelivered: undelivered_ids.contains(&mid),
+                },
+            ));
+        }
+
+        // Attach enabled custom notification channels.
+        for (uid, _, _, _) in &user_rows {
+            let user_custom = custom_channels_by_user.get(uid);
+            for (cid, cname, pages_everyone) in &custom_channels {
+                if *pages_everyone || user_custom.is_some_and(|set| set.contains(cid)) {
+                    methods_by_user.entry(*uid).or_default().push((
+                        5,
+                        ReadinessMethodRecord {
+                            method_id: cid.to_string(),
+                            method_type: "Custom Channel".to_string(),
+                            masked_identifier: mask_identifier(
+                                Some(cname.as_str()),
+                                MaskedIdentifierKind::Handle,
+                            ),
+                            is_verified: true,
+                            is_added_by_admin: false,
+                            is_usable_unverified: false,
+                            is_undelivered: false,
+                        },
+                    ));
+                }
+            }
+        }
+
+        // 11. Build UserReadinessProfile per user.
+        let project_id_str = project_id.to_string();
+        let mut profiles = Vec::with_capacity(user_rows.len());
+        for (uid, user_name, user_email, timezone) in user_rows {
+            let mut user_methods = methods_by_user.remove(&uid).unwrap_or_default();
+            user_methods.sort_by(|a, b| {
+                a.0.cmp(&b.0)
+                    .then_with(|| a.1.method_id.cmp(&b.1.method_id))
+            });
+            let methods: Vec<ReadinessMethodRecord> =
+                user_methods.into_iter().map(|(_, m)| m).collect();
+
+            let mut coverage = Vec::new();
+            for (rule_type, is_incident) in LADDER_RULE_TYPES {
+                let severities = if is_incident {
+                    &incident_severities
+                } else {
+                    &alert_severities
+                };
+                for (sev_id, sev_name) in severities {
+                    let (has_rule, is_opt_out) = coverage_index
+                        .get(&(uid, rule_type.to_string(), Some(*sev_id)))
+                        .copied()
+                        .unwrap_or((false, false));
+                    coverage.push(ReadinessCoverageCellRecord {
+                        rule_type: rule_type.to_string(),
+                        severity_id: Some(sev_id.to_string()),
+                        severity_name: Some(sev_name.clone()),
+                        has_rule,
+                        is_opt_out,
+                    });
+                }
+            }
+
+            let team_ids: Vec<String> = teams_by_user
+                .remove(&uid)
+                .map(|set| set.into_iter().collect())
+                .unwrap_or_default();
+
+            profiles.push(UserReadinessProfile {
+                user_id: uid.to_string(),
+                project_id: project_id_str.clone(),
+                user_name,
+                user_email,
+                timezone,
+                methods,
+                coverage,
+                team_ids,
+                last_setup_reminder_sent_at: reminder_by_user.get(&uid).copied(),
+            });
+        }
+
+        Ok(profiles)
+    }
 }

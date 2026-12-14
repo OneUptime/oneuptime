@@ -2,6 +2,7 @@
 //! `register_executors` fills) on a database holding the schema a new
 //! installation has.
 
+mod domains;
 mod fixtures;
 mod registry;
 mod scheduled_maintenance;

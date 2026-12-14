@@ -422,7 +422,7 @@ impl World {
                 user_email: format!("{user_id}@example.com"),
                 timezone: Some("UTC".to_string()),
                 methods: vec![ReadinessMethodRecord {
-                    method_id: format!("push-{user_id}"),
+                    method_id: user_id.to_string(),
                     method_type: "Push".to_string(),
                     masked_identifier: "Phone ••••".to_string(),
                     is_verified: true,
@@ -1013,8 +1013,6 @@ async fn time_logs_and_schedule_layers_ask_their_tables_permissions() -> TestRes
     Ok(())
 }
 
-// In memory only: Node's tables hold no readiness profile the Rust store reads yet.
-#[tokio::test]
 async fn acting_on_another_member_asks_who_may_send_them_a_setup_reminder() -> TestResult {
     let w = world().await?;
     w.readiness(THIRD).await?;
@@ -2017,8 +2015,6 @@ async fn passing_on_answers_for_each_run_of_the_record() -> TestResult {
 // Who is asked: a person, or any principal (CommonAPI.assertAuthenticatedProjectMember)
 // ============================================================================
 
-// In memory only: Node's tables hold no readiness profile the Rust store reads yet.
-#[tokio::test]
 async fn an_api_key_reads_no_person_s_on_call_and_is_asked_who_it_may_cover() -> TestResult {
     let w = world().await?;
     w.policy(0).await?;
@@ -3946,8 +3942,6 @@ async fn on_duty_lists_only_the_policies_that_page_the_caller() -> TestResult {
     Ok(())
 }
 
-// In memory only: Node's tables hold no readiness profile the Rust store reads yet.
-#[tokio::test]
 async fn readiness_reads_list_whom_they_find_in_order() -> TestResult {
     let w = world().await?;
     w.policy(0).await?;
@@ -4008,8 +4002,6 @@ async fn readiness_reads_list_whom_they_find_in_order() -> TestResult {
     Ok(())
 }
 
-// In memory only: Node's tables hold no readiness profile the Rust store reads yet.
-#[tokio::test]
 async fn a_setup_reminder_goes_to_a_person_with_a_profile_once_its_wait_is_over() -> TestResult {
     let w = world().await?;
     let uri = "/on-call-readiness/send-setup-reminder";
@@ -4048,8 +4040,6 @@ async fn a_page_handed_over_before_it_is_written_is_refused() -> TestResult {
     Ok(())
 }
 
-// In memory only: Node's tables hold no readiness profile the Rust store reads yet.
-#[tokio::test]
 async fn a_setup_reminder_that_cannot_be_sent_says_so_in_nodes_words() -> TestResult {
     let w = world_that_cannot_page().await?;
     w.readiness(MEMBER).await?;
@@ -4066,8 +4056,6 @@ async fn a_setup_reminder_that_cannot_be_sent_says_so_in_nodes_words() -> TestRe
     Ok(())
 }
 
-// In memory only: Node's tables hold no readiness profile the Rust store reads yet.
-#[tokio::test]
 async fn previews_read_who_a_page_or_drill_would_reach() -> TestResult {
     let w = world().await?;
     w.readiness(MEMBER).await?;
@@ -5208,4 +5196,10 @@ ou_domain_incidents::twin_tests!(
     a_layer_keeps_no_holidays_of_another_project,
     a_fire_drill_takes_the_permission_to_read_its_monitor,
     a_fire_drill_starts_for_a_failure_named_as_node_reads_it,
+    acting_on_another_member_asks_who_may_send_them_a_setup_reminder,
+    an_api_key_reads_no_person_s_on_call_and_is_asked_who_it_may_cover,
+    readiness_reads_list_whom_they_find_in_order,
+    a_setup_reminder_goes_to_a_person_with_a_profile_once_its_wait_is_over,
+    a_setup_reminder_that_cannot_be_sent_says_so_in_nodes_words,
+    previews_read_who_a_page_or_drill_would_reach,
 );

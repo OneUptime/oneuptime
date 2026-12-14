@@ -1,0 +1,617 @@
+//! Hooks for `Runner` (Node's `RunnerService`) plus the shared `runner-job:pending`
+//! Valkey hint publisher used by both `Runner` and `RunnerJob`.
+
+use crate::deps::HookCache;
+use crate::js;
+use async_trait::async_trait;
+use ou_config::setup::is_shipped_secret_value;
+use ou_db_pg::relation_id::read_consistent;
+use ou_db_pg::{
+    CarryForward, CreateBy, DbError, DeleteBy, HookContext, InteractionProps, ModelHooks, OnCreate,
+    OnDelete, OnUpdate, PgRow, UpdateBy,
+};
+use serde_json::{json, Map, Value};
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::time::Duration;
+use uuid::Uuid;
+
+/// Fixed UUID of OneUptime's bundled global runner (`BundledGlobalRunner.BUNDLED_GLOBAL_RUNNER_ID`).
+pub const BUNDLED_GLOBAL_RUNNER_ID: &str = "00000000-0000-0000-0000-000000000002";
+
+/// Reserved prefix for Kubernetes AI agent runner names.
+pub const KUBERNETES_AGENT_NAME_PREFIX: &str = "kubernetes-agent/";
+
+/// Valkey Pub/Sub channel notifying waiting runners of newly claimable jobs.
+pub const RUNNER_JOB_PENDING_CHANNEL: &str = "runner-job:pending";
+
+const RUNNER_ENQ_SEQ_TTL: Duration = Duration::from_secs(3600);
+
+/// Publishes a pending-job hint for `scope` (e.g. `"global"`, `"runner:<id>"`,
+/// `"k8s-agent:<id>"`, `"resource-agent:<id>"`) via Valkey.
+///
+/// Cache failures are logged and never fail the database write.
+pub async fn notify_runner_job_pending(cache: &dyn HookCache, scope: &str) {
+    let trimmed = scope.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+
+    let seq_key = format!("runner:enq-seq:{trimmed}");
+    let idle_key = format!("runner:idle:{trimmed}");
+    let token = Uuid::new_v4().to_string();
+
+    if let Err(err) = cache.set(&seq_key, token, RUNNER_ENQ_SEQ_TTL).await {
+        tracing::warn!(scope = trimmed, error = %err, "failed to bump runner enqueue sequence");
+    }
+    if let Err(err) = cache.delete(&idle_key).await {
+        tracing::warn!(scope = trimmed, error = %err, "failed to clear runner idle marker");
+    }
+    if let Err(err) = cache
+        .publish(RUNNER_JOB_PENDING_CHANNEL, trimmed.to_string())
+        .await
+    {
+        tracing::warn!(scope = trimmed, error = %err, "failed to publish runner-job:pending hint");
+    }
+}
+
+/// Model hooks for `Runner`.
+#[derive(Clone, Default)]
+pub struct RunnerHooks {
+    cache: Option<Arc<dyn HookCache>>,
+}
+
+impl std::fmt::Debug for RunnerHooks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RunnerHooks")
+            .field("cache", &self.cache.is_some())
+            .finish()
+    }
+}
+
+impl RunnerHooks {
+    /// Creates `RunnerHooks` with an optional Valkey `cache`.
+    pub fn new(cache: Option<Arc<dyn HookCache>>) -> Self {
+        Self { cache }
+    }
+
+    async fn invalidate_auth_cache(&self, ids: &[String]) {
+        let Some(cache) = self.cache.as_deref() else {
+            return;
+        };
+        for id in ids {
+            let key = format!("runner:auth:{id}");
+            if let Err(err) = cache.delete(&key).await {
+                tracing::warn!(key, error = %err, "failed to invalidate runner auth cache");
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct RunnerUpdateCarry {
+    targets: Vec<RunnerTargetSnapshot>,
+    capabilities_changed: bool,
+    set_project_default: bool,
+}
+
+#[derive(Debug, Clone)]
+struct RunnerTargetSnapshot {
+    id: String,
+    project_id: Option<String>,
+    is_global_runner: bool,
+}
+
+fn root_no_hooks() -> InteractionProps {
+    let mut props = InteractionProps::root();
+    props.ignore_hooks = true;
+    props
+}
+
+fn is_kubernetes_agent_name(name: &str) -> bool {
+    js::trim(name)
+        .to_ascii_lowercase()
+        .starts_with(KUBERNETES_AGENT_NAME_PREFIX)
+}
+
+fn validate_runner_key(raw: &str) -> Result<String, DbError> {
+    let trimmed = js::trim(raw);
+    if trimmed.is_empty() {
+        return Err(DbError::BadData("Runner key cannot be empty.".to_string()));
+    }
+    if is_shipped_secret_value(Some(trimmed)) {
+        return Err(DbError::BadData(
+            "Runner key cannot be a placeholder or shipped example value.".to_string(),
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+async fn clear_sibling_project_defaults(
+    ctx: HookContext<'_>,
+    project_id: &str,
+    keep_ids: &[String],
+) -> Result<(), DbError> {
+    let mut query = Map::new();
+    query.insert(
+        "projectId".to_string(),
+        Value::String(project_id.to_string()),
+    );
+    query.insert("isProjectDefault".to_string(), Value::Bool(true));
+
+    let select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
+    let siblings = ctx
+        .service
+        .find_by(
+            ctx.table,
+            query,
+            Some(&select),
+            None,
+            0,
+            ou_wire::LIMIT_MAX,
+            &root_no_hooks(),
+            false,
+        )
+        .await?;
+
+    let to_clear: Vec<String> = siblings
+        .rows
+        .iter()
+        .filter_map(|row| row.get("_id").and_then(Value::as_str).map(String::from))
+        .filter(|id| !keep_ids.iter().any(|keep| keep.eq_ignore_ascii_case(id)))
+        .collect();
+
+    if to_clear.is_empty() {
+        return Ok(());
+    }
+
+    let mut clear_query = Map::new();
+    clear_query.insert(
+        "_id".to_string(),
+        json!({ "_type": "Includes", "value": to_clear }),
+    );
+    let mut data = PgRow::new();
+    data.insert("isProjectDefault".to_string(), Value::Bool(false));
+
+    ctx.service
+        .update_by(ctx.table, UpdateBy::new(clear_query, data, root_no_hooks()))
+        .await?;
+    Ok(())
+}
+
+#[async_trait]
+impl ModelHooks for RunnerHooks {
+    async fn on_before_create(
+        &self,
+        _ctx: HookContext<'_>,
+        mut create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        let name = create_by
+            .data
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let is_k8s_agent = is_kubernetes_agent_name(name);
+
+        if !create_by.props.is_root && is_k8s_agent {
+            return Err(DbError::BadData(
+                "Runner names starting with 'kubernetes-agent/' are reserved for Kubernetes AI agents."
+                    .to_string(),
+            ));
+        }
+
+        let is_global = create_by
+            .data
+            .get("isGlobalRunner")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let project_id = read_consistent(&create_by.data, &["projectId", "project"], "Project")?;
+        let can_run_ai = create_by
+            .data
+            .get("canRunAiCommands")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let is_project_default = create_by
+            .data
+            .get("isProjectDefault")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
+        if is_global {
+            if project_id.is_some() {
+                return Err(DbError::BadData(
+                    "Global runners cannot belong to a project.".to_string(),
+                ));
+            }
+            if can_run_ai {
+                return Err(DbError::BadData(
+                    "Global runners cannot have canRunAiCommands enabled.".to_string(),
+                ));
+            }
+            if is_project_default {
+                return Err(DbError::BadData(
+                    "Global runners cannot be set as the project default runner.".to_string(),
+                ));
+            }
+            if !create_by.data.contains_key("canRunRunbooks")
+                || create_by
+                    .data
+                    .get("canRunRunbooks")
+                    .is_some_and(Value::is_null)
+            {
+                create_by
+                    .data
+                    .insert("canRunRunbooks".to_string(), Value::Bool(true));
+            }
+        } else if project_id.is_none() && create_by.props.normalized_tenant_id().is_none() {
+            return Err(DbError::BadData(
+                "Project ID is required when creating a project runner.".to_string(),
+            ));
+        }
+
+        let effective_can_run_runbooks = create_by
+            .data
+            .get("canRunRunbooks")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+
+        if is_project_default {
+            if is_k8s_agent {
+                return Err(DbError::BadData(
+                    "Kubernetes AI agent runners cannot be set as the project default runner."
+                        .to_string(),
+                ));
+            }
+            if !effective_can_run_runbooks {
+                return Err(DbError::BadData(
+                    "A project default runner must have canRunRunbooks enabled.".to_string(),
+                ));
+            }
+        }
+
+        match create_by.data.get("key") {
+            Some(Value::String(s)) if !js::trim(s).is_empty() => {
+                let validated = validate_runner_key(s)?;
+                create_by
+                    .data
+                    .insert("key".to_string(), Value::String(validated));
+            }
+            Some(Value::String(_)) | Some(Value::Null) | None => {
+                create_by
+                    .data
+                    .insert("key".to_string(), Value::String(Uuid::new_v4().to_string()));
+            }
+            Some(_) => {
+                return Err(DbError::BadData("Runner key must be a string.".to_string()));
+            }
+        }
+
+        if create_by
+            .data
+            .get("agentVersion")
+            .and_then(Value::as_str)
+            .map(js::trim)
+            .unwrap_or("")
+            .is_empty()
+        {
+            create_by.data.insert(
+                "agentVersion".to_string(),
+                Value::String("1.0.0".to_string()),
+            );
+        }
+
+        if create_by
+            .data
+            .get("connectionStatus")
+            .and_then(Value::as_str)
+            .map(js::trim)
+            .unwrap_or("")
+            .is_empty()
+        {
+            create_by.data.insert(
+                "connectionStatus".to_string(),
+                Value::String("Disconnected".to_string()),
+            );
+        }
+
+        Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_create_success(
+        &self,
+        ctx: HookContext<'_>,
+        _on_create: &mut OnCreate,
+        created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        let is_default = created
+            .get("isProjectDefault")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if is_default {
+            if let (Some(project_id), Some(id)) = (
+                created.get("projectId").and_then(Value::as_str),
+                created.get("_id").and_then(Value::as_str),
+            ) {
+                clear_sibling_project_defaults(ctx, project_id, &[id.to_string()]).await?;
+            }
+        }
+        Ok(created)
+    }
+
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        if let Some(key_val) = update_by.data.get("key") {
+            let Some(key_str) = key_val.as_str() else {
+                return Err(DbError::BadData(
+                    "Runner key must be a non-empty string.".to_string(),
+                ));
+            };
+            let validated = validate_runner_key(key_str)?;
+            update_by
+                .data
+                .insert("key".to_string(), Value::String(validated));
+        }
+
+        if update_by.data.contains_key("isGlobalRunner")
+            || update_by.data.contains_key("projectId")
+            || update_by.data.contains_key("project")
+        {
+            return Err(DbError::BadData(
+                "isGlobalRunner and projectId cannot be changed after a runner is created."
+                    .to_string(),
+            ));
+        }
+
+        let select = Map::from_iter([
+            ("_id".to_string(), Value::Bool(true)),
+            ("projectId".to_string(), Value::Bool(true)),
+            ("name".to_string(), Value::Bool(true)),
+            ("isGlobalRunner".to_string(), Value::Bool(true)),
+            ("isProjectDefault".to_string(), Value::Bool(true)),
+            ("canRunRunbooks".to_string(), Value::Bool(true)),
+            ("canRunAiCommands".to_string(), Value::Bool(true)),
+        ]);
+        let rows = ctx
+            .service
+            .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
+            .await?;
+
+        let new_name = update_by.data.get("name").and_then(Value::as_str);
+        let new_default = update_by
+            .data
+            .get("isProjectDefault")
+            .and_then(Value::as_bool);
+        let new_can_run_runbooks = update_by
+            .data
+            .get("canRunRunbooks")
+            .and_then(Value::as_bool);
+        let new_can_run_ai = update_by
+            .data
+            .get("canRunAiCommands")
+            .and_then(Value::as_bool);
+
+        let mut snapshots = Vec::with_capacity(rows.len());
+
+        for row in &rows {
+            let Some(id) = row.get("_id").and_then(Value::as_str) else {
+                continue;
+            };
+            let existing_name = row.get("name").and_then(Value::as_str).unwrap_or("");
+            let existing_is_k8s = is_kubernetes_agent_name(existing_name);
+            let existing_global = row
+                .get("isGlobalRunner")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let existing_default = row
+                .get("isProjectDefault")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let existing_runbooks = row
+                .get("canRunRunbooks")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let existing_ai = row
+                .get("canRunAiCommands")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+
+            let effective_name = new_name.unwrap_or(existing_name);
+            let effective_is_k8s = is_kubernetes_agent_name(effective_name);
+            let effective_default = new_default.unwrap_or(existing_default);
+            let effective_runbooks = new_can_run_runbooks.unwrap_or(existing_runbooks);
+            let effective_ai = new_can_run_ai.unwrap_or(existing_ai);
+
+            if !update_by.props.is_root {
+                if !existing_is_k8s && effective_is_k8s {
+                    return Err(DbError::BadData(
+                        "Runner names starting with 'kubernetes-agent/' are reserved for Kubernetes AI agents."
+                            .to_string(),
+                    ));
+                }
+                if existing_is_k8s && !effective_is_k8s {
+                    return Err(DbError::BadData(
+                        "Kubernetes AI agent runners cannot be renamed outside the 'kubernetes-agent/' prefix."
+                            .to_string(),
+                    ));
+                }
+                if effective_is_k8s && new_can_run_runbooks == Some(true) {
+                    return Err(DbError::BadData(
+                        "Kubernetes AI agent runners cannot have canRunRunbooks enabled."
+                            .to_string(),
+                    ));
+                }
+            }
+
+            if existing_global && effective_ai {
+                return Err(DbError::BadData(
+                    "Global runners cannot have canRunAiCommands enabled.".to_string(),
+                ));
+            }
+
+            if effective_default {
+                if existing_global {
+                    return Err(DbError::BadData(
+                        "Global runners cannot be set as the project default runner.".to_string(),
+                    ));
+                }
+                if effective_is_k8s {
+                    return Err(DbError::BadData(
+                        "Kubernetes AI agent runners cannot be set as the project default runner."
+                            .to_string(),
+                    ));
+                }
+                if !effective_runbooks {
+                    return Err(DbError::BadData(
+                        "A project default runner must have canRunRunbooks enabled.".to_string(),
+                    ));
+                }
+            }
+
+            snapshots.push(RunnerTargetSnapshot {
+                id: id.to_string(),
+                project_id: row
+                    .get("projectId")
+                    .and_then(Value::as_str)
+                    .map(ToString::to_string),
+                is_global_runner: existing_global,
+            });
+        }
+
+        let capabilities_changed = update_by.data.contains_key("canRunRunbooks")
+            || update_by.data.contains_key("canRunAiCommands");
+        let set_project_default = new_default == Some(true);
+
+        Ok(OnUpdate::with_carry_forward(
+            update_by,
+            CarryForward::new(RunnerUpdateCarry {
+                targets: snapshots,
+                capabilities_changed,
+                set_project_default,
+            }),
+        ))
+    }
+
+    async fn on_update_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_update: &mut OnUpdate,
+        updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        let carry = on_update.carry_forward.get::<RunnerUpdateCarry>().cloned();
+
+        let mut ids_to_invalidate: BTreeSet<String> =
+            updated_ids.iter().map(ToString::to_string).collect();
+
+        if let Some(carry) = carry {
+            if carry.set_project_default {
+                let mut by_project: Map<String, Value> = Map::new();
+                for target in &carry.targets {
+                    if let Some(pid) = &target.project_id {
+                        by_project
+                            .entry(pid.clone())
+                            .or_insert_with(|| Value::Array(Vec::new()));
+                        if let Some(Value::Array(arr)) = by_project.get_mut(pid) {
+                            arr.push(Value::String(target.id.clone()));
+                        }
+                    }
+                }
+                for (pid, arr_val) in by_project {
+                    let keep: Vec<String> = arr_val
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .map(ToString::to_string)
+                        .collect();
+                    clear_sibling_project_defaults(ctx, &pid, &keep).await?;
+                }
+            }
+
+            for target in &carry.targets {
+                ids_to_invalidate.insert(target.id.clone());
+            }
+
+            if carry.capabilities_changed {
+                if let Some(cache) = self.cache.as_deref() {
+                    for target in &carry.targets {
+                        let scope = if target.is_global_runner {
+                            "global".to_string()
+                        } else {
+                            format!("runner:{}", target.id)
+                        };
+                        notify_runner_job_pending(cache, &scope).await;
+                    }
+                }
+            }
+        }
+
+        let ids_vec: Vec<String> = ids_to_invalidate.into_iter().collect();
+        self.invalidate_auth_cache(&ids_vec).await;
+        Ok(())
+    }
+
+    async fn on_before_delete(
+        &self,
+        ctx: HookContext<'_>,
+        mut delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        let select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
+        let rows = ctx
+            .service
+            .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
+            .await?;
+
+        let ids: Vec<String> = rows
+            .iter()
+            .filter_map(|row| row.get("_id").and_then(Value::as_str).map(String::from))
+            .collect();
+
+        if !delete_by.props.is_root
+            && ids
+                .iter()
+                .any(|id| id.eq_ignore_ascii_case(BUNDLED_GLOBAL_RUNNER_ID))
+        {
+            return Err(DbError::BadData(
+                "The bundled global runner cannot be deleted.".to_string(),
+            ));
+        }
+
+        Ok(OnDelete::with_carry_forward(
+            delete_by,
+            CarryForward::new(ids),
+        ))
+    }
+
+    async fn on_delete_success(
+        &self,
+        _ctx: HookContext<'_>,
+        on_delete: &mut OnDelete,
+        deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        let mut all_ids: BTreeSet<String> = deleted_ids.iter().map(ToString::to_string).collect();
+        if let Some(carried) = on_delete.carry_forward.get::<Vec<String>>() {
+            all_ids.extend(carried.iter().cloned());
+        }
+        let ids_vec: Vec<String> = all_ids.into_iter().collect();
+        self.invalidate_auth_cache(&ids_vec).await;
+        Ok(())
+    }
+
+    async fn on_hard_delete_success(
+        &self,
+        _ctx: HookContext<'_>,
+        on_delete: &mut OnDelete,
+        deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        let mut all_ids: BTreeSet<String> = deleted_ids.iter().map(ToString::to_string).collect();
+        if let Some(carried) = on_delete.carry_forward.get::<Vec<String>>() {
+            all_ids.extend(carried.iter().cloned());
+        }
+        let ids_vec: Vec<String> = all_ids.into_iter().collect();
+        self.invalidate_auth_cache(&ids_vec).await;
+        Ok(())
+    }
+}
