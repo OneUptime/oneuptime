@@ -111,13 +111,6 @@ Test" workflow provides both:
   cannot publish on `[::1]`, it runs without that address and says so. The
   workflow sets the variable on the jest step, and the suite checks that it
   does. It removes the three containers and the network it creates.
-- **packages/Common's and packages/Nginx's packages.**
-  `PruneUnreachablePackages.test.js` walks the real Node.js certificate
-  sidecar's imports, as the ingress image's build did before the sidecar was
-  written in Rust, only where both are installed
-  (`npm ci` in each). The workflow's `ingress-prune` job installs them and
-  sets `RUN_REAL_SIDECAR_PRUNE_TESTS=1`, under which those tests fail rather
-  than skip when the packages are missing; the suite checks the job does.
 
 or from the repo root:
 
@@ -345,15 +338,14 @@ starts is held to naming its role too.
 One process applies a Docker Compose install's schema migrations: the App.
 `PostgresAppInstance.connect()` applies the pending ones unless
 `RUN_DATABASE_MIGRATIONS_ON_BOOT` is `"false"`, and the ingress's Node sidecar
-(`packages/Nginx`) connects to PostgreSQL too, so on a first boot the two
-migrated the same database at once, with deadlocks and "already exists"
-failures only the retries got past (#8417). The suite holds the packages whose
-entry connects to PostgreSQL to the App and the ingress. With docker's compose
+connected to PostgreSQL too, so on a first boot the two migrated the same
+database at once, with deadlocks and "already exists" failures only the
+retries got past (#8417). The sidecar is Rust now
+(`rust/bins/oneuptime-ingress`) and applies no migration. The suite holds the
+packages whose entry connects to PostgreSQL to the App. With docker's compose
 plugin on PATH (no daemon needed; with `RUN_COMPOSE_DATABASE_RUNTIME_TESTS=1`
 it fails rather than skips without one), it renders the stacks of `npm start`,
-`npm run dev` and CI's e2e jobs: the App applies the migrations, and the
-ingress turns them off and waits for them (`DATABASE_MIGRATION_WAIT_TIMEOUT_MS`
-not `0`), as the Helm chart's runtime pods wait for its migrate Job.
+`npm run dev` and CI's e2e jobs: the App applies the migrations.
 
 ### `ComposeDatastorePasswordRuntime.test.js`
 
@@ -2112,8 +2104,8 @@ neither walk read: its TypeScript, JavaScript and source map. The suite
 compiles a fixture with Precompile.js's own `compileFiles()` and runs it before
 and after, including a module only its JavaScript requires (a decorated
 property's type). With real esbuild, TypeScript and npm on fixture programs,
-and the real sidecar's, Runner's and App's walks where their packages are
-installed (a developer's checkout; the image build is the check elsewhere).
+and the real Runner's and App's walks where their packages are installed (a
+developer's checkout; the image build is the check elsewhere).
 
 ### `AppImageRuntime.test.js`
 

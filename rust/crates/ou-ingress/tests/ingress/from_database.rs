@@ -1,5 +1,5 @@
 //! The ingress's TLS certificates, from the database (#12140), as Common's
-//! tests check `Index.ts` and its jobs (`NginxConnectsUntilPostgresAnswers`,
+//! tests checked `Index.ts` and its jobs (`NginxConnectsUntilPostgresAnswers`,
 //! `NginxCertificateSync`, `NginxCustomCertificatesToDisk`,
 //! `NginxAcmeCertificatesToDisk`, `NginxHardeningSidecar`): over certificate
 //! rows the tests choose, and over PostgreSQL itself.

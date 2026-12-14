@@ -13,6 +13,7 @@
 //! them, whatever made the error.
 
 use async_trait::async_trait;
+use ou_http_kit::testing::run_again;
 use ou_http_kit::{AllowlistEntry, SsrfPolicy, TrustRoots};
 use ou_sandbox::{
     DnsLookup, HttpBridge, PinnedHttpBridge, SandboxError, SandboxOptions, SandboxRunner,
@@ -20,6 +21,7 @@ use ou_sandbox::{
 use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, DnType, IsCa, KeyPair};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use serde_json::{json, Value};
+use std::ffi::OsString;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 use std::time::Duration;
@@ -30,6 +32,9 @@ use tokio_rustls::TlsAcceptor;
 
 type TestResultOf<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 type TestResult = TestResultOf<()>;
+
+/// Set in the child of the test of the default roots: its server's port.
+const DEFAULT_ROOTS_CHILD_PORT: &str = "OU_SANDBOX_DEFAULT_ROOTS_CHILD_PORT";
 
 /// The function every script below calls, as Node ran it: what a call
 /// returned, or what it rejected with.
@@ -757,7 +762,7 @@ async fn a_certificate_a_root_the_runner_trusts_signed_is_taken() -> TestResult 
         json!({ "ok": true, "status": 200, "statusText": "OK", "data": "tls ok" })
     );
 
-    // The web PKI's roots, the default, do not hold it.
+    // The web PKI's roots alone do not hold it.
     let refused = SandboxRunner::new()
         .run_code(&script, options(TrustRoots::web_pki()))
         .await;
@@ -768,5 +773,57 @@ async fn a_certificate_a_root_the_runner_trusts_signed_is_taken() -> TestResult 
             "unable to verify the first certificate{hint}"
         )))
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn by_default_a_script_trusts_the_certificates_node_extra_ca_certs_names() -> TestResult {
+    // A script the app runs trusts what Node's app did (#14233): the web
+    // PKI's roots and the certificates of the file NODE_EXTRA_CA_CERTS names.
+    // A process reads that file once, so the case runs in a child process.
+    if let Some(port) = std::env::var_os(DEFAULT_ROOTS_CHILD_PORT) {
+        let port: u16 = port.into_string().map_err(|_| "not text")?.parse()?;
+        let policy = SsrfPolicy {
+            allowlist: AllowlistEntry::parse("127.0.0.0/8").into_iter().collect(),
+            ..SsrfPolicy::default()
+        };
+        let script =
+            format!("{PROBE}\nreturn await probe(() => axios.get('https://127.0.0.1:{port}/'));");
+        // The bridge the default options make, and one made apart.
+        let made_apart: Arc<dyn HttpBridge> = Arc::new(PinnedHttpBridge::new(policy.clone()));
+        for http_bridge in [None, Some(made_apart)] {
+            let options = SandboxOptions {
+                http_policy: policy.clone(),
+                http_bridge,
+                ..SandboxOptions::default()
+            };
+            let taken = SandboxRunner::new().run_code(&script, options).await;
+            assert_eq!(taken.script_error, None);
+            assert_eq!(
+                taken.return_value,
+                json!({ "ok": true, "status": 200, "statusText": "OK", "data": "tls ok" })
+            );
+        }
+        return Ok(());
+    }
+    let root = ca("Private Root", None)?;
+    let by_root = leaf(Some(&root), (2000, 3000))?;
+    let (port, _server) = tls_server(vec![by_root.0], &by_root.1).await?;
+    let extra = std::env::temp_dir().join(format!(
+        "ou-sandbox-default-roots-{}-{port}.pem",
+        std::process::id()
+    ));
+    std::fs::write(&extra, root.pem())?;
+    let ran = run_again(
+        "by_default_a_script_trusts_the_certificates_node_extra_ca_certs_names",
+        &[
+            (DEFAULT_ROOTS_CHILD_PORT, OsString::from(port.to_string())),
+            ("NODE_EXTRA_CA_CERTS", OsString::from(&extra)),
+        ],
+        &[],
+    )
+    .await;
+    std::fs::remove_file(&extra)?;
+    ran?;
     Ok(())
 }

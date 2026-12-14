@@ -1,5 +1,5 @@
 //! What the sidecar says, where, and in which words: `[ingress]` lines from
-//! the copies from the app, as `CertificateFetch.js` writes them, and
+//! the copies from the app, as `CertificateFetch.js` wrote them, and
 //! Common's logger's lines from the database sidecar; and the settings and
 //! clock every way of copying shares.
 

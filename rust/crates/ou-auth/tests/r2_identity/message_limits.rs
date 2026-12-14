@@ -136,7 +136,7 @@ impl RateLimitStore for Faulty {
     ) -> Result<DistinctRefusal, RateLimitStoreError> {
         Err(down())
     }
-    async fn claim_once(&self, _: &str, _: u64) -> Result<bool, RateLimitStoreError> {
+    async fn claim_once(&self, _: &str, _: &str, _: u64) -> Result<bool, RateLimitStoreError> {
         Err(down())
     }
 }

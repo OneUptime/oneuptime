@@ -33,6 +33,7 @@ pub mod key_check;
 pub mod llm_provider;
 pub mod migrated_version;
 pub mod node_values;
+pub mod pre_upgrade_backup;
 pub use ou_auth::password_rule;
 pub mod run_record;
 pub mod startup;

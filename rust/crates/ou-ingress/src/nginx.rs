@@ -188,7 +188,7 @@ pub fn rendering_environment(env: &Env, hostname: &str) -> Env {
 }
 
 /// nginx serves the primary host's certificate, as `CertificateFetch.js`'s
-/// `configurePrimaryHost` has it: whether nginx was reloaded, or why not, in
+/// `configurePrimaryHost` had it: whether nginx was reloaded, or why not, in
 /// its words.
 pub async fn configure_primary_host(
     paths: &Paths,

@@ -3,6 +3,9 @@
 //!   Tokio broadcast channels (**zero Valkey required**).
 //! - Multi-replica HA mode: Valkey/Redis via `fred` (auto-enabled when
 //!   `VALKEY_HOST` or `REDIS_HOST` is configured).
+//!
+//! [`redis_semaphore`] holds Node's `Semaphore` locks and permit pools (redis-semaphore's
+//! `Mutex` and `Semaphore`), on Valkey as Node keeps them, or in the process.
 
 use async_trait::async_trait;
 use fred::prelude::*;
@@ -10,6 +13,7 @@ use fred::types::config::TlsConnector;
 use moka::future::Cache;
 use moka::ops::compute::{CompResult, Op};
 use ou_config::{ConfigError, ConfigWarning, EnvSource};
+use ou_http_kit::TrustRoots;
 use parking_lot::Mutex;
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use rustls::pki_types::pem::PemObject;
@@ -20,6 +24,8 @@ use std::time::{Duration, Instant};
 use thiserror::Error;
 use tokio::sync::broadcast;
 use uuid::Uuid;
+
+pub mod redis_semaphore;
 
 /// Cache, lock, and pub/sub errors.
 #[derive(Debug, Error)]
@@ -204,6 +210,11 @@ pub trait CacheBackend: Send + Sync {
     async fn set(&self, key: &str, value: String, ttl: Duration) -> Result<(), CacheError>;
     /// Deletes `key`.
     async fn delete(&self, key: &str) -> Result<(), CacheError>;
+    /// The Valkey this backend is, for a caller that keeps a value there in a type of
+    /// Valkey's own (an integer, a set) as Node does: `None` for any other backend.
+    fn as_valkey(&self) -> Option<&ValkeyCacheBackend> {
+        None
+    }
 }
 
 /// Lease token returned by `DistributedLock::acquire`.
@@ -601,19 +612,19 @@ fn tls_client_config(tls: &ValkeyTls) -> Result<rustls::ClientConfig, fred::erro
     }
 }
 
-/// The certificates `ca` holds when it is set, else the web PKI roots.
-fn trusted_roots(ca: Option<&str>) -> Result<rustls::RootCertStore, fred::error::Error> {
+/// The certificates `ca` holds when it is set, else this process's roots (the web
+/// PKI's and those of the file `NODE_EXTRA_CA_CERTS` names), as Node's `tls.connect`
+/// trusts them without a `ca`.
+fn trusted_roots(ca: Option<&str>) -> Result<Arc<rustls::RootCertStore>, fred::error::Error> {
+    let Some(pem) = ca else {
+        return Ok(TrustRoots::of_process().store());
+    };
     let mut roots = rustls::RootCertStore::empty();
-    match ca {
-        Some(pem) => {
-            roots.add_parsable_certificates(pem_certificates(pem));
-        }
-        None => roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned()),
-    }
+    roots.add_parsable_certificates(pem_certificates(pem));
     if roots.is_empty() {
         return Err(tls_setting_error("VALKEY_TLS_CA holds no PEM certificate"));
     }
-    Ok(roots)
+    Ok(Arc::new(roots))
 }
 
 /// The client certificate chain in `pem`, leaf first.
@@ -665,6 +676,10 @@ impl CacheBackend for ValkeyCacheBackend {
     async fn delete(&self, key: &str) -> Result<(), CacheError> {
         let _: i64 = self.client.del(key).await?;
         Ok(())
+    }
+
+    fn as_valkey(&self) -> Option<&ValkeyCacheBackend> {
+        Some(self)
     }
 }
 

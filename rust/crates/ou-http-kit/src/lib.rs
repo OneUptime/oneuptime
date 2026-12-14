@@ -4,7 +4,10 @@
 pub mod client;
 pub mod cluster_key;
 pub mod proxy;
+pub mod request_host;
 pub mod ssrf;
+#[cfg(feature = "testing")]
+pub mod testing;
 pub mod tls;
 pub mod webhook;
 
@@ -20,12 +23,14 @@ pub use cluster_key::{
     SHIPPED_SECRET_FALLBACK, SHIPPED_SECRET_PLACEHOLDER_MARK,
 };
 pub use proxy::{format_proxy_tunnel_refusal, ProxyConfig};
+pub use request_host::{normalize_request_host, request_host};
 pub use ssrf::{
     classify_ip, classify_ipv4, classify_ipv6, is_forbidden_hostname, AddressTier, AllowlistEntry,
     PinnedDnsResolver, SsrfError, SsrfPolicy, WEBHOOK_PRIVATE_NETWORK_HINT,
 };
 pub use tls::{
-    node_tls_config, node_tls_config_trusting, node_tls_config_with, CertificateCheck,
+    node_tls_config, node_tls_config_trusting, node_tls_config_with,
+    process_extra_certificates_pem, trusting_only, trusting_process_roots, CertificateCheck,
     CertificateProblem, NameMismatch, TrustRoots,
 };
 pub use webhook::{

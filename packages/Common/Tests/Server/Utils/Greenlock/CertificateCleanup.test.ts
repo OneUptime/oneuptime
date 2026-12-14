@@ -515,22 +515,42 @@ describe("CertificateOwners", () => {
     );
   });
 
-  // The two jobs take HOST's port off by the rule getPrimaryHostname uses.
+  /*
+   * CoreSSL takes HOST's port off by the rule getPrimaryHostname uses, and
+   * the ingress's certificate sidecar, in Rust, by the same rule:
+   * ou_admin's strip_port, HostAddressUtil.stripPort's port, over HOST
+   * trimmed and in lower case.
+   */
   test("CoreSSL orders the certificate for that name, and the ingress writes it under that name", () => {
-    for (const job of [
-      "App/FeatureSet/Workers/Jobs/CoreSsl/ProvisionPrimaryDomain.ts",
-      "Nginx/Jobs/WriteServerCertToDisk.ts",
-    ]) {
-      const source: string = fs.readFileSync(
-        path.join(__dirname, "../../../../..", job),
-        "utf8",
-      );
+    const coreSsl: string = fs.readFileSync(
+      path.join(
+        __dirname,
+        "../../../../..",
+        "App/FeatureSet/Workers/Jobs/CoreSsl/ProvisionPrimaryDomain.ts",
+      ),
+      "utf8",
+    );
 
-      expect(source).toMatch(
-        /const hostnameOnly: string = HostAddressUtil\.stripPort\(\s*Host\.trim\(\)\.toLowerCase\(\),?\s*\);/,
-      );
-      expect(source).not.toContain('split(":")');
-    }
+    expect(coreSsl).toMatch(
+      /const hostnameOnly: string = HostAddressUtil\.stripPort\(\s*Host\.trim\(\)\.toLowerCase\(\),?\s*\);/,
+    );
+    expect(coreSsl).not.toContain('split(":")');
+
+    const ingress: string = fs.readFileSync(
+      path.join(
+        __dirname,
+        "../../../../../..",
+        "rust/crates/ou-ingress/src/from_database.rs",
+      ),
+      "utf8",
+    );
+
+    expect(ingress).toContain(
+      "let hostname = strip_port(&js_trim(host).to_lowercase()).to_string();",
+    );
+    expect(ingress).toContain(
+      "use ou_admin::ingress_certificates::{is_valid_domain, strip_port};",
+    );
   });
 
   /*

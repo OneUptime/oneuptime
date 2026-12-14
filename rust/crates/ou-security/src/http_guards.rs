@@ -19,6 +19,7 @@ use bytes::Bytes;
 use flate2::write::GzDecoder;
 use http_body_util::BodyExt as _;
 use ou_config::EnvSource;
+use ou_http_kit::trusting_process_roots;
 use serde::Deserialize;
 use std::io::{self, Write as _};
 use std::time::Duration;
@@ -1080,7 +1081,7 @@ impl CaptchaVerifier {
             form.push(("remoteip", ip));
         }
 
-        let client = reqwest::Client::builder()
+        let client = trusting_process_roots(reqwest::Client::builder())
             .timeout(self.timeout)
             .build()
             .map_err(verification_failed)?;

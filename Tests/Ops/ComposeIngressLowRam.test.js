@@ -7,11 +7,11 @@
  * The overlay held the ingress to 256m. Measured on release 18.3.0, that is
  * less than the ingress needs to start: the kernel killed it within seconds,
  * on 4 cores and on 32, and every request to OneUptime failed while it
- * restarted. Its Node.js sidecar's heap is three quarters of the limit, at
- * least 256 MB (packages/Nginx/package.json), so at 256m the heap alone was
- * allowed the whole container. And nginx starts a worker per CPU core
- * (packages/Nginx/run.sh), about 7 MiB each, so the ingress needs more on a
- * server with more cores. Measured with the sidecar waiting for requests,
+ * restarted. Its Node.js sidecar's heap was three quarters of the limit, at
+ * least 256 MB, so at 256m the heap alone was allowed the whole container
+ * (the sidecar is Rust now, rust/bins/oneuptime-ingress). And nginx starts a
+ * worker per CPU core (packages/Nginx/run.sh), about 7 MiB each, so the
+ * ingress needs more on a server with more cores. Measured with the sidecar waiting for requests,
  * as `docker stats` reports it, the mean of five readings 30 s apart:
  *
  *   - 384m, 2 or 4 workers: started and stayed up, 323 and 325 MiB at rest;
@@ -170,11 +170,12 @@ describe("docker-compose.base.yml's ingress", () => {
     expect(servicesWithSetting(base.services)).toEqual(["ingress"]);
   });
 
-  test("has no memory limit of its own: npm start sizes the sidecar's heap instead", () => {
+  /*
+   * npm start sized the Node.js sidecar's heap instead (NODE_MAX_HEAP_MB,
+   * from INGRESS_NODE_MAX_HEAP_MB), which the Rust sidecar does not read.
+   */
+  test("has no memory limit of its own", () => {
     expect(base.services.ingress.mem_limit).toBeUndefined();
-    expect(base.services.ingress.environment.NODE_MAX_HEAP_MB).toBe(
-      "${INGRESS_NODE_MAX_HEAP_MB:-}",
-    );
   });
 });
 

@@ -20,8 +20,8 @@ import crypto from "crypto";
  * with a certificate its owner uploads instead of the free one OneUptime
  * orders (isCustomCertificate, customCertificate, customCertificateKey on
  * StatusPageDomain, DashboardDomain and FormDomain). nginx serves the pair
- * as it is (Nginx/Jobs/WriteCustomCertsToDisk), so a pair it cannot use
- * leaves the domain without a working certificate - and since the key is
+ * as it is (rust/crates/ou-ingress writes it to disk), so a pair it cannot
+ * use leaves the domain without a working certificate - and since the key is
  * never shown again once it is saved (it is write-only, and encrypted at
  * rest), whoever uploaded it could not tell what went wrong.
  *

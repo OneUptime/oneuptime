@@ -16,7 +16,6 @@ import { Blob as NodeBlob } from "buffer";
 import fs from "fs";
 import { createServer, Server } from "http";
 import { AddressInfo } from "net";
-import os from "os";
 import path from "path";
 import timers from "timers";
 import { FindOperator } from "typeorm";
@@ -30,35 +29,45 @@ import {
   ExpressApplication,
   ExpressJson,
 } from "../../../../Server/Utils/Express";
-import LocalFile from "../../../../Server/Utils/LocalFile";
 import logger from "../../../../Server/Utils/Logger";
 import { expressErrorHandler } from "../../../../Server/Utils/StartServer";
 import IngressCertificatesAPI, {
   ACME_CERTIFICATES_PER_BATCH,
 } from "../../../../../App/API/IngressCertificates";
-import AcmeWriteCertificatesJob from "../../../../../Nginx/Jobs/AcmeWriteCertificates";
-import WriteCustomCertsToDiskJob from "../../../../../Nginx/Jobs/WriteCustomCertsToDisk";
-import WriteServerCertToDiskJob from "../../../../../Nginx/Jobs/WriteServerCertToDisk";
 
 /*
  * THE INGRESS'S TLS CERTIFICATES, FROM THE APP (#12140)
  *
  * The ingress copies the certificates nginx serves in one of two ways: from
- * the app, with its ONEUPTIME_SECRET (Nginx/CertificateFetch.js, asking
- * App/API/IngressCertificates.ts), or from the database, where it cannot
- * (Nginx/Jobs, through Common's data layer). Here both run over the same
- * rows - the app's route over HTTP, as the app mounts it, and the fetch as
- * the ingress runs it, into a folder of its own - and write the same files,
- * with the same modes: the database sidecar's own files, as it writes them.
+ * the app, with its ONEUPTIME_SECRET (App/API/IngressCertificates.ts), or
+ * from the database, where it cannot. Both are its Rust certificate sidecar
+ * (rust/crates/ou-ingress). Here the app's route answers over HTTP, as the
+ * app mounts it, over an installation's rows; for the custom domains and the
+ * primary host, its answer is the fixture in
+ * rust/crates/ou-ingress/tests/fixtures/app_answers, to the byte. The
+ * sidecar's tests (tests/ingress/app_answers.rs) copy each fixture as the app's
+ * answer, and copy the same rows from the database, and hold both to the
+ * same files, with the same modes: so the app's answers and the sidecar's
+ * copies cannot drift apart, as they could not when the sidecar was Node.js
+ * and this suite ran both.
  *
- * The tables are stand-ins, and so is the file system the database sidecar
- * writes to; the fetch writes to disk.
+ * The tables are stand-ins. A change to what the route answers for these rows
+ * changes a fixture: write the route's new answer there, and the sidecar's
+ * tests say whether it still copies the files the database copy makes.
  */
 
+// Where the sidecar's tests read the route's answers from.
+const APP_ANSWERS: string = path.resolve(
+  __dirname,
+  "../../../../../..",
+  "rust/crates/ou-ingress/tests/fixtures/app_answers",
+);
+
 /*
- * The fetch sends a Blob with Node's fetch, and jsdom, the environment of
- * Common's suites, has neither: no fetch, and a Blob nothing can read. Nor
- * has it setImmediate, with which Express's router hands an error on. A
+ * The requests go with Node's fetch, which sends a Blob, and jsdom, the
+ * environment of Common's suites, has neither: no fetch, and a Blob nothing
+ * can read. Nor has it setImmediate, with which Express's router hands an
+ * error on. A
  * `@jest-environment node` docblock is not an option (Common's shared
  * jest.setup.ts touches `window`), and undici is stood in for here
  * (Tests/__mocks__/undici.js). So this suite lends jsdom Node's own while it
@@ -124,26 +133,8 @@ jest.mock("../../../../Server/EnvironmentConfig", () => {
   };
 });
 
-// The primary host's nginx configuration, which the database sidecar renders and reloads.
-jest.mock("../../../../../Nginx/Utils/NginxConfigurator", () => {
-  return {
-    __esModule: true,
-    default: {
-      ensurePrimarySslConfigured: jest.fn(async (): Promise<void> => {}),
-    },
-  };
-});
-
 const KEY: string = "3b9f1c7e5a2d48f6-Ab+c/d=e@f&g%h";
 const PRIMARY_HOSTNAME: string = "oneuptime.acme.com";
-const DATABASE_CERTS_DIRECTORY: string = "/etc/nginx/certs";
-
-type AnyModule = any; // eslint-disable-line @typescript-eslint/no-explicit-any
-
-interface WrittenFile {
-  content: string;
-  mode: number;
-}
 
 interface UploadRow {
   fullDomain: string;
@@ -177,8 +168,8 @@ interface Reads {
 function uploaded(domain: string, by: string): UploadRow {
   return {
     fullDomain: domain,
-    customCertificate: `-----BEGIN CERTIFICATE-----\n${domain} uploaded by ${by}\n-----END CERTIFICATE-----\n`,
-    customCertificateKey: `-----BEGIN PRIVATE KEY-----\n${domain} uploaded by ${by}\n-----END PRIVATE KEY-----\n`,
+    customCertificate: `certificate of ${domain}, uploaded by ${by}\n`,
+    customCertificateKey: `key of ${domain}, uploaded by ${by}\n`,
   };
 }
 
@@ -195,8 +186,8 @@ function letsEncrypt(
   return {
     _id: idOf(index),
     domain: domain,
-    certificate: `-----BEGIN CERTIFICATE-----\n${domain} from Let's Encrypt\n-----END CERTIFICATE-----\n`,
-    certificateKey: `-----BEGIN EC PRIVATE KEY-----\n${domain} from Let's Encrypt\n-----END EC PRIVATE KEY-----\n`,
+    certificate: `certificate of ${domain}, from Let's Encrypt\n`,
+    certificateKey: `key of ${domain}, from Let's Encrypt\n`,
     ...overrides,
   };
 }
@@ -311,98 +302,50 @@ function standInForTables(tables: Tables, reads: Reads): void {
     }) as never);
 }
 
-/*
- * What the database sidecar's jobs write for these tables, by path under
- * the certificates' folder: a file system of their own.
- */
-async function databaseSidecarFiles(
-  set: "primary-host" | "custom-domains",
-): Promise<Record<string, WrittenFile>> {
-  const files: Map<string, WrittenFile> = new Map<string, WrittenFile>();
+type AnswerLine = Record<string, unknown>;
 
-  jest.spyOn(LocalFile, "makeDirectory").mockResolvedValue(undefined as never);
-  jest
-    .spyOn(LocalFile, "ensurePermissions")
-    .mockResolvedValue(undefined as never);
-  jest.spyOn(LocalFile, "doesFileExist").mockImplementation((async (
-    filePath: string,
-  ): Promise<boolean> => {
-    return files.has(filePath);
-  }) as never);
-  jest.spyOn(LocalFile, "read").mockImplementation((async (
-    filePath: string,
-  ): Promise<string> => {
-    const file: WrittenFile | undefined = files.get(filePath);
-
-    if (!file) {
-      throw new Error(`ENOENT: ${filePath}`);
-    }
-
-    return file.content;
-  }) as never);
-  jest.spyOn(LocalFile, "write").mockImplementation((async (
-    filePath: string,
-    content: string,
-    options?: { mode?: number },
-  ): Promise<void> => {
-    files.set(filePath, { content: content, mode: options?.mode ?? 0o644 });
-  }) as never);
-
-  if (set === "primary-host") {
-    expect(await WriteServerCertToDiskJob.writePrimaryHostCertificate()).toBe(
-      true,
-    );
-  } else {
-    expect(await WriteCustomCertsToDiskJob.writeAllUploadedCertificates()).toBe(
-      true,
-    );
-    expect(await AcmeWriteCertificatesJob.writeAllCertificates()).toBe(true);
-  }
-
-  const written: Record<string, WrittenFile> = {};
-
-  for (const [filePath, file] of files) {
-    written[path.relative(DATABASE_CERTS_DIRECTORY, filePath)] = file;
-  }
-
-  return written;
+// An answer's lines, each a JSON object; a line cut short is no line.
+function linesOf(text: string): Array<AnswerLine> {
+  return text
+    .split("\n")
+    .filter(Boolean)
+    .flatMap((line: string): Array<AnswerLine> => {
+      try {
+        return [JSON.parse(line) as AnswerLine];
+      } catch {
+        return [];
+      }
+    });
 }
 
-// The files under a folder, by path under it.
-function filesUnder(directory: string): Record<string, WrittenFile> {
-  const written: Record<string, WrittenFile> = {};
-
-  const visit: (folder: string) => void = (folder: string): void => {
-    for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
-      const entryPath: string = path.join(folder, entry.name);
-
-      if (entry.isDirectory()) {
-        visit(entryPath);
-        continue;
-      }
-
-      written[path.relative(directory, entryPath)] = {
-        content: fs.readFileSync(entryPath, "utf8"),
-        mode: fs.statSync(entryPath).mode & 0o777,
-      };
-    }
-  };
-
-  if (fs.existsSync(directory)) {
-    visit(directory);
-  }
-
-  return written;
+// A fixture: the route's answer for installation(), to the byte.
+function fixtureOf(
+  answer: "custom-domains" | "primary-host" | "primary-host-not-issued",
+): string {
+  return fs.readFileSync(path.join(APP_ANSWERS, `${answer}.ndjson`), "utf8");
 }
 
 describe("the ingress's certificates, from the app", () => {
   let server: Server;
   let origin: string = "";
-  let CertificateFetch: AnyModule;
-  let folder: string = "";
   let tables: Tables = installation();
   let reads: Reads = { uploads: 0, acmeBatches: [] };
-  let errors: Array<string> = [];
+
+  // The route, asked for a set as the ingress asks for it.
+  async function ask(
+    set: string,
+    etag: string = "",
+    key: string = KEY,
+  ): Promise<Response> {
+    return await fetch(`${origin}/api/ingress/certificates`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        clusterkey: encodeURIComponent(key),
+      },
+      body: JSON.stringify({ set: set, etag: etag }),
+    });
+  }
 
   beforeAll(async () => {
     lendNodeGlobals();
@@ -418,16 +361,6 @@ describe("the ingress's certificates, from the app", () => {
       server.listen(0, "127.0.0.1", resolve);
     });
     origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-
-    // The ingress, as run.sh starts it: the app's address and the key.
-    process.env["SERVER_APP_HOSTNAME"] = "127.0.0.1";
-    process.env["APP_PORT"] = String((server.address() as AddressInfo).port);
-    process.env["ONEUPTIME_SECRET"] = KEY;
-
-    jest.isolateModules(() => {
-      // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
-      CertificateFetch = require("../../../../../Nginx/CertificateFetch.js");
-    });
   });
 
   afterAll(async () => {
@@ -445,8 +378,6 @@ describe("the ingress's certificates, from the app", () => {
   beforeEach(() => {
     tables = installation();
     reads = { uploads: 0, acmeBatches: [] };
-    errors = [];
-    folder = fs.mkdtempSync(path.join(os.tmpdir(), "ingress-certificates-"));
     jest.spyOn(logger, "error").mockImplementation((() => {}) as never);
     jest.spyOn(logger, "warn").mockImplementation((() => {}) as never);
     jest.spyOn(logger, "info").mockImplementation((() => {}) as never);
@@ -456,142 +387,101 @@ describe("the ingress's certificates, from the app", () => {
 
   afterEach(() => {
     jest.restoreAllMocks();
-    fs.rmSync(folder, { recursive: true, force: true });
   });
 
-  // The ingress's fetch, writing into this test's folder, with nginx's commands standing in.
-  function ingressState(): AnyModule {
-    const defaultConf: string = path.join(folder, "default.conf");
+  test("the custom domains' certificates: the answer the sidecar's tests copy, to the byte", async () => {
+    const answered: Response = await ask("custom-domains");
+    const text: string = await answered.text();
 
-    fs.writeFileSync(
-      defaultConf,
-      `ssl_certificate ${path.join(folder, "certs", "ServerCerts", `${PRIMARY_HOSTNAME}.crt`)};\n`,
-    );
+    expect(answered.status).toBe(200);
+    expect(text).toBe(fixtureOf("custom-domains"));
 
-    return CertificateFetch.createState({
-      certificatesDirectory: path.join(folder, "certs"),
-      defaultConfPath: defaultConf,
-      envsubstScript: "true",
-      logDirectory: path.join(folder, "log"),
-      nginx: "true",
-      nginxConfPath: path.join(folder, "nginx.conf"),
-      pidFile: path.join(folder, "nginx.pid"),
-      provisionSsl: true,
-      log: (): void => {},
-      logError: (message: string): void => {
-        errors.push(message);
+    /*
+     * What the rows above make of it, spelled out: each name with an
+     * uploaded certificate once (shared.acme.com the dashboard's, whose
+     * files the status page's would have been written over), then every
+     * other name's Let's Encrypt one, named as the ingress names its files.
+     */
+    expect(
+      linesOf(text).map((line: AnswerLine): unknown => {
+        return line["domain"] ?? line;
+      }),
+    ).toEqual([
+      "shared.acme.com",
+      "status.acme.com",
+      "dash.acme.com",
+      "form.acme.com",
+      PRIMARY_HOSTNAME,
+      "le.acme.com",
+      "mixed.acme.com",
+      "le2.acme.com",
+      {
+        end: true,
+        etag: expect.stringMatching(/^[0-9a-f]{64}$/),
+        unchanged: false,
+        count: 8,
       },
-    });
-  }
-
-  test("the custom domains' certificates: the files the database sidecar writes from the same rows, with the same modes", async () => {
-    const state: AnyModule = ingressState();
-
-    await CertificateFetch.copySet(state, CertificateFetch.CUSTOM_DOMAINS);
-
-    const fromTheApp: Record<string, WrittenFile> = filesUnder(
-      path.join(folder, "certs"),
-    );
-    const fromTheDatabase: Record<string, WrittenFile> =
-      await databaseSidecarFiles("custom-domains");
-
-    expect(fromTheApp).toEqual(fromTheDatabase);
-
-    // What the rows above make of it, spelled out.
-    expect(Object.keys(fromTheApp).sort()).toEqual(
-      [
-        "dash.acme.com",
-        "form.acme.com",
-        "le.acme.com",
-        "le2.acme.com",
-        "mixed.acme.com",
-        PRIMARY_HOSTNAME,
-        "shared.acme.com",
-        "status.acme.com",
-      ]
-        .flatMap((domain: string) => {
-          return [
-            `StatusPageCerts/${domain}.crt`,
-            `StatusPageCerts/${domain}.key`,
-          ];
-        })
-        .sort(),
-    );
-    expect(fromTheApp["StatusPageCerts/shared.acme.com.crt"]!.content).toBe(
+    ]);
+    expect(linesOf(text)[0]!["certificate"]).toBe(
       uploaded("shared.acme.com", "a dashboard").customCertificate,
     );
-    expect(fromTheApp["StatusPageCerts/status.acme.com.key"]!.content).toBe(
-      uploaded("status.acme.com", "a status page").customCertificateKey,
-    );
-    expect(fromTheApp["StatusPageCerts/le.acme.com.key"]!.mode).toBe(0o600);
-    expect(fromTheApp["StatusPageCerts/le.acme.com.crt"]!.mode).toBe(0o644);
-    expect(errors).toEqual([]);
   });
 
-  test("the primary host's certificate: the files the database sidecar writes, with the same modes", async () => {
-    const state: AnyModule = ingressState();
+  test("the primary host's certificate: the answer the sidecar's tests copy, to the byte", async () => {
+    const answered: Response = await ask("primary-host");
+    const text: string = await answered.text();
 
-    await CertificateFetch.copySet(state, CertificateFetch.PRIMARY_HOST);
-
-    const fromTheApp: Record<string, WrittenFile> = filesUnder(
-      path.join(folder, "certs"),
-    );
-
-    expect(fromTheApp).toEqual(await databaseSidecarFiles("primary-host"));
-    expect(Object.keys(fromTheApp).sort()).toEqual([
-      `ServerCerts/${PRIMARY_HOSTNAME}.crt`,
-      `ServerCerts/${PRIMARY_HOSTNAME}.key`,
-    ]);
-    expect(errors).toEqual([]);
+    expect(answered.status).toBe(200);
+    expect(text).toBe(fixtureOf("primary-host"));
+    expect(linesOf(text)[0]).toEqual({
+      domain: PRIMARY_HOSTNAME,
+      certificate: tables.acme[0]!.certificate,
+      key: tables.acme[0]!.certificateKey,
+    });
   });
 
-  test("the primary host's certificate not issued yet: neither writes anything, and the set is copied", async () => {
+  test("the primary host's certificate not issued yet: the last line alone, counting none", async () => {
     tables.acme = tables.acme.filter((row: AcmeRow) => {
       return row.domain !== PRIMARY_HOSTNAME;
     });
-    const state: AnyModule = ingressState();
 
-    expect(
-      await CertificateFetch.copySet(state, CertificateFetch.PRIMARY_HOST),
-    ).toEqual({ certificates: 0, filesWritten: 0, unchanged: false });
-    expect(filesUnder(path.join(folder, "certs"))).toEqual({});
-    expect(await databaseSidecarFiles("primary-host")).toEqual({});
+    const text: string = await (await ask("primary-host")).text();
+
+    expect(text).toBe(fixtureOf("primary-host-not-issued"));
+    expect(linesOf(text)).toEqual([
+      {
+        end: true,
+        etag: expect.stringMatching(/^[0-9a-f]{64}$/),
+        unchanged: false,
+        count: 0,
+      },
+    ]);
   });
 
-  test("asked again with the set's ETag: the last line alone; after a renewal, every line again and a new ETag, and only the renewed files written", async () => {
-    const state: AnyModule = ingressState();
-
-    const first: AnyModule = await CertificateFetch.copySet(
-      state,
-      CertificateFetch.CUSTOM_DOMAINS,
+  test("asked again with the set's ETag: the last line alone; after a renewal, every line again and a new ETag", async () => {
+    const first: Array<AnswerLine> = linesOf(
+      await (await ask("custom-domains")).text(),
     );
-    const etag: string = state.etags.get(CertificateFetch.CUSTOM_DOMAINS);
+    const etag: string = first[first.length - 1]!["etag"] as string;
 
-    // shared.acme.com once: the dashboard's, as the database sidecar's files end.
-    expect(first).toEqual({
-      certificates: 8,
-      filesWritten: 16,
-      unchanged: false,
-    });
     expect(etag).toMatch(/^[0-9a-f]{64}$/);
-
-    expect(
-      await CertificateFetch.copySet(state, CertificateFetch.CUSTOM_DOMAINS),
-    ).toEqual({ certificates: 0, filesWritten: 0, unchanged: true });
-    expect(state.etags.get(CertificateFetch.CUSTOM_DOMAINS)).toBe(etag);
+    expect(linesOf(await (await ask("custom-domains", etag)).text())).toEqual([
+      { end: true, etag: etag, unchanged: true, count: 0 },
+    ]);
 
     // le.acme.com renewed.
-    tables.acme[2]!.certificate = `-----BEGIN CERTIFICATE-----\nle.acme.com renewed\n-----END CERTIFICATE-----\n`;
+    tables.acme[2]!.certificate = "certificate of le.acme.com, renewed\n";
 
+    const renewed: Array<AnswerLine> = linesOf(
+      await (await ask("custom-domains", etag)).text(),
+    );
+
+    expect(renewed).toHaveLength(first.length);
+    expect(renewed[renewed.length - 1]!["etag"]).not.toBe(etag);
     expect(
-      await CertificateFetch.copySet(state, CertificateFetch.CUSTOM_DOMAINS),
-    ).toEqual({ certificates: 8, filesWritten: 1, unchanged: false });
-    expect(state.etags.get(CertificateFetch.CUSTOM_DOMAINS)).not.toBe(etag);
-    expect(
-      fs.readFileSync(
-        path.join(folder, "certs", "StatusPageCerts", "le.acme.com.crt"),
-        "utf8",
-      ),
+      renewed.find((line: AnswerLine): boolean => {
+        return line["domain"] === "le.acme.com";
+      })!["certificate"],
     ).toBe(tables.acme[2]!.certificate);
   });
 
@@ -602,15 +492,15 @@ describe("the ingress's certificates, from the app", () => {
         return letsEncrypt(`site-${index}.acme.com`, index);
       },
     );
-    const state: AnyModule = ingressState();
 
-    const copied: AnyModule = await CertificateFetch.copySet(
-      state,
-      CertificateFetch.CUSTOM_DOMAINS,
+    const lines: Array<AnswerLine> = linesOf(
+      await (await ask("custom-domains")).text(),
     );
 
     // The four uploaded names, and every Let's Encrypt one.
-    expect(copied.certificates).toBe(4 + ACME_CERTIFICATES_PER_BATCH * 2 + 3);
+    expect(lines[lines.length - 1]!["count"]).toBe(
+      4 + ACME_CERTIFICATES_PER_BATCH * 2 + 3,
+    );
     expect(ACME_CERTIFICATES_PER_BATCH).toBe(500);
     expect(
       reads.acmeBatches.every((limit: number) => {
@@ -620,21 +510,27 @@ describe("the ingress's certificates, from the app", () => {
     expect(reads.acmeBatches.length).toBeGreaterThanOrEqual(3);
   });
 
-  test("a read that fails before the first line is an error answer; one that fails after it ends the answer before its last line; neither counts", async () => {
-    const state: AnyModule = ingressState();
-
+  test("a read that fails before the first line is an error answer; one that fails after it ends the answer before its last line", async () => {
     tables.failingKind = "statusPages";
-    await expect(
-      CertificateFetch.copySet(state, CertificateFetch.CUSTOM_DOMAINS),
-    ).rejects.toThrow(/the app answered HTTP 500/);
+    expect((await ask("custom-domains")).status).toBe(500);
 
     tables.failingKind = undefined;
     tables.failingAcmeBatch = 1;
-    reads.acmeBatches.length = 0;
-    await expect(
-      CertificateFetch.copySet(state, CertificateFetch.CUSTOM_DOMAINS),
-    ).rejects.toThrow();
-    expect(state.etags.get(CertificateFetch.CUSTOM_DOMAINS)).toBeUndefined();
+
+    let text: string = "";
+
+    try {
+      text = await (await ask("custom-domains")).text();
+    } catch {
+      // The route ended the connection mid-answer, before its head or after.
+    }
+
+    expect(reads.acmeBatches).toEqual([ACME_CERTIFICATES_PER_BATCH]);
+    expect(
+      linesOf(text).some((line: AnswerLine): boolean => {
+        return line["end"] === true;
+      }),
+    ).toBe(false);
   });
 
   test("the route reads nothing for a caller without the installation's key, and answers it as for any route that takes the key", async () => {

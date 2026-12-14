@@ -18,7 +18,10 @@ use chrono::{DateTime, Datelike, Days, NaiveDate, NaiveTime, Utc};
 use http::header::InvalidHeaderValue;
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use ou_cache::{CacheBackend, DistributedLock, LocalCacheBackend};
-use ou_http_kit::{sign_oneuptime_webhook, verify_sha256_signature, PinnedDnsResolver, SsrfPolicy};
+use ou_http_kit::{
+    sign_oneuptime_webhook, trusting_process_roots, verify_sha256_signature, PinnedDnsResolver,
+    SsrfPolicy,
+};
 use ou_markdown::{
     fit_push_texts, fit_telegram_message, fit_text_to_length, fit_whatsapp_template_variables,
     utf16_len, MAX_DISCORD_MESSAGE_LENGTH, MAX_PUSH_TEXT_BYTES, TRUNCATED_TEXT_NOTE,
@@ -114,7 +117,7 @@ fn invalid_header_value(error: InvalidHeaderValue) -> MessagingError {
 
 /// An HTTP client that never follows redirects, whose requests give up after `timeout`.
 pub(crate) fn non_redirecting_client(timeout: Duration) -> Client {
-    Client::builder()
+    trusting_process_roots(Client::builder())
         .redirect(redirect::Policy::none())
         .timeout(timeout)
         .build()
@@ -2038,7 +2041,7 @@ pub async fn send_signed_webhook(
         );
     }
 
-    let mut builder = Client::builder()
+    let mut builder = trusting_process_roots(Client::builder())
         .redirect(redirect::Policy::none())
         .timeout(WEBHOOK_REQUEST_TIMEOUT);
     // A host name is dialed only at the addresses its check approved.

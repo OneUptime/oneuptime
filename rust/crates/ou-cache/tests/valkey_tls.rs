@@ -12,12 +12,14 @@
 use fred::prelude::{Config, Expiration, KeysInterface};
 use ou_cache::{CacheBackend, CacheError, CacheMode, ValkeyCacheBackend};
 use ou_config::EnvSource;
+use ou_http_kit::testing::run_again;
 use rcgen::{
     BasicConstraints, Certificate, CertificateParams, CertifiedIssuer, DnType,
     ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose,
 };
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::server::WebPkiClientVerifier;
+use std::ffi::OsString;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
@@ -27,6 +29,11 @@ use uuid::Uuid;
 
 type TestError = Box<dyn std::error::Error>;
 type TestResult = Result<(), TestError>;
+
+/// Why a child process's run of a test failed, as this file's tests fail.
+fn child_failed(error: ou_http_kit::testing::TestError) -> TestError {
+    error
+}
 
 /// The Valkey to test against, or `None` (after saying so) when there is none to use.
 fn valkey_url(test: &str) -> Result<Option<String>, TestError> {
@@ -250,6 +257,70 @@ async fn the_tls_setting_alone_checks_the_server_against_the_web_pki_roots() -> 
     // A real handshake took place, and no web PKI root vouches for a test CA.
     let error = refusal(connected)?;
     assert!(error.contains("UnknownIssuer"), "{error}");
+    Ok(())
+}
+
+/// Set in the child: the port of the TLS server the test's CA signed for, and
+/// whether its certificate must be trusted.
+const CHILD_PORT: &str = "OU_CACHE_PROCESS_ROOTS_CHILD_PORT";
+const CHILD_TRUSTED: &str = "OU_CACHE_PROCESS_ROOTS_CHILD_TRUSTED";
+
+/// Without `VALKEY_TLS_CA`, a TLS connection trusts what Node's `tls.connect` does:
+/// the web PKI's roots and the certificates of the file `NODE_EXTRA_CA_CERTS` names,
+/// which a process reads once, so each case is a child process of its own.
+#[tokio::test]
+async fn the_tls_setting_alone_trusts_the_certificates_node_extra_ca_certs_names() -> TestResult {
+    let test = "the_tls_setting_alone_trusts_the_certificates_node_extra_ca_certs_names";
+    if let Some(port) = std::env::var_os(CHILD_PORT) {
+        let port: u16 = port.into_string().map_err(|_| "not text")?.parse()?;
+        let url = valkey_url(test)?.ok_or("the parent had a Valkey")?;
+        let (_, mut valkey_settings) = upstream(&url)?;
+        valkey_settings.extend(settings(
+            "127.0.0.1",
+            port,
+            &[("VALKEY_TLS_ENABLED", "true".to_string())],
+        ));
+        let connected = connect(valkey_settings).await?;
+        if std::env::var_os(CHILD_TRUSTED).is_none() {
+            let error = refusal(connected)?;
+            assert!(error.contains("UnknownIssuer"), "{error}");
+            return Ok(());
+        }
+        return assert_round_trip(&connected?, test).await;
+    }
+    let Some(url) = valkey_url(test)? else {
+        return Ok(());
+    };
+    let (valkey, _) = upstream(&url)?;
+    let ca = TestCa::new("ou-cache internal CA")?;
+    let server = Issued::server(&ca, &["127.0.0.1"])?;
+    let port = start_tls_server("127.0.0.1:0", server_config(&server, None)?, Some(valkey)).await?;
+    let port = OsString::from(port.to_string());
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("ca.pem");
+    std::fs::write(&file, ca.pem())?;
+    run_again(
+        test,
+        &[
+            (CHILD_PORT, port.clone()),
+            (CHILD_TRUSTED, OsString::from("1")),
+            ("NODE_EXTRA_CA_CERTS", file.into()),
+        ],
+        &[],
+    )
+    .await
+    .map_err(child_failed)?;
+    // A file that cannot be read leaves the web PKI's roots alone.
+    run_again(
+        test,
+        &[
+            (CHILD_PORT, port),
+            ("NODE_EXTRA_CA_CERTS", dir.path().join("gone.pem").into()),
+        ],
+        &[],
+    )
+    .await
+    .map_err(child_failed)?;
     Ok(())
 }
 

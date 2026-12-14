@@ -1,14 +1,17 @@
 //! `oneuptime-ingress` as run.sh runs it, in this process: each mode, its
 //! status checks, its stop, and its exit status.
 
+use std::ffi::OsString;
 use std::time::Duration;
 
 use ou_config::datastores::{PostgresSettings, PostgresTls};
+use ou_http_kit::testing::{run_again, TestCa};
 use ou_ingress::cli::{postgres_options, run_until};
 use ou_ingress::Env;
 use ou_testkit::or_skip;
 use serde_json::json;
 use sqlx::postgres::PgSslMode;
+use sqlx::ConnectOptions;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
@@ -230,6 +233,51 @@ fn settings(tls: Option<PostgresTls>) -> PostgresSettings {
         tls,
         connect_timeout_ms: 5000,
     }
+}
+
+/// Set in the child: the certificates the root certificate must hold without
+/// DATABASE_SSL_CA, as PEM, or none.
+const CHILD_EXTRA: &str = "OU_INGRESS_POSTGRES_ROOTS_CHILD_EXTRA";
+
+/// Without DATABASE_SSL_CA, PostgreSQL's TLS trusts the certificates of the
+/// file NODE_EXTRA_CA_CERTS names beside the public CAs, as Node's does; with
+/// it, that CA. A process reads the file once, so each case is a child's.
+#[tokio::test]
+async fn postgresql_tls_without_a_ca_trusts_the_certificates_node_extra_ca_certs_names(
+) -> TestResult {
+    let root = |ca_pem: Option<String>| {
+        let tls = PostgresTls {
+            ca_pem,
+            cert_pem: None,
+            key_pem: None,
+            verify: true,
+        };
+        postgres_options(&settings(Some(tls)))
+            .to_url_lossy()
+            .query_pairs()
+            .find(|(name, _)| name == "sslrootcert")
+            .map(|(_, pem)| pem.split_whitespace().collect::<String>())
+    };
+    if let Some(extra) = std::env::var_os(CHILD_EXTRA) {
+        let extra = extra.into_string().map_err(|_| "not text")?;
+        let expected =
+            Some(extra.split_whitespace().collect()).filter(|pem: &String| !pem.is_empty());
+        assert_eq!(root(None), expected);
+        assert_eq!(root(Some("OWN".into())), Some("OWN".to_string()));
+        return Ok(());
+    }
+    let test = "cli::postgresql_tls_without_a_ca_trusts_the_certificates_node_extra_ca_certs_names";
+    let ca = TestCa::new("Internal PostgreSQL Root")?;
+    let file = ca.pem_file()?;
+    let extra = ("NODE_EXTRA_CA_CERTS", OsString::from(file.path()));
+    run_again(test, &[(CHILD_EXTRA, OsString::from(ca.pem())), extra], &[]).await?;
+    run_again(
+        test,
+        &[(CHILD_EXTRA, OsString::new())],
+        &["NODE_EXTRA_CA_CERTS"],
+    )
+    .await?;
+    Ok(())
 }
 
 #[test]

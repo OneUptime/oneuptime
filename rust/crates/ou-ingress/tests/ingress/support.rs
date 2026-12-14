@@ -1,7 +1,7 @@
 //! What the ingress's tests share: a stand-in for the app's route, an
 //! ingress in a folder of its own with small scripts in place of nginx and of
 //! the script that renders its configuration (as `CertificateFetch.test.js`
-//! has them), a clock the tests move, certificate rows the tests choose, and
+//! had them), a clock the tests move, certificate rows the tests choose, and
 //! certificates made as the tests run.
 
 use std::collections::BTreeMap;
@@ -395,7 +395,7 @@ pub fn response(status: u16, headers: &[(&str, &str)], body: &str) -> Vec<Part> 
 }
 
 /// A certificate the app sends for `domain`, as `CertificateFetch.test.js`
-/// writes it.
+/// wrote it.
 pub fn certificate_of(domain: &str, version: u32) -> String {
     format!(
         "{}\n{domain} {version}\n{}\n",

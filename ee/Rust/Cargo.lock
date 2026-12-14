@@ -1781,6 +1781,7 @@ dependencies = [
  "ou-db-ch",
  "ou-db-pg",
  "ou-home",
+ "ou-http-kit",
  "ou-jobs",
  "ou-ops",
  "ou-probe",
@@ -1917,6 +1918,7 @@ dependencies = [
  "ou-domain-incidents",
  "ou-domain-platform",
  "ou-frontend-host",
+ "ou-http-kit",
  "ou-ingest",
  "ou-model-hooks",
  "ou-monitor",
@@ -2045,13 +2047,15 @@ dependencies = [
  "fred",
  "moka",
  "ou-config",
+ "ou-http-kit",
  "parking_lot",
  "percent-encoding",
+ "rand 0.8.8",
  "rustls",
  "thiserror",
  "tokio",
+ "tracing",
  "uuid",
- "webpki-roots 0.26.11",
 ]
 
 [[package]]
@@ -2112,6 +2116,7 @@ dependencies = [
  "crc32fast",
  "flate2",
  "hex",
+ "ou-http-kit",
  "ou-schema-ir",
  "ou-wire",
  "parking_lot",
@@ -2395,6 +2400,7 @@ dependencies = [
  "subtle",
  "thiserror",
  "tokio",
+ "tracing",
  "url",
  "webpki-roots 0.26.11",
 ]
@@ -2580,6 +2586,7 @@ dependencies = [
  "rand 0.8.8",
  "regex-automata",
  "reqwest",
+ "rustix",
  "rustls",
  "rustls-pki-types",
  "serde",
@@ -2593,7 +2600,6 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
- "webpki-roots 0.26.11",
 ]
 
 [[package]]
@@ -2717,6 +2723,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "flate2",
+ "fred",
  "hex",
  "http",
  "http-body-util",

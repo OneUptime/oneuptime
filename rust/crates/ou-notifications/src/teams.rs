@@ -8,6 +8,7 @@
 use aws_lc_rs::signature::{RsaPublicKeyComponents, RSA_PKCS1_2048_8192_SHA256};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
+use ou_http_kit::trusting_process_roots;
 use ou_markdown::{
     is_teams_inline_image_supported, ChatInlineImages, ChatMarkdownPiece,
     MicrosoftTeamsMessageSize, MICROSOFT_TEAMS_CARD_SIZE_BUDGETS_IN_BYTES,
@@ -423,7 +424,7 @@ impl BotFrameworkTokenVerifier {
         expected_app_id: impl Into<String>,
         openid_metadata_url: Option<String>,
     ) -> Self {
-        let client = Client::builder()
+        let client = trusting_process_roots(Client::builder())
             .redirect(redirect::Policy::none())
             .timeout(Duration::from_secs(10))
             .build()
@@ -909,7 +910,7 @@ pub struct MicrosoftTeamsClient {
 impl MicrosoftTeamsClient {
     /// Creates a client for `cloud`. Pass `enforce_microsoft_hosts = true` in production.
     pub fn new(cloud: MicrosoftTeamsCloud, enforce_microsoft_hosts: bool) -> Self {
-        let client = Client::builder()
+        let client = trusting_process_roots(Client::builder())
             .redirect(redirect::Policy::none())
             .timeout(Duration::from_secs(20))
             .build()

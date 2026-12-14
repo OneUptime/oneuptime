@@ -1,5 +1,5 @@
 //! The ingress's TLS certificates, from the app (#12140), as
-//! `CertificateFetch.test.js` checks them: against a stand-in for the app's
+//! `CertificateFetch.test.js` checked them: against a stand-in for the app's
 //! route, in a folder of their own, with small scripts in place of nginx and
 //! of the script that renders its configuration.
 

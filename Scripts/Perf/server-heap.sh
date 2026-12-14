@@ -1,8 +1,8 @@
 #!/bin/bash
-# The live heap of one OneUptime server other than the App - the Probe, the
-# Runner, the ingress sidecar (packages/Nginx) - a while after it starts, run
-# natively from its TypeScript: from /usr/src/app and /usr/src/Common (a
-# private mount namespace maps them onto this checkout), ts-node
+# The live heap of one OneUptime server other than the App - the Probe or
+# the Runner - a while after it starts, run natively from its TypeScript:
+# from /usr/src/app and /usr/src/Common (a private mount namespace maps
+# them onto this checkout), ts-node
 # transpile-only, the node flags of the package's start script and the
 # image's heap limit. That is how the images ran before they ran the
 # JavaScript their build compiles (Common/Server/Utils/TsNode/Precompile.js);
@@ -10,12 +10,12 @@
 # or the image's container with heap-snapshot.js over its inspector).
 # NODE_ENV=development is ts-node's own compile (every
 # module's source map inline in its code); production is Common's
-# transpiler (packages/Common/Server/Utils/TsNode/Transpiler.js). /etc/nginx
-# and /var/log/nginx are empty in the namespace, so the sidecar's
-# certificate jobs write nothing on this machine.
+# transpiler (packages/Common/Server/Utils/TsNode/Transpiler.js). The
+# ingress's certificate sidecar was measured here too until it was written
+# in Rust (rust/bins/oneuptime-ingress).
 #
 #   server-heap.sh <package> <development|production> [seconds] [env file]
-#     server-heap.sh Nginx production 45 /tmp/oneuptime-perf/app.env
+#     server-heap.sh Probe production 45 /tmp/oneuptime-perf/probe.env
 #     server-heap.sh Probe development 45 /tmp/oneuptime-perf/probe.env
 #   prints heap-snapshot.js's JSON (rss, heapUsed, ... modules) for the
 #   server <seconds> (45) after it starts, then stops it.
@@ -71,9 +71,6 @@ unshare -m --propagation private bash -c '
   mkdir -p /usr/src/app /usr/src/Common
   mount --bind "$0/packages/$1" /usr/src/app
   mount --bind "$0/packages/Common" /usr/src/Common
-  mkdir -p /etc/nginx /var/log/nginx
-  mount -t tmpfs tmpfs /etc/nginx
-  mount -t tmpfs tmpfs /var/log/nginx
   cd /usr/src/app
   if [ -n "$5" ]; then
     set -a

@@ -1,4 +1,4 @@
-//! The certificate files, written as the Node sidecar writes them
+//! The certificate files, written as the Node.js sidecar wrote them
 //! (`CertificateFetch.js`'s `writeAtomically` and `writeFileIfChanged`,
 //! Common's `LocalFile.writeAtomically` and `ensurePermissions`): whole or
 //! not at all, a temporary file beside the file renamed over it, a

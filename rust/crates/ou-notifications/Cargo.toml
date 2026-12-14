@@ -30,6 +30,8 @@ percent-encoding.workspace = true
 rand.workspace = true
 regex-automata.workspace = true
 reqwest.workspace = true
+# Node's words for a TWILIO_CA_BUNDLE file that cannot be read.
+rustix.workspace = true
 rustls.workspace = true
 rustls-pki-types.workspace = true
 serde.workspace = true
@@ -43,7 +45,6 @@ tokio-rustls.workspace = true
 tracing.workspace = true
 url.workspace = true
 uuid.workspace = true
-webpki-roots.workspace = true
 
 [dev-dependencies]
 hmac.workspace = true
@@ -51,7 +52,11 @@ http-body-util.workspace = true
 log.workspace = true
 # The PostgreSQL tests use the fixtures, which only the feature builds.
 ou-db-pg = { workspace = true, features = ["testing"] }
+# A CA made at run time, and tests run again in a child process.
+ou-http-kit = { workspace = true, features = ["testing"] }
 ou-schema-ir.workspace = true
 rcgen.workspace = true
 sqlx.workspace = true
+tempfile.workspace = true
 tower.workspace = true
+webpki-roots.workspace = true

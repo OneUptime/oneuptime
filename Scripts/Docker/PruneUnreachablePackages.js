@@ -5,19 +5,18 @@
  * never reaches and, with --source, from a folder of the program's own code
  * every compiled module it never loads.
  *
- * Used by the images whose programs import part of Common: the ingress's
- * certificate sidecar (packages/Nginx), the Runner (packages/Runner), the
- * probe (packages/Probe), the marketing site (packages/Home) and the App
- * (packages/App, both editions).
+ * Used by the images whose programs import part of Common: the Runner
+ * (packages/Runner), the probe (packages/Probe), the marketing site
+ * (packages/Home) and the App (packages/App, both editions).
  *
- * The ingress image (packages/Nginx/Dockerfile.tpl) runs one small Node.js
- * program beside nginx, the certificate sidecar (packages/Nginx/Index.ts). It
- * imports a part of Common, but Common's package.json lists every package
- * any part of OneUptime needs - the Dashboard's charts and diagrams, React,
- * Playwright, Twilio - so a plain install put 810 MB of packages in the image
- * (1.5 GB, which `docker images` lists as 2 GB), of which the sidecar loads
- * about 105 MB. Pruned, the image is 0.7 GB, and its download went from
- * 437 MB to 175 MB.
+ * The ingress image was the first: it ran one small Node.js program beside
+ * nginx, the certificate sidecar, which imported a part of Common. Common's
+ * package.json lists every package any part of OneUptime needs - the
+ * Dashboard's charts and diagrams, React, Playwright, Twilio - so a plain
+ * install put 810 MB of packages in the image (1.5 GB, which `docker images`
+ * lists as 2 GB), of which the sidecar loaded about 105 MB. Pruned, the image
+ * was 0.7 GB, and its download went from 437 MB to 175 MB. The sidecar is
+ * Rust now (rust/bins/oneuptime-ingress), and the image ships no Node.js.
  *
  * In the image's build stage, after `npm ci` and the type-check, this script:
  *

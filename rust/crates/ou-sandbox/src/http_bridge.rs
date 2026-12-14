@@ -176,12 +176,12 @@ impl PinnedHttpBridge {
             policy,
             dns,
             private_network_hint: String::new(),
-            trust_roots: TrustRoots::web_pki(),
+            trust_roots: TrustRoots::of_process(),
         }
     }
 
-    /// The certificates an HTTPS server's must chain to (the web PKI's
-    /// roots, unless given others).
+    /// The certificates an HTTPS server's must chain to (this process's, see
+    /// [`TrustRoots::of_process`], unless given others).
     pub fn with_trust_roots(mut self, roots: TrustRoots) -> Self {
         self.trust_roots = roots;
         self

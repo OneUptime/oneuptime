@@ -62,6 +62,9 @@ const FIND_TABLE: &str = "SELECT to_regclass('\"MigrationRun\"') IS NOT NULL";
 pub enum RunPhase {
     /// Refusing an upgrade that skips a major version.
     MajorVersionCheck,
+    /// Waiting for the backup an upgrade takes before its migrations
+    /// (`pre_upgrade_backup`, #12908).
+    PreUpgradeBackup,
     /// The PostgreSQL schema.
     PostgresSchema,
     /// The ClickHouse tables and views.
@@ -77,6 +80,7 @@ impl RunPhase {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::MajorVersionCheck => "MajorVersionCheck",
+            Self::PreUpgradeBackup => "PreUpgradeBackup",
             Self::PostgresSchema => "PostgresSchema",
             Self::ClickhouseSchema => "ClickhouseSchema",
             Self::DataMigration => "DataMigration",
@@ -557,6 +561,7 @@ mod tests {
     #[test]
     fn phases_and_statuses_are_written_as_the_node_release_writes_them() {
         assert_eq!(RunPhase::MajorVersionCheck.as_str(), "MajorVersionCheck");
+        assert_eq!(RunPhase::PreUpgradeBackup.as_str(), "PreUpgradeBackup");
         assert_eq!(RunPhase::PostgresSchema.as_str(), "PostgresSchema");
         assert_eq!(RunPhase::ClickhouseSchema.as_str(), "ClickhouseSchema");
         assert_eq!(RunPhase::DataMigration.as_str(), "DataMigration");

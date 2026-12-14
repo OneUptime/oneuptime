@@ -4,17 +4,19 @@ import path from "path";
 import ts from "typescript";
 
 /*
- * Which check each service hands StatusAPI for its probes, pinned from the
- * source: importing App/Index.ts or Nginx/Index.ts would boot the service.
- * Comments are not part of the syntax tree, so a comment can neither satisfy
- * nor break an assertion.
+ * Which check the App hands StatusAPI for its probes, pinned from the
+ * source: importing App/Index.ts would boot the service. Comments are not
+ * part of the syntax tree, so a comment can neither satisfy nor break an
+ * assertion.
  *
  * The rule is on StatusAPIOptions: liveCheck must not depend on Postgres,
  * Valkey or ClickHouse, and readyCheck checks the ones a service needs to
- * serve its traffic - none for nginx, below. Both services used to
- * pass one datastore check as both, which went unnoticed only because the
- * check could not fail. The negative controls at the bottom feed the
- * checkers that old wiring.
+ * serve its traffic. The App and the ingress's Node.js sidecar used to pass
+ * one datastore check as both, which went unnoticed only because the check
+ * could not fail. The negative controls at the bottom feed the checkers that
+ * old wiring. The ingress's sidecar is Rust now (rust/bins/oneuptime-ingress):
+ * its readiness waits for the certificates' first copy alone, and
+ * ou-ingress's tests hold it to that.
  */
 
 const REPO_ROOT: string = path.resolve(__dirname, "../../../../..");
@@ -24,7 +26,6 @@ const SERVICES: Array<{ name: string; file: string }> = [
     name: "App (the app, worker and telemetry-writer pods)",
     file: "packages/App/Index.ts",
   },
-  { name: "Nginx (the ingress)", file: "packages/Nginx/Index.ts" },
 ];
 
 // Any identifier through which a probe check could reach a datastore.
@@ -185,40 +186,6 @@ describe("App's readiness", () => {
     expect(
       datastoresCheckedBy(probeCheck(source, "readyCheck")).sort(),
     ).toEqual(["checkPostgresStatus", "checkRedisStatus"]);
-  });
-});
-
-/*
- * Nginx's readiness must NOT depend on Postgres, Valkey or ClickHouse
- * (issue #12032): the ingress proxies traffic and serves TLS certificates
- * already written to disk while background certificate jobs retry Postgres
- * on their own. Checking Postgres on /status/ready ejected the entire ingress
- * tier from the LoadBalancer on any brief Postgres hiccup, and for good when
- * the database's password was rotated under a running pod.
- *
- * What it does wait for is the certificates' first copy to disk: a new pod
- * starts without them, and fails every custom domain's TLS handshake until
- * the certificate jobs have run once (CertificateSync).
- */
-describe("Nginx's readiness", () => {
-  const source: ts.SourceFile = parse(
-    fs.readFileSync(path.join(REPO_ROOT, "packages/Nginx/Index.ts"), "utf8"),
-  );
-
-  test("is decoupled from Postgres, Valkey and ClickHouse", () => {
-    expect(datastoresCheckedBy(probeCheck(source, "readyCheck"))).toEqual([]);
-    expect(datastoresReachedBy(probeCheck(source, "readyCheck"))).toEqual([]);
-  });
-
-  test("waits for the certificates' first copy to disk", () => {
-    const calls: Array<string> = findAll(
-      probeCheck(source, "readyCheck"),
-      ts.isCallExpression,
-    ).map((call: ts.CallExpression) => {
-      return call.expression.getText(source);
-    });
-
-    expect(calls).toContain("CertificateSync.assertFirstCopyDone");
   });
 });
 

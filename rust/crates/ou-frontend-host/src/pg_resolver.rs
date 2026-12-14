@@ -26,15 +26,16 @@ use ou_auth::account_links::js_trim;
 use ou_base_api::session_token::decode_session_token;
 use ou_base_api::{AuthResolver, PgAuthResolver};
 use ou_db_pg::{DbError, PlanType};
+use ou_http_kit::request_host::normalize_request_host;
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
 
 use crate::public_pages::{
     custom_domain_name, is_primary_status_page_host, is_search_engine_indexing_allowed, is_uuid,
-    is_valid_domain, normalize_request_host, public_page_theme_setting,
-    status_page_custom_code_classes, status_page_favicon_url, status_page_language_head,
-    status_page_style_setting, StatusPageBootstrap, DEFAULT_PUBLIC_DASHBOARD_DESCRIPTION,
-    DEFAULT_PUBLIC_DASHBOARD_TITLE, DEFAULT_STATUS_PAGE_DESCRIPTION, DEFAULT_STATUS_PAGE_TITLE,
+    is_valid_domain, public_page_theme_setting, status_page_custom_code_classes,
+    status_page_favicon_url, status_page_language_head, status_page_style_setting,
+    StatusPageBootstrap, DEFAULT_PUBLIC_DASHBOARD_DESCRIPTION, DEFAULT_PUBLIC_DASHBOARD_TITLE,
+    DEFAULT_STATUS_PAGE_DESCRIPTION, DEFAULT_STATUS_PAGE_TITLE,
 };
 use crate::spa::{
     request_access_token, CustomDomainKind, FrontendDomainResolver, PublicDashboardDocumentMeta,

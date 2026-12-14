@@ -33,18 +33,16 @@ const HEAP_AT_LEAST_MB: number = 8192;
 const SETS_THE_HEAP: RegExp =
   /^export NODE_OPTIONS="--max-old-space-size=(\d+)\$\{NODE_OPTIONS:\+ \$NODE_OPTIONS\}" && tsc\b/;
 
+// Nginx compiles nothing: its image's certificate sidecar is Rust (oneuptime-ingress).
 const SERVER_IMAGE_PACKAGES: Array<string> = [
   "Probe",
   "Runner",
   "Home",
-  "Nginx",
   "TestServer",
 ];
 
 const RUST_SERVER_IMAGE_BINARIES: Record<string, string> = {
   Home: "oneuptime-home",
-  // The ingress's certificate sidecar (packages/Nginx/run.sh starts it).
-  Nginx: "oneuptime-ingress",
 };
 
 function compileScriptOf(packageName: string): string {

@@ -53,7 +53,6 @@ const SERVER_TSCONFIGS: ReadonlyArray<string> = [
   "packages/App/tsconfig.json",
   "packages/Probe/tsconfig.json",
   "packages/Runner/tsconfig.json",
-  "packages/Nginx/tsconfig.json",
   "packages/TestServer/tsconfig.json",
   "packages/Home/tsconfig.json",
   "packages/E2E/tsconfig.json",

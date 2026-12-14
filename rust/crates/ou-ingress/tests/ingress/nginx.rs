@@ -1,5 +1,5 @@
 //! nginx, configured for the primary host's certificate and reloaded, as
-//! `CertificateFetch.js`'s `configurePrimaryHost` has it, and the commands it
+//! `CertificateFetch.js`'s `configurePrimaryHost` had it, and the commands it
 //! runs: with this process's own standard output and error, and stopped when
 //! they run longer than a minute.
 

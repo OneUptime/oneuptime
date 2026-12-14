@@ -1,5 +1,5 @@
 //! THE INGRESS'S TLS CERTIFICATES, FROM THE DATABASE (#12140), as
-//! `packages/Nginx/Index.ts` and its jobs copy them: run.sh starts this when
+//! the Node.js sidecar's `Index.ts` and its jobs copied them: run.sh starts this when
 //! the copy from the app ([`crate::from_app`]) cannot ask the app, and it runs
 //! for as long as the container does.
 //!
@@ -281,7 +281,7 @@ fn transient_by_message(message: &str) -> Option<bool> {
 /// What a copy did: copied whole, or not read whole and to be tried again.
 type Copy = Result<bool, String>;
 
-/// What `CertificateSync` keeps between copies.
+/// What `CertificateSync` kept between copies.
 #[derive(Debug)]
 struct Sync {
     copies: FirstCopies,
@@ -362,7 +362,7 @@ impl FromDatabase {
     }
 
     /// Connects with `connect` until it can, waiting between tries as
-    /// `PostgresConnection.connectUntilConnected` does: whether it did, or
+    /// `PostgresConnection.connectUntilConnected` did: whether it did, or
     /// stopped waiting because `stopping` said so.
     pub async fn connect_until_connected<F, Fut>(
         &self,
@@ -432,7 +432,7 @@ impl FromDatabase {
     }
 
     /// nginx serves the primary host's certificate, as
-    /// `NginxConfigurator.ensurePrimarySslConfigured` has it, in its words.
+    /// `NginxConfigurator.ensurePrimarySslConfigured` had it, in its words.
     pub async fn ensure_primary_ssl_configured(
         &self,
         hostname: &str,
@@ -1002,7 +1002,7 @@ impl FromDatabase {
     }
 
     /// Runs the three jobs for as long as it is awaited, started as
-    /// `Index.ts` starts them. None of them ends.
+    /// `Index.ts` started them. None of them ends.
     pub fn keep_copying_all(&self) -> impl Future<Output = ((), (), ())> + Send + '_ {
         futures::future::join3(
             self.keep_copying(Job::LetsEncrypt),

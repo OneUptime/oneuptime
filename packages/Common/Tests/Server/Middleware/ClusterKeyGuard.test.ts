@@ -51,9 +51,11 @@ import vm from "vm";
  *     ClusterKeyAuthorization's one check, never by wrapping or storing it;
  *   - what let the shared Runner register with the cluster key, or with a
  *     key of its own, is gone, and no product code names it;
- *   - every route that takes it is called by OneUptime's own code or by one
- *     of the installation's own tools on the server, and every file that
- *     presents it presents it to such a route, in the header, in a request
+ *   - every route that takes it is called by OneUptime's own code (the TLS
+ *     certificates' route, #12140, by the ingress's Rust certificate sidecar
+ *     alone: RUST_CLUSTER_KEY_ROUTE_CALLERS) or by one of the installation's
+ *     own tools on the server, and every file that presents it presents it
+ *     to such a route, in the header, in a request
  *     that follows a redirect only on the server it was sent to
  *     (sameServerRedirectsOnly - an HTTP client hands a redirected request's
  *     headers to wherever the redirect points);
@@ -65,13 +67,12 @@ import vm from "vm";
  *   - outside the product's code, only the installation's own tools present
  *     it - `npm run doctor` (at the ingress, and inside the app's container),
  *     diagnose.sh, `helm test`, `npm run backup`'s report, a Kubernetes
- *     install's backup check-in, the scheduled doctor's report (`npm run
- *     doctor -- --report` and the chart's doctor CronJob, #12820) and the
- *     ingress's certificate fetch, with the ONEUPTIME_SECRET of the
- *     installation's own configuration, URI-encoded as the app presents and
- *     compares its own - to the doctor's POST, the support bundle's (their
- *     --bundle, #12797), the address check's (#12976), the backup run's,
- *     the host checks' and the ingress's certificates alone, at an address
+ *     install's backup check-in and the scheduled doctor's report (`npm run
+ *     doctor -- --report` and the chart's doctor CronJob, #12820), with the
+ *     ONEUPTIME_SECRET of the installation's own configuration, URI-encoded
+ *     as the app presents and compares its own - to the doctor's POST, the
+ *     support bundle's (their --bundle, #12797), the address check's
+ *     (#12976), the backup run's and the host checks' alone, at an address
  *     of the installation itself, never to HOST
  *     (CLUSTER_KEY_ROUTE_TOOL_CALLERS); nothing else there names the key's
  *     header but tests, documentation and a KEDA parameter nothing uses;
@@ -99,9 +100,69 @@ const RUST_CLUSTER_KEY_MODULE: string =
 // Every Rust product file allowed to present the cluster key through RUST_CLUSTER_KEY_MODULE.
 const RUST_CLUSTER_KEY_PRESENTERS: Array<string> = [
   "rust/crates/ou-home/src/reseller.rs",
-  // The ingress asks the app for its TLS certificates (CertificateFetch.js's port, #12140).
+  // The ingress asks the app for its TLS certificates (#12140): RUST_CLUSTER_KEY_ROUTE_CALLERS.
   "rust/crates/ou-ingress/src/from_app.rs",
 ];
+/*
+ * The routes that take the key which a Rust service alone asks, each by one
+ * of RUST_CLUSTER_KEY_PRESENTERS at the address it builds: the ingress's
+ * certificate sidecar (rust/bins/oneuptime-ingress) asks the app for the TLS
+ * certificates nginx serves (#12140), at the app's address where nginx
+ * proxies to it. The Node.js fetch it replaced was one of the installation's
+ * tools (CLUSTER_KEY_ROUTE_TOOL_CALLERS); the Rust checks below hold how it
+ * presents the key.
+ */
+interface RustClusterKeyRouteCaller {
+  route: { file: string; method: string; path: string };
+  // The Rust file that asks it, one of RUST_CLUSTER_KEY_PRESENTERS.
+  caller: string;
+  // The address it asks, as the file builds it.
+  calls: string;
+}
+const RUST_CLUSTER_KEY_ROUTE_CALLERS: Array<RustClusterKeyRouteCaller> = [
+  {
+    route: {
+      file: "packages/App/API/IngressCertificates.ts",
+      method: "POST",
+      path: '"/certificates"',
+    },
+    caller: "rust/crates/ou-ingress/src/from_app.rs",
+    calls: '"http://{host}:{port}/api/ingress/certificates"',
+  },
+];
+/*
+ * Every Rust product file outside the HTTP kit that names the header or its
+ * encoder (RUST_CLUSTER_KEY_NAMES), by what it does with the key. A checker
+ * reads it from a request sent to it, and sends none of its own.
+ */
+const RUST_CLUSTER_KEY_CHECKERS: Array<string> = [
+  // The Enterprise server's custom channel sends.
+  "ee/Rust/ou-ee/src/governance.rs",
+  "rust/crates/ou-ingest/src/monitor_ingest.rs",
+  "rust/crates/ou-ingest/src/secondary.rs",
+  "rust/crates/ou-security/src/auth_middleware.rs",
+  "rust/crates/ou-workflow/src/api.rs",
+];
+/*
+ * A sender presents it, on a client that follows no redirect, as Node's
+ * senders do: its own, or the install tools' (RUST_INSTALL_TOOLS_HTTP).
+ */
+const RUST_CLUSTER_KEY_SENDERS: Array<string> = [
+  // The frontend host asks the app for its certificate feed.
+  "rust/crates/ou-frontend-host/src/tls.rs",
+  // oneuptime backup-check-in reports a backup to the app (backup-check-in.js's port).
+  "rust/crates/ou-ops/src/backup_check_in.rs",
+  // oneuptime doctor and the support report ask the app (Doctor.js's port).
+  "rust/crates/ou-ops/src/doctor/mod.rs",
+  "rust/crates/ou-ops/src/report.rs",
+];
+// The install tools' requests, whose client follows no redirect.
+const RUST_INSTALL_TOOLS_HTTP: string = "rust/crates/ou-ops/src/http.rs";
+const RUST_CLUSTER_KEY_NAMES: RegExp =
+  /\b(?:CLUSTER_KEY_HEADER|encode_cluster_key_header_value)\b/;
+const RUST_NO_REDIRECT: string = "Policy::none()";
+const RUST_HTTP_CLIENT: RegExp = /\breqwest\b/;
+const RUST_INSTALL_TOOLS_USE: RegExp = /\buse crate::http::/;
 const RUNNER_REGISTRATION: string =
   "packages/Runner/Services/RegisterRunner.ts";
 const LOG_REDACTION: string = "packages/Common/Server/Utils/LogRedaction.ts";
@@ -722,9 +783,15 @@ describe("the routes that take the cluster key, and who calls them", () => {
         ).map((entry: ClusterKeyRouteCaller) => {
           return routeKey(entry.route);
         }),
-        // The installation's own tools: the doctor's POST, the backup run's and the ingress's certificates.
+        // The installation's own tools: the doctor's POST, the backup run's and the others of TOOL_ROUTE_KEYS.
         ...CLUSTER_KEY_ROUTE_TOOL_CALLERS.map(
           (entry: ClusterKeyRouteToolCaller): string => {
+            return routeKey(entry.route);
+          },
+        ),
+        // The routes a Rust service alone asks: the ingress's certificates.
+        ...RUST_CLUSTER_KEY_ROUTE_CALLERS.map(
+          (entry: RustClusterKeyRouteCaller): string => {
             return routeKey(entry.route);
           },
         ),
@@ -733,6 +800,27 @@ describe("the routes that take the cluster key, and who calls them", () => {
 
     expect(found.length).toBeGreaterThan(0);
     expect(called).toEqual(found);
+  });
+
+  test("a route a Rust service alone asks is asked by a Rust file that presents the key, at the route's path on the app", () => {
+    for (const entry of RUST_CLUSTER_KEY_ROUTE_CALLERS) {
+      const mounted: { mount: string } | undefined =
+        TOOL_ROUTE_MOUNTS[entry.route.file];
+
+      expect({
+        caller: entry.caller,
+        presents: RUST_CLUSTER_KEY_PRESENTERS.includes(entry.caller),
+        callsIt: textOf(entry.caller).includes(entry.calls),
+        atItsPath: entry.calls.endsWith(
+          `${mounted ? mounted.mount : "(a file App/Index.ts mounts no router of)"}${JSON.parse(entry.route.path) as string}"`,
+        ),
+      }).toEqual({
+        caller: entry.caller,
+        presents: true,
+        callsIt: true,
+        atItsPath: true,
+      });
+    }
   });
 
   test("every caller presents the key and calls the address listed for it", () => {
@@ -924,13 +1012,10 @@ describe("the routes that take the cluster key, and who calls them", () => {
  * of one POST, to the doctor's path - or the address check's, which
  * `npm run doctor` and diagnose.sh ask beside it (#12976), each from a
  * script of its own - or, for `npm run backup`'s report
- * (#7026), the backup run's, with a body that says how the run went, or,
- * for the ingress's certificate fetch (packages/Nginx/CertificateFetch.js,
- * #12140), the certificates', with a body that names the set it copies - at
- * an address of the installation itself (the server, or the app where the
- * ingress proxies every request to), in a request that follows no redirect
- * - never to HOST or any other address, never in a URL or a body - and to
- * no other route. It goes URI-encoded, as
+ * (#7026), the backup run's, with a body that says how the run went - at
+ * an address of the installation itself, in a request that follows no
+ * redirect - never to HOST or any other address, never in a URL or a body -
+ * and to no other route. It goes URI-encoded, as
  * ClusterKeyAuthorization.getClusterKey() presents the app's own key and
  * isAcceptedClusterKey compares what it is sent: the key as written is
  * refused whenever encoding changes it (+ / = @ & %, a space, a letter
@@ -987,15 +1072,11 @@ const SUPPORT_BUNDLE_ROUTE_KEY: string =
 const BACKUP_RUN_ROUTE_KEY: string =
   'POST packages/App/API/AdminHealth.ts "/backup-run"';
 
-// The ingress asking for the TLS certificates nginx serves (#12140): the third.
-const INGRESS_CERTIFICATES_ROUTE_KEY: string =
-  'POST packages/App/API/IngressCertificates.ts "/certificates"';
-
-// The scheduled doctor saying what it saw on the host or in the cluster (#12820): the fifth.
+// The scheduled doctor saying what it saw on the host or in the cluster (#12820): the fourth.
 const HOST_CHECKS_ROUTE_KEY: string =
   'POST packages/App/API/AdminHealth.ts "/host-checks"';
 
-// What the proxy in front lets through (#12976): the sixth, beside the doctor's.
+// What the proxy in front lets through (#12976): the fifth, beside the doctor's.
 const ADDRESS_CHECK_ROUTE_KEY: string =
   'POST packages/App/API/AdminHealth.ts "/address-check"';
 
@@ -1004,7 +1085,6 @@ const TOOL_ROUTE_KEYS: Array<string> = [
   DOCTOR_ROUTE_KEY,
   SUPPORT_BUNDLE_ROUTE_KEY,
   BACKUP_RUN_ROUTE_KEY,
-  INGRESS_CERTIFICATES_ROUTE_KEY,
   HOST_CHECKS_ROUTE_KEY,
   ADDRESS_CHECK_ROUTE_KEY,
 ];
@@ -1012,7 +1092,7 @@ const TOOL_ROUTE_KEYS: Array<string> = [
 // How the key travels: URI-encoded with JavaScript's own function, as getClusterKey() encodes it.
 const URI_ENCODING: string = "encodeURIComponent";
 
-// Where App/Index.ts mounts the router of each file the tools' routes are in, as it imports and mounts it.
+// Where App/Index.ts mounts the router of each file the tools' routes, and RUST_CLUSTER_KEY_ROUTE_CALLERS', are in, as it imports and mounts it.
 const TOOL_ROUTE_MOUNTS: Record<
   string,
   { mount: string; imports: string; mounts: string }
@@ -2108,16 +2188,15 @@ describe("the installation's own tools present the key to their own routes alone
    * #7588: diagnose.sh's pod scripts ask the app nothing when the pod's key
    * is one the app refuses from every caller, nor do `helm test` and the
    * doctor's scripts inside the app's container - for its checks and for
-   * the support bundle (#12797) - nor does the ingress's certificate fetch,
-   * which copies the certificates from the database instead (#12140), nor
-   * the quickstart's doctor (#12818), nor the chart's scheduled doctor,
+   * the support bundle (#12797) - nor does the quickstart's doctor
+   * (#12818), nor the chart's scheduled doctor,
    * which reports nothing then (#12820), nor a Kubernetes install's backup
    * check-in (#12904). None can import EnvironmentConfig, so each keeps a
    * copy of isShippedSecretValue: run here beside the original, over the
    * values this repository ships and keys an operator chooses, so the
    * copies never drift apart from it.
    */
-  test("diagnose.sh's pod scripts, helm test, the doctor's scripts in the app's container, the quickstart's doctor, the chart's scheduled doctor, the ingress's certificate fetch and the backup check-in hold back exactly the keys the app refuses, by EnvironmentConfig's own rule", () => {
+  test("diagnose.sh's pod scripts, helm test, the doctor's scripts in the app's container, the quickstart's doctor, the chart's scheduled doctor and the backup check-in hold back exactly the keys the app refuses, by EnvironmentConfig's own rule", () => {
     const placeholders: Array<string> = textOf("config.example.env")
       .split("\n")
       .filter((line: string): boolean => {
@@ -2170,7 +2249,6 @@ describe("the installation's own tools present the key to their own routes alone
       "Scripts/Install/SupportBundleInAppContainer.js",
       "Scripts/Install/QuickstartDoctor.js",
       "HelmChart/Public/oneuptime/files/scheduled-doctor.js",
-      "packages/Nginx/CertificateFetch.js",
       "packages/App/scripts/backup-check-in.js",
     ]);
 
@@ -2222,12 +2300,6 @@ describe("the installation's own tools present the key to their own routes alone
           return entry.tool === "Scripts/Install/Doctor.js";
         },
       )!;
-    const ingress: ClusterKeyRouteToolCaller =
-      CLUSTER_KEY_ROUTE_TOOL_CALLERS.find(
-        (entry: ClusterKeyRouteToolCaller): boolean => {
-          return entry.tool === "packages/Nginx/CertificateFetch.js";
-        },
-      )!;
 
     const changed: (
       entry: ClusterKeyRouteToolCaller,
@@ -2266,81 +2338,6 @@ describe("the installation's own tools present the key to their own routes alone
       expect(problemsOfTool(diagnoseBundle)).toEqual([]);
       expect(problemsOfTool(doctor)).toEqual([]);
       expect(problemsOfTool(supportBundle)).toEqual([]);
-      expect(problemsOfTool(ingress)).toEqual([]);
-    });
-
-    /*
-     * The ingress's certificate fetch (#12140) holds the key wherever the
-     * ingress runs, and asks the app with it every minute: each rule holds
-     * it too.
-     */
-    test("the ingress's certificate fetch following a redirect", () => {
-      expect(
-        problemsOfTool(
-          ingress,
-          changed(ingress, 'redirect: "manual",', 'redirect: "follow",'),
-        ),
-      ).toEqual(
-        expect.arrayContaining([
-          'its request is not a fetch that follows no redirect (fetch, redirect "follow")',
-        ]),
-      );
-    });
-
-    test("the ingress's certificate fetch asking for the certificates at the address OneUptime is served under", () => {
-      expect(
-        problemsOfTool(
-          ingress,
-          changed(
-            ingress,
-            'const appHost = process.env.SERVER_APP_HOSTNAME || "app";',
-            'const appHost = process.env.HOST || "app";',
-          ),
-        ),
-      ).toEqual(
-        expect.arrayContaining([
-          'appHost, of the address it calls, is declared as const appHost = process.env.HOST || "app";, not const appHost = process.env.SERVER_APP_HOSTNAME || "app";',
-        ]),
-      );
-    });
-
-    test("the ingress's certificate fetch presenting the key without asking whether the app refuses it", () => {
-      expect(
-        problemsOfTool(
-          ingress,
-          changed(ingress, "if (!isShippedSecretValue(secret)) {", "{"),
-        ),
-      ).toEqual(
-        expect.arrayContaining([
-          "it presents the key without asking isShippedSecretValue first: its request is not in the branch of an if whose condition holds !isShippedSecretValue(secret)",
-        ]),
-      );
-    });
-
-    test("the ingress's certificate fetch with a copy of the rule that lets a shipped value through", () => {
-      expect(
-        problemsOfTool(
-          ingress,
-          changed(ingress, '    trimmed === "secret" ||\n', ""),
-        ).join("\n"),
-      ).toContain(
-        "isShippedSecretValue, which it asks before the request, is declared as",
-      );
-    });
-
-    test("the ingress's certificate fetch sending the key in its body too", () => {
-      expect(
-        problemsOfTool(
-          ingress,
-          changed(
-            ingress,
-            "JSON.stringify({ set: set, etag: etag })",
-            "JSON.stringify({ set: set, etag: etag, key: secret })",
-          ),
-        ).join("\n"),
-      ).toContain(
-        "the key is used besides its header and the check before the request",
-      );
     });
 
     /*
@@ -2650,7 +2647,7 @@ describe("the installation's own tools present the key to their own routes alone
     });
   });
 
-  test("the tools call the doctor's POST, the support bundle's, the address check's, the backup run's, the host checks' or the ingress's certificates, and no other route that takes the key", () => {
+  test("the tools call the doctor's POST, the support bundle's, the address check's, the backup run's or the host checks', and no other route that takes the key", () => {
     // The tools' routes, which the route finder finds, and nothing else.
     for (const entry of CLUSTER_KEY_ROUTE_TOOL_CALLERS) {
       expect({
@@ -2707,20 +2704,6 @@ describe("the installation's own tools present the key to their own routes alone
       "Scripts/Install/BackupScriptRun.js",
       "packages/App/scripts/backup-check-in.js",
     ]);
-
-    // Only the ingress asks for the certificates nginx serves.
-    expect(
-      CLUSTER_KEY_ROUTE_TOOL_CALLERS.filter(
-        (entry: ClusterKeyRouteToolCaller): boolean => {
-          return (
-            `${entry.route.method} ${entry.route.file} ${entry.route.path}` ===
-            INGRESS_CERTIFICATES_ROUTE_KEY
-          );
-        },
-      ).map((entry: ClusterKeyRouteToolCaller): string => {
-        return entry.tool;
-      }),
-    ).toEqual(["packages/Nginx/CertificateFetch.js"]);
 
     // Only the scheduled doctor says what it saw on the host or in the cluster.
     expect(
@@ -3074,17 +3057,19 @@ describe("the key an installation derives for itself is made nowhere else", () =
   });
 });
 
+// A Rust file of the product's: rust/'s or ee/Rust's, not a test.
+function isRustProductFile(relativePath: string): boolean {
+  return (
+    (relativePath.startsWith("rust/") || relativePath.startsWith("ee/Rust/")) &&
+    relativePath.endsWith(".rs") &&
+    !isTestFile(relativePath)
+  );
+}
+
 describe("the Rust codebase presents the cluster key through one module alone, refusing shipped secrets and redirects", () => {
   test("only the centralized Rust cluster-key module names the header, and enforces shipped-secret refusal, URI encoding, and no redirects", () => {
-    const rustFiles: Array<string> = filesBesidesTheProductTypeScript().filter(
-      (relativePath: string): boolean => {
-        return (
-          relativePath.startsWith("rust/") &&
-          relativePath.endsWith(".rs") &&
-          !isTestFile(relativePath)
-        );
-      },
-    );
+    const rustFiles: Array<string> =
+      filesBesidesTheProductTypeScript().filter(isRustProductFile);
 
     const rustFilesNamingHeader: Array<string> = rustFiles.filter(
       (relativePath: string): boolean => {
@@ -3107,9 +3092,7 @@ describe("the Rust codebase presents the cluster key through one module alone, r
     const rustCallers: Array<string> = filesBesidesTheProductTypeScript()
       .filter((relativePath: string): boolean => {
         return (
-          relativePath.startsWith("rust/") &&
-          relativePath.endsWith(".rs") &&
-          !isTestFile(relativePath) &&
+          isRustProductFile(relativePath) &&
           relativePath !== RUST_CLUSTER_KEY_MODULE &&
           relativePath !== "rust/crates/ou-http-kit/src/lib.rs"
         );
@@ -3120,5 +3103,143 @@ describe("the Rust codebase presents the cluster key through one module alone, r
       .sort();
 
     expect(rustCallers).toEqual([...RUST_CLUSTER_KEY_PRESENTERS].sort());
+  });
+});
+
+/*
+ * What is wrong with the Rust files `texts` holds, by path, that name the
+ * header or its encoder: each must be a listed checker, which builds no HTTP
+ * client, or a listed sender, which builds its own with no redirect
+ * followed or, among the install tools, sends through theirs.
+ */
+function rustClusterKeyRefusals(texts: Map<string, string>): Array<string> {
+  const refusals: Array<string> = [];
+  const toolsFollowNoRedirect: boolean = (
+    texts.get(RUST_INSTALL_TOOLS_HTTP) || ""
+  ).includes(RUST_NO_REDIRECT);
+
+  for (const [relativePath, text] of texts) {
+    if (!RUST_CLUSTER_KEY_NAMES.test(text)) {
+      continue;
+    }
+
+    if (RUST_CLUSTER_KEY_CHECKERS.includes(relativePath)) {
+      if (RUST_HTTP_CLIENT.test(text)) {
+        refusals.push(
+          `${relativePath} is a checker that makes requests: list it as a sender`,
+        );
+      }
+    } else if (RUST_CLUSTER_KEY_SENDERS.includes(relativePath)) {
+      const throughTheTools: boolean =
+        relativePath.startsWith("rust/crates/ou-ops/src/") &&
+        RUST_INSTALL_TOOLS_USE.test(text) &&
+        toolsFollowNoRedirect;
+
+      if (!text.includes(RUST_NO_REDIRECT) && !throughTheTools) {
+        refusals.push(
+          `${relativePath} is a sender whose client may follow a redirect`,
+        );
+      }
+    } else {
+      refusals.push(
+        `${relativePath} names the header or its encoder, and is neither a listed checker nor a listed sender`,
+      );
+    }
+  }
+
+  return refusals;
+}
+
+describe("every Rust sender of the cluster key is listed and refuses redirects, as Node's do", () => {
+  test("each Rust file outside the HTTP kit that names the header or its encoder is a listed checker or a listed sender, and keeps to what it is", () => {
+    const texts: Map<string, string> = new Map<string, string>(
+      filesBesidesTheProductTypeScript()
+        .filter((relativePath: string): boolean => {
+          return (
+            isRustProductFile(relativePath) &&
+            !relativePath.startsWith("rust/crates/ou-http-kit/")
+          );
+        })
+        .map((relativePath: string): [string, string] => {
+          return [relativePath, textOf(relativePath)];
+        }),
+    );
+
+    expect(rustClusterKeyRefusals(texts)).toEqual([]);
+
+    // Each listed file still names one: the lists hold no file that left.
+    for (const listed of [
+      ...RUST_CLUSTER_KEY_CHECKERS,
+      ...RUST_CLUSTER_KEY_SENDERS,
+    ]) {
+      expect([
+        listed,
+        RUST_CLUSTER_KEY_NAMES.test(texts.get(listed) || ""),
+      ]).toEqual([listed, true]);
+    }
+  });
+
+  test("a Rust file that breaks those rules fails them", () => {
+    const naming: string = "use ou_http_kit::CLUSTER_KEY_HEADER;\n";
+    const ownClient: string =
+      "let client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build()?;\n";
+    const tools: Map<string, string> = new Map<string, string>([
+      [
+        RUST_INSTALL_TOOLS_HTTP,
+        "reqwest::Client::builder().redirect(Policy::none())",
+      ],
+    ]);
+
+    // A file of none of the lists.
+    expect(
+      rustClusterKeyRefusals(
+        new Map<string, string>([["rust/crates/ou-new/src/lib.rs", naming]]),
+      ),
+    ).toEqual([
+      "rust/crates/ou-new/src/lib.rs names the header or its encoder, and is neither a listed checker nor a listed sender",
+    ]);
+
+    // A sender whose client follows redirects.
+    const sender: string = RUST_CLUSTER_KEY_SENDERS[0]!;
+    expect(
+      rustClusterKeyRefusals(
+        new Map<string, string>([[sender, naming + ownClient]]),
+      ),
+    ).toEqual([]);
+    expect(
+      rustClusterKeyRefusals(
+        new Map<string, string>([
+          [sender, naming + "let client = reqwest::Client::new();\n"],
+        ]),
+      ),
+    ).toEqual([`${sender} is a sender whose client may follow a redirect`]);
+
+    // An install tool sends through the tools' client, while it follows no redirect.
+    const tool: string = "rust/crates/ou-ops/src/report.rs";
+    const throughTheTools: string =
+      naming + "use crate::http::{ask, Request};\n";
+    expect(
+      rustClusterKeyRefusals(
+        new Map<string, string>([...tools, [tool, throughTheTools]]),
+      ),
+    ).toEqual([]);
+    expect(
+      rustClusterKeyRefusals(
+        new Map<string, string>([
+          [RUST_INSTALL_TOOLS_HTTP, "reqwest::Client::builder()"],
+          [tool, throughTheTools],
+        ]),
+      ),
+    ).toEqual([`${tool} is a sender whose client may follow a redirect`]);
+
+    // A checker that makes requests.
+    const checker: string = RUST_CLUSTER_KEY_CHECKERS[0]!;
+    expect(
+      rustClusterKeyRefusals(
+        new Map<string, string>([[checker, naming + ownClient]]),
+      ),
+    ).toEqual([
+      `${checker} is a checker that makes requests: list it as a sender`,
+    ]);
   });
 });

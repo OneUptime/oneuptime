@@ -701,8 +701,8 @@ test(
 );
 
 /*
- * The Node side of the ingress renders the template again when the primary's
- * certificate changes (NginxConfigurator.ensurePrimarySslConfigured), with
+ * The ingress's certificate sidecar renders the template again when the
+ * primary's certificate changes (rust/crates/ou-ingress/src/nginx.rs), with
  * PRIMARY_DOMAIN set to the certificate's name. The server name still comes
  * from HOST, so both renders name the primary server alike.
  */

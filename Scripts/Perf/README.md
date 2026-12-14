@@ -256,15 +256,14 @@ the App's and Common's TypeScript as the image does and runs `Index.js`.
 a change to how the image runs the App is measured against the image before
 it.
 
-The other servers - the Probe, the Runner, the ingress sidecar
-(`packages/Nginx`) - one at a time, natively from their TypeScript, the live
-heap a while after start (`npm ci` in the package first; the env file gives
-the settings, `app.env` for the sidecar, `probe.env` for the Probe):
+The other servers - the Probe and the Runner - one at a time, natively from
+their TypeScript, the live heap a while after start (`npm ci` in the package
+first; the env file gives the settings, `probe.env` for the Probe):
 
 ```sh
-bash server-heap.sh Nginx development 45 /tmp/oneuptime-perf/app.env
+bash server-heap.sh Probe development 45 /tmp/oneuptime-perf/probe.env
                                           # ts-node's own compile: inline source maps
-bash server-heap.sh Nginx production 45 /tmp/oneuptime-perf/app.env
+bash server-heap.sh Probe production 45 /tmp/oneuptime-perf/probe.env
                                           # Common's transpiler, as images ran before
                                           # they ran compiled JavaScript
 ```

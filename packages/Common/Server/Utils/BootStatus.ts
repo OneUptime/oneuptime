@@ -31,7 +31,7 @@ import Port from "../../Types/Port";
  * into CrashLoopBackOff.
  *
  * Now the App starts its HTTP server first, as the ingress's certificate
- * sidecar does (Nginx/Index.ts), and waits for its datastores
+ * sidecar does (rust/crates/ou-ingress), and waits for its datastores
  * (DatastoreWait). Until StartServer.init mounts the real status routes and
  * hands over:
  *

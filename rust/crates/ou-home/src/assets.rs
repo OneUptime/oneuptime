@@ -826,7 +826,7 @@ fn map_asset_err<E: std::fmt::Display>(err: E) -> String {
 
 /// Sends one IndexNow batch request via `reqwest` to `endpoint`.
 pub async fn send_indexnow_http(endpoint: &str, request: &IndexNowRequest) -> Result<u16, String> {
-    let client = reqwest::Client::builder()
+    let client = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
         .timeout(Duration::from_secs(30))
         .build()
         .map_err(map_asset_err)?;

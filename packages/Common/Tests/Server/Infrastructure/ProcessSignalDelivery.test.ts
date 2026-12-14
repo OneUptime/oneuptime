@@ -29,11 +29,14 @@ import path from "path";
 
 const REPO_ROOT: string = path.resolve(__dirname, "..", "..", "..", "..");
 
-// Every service whose container start script boots a long-lived process.
+/*
+ * Every service whose container start script boots a long-lived process.
+ * The ingress's run.sh starts nginx and its Rust certificate sidecar
+ * (below), and its package has no start script.
+ */
 const LONG_RUNNING_SERVICES: Array<string> = [
   "App",
   "Home",
-  "Nginx",
   "Probe",
   "Runner",
   "TestServer",
@@ -419,7 +422,7 @@ describe("Graceful shutdown signal delivery", () => {
       expect(runScript).toMatch(/kill\s+-QUIT\s+"?\$NGINX_PID/);
     });
 
-    test("forwards SIGTERM to the node sidecar", () => {
+    test("forwards SIGTERM to the certificate sidecar", () => {
       /*
        * The certificate sidecar, which the wrapper starts again when it
        * exits (#12140): SIDECAR_PID is the one running now.

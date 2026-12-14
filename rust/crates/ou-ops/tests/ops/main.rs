@@ -11,4 +11,5 @@ mod init;
 mod restore;
 mod roundtrip;
 mod shared;
+mod trust_roots;
 mod world;

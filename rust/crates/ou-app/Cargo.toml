@@ -30,6 +30,8 @@ ou-domain-core = { version = "18.7.0", path = "../ou-domain-core" }
 ou-domain-incidents = { version = "18.7.0", path = "../ou-domain-incidents" }
 ou-domain-platform = { version = "18.7.0", path = "../ou-domain-platform" }
 ou-frontend-host = { version = "18.7.0", path = "../ou-frontend-host" }
+# The roots PostgreSQL's TLS trusts without DATABASE_SSL_CA: this process's.
+ou-http-kit.workspace = true
 ou-ingest = { version = "18.7.0", path = "../ou-ingest" }
 ou-model-hooks = { version = "18.7.0", path = "../ou-model-hooks" }
 ou-monitor.workspace = true
@@ -55,9 +57,10 @@ tracing.workspace = true
 http-body-util.workspace = true
 ou-db-pg = { workspace = true, features = ["testing"] }
 ou-frontend-host = { version = "18.7.0", path = "../ou-frontend-host", features = ["testing"] }
-ou-http-kit.workspace = true
+ou-http-kit = { workspace = true, features = ["testing"] }
 ou-jobs.workspace = true
 ou-testkit.workspace = true
 tempfile.workspace = true
+tokio-rustls.workspace = true
 tracing-subscriber.workspace = true
 url.workspace = true

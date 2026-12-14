@@ -987,7 +987,7 @@ fn map_book_net_err(err: reqwest::Error) -> BookError {
 pub fn http_epub_fetcher(max_bytes: usize) -> BookArchiveFetcher {
     Arc::new(move |url: String| {
         Box::pin(async move {
-            let client = reqwest::Client::builder()
+            let client = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
                 .timeout(Duration::from_secs(20))
                 .build()
                 .map_err(map_book_net_err)?;

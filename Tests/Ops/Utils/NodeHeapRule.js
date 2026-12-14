@@ -21,10 +21,10 @@ const REPO_ROOT = path.resolve(__dirname, "..", "..", "..");
 
 /*
  * The services whose image runs package.json's start script: through sh as
- * its CMD (Tests/Ops/NodeImageStartCommand.test.js), or, in the ingress
- * image, through run.sh.
+ * its CMD (Tests/Ops/NodeImageStartCommand.test.js). The ingress's image
+ * runs nginx and its Rust certificate sidecar, and starts no Node.js.
  */
-const SERVICES = ["App", "Home", "Nginx", "Probe", "Runner", "TestServer"];
+const SERVICES = ["App", "Home", "Probe", "Runner", "TestServer"];
 
 // Where the rule reads the container's memory limit.
 const PROC_SELF_CGROUP = "/proc/self/cgroup";

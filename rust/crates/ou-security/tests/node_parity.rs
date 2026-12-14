@@ -1474,3 +1474,159 @@ fn the_calendar_feed_limits_are_read_as_node_reads_them() -> TestResult {
     );
     Ok(())
 }
+
+/// Node's `req.headers` holds a cluster key header sent more than once as its values
+/// joined with `", "`, each byte one character (latin1), and an empty `clusterkey` as no
+/// key, so `x-clusterkey` is read; `getWrongKeyDigest` HMACs what it holds under the
+/// URI-encoded installation key. The values were read by a Node 26 `http` server from
+/// the same raw headers, and the digests printed by its `crypto.createHmac`.
+#[test]
+fn a_cluster_key_header_is_read_and_digested_as_node_reads_it() -> TestResult {
+    let read =
+        |values: &[(&'static str, &[u8])]| -> Result<Option<String>, Box<dyn std::error::Error>> {
+            let mut headers = axum::http::HeaderMap::new();
+            for (name, value) in values {
+                headers.append(*name, axum::http::HeaderValue::from_bytes(value)?);
+            }
+            Ok(ClusterKeyAuthorization::presented_cluster_key(&headers))
+        };
+    assert_eq!(
+        read(&[("clusterkey", b"wrong-a"), ("clusterkey", b"wrong-b")])?.as_deref(),
+        Some("wrong-a, wrong-b")
+    );
+    assert_eq!(
+        read(&[("clusterkey", b"caf\xe9")])?.as_deref(),
+        Some("caf\u{e9}")
+    );
+    assert_eq!(
+        read(&[("clusterkey", b""), ("clusterkey", b"")])?.as_deref(),
+        Some(", ")
+    );
+    assert_eq!(
+        read(&[("clusterkey", b""), ("x-clusterkey", b"k")])?.as_deref(),
+        Some("k")
+    );
+    assert_eq!(read(&[("x-other", b"k")])?, None);
+
+    let secret = ["cluster", "key with / and ?"].join(" ");
+    let auth = ClusterKeyAuthorization::new(
+        Some(secret),
+        "unused",
+        Arc::new(WrongClusterKeyLimit::new(Arc::new(
+            InMemoryRateLimitStore::new(),
+        ))),
+        ClientIpResolver::default(),
+    );
+    assert_eq!(
+        auth.expected_wire_key(),
+        "cluster%20key%20with%20%2F%20and%20%3F"
+    );
+    for (presented, digest) in [
+        (
+            "wrong-a, wrong-b",
+            "424e5a8b066bde3d19d4649be740f35835b1ab69e9638335ed990d092ceba616",
+        ),
+        (
+            "caf\u{e9}",
+            "ab3822f6ee336a2d9451269ebf246dd35a8896cdb4be8080828f440ace8dafda",
+        ),
+        (
+            ", ",
+            "04985114fe495b6016f7ef17d851c8ce8d24b61a7f0586ad3609fdd68e572db5",
+        ),
+    ] {
+        assert_eq!(auth.wrong_key_digest(Some(presented)), digest);
+    }
+    Ok(())
+}
+
+/// The user a per-user limit counts is read as Node reads it: no user is `anonymous`,
+/// and an id is not trimmed. `SubscriberNotificationTestSendRateLimit.resolveUserKey`
+/// keeps a UUID in lower case and anything else as `invalid`;
+/// `VerificationCodeRateLimit.resolveUserKey` keeps the id as a key segment.
+#[test]
+fn a_limited_users_id_is_read_untrimmed_as_node_reads_it() {
+    let id = "0B9F3C1E-6A2D-4C8B-9E7F-1A2B3C4D5E6F";
+    assert_eq!(
+        resolve_subscriber_notification_user_key(Some(id)),
+        id.to_lowercase()
+    );
+    for other in [format!(" {id} "), String::new(), "u1".to_string()] {
+        assert_eq!(
+            resolve_subscriber_notification_user_key(Some(&other)),
+            "invalid"
+        );
+    }
+    assert_eq!(resolve_subscriber_notification_user_key(None), "anonymous");
+    assert_eq!(
+        VerificationCodeRateLimit::resolve_user_key(Some(" u1 ")),
+        "_u1_"
+    );
+    assert_eq!(VerificationCodeRateLimit::resolve_user_key(Some("")), "");
+    assert_eq!(
+        VerificationCodeRateLimit::resolve_user_key(None),
+        "anonymous"
+    );
+}
+
+/// A store that never answers.
+#[derive(Debug)]
+struct SilentStore;
+
+#[async_trait::async_trait]
+impl RateLimitStore for SilentStore {
+    fn now_ms(&self) -> u64 {
+        1_700_000_000_000
+    }
+    async fn get_count(&self, _: &str) -> Result<u64, RateLimitStoreError> {
+        std::future::pending().await
+    }
+    async fn increment_by(&self, _: &str, _: u64, _: u64) -> Result<u64, RateLimitStoreError> {
+        std::future::pending().await
+    }
+    async fn decrement_by(&self, _: &str, _: u64, _: u64) -> Result<u64, RateLimitStoreError> {
+        std::future::pending().await
+    }
+    async fn check_and_add_distinct(
+        &self,
+        _: &str,
+        _: Option<&str>,
+        _: Option<&str>,
+        _: u64,
+        _: u64,
+        _: u64,
+    ) -> Result<DistinctRefusal, RateLimitStoreError> {
+        std::future::pending().await
+    }
+    async fn claim_once(&self, _: &str, _: &str, _: u64) -> Result<bool, RateLimitStoreError> {
+        std::future::pending().await
+    }
+}
+
+/// `WrongKeyLimit.check` gives up on a count that takes longer than
+/// `WRONG_KEY_COUNT_TIMEOUT_MS` (2 s), and the key is compared without it.
+#[tokio::test]
+async fn a_wrong_cluster_key_count_that_takes_too_long_lets_the_key_be_compared() {
+    let mut limit = WrongClusterKeyLimit::new(Arc::new(SilentStore));
+    assert_eq!(limit.count_timeout, std::time::Duration::from_millis(2_000));
+    limit.count_timeout = std::time::Duration::from_millis(20);
+    let started = std::time::Instant::now();
+    assert!(limit.check("203.0.113.7", Some("digest")).await.is_none());
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+
+    // The store answers nothing else either.
+    let store = SilentStore;
+    let moment = std::time::Duration::from_millis(1);
+    assert!(tokio::time::timeout(moment, store.get_count("k"))
+        .await
+        .is_err());
+    assert!(tokio::time::timeout(moment, store.increment_by("k", 1, 1))
+        .await
+        .is_err());
+    assert!(tokio::time::timeout(moment, store.decrement_by("k", 1, 1))
+        .await
+        .is_err());
+    assert!(tokio::time::timeout(moment, store.claim_once("k", "v", 1))
+        .await
+        .is_err());
+}

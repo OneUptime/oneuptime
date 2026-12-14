@@ -76,7 +76,8 @@ pub struct SandboxOptions {
     /// Empty, the refusal ends at "is not allowed."
     pub private_network_hint: String,
     /// The certificates the default bridge's HTTPS servers must chain to:
-    /// the web PKI's roots, or a Runner's, which are Node's Runner's.
+    /// this process's (the web PKI's roots and those of the file
+    /// `NODE_EXTRA_CA_CERTS` names), or a Runner's, which are Node's Runner's.
     pub trust_roots: TrustRoots,
 }
 
@@ -92,7 +93,7 @@ impl Default for SandboxOptions {
             http_bridge: None,
             totp_provider: None,
             private_network_hint: String::new(),
-            trust_roots: TrustRoots::web_pki(),
+            trust_roots: TrustRoots::of_process(),
         }
     }
 }

@@ -1,27 +1,24 @@
 /**
- * A LET'S ENCRYPT CERTIFICATE'S KEY IS STORED ENCRYPTED, AND NGINX STILL
- * SERVES IT.
+ * A LET'S ENCRYPT CERTIFICATE'S KEY IS STORED ENCRYPTED.
  *
  * AcmeCertificate.certificateKey is kept encrypted at rest. These hold the
- * whole way a key takes, through the real services and the real nginx
- * jobs, with only the table, the certificate authority, the cron, Redis
- * and the disk replaced:
+ * way a key takes into the table, through the real services, with only the
+ * table, the certificate authority and Redis replaced:
  *
  *   1. ordering a domain's first certificate stores the key its CSR was
  *      made with encrypted, never as it is;
  *   2. renewing it stores the new key encrypted too;
- *   3. nginx's AcmeWriteCertificates job writes each stored key to disk as
- *      the key it is, so every custom domain is served as before - the key
- *      of an order, of a renewal, and a key stored before the encryption
- *      that the data migration has not reached yet;
- *   4. WriteServerCertToDisk writes the server's own host key the same way,
- *      and writes nothing (no nginx reload) while the disk holds the key the
- *      table holds, encrypted or not;
- *   5. a key that reads back empty - encrypted under another
- *      ENCRYPTION_SECRET - is not written over the files that still serve
- *      its domain, and the other domains are written as ever;
- *   6. no log line on the way carries a key, and neither does the error an
+ *   3. no log line on the way carries a key, and neither does the error an
  *      order that failed is refused with.
+ *
+ * The way out, to the disk nginx serves from, is the ingress's Rust
+ * certificate sidecar's: its tests (rust/crates/ou-ingress/tests/ingress/
+ * from_database.rs) hold that each stored key is written as the key it is,
+ * encrypted or stored before the encryption; that the server's own host key
+ * is not rewritten, nor nginx reloaded, while the disk holds it; and that a
+ * key that reads back empty, encrypted under another ENCRYPTION_SECRET, is
+ * not written over the files that still serve its domain. ou-admin's
+ * certificates.rs reads the keys as Node's DatabaseService reads them.
  */
 
 import {
@@ -34,27 +31,12 @@ import {
 } from "@jest/globals";
 import AcmeCertificate from "../../../../Models/DatabaseModels/AcmeCertificate";
 import AcmeCertificateService from "../../../../Server/Services/AcmeCertificateService";
-import DashboardDomainService from "../../../../Server/Services/DashboardDomainService";
-import FormDomainService from "../../../../Server/Services/FormDomainService";
-import StatusPageDomainService from "../../../../Server/Services/StatusPageDomainService";
 import { CertificateOrderReason } from "../../../../Server/Utils/Greenlock/CertificateOrderBudget";
 import { CertificateOrderOutcome } from "../../../../Server/Utils/Greenlock/CertificateOrderOutcome";
 import GreenlockUtil from "../../../../Server/Utils/Greenlock/Greenlock";
 import Encryption from "../../../../Server/Utils/Encryption";
-import LocalFile from "../../../../Server/Utils/LocalFile";
 import logger from "../../../../Server/Utils/Logger";
-import AcmeWriteCertificatesJob from "../../../../../Nginx/Jobs/AcmeWriteCertificates";
-import WriteServerCertToDiskJob from "../../../../../Nginx/Jobs/WriteServerCertToDisk";
-import NginxConfigurator from "../../../../../Nginx/Utils/NginxConfigurator";
 import { useInMemoryRedis } from "./InMemoryRedis";
-
-type CronProps = {
-  jobName: string;
-  options: { schedule: string; runOnStartup: boolean };
-  runFunction: () => Promise<void>;
-};
-
-const mockRegisteredCrons: Array<CronProps> = [];
 
 // What the certificate authority hands back for the next order.
 const mockOrder: {
@@ -70,15 +52,6 @@ const mockOrder: {
 };
 
 // Hoisted above the imports; nothing here is read until a test runs.
-jest.mock("../../../../Server/Utils/BasicCron", () => {
-  return {
-    __esModule: true,
-    default: (props: CronProps): void => {
-      mockRegisteredCrons.push(props);
-    },
-  };
-});
-
 jest.mock("acme-client", () => {
   return {
     __esModule: true,
@@ -132,18 +105,6 @@ jest.mock("../../../../Server/EnvironmentConfig", () => {
     Host: "oneuptime.acme.com",
   };
 });
-
-jest.mock("../../../../../Nginx/Utils/NginxConfigurator", () => {
-  return {
-    __esModule: true,
-    default: {
-      ensurePrimarySslConfigured: jest.fn(async (): Promise<void> => {}),
-    },
-  };
-});
-
-const CUSTOM_DOMAIN_CERTS: string = "/etc/nginx/certs/StatusPageCerts";
-const SERVER_CERTS: string = "/etc/nginx/certs/ServerCerts";
 
 function keyFor(name: string): string {
   return `-----BEGIN PRIVATE KEY-----\nMIIEv-${name}-private-key-body\n-----END PRIVATE KEY-----\n`;
@@ -243,42 +204,6 @@ function useTable(rows: Array<StoredRow>): Table {
   return table;
 }
 
-// The disk nginx serves from.
-function useDisk(files?: Map<string, string>): Map<string, string> {
-  const disk: Map<string, string> = files || new Map<string, string>();
-
-  jest.spyOn(LocalFile, "makeDirectory").mockResolvedValue(undefined as never);
-  jest.spyOn(LocalFile, "write").mockImplementation((async (
-    filePath: string,
-    content: string,
-  ): Promise<void> => {
-    disk.set(filePath, content);
-  }) as never);
-  jest.spyOn(LocalFile, "doesFileExist").mockImplementation((async (
-    filePath: string,
-  ): Promise<boolean> => {
-    return disk.has(filePath);
-  }) as never);
-  jest.spyOn(LocalFile, "read").mockImplementation((async (
-    filePath: string,
-  ): Promise<string> => {
-    return disk.get(filePath) || "";
-  }) as never);
-
-  return disk;
-}
-
-// No custom domain serves a certificate its owner uploaded.
-function noUploadedCertificates(): void {
-  for (const service of [
-    StatusPageDomainService,
-    DashboardDomainService,
-    FormDomainService,
-  ]) {
-    jest.spyOn(service, "findAllBy").mockResolvedValue([] as never);
-  }
-}
-
 // Every line logged, at any level, as one text.
 function useLogs(): () => string {
   const lines: Array<unknown> = [];
@@ -315,32 +240,6 @@ async function order(domain: string, key: string): Promise<void> {
   expect(outcome).toBe(CertificateOrderOutcome.Ordered);
 }
 
-async function runCron(init: () => void, jobName: string): Promise<void> {
-  mockRegisteredCrons.length = 0;
-  init();
-
-  const cron: CronProps | undefined = mockRegisteredCrons.find(
-    (registered: CronProps): boolean => {
-      return registered.jobName === jobName;
-    },
-  );
-
-  expect(cron).toBeDefined();
-  await cron!.runFunction();
-}
-
-async function runAcmeWriteCertificates(): Promise<void> {
-  await runCron(() => {
-    AcmeWriteCertificatesJob.init();
-  }, "StatusPageCerts:WriteAcmeCertsToDisk");
-}
-
-async function runWriteServerCertToDisk(): Promise<void> {
-  await runCron(() => {
-    WriteServerCertToDiskJob.init();
-  }, "CoreSSL:WritePrimaryHostCertificateToDisk");
-}
-
 function storedKeyOf(table: Table, domain: string): string {
   const row: StoredRow | undefined = table.rows.find(
     (candidate: StoredRow): boolean => {
@@ -353,9 +252,8 @@ function storedKeyOf(table: Table, domain: string): string {
   return row!["certificateKey"] as string;
 }
 
-describe("a Let's Encrypt certificate's key, at rest and on disk", () => {
+describe("a Let's Encrypt certificate's key, at rest", () => {
   beforeEach(() => {
-    mockRegisteredCrons.length = 0;
     // The name's order lock and the account's order budget.
     useInMemoryRedis();
   });
@@ -402,241 +300,6 @@ describe("a Let's Encrypt certificate's key, at rest and on disk", () => {
     expect(Encryption.looksEncrypted(stored)).toBe(true);
     expect(await Encryption.decrypt(stored)).toBe(keyFor("renewed"));
 
-    expect(logged()).not.toContain("private-key-body");
-  });
-
-  test("nginx writes every stored key to disk as the key it is, encrypted or not migrated yet", async () => {
-    const logged: () => string = useLogs();
-    const table: Table = useTable([
-      // Stored before the encryption; the migration has not reached it.
-      {
-        _id: "00000000-0000-4000-8000-0000000000a1",
-        domain: "legacy.acme.com",
-        certificate: certificateFor("legacy.acme.com"),
-        certificateKey: keyFor("legacy.acme.com"),
-        issuedAt: mockOrder.issuedAt,
-        expiresAt: mockOrder.expiresAt,
-      },
-    ]);
-    const disk: Map<string, string> = useDisk();
-    noUploadedCertificates();
-
-    await order("status.acme.com", keyFor("status.acme.com"));
-    await order("dash.acme.com", keyFor("dash.acme.com"));
-
-    await runAcmeWriteCertificates();
-
-    for (const domain of [
-      "legacy.acme.com",
-      "status.acme.com",
-      "dash.acme.com",
-    ]) {
-      expect(disk.get(`${CUSTOM_DOMAIN_CERTS}/${domain}.key`)).toBe(
-        keyFor(domain),
-      );
-      expect(disk.get(`${CUSTOM_DOMAIN_CERTS}/${domain}.crt`)).toBe(
-        certificateFor(domain),
-      );
-    }
-
-    // What the table holds is still encrypted: the read decrypts a copy.
-    expect(
-      Encryption.looksEncrypted(storedKeyOf(table, "status.acme.com")),
-    ).toBe(true);
-
-    expect(logged()).not.toContain("private-key-body");
-  });
-
-  test("nginx serves the renewed key after a renewal", async () => {
-    useLogs();
-    useTable([]);
-    const disk: Map<string, string> = useDisk();
-    noUploadedCertificates();
-
-    await order("status.acme.com", keyFor("first"));
-    await runAcmeWriteCertificates();
-
-    expect(disk.get(`${CUSTOM_DOMAIN_CERTS}/status.acme.com.key`)).toBe(
-      keyFor("first"),
-    );
-
-    await order("status.acme.com", keyFor("renewed"));
-    await runAcmeWriteCertificates();
-
-    expect(disk.get(`${CUSTOM_DOMAIN_CERTS}/status.acme.com.key`)).toBe(
-      keyFor("renewed"),
-    );
-  });
-
-  test("a key the data migration encrypts in place is served as the key nginx served before", async () => {
-    useLogs();
-    const legacyKey: string = keyFor("legacy.acme.com");
-    const table: Table = useTable([
-      {
-        _id: "00000000-0000-4000-8000-0000000000a1",
-        domain: "legacy.acme.com",
-        certificate: certificateFor("legacy.acme.com"),
-        certificateKey: legacyKey,
-        issuedAt: mockOrder.issuedAt,
-        expiresAt: mockOrder.expiresAt,
-      },
-    ]);
-    const disk: Map<string, string> = useDisk();
-    noUploadedCertificates();
-
-    await runAcmeWriteCertificates();
-
-    const servedBefore: string | undefined = disk.get(
-      `${CUSTOM_DOMAIN_CERTS}/legacy.acme.com.key`,
-    );
-
-    // What EncryptLetsEncryptKeys writes in raw SQL.
-    table.rows[0]!["certificateKey"] = await Encryption.encrypt(legacyKey);
-
-    await runAcmeWriteCertificates();
-
-    expect(servedBefore).toBe(legacyKey);
-    expect(disk.get(`${CUSTOM_DOMAIN_CERTS}/legacy.acme.com.key`)).toBe(
-      servedBefore,
-    );
-  });
-
-  test("the server's own host key is written to disk as the key it is", async () => {
-    const logged: () => string = useLogs();
-    useTable([]);
-    const disk: Map<string, string> = useDisk();
-
-    await order("oneuptime.acme.com", keyFor("oneuptime.acme.com"));
-    await runWriteServerCertToDisk();
-
-    expect(disk.get(`${SERVER_CERTS}/oneuptime.acme.com.key`)).toBe(
-      keyFor("oneuptime.acme.com"),
-    );
-    expect(disk.get(`${SERVER_CERTS}/oneuptime.acme.com.crt`)).toBe(
-      certificateFor("oneuptime.acme.com"),
-    );
-    expect(NginxConfigurator.ensurePrimarySslConfigured).toHaveBeenCalledWith({
-      hostname: "oneuptime.acme.com",
-      forceReload: true,
-    });
-
-    expect(logged()).not.toContain("private-key-body");
-  });
-
-  test("the host key on disk is not rewritten, nor nginx reloaded, while the table holds the same key - encrypted by the migration or not", async () => {
-    useLogs();
-    const hostKey: string = keyFor("oneuptime.acme.com");
-    const table: Table = useTable([
-      {
-        _id: "00000000-0000-4000-8000-0000000000b1",
-        domain: "oneuptime.acme.com",
-        certificate: certificateFor("oneuptime.acme.com"),
-        certificateKey: hostKey,
-        issuedAt: mockOrder.issuedAt,
-        expiresAt: mockOrder.expiresAt,
-      },
-    ]);
-    const disk: Map<string, string> = useDisk(
-      new Map<string, string>([
-        [
-          `${SERVER_CERTS}/oneuptime.acme.com.crt`,
-          certificateFor("oneuptime.acme.com"),
-        ],
-        [`${SERVER_CERTS}/oneuptime.acme.com.key`, hostKey],
-      ]),
-    );
-
-    // Not migrated yet, then migrated: the same key either way.
-    for (const stored of [hostKey, await Encryption.encrypt(hostKey)]) {
-      table.rows[0]!["certificateKey"] = stored;
-      (LocalFile.write as unknown as jest.Mock).mockClear();
-      (
-        NginxConfigurator.ensurePrimarySslConfigured as unknown as jest.Mock
-      ).mockClear();
-
-      await runWriteServerCertToDisk();
-
-      expect(LocalFile.write).not.toHaveBeenCalled();
-      expect(NginxConfigurator.ensurePrimarySslConfigured).toHaveBeenCalledWith(
-        {
-          hostname: "oneuptime.acme.com",
-          forceReload: false,
-        },
-      );
-    }
-
-    expect(disk.get(`${SERVER_CERTS}/oneuptime.acme.com.key`)).toBe(hostKey);
-  });
-
-  test("a key that reads back empty is not written over the files that still serve its domain", async () => {
-    const logged: () => string = useLogs();
-    const unreadable: string = await Encryption.encrypt(
-      keyFor("unreadable.acme.com"),
-    );
-    const decrypt: (text: string) => Promise<string> =
-      Encryption.decrypt.bind(Encryption);
-
-    // As a key encrypted under another ENCRYPTION_SECRET reads: empty.
-    jest
-      .spyOn(Encryption, "decrypt")
-      .mockImplementation(async (text: string): Promise<string> => {
-        return text === unreadable ? "" : await decrypt(text);
-      });
-
-    useTable([
-      {
-        _id: "00000000-0000-4000-8000-0000000000c1",
-        domain: "unreadable.acme.com",
-        certificate: certificateFor("unreadable.acme.com"),
-        certificateKey: unreadable,
-        issuedAt: mockOrder.issuedAt,
-        expiresAt: mockOrder.expiresAt,
-      },
-      {
-        _id: "00000000-0000-4000-8000-0000000000c2",
-        domain: "status.acme.com",
-        certificate: certificateFor("status.acme.com"),
-        certificateKey: await Encryption.encrypt(keyFor("status.acme.com")),
-        issuedAt: mockOrder.issuedAt,
-        expiresAt: mockOrder.expiresAt,
-      },
-    ]);
-
-    const disk: Map<string, string> = useDisk(
-      new Map<string, string>([
-        [
-          `${CUSTOM_DOMAIN_CERTS}/unreadable.acme.com.crt`,
-          certificateFor("unreadable.acme.com"),
-        ],
-        [
-          `${CUSTOM_DOMAIN_CERTS}/unreadable.acme.com.key`,
-          keyFor("unreadable.acme.com"),
-        ],
-      ]),
-    );
-    noUploadedCertificates();
-
-    await runAcmeWriteCertificates();
-
-    // The domain is still served with the last key written for it ...
-    expect(disk.get(`${CUSTOM_DOMAIN_CERTS}/unreadable.acme.com.key`)).toBe(
-      keyFor("unreadable.acme.com"),
-    );
-    expect(LocalFile.write).not.toHaveBeenCalledWith(
-      `${CUSTOM_DOMAIN_CERTS}/unreadable.acme.com.key`,
-      expect.anything(),
-    );
-    expect(LocalFile.write).not.toHaveBeenCalledWith(
-      `${CUSTOM_DOMAIN_CERTS}/unreadable.acme.com.crt`,
-      expect.anything(),
-    );
-
-    // ... the others are written as ever, and the log says which, not what.
-    expect(disk.get(`${CUSTOM_DOMAIN_CERTS}/status.acme.com.key`)).toBe(
-      keyFor("status.acme.com"),
-    );
-    expect(logged()).toContain("unreadable.acme.com");
-    expect(logged()).toContain("ENCRYPTION_SECRET");
     expect(logged()).not.toContain("private-key-body");
   });
 

@@ -1,5 +1,5 @@
 //! Pins `ou_frontend_host::public_pages` to the Node rules it ports, by what Node's own code
-//! answers: fixtures/node_rules.json holds the answers of `normalizeRequestHost`,
+//! answers: fixtures/node_rules.json holds the answers of
 //! `CustomDomainResolutionCache.normalizeHostname`, `Domain.isValidDomain`,
 //! `normalizeStatusPageHost`, `getStatusPageBootstrap(ScriptJson)`, `getStatusPageLanguageHead`,
 //! the theme and style heads, `isSearchEngineIndexingAllowed`,
@@ -8,10 +8,10 @@
 
 use ou_frontend_host::public_pages::{
     custom_domain_name, decode_character_references, express_hostname, is_primary_status_page_host,
-    is_search_engine_indexing_allowed, is_uuid, is_valid_domain, normalize_request_host,
-    normalize_status_page_host, public_page_theme_setting, request_hostname,
-    status_page_custom_code_classes, status_page_favicon_url, status_page_language_head,
-    status_page_style_setting, strip_port, StatusPageBootstrap,
+    is_search_engine_indexing_allowed, is_uuid, is_valid_domain, normalize_status_page_host,
+    public_page_theme_setting, request_hostname, status_page_custom_code_classes,
+    status_page_favicon_url, status_page_language_head, status_page_style_setting, strip_port,
+    StatusPageBootstrap,
 };
 use serde_json::Value;
 
@@ -44,11 +44,6 @@ fn optional_text(case: &Value, index: usize) -> Option<&str> {
 #[test]
 fn a_host_is_read_as_node_reads_it() -> TestResult {
     let node = node()?;
-    for case in cases(&node, "normalizeRequestHost")? {
-        let host = text(case, 0)?;
-        let answer = normalize_request_host(host);
-        assert_eq!(answer.as_deref(), optional_text(case, 1), "{host:?}");
-    }
     for case in cases(&node, "customDomainName")? {
         let host = text(case, 0)?;
         assert_eq!(custom_domain_name(host), text(case, 1)?, "{host:?}");

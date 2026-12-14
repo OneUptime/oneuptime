@@ -7,6 +7,7 @@ use crate::client_ip::{
 };
 use crate::node_env::{parse_int, parse_whole_number, Least};
 use crate::node_text::{is_hyphenated_uuid, js_trim};
+use crate::valkey_counters;
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{header, HeaderMap, HeaderValue, Request, Response, StatusCode};
@@ -149,9 +150,16 @@ pub trait RateLimitStore: Send + Sync + std::fmt::Debug {
         ttl_seconds: u64,
     ) -> Result<DistinctRefusal, RateLimitStoreError>;
 
-    /// Atomically claims `key` for `ttl_seconds` if it does not already exist (or expired).
-    /// Returns `Ok(true)` on first claim and `Ok(false)` on duplicate/replay.
-    async fn claim_once(&self, key: &str, ttl_seconds: u64) -> Result<bool, RateLimitStoreError>;
+    /// Atomically claims `key` for `ttl_seconds`, holding `value`, if it does not already
+    /// exist (or expired): `SET key value EX ttl NX` on Valkey, as Node's
+    /// `GlobalCache.setStringIfNotExists`. Returns `Ok(true)` on first claim and `Ok(false)`
+    /// on duplicate/replay.
+    async fn claim_once(
+        &self,
+        key: &str,
+        value: &str,
+        ttl_seconds: u64,
+    ) -> Result<bool, RateLimitStoreError>;
 }
 
 // ============================================================================
@@ -339,7 +347,12 @@ impl RateLimitStore for InMemoryRateLimitStore {
         Ok(DistinctRefusal::Allowed)
     }
 
-    async fn claim_once(&self, key: &str, ttl_seconds: u64) -> Result<bool, RateLimitStoreError> {
+    async fn claim_once(
+        &self,
+        key: &str,
+        _value: &str,
+        ttl_seconds: u64,
+    ) -> Result<bool, RateLimitStoreError> {
         let now = self.clock.now_ms();
         let ttl_ms = ttl_seconds.saturating_mul(1000).max(1);
         let mut guard = self.claims.lock();
@@ -417,9 +430,15 @@ impl StoredDistinctSet {
 /// Multi-replica HA `RateLimitStore` backed by `ou-cache` (`LocalCacheBackend` or
 /// `ValkeyCacheBackend`). Preserves fixed-window TTLs (`2 * window_seconds` set only
 /// on initial key creation, never slid forward on subsequent increments).
+///
+/// On Valkey its keys are Node's (see `valkey_counters`): integer counters, sets of the
+/// different values, `SET NX EX` claims, so Node's replicas and these count together. On
+/// any other backend, which only this process reads, it keeps entries of its own.
 pub struct CacheRateLimitStore {
     cache: Arc<dyn CacheBackend>,
     lock: Option<Arc<dyn DistributedLock>>,
+    /// Valkey's client, when the backend is Valkey.
+    valkey: Option<fred::clients::Client>,
     clock: Arc<dyn Clock>,
     local_gate: tokio::sync::Mutex<()>,
 }
@@ -428,6 +447,7 @@ impl std::fmt::Debug for CacheRateLimitStore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CacheRateLimitStore")
             .field("has_distributed_lock", &self.lock.is_some())
+            .field("on_valkey", &self.valkey.is_some())
             .finish()
     }
 }
@@ -435,25 +455,31 @@ impl std::fmt::Debug for CacheRateLimitStore {
 impl CacheRateLimitStore {
     /// Creates an HA store from a backend implementing both `CacheBackend` and
     /// `DistributedLock` (such as `ou_cache::LocalCacheBackend` or `ou_cache::ValkeyCacheBackend`).
+    /// A `ValkeyCacheBackend` is counted on as Node counts.
     pub fn new<B>(backend: Arc<B>) -> Self
     where
         B: CacheBackend + DistributedLock + 'static,
     {
+        let valkey = backend.as_valkey().map(|valkey| valkey.client().clone());
         let cache: Arc<dyn CacheBackend> = backend.clone();
         let lock: Arc<dyn DistributedLock> = backend;
         Self {
             cache,
             lock: Some(lock),
+            valkey,
             clock: Arc::new(SystemClock),
             local_gate: tokio::sync::Mutex::new(()),
         }
     }
 
-    /// Creates a store backed solely by a `CacheBackend` (useful for custom mocks).
+    /// Creates a store backed solely by a `CacheBackend` (useful for custom mocks). A
+    /// `ValkeyCacheBackend` is counted on as Node counts; any other keeps entries of its own.
     pub fn from_cache(cache: Arc<dyn CacheBackend>) -> Self {
+        let valkey = cache.as_valkey().map(|valkey| valkey.client().clone());
         Self {
             cache,
             lock: None,
+            valkey,
             clock: Arc::new(SystemClock),
             local_gate: tokio::sync::Mutex::new(()),
         }
@@ -538,6 +564,9 @@ impl RateLimitStore for CacheRateLimitStore {
     }
 
     async fn get_count(&self, key: &str) -> Result<u64, RateLimitStoreError> {
+        if let Some(valkey) = &self.valkey {
+            return valkey_counters::get_count(valkey, key).await;
+        }
         let now = self.clock.now_ms();
         let Some(raw) = self.cache.get(key).await? else {
             return Ok(0);
@@ -556,6 +585,9 @@ impl RateLimitStore for CacheRateLimitStore {
         delta: u64,
         ttl_seconds: u64,
     ) -> Result<u64, RateLimitStoreError> {
+        if let Some(valkey) = &self.valkey {
+            return valkey_counters::increment_by(valkey, key, delta, ttl_seconds).await;
+        }
         let _local = self.local_gate.lock().await;
         let lease = self.acquire_mutation_lock(key).await?;
         let now = self.clock.now_ms();
@@ -600,6 +632,9 @@ impl RateLimitStore for CacheRateLimitStore {
         delta: u64,
         ttl_seconds: u64,
     ) -> Result<u64, RateLimitStoreError> {
+        if let Some(valkey) = &self.valkey {
+            return valkey_counters::decrement_by(valkey, key, delta, ttl_seconds).await;
+        }
         let _local = self.local_gate.lock().await;
         let lease = self.acquire_mutation_lock(key).await?;
         let now = self.clock.now_ms();
@@ -646,6 +681,18 @@ impl RateLimitStore for CacheRateLimitStore {
         network_limit: u64,
         ttl_seconds: u64,
     ) -> Result<DistinctRefusal, RateLimitStoreError> {
+        if let Some(valkey) = &self.valkey {
+            return valkey_counters::check_and_add_distinct(
+                valkey,
+                address_key,
+                network_key,
+                value,
+                address_limit,
+                network_limit,
+                ttl_seconds,
+            )
+            .await;
+        }
         let _local = self.local_gate.lock().await;
         let lock_target = network_key.unwrap_or(address_key);
         let lease = self.acquire_mutation_lock(lock_target).await?;
@@ -706,7 +753,15 @@ impl RateLimitStore for CacheRateLimitStore {
         result
     }
 
-    async fn claim_once(&self, key: &str, ttl_seconds: u64) -> Result<bool, RateLimitStoreError> {
+    async fn claim_once(
+        &self,
+        key: &str,
+        value: &str,
+        ttl_seconds: u64,
+    ) -> Result<bool, RateLimitStoreError> {
+        if let Some(valkey) = &self.valkey {
+            return valkey_counters::claim_once(valkey, key, value, ttl_seconds).await;
+        }
         let ttl = Duration::from_secs(ttl_seconds.max(1));
         if let Some(ref lock) = self.lock {
             let acquired = lock.acquire(key, ttl).await?;
@@ -716,7 +771,7 @@ impl RateLimitStore for CacheRateLimitStore {
         if self.cache.get(key).await?.is_some() {
             return Ok(false);
         }
-        self.cache.set(key, "1".to_string(), ttl).await?;
+        self.cache.set(key, value.to_string(), ttl).await?;
         Ok(true)
     }
 }
@@ -2430,13 +2485,17 @@ pub enum SubscriberNotificationRateLimitScope {
     User,
 }
 
-/// Resolves a user ID key identically for preview and test-send limiters.
+/// Resolves a user ID key identically for preview and test-send limiters, as
+/// `SubscriberNotificationTestSendRateLimit.resolveUserKey` does: `"anonymous"` with no
+/// user, and otherwise the id in lower case when that is a UUID, `"invalid"` when not. The
+/// id is not trimmed.
 pub fn resolve_subscriber_notification_user_key(user_id: Option<&str>) -> String {
-    let Some(trimmed) = user_id.map(str::trim).filter(|s| !s.is_empty()) else {
+    let Some(user_id) = user_id else {
         return "anonymous".to_string();
     };
-    if is_hyphenated_uuid(trimmed) {
-        trimmed.to_ascii_lowercase()
+    let key = user_id.to_lowercase();
+    if is_hyphenated_uuid(&key) {
+        key
     } else {
         "invalid".to_string()
     }
@@ -2762,9 +2821,10 @@ impl VerificationCodeRateLimit {
         }
     }
 
-    /// Normalizes a user ID key (`"anonymous"` when absent).
+    /// Normalizes a user ID key as `VerificationCodeRateLimit.resolveUserKey` does:
+    /// `"anonymous"` with no user, and otherwise the id as a key segment, not trimmed.
     pub fn resolve_user_key(user_id: Option<&str>) -> String {
-        match user_id.map(str::trim).filter(|s| !s.is_empty()) {
+        match user_id {
             Some(id) => sanitize_key_segment(id, false),
             None => "anonymous".to_string(),
         }
@@ -2891,6 +2951,9 @@ pub struct WrongClusterKeyLimit {
     pub window_seconds: u64,
     /// Distinct wrong keys permitted per client IP per window (`10`).
     pub per_address_limit: u64,
+    /// How long the count may take before the key is compared without it, failing open
+    /// (`WRONG_KEY_COUNT_TIMEOUT_MS`, 2 s).
+    pub count_timeout: Duration,
     store: Arc<dyn RateLimitStore>,
 }
 
@@ -2901,6 +2964,8 @@ impl WrongClusterKeyLimit {
     pub const DEFAULT_WINDOW_SECONDS: u64 = 15 * 60;
     /// Default distinct wrong keys per IP per window (`10`; IPv6 `/64` = `100`).
     pub const DEFAULT_PER_ADDRESS_LIMIT: u64 = 10;
+    /// How long a count may take (`WRONG_KEY_COUNT_TIMEOUT_MS`).
+    pub const DEFAULT_COUNT_TIMEOUT: Duration = Duration::from_millis(2_000);
     /// Exact refusal message matching `WRONG_CLUSTER_KEYS_MESSAGE`.
     pub const REFUSAL_MESSAGE: &'static str = "This address has sent too many different wrong cluster keys, so its requests are refused for now. Wait for the time in the Retry-After header, then send the ONEUPTIME_SECRET the OneUptime app is set to.";
 
@@ -2910,6 +2975,7 @@ impl WrongClusterKeyLimit {
             key_prefix: Self::KEY_PREFIX,
             window_seconds: Self::DEFAULT_WINDOW_SECONDS,
             per_address_limit: Self::DEFAULT_PER_ADDRESS_LIMIT,
+            count_timeout: Self::DEFAULT_COUNT_TIMEOUT,
             store,
         }
     }
@@ -2918,7 +2984,8 @@ impl WrongClusterKeyLimit {
     /// `wrong_key_digest` when `Some(...)` (never recorded for the right key `None`).
     ///
     /// - Private network addresses are exempt and always return `None`.
-    /// - Store failures fail open and return `None`.
+    /// - Store failures, and a count that takes longer than `count_timeout`, fail open
+    ///   and return `None`, as `WrongKeyLimit.check` does.
     pub async fn check(
         &self,
         client_ip: &str,
@@ -2942,17 +3009,21 @@ impl WrongClusterKeyLimit {
             .map(|net| format!("{}{net}:{idx}", self.key_prefix));
         let network_limit = get_ipv6_network_rate_limit(self.per_address_limit);
 
-        let result = self
-            .store
-            .check_and_add_distinct(
+        let counted = tokio::time::timeout(
+            self.count_timeout,
+            self.store.check_and_add_distinct(
                 &address_key,
                 network_key.as_deref(),
                 wrong_key_digest,
                 self.per_address_limit,
                 network_limit,
                 ttl,
-            )
-            .await;
+            ),
+        )
+        .await;
+        let Ok(result) = counted else {
+            return None;
+        };
 
         match result {
             Ok(DistinctRefusal::Allowed) | Err(_) => None,

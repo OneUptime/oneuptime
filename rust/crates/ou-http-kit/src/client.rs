@@ -3,7 +3,7 @@
 
 use crate::ssrf::{PinnedDnsResolver, SsrfError, SsrfPolicy};
 use crate::tls::{
-    self, web_pki_roots, CertificateCheck, CertificateProblem, NameMismatch, TrustRoots,
+    self, trusting_process_roots, CertificateCheck, CertificateProblem, NameMismatch, TrustRoots,
 };
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
@@ -183,7 +183,8 @@ pub struct PinnedRequest<'a> {
 impl PinnedRequest<'_> {
     /// Sends it as [`send_pinned_request_direct`] does, never through a proxy,
     /// checking the certificate of an HTTPS server as `certificate_check`
-    /// says, and keeps why it failed, as [`PinnedRequestError`] tells it.
+    /// says, against this process's roots (see [`TrustRoots::of_process`]),
+    /// and keeps why it failed, as [`PinnedRequestError`] tells it.
     pub async fn send_direct(
         self,
         policy: &SsrfPolicy,
@@ -194,13 +195,13 @@ impl PinnedRequest<'_> {
             retry,
             self,
             Route::Direct,
-            Tls::Checked(web_pki_roots()),
+            Tls::Checked(TrustRoots::of_process().store()),
         )
         .await
     }
 
     /// [`PinnedRequest::send_direct`], an HTTPS server's certificate checked
-    /// against `roots` rather than the web PKI's.
+    /// against `roots` rather than this process's.
     pub async fn send_direct_trusting(
         self,
         policy: &SsrfPolicy,
@@ -308,7 +309,8 @@ fn refused_words(addresses: &[SocketAddr]) -> String {
 #[derive(Debug, Clone)]
 enum Tls {
     /// reqwest's own, as [`send_pinned_request`] and
-    /// [`send_pinned_request_direct`] have always sent.
+    /// [`send_pinned_request_direct`] have always sent, trusting this
+    /// process's roots (see [`TrustRoots::of_process`]).
     Reqwest,
     /// Ours: the request's [`CertificateCheck`] against these roots, keeping
     /// what Node would say of a certificate it refuses.
@@ -363,10 +365,12 @@ async fn send_pinned(
     let mut builder = Client::builder()
         .redirect(redirect::Policy::none())
         .timeout(retry.request_timeout);
-    if let Tls::Checked(roots) = tls {
-        let config = tls::client_config(certificate_check, roots).map_err(tls_setup_failed)?;
-        builder = builder.use_preconfigured_tls(config);
-    }
+    builder = match tls {
+        Tls::Reqwest => trusting_process_roots(builder),
+        Tls::Checked(roots) => builder.use_preconfigured_tls(
+            tls::client_config(certificate_check, roots).map_err(tls_setup_failed)?,
+        ),
+    };
     if route == Route::Direct {
         builder = builder.no_proxy();
     }
