@@ -1,0 +1,1551 @@
+//! The workflow models' hooks, run by the PostgreSQL service where Node's services run them: a
+//! workflow variable is checked and tidied as `WorkflowVariableService` checks it, the variables
+//! of a workflow that runs with more than the default permissions are changed by its holders
+//! alone, who become its giver, and the live schedules that name a variable move.
+
+use std::future::Future;
+use std::io;
+use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, StatusCode};
+use chrono::{DateTime, Utc};
+use ou_db_pg::testing::fresh_pool;
+use ou_db_pg::{
+    find_table, CarryForward, CreateBy, DbError, DeleteBy, HookContext, InMemoryPgExecutor,
+    InteractionProps, ModelHooks, OnCreate, OnUpdate, PermissionScope, PgDriverErrorInfo,
+    PgHookRegistry, PgRow, PgService, PgServiceConfig, PlanType, SqlxPgExecutor, UpdateBy,
+    UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission, UserType,
+};
+use ou_schema_ir::PgTableDescriptor;
+use ou_testkit::TestPgDatabase;
+use ou_workflow::hooks::{
+    register_model_hooks, ClusterKeySource, WorkflowHookDeps, WorkflowServiceNotice,
+    WorkflowVariableHooks,
+};
+use ou_workflow::principal::RunAsKind;
+use ou_workflow::run_as::{self, RunAsAction, RunAsGiver};
+use parking_lot::Mutex;
+use serde_json::{json, Map, Value};
+use sqlx::postgres::PgPoolOptions;
+use sqlx::PgPool;
+use tracing::instrument::WithSubscriber;
+use uuid::Uuid;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+type Fallible<T> = Result<T, Box<dyn std::error::Error>>;
+
+const SECRET: &str = concat!("workflow-hooks", "-encryption");
+const PROJECT: &str = "11111111-1111-4111-8111-111111111111";
+const OWNER: &str = "44444444-4444-4444-8444-444444444444";
+const ADMIN: &str = "55555555-5555-4555-8555-555555555555";
+const KEY: &str = "66666666-6666-4666-8666-666666666666";
+
+/// The cluster key the notices present, made at run time.
+fn cluster_key() -> String {
+    ["workflow", "hooks", "notice", "key"].join("-")
+}
+
+/// A notice the workflow service heard: the workflow it named, and the key it presented.
+type Notice = (String, Option<String>);
+
+/// The notices the workflow service heard.
+#[derive(Clone, Default)]
+struct Notices {
+    heard: Arc<Mutex<Vec<Notice>>>,
+    answer: Arc<AtomicU16>,
+}
+
+impl Notices {
+    fn take(&self) -> Vec<Notice> {
+        std::mem::take(&mut *self.heard.lock())
+    }
+}
+
+async fn hear(
+    State(notices): State<Notices>,
+    Path(workflow_id): Path<String>,
+    headers: HeaderMap,
+) -> StatusCode {
+    let key = headers
+        .get(ou_http_kit::CLUSTER_KEY_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    notices.heard.lock().push((workflow_id, key));
+    StatusCode::from_u16(notices.answer.load(Ordering::SeqCst)).unwrap_or(StatusCode::OK)
+}
+
+/// A workflow service that hears notices, at the address answered.
+async fn workflow_service(notices: &Notices) -> Fallible<String> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let app = axum::Router::new()
+        .route("/workflow/update/{workflow_id}", axum::routing::post(hear))
+        .with_state(notices.clone());
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    Ok(format!("http://{address}"))
+}
+
+/// A key source that answers `key`.
+fn key_source(key: Result<String, String>) -> ClusterKeySource {
+    Arc::new(move || {
+        let key = key.clone();
+        Box::pin(async move { key })
+    })
+}
+
+/// What a future logged, beside what it answered.
+#[derive(Clone, Default)]
+struct Logs(Arc<Mutex<Vec<u8>>>);
+
+impl io::Write for Logs {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.lock().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Logs {
+    type Writer = Logs;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        self.clone()
+    }
+}
+
+async fn logged<F: Future>(future: F) -> (F::Output, String) {
+    let logs = Logs::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(logs.clone())
+        .with_ansi(false)
+        .finish();
+    let output = future.with_subscriber(subscriber).await;
+    let text = String::from_utf8_lossy(&logs.0.lock()).to_string();
+    (output, text)
+}
+
+struct Harness {
+    _database: TestPgDatabase,
+    pool: PgPool,
+    service: PgService,
+    notices: Notices,
+}
+
+/// A service on a database with the project and its people, running the workflow models'
+/// hooks with notices to `notice`.
+fn service_on(pool: &PgPool, notice: WorkflowServiceNotice) -> Fallible<PgService> {
+    let mut hooks = PgHookRegistry::new();
+    register_model_hooks(&mut hooks, &WorkflowHookDeps::new(pool.clone(), notice))?;
+    Ok(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            encryption_secret: SECRET.to_string(),
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    ))
+}
+
+async fn start() -> Fallible<Option<Harness>> {
+    let Some((database, pool)) = fresh_pool().await? else {
+        return Ok(None);
+    };
+    sqlx::query(r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1::uuid, 1, 'Acme', 'acme')"#)
+        .bind(PROJECT)
+        .execute(&pool)
+        .await?;
+    for (id, email) in [(OWNER, "ada@example.com"), (ADMIN, "bo@example.com")] {
+        sqlx::query(r#"INSERT INTO "User" ("_id", "version", "email", "slug") VALUES ($1::uuid, 1, $2, $2)"#)
+            .bind(id)
+            .bind(email)
+            .execute(&pool)
+            .await?;
+    }
+    let key = json!({
+        "projectId": PROJECT, "name": "Deploys", "slug": "deploys",
+        "apiKey": Uuid::new_v4().to_string(), "expiresAt": "2999-01-01T00:00:00Z"
+    });
+    seed(&pool, "ApiKey", key, json!({ "_id": KEY })).await?;
+    let notices = Notices::default();
+    let notice = WorkflowServiceNotice::new(
+        workflow_service(&notices).await?,
+        key_source(Ok(cluster_key())),
+    );
+    let service = service_on(&pool, notice)?;
+    Ok(Some(Harness {
+        _database: database,
+        pool,
+        service,
+        notices,
+    }))
+}
+
+fn table(name: &str) -> Fallible<&'static PgTableDescriptor> {
+    Ok(find_table(name).ok_or(format!("no table {name}"))?)
+}
+
+fn row(value: Value) -> PgRow {
+    value.as_object().cloned().unwrap_or_default()
+}
+
+/// `user`, signed in to the project, holding `permissions`.
+fn person(user: &str, permissions: Vec<UserPermission>) -> InteractionProps {
+    let mut props = InteractionProps::for_user(user, Some(PROJECT));
+    props.current_plan = Some(PlanType::Enterprise);
+    props.user_tenant_access_permission.insert(
+        PROJECT.to_string(),
+        UserTenantAccessPermission {
+            permissions,
+            is_sso_sign_in_awaited: false,
+        },
+    );
+    props
+}
+
+fn owner() -> InteractionProps {
+    person(OWNER, vec![UserPermission::allow("ProjectOwner")])
+}
+
+fn admin() -> InteractionProps {
+    person(ADMIN, vec![UserPermission::allow("ProjectAdmin")])
+}
+
+/// Inserts `columns` into `table_name` as Node's services wrote them, over `defaults`, and
+/// answers its id.
+async fn seed(
+    pool: &PgPool,
+    table_name: &str,
+    defaults: Value,
+    columns: Value,
+) -> Fallible<String> {
+    let mut record = defaults;
+    record["_id"] = json!(Uuid::new_v4().to_string());
+    record["version"] = json!(1);
+    for (column, value) in columns.as_object().cloned().unwrap_or_default() {
+        record[column] = value;
+    }
+    let id = record["_id"].as_str().unwrap_or_default().to_string();
+    let names: Vec<String> = record
+        .as_object()
+        .map(|record| {
+            record
+                .keys()
+                .map(|column| format!("\"{column}\""))
+                .collect()
+        })
+        .unwrap_or_default();
+    let names = names.join(", ");
+    let sql = format!("INSERT INTO \"{table_name}\" ({names}) SELECT {names} FROM jsonb_populate_record(NULL::\"{table_name}\", $1)");
+    sqlx::query(&sql).bind(&record).execute(pool).await?;
+    Ok(id)
+}
+
+async fn seed_workflow(pool: &PgPool, columns: Value) -> Fallible<String> {
+    let defaults = json!({
+        "projectId": PROJECT, "name": "Workflow", "slug": Uuid::new_v4().to_string(),
+        "isEnabled": true, "isArchived": false, "updatedAt": "2024-01-02T03:04:05Z"
+    });
+    seed(pool, "Workflow", defaults, columns).await
+}
+
+async fn seed_variable(pool: &PgPool, columns: Value) -> Fallible<String> {
+    let defaults = json!({ "projectId": PROJECT, "name": "var", "content": "value" });
+    seed(pool, "WorkflowVariable", defaults, columns).await
+}
+
+/// A variable's columns, as the service reads them.
+async fn variable(harness: &Harness, id: &str) -> Fallible<PgRow> {
+    let found = harness
+        .service
+        .find_one_by_id(
+            table("WorkflowVariable")?,
+            Uuid::parse_str(id)?,
+            None,
+            &InteractionProps::root(),
+        )
+        .await?;
+    Ok(found.ok_or("no such variable")?)
+}
+
+/// Who a workflow's giver is, and when it was given, as stored.
+type Given = (
+    Option<String>,
+    Option<String>,
+    Option<DateTime<Utc>>,
+    Option<DateTime<Utc>>,
+);
+
+async fn giver_of(pool: &PgPool, workflow: &str) -> Fallible<Given> {
+    Ok(sqlx::query_as(
+        r#"SELECT "runAsGivenByUserId"::text, "runAsGivenByApiKeyId"::text, "runAsGivenAt", "updatedAt" FROM "Workflow" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(workflow)
+    .fetch_one(pool)
+    .await?)
+}
+
+async fn create(
+    harness: &Harness,
+    data: Value,
+    props: &InteractionProps,
+) -> Result<String, DbError> {
+    let created = harness
+        .service
+        .create(
+            find_table("WorkflowVariable").ok_or(DbError::Database("no table".into()))?,
+            row(data),
+            props,
+            Vec::new(),
+        )
+        .await?;
+    Ok(created
+        .record
+        .get("_id")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string())
+}
+
+async fn update(
+    harness: &Harness,
+    query: Value,
+    data: Value,
+    props: &InteractionProps,
+) -> Result<u64, DbError> {
+    let table = find_table("WorkflowVariable").ok_or(DbError::Database("no table".into()))?;
+    harness
+        .service
+        .update_by(table, UpdateBy::new(row(query), row(data), props.clone()))
+        .await
+}
+
+fn refused(result: Result<impl std::fmt::Debug, DbError>) -> Fallible<String> {
+    match result {
+        Err(DbError::BadData(message)) => Ok(message),
+        other => Err(format!("expected a refusal, got {other:?}").into()),
+    }
+}
+
+fn not_authorized(result: Result<impl std::fmt::Debug, DbError>) -> Fallible<String> {
+    match result {
+        Err(DbError::NotAuthorized(message)) => Ok(message),
+        other => Err(format!("expected NotAuthorized, got {other:?}").into()),
+    }
+}
+
+// ============================================================================
+// A new variable
+// ============================================================================
+
+#[tokio::test]
+async fn a_static_variable_keeps_its_value_and_no_oauth_settings() -> TestResult {
+    let Some(harness) = start().await? else {
+        return Ok(());
+    };
+    let root = InteractionProps::root();
+    let id = create(
+        &harness,
+        json!({ "projectId": PROJECT, "name": "region", "content": "eu", "variableType": "  ",
+                "oauthTokenUrl": "https://idp.example.com/token", "oauthClientId": "app" }),
+        &root,
+    )
+    .await?;
+    let stored = variable(&harness, &id).await?;
+    assert_eq!(stored.get("variableType"), Some(&json!("Static")));
+    let untyped =
+        json!({ "projectId": PROJECT, "name": "zone", "content": "a", "variableType": null });
+    let untyped = create(&harness, untyped, &root).await?;
+    let untyped = variable(&harness, &untyped).await?;
+    assert_eq!(untyped.get("variableType"), Some(&json!("Static")));
+    assert_eq!(stored.get("content"), Some(&json!("eu")));
+    assert_eq!(
+        stored.get("oauthTokenUrl").unwrap_or(&Value::Null),
+        &Value::Null
+    );
+    assert_eq!(
+        stored.get("oauthClientId").unwrap_or(&Value::Null),
+        &Value::Null
+    );
+
+    let message = refused(
+        create(
+            &harness,
+            json!({ "projectId": PROJECT, "name": "a", "content": "" }),
+            &root,
+        )
+        .await,
+    )?;
+    assert_eq!(message, "content is required");
+    let message = refused(
+        create(
+            &harness,
+            json!({ "projectId": PROJECT, "name": "a", "content": "x", "variableType": "Dynamic" }),
+            &root,
+        )
+        .await,
+    )?;
+    assert_eq!(message, "Variable type must be one of: Static, OAuth 2.0.");
+    let numbered = json!({ "projectId": PROJECT, "name": "a", "content": "x", "variableType": 5 });
+    let message = refused(create(&harness, numbered, &root).await)?;
+    assert_eq!(message, "Variable type must be one of: Static, OAuth 2.0.");
+    Ok(())
+}
+
+/// An OAuth 2.0 variable of the Client Credentials grant, with `columns` over its settings.
+fn oauth(columns: Value) -> Value {
+    let secret = ["client", "secret", "value"].join("-");
+    let mut data = json!({
+        "projectId": PROJECT, "name": "idp", "variableType": "OAuth 2.0",
+        "oauthGrantType": "Client Credentials", "oauthTokenUrl": "https://idp.example.com/token",
+        "oauthClientId": "app", "oauthClientSecret": secret
+    });
+    for (column, value) in columns.as_object().cloned().unwrap_or_default() {
+        data[column] = value;
+    }
+    data
+}
+
+#[tokio::test]
+async fn an_oauth_variable_is_tidied_and_kept_secret() -> TestResult {
+    let Some(harness) = start().await? else {
+        return Ok(());
+    };
+    let root = InteractionProps::root();
+    let id = create(
+        &harness,
+        oauth(json!({
+            "oauthTokenUrl": { "_type": "URL", "value": " https://idp.example.com/token " },
+            "oauthClientId": "  app  ", "oauthScope": "   ", "oauthRefreshToken": "unused",
+            "oauthAdditionalParameters": { " audience ": "api", "n": 5, "flag": true, "gone": null },
+            "content": "set by hand", "isSecret": false
+        })),
+        &root,
+    )
+    .await?;
+    let stored = variable(&harness, &id).await?;
+    assert_eq!(
+        stored.get("oauthTokenUrl"),
+        Some(&json!("https://idp.example.com/token"))
+    );
+    assert_eq!(stored.get("oauthClientId"), Some(&json!("app")));
+    assert_eq!(
+        stored.get("oauthScope").unwrap_or(&Value::Null),
+        &Value::Null
+    );
+    assert_eq!(
+        stored.get("oauthRefreshToken").unwrap_or(&Value::Null),
+        &Value::Null
+    );
+    assert_eq!(
+        stored.get("oauthAdditionalParameters"),
+        Some(&json!({ "audience": "api", "n": "5", "flag": "true" }))
+    );
+    assert_eq!(
+        stored.get("oauthClientAuthenticationMethod"),
+        Some(&json!("HTTP Basic Header"))
+    );
+    assert_eq!(stored.get("isSecret"), Some(&json!(true)));
+    assert_eq!(stored.get("content"), Some(&json!("")));
+    assert_eq!(
+        stored.get("oauthClientSecret"),
+        Some(&json!(["client", "secret", "value"].join("-")))
+    );
+    let at_rest: Option<String> = sqlx::query_scalar(
+        r#"SELECT "oauthClientSecret" FROM "WorkflowVariable" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&id)
+    .fetch_one(&harness.pool)
+    .await?;
+    assert_ne!(at_rest, Some(["client", "secret", "value"].join("-")));
+
+    // The Refresh Token grant keeps its refresh token, and a blank client secret is no secret.
+    let id = create(
+        &harness,
+        oauth(json!({
+            "name": "refreshing", "oauthGrantType": "Refresh Token", "oauthRefreshToken": "rt",
+            "oauthClientSecret": "  ", "oauthScope": " read write ", "oauthAdditionalParameters": {},
+            "oauthClientAuthenticationMethod": "Request Body"
+        })),
+        &root,
+    )
+    .await?;
+    let stored = variable(&harness, &id).await?;
+    assert_eq!(stored.get("oauthRefreshToken"), Some(&json!("rt")));
+    assert_eq!(
+        stored.get("oauthClientSecret").unwrap_or(&Value::Null),
+        &Value::Null
+    );
+    assert_eq!(stored.get("oauthScope"), Some(&json!("read write")));
+    assert_eq!(
+        stored
+            .get("oauthAdditionalParameters")
+            .unwrap_or(&Value::Null),
+        &Value::Null
+    );
+    assert_eq!(
+        stored.get("oauthClientAuthenticationMethod"),
+        Some(&json!("Request Body"))
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_oauth_variable_refuses_what_node_refuses() -> TestResult {
+    let Some(harness) = start().await? else {
+        return Ok(());
+    };
+    let root = InteractionProps::root();
+    let cases = [
+        (json!({ "oauthGrantType": "Implicit" }), "OAuth grant type must be one of: Client Credentials, Refresh Token."),
+        (json!({ "oauthTokenUrl": null }), "Token URL is required for an OAuth 2.0 variable."),
+        (json!({ "oauthTokenUrl": 5 }), "Token URL is required for an OAuth 2.0 variable."),
+        (json!({ "oauthTokenUrl": "   " }), "Token URL is required for an OAuth 2.0 variable."),
+        (json!({ "oauthTokenUrl": "idp token" }), "\"idp token\" is not a valid token URL."),
+        (json!({ "oauthTokenUrl": {} }), "\"[object Object]\" is not a valid token URL."),
+        (json!({ "oauthTokenUrl": "ftp://idp.example.com/token" }), "The token URL must start with https:// (or http:// for an identity provider on your own network)."),
+        (json!({ "oauthClientId": null }), "Client ID is required for an OAuth 2.0 variable."),
+        (json!({ "oauthClientId": 5 }), "Client ID is required for an OAuth 2.0 variable."),
+        (json!({ "oauthClientId": " " }), "Client ID is required for an OAuth 2.0 variable."),
+        (json!({ "oauthClientSecret": 5 }), "Client secret must be text."),
+        (json!({ "oauthRefreshToken": {} }), "Refresh token must be text."),
+        (json!({ "oauthScope": true }), "Scope must be text."),
+        (json!({ "oauthClientSecret": "" }), "Client secret is required for the Client Credentials grant."),
+        (json!({ "oauthGrantType": "Refresh Token", "oauthRefreshToken": " " }), "Refresh token is required for the Refresh Token grant."),
+        (json!({ "oauthAdditionalParameters": ["a"] }), "Additional parameters must be a set of names and values."),
+        (json!({ "oauthAdditionalParameters": { " ": "x" } }), "Every additional parameter needs a name."),
+        (json!({ "oauthAdditionalParameters": { " Scope ": "x" } }), "\"Scope\" cannot be set as an additional parameter - OneUptime sets it from the variable's other settings."),
+        (json!({ "oauthAdditionalParameters": { "audience": ["a"] } }), "The additional parameter \"audience\" must be text, a number or true/false."),
+        (json!({ "oauthClientAuthenticationMethod": "Digest" }), "Client authentication must be HTTP Basic Header or Request Body."),
+    ];
+    for (columns, expected) in cases {
+        let message = refused(create(&harness, oauth(columns.clone()), &root).await)?;
+        assert_eq!(message, expected, "{columns}");
+    }
+    // An address a list of one makes is the address, as Node's String() reads a list.
+    let id = create(
+        &harness,
+        oauth(json!({ "name": "listed", "oauthTokenUrl": ["http://idp.local/token"] })),
+        &root,
+    )
+    .await?;
+    assert_eq!(
+        variable(&harness, &id).await?.get("oauthTokenUrl"),
+        Some(&json!("http://idp.local/token"))
+    );
+    Ok(())
+}
+
+// ============================================================================
+// An update
+// ============================================================================
+
+struct Variables {
+    plain: String,
+    secret: String,
+    credentials: String,
+    refreshing: String,
+}
+
+async fn seed_variables(harness: &Harness) -> Fallible<Variables> {
+    let root = InteractionProps::root();
+    let plain = seed_variable(
+        &harness.pool,
+        json!({ "name": "plain", "description": "p" }),
+    )
+    .await?;
+    let secret =
+        seed_variable(&harness.pool, json!({ "name": "hidden", "isSecret": true })).await?;
+    let credentials = create(
+        harness,
+        oauth(json!({ "name": "credentials", "oauthScope": "read" })),
+        &root,
+    )
+    .await?;
+    let refreshing = create(
+        harness,
+        oauth(json!({ "name": "refreshing", "oauthGrantType": "Refresh Token", "oauthRefreshToken": "rt",
+                       "oauthAdditionalParameters": { "audience": "api", "n": 5 } })),
+        &root,
+    )
+    .await?;
+    Ok(Variables {
+        plain,
+        secret,
+        credentials,
+        refreshing,
+    })
+}
+
+fn by_id(id: &str) -> Value {
+    json!({ "_id": id })
+}
+
+#[tokio::test]
+async fn an_update_is_checked_as_node_checks_it() -> TestResult {
+    let Some(harness) = start().await? else {
+        return Ok(());
+    };
+    let root = InteractionProps::root();
+    let v = seed_variables(&harness).await?;
+
+    let message = refused(update(&harness, by_id(&v.plain), json!({ "name": 5 }), &root).await)?;
+    assert_eq!(message, "Workflow variable name must be text.");
+
+    // A secret stays secret; marking one secret, or a plain one plain, is no un-marking.
+    let message = refused(
+        update(
+            &harness,
+            by_id(&v.secret),
+            json!({ "isSecret": "no" }),
+            &root,
+        )
+        .await,
+    )?;
+    assert_eq!(message, "\"hidden\" is marked secret, and a secret variable cannot be un-marked. Its value is redacted from workflow run logs, and clearing the flag would publish that value to the logs of every later run. Delete the variable and create it again if it should no longer be secret.");
+    assert_eq!(
+        update(
+            &harness,
+            by_id(&v.secret),
+            json!({ "isSecret": " Yes " }),
+            &root
+        )
+        .await?,
+        1
+    );
+    assert_eq!(
+        update(&harness, by_id(&v.secret), json!({ "isSecret": 1 }), &root).await?,
+        1
+    );
+    assert_eq!(
+        update(
+            &harness,
+            by_id(&v.secret),
+            json!({ "isSecret": true }),
+            &root
+        )
+        .await?,
+        1
+    );
+    assert_eq!(
+        update(
+            &harness,
+            by_id(&v.plain),
+            json!({ "isSecret": false }),
+            &root
+        )
+        .await?,
+        1
+    );
+    let message =
+        refused(update(&harness, by_id(&v.secret), json!({ "isSecret": [] }), &root).await)?;
+    assert!(
+        message.starts_with("\"hidden\" is marked secret"),
+        "{message}"
+    );
+
+    // An OAuth 2.0 variable's value is its token.
+    let message = refused(
+        update(
+            &harness,
+            by_id(&v.credentials),
+            json!({ "content": "x" }),
+            &root,
+        )
+        .await,
+    )?;
+    assert_eq!(message, "\"credentials\" is an OAuth 2.0 variable. Its value is the access token OneUptime fetches from your identity provider, so it cannot be set by hand. Change its OAuth settings or credentials instead.");
+    assert_eq!(
+        update(
+            &harness,
+            by_id(&v.credentials),
+            json!({ "content": " ", "description": "d" }),
+            &root
+        )
+        .await?,
+        1
+    );
+    assert_eq!(
+        variable(&harness, &v.credentials).await?.get("content"),
+        Some(&json!(""))
+    );
+
+    // OAuth settings are an OAuth 2.0 variable's alone.
+    let both = json!({ "_id": { "_type": "Includes", "value": [v.plain, v.credentials] } });
+    let message =
+        refused(update(&harness, both.clone(), json!({ "oauthScope": "x" }), &root).await)?;
+    assert_eq!(message, "OAuth settings can only be changed on OAuth 2.0 variables, and this update also matches Static variables. Update them separately.");
+    assert_eq!(
+        update(&harness, both, json!({ "content": "" }), &root).await?,
+        2
+    );
+    assert_eq!(
+        variable(&harness, &v.plain).await?.get("content"),
+        Some(&json!(""))
+    );
+    assert_eq!(
+        update(
+            &harness,
+            by_id(&v.plain),
+            json!({ "oauthTokenUrl": "https://x.example.com", "content": "v" }),
+            &root
+        )
+        .await?,
+        1
+    );
+    let plain = variable(&harness, &v.plain).await?;
+    assert_eq!(
+        plain.get("oauthTokenUrl").unwrap_or(&Value::Null),
+        &Value::Null
+    );
+    assert_eq!(plain.get("content"), Some(&json!("v")));
+
+    let cases = [
+        (&v.credentials, json!({ "oauthTokenUrl": "nope" }), "\"nope\" is not a valid token URL."),
+        (&v.credentials, json!({ "oauthClientId": " " }), "Client ID is required for an OAuth 2.0 variable."),
+        (&v.credentials, json!({ "oauthScope": 5 }), "Scope must be text."),
+        (&v.credentials, json!({ "oauthAdditionalParameters": "a=b" }), "Additional parameters must be a set of names and values."),
+        (&v.credentials, json!({ "oauthClientAuthenticationMethod": "Digest" }), "Client authentication must be HTTP Basic Header or Request Body."),
+        (&v.credentials, json!({ "oauthClientSecret": " " }), "The client secret of \"credentials\" cannot be removed: the Client Credentials grant needs one."),
+        (&v.credentials, json!({ "oauthRefreshToken": "rt" }), "\"credentials\" uses the Client Credentials grant, which does not use a refresh token."),
+        (&v.refreshing, json!({ "oauthRefreshToken": "" }), "The refresh token of \"refreshing\" cannot be removed: the Refresh Token grant needs one. Paste a new one to replace it."),
+    ];
+    for (id, data, expected) in cases {
+        let message = refused(update(&harness, by_id(id), data.clone(), &root).await)?;
+        assert_eq!(message, expected, "{data}");
+    }
+
+    // Each setting tidied as on a new variable.
+    let data = json!({
+        "oauthTokenUrl": " https://idp.example.com/v2 ", "oauthClientId": " app2 ", "oauthScope": " ",
+        "oauthAdditionalParameters": { " audience ": "web" }, "oauthClientAuthenticationMethod": "",
+        "oauthClientSecret": "", "oauthRefreshToken": "rt2"
+    });
+    assert_eq!(
+        update(&harness, by_id(&v.refreshing), data, &root).await?,
+        1
+    );
+    let stored = variable(&harness, &v.refreshing).await?;
+    assert_eq!(
+        stored.get("oauthTokenUrl"),
+        Some(&json!("https://idp.example.com/v2"))
+    );
+    assert_eq!(stored.get("oauthClientId"), Some(&json!("app2")));
+    assert_eq!(
+        stored.get("oauthScope").unwrap_or(&Value::Null),
+        &Value::Null
+    );
+    assert_eq!(
+        stored.get("oauthAdditionalParameters"),
+        Some(&json!({ "audience": "web" }))
+    );
+    assert_eq!(
+        stored.get("oauthClientAuthenticationMethod"),
+        Some(&json!("HTTP Basic Header"))
+    );
+    assert_eq!(
+        stored.get("oauthClientSecret").unwrap_or(&Value::Null),
+        &Value::Null
+    );
+    assert_eq!(stored.get("oauthRefreshToken"), Some(&json!("rt2")));
+    // A blank refresh token on a grant that uses none, and blank parameters, change nothing.
+    let data = json!({ "oauthRefreshToken": " ", "oauthAdditionalParameters": {} });
+    assert_eq!(
+        update(&harness, by_id(&v.credentials), data, &root).await?,
+        1
+    );
+    assert_eq!(
+        variable(&harness, &v.credentials)
+            .await?
+            .get("oauthAdditionalParameters")
+            .unwrap_or(&Value::Null),
+        &Value::Null
+    );
+    Ok(())
+}
+
+async fn token_state(pool: &PgPool, id: &str) -> Fallible<Option<String>> {
+    Ok(sqlx::query_scalar(
+        r#"SELECT "oauthLastRefreshError" FROM "WorkflowVariable" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(id)
+    .fetch_one(pool)
+    .await?)
+}
+
+async fn fetch_token(pool: &PgPool, id: &str) -> TestResult {
+    sqlx::query(r#"UPDATE "WorkflowVariable" SET "oauthLastRefreshError" = 'denied', "oauthLastRefreshErrorAt" = now() WHERE "_id" = $1::uuid"#)
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn new_oauth_settings_forget_the_fetched_token() -> TestResult {
+    let Some(harness) = start().await? else {
+        return Ok(());
+    };
+    let root = InteractionProps::root();
+    let v = seed_variables(&harness).await?;
+    fetch_token(&harness.pool, &v.refreshing).await?;
+    // The same settings, written another way, are no new settings.
+    let same = json!({ "oauthScope": null, "oauthAdditionalParameters": { "n": "5", " audience": "api" },
+                       "oauthTokenUrl": "https://idp.example.com/token " });
+    assert_eq!(
+        update(&harness, by_id(&v.refreshing), same, &root).await?,
+        1
+    );
+    assert_eq!(
+        token_state(&harness.pool, &v.refreshing).await?,
+        Some("denied".to_string())
+    );
+    // New ones are.
+    assert_eq!(
+        update(
+            &harness,
+            by_id(&v.refreshing),
+            json!({ "oauthScope": "admin" }),
+            &root
+        )
+        .await?,
+        1
+    );
+    assert_eq!(token_state(&harness.pool, &v.refreshing).await?, None);
+    let stored = variable(&harness, &v.refreshing).await?;
+    assert_eq!(
+        stored
+            .get("oauthLastRefreshErrorAt")
+            .unwrap_or(&Value::Null),
+        &Value::Null
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_rename_never_takes_another_variables_name() -> TestResult {
+    let Some(harness) = start().await? else {
+        return Ok(());
+    };
+    let root = InteractionProps::root();
+    let workflow = seed_workflow(&harness.pool, json!({})).await?;
+    let other = seed_workflow(&harness.pool, json!({})).await?;
+    let alpha = seed_variable(
+        &harness.pool,
+        json!({ "name": "alpha", "workflowId": workflow }),
+    )
+    .await?;
+    seed_variable(
+        &harness.pool,
+        json!({ "name": "beta", "workflowId": workflow }),
+    )
+    .await?;
+    seed_variable(
+        &harness.pool,
+        json!({ "name": "delta", "workflowId": other }),
+    )
+    .await?;
+    let gamma = seed_variable(&harness.pool, json!({ "name": "gamma" })).await?;
+    seed_variable(&harness.pool, json!({ "name": "epsilon" })).await?;
+    seed_variable(
+        &harness.pool,
+        json!({ "name": "zeta", "deletedAt": "2024-01-01T00:00:00Z" }),
+    )
+    .await?;
+
+    match update(&harness, by_id(&alpha), json!({ "name": " BETA " }), &root).await {
+        Err(DbError::NameTaken {
+            message,
+            key_columns,
+            constraint,
+        }) => {
+            assert_eq!(message, "A workflow variable named \" BETA \" already exists on this workflow. Variable names must be unique within a workflow.");
+            assert!(key_columns.is_empty() && constraint.is_none());
+        }
+        other => return Err(format!("expected the name taken, got {other:?}").into()),
+    }
+    match update(&harness, by_id(&gamma), json!({ "name": "Epsilon" }), &root).await {
+        Err(DbError::NameTaken { message, .. }) => assert_eq!(message, "A global variable named \"Epsilon\" already exists in this project. Global variable names must be unique."),
+        other => return Err(format!("expected the name taken, got {other:?}").into()),
+    }
+    // Its own name in another case, another workflow's name, a deleted variable's name.
+    assert_eq!(
+        update(&harness, by_id(&alpha), json!({ "name": "ALPHA" }), &root).await?,
+        1
+    );
+    assert_eq!(
+        update(&harness, by_id(&alpha), json!({ "name": "delta" }), &root).await?,
+        1
+    );
+    assert_eq!(
+        update(&harness, by_id(&gamma), json!({ "name": "zeta" }), &root).await?,
+        1
+    );
+    let message = refused(
+        update(
+            &harness,
+            json!({ "workflowId": workflow }),
+            json!({ "name": "same" }),
+            &root,
+        )
+        .await,
+    )?;
+    assert_eq!(
+        message,
+        "Cannot rename 2 workflow variables to \"same\" at once. Variable names must be unique."
+    );
+
+    // Nor does a new variable, among its workflow's or the project's globals.
+    let (on, by) = (&harness, &root);
+    let taken = move |data: Value| async move {
+        match create(on, data, by).await {
+            Err(DbError::NameTaken { message, .. }) => Ok(message),
+            other => Err(format!("expected the name taken, got {other:?}")),
+        }
+    };
+    let message = taken(json!({ "projectId": PROJECT, "name": " Beta ", "content": "v", "workflow": { "_id": workflow } })).await?;
+    assert_eq!(
+        message,
+        "Workflow Variable with the same name already exists."
+    );
+    assert_eq!(
+        taken(json!({ "projectId": PROJECT, "name": "ZETA", "content": "v" })).await?,
+        message
+    );
+    create(
+        &harness,
+        json!({ "projectId": PROJECT, "name": "beta", "content": "v" }),
+        &root,
+    )
+    .await?;
+    create(
+        &harness,
+        json!({ "projectId": PROJECT, "name": "gamma", "content": "v", "workflowId": other }),
+        &root,
+    )
+    .await?;
+    Ok(())
+}
+
+// ============================================================================
+// The givers of a workflow that runs with more than the default permissions
+// ============================================================================
+
+async fn seed_role(pool: &PgPool, name: &str, rows: &[(&str, &str, &[&str])]) -> Fallible<String> {
+    let defaults = json!({ "projectId": PROJECT, "slug": Uuid::new_v4().to_string() });
+    let role = seed(pool, "CustomRole", defaults, json!({ "name": name })).await?;
+    for (permission, scope, labels) in rows {
+        let defaults = json!({ "projectId": PROJECT, "customRoleId": role });
+        let id = seed(
+            pool,
+            "CustomRolePermission",
+            defaults,
+            json!({ "permission": permission, "scope": scope }),
+        )
+        .await?;
+        for label in *labels {
+            sqlx::query(r#"INSERT INTO "CustomRolePermissionLabel" ("customRolePermissionId", "labelId") VALUES ($1::uuid, $2::uuid)"#)
+                .bind(&id)
+                .bind(label)
+                .execute(pool)
+                .await?;
+        }
+    }
+    Ok(role)
+}
+
+async fn seed_label(pool: &PgPool) -> Fallible<String> {
+    let name = Uuid::new_v4().to_string();
+    seed(
+        pool,
+        "Label",
+        json!({ "projectId": PROJECT, "color": "#fff", "slug": name }),
+        json!({ "name": name }),
+    )
+    .await
+}
+
+fn labelled(permission: &str, labels: &[&str]) -> UserPermission {
+    UserPermission::allow(permission)
+        .with_labels(labels.iter().copied())
+        .with_scope(PermissionScope::Labels)
+}
+
+#[tokio::test]
+async fn a_raised_workflows_variables_are_changed_by_its_holders_alone() -> TestResult {
+    let Some(harness) = start().await? else {
+        return Ok(());
+    };
+    let plain = seed_workflow(&harness.pool, json!({})).await?;
+    let owned = seed_workflow(&harness.pool, json!({ "runAs": "ProjectOwner" })).await?;
+    let unreadable = seed_workflow(&harness.pool, json!({ "runAs": "Root" })).await?;
+    let variable_of = |workflow: &str, name: &str| json!({ "projectId": PROJECT, "name": name, "content": "v", "workflowId": workflow });
+
+    // The default holds nobody back, and names no giver; nor does a global variable.
+    create(&harness, variable_of(&plain, "a"), &admin()).await?;
+    assert_eq!(giver_of(&harness.pool, &plain).await?.0, None);
+    let global = json!({ "projectId": PROJECT, "name": "global", "content": "v" });
+    create(&harness, global, &admin()).await?;
+
+    let refusal = "This variable belongs to a workflow that runs as Project Owner, so only Project Owners can change it.";
+    assert_eq!(
+        not_authorized(create(&harness, variable_of(&owned, "a"), &admin()).await)?,
+        refusal
+    );
+    assert_eq!(
+        not_authorized(create(&harness, variable_of(&unreadable, "a"), &admin()).await)?,
+        refusal
+    );
+    let label = seed_label(&harness.pool).await?;
+    let block = UserPermission::block("ProjectOwner").with_labels([label.as_str()]);
+    let blocked = person(OWNER, vec![UserPermission::allow("ProjectOwner"), block]);
+    assert_eq!(
+        not_authorized(create(&harness, variable_of(&owned, "a"), &blocked).await)?,
+        refusal
+    );
+    let mut steps = owner();
+    steps.user_type = UserType::Workflow;
+    assert_eq!(
+        not_authorized(create(&harness, variable_of(&owned, "a"), &steps).await)?,
+        format!("{refusal} {}", run_as::GIVER_ONLY_MESSAGE)
+    );
+
+    // A Project Owner may, and becomes the workflow's giver, the workflow otherwise as it was.
+    let before = giver_of(&harness.pool, &owned).await?;
+    let id = create(&harness, variable_of(&owned, "a"), &owner()).await?;
+    let (user, key, at, updated_at) = giver_of(&harness.pool, &owned).await?;
+    assert_eq!((user.as_deref(), key), (Some(OWNER), None));
+    assert!(at.is_some_and(|at| (Utc::now() - at).num_seconds() < 60));
+    assert_eq!(updated_at, before.3);
+
+    // So may a project API key with Project Owner.
+    let mut api_key = InteractionProps::for_api_key(PROJECT, KEY, Some("Deploys"));
+    api_key.current_plan = Some(PlanType::Enterprise);
+    api_key.user_tenant_access_permission.insert(
+        PROJECT.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+            is_sso_sign_in_awaited: false,
+        },
+    );
+    assert_eq!(
+        update(&harness, by_id(&id), json!({ "content": "w" }), &api_key).await?,
+        1
+    );
+    let (user, key, ..) = giver_of(&harness.pool, &owned).await?;
+    assert_eq!((user, key.as_deref()), (None, Some(KEY)));
+
+    // An update and a delete are held to the holders too; OneUptime's are not, and name no giver.
+    assert_eq!(
+        not_authorized(update(&harness, by_id(&id), json!({ "content": "x" }), &admin()).await)?,
+        refusal
+    );
+    assert_eq!(
+        update(&harness, by_id(&id), json!({ "content": "x" }), &owner()).await?,
+        1
+    );
+    let root = InteractionProps::root();
+    create(&harness, variable_of(&owned, "a2"), &root).await?;
+    let of_owned = json!({ "workflowId": owned });
+    assert_eq!(
+        update(&harness, of_owned, json!({ "content": "z" }), &owner()).await?,
+        2
+    );
+    assert_eq!(
+        giver_of(&harness.pool, &owned).await?.0.as_deref(),
+        Some(OWNER)
+    );
+    sqlx::query(r#"UPDATE "Workflow" SET "runAsGivenByUserId" = NULL WHERE "_id" = $1::uuid"#)
+        .bind(&owned)
+        .execute(&harness.pool)
+        .await?;
+    assert_eq!(
+        update(
+            &harness,
+            by_id(&id),
+            json!({ "content": "y" }),
+            &InteractionProps::root()
+        )
+        .await?,
+        1
+    );
+    assert_eq!(giver_of(&harness.pool, &owned).await?.0, None);
+    let table = table("WorkflowVariable")?;
+    let delete = |props: InteractionProps| DeleteBy::new(row(by_id(&id)), props);
+    let deleted = harness.service.delete_by(table, delete(admin())).await;
+    assert_eq!(not_authorized(deleted)?, refusal);
+    assert_eq!(harness.service.delete_by(table, delete(owner())).await?, 1);
+    assert_eq!(
+        giver_of(&harness.pool, &owned).await?.0.as_deref(),
+        Some(OWNER)
+    );
+    let id = create(
+        &harness,
+        variable_of(&owned, "b"),
+        &InteractionProps::root(),
+    )
+    .await?;
+    assert_eq!(
+        harness
+            .service
+            .delete_by(
+                table,
+                DeleteBy::new(row(by_id(&id)), InteractionProps::root())
+            )
+            .await?,
+        1
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_custom_roles_workflow_is_changed_by_who_holds_every_permission_of_it() -> TestResult {
+    let Some(harness) = start().await? else {
+        return Ok(());
+    };
+    let (one, two) = (
+        seed_label(&harness.pool).await?,
+        seed_label(&harness.pool).await?,
+    );
+    let role = seed_role(
+        &harness.pool,
+        "Responders",
+        &[
+            ("ReadWorkflow", "All", &[]),
+            ("EditWorkflow", "Labels", &[&one]),
+            ("DeleteWorkflow", "Owned", &[]),
+            ("", "All", &[]),
+        ],
+    )
+    .await?;
+    let workflow = seed_workflow(
+        &harness.pool,
+        json!({ "runAs": "CustomRole", "runAsCustomRoleId": role }),
+    )
+    .await?;
+    let variable_of = |name: &str| json!({ "projectId": PROJECT, "name": name, "content": "v", "workflowId": workflow });
+    let holder = |rows: Vec<UserPermission>| {
+        let mut rows = rows;
+        rows.push(UserPermission::allow("ProjectAdmin"));
+        person(ADMIN, rows)
+    };
+
+    // Every permission of the role, at the same or a broader scope.
+    let mut wider = holder(vec![
+        UserPermission::allow("ReadWorkflow"),
+        labelled("EditWorkflow", &[&one, &two]),
+    ]);
+    wider.user_global_access_permission = Some(UserGlobalAccessPermission {
+        project_ids: vec![PROJECT.to_string()],
+        global_permissions: vec!["Public".to_string(), "User".to_string()],
+    });
+    create(&harness, variable_of("a"), &wider).await?;
+    assert_eq!(
+        giver_of(&harness.pool, &workflow).await?.0.as_deref(),
+        Some(ADMIN)
+    );
+
+    let refusal = "This variable belongs to a workflow that runs as the custom role \"Responders\", so only people who have every permission in \"Responders\" can change it.";
+    let narrower = holder(vec![
+        UserPermission::allow("ReadWorkflow"),
+        labelled("EditWorkflow", &[&two]),
+    ]);
+    assert_eq!(
+        not_authorized(create(&harness, variable_of("b"), &narrower).await)?,
+        refusal
+    );
+    let owned = holder(vec![
+        UserPermission::allow("ReadWorkflow"),
+        UserPermission::allow("EditWorkflow").with_scope(PermissionScope::Owned),
+    ]);
+    assert_eq!(
+        not_authorized(create(&harness, variable_of("b"), &owned).await)?,
+        refusal
+    );
+    let blocked = holder(vec![
+        UserPermission::allow("ReadWorkflow"),
+        UserPermission::allow("EditWorkflow"),
+        UserPermission::block("EditWorkflow").with_labels([one.as_str()]),
+    ]);
+    assert_eq!(
+        not_authorized(create(&harness, variable_of("b"), &blocked).await)?,
+        refusal
+    );
+    let everywhere = holder(vec![
+        UserPermission::allow("ReadWorkflow"),
+        UserPermission::allow("EditWorkflow"),
+        UserPermission::block("EditWorkflow"),
+    ]);
+    assert_eq!(
+        not_authorized(create(&harness, variable_of("b"), &everywhere).await)?,
+        refusal
+    );
+    let elsewhere = holder(vec![
+        UserPermission::allow("ReadWorkflow"),
+        labelled("EditWorkflow", &[&one]),
+        UserPermission::block("EditWorkflow")
+            .with_labels([two.as_str()])
+            .with_scope(PermissionScope::Labels),
+    ]);
+    create(&harness, variable_of("c"), &elsewhere).await?;
+
+    // A role that is gone holds nobody back; the workflow still names its giver.
+    sqlx::query(r#"UPDATE "CustomRole" SET "deletedAt" = now() WHERE "_id" = $1::uuid"#)
+        .bind(&role)
+        .execute(&harness.pool)
+        .await?;
+    sqlx::query(r#"UPDATE "Workflow" SET "runAsGivenByUserId" = NULL WHERE "_id" = $1::uuid"#)
+        .bind(&workflow)
+        .execute(&harness.pool)
+        .await?;
+    create(&harness, variable_of("d"), &holder(Vec::new())).await?;
+    assert_eq!(
+        giver_of(&harness.pool, &workflow).await?.0.as_deref(),
+        Some(ADMIN)
+    );
+    let roleless = seed_workflow(&harness.pool, json!({ "runAs": "CustomRole" })).await?;
+    create(
+        &harness,
+        json!({ "projectId": PROJECT, "name": "e", "content": "v", "workflowId": roleless }),
+        &admin(),
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_caller_cannot_name_the_workflows_its_update_raised() -> TestResult {
+    let Some(harness) = start().await? else {
+        return Ok(());
+    };
+    let plain = seed_workflow(&harness.pool, json!({})).await?;
+    let id = seed_variable(&harness.pool, json!({ "workflowId": plain })).await?;
+    let table = table("WorkflowVariable")?;
+    let mut update_by = UpdateBy::new(row(by_id(&id)), row(json!({ "content": "w" })), admin());
+    update_by.misc_data_props.insert(
+        "workflowVariable.raisedWorkflowIds".to_string(),
+        json!([plain]),
+    );
+    assert_eq!(harness.service.update_by(table, update_by).await?, 1);
+    assert_eq!(giver_of(&harness.pool, &plain).await?.0, None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_giver_that_cannot_be_recorded_is_logged_and_the_change_kept() -> TestResult {
+    let Some(harness) = start().await? else {
+        return Ok(());
+    };
+    let owned = seed_workflow(&harness.pool, json!({ "runAs": "ProjectOwner" })).await?;
+    sqlx::raw_sql(
+        r#"CREATE FUNCTION refuse_givers() RETURNS trigger LANGUAGE plpgsql AS $body$ BEGIN RAISE EXCEPTION 'givers are refused here'; END $body$;
+           CREATE TRIGGER refuse_givers BEFORE UPDATE OF "runAsGivenAt" ON "Workflow" FOR EACH ROW EXECUTE FUNCTION refuse_givers();"#,
+    )
+    .execute(&harness.pool)
+    .await?;
+    let data = json!({ "projectId": PROJECT, "name": "a", "content": "v", "workflowId": owned });
+    let (created, logs) = logged(create(&harness, data, &owner())).await;
+    created?;
+    assert!(logs.contains("Could not record who gave workflows their permissions after a change to their variables: "), "{logs}");
+    assert!(logs.contains("givers are refused here"), "{logs}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_authority_reads_and_words_run_as_as_node_does() -> TestResult {
+    assert_eq!(run_as::read_run_as(None), Some(RunAsKind::Default));
+    assert_eq!(
+        run_as::read_run_as(Some(&json!(""))),
+        Some(RunAsKind::Default)
+    );
+    assert_eq!(run_as::read_run_as(Some(&json!(5))), None);
+    assert_eq!(
+        run_as::describe(RunAsKind::CustomRole, None),
+        "a custom role"
+    );
+    assert_eq!(
+        run_as::describe(RunAsKind::Default, None),
+        "the default permissions"
+    );
+    assert_eq!(
+        run_as::act_refusal(RunAsAction::Change, RunAsKind::CustomRole, Some("")),
+        "This workflow runs as a custom role, so only people who have every permission in its custom role can change it. You can still turn it off."
+    );
+    assert_eq!(
+        run_as::act_refusal(RunAsAction::Run, RunAsKind::ProjectOwner, None),
+        "This workflow runs as Project Owner, so only Project Owners can run it by hand."
+    );
+    // A person by their id, an API key by its, and neither OneUptime nor the master API key.
+    let person = InteractionProps::for_user(OWNER, Some(PROJECT));
+    assert_eq!(
+        RunAsGiver::of(&person),
+        Some(RunAsGiver::Person(OWNER.to_string()))
+    );
+    assert_eq!(
+        RunAsGiver::of(&person).map(|giver| giver.given_by().0.map(str::to_string)),
+        Some(Some(OWNER.to_string()))
+    );
+    let mut master_key = InteractionProps::for_api_key(PROJECT, KEY, None::<String>);
+    master_key.is_master_admin = true;
+    assert_eq!(RunAsGiver::of(&master_key), None);
+    let mut blank = InteractionProps::for_user("", Some(PROJECT));
+    blank.api_key_name = Some(String::new());
+    assert_eq!(RunAsGiver::of(&blank), None);
+    // OneUptime acts on any workflow.
+    let service = PgService::new(
+        Arc::new(InMemoryPgExecutor::new()),
+        PgServiceConfig::default(),
+    );
+    let root = InteractionProps::root();
+    run_as::assert_may_act(
+        &service,
+        Some(&json!("ProjectOwner")),
+        None,
+        PROJECT,
+        &root,
+        RunAsAction::Change,
+    )
+    .await?;
+    // And anyone on a workflow that runs with the default permissions.
+    let action = RunAsAction::Run;
+    run_as::assert_may_act(&service, None, None, PROJECT, &person, action).await?;
+    Ok(())
+}
+
+// ============================================================================
+// The schedules that name a variable
+// ============================================================================
+
+#[tokio::test]
+async fn the_live_schedules_that_name_a_variable_move() -> TestResult {
+    let Some(harness) = start().await? else {
+        return Ok(());
+    };
+    let root = InteractionProps::root();
+    let schedule = |schedule: &str| json!({ "triggerId": "schedule", "triggerArguments": { "schedule": schedule } });
+    let local = seed_workflow(&harness.pool, schedule("{{local.variables.cron}} * * *")).await?;
+    let global = seed_workflow(&harness.pool, schedule("{{ global.variables.cron }}")).await?;
+    let mut off = schedule("{{global.variables.cron}}");
+    off["isEnabled"] = json!(false);
+    seed_workflow(&harness.pool, off).await?;
+    let mut archived = schedule("{{global.variables.cron}}");
+    archived["isArchived"] = json!(true);
+    seed_workflow(&harness.pool, archived).await?;
+    seed_workflow(&harness.pool, json!({ "triggerId": "webhook", "triggerArguments": { "schedule": "{{global.variables.cron}}" } })).await?;
+    seed_workflow(
+        &harness.pool,
+        schedule("{{global.variables.other}} {{global.variables.cron"),
+    )
+    .await?;
+    seed_workflow(
+        &harness.pool,
+        json!({ "triggerId": "schedule", "triggerArguments": { "schedule": 5 } }),
+    )
+    .await?;
+    let gone = seed_workflow(&harness.pool, schedule("{{local.variables.cron}}")).await?;
+
+    let key = Some(cluster_key());
+    create(
+        &harness,
+        json!({ "projectId": PROJECT, "name": "cron", "content": "0", "workflowId": local }),
+        &root,
+    )
+    .await?;
+    assert_eq!(harness.notices.take(), vec![(local.clone(), key.clone())]);
+    let id = create(
+        &harness,
+        json!({ "projectId": PROJECT, "name": "cron", "content": "0" }),
+        &root,
+    )
+    .await?;
+    assert_eq!(harness.notices.take(), vec![(global.clone(), key.clone())]);
+    let of_gone = create(
+        &harness,
+        json!({ "projectId": PROJECT, "name": "cron", "content": "0", "workflowId": gone }),
+        &root,
+    )
+    .await?;
+    assert_eq!(harness.notices.take(), vec![(gone.clone(), key.clone())]);
+    sqlx::query(r#"UPDATE "Workflow" SET "deletedAt" = now() WHERE "_id" = $1::uuid"#)
+        .bind(&gone)
+        .execute(&harness.pool)
+        .await?;
+    let data = json!({ "content": "1" });
+    assert_eq!(update(&harness, by_id(&of_gone), data, &root).await?, 1);
+    assert_eq!(harness.notices.take(), Vec::new());
+
+    // A change to what a schedule reads moves it; any other change does not.
+    assert_eq!(
+        update(&harness, by_id(&id), json!({ "description": "d" }), &root).await?,
+        1
+    );
+    assert_eq!(harness.notices.take(), Vec::new());
+    assert_eq!(
+        update(&harness, by_id(&id), json!({ "content": "5" }), &root).await?,
+        1
+    );
+    assert_eq!(harness.notices.take(), vec![(global.clone(), key.clone())]);
+
+    // A notice the workflow service refuses is no failure, and nothing is logged, as in Node.
+    harness.notices.answer.store(401, Ordering::SeqCst);
+    let (updated, logs) = logged(update(
+        &harness,
+        by_id(&id),
+        json!({ "name": "cron" }),
+        &root,
+    ))
+    .await;
+    assert_eq!(updated?, 1);
+    assert_eq!(harness.notices.take(), vec![(global, key.clone())]);
+    assert!(!logs.contains("Could not"), "{logs}");
+
+    // A variable no schedule can name moves none.
+    let unnamed = seed_variable(&harness.pool, json!({ "name": "" })).await?;
+    assert_eq!(
+        update(&harness, by_id(&unnamed), json!({ "content": "6" }), &root).await?,
+        1
+    );
+    assert_eq!(harness.notices.take(), Vec::new());
+
+    // A workflow whose schedule names two variables one write saves moves once.
+    let both = schedule("{{global.variables.left}} {{global.variables.right}}");
+    let pair = seed_workflow(&harness.pool, both).await?;
+    let mut saved = Vec::new();
+    for name in ["left", "right"] {
+        let data = json!({ "projectId": PROJECT, "name": name, "content": "0" });
+        saved.push(create(&harness, data, &root).await?);
+        assert_eq!(harness.notices.take(), vec![(pair.clone(), key.clone())]);
+    }
+    let query = json!({ "_id": { "_type": "Includes", "value": saved } });
+    assert_eq!(
+        update(&harness, query, json!({ "content": "2" }), &root).await?,
+        2
+    );
+    assert_eq!(harness.notices.take(), vec![(pair, key)]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_notice_that_cannot_be_sent_is_logged_and_the_change_kept() -> TestResult {
+    let Some(harness) = start().await? else {
+        return Ok(());
+    };
+    let workflow = seed_workflow(&harness.pool, json!({ "triggerId": "schedule", "triggerArguments": { "schedule": "{{local.variables.cron}}" } })).await?;
+    let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+    let unreachable = service_on(
+        &harness.pool,
+        WorkflowServiceNotice::new(format!("http://{closed}"), key_source(Ok(cluster_key()))),
+    )?;
+    let data =
+        json!({ "projectId": PROJECT, "name": "cron", "content": "0", "workflowId": workflow });
+    let table = table("WorkflowVariable")?;
+    let (created, logs) =
+        logged(unreachable.create(table, row(data), &InteractionProps::root(), Vec::new())).await;
+    let id = created?
+        .record
+        .get("_id")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let expected = format!("Could not move the schedule of workflow {workflow} to its variable's new value; the schedule reconciler moves it within the hour: Request failed to http://{closed}/workflow/update/{workflow}. ");
+    assert!(logs.contains(&expected), "{logs}");
+
+    // A key that cannot be read sends nothing.
+    let keyless = WorkflowServiceNotice::new(
+        format!("http://{closed}"),
+        key_source(Err("no signing key".to_string())),
+    );
+    assert!(format!("{keyless:?}").starts_with("WorkflowServiceNotice { app: \"http://"));
+    let keyless = service_on(&harness.pool, keyless)?;
+    let change = UpdateBy::new(
+        row(by_id(&id)),
+        row(json!({ "content": "1" })),
+        InteractionProps::root(),
+    );
+    let (updated, logs) = logged(keyless.update_by(table, change)).await;
+    assert_eq!(updated?, 1);
+    let expected = format!("Could not move the schedule of workflow {workflow} to its variable's new value; the schedule reconciler moves it within the hour: Request failed to http://{closed}/workflow/update/{workflow}. no signing key");
+    assert!(logs.contains(&expected), "{logs}");
+    Ok(())
+}
+
+// ============================================================================
+// What fails around the write: logged, the write kept
+// ============================================================================
+
+/// The hooks on a database in memory, whose next read or write fails when told to.
+fn in_memory() -> Fallible<(Arc<InMemoryPgExecutor>, PgService, WorkflowVariableHooks)> {
+    let executor = Arc::new(InMemoryPgExecutor::new());
+    let service = PgService::new(executor.clone(), PgServiceConfig::default());
+    // A database nothing answers at.
+    let pool = PgPoolOptions::new()
+        .acquire_timeout(Duration::from_secs(5))
+        .connect_lazy("postgres://127.0.0.1:1/unused")?;
+    let notice = WorkflowServiceNotice::new("http://127.0.0.1:9", key_source(Ok(cluster_key())));
+    let deps = WorkflowHookDeps::new(pool, notice);
+    assert!(format!("{deps:?}").contains("WorkflowServiceNotice"));
+    let hooks = WorkflowVariableHooks::new(deps);
+    assert!(format!("{hooks:?}").starts_with("WorkflowVariableHooks"));
+    Ok((executor, service, hooks))
+}
+
+fn failure() -> PgDriverErrorInfo {
+    PgDriverErrorInfo {
+        code: Some("57014".to_string()),
+        message: "canceling statement due to statement timeout".to_string(),
+        detail: None,
+        table: None,
+        constraint: None,
+    }
+}
+
+#[tokio::test]
+async fn what_fails_after_a_variable_is_written_is_logged() -> TestResult {
+    let (executor, service, hooks) = in_memory()?;
+    let ctx = HookContext {
+        service: &service,
+        table: table("WorkflowVariable")?,
+    };
+    let id = Uuid::new_v4();
+    let root = InteractionProps::root();
+
+    // The variables just saved cannot be read again.
+    executor.inject_next_driver_error(failure());
+    let mut on_create = OnCreate::new(CreateBy::new(row(json!({})), root.clone()));
+    let (created, logs) =
+        logged(hooks.on_create_success(ctx, &mut on_create, row(json!({ "_id": id.to_string() }))))
+            .await;
+    created?;
+    assert!(logs.contains("Could not move the schedules that name the workflow variables just saved; the schedule reconciler moves them within the hour: "), "{logs}");
+
+    // A schedule cannot be looked for.
+    executor.seed_row("WorkflowVariable", row(json!({ "_id": id.to_string(), "name": "cron", "workflowId": "nope", "projectId": PROJECT })));
+    let (created, logs) =
+        logged(hooks.on_create_success(ctx, &mut on_create, row(json!({ "_id": id.to_string() }))))
+            .await;
+    created?;
+    assert!(logs.contains("Could not find the schedules that name the workflow variables just saved; the schedule reconciler moves them within the hour: nope is not an id"), "{logs}");
+
+    // A fetched token cannot be forgotten.
+    executor.inject_next_driver_error(failure());
+    let update_by = UpdateBy::by_id(id, Map::new(), root);
+    let mut on_update =
+        OnUpdate::with_carry_forward(update_by, CarryForward::new(vec![id.to_string()]));
+    let (updated, logs) = logged(hooks.on_update_success(ctx, &mut on_update, &[id])).await;
+    updated?;
+    assert!(logs.contains(&format!("Could not clear the cached OAuth token of workflow variable {id} after its settings changed: ")), "{logs}");
+
+    // The names cannot be compared: the create is refused.
+    let named = row(json!({ "projectId": PROJECT, "name": "a" }));
+    let mut create_by = CreateBy::new(named, InteractionProps::root());
+    let compared = hooks
+        .on_before_create_unique_check(ctx, &mut create_by)
+        .await;
+    assert!(compared.is_err(), "{compared:?}");
+    Ok(())
+}

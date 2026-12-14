@@ -1172,6 +1172,21 @@ pub fn extract_referenced_variables(value: &Value) -> Vec<WorkflowVariableRefere
     references
 }
 
+/// Whether a schedule names the variable `name` of `scope` (`local` or `global`)
+/// (`scheduleNamesVariable`): one of its placeholders, trimmed, is
+/// `<scope>.variables.<name>`.
+pub(crate) fn schedule_names_variable(schedule: &str, scope: &str, name: &str) -> bool {
+    let path = format!("{scope}.variables.{name}");
+    let mut position = 0;
+    while let Some(placeholder) = find_next_placeholder(schedule, position, false) {
+        position = placeholder.end;
+        if js::js_trim(placeholder.inner) == path {
+            return true;
+        }
+    }
+    false
+}
+
 /// The variable a placeholder's trimmed inner text refers to, read as
 /// `parseTemplateExpressions` classifies it: an opening tag by the path
 /// after `#each` and its white space, a closing tag, `@index` and `this`

@@ -12,6 +12,7 @@ pub mod components;
 mod condition;
 pub mod engine;
 mod for_each;
+pub mod hooks;
 mod huntress;
 mod integration_step;
 mod javascript;
