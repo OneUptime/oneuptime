@@ -16,9 +16,11 @@ ou-config.workspace = true
 ou-http-kit.workspace = true
 parking_lot.workspace = true
 percent-encoding.workspace = true
+rand.workspace = true
 rustls.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
@@ -29,6 +31,8 @@ rcgen.workspace = true
 # The binaries hold both of rustls' crypto providers (ring comes with reqwest), so the
 # tests do too: a TLS connection must not depend on rustls choosing one by itself.
 rustls = { workspace = true, features = ["ring"] }
+# The Lua scripts' SHA1s are checked against their text.
+sha1.workspace = true
 tempfile.workspace = true
 tokio-rustls.workspace = true
 webpki-roots.workspace = true

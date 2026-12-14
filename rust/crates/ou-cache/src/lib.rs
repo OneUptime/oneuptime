@@ -3,6 +3,9 @@
 //!   Tokio broadcast channels (**zero Valkey required**).
 //! - Multi-replica HA mode: Valkey/Redis via `fred` (auto-enabled when
 //!   `VALKEY_HOST` or `REDIS_HOST` is configured).
+//!
+//! [`redis_semaphore`] holds Node's `Semaphore` locks and permit pools (redis-semaphore's
+//! `Mutex` and `Semaphore`), on Valkey as Node keeps them, or in the process.
 
 use async_trait::async_trait;
 use fred::prelude::*;
@@ -21,6 +24,8 @@ use std::time::{Duration, Instant};
 use thiserror::Error;
 use tokio::sync::broadcast;
 use uuid::Uuid;
+
+pub mod redis_semaphore;
 
 /// Cache, lock, and pub/sub errors.
 #[derive(Debug, Error)]
