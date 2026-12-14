@@ -1,0 +1,132 @@
+//! A sign-in builds its person's permissions again, for every server, before
+//! it makes their session, as Node's do (`AccessTokenService
+//! .refreshUserAllPermissions`): once the person is proved, and once a single
+//! sign-on has added them to its project's teams. One whose permissions cannot
+//! be built fails, as Node's does, and makes no session.
+
+use crate::common::{saml_provider, user, App, Idp, TestResult, HOST, PROJECT};
+use axum::http::{header, StatusCode};
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
+use ou_auth::router::IdentityStore;
+use ou_auth::saml::{GlobalSsoAttachment, SamlServiceProvider};
+use ou_auth::HttpProtocol;
+use serde_json::{json, Value};
+use std::sync::atomic::Ordering;
+use uuid::Uuid;
+
+/// What Node answers an error it does not explain (`sendUnexplainedError`).
+const UNEXPLAINED: &str =
+    "The server ran into a problem it could not explain, so this did not finish. Try again in a moment.";
+/// A second project, which the server's provider is attached to.
+const ATTACHED: &str = "8b4c0d2e-1f3a-4b5c-9d6e-7f8091a2b3c4";
+const ATTACHED_TEAM: &str = "9c5d1e3f-2a4b-4c6d-8e7f-8091a2b3c4d5";
+
+fn password() -> String {
+    ["Sign", "In", "Permissions", "7"].join("-")
+}
+
+fn credentials(password: &str) -> Value {
+    json!({ "data": { "email": "ada@example.com", "password": password } })
+}
+
+/// A password builds the permissions of whoever it signs in; a wrong one
+/// builds none.
+async fn a_password_sign_in_builds_its_persons_permissions_once_proved() -> TestResult {
+    let app = App::new()?;
+    let ada = app
+        .store
+        .upsert_user(user("ada@example.com", &password())?)
+        .await?;
+    let wrong = credentials("Not-Her-Password-1");
+    let (status, _, _) = app.post("/api/identity/login", wrong).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(app.refreshed.users(), Vec::<String>::new());
+
+    let (status, _, answer) = app
+        .post("/api/identity/login", credentials(&password()))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(app.refreshed.users(), [ada.id]);
+    Ok(())
+}
+
+/// A project's single sign-on builds its person's permissions once it has
+/// added them to the project's teams (`SSO.ts`), and the server's once it
+/// has added them to the projects it is attached to (`GlobalSSO.ts`).
+async fn a_single_sign_on_builds_its_persons_permissions_once_they_joined() -> TestResult {
+    let app = App::new()?;
+    let idp = Idp::new()?;
+    app.seed_project_saml(&idp, 10);
+    app.store
+        .seed_project(ATTACHED, vec![ATTACHED_TEAM.to_string()], Some(10));
+    let global = Uuid::new_v4().to_string();
+    let mut global_provider = saml_provider(&global, &idp, &[]);
+    global_provider.owner_id = None;
+    global_provider.global_attachments = vec![GlobalSsoAttachment {
+        project_id: ATTACHED.to_string(),
+        is_enabled: true,
+        valid_team_ids: vec![ATTACHED_TEAM.to_string()],
+    }];
+    app.store.seed_saml_provider(global_provider);
+    let ada = app
+        .store
+        .upsert_user(user("ada@example.com", &password())?)
+        .await?;
+
+    let (status, _, _) = app.saml_sign_in(&idp, "ada@example.com").await?;
+    assert_eq!(status, StatusCode::FOUND);
+    assert_eq!(app.refreshed.users(), vec![ada.id.clone()]);
+    assert_eq!(app.refreshed.projects(), [vec![PROJECT]]);
+
+    let sp = SamlServiceProvider::for_global_sso(HttpProtocol::Https, HOST, &global);
+    let response = STANDARD.encode(idp.response(&sp, "ada@example.com")?);
+    let acs = format!("/api/identity/global-idp-login/{global}");
+    let (status, _, _) = app.post_form(&acs, &[("SAMLResponse", &response)]).await?;
+    assert_eq!(status, StatusCode::FOUND);
+    assert_eq!(app.refreshed.users(), [ada.id.clone(), ada.id]);
+    assert_eq!(
+        app.refreshed.projects(),
+        [vec![PROJECT], vec![PROJECT, ATTACHED]]
+    );
+    Ok(())
+}
+
+/// A sign-in whose permissions cannot be built fails, as Node's does: with
+/// Node's answer for an error it does not explain, no cookie and no session.
+async fn a_sign_in_whose_permissions_cannot_be_built_makes_no_session() -> TestResult {
+    let app = App::new()?;
+    let idp = Idp::new()?;
+    app.seed_project_saml(&idp, 10);
+    let ada = app
+        .store
+        .upsert_user(user("ada@example.com", &password())?)
+        .await?;
+    app.refreshed.fails.store(true, Ordering::SeqCst);
+
+    let (status, headers, answer) = app
+        .post("/api/identity/login", credentials(&password()))
+        .await?;
+    let unexplained = json!({ "message": UNEXPLAINED });
+    assert_eq!(
+        (status, answer),
+        (StatusCode::INTERNAL_SERVER_ERROR, unexplained.clone())
+    );
+    assert!(headers.get(header::SET_COOKIE).is_none());
+
+    let (status, headers, body) = app.saml_sign_in(&idp, "ada@example.com").await?;
+    let answer: Value = serde_json::from_slice(&body)?;
+    assert_eq!(
+        (status, answer),
+        (StatusCode::INTERNAL_SERVER_ERROR, unexplained)
+    );
+    assert!(headers.get(header::SET_COOKIE).is_none());
+    assert!(app.store.list_user_sessions(&ada.id).await?.is_empty());
+    Ok(())
+}
+
+ou_auth::twin_tests!(
+    a_password_sign_in_builds_its_persons_permissions_once_proved,
+    a_single_sign_on_builds_its_persons_permissions_once_they_joined,
+    a_sign_in_whose_permissions_cannot_be_built_makes_no_session,
+);

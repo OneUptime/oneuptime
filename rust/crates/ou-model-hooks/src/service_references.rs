@@ -17,6 +17,10 @@
 //! crate's to port.
 
 use async_trait::async_trait;
+use ou_db_pg::query::validate_uuid;
+use ou_db_pg::record_privacy::{
+    self as privacy, private_parent_write_reason, PrivateRecordKind, PRIVATE_WRITE_REASON,
+};
 use ou_db_pg::relation_id::{is_present, read, read_consistent};
 use ou_db_pg::table_permission::{
     check_table_level_block_permissions, check_table_level_permissions, MONITOR,
@@ -2166,15 +2170,17 @@ async fn check_episode_member(
     create_by: &CreateBy,
     project: Option<&str>,
 ) -> Result<(), DbError> {
-    let (episode, record) = if ctx.table.table_name == "AlertEpisodeMember" {
+    let (episode, record, kind) = if ctx.table.table_name == "AlertEpisodeMember" {
         (
             ("alertEpisode", "The episode to add the alert to does not exist in this project, or you do not have access to it."),
             ("alert", "The alert to add does not exist in this project, or you do not have access to it."),
+            privacy::ALERT_EPISODE,
         )
     } else {
         (
             ("incidentEpisode", "The episode to add the incident to does not exist in this project, or you do not have access to it."),
             ("incident", "The incident to add does not exist in this project, or you do not have access to it."),
+            privacy::INCIDENT_EPISODE,
         )
     };
     let episode_id = named(ctx.table, &create_by.data, episode.0, "episode")?;
@@ -2182,17 +2188,45 @@ async fn check_episode_member(
     let Some(project) = project else {
         return Ok(());
     };
-    for (relation, id, refusal) in [
-        (episode.0, episode_id, episode.1),
-        (record.0, record_id, record.1),
-    ] {
-        if let Some(id) = id {
-            let target = target_of(ctx.table, relation)?;
-            check_readable_by_caller(ctx.service, target, &id, project, &create_by.props, refusal)
-                .await?;
-        }
+    let props = &create_by.props;
+    if let Some(id) = episode_id {
+        let target = target_of(ctx.table, episode.0)?;
+        check_readable_by_caller(ctx.service, target, &id, project, props, episode.1).await?;
+        // assertEpisodeReached: a private episode is added to only through the teams that own
+        // it, and the people named as its owners.
+        let refusal = format!(
+            "You do not have permission to add {}s to this episode. {PRIVATE_WRITE_REASON}",
+            record.0
+        );
+        check_reached(ctx, kind, &id, props, refusal).await?;
+    }
+    if let Some(id) = record_id {
+        let target = target_of(ctx.table, record.0)?;
+        check_readable_by_caller(ctx.service, target, &id, project, props, record.1).await?;
     }
     Ok(())
+}
+
+/// Node's `PrivateRecordWriteCheck.reaches`, refused in `refusal`: a create of `ctx.table`, a
+/// part of the private record `id` of `kind`, reaches it only through the teams that own it
+/// and the people named as its owners.
+async fn check_reached(
+    ctx: HookContext<'_>,
+    kind: PrivateRecordKind,
+    id: &str,
+    props: &InteractionProps,
+    refusal: String,
+) -> Result<(), DbError> {
+    let record = validate_uuid(id)?;
+    let create = DatabaseRequestType::Create;
+    if ctx
+        .service
+        .private_record_reached(ctx.table, create, record, kind, props)
+        .await?
+    {
+        return Ok(());
+    }
+    Err(DbError::NotAuthorized(refusal))
 }
 
 /// IncidentAlertService's check of the incident and the alert a link names: as the person may
@@ -2232,6 +2266,16 @@ async fn check_incident_alert(
                 )
                 .await?;
             }
+        }
+        // A link is as much a part of the alert as of the incident: a private alert is linked
+        // only with the permission of a team that owns it, or of a person who does. The
+        // incident's side is held by its own parent rule, in PgService.
+        if let Some(alert) = alert.as_deref() {
+            let refusal = format!(
+                "You do not have permission to link this alert to an incident. {}",
+                private_parent_write_reason("alert")
+            );
+            check_reached(ctx, privacy::ALERT, alert, &create_by.props, refusal).await?;
         }
     }
     let references: Vec<ProjectScopedReference> = [(incident, "Incident"), (alert, "Alert")]

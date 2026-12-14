@@ -244,8 +244,11 @@ async fn a_self_hosted_server_still_signs_a_new_account_in_at_once() -> TestResu
         names.iter().any(|c| c.starts_with("user-token=")),
         "{names:?}"
     );
-    assert!(app.account("ada@example.com").await?.is_email_verified);
+    let ada = app.account("ada@example.com").await?;
+    assert!(ada.is_email_verified);
     assert!(app.outbox().await?.is_empty());
+    // Signed in, with her permissions built first (`refreshUserAllPermissions`).
+    assert_eq!(app.refreshed.users(), [ada.id]);
     Ok(())
 }
 

@@ -3,7 +3,7 @@
 //! per account from a client and per client, before the route reads
 //! anything.
 
-use crate::common::{App, NoFetcher, TestResult, HOST, SECRET};
+use crate::common::{App, NoFetcher, Refreshed, TestResult, HOST, SECRET};
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{header, HeaderMap, Method, Request, StatusCode};
@@ -114,6 +114,7 @@ fn counting_in(
     let accounts = ou_auth::testing::store(&server);
     let mailer = Arc::new(InMemoryAccountMailer::new());
     let counts = Arc::new(IdentityRateLimit::new(store, config));
+    let refreshed = Arc::new(Refreshed::new(accounts.clone()));
     let state = IdentityAppState::new(
         server,
         accounts.clone(),
@@ -121,13 +122,15 @@ fn counting_in(
         Arc::new(NoFetcher),
     )?
     .with_mailer(mailer.clone())
-    .with_attempt_limits(AttemptLimits::new(counts, ClientIpResolver::new(1)));
+    .with_attempt_limits(AttemptLimits::new(counts, ClientIpResolver::new(1)))
+    .with_permission_refresher(refreshed.clone());
     let state = Arc::new(state);
     Ok(App {
         router: build_identity_router(state.clone()),
         state,
         store: accounts,
         mailer,
+        refreshed,
     })
 }
 

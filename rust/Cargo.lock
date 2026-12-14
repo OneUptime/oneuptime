@@ -2404,6 +2404,7 @@ version = "18.7.0"
 dependencies = [
  "async-trait",
  "chrono",
+ "flate2",
  "hex",
  "ou-cache",
  "ou-crypto",
@@ -2839,7 +2840,10 @@ dependencies = [
  "async-trait",
  "chrono",
  "chrono-tz",
+ "ou-cache",
+ "ou-config",
  "ou-db-pg",
+ "ou-markdown",
  "ou-schema-ir",
  "ou-testkit",
  "ou-wire",

@@ -102,6 +102,11 @@ pub const NOT_SERVED: &[NotServedTable] = &[
     NotServedTable::whole("EmailLog"),
     NotServedTable::only("File", &[Operation::Create]),
     NotServedTable::whole("GlobalConfig"),
+    // Until its create, update and delete run Node's GlobalSsoService checks.
+    NotServedTable::only(
+        "GlobalSSO",
+        &[Operation::Create, Operation::Update, Operation::Delete],
+    ),
     NotServedTable::whole("Incident"),
     NotServedTable::whole("IncidentAlert"),
     NotServedTable::whole("IncidentEpisode"),
@@ -147,6 +152,13 @@ pub const NOT_SERVED: &[NotServedTable] = &[
     NotServedTable::whole("TelemetryException"),
     NotServedTable::whole("TelemetryExceptionActivity"),
     NotServedTable::whole("TelemetrySourceMap"),
+    // Until its create, update and delete run Node's UserService checks.
+    NotServedTable::only(
+        "User",
+        &[Operation::Create, Operation::Update, Operation::Delete],
+    ),
+    // Until its update and delete run Node's UserSessionService checks.
+    NotServedTable::only("UserSession", &[Operation::Update, Operation::Delete]),
     NotServedTable::whole("UserTotpAuth"),
     NotServedTable::whole("VercelMarketplaceInstallation"),
     NotServedTable::whole("WebhookLog"),

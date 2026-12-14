@@ -15,7 +15,7 @@
 
 use crate::account_links::{has_expired, is_hyphenated_uuid, js_trim};
 use crate::crypto_tokens::TokenSigningKey;
-use crate::router::IdentityAppState;
+use crate::router::{refresh_all_permissions, IdentityAppState};
 use crate::store::{EmailVerificationTokenRecord, IdentityStore, InvitationRecord, UserRecord};
 use crate::{AuthConfig, AuthError};
 use chrono::{Duration, Utc};
@@ -292,7 +292,8 @@ pub async fn check_link(
 ///
 /// Where Node logs an acceptance that failed and answers `NotJoined`, this
 /// fails (`Failed`): either way the link is spent and no consent recorded.
-/// This port keeps no permissions to refresh after.
+/// With consent recorded, the account's permissions are built again for
+/// every server.
 pub async fn spend_link(
     state: &IdentityAppState,
     link: CheckedInvitationLink,
@@ -325,6 +326,7 @@ pub async fn spend_link(
     store
         .grant_project_sso_consent(&project_id, &user.id)
         .await?;
+    refresh_all_permissions(state, &user).await?;
     tracing::info!(user_id = %user.id, project_id = %project_id, "An invitation's link confirmed its project's single sign-on from the mailbox");
     Ok(Outcome::Confirmed)
 }

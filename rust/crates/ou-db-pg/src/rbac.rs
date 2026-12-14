@@ -3,9 +3,10 @@
 
 use crate::metadata::{
     current_user_column, find_column, find_link_table_relation, find_relation, find_table,
-    is_excluded_for_read, is_owner_only_column, is_retired_column, is_server_owned_on_create,
-    is_server_owned_on_update, join_table_columns, operational_wildcard_for, parent_access_rule,
-    target_table_of, BillingPlanGateRegistry, OwnerTableRegistry,
+    is_excluded_for_read, is_owner_only_column, is_parent_read_optional, is_retired_column,
+    is_server_owned_on_create, is_server_owned_on_update, join_table_columns,
+    operational_wildcard_for, parent_access_rule, parent_list_rule, target_table_of,
+    BillingPlanGateRegistry, OwnerTableRegistry, ParentListRule,
 };
 use crate::owned_scope::{narrows_records, owned_records_condition};
 use crate::props::{
@@ -31,6 +32,62 @@ const AUTO_GRANTED_TENANT_PERMISSIONS: &[&str] = &[
     "UnAuthorizedSsoUser",
     "ProjectApiKey",
 ];
+
+/// `table`'s own labels: their join table, and its columns naming the record and the label.
+/// `None` for a model that carries no labels.
+fn label_join_of(table: &PgTableDescriptor) -> Option<(String, String, String)> {
+    let rel = table
+        .access_control_column
+        .and_then(|col| find_relation(table, col))?;
+    let join_table = rel.join_table?;
+    let (source_fk, target_fk) = join_table_columns(table, rel);
+    Some((join_table.to_string(), source_fk, target_fk))
+}
+
+/// The rows of a model without labels whose parent carries one of `label_ids` (Node's
+/// `ReadPermission.getGrantedLabelsCondition`, by the key naming the parent or through the join
+/// table listing its parents): what a grant on the model limited to those labels reaches. `None`
+/// for a model read through no parent, or through parents that carry no labels.
+fn parent_labels_condition(
+    table: &PgTableDescriptor,
+    label_ids: Vec<Uuid>,
+) -> Option<ScopePredicate> {
+    let carrying = |parent_table: &str| {
+        let (join_table, source_fk, target_fk) = label_join_of(find_table(parent_table)?)?;
+        Some(vec![ScopePredicate::HasAnyLabel {
+            join_table,
+            source_fk,
+            target_fk,
+            label_ids: label_ids.clone(),
+        }])
+    };
+    if let Some(rule) = parent_access_rule(table) {
+        return Some(ScopePredicate::ParentReadable {
+            parent_predicates: carrying(&rule.parent_table)?,
+            child_fk_column: rule.parent_fk_column,
+            parent_table: rule.parent_table,
+        });
+    }
+    let list = parent_list_rule(table)?;
+    Some(list_condition(&list, carrying(&list.parent_table)?, true))
+}
+
+/// The rows on one of the parents `list` names that meets `parent_predicates` - or, unless
+/// `on_one`, on none that does.
+fn list_condition(
+    list: &ParentListRule,
+    parent_predicates: Vec<ScopePredicate>,
+    on_one: bool,
+) -> ScopePredicate {
+    ScopePredicate::ParentListReadable {
+        join_table: list.join_table.clone(),
+        child_fk: list.child_fk.clone(),
+        parent_fk: list.parent_fk.clone(),
+        parent_table: list.parent_table.clone(),
+        parent_predicates,
+        on_one,
+    }
+}
 
 /// The teams a block comes from, said after "is blocked": `" by team Ops, Sec"`, or nothing
 /// when no team is named.
@@ -869,13 +926,28 @@ impl RbacEngine {
         Ok(())
     }
 
-    /// Node's `BasePermission.isHeldToParentRead`: rows read through a parent record (a note
-    /// through its incident) are reached only by a caller who may read some of the parent's
-    /// records. A permission on the rows alone reaches none of them, and a block with no labels
-    /// on one of the parent's read permissions refuses as reading the parent's table would.
-    /// Every model the parent registry names reads its parent (none of Node's
-    /// `isParentReadOptional` models is in it). The words name permissions as this crate's
-    /// other refusals do: Node's permission titles are not ported.
+    /// Node's `BasePermission.isHeldToParentRead`: whether the caller is held to the read of
+    /// `parent`, the record `table`'s rows are read through (a note's incident), for `op`. Rows
+    /// read through a parent are reached only by a caller who may read some of the parent's
+    /// records: a permission on the rows alone reaches none of them, and a block with no labels
+    /// on one of the parent's read permissions refuses as reading the parent's table would. On a
+    /// model whose parent read is optional (`isParentReadOptional`), a caller who holds none of
+    /// the parent's read permissions reads the rows by their own rule: not held (false). Root
+    /// and master admin callers are left out by the callers, as Node's leave them out. The words
+    /// name permissions as this crate's other refusals do: Node's permission titles are not
+    /// ported.
+    pub fn is_held_to_parent_read(
+        &self,
+        table: &PgTableDescriptor,
+        parent: &PgTableDescriptor,
+        props: &InteractionProps,
+        op: DatabaseRequestType,
+    ) -> Result<bool, DbError> {
+        let held = Self::held_permissions_for(props, props.normalized_tenant_id().as_deref());
+        self.check_parent_read(table, parent, props, op, &held)
+    }
+
+    /// `is_held_to_parent_read`, of what the caller holds.
     fn check_parent_read(
         &self,
         table: &PgTableDescriptor,
@@ -883,7 +955,7 @@ impl RbacEngine {
         props: &InteractionProps,
         op: DatabaseRequestType,
         held: &HeldPermissions,
-    ) -> Result<(), DbError> {
+    ) -> Result<bool, DbError> {
         let parent_read = parent.read_permissions();
         if let Some((blocked, teams)) = held.find_table_wide_block(parent_read) {
             let team_clause = team_clause(&teams);
@@ -900,7 +972,10 @@ impl RbacEngine {
         }
         let wildcard = operational_wildcard_for(parent, DatabaseRequestType::Read);
         if held.is_granted_any(parent_read, wildcard) {
-            return Ok(());
+            return Ok(true);
+        }
+        if is_parent_read_optional(table.table_name) {
+            return Ok(false);
         }
         Err(self.deny(
             props,
@@ -935,15 +1010,7 @@ impl RbacEngine {
         let wildcard = operational_wildcard_for(table, op);
 
         // If table has an access_control_column (e.g. "labels"), resolve its join table
-        let label_join = table
-            .access_control_column
-            .and_then(|col| find_relation(table, col))
-            .and_then(|rel| {
-                rel.join_table.map(|jt| {
-                    let (src, dst) = join_table_columns(table, rel);
-                    (jt.to_string(), src, dst)
-                })
-            });
+        let label_join = label_join_of(table);
 
         // 1. Labelled Blocks ALWAYS override grants on records carrying blocked labels
         if let Some((ref jt, ref src, ref dst)) = label_join {
@@ -974,26 +1041,25 @@ impl RbacEngine {
         if !has_project_wide && !matching_rows.is_empty() {
             let mut positive_branches = Vec::new();
 
-            // 2a. Label grants
-            if let Some((ref jt, ref src, ref dst)) = label_join {
-                let mut granted_labels = BTreeSet::new();
-                for row in &matching_rows {
-                    if row.is_limited_to_labels() {
-                        for lid in &row.label_ids {
-                            if let Ok(uuid) = Uuid::parse_str(lid.trim()) {
-                                granted_labels.insert(uuid);
-                            }
-                        }
-                    }
-                }
-                if !granted_labels.is_empty() {
-                    positive_branches.push(ScopePredicate::HasAnyLabel {
+            // 2a. Label grants: on the record's own labels, or - on a model without labels read
+            // through a parent that carries them - on its parent's.
+            let granted_labels: BTreeSet<Uuid> = matching_rows
+                .iter()
+                .filter(|row| row.is_limited_to_labels())
+                .flat_map(|row| &row.label_ids)
+                .filter_map(|lid| Uuid::parse_str(lid.trim()).ok())
+                .collect();
+            if !granted_labels.is_empty() {
+                let label_ids: Vec<Uuid> = granted_labels.into_iter().collect();
+                positive_branches.extend(match &label_join {
+                    Some((jt, src, dst)) => Some(ScopePredicate::HasAnyLabel {
                         join_table: jt.clone(),
                         source_fk: src.clone(),
                         target_fk: dst.clone(),
-                        label_ids: granted_labels.into_iter().collect(),
-                    });
-                }
+                        label_ids,
+                    }),
+                    None => parent_labels_condition(table, label_ids),
+                });
             }
 
             // 2b. Owned grants — STRICTLY using team_ids from the Owned grant rows themselves!
@@ -1024,15 +1090,11 @@ impl RbacEngine {
 
             match positive_branches.len() {
                 0 => {
-                    // Caller had only grants limited to labels on a table without labels, unless
-                    // parent inheritance applies below; check parent first!
-                    // This differs from Node, which also narrows a label-less model's grants
-                    // limited to labels through the labels of the records its rows name
-                    // (AccessControlPermission.addGrantToQuery). That narrowing is not ported:
-                    // a model read through a parent keeps only to the caller's read of the parent.
-                    if parent_access_rule(table).is_none() {
-                        predicates.push(ScopePredicate::False);
-                    }
+                    // Only grants limited to labels, on a model without labels read through no
+                    // parent that carries them. Node weighs the labels of the other records its
+                    // rows name (`ReadPermission.getGrantedLabelsCondition`); they are not
+                    // weighed here, so the grants reach no record.
+                    predicates.push(ScopePredicate::False);
                 }
                 1 => predicates.extend(positive_branches),
                 _ => {
@@ -1059,6 +1121,40 @@ impl RbacEngine {
                     parent_table: parent_rule.parent_table,
                     parent_predicates: parent_preds,
                 });
+            }
+        }
+
+        // A list of parents (an announcement's status pages): the rows on one the caller reads,
+        // and on none their block on reading the parents takes away (Node's `ReadPermission
+        // .addParentBlockedLabelsToQuery`, and the read of the relation).
+        let list = parent_list_rule(table).and_then(|rule| {
+            find_table(&rule.parent_table).map(|parent_table| (rule, parent_table))
+        });
+        if let Some((list, parent_table)) = list {
+            self.check_parent_read(table, parent_table, props, op, held)?;
+            let mut reached = Vec::new();
+            let read = DatabaseRequestType::Read;
+            for pred in self.build_record_scope_predicates(parent_table, props, read, held)? {
+                match pred {
+                    ScopePredicate::NotHasAnyLabel {
+                        join_table,
+                        source_fk,
+                        target_fk,
+                        label_ids,
+                    } => {
+                        let carrying = ScopePredicate::HasAnyLabel {
+                            join_table,
+                            source_fk,
+                            target_fk,
+                            label_ids,
+                        };
+                        predicates.push(list_condition(&list, vec![carrying], false));
+                    }
+                    other => reached.push(other),
+                }
+            }
+            if !reached.is_empty() {
+                predicates.push(list_condition(&list, reached, true));
             }
         }
 
@@ -2331,12 +2427,11 @@ mod tests {
         Ok(())
     }
 
-    /// A model read through its parent, whose own grant is narrower than the project but
-    /// cannot be narrowed on its own rows (no labels, no owner tables), is narrowed by the
-    /// caller's read of the parent alone. Node also narrows such a grant through the labels of
-    /// the records the rows name (AccessControlPermission, for a label-less model); that is not
-    /// ported, so a note grant limited to labels reads the notes of every incident the caller
-    /// reads.
+    /// A model without labels read through a parent that carries them: a grant on it limited
+    /// to labels reaches the rows whose parent carries one of them (Node's `ReadPermission
+    /// .getGrantedLabelsCondition`, by the key naming the parent), within the caller's read of
+    /// the parent. Through a parent that carries none, it reaches no row: the labels of the
+    /// other records the rows name are not weighed.
     #[test]
     fn a_narrow_grant_on_rows_read_through_a_parent_keeps_to_the_parents_read(
     ) -> Result<(), Box<dyn std::error::Error>> {
@@ -2344,6 +2439,18 @@ mod tests {
         let note = find_table("IncidentInternalNote").ok_or("IncidentInternalNote")?;
         let props = user_with_perms(P1, Vec::new());
         let read = DatabaseRequestType::Read;
+        let incidents_labelled = |label: &str| -> Result<ScopePredicate, uuid::Error> {
+            Ok(ScopePredicate::ParentReadable {
+                child_fk_column: "incidentId".to_string(),
+                parent_table: "Incident".to_string(),
+                parent_predicates: vec![ScopePredicate::HasAnyLabel {
+                    join_table: "IncidentLabel".to_string(),
+                    source_fk: "incidentId".to_string(),
+                    target_fk: "labelId".to_string(),
+                    label_ids: vec![uuid(label)?],
+                }],
+            })
+        };
         let notes = UserPermission::allow("ReadIncidentInternalNote").with_labels([L1]);
         let every_incident = HeldPermissions::from_rows(
             &[notes.clone(), UserPermission::allow("ReadProjectIncident")],
@@ -2351,22 +2458,29 @@ mod tests {
         );
         assert_eq!(
             rbac.build_record_scope_predicates(note, &props, read, &every_incident)?,
-            Vec::new()
+            vec![incidents_labelled(L1)?]
         );
         let labelled = UserPermission::allow("ReadProjectIncident").with_labels([L2]);
         let some_incidents = HeldPermissions::from_rows(&[notes, labelled], &[]);
         let scope = rbac.build_record_scope_predicates(note, &props, read, &some_incidents)?;
-        let expected = ScopePredicate::ParentReadable {
-            child_fk_column: "incidentId".to_string(),
-            parent_table: "Incident".to_string(),
-            parent_predicates: vec![ScopePredicate::HasAnyLabel {
-                join_table: "IncidentLabel".to_string(),
-                source_fk: "incidentId".to_string(),
-                target_fk: "labelId".to_string(),
-                label_ids: vec![uuid(L2)?],
-            }],
-        };
-        assert_eq!(scope, vec![expected]);
+        assert_eq!(
+            scope,
+            vec![incidents_labelled(L1)?, incidents_labelled(L2)?]
+        );
+
+        // The owning teams of a data asset: the asset carries no labels.
+        let owners = find_table("DataAssetOwnerTeam").ok_or("DataAssetOwnerTeam")?;
+        let assets = HeldPermissions::from_rows(
+            &[
+                UserPermission::allow("ReadDataAssetOwnerTeam").with_labels([L1]),
+                UserPermission::allow("ReadDataAsset"),
+            ],
+            &[],
+        );
+        assert_eq!(
+            rbac.build_record_scope_predicates(owners, &props, read, &assets)?,
+            vec![ScopePredicate::False]
+        );
         Ok(())
     }
 
@@ -3440,6 +3554,112 @@ mod tests {
             json!({"disableActiveMonitoring": true, "isEnabled": false}).as_object()
         ));
 
+        Ok(())
+    }
+
+    /// A model whose parent read is optional (Node's `isParentReadOptional`) is read by its own
+    /// rule by a caller who reads no parent, while a block on the parent's read still refuses;
+    /// any other model read through a parent refuses such a caller. `is_held_to_parent_read`
+    /// says which, as Node's `isHeldToParentRead` does.
+    #[test]
+    fn a_parent_read_is_optional_only_where_nodes_model_says_so(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let rbac = RbacEngine::new();
+        let read = DatabaseRequestType::Read;
+        let rules = find_table("MetricPipelineRule").ok_or("MetricPipelineRule")?;
+        let services = find_table("Service").ok_or("Service")?;
+        let reads_rules = UserPermission::allow("ReadProjectMetricPipelineRule");
+
+        // No service read: the rules by their own rule.
+        let rule_reader = user_with_perms(P1, vec![reads_rules.clone()]);
+        assert!(!rbac.is_held_to_parent_read(rules, services, &rule_reader, read)?);
+        let checked =
+            rbac.check_query_permissions(rules, &Map::new(), None, None, &rule_reader, read, None)?;
+        assert!(checked
+            .branches
+            .iter()
+            .all(|branch| branch.scope_predicates.is_empty()));
+
+        // A service read: held to it. A block on it: refused.
+        let both = vec![reads_rules.clone(), UserPermission::allow("ReadService")];
+        let service_reader = user_with_perms(P1, both);
+        assert!(rbac.is_held_to_parent_read(rules, services, &service_reader, read)?);
+        let mut block = UserPermission::allow("ReadService");
+        block.is_block_permission = true;
+        let blocked = user_with_perms(P1, vec![reads_rules, block]);
+        assert!(matches!(
+            rbac.is_held_to_parent_read(rules, services, &blocked, read),
+            Err(DbError::NotAuthorized(_))
+        ));
+
+        // A model whose parent read is not optional: refused without it.
+        let scim = find_table("StatusPageSCIM").ok_or("StatusPageSCIM")?;
+        let pages = find_table("StatusPage").ok_or("StatusPage")?;
+        let scim_reader = user_with_perms(P1, vec![UserPermission::allow("ReadStatusPageSSO")]);
+        let refusal = rbac.is_held_to_parent_read(scim, pages, &scim_reader, read);
+        assert!(
+            matches!(&refusal, Err(DbError::NotAuthorized(message))
+                if message.starts_with("You do not have permissions to read ")),
+            "{refusal:?}"
+        );
+        assert!(matches!(
+            rbac.check_query_permissions(scim, &Map::new(), None, None, &scim_reader, read, None),
+            Err(DbError::NotAuthorized(_))
+        ));
+        Ok(())
+    }
+
+    /// Announcements, read through the status pages they are on: within the caller's read of
+    /// status pages - on one they read, on none their block on reading pages takes away - and
+    /// refused without one, as Node's `BasePermission` holds them. A grant on announcements
+    /// limited to labels reaches those on a page carrying one.
+    #[test]
+    fn rows_read_through_a_list_of_parents_keep_to_the_parents_read(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let rbac = RbacEngine::new();
+        let announcements = find_table("StatusPageAnnouncement").ok_or("StatusPageAnnouncement")?;
+        let props = user_with_perms(P1, Vec::new());
+        let read = DatabaseRequestType::Read;
+        let on_pages = |label: &str, on_one: bool| -> Result<ScopePredicate, uuid::Error> {
+            Ok(ScopePredicate::ParentListReadable {
+                join_table: "AnnouncementStatusPage".to_string(),
+                child_fk: "announcementId".to_string(),
+                parent_fk: "statusPageId".to_string(),
+                parent_table: "StatusPage".to_string(),
+                parent_predicates: vec![ScopePredicate::HasAnyLabel {
+                    join_table: "StatusPageLabel".to_string(),
+                    source_fk: "statusPageId".to_string(),
+                    target_fk: "labelId".to_string(),
+                    label_ids: vec![uuid(label)?],
+                }],
+                on_one,
+            })
+        };
+        let reads = || UserPermission::allow("ReadStatusPageAnnouncement");
+        let pages = || UserPermission::allow("ReadProjectStatusPage");
+        let scope = |rows: Vec<UserPermission>| {
+            let held = HeldPermissions::from_rows(&rows, &[]);
+            rbac.build_record_scope_predicates(announcements, &props, read, &held)
+        };
+
+        assert_eq!(
+            scope(vec![reads(), pages().with_labels([L1])])?,
+            vec![on_pages(L1, true)?]
+        );
+        let blocked = UserPermission::block("ReadProjectStatusPage").with_labels([L2]);
+        assert_eq!(
+            scope(vec![reads(), pages(), blocked])?,
+            vec![on_pages(L2, false)?]
+        );
+        assert_eq!(scope(vec![reads(), pages()])?, Vec::new());
+        assert_eq!(
+            scope(vec![reads().with_labels([L1]), pages()])?,
+            vec![on_pages(L1, true)?]
+        );
+        assert!(matches!(
+            scope(vec![reads()]),
+            Err(DbError::NotAuthorized(_))
+        ));
         Ok(())
     }
 }

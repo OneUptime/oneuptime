@@ -98,8 +98,9 @@ async fn seed(pool: &PgPool) -> Result<(), sqlx::Error> {
 }
 
 /// The caller: a member of the team, holding every grant on the four models scoped to Owned on
-/// it, and the monitors and on-call policies to read across the project (the probes and the rules
-/// are read through them) by permissions that grant nothing on the models themselves.
+/// it, and the monitors, on-call policies and security cases to read across the project (the
+/// probes, the rules and the notes are read through them) by permissions that grant nothing on
+/// the models themselves.
 fn caller() -> InteractionProps {
     let owned = [
         "ReadMonitorProbe",
@@ -129,6 +130,7 @@ fn caller() -> InteractionProps {
         .collect();
     permissions.push(UserPermission::allow("ReadProjectMonitor"));
     permissions.push(UserPermission::allow("ReadProjectOnCallDutyPolicy"));
+    permissions.push(UserPermission::allow("ReadSecurityCase"));
     let mut props = InteractionProps::for_user(CALLER, Some(PROJECT));
     props.user_team_ids = vec![TEAM.to_string()];
     props.current_plan = Some(PlanType::Enterprise);

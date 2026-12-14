@@ -3,6 +3,7 @@
 //! those services, run by `PgService` over a real PostgreSQL holding the Node release's schema
 //! (`OU_TEST_PG_URL`; skipped without it unless `OU_TEST_REQUIRE_SERVICES=1`).
 
+use ou_db_pg::record_privacy::{private_parent_write_reason, PRIVATE_WRITE_REASON};
 use ou_db_pg::{
     CreateBy, DbError, HookContext, InteractionProps, ListChange, PgHookRegistry, PgRow, PgService,
     PgServiceConfig, PlanType, RbacEngine, SqlxPgExecutor, UpdateBy, UserPermission,
@@ -68,6 +69,11 @@ const COMPLIANCE: &str = "f6f6f6f6-0000-4000-8000-000000000012";
 const SSO: &str = "f6f6f6f6-0000-4000-8000-000000000013";
 const IMPORT_RULE: &str = "f6f6f6f6-0000-4000-8000-000000000014";
 const SITE_RULE: &str = "f6f6f6f6-0000-4000-8000-000000000015";
+const PRIVATE_ALERT: &str = "f6f6f6f6-0000-4000-8000-000000000016";
+const PRIVATE_ALERT_EPISODE: &str = "f6f6f6f6-0000-4000-8000-000000000017";
+const PRIVATE_INCIDENT_EPISODE: &str = "f6f6f6f6-0000-4000-8000-000000000018";
+const MEMBER: &str = "99999999-9999-4999-8999-999999999999";
+const OTHER_TEAM: &str = "66666666-6666-4666-8666-666666666666";
 
 fn table(name: &str) -> Result<&'static PgTableDescriptor, String> {
     find_pg_table(name).ok_or_else(|| format!("no table {name}"))
@@ -884,5 +890,116 @@ async fn a_record_the_person_may_not_read_is_refused_and_a_failed_read_is_not() 
     pool.close().await;
     let said = create_check(&service, "AlertEpisodeMember", member, &project_owner()).await?;
     assert!(matches!(said, Err(DbError::Database(_))), "{said:?}");
+    Ok(())
+}
+
+/// Private alerts and episodes TEAM owns, and MEMBER in it, who reads through it.
+fn private_records() -> Vec<String> {
+    let insert = |table: &str, columns: &str, values: String| {
+        format!(
+            "INSERT INTO \"{table}\" (_id, version, \"projectId\", {columns}) VALUES ('{}', 1, '{PROJECT}', {values})",
+            Uuid::new_v4()
+        )
+    };
+    let record = |table: &str, id: &str, columns: &str, values: &str| {
+        format!(
+            "INSERT INTO \"{table}\" (_id, version, \"projectId\", \"isPrivate\", {columns}) VALUES ('{id}', 1, '{PROJECT}', true, {values})"
+        )
+    };
+    vec![
+        format!("INSERT INTO \"User\" (_id, version, email, slug) VALUES ('{MEMBER}', 1, 'member@example.com', 'member')"),
+        format!("INSERT INTO \"Team\" (_id, version, \"projectId\", name, slug) VALUES ('{OTHER_TEAM}', 1, '{PROJECT}', 'Support', 'support')"),
+        insert("TeamMember", "\"teamId\", \"userId\", \"hasAcceptedInvitation\"", format!("'{TEAM}', '{MEMBER}', true")),
+        record("Alert", PRIVATE_ALERT, "title, \"alertSeverityId\", \"currentAlertStateId\"", &format!("'Card data', '{ALERT_SEVERITY}', '{ALERT_STATE}'")),
+        record("AlertEpisode", PRIVATE_ALERT_EPISODE, "title, \"currentAlertStateId\"", &format!("'Card data', '{ALERT_STATE}'")),
+        record("IncidentEpisode", PRIVATE_INCIDENT_EPISODE, "title, \"currentIncidentStateId\"", &format!("'Card data', '{INCIDENT_STATE}'")),
+        insert("AlertOwnerTeam", "\"teamId\", \"alertId\"", format!("'{TEAM}', '{PRIVATE_ALERT}'")),
+        insert("AlertEpisodeOwnerTeam", "\"teamId\", \"alertEpisodeId\"", format!("'{TEAM}', '{PRIVATE_ALERT_EPISODE}'")),
+        insert("IncidentEpisodeOwnerTeam", "\"teamId\", \"incidentEpisodeId\"", format!("'{TEAM}', '{PRIVATE_INCIDENT_EPISODE}'")),
+    ]
+}
+
+/// MEMBER, reading what TEAM owns through it, adding to episodes and linking alerts through
+/// `writing_through`.
+fn member(writing_through: &str) -> InteractionProps {
+    let mut props = InteractionProps::for_user(MEMBER, Some(PROJECT));
+    props.current_plan = Some(PlanType::Enterprise);
+    let reads = [
+        "ReadAlert",
+        "ReadAlertEpisode",
+        "ReadProjectIncident",
+        "ReadIncidentEpisode",
+    ];
+    let writes = [
+        "CreateAlertEpisodeMember",
+        "CreateIncidentEpisodeMember",
+        "CreateIncidentAlert",
+    ];
+    let rows = reads
+        .into_iter()
+        .map(|permission| (permission, TEAM))
+        .chain(
+            writes
+                .into_iter()
+                .map(|permission| (permission, writing_through)),
+        )
+        .map(|(permission, team)| UserPermission::allow(permission).with_team(team, None::<String>))
+        .collect();
+    props.user_tenant_access_permission.insert(
+        PROJECT.to_string(),
+        UserTenantAccessPermission {
+            permissions: rows,
+            is_sso_sign_in_awaited: false,
+        },
+    );
+    props
+}
+
+/// AlertEpisodeMemberService.assertEpisodeReached and IncidentAlertService's: a private episode
+/// is added to, and a private alert linked, only through the teams that own it and the people
+/// named as its owners - not through a team that lets its member read it and another that lets
+/// them write.
+#[tokio::test]
+async fn a_private_episode_or_alert_is_added_to_or_linked_only_through_its_owners() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    seed(&pool, &projects_and_people()).await?;
+    seed(&pool, &project_records()).await?;
+    seed(&pool, &private_records()).await?;
+    let service = service(&pool, false)?;
+    let not_owning = member(OTHER_TEAM);
+    let owning = member(TEAM);
+    let not_reached = |message: String| Err(DbError::NotAuthorized(message));
+    let cases: Vec<(&str, Value, Result<(), DbError>)> = vec![
+        (
+            "AlertEpisodeMember",
+            json!({ "alertEpisodeId": PRIVATE_ALERT_EPISODE, "alertId": ALERT }),
+            not_reached(format!("You do not have permission to add alerts to this episode. {PRIVATE_WRITE_REASON}")),
+        ),
+        (
+            "IncidentEpisodeMember",
+            json!({ "incidentEpisodeId": PRIVATE_INCIDENT_EPISODE, "incidentId": INCIDENT }),
+            not_reached(format!("You do not have permission to add incidents to this episode. {PRIVATE_WRITE_REASON}")),
+        ),
+        (
+            "IncidentAlert",
+            json!({ "incidentId": INCIDENT, "alertId": PRIVATE_ALERT }),
+            not_reached(format!(
+                "You do not have permission to link this alert to an incident. {}",
+                private_parent_write_reason("alert")
+            )),
+        ),
+        ("AlertEpisodeMember", json!({ "alertEpisodeId": ALERT_EPISODE, "alertId": ALERT }), Ok(())),
+        // What is added to an episode is read, not reached: a private alert its reader adds.
+        ("AlertEpisodeMember", json!({ "alertEpisodeId": ALERT_EPISODE, "alertId": PRIVATE_ALERT }), Ok(())),
+        // And with no episode named, only what is added is asked about.
+        ("AlertEpisodeMember", json!({ "alertId": PRIVATE_ALERT }), Ok(())),
+        ("IncidentAlert", json!({ "incidentId": INCIDENT, "alertId": ALERT }), Ok(())),
+    ];
+    for (table_name, data, expected) in cases {
+        let said = create_check(&service, table_name, data.clone(), &not_owning).await?;
+        assert_eq!(said, expected, "{table_name} {data}");
+        let said = create_check(&service, table_name, data.clone(), &owning).await?;
+        assert_eq!(said, Ok(()), "{table_name} {data} through its owners");
+    }
     Ok(())
 }

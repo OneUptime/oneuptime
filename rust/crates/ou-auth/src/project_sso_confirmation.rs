@@ -15,7 +15,7 @@ use crate::account_links::{has_expired, is_hyphenated_uuid, js_trim};
 use crate::account_mail::{AccountMail, AccountMailKind, PRODUCT_NAME};
 use crate::crypto_tokens::{DecodeOptions, JsonWebToken, PasswordHash, TokenSigningKey};
 use crate::oidc::is_valid_email;
-use crate::router::IdentityAppState;
+use crate::router::{refresh_all_permissions, IdentityAppState};
 use crate::saml::{
     filter_project_teams, SsoTeamMembershipOutcome, PROJECT_SSO_CONFIRMATION_EXPIRY_SECONDS,
 };
@@ -430,7 +430,7 @@ pub async fn spend_and_join(
         is_already_member,
         ..
     } = link;
-    join_and_record_consent(store, &user, &project_id, &teams, is_already_member).await
+    join_and_record_consent(state, &user, &project_id, &teams, is_already_member).await
 }
 
 /// Confirms a new account's link (`confirmNewAccount`): it is not stored, so
@@ -472,7 +472,7 @@ pub async fn confirm_new_account(
         Some(u) => u,
         None => create_account(state, &claims).await?,
     };
-    join_and_record_consent(store, &user, project_id, &teams, is_already_member).await
+    join_and_record_consent(state, &user, project_id, &teams, is_already_member).await
 }
 
 /// An account for the address, not yet verified, with a password nobody
@@ -517,15 +517,16 @@ fn refusal_of(added: SsoTeamMembershipOutcome) -> Option<ProjectSsoConfirmationO
 }
 
 /// Lets the account into the project, verifies its address - the link proved
-/// it - and records that the project's provider may sign it in
-/// (`joinAndRecordConsent`).
+/// it - records that the project's provider may sign it in, and builds its
+/// permissions again for every server (`joinAndRecordConsent`).
 async fn join_and_record_consent(
-    store: &dyn IdentityStore,
+    state: &IdentityAppState,
     user: &UserRecord,
     project_id: &str,
     teams: &[String],
     is_already_member: bool,
 ) -> Result<ProjectSsoConfirmationOutcome, AuthError> {
+    let store = state.store.as_ref();
     if !is_already_member {
         let added = store
             .add_user_to_project_teams(project_id, &user.id, teams)
@@ -542,6 +543,7 @@ async fn join_and_record_consent(
     store
         .grant_project_sso_consent(project_id, &user.id)
         .await?;
+    refresh_all_permissions(state, user).await?;
     tracing::info!(user_id = %user.id, project_id, "Project SSO sign-in confirmed from the mailbox.");
     Ok(ProjectSsoConfirmationOutcome::Confirmed)
 }

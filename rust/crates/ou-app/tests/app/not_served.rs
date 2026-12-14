@@ -281,6 +281,48 @@ async fn runners_are_refused_create_and_update_until_they_run_nodes_runner_servi
     Ok(())
 }
 
+#[tokio::test]
+async fn users_sessions_and_global_sso_are_refused_the_writes_nodes_services_check() -> TestResult {
+    // Each table's path, its name, and the operations Node's service runs
+    // hooks on: UserService's, UserSessionService's and GlobalSsoService's.
+    let tables: [(&str, &str, &[Operation]); 3] = [
+        (
+            "/api/user",
+            "User",
+            &[Operation::Create, Operation::Update, Operation::Delete],
+        ),
+        (
+            "/api/user-session",
+            "User Session",
+            &[Operation::Update, Operation::Delete],
+        ),
+        (
+            "/api/global-sso",
+            "Global SSO",
+            &[Operation::Create, Operation::Update, Operation::Delete],
+        ),
+    ];
+    for (base, name, refused) in tables {
+        let router = refuse(every_crud_route(base), "/api", NOT_SERVED);
+        for (method, uri, operation) in crud_requests(base) {
+            let answer = send(&router, request(method.clone(), &uri, &[])?).await?;
+            // `record-ownership`, which is of no operation, is refused while
+            // any operation of the table is.
+            if operation.is_none_or(|operation| refused.contains(&operation)) {
+                assert_eq!(answer.status, 400, "{method} {uri}");
+                assert_eq!(
+                    answer.json()?,
+                    json!({ "message": not_served_message(name) }),
+                    "{method} {uri}"
+                );
+            } else {
+                assert!(is_served(&answer), "{method} {uri}: {answer:?}");
+            }
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn every_table_not_served_is_a_postgresql_table_with_crud_routes() -> TestResult {
     for entry in NOT_SERVED {

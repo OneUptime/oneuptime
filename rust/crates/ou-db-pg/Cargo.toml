@@ -35,5 +35,8 @@ uuid.workspace = true
 [dev-dependencies]
 # The integration tests use the fixtures, which only the feature builds.
 ou-db-pg = { workspace = true, features = ["testing"] }
+# To read the Node release's schema the IR is generated from, where a test checks what the
+# descriptors do not carry.
+flate2.workspace = true
 ou-testkit.workspace = true
 url.workspace = true

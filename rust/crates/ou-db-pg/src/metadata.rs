@@ -1057,9 +1057,9 @@ pub struct ParentAccessRule {
     pub parent_table: String,
 }
 
-/// Static table of well-known `@CanAccessIfCanReadOn` child -> parent relation mappings,
-/// each as the Node model declares it (`@CanAccessIfCanReadOn("<relation>")`). Not yet every
-/// model Node declares one on: the rest give no parent rule here.
+/// Every model Node reads through another record but the owner tables (which
+/// `parent_access_rule` reads off `OwnerTableRegistry`), each with the relation its model names
+/// (`@CanAccessIfCanReadOn("<relation>")`). A test holds it to Node's model files.
 const CAN_ACCESS_IF_CAN_READ_ON: &[(&str, &str)] = &[
     ("IncidentFeed", "incident"),
     ("IncidentStateTimeline", "incident"),
@@ -1092,9 +1092,8 @@ const CAN_ACCESS_IF_CAN_READ_ON: &[(&str, &str)] = &[
     ("StatusPageSubscriber", "statusPage"),
     ("StatusPageHeaderLink", "statusPage"),
     ("StatusPageFooterLink", "statusPage"),
-    // A many-to-many parent: `parent_access_rule` follows only many-to-one
-    // relations, so this gives no rule yet (Node reads the announcement's
-    // status pages).
+    // A list of parents: `parent_list_rule` follows it (`parent_access_rule` follows a single
+    // parent).
     ("StatusPageAnnouncement", "statusPages"),
     ("ScheduledMaintenanceFeed", "scheduledMaintenance"),
     ("ScheduledMaintenanceStateTimeline", "scheduledMaintenance"),
@@ -1109,7 +1108,131 @@ const CAN_ACCESS_IF_CAN_READ_ON: &[(&str, &str)] = &[
     ("ServiceLevelObjectiveFeed", "serviceLevelObjective"),
     ("HostFeed", "host"),
     ("KubernetesClusterFeed", "kubernetesCluster"),
+    ("AlertEpisodeOnCallRuleOwningTeam", "alertEpisodeOnCallRule"),
+    ("AlertMeasurementValue", "alert"),
+    ("AlertOnCallRuleOwningTeam", "alertOnCallRule"),
+    ("CephClusterFeed", "cephCluster"),
+    ("CloudAccountFeed", "cloudAccount"),
+    ("CloudResourceFeed", "cloudResource"),
+    ("DashboardDomain", "dashboard"),
+    ("DashboardOIDC", "dashboard"),
+    ("DashboardPrivateUser", "dashboard"),
+    ("DashboardPrivateUserSession", "dashboard"),
+    ("DashboardSSO", "dashboard"),
+    ("DataAssetFeed", "dataAsset"),
+    ("DataAssetLineage", "downstreamDataAsset"),
+    ("DataAssetUsage", "dataAsset"),
+    ("DataCheck", "dataAsset"),
+    ("DataPipelineRun", "dataPipeline"),
+    ("DataSecurityAiDecision", "dataSecurityIssue"),
+    ("DataSecurityAiProposal", "dataSecurityIssue"),
+    ("DataSecurityIssueFeed", "dataSecurityIssue"),
+    ("DataSecurityIssuePullRequest", "dataSecurityIssue"),
+    ("DataStoreFeed", "dataStore"),
+    ("DatabaseServerEndpoint", "databaseServer"),
+    ("DatabaseServerFeed", "databaseServer"),
+    ("DockerHostFeed", "dockerHost"),
+    ("DockerSwarmClusterFeed", "dockerSwarmCluster"),
+    ("FormDomain", "form"),
+    ("FormOIDC", "form"),
+    ("FormPrivateUser", "form"),
+    ("FormPrivateUserSession", "form"),
+    ("FormSSO", "form"),
+    ("FormSubmissionFollower", "form"),
+    ("FormSubmissionMessage", "form"),
+    ("HostLogSession", "host"),
+    ("IncidentAlert", "incident"),
+    ("IncidentEpisodeMember", "incident"),
+    (
+        "IncidentEpisodeOnCallRuleOwningTeam",
+        "incidentEpisodeOnCallRule",
+    ),
+    ("IncidentEpisodeRoleMember", "incidentEpisode"),
+    ("IncidentMeasurementValue", "incident"),
+    ("IncidentMember", "incident"),
+    ("IncidentOnCallRuleOwningTeam", "incidentOnCallRule"),
+    ("IncidentOwnerRuleOwningTeam", "incidentOwnerRule"),
+    ("IncidentPostmortemComment", "incident"),
+    ("IncidentPostmortemVersion", "incident"),
+    ("IncidentSla", "incident"),
+    ("IncomingCallPolicyPhoneNumber", "incomingCallPolicy"),
+    ("MetricPipelineRule", "service"),
+    ("MonitorTest", "monitor"),
+    ("NetworkSiteStatusTimeline", "site"),
+    ("OnCallDutyPolicyEscalationRuleSchedule", "onCallDutyPolicy"),
+    ("OnCallDutyPolicyEscalationRuleTeam", "onCallDutyPolicy"),
+    ("OnCallDutyPolicyEscalationRuleUser", "onCallDutyPolicy"),
+    ("OnCallDutyPolicyExecutionLog", "onCallDutyPolicy"),
+    ("OnCallDutyPolicyExecutionLogTimeline", "onCallDutyPolicy"),
+    (
+        "OnCallDutyPolicyScheduleCalendarFeed",
+        "onCallDutyPolicySchedule",
+    ),
+    ("OnCallDutyPolicyUserOverride", "onCallDutyPolicy"),
+    ("OpenStackCloudFeed", "openStackCloud"),
+    ("PodmanHostFeed", "podmanHost"),
+    ("ProxmoxClusterFeed", "proxmoxCluster"),
+    (
+        "ScheduledMaintenanceMeasurementValue",
+        "scheduledMaintenance",
+    ),
+    ("SecurityCaseAiAction", "securityCase"),
+    ("SecurityCaseEvidence", "securityCase"),
+    ("SecurityCaseFeed", "securityCase"),
+    ("SecurityCaseNote", "securityCase"),
+    ("SecurityCasePullRequest", "securityCase"),
+    ("SecurityCaseStepCheck", "securityCase"),
+    ("SecurityCaseTask", "securityCase"),
+    ("SecurityDetection", "securityCase"),
+    ("SecurityPlaybookRun", "securityCase"),
+    ("ServiceAINote", "service"),
+    ("ServiceLevelObjectiveBurnRateRule", "serviceLevelObjective"),
+    (
+        "ServiceLevelObjectiveErrorBudgetPolicyTier",
+        "serviceLevelObjective",
+    ),
+    ("ServiceLevelObjectiveMonitorRule", "serviceLevelObjective"),
+    // A list of parents as well, as the announcement's.
+    ("StatusPageAnnouncementTemplate", "statusPages"),
+    ("StatusPageHistoryChartBarColorRule", "statusPage"),
+    ("StatusPageMonitorGroupRule", "statusPage"),
+    ("StatusPageMonitorRule", "statusPage"),
+    ("StatusPagePrivateUserSession", "statusPage"),
+    ("StatusPageSCIM", "statusPage"),
+    ("StatusPageSCIMLog", "statusPage"),
+    (
+        "StatusPageSubscriberNotificationTemplateStatusPage",
+        "statusPage",
+    ),
+    ("StorageArrayFeed", "storageArray"),
+    ("TelemetrySourceMap", "service"),
+    ("UserOnCallLog", "onCallDutyPolicy"),
+    ("UserOnCallLogTimeline", "onCallDutyPolicy"),
+    ("VMwareVCenterFeed", "vmwareVCenter"),
+    (
+        "WorkspaceNotificationRuleOwningTeam",
+        "workspaceNotificationRule",
+    ),
+    ("XcpNgPoolFeed", "xcpNgPool"),
 ];
+
+/// The models whose parent read is optional (Node's `@CanAccessIfCanReadOn(..., {
+/// isParentReadOptional: true })`): a caller who may read none of the parent's records reads
+/// their rows by the rows' own rule - an alert responder an incident's alerts, a telemetry reader
+/// the rules and source maps of services, a person the pages they were sent.
+const PARENT_READ_OPTIONAL: &[&str] = &[
+    "IncidentAlert",
+    "MetricPipelineRule",
+    "TelemetrySourceMap",
+    "UserOnCallLog",
+    "UserOnCallLogTimeline",
+];
+
+/// Whether reading the parent `table_name`'s rows are read through is optional
+/// (`isParentReadOptional`).
+pub fn is_parent_read_optional(table_name: &str) -> bool {
+    PARENT_READ_OPTIONAL.contains(&table_name)
+}
 
 /// Resolves the `@CanAccessIfCanReadOn` parent rule for `table`, checking both explicit mappings
 /// and `*OwnerUser` / `*OwnerTeam` tables derived from `OwnerTableRegistry`.
@@ -1150,6 +1273,41 @@ pub fn parent_access_rule(table: &PgTableDescriptor) -> Option<ParentAccessRule>
     }
 
     None
+}
+
+/// A model read through a list of parents (`@CanAccessIfCanReadOn` naming a many-to-many
+/// relation: an announcement's status pages): the relation, its join table and that table's
+/// columns naming the row and the parent, and the parents' table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParentListRule {
+    /// The relation naming the parents (`"statusPages"`).
+    pub parent_relation: String,
+    /// The join table listing each row's parents (`"AnnouncementStatusPage"`).
+    pub join_table: String,
+    /// Its column naming the row (`"announcementId"`).
+    pub child_fk: String,
+    /// Its column naming the parent (`"statusPageId"`).
+    pub parent_fk: String,
+    /// The parents' table (`"StatusPage"`).
+    pub parent_table: String,
+}
+
+/// The list of parents `table`'s rows are read through, for a model whose registry relation is
+/// many-to-many (`parent_access_rule` follows a single parent).
+pub fn parent_list_rule(table: &PgTableDescriptor) -> Option<ParentListRule> {
+    let (_, relation) = CAN_ACCESS_IF_CAN_READ_ON
+        .iter()
+        .find(|&&(t, _)| t == table.table_name)?;
+    let rel = find_relation(table, relation).filter(|rel| rel.relation_type == "many-to-many")?;
+    let join_table = rel.join_table?;
+    let (child_fk, parent_fk) = join_table_columns(table, rel);
+    Some(ParentListRule {
+        parent_relation: rel.property_name.to_string(),
+        join_table: join_table.to_string(),
+        child_fk,
+        parent_fk,
+        parent_table: rel.target_table.to_string(),
+    })
 }
 
 /// Node's `@CurrentUserCanAccessRecordBy`: the column naming the user a row belongs to, on the
@@ -1343,11 +1501,167 @@ pub fn table_name_to_join_fk(table_name: &str) -> String {
     out
 }
 
-/// Computes `(source_fk_col, target_fk_col)` for a `many-to-many` join table.
+/// The lists whose join table names its columns otherwise than `table_name_to_join_fk` would
+/// (`@JoinTable({ joinColumn, inverseJoinColumn })`): the model, the relation, the column naming
+/// the model's record and the one naming the related record. A test holds every list to Node's
+/// model files.
+const JOIN_COLUMNS_NAMED_BY_NODE: &[(&str, &str, &str, &str)] = &[
+    ("Alert", "vmwareVCenters", "alertId", "vmwareVCenterId"),
+    ("Alert", "iotFleets", "alertId", "iotFleetId"),
+    (
+        "GlobalOIDCProject",
+        "teams",
+        "globalOidcProjectId",
+        "teamId",
+    ),
+    ("GlobalSSOProject", "teams", "globalSsoProjectId", "teamId"),
+    (
+        "Incident",
+        "vmwareVCenters",
+        "incidentId",
+        "vmwareVCenterId",
+    ),
+    ("Incident", "iotFleets", "incidentId", "iotFleetId"),
+    ("IoTFleet", "labels", "iotFleetId", "labelId"),
+    (
+        "IoTFleetLabelRule",
+        "iotFleetLabels",
+        "iotFleetLabelRuleId",
+        "labelId",
+    ),
+    (
+        "IoTFleetLabelRule",
+        "labelsToAdd",
+        "iotFleetLabelRuleId",
+        "labelId",
+    ),
+    (
+        "IoTFleetOwnerRule",
+        "iotFleetLabels",
+        "iotFleetOwnerRuleId",
+        "labelId",
+    ),
+    (
+        "IoTFleetOwnerRule",
+        "ownerUsers",
+        "iotFleetOwnerRuleId",
+        "userId",
+    ),
+    (
+        "IoTFleetOwnerRule",
+        "ownerTeams",
+        "iotFleetOwnerRuleId",
+        "teamId",
+    ),
+    (
+        "Monitor",
+        "dependsOnMonitors",
+        "monitorId",
+        "dependsOnMonitorId",
+    ),
+    ("Monitor", "vmwareVCenters", "monitorId", "vmwareVCenterId"),
+    ("Monitor", "iotFleets", "monitorId", "iotFleetId"),
+    ("ProjectOIDC", "teams", "projectOidcId", "teamId"),
+    ("ProjectOIDC", "domains", "projectOidcId", "domainId"),
+    ("ProjectSCIM", "teams", "projectScimId", "teamId"),
+    ("ProjectSSO", "teams", "projectSsoId", "teamId"),
+    ("ProjectSSO", "domains", "projectSsoId", "domainId"),
+    (
+        "ScheduledMaintenance",
+        "vmwareVCenters",
+        "scheduledMaintenanceId",
+        "vmwareVCenterId",
+    ),
+    (
+        "ScheduledMaintenance",
+        "iotFleets",
+        "scheduledMaintenanceId",
+        "iotFleetId",
+    ),
+    (
+        "ScheduledMaintenanceTemplate",
+        "vmwareVCenters",
+        "scheduledMaintenanceTemplateId",
+        "vmwareVCenterId",
+    ),
+    (
+        "ScheduledMaintenanceTemplate",
+        "iotFleets",
+        "scheduledMaintenanceTemplateId",
+        "iotFleetId",
+    ),
+    (
+        "StatusPageAnnouncement",
+        "statusPages",
+        "announcementId",
+        "statusPageId",
+    ),
+    (
+        "StatusPageAnnouncement",
+        "monitors",
+        "announcementId",
+        "monitorId",
+    ),
+    (
+        "StatusPageAnnouncementTemplate",
+        "statusPages",
+        "announcementTemplateId",
+        "statusPageId",
+    ),
+    (
+        "StatusPageAnnouncementTemplate",
+        "monitors",
+        "announcementTemplateId",
+        "monitorId",
+    ),
+    ("VMwareVCenter", "labels", "vmwareVCenterId", "labelId"),
+    (
+        "VMwareVCenterLabelRule",
+        "vmwareVCenterLabels",
+        "vmwareVCenterLabelRuleId",
+        "labelId",
+    ),
+    (
+        "VMwareVCenterLabelRule",
+        "labelsToAdd",
+        "vmwareVCenterLabelRuleId",
+        "labelId",
+    ),
+    (
+        "VMwareVCenterOwnerRule",
+        "vmwareVCenterLabels",
+        "vmwareVCenterOwnerRuleId",
+        "labelId",
+    ),
+    (
+        "VMwareVCenterOwnerRule",
+        "ownerUsers",
+        "vmwareVCenterOwnerRuleId",
+        "userId",
+    ),
+    (
+        "VMwareVCenterOwnerRule",
+        "ownerTeams",
+        "vmwareVCenterOwnerRuleId",
+        "teamId",
+    ),
+];
+
+/// Computes `(source_fk_col, target_fk_col)` for a `many-to-many` join table: the columns its
+/// model names (`JOIN_COLUMNS_NAMED_BY_NODE`), or else the ones its tables' names give.
 pub fn join_table_columns(
     source_table: &PgTableDescriptor,
     rel: &PgRelationDescriptor,
 ) -> (String, String) {
+    if let Some(&(_, _, src, dst)) =
+        JOIN_COLUMNS_NAMED_BY_NODE
+            .iter()
+            .find(|(table, relation, _, _)| {
+                *table == source_table.table_name && *relation == rel.property_name
+            })
+    {
+        return (src.to_string(), dst.to_string());
+    }
     let src = table_name_to_join_fk(source_table.table_name);
     let dst = table_name_to_join_fk(rel.target_table);
     (src, dst)
@@ -1380,6 +1694,13 @@ mod tests {
         assert_eq!(
             join_table_columns(incident, labels_rel),
             ("incidentId".to_string(), "labelId".to_string())
+        );
+        // A list whose join table names its columns its own way.
+        let fleets = find_pg_table("IoTFleet").ok_or("missing IoTFleet")?;
+        let fleet_labels = find_relation(fleets, "labels").ok_or("missing labels rel")?;
+        assert_eq!(
+            join_table_columns(fleets, fleet_labels),
+            ("iotFleetId".to_string(), "labelId".to_string())
         );
         assert_eq!(
             target_table_of(labels_rel).map(|t| t.table_name),

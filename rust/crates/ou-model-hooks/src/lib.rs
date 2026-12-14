@@ -6,10 +6,20 @@
 //! the hooks of Node's generic base classes under the tables of the services that extend them
 //! (`PgHookRegistry::register_base`), so they run beneath whatever hooks each table's own
 //! crate registers.
+//!
+//! What every crate's hooks may use beside the service, the app's pool, its Valkey, where its
+//! dashboard is and where access changes are announced, is a [`ModelHookDeps`] the app builds
+//! once and hands to each crate's `register_model_hooks`.
 
+pub mod alert_episode_feed;
+pub mod alert_feed;
 pub mod archivable_value_guard;
 pub mod archivable_values;
 pub mod budgets;
+pub mod deps;
+pub mod feed;
+pub mod incident_episode_feed;
+pub mod incident_feed;
 pub mod js;
 pub mod label_and_owner_rules;
 pub mod line_items;
@@ -22,13 +32,9 @@ pub mod state_order;
 pub mod state_order_guard;
 pub mod views;
 
+pub use deps::{DashboardUrl, HookCache, ModelHookDeps};
 use ou_db_pg::{HookRegistryError, ModelHooks, PgHookRegistry};
 use std::sync::Arc;
-
-/// What these hooks need beside the service each write runs through.
-#[derive(Debug, Clone, Default)]
-#[non_exhaustive]
-pub struct ModelHookDeps {}
 
 /// The tables whose hooks this crate holds, each with them.
 fn model_hooks() -> [(&'static str, Arc<dyn ModelHooks>); 7] {
@@ -59,12 +65,11 @@ fn model_hooks() -> [(&'static str, Arc<dyn ModelHooks>); 7] {
 }
 
 /// Registers the hooks of every model this crate owns into `registry`, and those of Node's
-/// generic base classes under the tables of their subclasses.
+/// generic base classes under the tables of their subclasses. None of them uses `_deps` yet.
 pub fn register_model_hooks(
     registry: &mut PgHookRegistry,
-    deps: &ModelHookDeps,
+    _deps: &ModelHookDeps,
 ) -> Result<(), HookRegistryError> {
-    let ModelHookDeps {} = deps;
     for (table, hooks) in model_hooks() {
         registry.register(table, hooks)?;
     }

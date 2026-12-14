@@ -43,10 +43,14 @@ use ou_base_api::{
     SubscriptionPlan, ACCESS_CHANGES_CHANNEL,
 };
 use ou_cache::{CacheBackend, CacheError, LocalCacheBackend, PubSubBackend, ValkeyCacheBackend};
-use ou_db_pg::{DbError, InteractionProps, UserPermission, UserType};
+use ou_db_pg::{
+    DbError, InteractionProps, PermissionRefreshRelay, PermissionRefresher, UserPermission,
+    UserType,
+};
 use ou_testkit::TestPgDatabase;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256, Sha384, Sha512};
+use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
 use std::error::Error;
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
@@ -2791,5 +2795,267 @@ async fn a_request_held_to_a_plan_that_cannot_be_told_is_refused_as_node_refuses
     )
     .await?;
     assert!(props.current_plan.is_none());
+    Ok(())
+}
+
+/// A pool on `pool`'s database that counts the statements sent through it: each takes a
+/// connection, opened for it or idle.
+fn counting(pool: &PgPool) -> (PgPool, Arc<AtomicUsize>) {
+    let sent = Arc::new(AtomicUsize::new(0));
+    let (opened, reused) = (sent.clone(), sent.clone());
+    let counted = PgPoolOptions::new()
+        .max_connections(4)
+        .after_connect(move |_, _| {
+            opened.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(()) })
+        })
+        .before_acquire(move |_, _| {
+            reused.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(true) })
+        })
+        .connect_lazy_with((*pool.connect_options()).clone());
+    (counted, sent)
+}
+
+/// The server a channel's first message came from.
+fn origin_of(published: &Published) -> Result<String, Box<dyn Error>> {
+    let messages = published.messages()?;
+    let first: Value = serde_json::from_str(messages.first().ok_or("nothing announced")?)?;
+    Ok(text(&first, "origin")?.to_string())
+}
+
+/// What Node announces once it has built Alice's sets again in all her projects
+/// (`RealtimeAccessChanges.announce({kind: PermissionsChanged, userId})`).
+const ALICE_EVERYWHERE: &str = r#"{"origin":"{{origin}}","change":{"kind":"PermissionsChanged","userId":"a0000000-0000-4000-8000-000000000001"}}"#;
+
+/// A sign-in builds a person's sets again in every project they are in, as Node's
+/// `AccessTokenService.refreshUserAllPermissions` does: two reads for Alice's four projects,
+/// her memberships and her teams' permission rows; each set what Node keeps for her there
+/// (`valkeyAfterPermissions`, the per-project path's, which Node's `AccessTokenSignInReads`
+/// pins the sign-in's to), a row one of her teams is given in another of her projects counted
+/// in neither; then one announcement, with Valkey or without.
+#[tokio::test]
+async fn a_sign_in_builds_every_set_in_two_reads_and_announces_once_as_node_does() -> TestResult {
+    let answers = answers()?;
+    let written = answers["valkeyAfterPermissions"]
+        .as_object()
+        .ok_or("what Node wrote")?;
+    let (_db, pool) = ou_testkit::or_skip!(seeded().await?);
+    // Engineers (Alice's team in Acme) given a permission in the project she is in on another.
+    run(
+        &pool,
+        r#"INSERT INTO "TeamPermission" ("_id", "version", "projectId", "teamId", "permission", "isBlockPermission", "scope")
+        VALUES ('f0000000-0000-4000-8000-0000000000ab', 1, 'b0000000-0000-4000-8000-000000000002', 'd0000000-0000-4000-8000-000000000001', 'ProjectOwner', false, 'All')"#,
+    )
+    .await?;
+    let (counted, sent) = counting(&pool);
+    let valkey = Arc::new(LocalCacheBackend::new(10_000));
+    let published = Arc::new(Published::default());
+    let resolver = PgAuthResolver::with_signing_key(counted, settings(), SECRET.to_string())
+        .with_clock(FixedClock::at(NOW_MS))
+        .with_shared_cache(valkey.clone())
+        .with_announcements(published.clone());
+    let refresher: &dyn PermissionRefresher = &resolver;
+    refresher.refresh_all_permissions(ALICE).await?;
+    assert_eq!(sent.load(Ordering::SeqCst), 2);
+    let alices: Vec<&String> = written.keys().filter(|key| key.contains(ALICE)).collect();
+    assert_eq!(alices.len(), 5);
+    for key in alices {
+        let node: Value = serde_json::from_str(text(&written[key], "value")?)?;
+        let ours: Value = serde_json::from_str(&valkey.get(key).await?.ok_or("nothing written")?)?;
+        assert_eq!(sorted_labels(ours), sorted_labels(node), "{key}");
+    }
+    let origin = origin_of(&published)?;
+    assert_eq!(
+        published_since(&published, &origin, 0)?,
+        vec![ALICE_EVERYWHERE.to_string()]
+    );
+    let without_valkey = PgAuthResolver::with_signing_key(pool, settings(), SECRET.to_string())
+        .with_announcements(published.clone());
+    without_valkey.refresh_all_permissions(ALICE).await?;
+    assert_eq!(published.messages()?.len(), 2);
+    Ok(())
+}
+
+/// A project someone is in on no team holds no set: what was kept of it is dropped, and their
+/// global set still lists it. A project they have left keeps what is kept of it, for the
+/// reads to refuse (Node's `refreshUserAllPermissions`).
+#[tokio::test]
+async fn a_project_on_no_team_keeps_no_set_and_one_left_keeps_its_own() -> TestResult {
+    let answers = answers()?;
+    let (_db, pool) = ou_testkit::or_skip!(seeded().await?);
+    run(
+        &pool,
+        r#"INSERT INTO "TeamMember" ("_id", "createdAt", "version", "projectId", "teamId", "userId", "hasAcceptedInvitation")
+        VALUES ('e0000000-0000-4000-8000-0000000000aa', '2026-03-20T00:00:00Z', 1, 'b0000000-0000-4000-8000-000000000005', NULL, 'a0000000-0000-4000-8000-000000000001', true)"#,
+    )
+    .await?;
+    let left = "b0000000-0000-4000-8000-000000000004";
+    let valkey = Arc::new(LocalCacheBackend::new(10_000));
+    for project_id in [FREE_PROJECT, left] {
+        let key = format!("project-permissions-{ALICE}:{project_id}");
+        let kept = kept_tenant_set(project_id);
+        valkey.set(&key, kept, Duration::from_secs(600)).await?;
+    }
+    let (counted, sent) = counting(&pool);
+    let resolver = PgAuthResolver::with_signing_key(counted, settings(), SECRET.to_string())
+        .with_clock(FixedClock::at(NOW_MS))
+        .with_shared_cache(valkey.clone());
+    resolver.refresh_all_permissions(ALICE).await?;
+    assert_eq!(sent.load(Ordering::SeqCst), 2);
+    let no_team = format!("project-permissions-{ALICE}:{FREE_PROJECT}");
+    assert_eq!(valkey.get(&no_team).await?, None);
+    let left_key = format!("project-permissions-{ALICE}:{left}");
+    assert_eq!(valkey.get(&left_key).await?, Some(kept_tenant_set(left)));
+    let mut node: Value = serde_json::from_str(text(
+        &answers["valkeyAfterPermissions"][format!("user-{ALICE}")],
+        "value",
+    )?)?;
+    node["projectIds"]
+        .as_array_mut()
+        .ok_or("her projects")?
+        .insert(0, json!({ "_type": "ObjectID", "value": FREE_PROJECT }));
+    let global = valkey
+        .get(&format!("user-{ALICE}"))
+        .await?
+        .ok_or("her set")?;
+    assert_eq!(serde_json::from_str::<Value>(&global)?, node);
+    Ok(())
+}
+
+/// Someone only invited, never in a project: their global set lists none, and no permission
+/// row is read (Node's `refreshUserAllPermissions`).
+#[tokio::test]
+async fn someone_in_no_project_lists_none_and_no_permission_row_is_read() -> TestResult {
+    let answers = answers()?;
+    let invited = "a0000000-0000-4000-8000-000000000005";
+    let (_db, pool) = ou_testkit::or_skip!(seeded().await?);
+    let (counted, sent) = counting(&pool);
+    let valkey = Arc::new(LocalCacheBackend::new(10_000));
+    let resolver = PgAuthResolver::with_signing_key(counted, settings(), SECRET.to_string())
+        .with_clock(FixedClock::at(NOW_MS))
+        .with_shared_cache(valkey.clone());
+    resolver.refresh_all_permissions(invited).await?;
+    assert_eq!(sent.load(Ordering::SeqCst), 1);
+    let key = format!("user-{invited}");
+    let node: Value =
+        serde_json::from_str(text(&answers["valkeyAfterPermissions"][&key], "value")?)?;
+    let ours = valkey.get(&key).await?.ok_or("their set")?;
+    assert_eq!(serde_json::from_str::<Value>(&ours)?, node);
+    Ok(())
+}
+
+/// A Valkey that answers no write until `writes` have come, keeping the order they came in,
+/// and refuses the one to `refused`.
+struct AnswersOnceAllCame {
+    came: std::sync::Mutex<Vec<String>>,
+    all_came: tokio::sync::Barrier,
+    refused: Option<String>,
+}
+
+impl AnswersOnceAllCame {
+    fn new(writes: usize, refused: Option<String>) -> Self {
+        Self {
+            came: std::sync::Mutex::new(Vec::new()),
+            all_came: tokio::sync::Barrier::new(writes),
+            refused,
+        }
+    }
+
+    async fn write(&self, key: &str) -> Result<(), CacheError> {
+        self.came
+            .lock()
+            .map_err(|error| CacheError::Backend(error.to_string()))?
+            .push(key.to_string());
+        self.all_came.wait().await;
+        match &self.refused {
+            Some(refused) if refused == key => Err(CacheError::Backend("refused".to_string())),
+            _ => Ok(()),
+        }
+    }
+}
+
+#[async_trait]
+impl CacheBackend for AnswersOnceAllCame {
+    async fn get(&self, _key: &str) -> Result<Option<String>, CacheError> {
+        Ok(None)
+    }
+
+    async fn set(&self, key: &str, _value: String, _ttl: Duration) -> Result<(), CacheError> {
+        self.write(key).await
+    }
+
+    async fn delete(&self, key: &str) -> Result<(), CacheError> {
+        self.write(key).await
+    }
+}
+
+/// The sets a sign-in builds are all sent before any is answered: the global set first, then
+/// each project's in the order it lists them; and one Valkey refuses fails the sign-in, with
+/// nothing announced (Node's `refreshUserAllPermissions`).
+#[tokio::test]
+async fn the_sets_are_sent_at_once_and_one_refused_announces_nothing() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(seeded().await?);
+    let in_order = [
+        format!("user-{ALICE}"),
+        format!("project-permissions-{ALICE}:b0000000-0000-4000-8000-000000000006"),
+        format!("project-permissions-{ALICE}:b0000000-0000-4000-8000-000000000002"),
+        format!("project-permissions-{ALICE}:b0000000-0000-4000-8000-000000000003"),
+        format!("project-permissions-{ALICE}:{ACME}"),
+    ];
+    for refused in [None, Some(in_order[2].clone())] {
+        let valkey = Arc::new(AnswersOnceAllCame::new(in_order.len(), refused.clone()));
+        let published = Arc::new(Published::default());
+        let resolver =
+            PgAuthResolver::with_signing_key(pool.clone(), settings(), SECRET.to_string())
+                .with_clock(FixedClock::at(NOW_MS))
+                .with_shared_cache(valkey.clone())
+                .with_announcements(published.clone());
+        let built = tokio::time::timeout(
+            Duration::from_secs(10),
+            resolver.refresh_all_permissions(ALICE),
+        )
+        .await?;
+        assert_eq!(
+            *valkey.came.lock().map_err(|error| error.to_string())?,
+            in_order
+        );
+        if refused.is_some() {
+            assert!(matches!(built, Err(DbError::Database(_))), "{built:?}");
+            assert_eq!(published.messages()?, Vec::<String>::new());
+        } else {
+            built?;
+            assert_eq!(published.messages()?.len(), 1);
+        }
+    }
+    Ok(())
+}
+
+/// What the models' hooks hold to build or drop permission sets - the resolver, behind the
+/// relay they are given - announces what the resolver announces for the same writes
+/// (`permissionWrites`: `TeamMemberService.refreshTokens`, then
+/// `AccessTokenService.invalidateUserTenantAccessPermissions`).
+#[tokio::test]
+async fn the_refresher_the_hooks_hold_announces_what_node_announces() -> TestResult {
+    let answers = answers()?;
+    let (_db, pool) = ou_testkit::or_skip!(seeded().await?);
+    let published = Arc::new(Published::default());
+    let resolver = PgAuthResolver::with_signing_key(pool.clone(), settings(), SECRET.to_string())
+        .with_clock(FixedClock::at(NOW_MS))
+        .with_shared_cache(Arc::new(LocalCacheBackend::new(10_000)))
+        .with_announcements(published.clone());
+    let relay = PermissionRefreshRelay::new();
+    assert!(relay.relay_to(Arc::new(resolver)));
+    relay.refresh_permissions_in_project(ALICE, ACME).await?;
+    relay
+        .forget_permissions_in_projects(&[(ADMIN, ACME), (BOB, ACME), (ADMIN, FREE_PROJECT)])
+        .await;
+    let mut node = node_published(node_write(&answers, "Alice leaves Contractors")?)?;
+    node.extend(node_published(node_write(
+        &answers,
+        "Engineers are given a permission",
+    )?)?);
+    let origin = origin_of(&published)?;
+    assert_eq!(published_since(&published, &origin, 0)?, node);
     Ok(())
 }

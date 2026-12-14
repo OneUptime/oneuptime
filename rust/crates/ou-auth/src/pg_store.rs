@@ -36,13 +36,14 @@ use async_trait::async_trait;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use ou_db_pg::Slug;
+use ou_db_pg::{AccessChange, AccessChangeAnnouncer, Slug};
 use ou_wire::pagination::LIMIT_PER_PROJECT;
 use parking_lot::RwLock;
 use serde_json::{json, Value};
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
 use std::collections::HashSet;
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// What a request is told when the database cannot be read or written.
@@ -93,6 +94,9 @@ pub struct PgIdentityStore {
     protocol: HttpProtocol,
     issues_free_custom_domain_certificates: bool,
     first_account_setup_token: RwLock<Option<String>>,
+    /// Where the sessions it ends are announced (`RealtimeAccessChanges.announce`): nowhere
+    /// until [`PgIdentityStore::with_access_changes`] says.
+    access_changes: Option<Arc<dyn AccessChangeAnnouncer>>,
 }
 
 /// The pool, the secret and the setup token are not printed.
@@ -116,7 +120,30 @@ impl PgIdentityStore {
             protocol: config.protocol,
             issues_free_custom_domain_certificates: false,
             first_account_setup_token: RwLock::new(None),
+            access_changes: None,
         }
+    }
+
+    /// The same store, announcing on `announcer` the sessions it ends: they end on every
+    /// server at once, as Node's `UserSessionService` ends them.
+    pub fn with_access_changes(mut self, announcer: Arc<dyn AccessChangeAnnouncer>) -> Self {
+        self.access_changes = Some(announcer);
+        self
+    }
+
+    /// `UserSessionService.endSessionsEverywhere`: the sessions a write has just ended
+    /// (`ended`) are refused at once on every server, and the live updates opened with them
+    /// end. None ended, nothing is said.
+    async fn end_sessions_everywhere(&self, ended: Vec<Uuid>) {
+        let Some(announcer) = self.access_changes.as_ref().filter(|_| !ended.is_empty()) else {
+            return;
+        };
+        let session_ids = ended.iter().map(Uuid::to_string).collect();
+        let change = AccessChange::SessionsEnded {
+            user_id: None,
+            session_ids: Some(session_ids),
+        };
+        announcer.announce(change).await;
     }
 
     /// The token the installer's first sign-up must carry
@@ -265,7 +292,9 @@ impl PgIdentityStore {
     }
 
     /// Ends the live sessions `condition` names, kept with `reason` as
-    /// Node's `revokeSessionById` keeps them (`SESSION_END_CAUSE_REVOKED_REASONS`).
+    /// Node's `revokeSessionById` keeps them (`SESSION_END_CAUSE_REVOKED_REASONS`),
+    /// and announces them in the order `updateBy` hands them to `onUpdateSuccess`:
+    /// newest first.
     async fn set_revoked(
         &self,
         condition: &str,
@@ -273,21 +302,26 @@ impl PgIdentityStore {
         reason: &str,
     ) -> Result<usize, AuthError> {
         let sql = format!(
-            r#"UPDATE "UserSession" SET "isRevoked" = true, "revokedAt" = now(),
-               "revokedReason" = ${}, "updatedAt" = now(), "version" = "version" + 1
-               WHERE {condition} AND "isRevoked" = false AND "deletedAt" IS NULL"#,
+            r#"WITH ended AS (
+                 UPDATE "UserSession" SET "isRevoked" = true, "revokedAt" = now(),
+                 "revokedReason" = ${}, "updatedAt" = now(), "version" = "version" + 1
+                 WHERE {condition} AND "isRevoked" = false AND "deletedAt" IS NULL
+                 RETURNING "_id", "createdAt")
+               SELECT "_id" FROM ended ORDER BY "createdAt" DESC, "_id" ASC"#,
             binds.len() + 1
         );
-        let mut query = sqlx::query(&sql);
+        let mut query = sqlx::query_scalar(&sql);
         for bind in binds {
             query = query.bind(*bind);
         }
-        let done = query
+        let ended: Vec<Uuid> = query
             .bind(reason)
-            .execute(&self.pool)
+            .fetch_all(&self.pool)
             .await
             .map_err(failed)?;
-        Ok(usize::try_from(done.rows_affected()).unwrap_or(usize::MAX))
+        let count = ended.len();
+        self.end_sessions_everywhere(ended).await;
+        Ok(count)
     }
 }
 
@@ -1007,6 +1041,32 @@ impl IdentityStore for PgIdentityStore {
         Ok(user)
     }
 
+    async fn upgrade_password_hash(
+        &self,
+        user_id: &str,
+        stored_hash: &str,
+        stored_salt: Option<&str>,
+        hash: &str,
+        salt: &str,
+    ) -> Result<(), AuthError> {
+        // The statement `updateColumnsByIdWithoutHooks` builds for it.
+        sqlx::query(
+            r#"UPDATE "User" SET "password" = $1, "passwordSalt" = $2,
+               "isPasswordGenerated" = false
+               WHERE "_id" = $3::uuid AND "password" IS NOT DISTINCT FROM $4
+               AND "passwordSalt" IS NOT DISTINCT FROM $5"#,
+        )
+        .bind(hash)
+        .bind(salt)
+        .bind(user_id)
+        .bind(stored_hash)
+        .bind(stored_salt)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
     async fn create_session(
         &self,
         user_id: &str,
@@ -1118,18 +1178,20 @@ impl IdentityStore for PgIdentityStore {
         reason: &str,
         last_active_at: Option<DateTime<Utc>>,
     ) -> Result<(), AuthError> {
-        sqlx::query(
+        let ended: Vec<Uuid> = sqlx::query_scalar(
             r#"UPDATE "UserSession" SET "isRevoked" = true, "revokedAt" = now(),
                "revokedReason" = $2, "lastActiveAt" = COALESCE($3, "lastActiveAt"),
                "updatedAt" = now(), "version" = "version" + 1
-               WHERE "_id" = $1::uuid AND "deletedAt" IS NULL"#,
+               WHERE "_id" = $1::uuid AND "deletedAt" IS NULL
+               RETURNING "_id""#,
         )
         .bind(session_id)
         .bind(reason)
         .bind(last_active_at)
-        .execute(&self.pool)
+        .fetch_all(&self.pool)
         .await
         .map_err(failed)?;
+        self.end_sessions_everywhere(ended).await;
         Ok(())
     }
 
@@ -2257,6 +2319,34 @@ impl IdentityStore for PgIdentityStore {
             project_id: project.to_string(),
             ..user
         })
+    }
+
+    async fn upgrade_private_user_password_hash(
+        &self,
+        kind: PrivateResourceKind,
+        user_id: &str,
+        stored_hash: &str,
+        stored_salt: Option<&str>,
+        hash: &str,
+        salt: &str,
+    ) -> Result<(), AuthError> {
+        // The statement `updateColumnsByIdWithoutHooks` builds for it.
+        let sql = format!(
+            r#"UPDATE "{users}" SET "password" = $1, "passwordSalt" = $2
+               WHERE "_id" = $3::uuid AND "password" IS NOT DISTINCT FROM $4
+               AND "passwordSalt" IS NOT DISTINCT FROM $5"#,
+            users = private_tables(kind).users,
+        );
+        sqlx::query(&sql)
+            .bind(hash)
+            .bind(salt)
+            .bind(user_id)
+            .bind(stored_hash)
+            .bind(stored_salt)
+            .execute(&self.pool)
+            .await
+            .map_err(failed)?;
+        Ok(())
     }
 
     async fn create_private_session(

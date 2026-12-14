@@ -182,6 +182,51 @@ async fn a_blocked_person_signs_in_with_no_passkey() -> TestResult {
     Ok(())
 }
 
+/// A passkey sign-in builds its person's permissions before it makes their
+/// session (`refreshUserAllPermissions`); the mobile app's hand-off builds
+/// none when it hands the app its code, and builds them once the app
+/// redeems it, as Node's do.
+async fn a_passkey_sign_in_builds_its_persons_permissions_first() -> TestResult {
+    let app = App::new()?;
+    let account = app
+        .store
+        .upsert_user(user("key@example.com", "Key-Password-1")?)
+        .await?;
+    let authenticator = Authenticator::new()?;
+    app.store
+        .save_webauthn_credential(authenticator.credential(&account.id))
+        .await?;
+    let (status, answer) = sign_in(&app, (&authenticator, &account.id), json!({}), 1).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(app.refreshed.users(), vec![account.id.clone()]);
+
+    let verifier = "v".repeat(64);
+    let state = "s".repeat(48);
+    let mobile = json!({ "mobileAuth": {
+        "codeChallenge": challenge_keys::sha256_b64url(&verifier),
+        "codeChallengeMethod": "S256",
+        "state": state,
+    } });
+    let (status, handed) = sign_in(&app, (&authenticator, &account.id), mobile, 2).await?;
+    assert_eq!(status, StatusCode::OK, "{handed}");
+    assert_eq!(app.refreshed.users(), vec![account.id.clone()]);
+    let callback = handed["mobileAuth"]["callbackUrl"]
+        .as_str()
+        .ok_or("callback")?;
+    let code = url::Url::parse(callback)?
+        .query_pairs()
+        .find(|(name, _)| name == "code")
+        .map(|(_, value)| value.into_owned())
+        .ok_or("code")?;
+    let exchange = json!({ "code": code, "codeVerifier": verifier, "state": state });
+    let (status, _, answer) = app
+        .post("/api/identity/mobile-passkey-exchange", exchange, &[])
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(app.refreshed.users(), [account.id.clone(), account.id]);
+    Ok(())
+}
+
 /// Node signs in with a passkey only an account whose address is verified:
 /// one unverified is refused, on the page and in the mobile app alike.
 async fn a_person_whose_address_is_unverified_signs_in_with_no_passkey() -> TestResult {
@@ -394,6 +439,7 @@ async fn options_name_each_keys_transports() -> TestResult {
 
 ou_auth::twin_tests!(
     a_blocked_person_signs_in_with_no_passkey,
+    a_passkey_sign_in_builds_its_persons_permissions_first,
     a_person_whose_address_is_unverified_signs_in_with_no_passkey,
     while_sso_is_required_only_a_master_admin_signs_in_with_a_passkey,
     the_mobile_hand_off_refuses_what_it_cannot_keep_or_read,

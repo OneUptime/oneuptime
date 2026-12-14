@@ -15,13 +15,14 @@
 use super::{AccessChange, PgAuthResolver};
 use crate::session_token::{is_js_whitespace, js_truthy, object_id_text};
 use crate::signing_key::database_error;
+use async_trait::async_trait;
 use ou_cache::{CacheBackend, CacheError};
 use ou_db_pg::{
-    DbError, PermissionScope, UserGlobalAccessPermission, UserPermission,
+    DbError, PermissionRefresher, PermissionScope, UserGlobalAccessPermission, UserPermission,
     UserTenantAccessPermission,
 };
 use serde_json::{Map, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 /// `L1_PERMISSION_CACHE_TTL_MS`.
@@ -45,6 +46,17 @@ const GLOBAL_PERMISSIONS: [&str; 3] = ["Public", "User", "CurrentUser"];
 /// A team's row: its permission, whether it blocks, its scope, its team and the team's name,
 /// and its labels.
 type TeamPermissionRow = (
+    String,
+    bool,
+    String,
+    Option<String>,
+    Option<String>,
+    Vec<String>,
+);
+
+/// A team's row with the project it is granted in, first.
+type GrantedTeamPermissionRow = (
+    String,
     String,
     bool,
     String,
@@ -199,6 +211,30 @@ fn with_project_user(mut permissions: Vec<UserPermission>) -> Vec<UserPermission
         permissions.push(teamless("ProjectUser"));
     }
     permissions
+}
+
+/// A member's set in a project from the rows of their teams there, newest first
+/// (`buildUserTenantAccessPermission`): the two every member holds, the rows, and `ProjectUser`.
+fn tenant_set(rows: Vec<TeamPermissionRow>) -> UserTenantAccessPermission {
+    let mut permissions = vec![teamless("CurrentUser"), teamless("UnAuthorizedSsoUser")];
+    permissions.extend(rows.into_iter().map(
+        |(permission, is_block_permission, scope, team_id, team_name, label_ids)| {
+            UserPermission {
+                permission,
+                label_ids,
+                is_block_permission,
+                scope: parse_scope(&Value::from(scope)),
+                team_id,
+                team_name: team_name
+                    .map(|name| name.trim_matches(is_js_whitespace).to_string())
+                    .filter(|name| is_block_permission && !name.is_empty()),
+            }
+        },
+    ));
+    UserTenantAccessPermission {
+        permissions: with_project_user(permissions),
+        is_sso_sign_in_awaited: false,
+    }
 }
 
 /// `isCachedFromCurrentPermissionRows`.
@@ -440,25 +476,7 @@ impl PgAuthResolver {
         .fetch_all(&self.pool)
         .await
         .map_err(database_error)?;
-        let mut permissions = vec![teamless("CurrentUser"), teamless("UnAuthorizedSsoUser")];
-        permissions.extend(rows.into_iter().map(
-            |(permission, is_block_permission, scope, team_id, team_name, label_ids)| {
-                UserPermission {
-                    permission,
-                    label_ids,
-                    is_block_permission,
-                    scope: parse_scope(&Value::from(scope)),
-                    team_id,
-                    team_name: team_name
-                        .map(|name| name.trim_matches(is_js_whitespace).to_string())
-                        .filter(|name| is_block_permission && !name.is_empty()),
-                }
-            },
-        ));
-        let permission = UserTenantAccessPermission {
-            permissions: with_project_user(permissions),
-            is_sso_sign_in_awaited: false,
-        };
+        let permission = tenant_set(rows);
         if let Some(cache) = &self.shared_cache {
             cache
                 .set(
@@ -544,6 +562,143 @@ impl PgAuthResolver {
             tracing::error!(error = %clear_error, user_id, project_id, "A person's kept permissions could not be dropped either; they are served until they run out.");
         }
         Err(error)
+    }
+
+    /// Builds a person's permissions again in every project they are a member of, in Valkey,
+    /// and has every server read them again, once: what Node does at every sign-in and for
+    /// whoever makes a project (`AccessTokenService.refreshUserAllPermissions`). Their
+    /// memberships are read once and every permission row of their teams once, however many
+    /// projects they are in. Each project's set is the one `refresh_permissions_in_project`
+    /// builds for it; a project they are in on no team keeps none, and the one kept is dropped.
+    /// A project they have left keeps what is kept of it, for the reads to refuse. Their global
+    /// set is written first, then each project's in the order it lists them, all at once, and
+    /// one announcement follows. A read or a write that fails is answered, and nothing is
+    /// announced.
+    pub async fn refresh_all_permissions(&self, user_id: &str) -> Result<(), DbError> {
+        let memberships: Vec<(String, Option<String>)> = sqlx::query_as(
+            r#"SELECT "projectId"::text, "teamId"::text FROM "TeamMember"
+            WHERE "userId" = $1::uuid AND "hasAcceptedInvitation" = true AND "deletedAt" IS NULL
+            ORDER BY "createdAt" DESC, "_id" ASC"#,
+        )
+        .bind(user_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(database_error)?;
+        // Each project once, in the order its memberships are read, with its teams.
+        let mut projects: Vec<(String, Vec<String>)> = Vec::new();
+        let mut positions: HashMap<String, usize> = HashMap::new();
+        for (project_id, team_id) in memberships {
+            let position = *positions.entry(project_id.clone()).or_insert_with(|| {
+                projects.push((project_id, Vec::new()));
+                projects.len() - 1
+            });
+            let teams = &mut projects[position].1;
+            if let Some(team_id) = team_id.filter(|team_id| !teams.contains(team_id)) {
+                teams.push(team_id);
+            }
+        }
+        let mut rows_by_project = self.permission_rows_of(&projects).await?;
+        if let Some(cache) = &self.shared_cache {
+            let global = UserGlobalAccessPermission {
+                project_ids: projects.iter().map(|(id, _)| id.clone()).collect(),
+                global_permissions: GLOBAL_PERMISSIONS.map(String::from).to_vec(),
+            };
+            let keys: Vec<String> = projects
+                .iter()
+                .map(|(project_id, _)| format!("project-permissions-{user_id}:{project_id}"))
+                .collect();
+            let global_key = format!("user-{user_id}");
+            let mut writes =
+                vec![cache.set(&global_key, global_json(&global), permission_set_ttl())];
+            for ((project_id, teams), key) in projects.iter().zip(&keys) {
+                writes.push(if teams.is_empty() {
+                    cache.delete(key)
+                } else {
+                    let rows = rows_by_project.remove(project_id).unwrap_or_default();
+                    let set = tenant_json(project_id, &tenant_set(rows));
+                    cache.set(key, set, permission_set_ttl())
+                });
+            }
+            let written: Result<Vec<()>, CacheError> = futures::future::join_all(writes)
+                .await
+                .into_iter()
+                .collect();
+            written.map_err(cache_error)?;
+        }
+        self.announce(AccessChange::PermissionsChanged {
+            user_id: Some(user_id.to_string()),
+            project_id: None,
+        })
+        .await;
+        Ok(())
+    }
+
+    /// Every permission row of the teams of `projects`, read at once, each under the project it
+    /// is granted in when it is granted there on a team of theirs, newest first
+    /// (`buildUserTenantAccessPermissions`); none read when they are on no team.
+    async fn permission_rows_of(
+        &self,
+        projects: &[(String, Vec<String>)],
+    ) -> Result<HashMap<String, Vec<TeamPermissionRow>>, DbError> {
+        let mut rows_by_project: HashMap<String, Vec<TeamPermissionRow>> = HashMap::new();
+        let on_teams: HashSet<(&str, &str)> = projects
+            .iter()
+            .flat_map(|(project_id, teams)| {
+                teams
+                    .iter()
+                    .map(move |team_id| (project_id.as_str(), team_id.as_str()))
+            })
+            .collect();
+        if on_teams.is_empty() {
+            return Ok(rows_by_project);
+        }
+        let mut team_ids: Vec<&str> = on_teams.iter().map(|(_, team_id)| *team_id).collect();
+        team_ids.sort_unstable();
+        team_ids.dedup();
+        let project_ids: Vec<&str> = projects
+            .iter()
+            .filter(|(_, teams)| !teams.is_empty())
+            .map(|(project_id, _)| project_id.as_str())
+            .collect();
+        let rows: Vec<GrantedTeamPermissionRow> = sqlx::query_as(
+            r#"SELECT tp."projectId"::text AS "projectId", tp."permission",
+                tp."isBlockPermission", tp."scope", tp."teamId"::text AS "teamId",
+                t."name" AS "teamName",
+                ARRAY(
+                    SELECT tpl."labelId"::text FROM "TeamPermissionLabel" tpl
+                    JOIN "Label" l ON l."_id" = tpl."labelId" AND l."deletedAt" IS NULL
+                    WHERE tpl."teamPermissionId" = tp."_id" ORDER BY tpl."labelId"
+                ) AS "labelIds"
+            FROM "TeamPermission" tp
+            LEFT JOIN "Team" t ON t."_id" = tp."teamId" AND t."deletedAt" IS NULL
+            WHERE tp."teamId" = ANY($1::uuid[]) AND tp."projectId" = ANY($2::uuid[])
+                AND tp."deletedAt" IS NULL
+            ORDER BY tp."createdAt" DESC, tp."_id" ASC"#,
+        )
+        .bind(&team_ids)
+        .bind(&project_ids)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(database_error)?;
+        for (project_id, permission, is_block_permission, scope, team_id, team_name, label_ids) in
+            rows
+        {
+            let granted_on_their_team = team_id
+                .as_deref()
+                .is_some_and(|team_id| on_teams.contains(&(project_id.as_str(), team_id)));
+            if granted_on_their_team {
+                let row = (
+                    permission,
+                    is_block_permission,
+                    scope,
+                    team_id,
+                    team_name,
+                    label_ids,
+                );
+                rows_by_project.entry(project_id).or_default().push(row);
+            }
+        }
+        Ok(rows_by_project)
     }
 
     /// `refreshUserGlobalAccessPermission`, then `refreshUserTenantAccessPermission`, which
@@ -674,6 +829,25 @@ impl PgAuthResolver {
                 .lock()
                 .delete_where(|key, _| key.ends_with(&suffix));
         }
+    }
+}
+
+#[async_trait]
+impl PermissionRefresher for PgAuthResolver {
+    async fn refresh_all_permissions(&self, user_id: &str) -> Result<(), DbError> {
+        PgAuthResolver::refresh_all_permissions(self, user_id).await
+    }
+
+    async fn refresh_permissions_in_project(
+        &self,
+        user_id: &str,
+        project_id: &str,
+    ) -> Result<(), DbError> {
+        PgAuthResolver::refresh_permissions_in_project(self, user_id, project_id).await
+    }
+
+    async fn forget_permissions_in_projects(&self, members: &[(&str, &str)]) {
+        PgAuthResolver::forget_permissions_in_projects(self, members).await;
     }
 }
 

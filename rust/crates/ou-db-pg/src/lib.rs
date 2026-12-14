@@ -11,12 +11,14 @@ pub mod list_order;
 pub mod metadata;
 pub mod migration_lock;
 pub mod owned_scope;
+pub mod permission_refresh;
 pub mod project_reference_json;
 mod project_reference_tables;
 pub mod project_references;
 pub mod props;
 pub mod query;
 pub mod rbac;
+pub mod record_privacy;
 pub mod relation_id;
 pub mod schema_migrations;
 pub mod service;
@@ -25,15 +27,16 @@ pub mod table_permission;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 
-pub use access_changes::{AccessChange, AccessChangeAnnouncer};
+pub use access_changes::{AccessChange, AccessChangeAnnouncer, AccessChangeRelay};
 pub use baseline::{
     Baseline, BaselineStep, DatabaseState, TypeOrmMigration, DATA_MIGRATIONS_NOT_YET_PORTED,
     DATA_MIGRATIONS_RUN_BY_THIS_RELEASE, DEFAULT_CHUNK_STATEMENTS,
 };
 pub use create_scope::PendingRecord;
 pub use hooks::{
-    CarryForward, CreateBy, DeleteBy, FailedStatement, FindBy, HookContext, HookRegistryError,
-    ModelHooks, OnCreate, OnDelete, OnFind, OnUpdate, PgHookRegistry, UpdateBy, WriteStep,
+    CarryForward, CountBy, CreateBy, DeleteBy, FailedStatement, FindBy, HookContext,
+    HookRegistryError, ModelHooks, OnCreate, OnDelete, OnFind, OnUpdate, PgHookRegistry, UpdateBy,
+    WriteStep,
 };
 pub use migration_lock::{AdvisoryLockPolicy, AdvisoryLockTimeout};
 pub use owned_scope::{
@@ -41,6 +44,7 @@ pub use owned_scope::{
     tables_owned_through, team_ids_of_owned_rows, OwnedThrough, RecordOwners, TableOwnedThrough,
     OWNED_THROUGH,
 };
+pub use permission_refresh::{PermissionRefreshRelay, PermissionRefresher};
 pub use project_references::{
     describe_references, project_reference_table, project_reference_tables, refusal_message,
     resolve_reference_id, resolve_reference_ids, unavailable_references,
@@ -55,14 +59,15 @@ pub use sql_script::split_statements;
 
 pub use metadata::{
     find_column, find_link_table_relation, find_relation, find_table, has_markdown_columns,
-    is_count_by_group_column, is_excluded_for_read, is_owner_only_column, is_retired_column,
-    is_scope_exempt_permission, is_server_owned_on_create, is_server_owned_on_update,
-    join_table_columns, list_order_spec, list_relation_columns, operational_wildcard_for,
-    parent_access_rule, table_name_to_join_fk, target_table_of, BillingPlanGate,
-    BillingPlanGateRegistry, LinkTableRelation, ListOrderSpec, OwnerTableEntry, OwnerTableRegistry,
-    ParentAccessRule, COUNT_BY_GROUP_COLUMN_TYPES, EXCLUDED_COLUMNS_FOR_READ, LINK_TABLE_RELATIONS,
-    LIST_ORDER_SPECS, NUMBERED_LIST_TABLES, OPERATIONAL_RESOURCE_WILDCARDS, OWNER_ONLY_COLUMNS,
-    RETIRED_COLUMNS, SCOPE_EXEMPT_PERMISSIONS, SYSTEM_SERVER_OWNED_COLUMNS,
+    is_count_by_group_column, is_excluded_for_read, is_owner_only_column, is_parent_read_optional,
+    is_retired_column, is_scope_exempt_permission, is_server_owned_on_create,
+    is_server_owned_on_update, join_table_columns, list_order_spec, list_relation_columns,
+    operational_wildcard_for, parent_access_rule, parent_list_rule, table_name_to_join_fk,
+    target_table_of, BillingPlanGate, BillingPlanGateRegistry, LinkTableRelation, ListOrderSpec,
+    OwnerTableEntry, OwnerTableRegistry, ParentAccessRule, ParentListRule,
+    COUNT_BY_GROUP_COLUMN_TYPES, EXCLUDED_COLUMNS_FOR_READ, LINK_TABLE_RELATIONS, LIST_ORDER_SPECS,
+    NUMBERED_LIST_TABLES, OPERATIONAL_RESOURCE_WILDCARDS, OWNER_ONLY_COLUMNS, RETIRED_COLUMNS,
+    SCOPE_EXEMPT_PERMISSIONS, SYSTEM_SERVER_OWNED_COLUMNS,
 };
 pub use props::{
     DatabaseRequestType, DbError, InteractionProps, PermissionScope, PlanType,
@@ -92,9 +97,9 @@ pub use service::{
     InsertExecRequest, ListChange, ListChanges, M2mWrite, MoveInListExecRequest, MoveInListResult,
     MovedRow, NoopPgHooks, OneRowOfWrite, PgDriverErrorInfo, PgExecutor, PgHooks, PgRow, PgService,
     PgServiceConfig, PostgresErrorTranslator, PubSubRealtimeEmitter, ReadReplicaDecision,
-    ReadReplicaRouter, RealtimeEvent, RealtimeEventEmitter, RecordingAuditEmitter,
-    RecordingWorkflowEmitter, Slug, SqlxPgExecutor, UpdateExecRequest, WorkflowTriggerEmitter,
-    WorkflowTriggerEvent, LISTS_FROM_REPLICA_TABLES, SLUG_SUFFIX_LENGTH,
+    ReadReplicaRouter, RealtimeDeleteDecision, RealtimeEvent, RealtimeEventEmitter,
+    RecordingAuditEmitter, RecordingWorkflowEmitter, Slug, SqlxPgExecutor, UpdateExecRequest,
+    WorkflowTriggerEmitter, WorkflowTriggerEvent, LISTS_FROM_REPLICA_TABLES, SLUG_SUFFIX_LENGTH,
 };
 
 use async_trait::async_trait;

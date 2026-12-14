@@ -1,0 +1,279 @@
+//! What the hooks of every crate may use beside the service each write runs through
+//! ([`ModelHookDeps`]): built once by the app (`ou-app`'s `AppDatabase`), as Node reads its
+//! settings once, and handed to every crate's `register_model_hooks`, whose hooks keep the
+//! parts they use.
+
+use std::fmt;
+use std::sync::Arc;
+
+use ou_cache::{CacheBackend, DistributedLock, PubSubBackend};
+use ou_config::EnvSource;
+use ou_db_pg::AccessChangeRelay;
+use sqlx::PgPool;
+
+use crate::js;
+
+/// The cache a hook keeps what it shares with the other servers in: the app's Valkey
+/// (`ValkeyCacheBackend`), or in a test ou-cache's in-process `LocalCacheBackend`. Its keys,
+/// its locks, its channels and its one-step changes to a key are each trait's.
+pub trait HookCache: CacheBackend + DistributedLock + PubSubBackend {}
+
+impl<T> HookCache for T where T: CacheBackend + DistributedLock + PubSubBackend + ?Sized {}
+
+/// What the hooks need beside the service each write runs through. A server without some
+/// part (a test's) leaves it at its default: billing off, no pool, no cache, the dashboard
+/// on `http://localhost`, and a relay no one has filled.
+#[derive(Clone, Default)]
+#[non_exhaustive]
+pub struct ModelHookDeps {
+    /// Whether the server bills its projects (`BILLING_ENABLED`): only then do a plan's
+    /// limits hold.
+    pub billing_enabled: bool,
+    /// The app's PostgreSQL pool, for the statements a hook runs itself.
+    pub postgres: Option<PgPool>,
+    /// The app's Valkey, where there is one.
+    pub cache: Option<Arc<dyn HookCache>>,
+    /// Where the dashboard is, for the links a hook writes.
+    pub dashboard_url: DashboardUrl,
+    /// Where a hook announces the changes to who may do what it makes (Node's
+    /// `RealtimeAccessChanges.announce`): the app fills it with its session checks' resolver.
+    pub access_changes: AccessChangeRelay,
+}
+
+impl fmt::Debug for ModelHookDeps {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ModelHookDeps")
+            .field("billing_enabled", &self.billing_enabled)
+            .field("postgres", &self.postgres.is_some())
+            .field("cache", &self.cache.is_some())
+            .field("dashboard_url", &self.dashboard_url)
+            .field("access_changes", &self.access_changes)
+            .finish()
+    }
+}
+
+impl ModelHookDeps {
+    /// The defaults: billing off, no pool, no cache, the dashboard on `http://localhost`, and
+    /// a relay no one has filled.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The same, for a server that bills its projects or not.
+    pub fn with_billing_enabled(mut self, billing_enabled: bool) -> Self {
+        self.billing_enabled = billing_enabled;
+        self
+    }
+
+    /// The same, on `postgres`.
+    pub fn with_postgres(mut self, postgres: PgPool) -> Self {
+        self.postgres = Some(postgres);
+        self
+    }
+
+    /// The same, with `cache`.
+    pub fn with_cache(mut self, cache: Arc<dyn HookCache>) -> Self {
+        self.cache = Some(cache);
+        self
+    }
+
+    /// The same, with the dashboard at `dashboard_url`.
+    pub fn with_dashboard_url(mut self, dashboard_url: DashboardUrl) -> Self {
+        self.dashboard_url = dashboard_url;
+        self
+    }
+
+    /// The same, announcing through `access_changes`.
+    pub fn with_access_changes(mut self, access_changes: AccessChangeRelay) -> Self {
+        self.access_changes = access_changes;
+        self
+    }
+}
+
+/// Where the dashboard is: Node's `DatabaseConfig.getDashboardUrl()`,
+/// `<HTTP_PROTOCOL>://<HOST>/dashboard`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DashboardUrl {
+    /// The whole URL, without a slash at its end.
+    url: String,
+}
+
+impl Default for DashboardUrl {
+    /// Node's when nothing is set: `http://localhost/dashboard`.
+    fn default() -> Self {
+        Self::new(false, "localhost")
+    }
+}
+
+impl DashboardUrl {
+    /// The server's, read from `env` as Node reads it: `https` only where `HTTP_PROTOCOL` is
+    /// exactly that, else `http`; and `HOST` trimmed, `localhost` where it is empty, as
+    /// `ou-config` reads the sign-in page's (`accounts_url`). The server's config says in the
+    /// log when `HTTP_PROTOCOL` is neither.
+    pub fn from_env(env: &EnvSource) -> Self {
+        let protocol = env.parse_exact_choice("HTTP_PROTOCOL", &["http", "https"], &mut Vec::new());
+        Self::new(protocol == "https", env.get("HOST").unwrap_or_default())
+    }
+
+    /// The dashboard on `host` (trimmed, `localhost` where it is empty), over `https` or `http`.
+    pub fn new(https: bool, host: &str) -> Self {
+        let host = Some(js::trim(host))
+            .filter(|host| !host.is_empty())
+            .unwrap_or("localhost");
+        let protocol = if https { "https" } else { "http" };
+        Self {
+            url: format!("{protocol}://{host}/dashboard"),
+        }
+    }
+
+    /// The URL: `https://oneuptime.example.com/dashboard`.
+    pub fn as_str(&self) -> &str {
+        &self.url
+    }
+
+    /// A page of the dashboard: Node's `URL.addRoute(route).toString()` on the dashboard's
+    /// URL. `route` follows the dashboard's own, with a `/` put before it where it has none,
+    /// and each run of slashes in it made one. (Node refuses a route holding a character a
+    /// URL's path cannot, which the ids and slugs a hook's links are made of never hold.)
+    pub fn add_route(&self, route: &str) -> String {
+        let mut url = String::with_capacity(self.url.len() + route.len() + 1);
+        url.push_str(&self.url);
+        let mut after_slash = false;
+        for c in std::iter::once('/').chain(route.chars()) {
+            if !(c == '/' && after_slash) {
+                url.push(c);
+            }
+            after_slash = c == '/';
+        }
+        url
+    }
+}
+
+impl fmt::Display for DashboardUrl {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.url)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use async_trait::async_trait;
+    use ou_cache::LocalCacheBackend;
+    use ou_db_pg::{AccessChange, AccessChangeAnnouncer};
+    use parking_lot::Mutex;
+    use std::time::Duration;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    /// The changes it was told, in order.
+    #[derive(Default)]
+    struct Told(Mutex<Vec<AccessChange>>);
+
+    #[async_trait]
+    impl AccessChangeAnnouncer for Told {
+        async fn announce(&self, change: AccessChange) {
+            self.0.lock().push(change);
+        }
+    }
+
+    #[test]
+    fn the_defaults_are_a_server_with_nothing_set() -> TestResult {
+        let deps = ModelHookDeps::new();
+        assert!(!deps.billing_enabled);
+        assert!(deps.postgres.is_none());
+        assert!(deps.cache.is_none());
+        assert_eq!(deps.dashboard_url.as_str(), "http://localhost/dashboard");
+        assert!(!deps.access_changes.is_filled());
+        assert_eq!(
+            format!("{deps:?}"),
+            "ModelHookDeps { billing_enabled: false, postgres: false, cache: false, \
+             dashboard_url: DashboardUrl { url: \"http://localhost/dashboard\" }, \
+             access_changes: AccessChangeRelay { filled: false } }"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn each_part_is_the_one_given() -> TestResult {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://nobody@127.0.0.1:1/nothing")?;
+        let relay = AccessChangeRelay::new();
+        let deps = ModelHookDeps::new()
+            .with_billing_enabled(true)
+            .with_postgres(pool)
+            .with_cache(Arc::new(LocalCacheBackend::new(16)))
+            .with_dashboard_url(DashboardUrl::new(true, "oneuptime.example.com"))
+            .with_access_changes(relay.clone());
+        assert!(deps.billing_enabled);
+        assert!(deps.postgres.is_some());
+        assert_eq!(
+            deps.dashboard_url.as_str(),
+            "https://oneuptime.example.com/dashboard"
+        );
+        assert!(format!("{deps:?}").contains("postgres: true, cache: true"));
+
+        // The cache's keys and locks are both there.
+        let cache = deps.cache.clone().ok_or("the cache")?;
+        let minute = Duration::from_secs(60);
+        cache.set("key", "value".to_string(), minute).await?;
+        assert_eq!(cache.get("key").await?, Some("value".to_string()));
+        cache.delete("key").await?;
+        assert_eq!(cache.get("key").await?, None);
+        assert!(cache.acquire("lock", minute).await?.is_some());
+
+        // A change a hook announces goes where the app's relay is filled to, whichever clone
+        // was filled.
+        let told = Arc::new(Told::default());
+        assert!(relay.relay_to(told.clone()));
+        deps.clone()
+            .access_changes
+            .announce(AccessChange::SessionLengthsChanged)
+            .await;
+        assert_eq!(*told.0.lock(), vec![AccessChange::SessionLengthsChanged]);
+        Ok(())
+    }
+
+    #[test]
+    fn the_dashboard_is_where_node_reads_it_to_be() -> TestResult {
+        let read = |pairs: &[(&str, &str)]| {
+            DashboardUrl::from_env(&EnvSource::from_pairs(pairs.iter().copied())).to_string()
+        };
+        assert_eq!(read(&[]), "http://localhost/dashboard");
+        assert_eq!(
+            read(&[
+                ("HTTP_PROTOCOL", "https"),
+                ("HOST", " oneuptime.example.com ")
+            ]),
+            "https://oneuptime.example.com/dashboard"
+        );
+        // Exactly "https", as Node reads it; a host with a port keeps it.
+        assert_eq!(
+            read(&[("HTTP_PROTOCOL", "HTTPS"), ("HOST", "localhost:3002")]),
+            "http://localhost:3002/dashboard"
+        );
+        assert_eq!(
+            read(&[("HTTP_PROTOCOL", ""), ("HOST", "   ")]),
+            "http://localhost/dashboard"
+        );
+        assert_eq!(DashboardUrl::default(), DashboardUrl::new(false, ""));
+        Ok(())
+    }
+
+    #[test]
+    fn a_page_of_the_dashboard_is_node_s_url_with_the_route_added() -> TestResult {
+        let dashboard = DashboardUrl::new(true, "oneuptime.example.com");
+        let page = |route: &str| dashboard.add_route(route);
+        assert_eq!(
+            page("/7d1e/incidents/42"),
+            "https://oneuptime.example.com/dashboard/7d1e/incidents/42"
+        );
+        assert_eq!(
+            page("7d1e//incidents///42/"),
+            "https://oneuptime.example.com/dashboard/7d1e/incidents/42/"
+        );
+        assert_eq!(page(""), "https://oneuptime.example.com/dashboard/");
+        assert_eq!(page("//"), "https://oneuptime.example.com/dashboard/");
+        Ok(())
+    }
+}

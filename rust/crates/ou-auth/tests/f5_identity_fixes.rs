@@ -642,6 +642,15 @@ async fn an_invitation_sso_sign_in_is_answered_alike_and_takes_only_a_signed_lin
             .await?
             .ok_or("no account")?;
         assert_eq!(account.is_email_verified, is_cloud);
+        // And its permissions were built once it was in the project.
+        let (built, projects) = match is_cloud {
+            true => (vec![account.id], vec![vec![PROJECT.to_string()]]),
+            false => (vec![], vec![]),
+        };
+        assert_eq!(
+            (app.refreshed.users(), app.refreshed.projects()),
+            (built, projects)
+        );
     }
     Ok(())
 }
