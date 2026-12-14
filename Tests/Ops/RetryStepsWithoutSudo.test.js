@@ -95,6 +95,7 @@ describe("nick-fields/retry steps", () => {
       "docker-build-app",
       "docker-build-e2e",
       "docker-build-probe",
+      "docker-build-browser-runner",
       "docker-build-runner",
       "docker-build-sip-voice-gateway",
       "docker-build-kubernetes-ai-agent",

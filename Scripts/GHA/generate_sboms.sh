@@ -100,12 +100,13 @@ if ! [[ "$JOBS" =~ ^[1-9][0-9]*$ ]]; then
 fi
 
 # Keep in sync with the *-docker-image-build jobs in release.yml. The drift
-# check below fails the build if they diverge, so adding a 16th image without
+# check below fails the build if they diverge, so adding an image without
 # adding it here is caught in CI rather than silently shipping an SBOM set that
 # is missing an image.
 IMAGES=(
 	runner
 	app
+	browser-runner
 	docker-agent
 	e2e
 	kubernetes-ai-agent
@@ -122,7 +123,7 @@ IMAGES=(
 
 # Images release.yml builds that this script deliberately does not scan. The
 # drift check below requires every built image to appear in exactly one of the
-# two lists, so a sixteenth image still cannot silently skip SBOM coverage — it
+# two lists, so another image still cannot silently skip SBOM coverage — it
 # has to be named here, on purpose.
 #
 # home is the marketing site and documentation hub for oneuptime.com, and it is

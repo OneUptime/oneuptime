@@ -14,6 +14,8 @@ use crate::monitors::ping::{
 };
 use crate::monitors::probe_egress::{EgressReport, ProbeEgress, ReferenceSitesVerdict};
 use crate::monitors::website_api::{execute_http_monitor, HttpMonitorRequestConfig};
+use crate::outbound_proxy::ProbeProxy;
+use crate::trusted_ca::TrustedCas;
 use chrono::Utc;
 use futures::future::{BoxFuture, FutureExt, Shared};
 use ou_http_kit::SsrfPolicy;
@@ -69,6 +71,10 @@ struct ReferenceSites {
     websites: Vec<String>,
     /// The policy the website requests follow.
     ssrf_policy: SsrfPolicy,
+    /// The certificate authorities of your own they trust beside the public ones.
+    trusted_cas: TrustedCas,
+    /// The proxy they go through.
+    proxy: ProbeProxy,
     /// The time an attempt at a site may take.
     timeout: Duration,
     /// The retries a site gets after its first attempt.
@@ -150,6 +156,8 @@ impl OnlineCheck {
                 .map(|domain| format!("https://{domain}"))
                 .collect(),
             ssrf_policy,
+            trusted_cas: TrustedCas::default(),
+            proxy: ProbeProxy::default(),
             timeout: REFERENCE_TIMEOUT,
             retries: REFERENCE_RETRIES,
             pings: REFERENCE_DOMAINS.iter().map(ToString::to_string).collect(),
@@ -164,6 +172,19 @@ impl OnlineCheck {
             port_retries: REFERENCE_PORT_RETRIES,
         };
         Self::with_sites(sites, billing_enabled, ProbeEgress::new(holds_results))
+    }
+
+    /// This check, its website requests trusting `trusted_cas` beside the public certificate
+    /// authorities.
+    pub(crate) fn with_trusted_cas(mut self, trusted_cas: TrustedCas) -> Self {
+        Arc::make_mut(&mut self.reference_sites).trusted_cas = trusted_cas;
+        self
+    }
+
+    /// This check, its website requests going through `proxy`, as the Node probe's went.
+    pub(crate) fn with_proxy(mut self, proxy: ProbeProxy) -> Self {
+        Arc::make_mut(&mut self.reference_sites).proxy = proxy;
+        self
     }
 
     fn with_sites(reference_sites: ReferenceSites, on_cloud: bool, egress: ProbeEgress) -> Self {
@@ -182,6 +203,8 @@ impl OnlineCheck {
         ReferenceSites {
             websites,
             ssrf_policy: crate::test_support::loopback_ssrf_policy(),
+            trusted_cas: TrustedCas::default(),
+            proxy: ProbeProxy::default(),
             timeout: Duration::from_secs(2),
             retries: 0,
             pings: Vec::new(),
@@ -422,6 +445,8 @@ fn answered(is_online: bool) -> Result<(), String> {
 /// Whether the page `site` answered, and why not.
 async fn ask_site(sites: &ReferenceSites, site: &str) -> Result<(), String> {
     let mut config = HttpMonitorRequestConfig::website(site, false, sites.ssrf_policy.clone());
+    config.trusted_cas = sites.trusted_cas.clone();
+    config.proxy = sites.proxy.clone();
     config.timeout = sites.timeout;
     config.retries = sites.retries;
     let outcome = execute_http_monitor(&config).await;

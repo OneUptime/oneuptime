@@ -1657,12 +1657,13 @@ pub enum ScreenSizeType {
 }
 
 impl ScreenSizeType {
-    /// Viewport dimensions `(width, height)` in pixels.
+    /// Viewport dimensions `(width, height)` in pixels, as the TS probe's
+    /// `SyntheticMonitor.getViewportHeightAndWidth` gives them.
     pub const fn viewport(self) -> (u32, u32) {
         match self {
-            Self::Mobile => (375, 812),
-            Self::Tablet => (768, 1024),
-            Self::Desktop => (1440, 900),
+            Self::Mobile => (360, 640),
+            Self::Tablet => (1024, 768),
+            Self::Desktop => (1920, 1080),
         }
     }
 }
@@ -2164,9 +2165,9 @@ mod tests {
             NtpLeapIndicator::from_bits(3),
             NtpLeapIndicator::Unsynchronized
         );
-        assert_eq!(ScreenSizeType::Mobile.viewport(), (375, 812));
-        assert_eq!(ScreenSizeType::Tablet.viewport(), (768, 1024));
-        assert_eq!(ScreenSizeType::Desktop.viewport(), (1440, 900));
+        assert_eq!(ScreenSizeType::Mobile.viewport(), (360, 640));
+        assert_eq!(ScreenSizeType::Tablet.viewport(), (1024, 768));
+        assert_eq!(ScreenSizeType::Desktop.viewport(), (1920, 1080));
         assert_eq!(
             ExternalStatusPageProviderType::AtlassianStatuspage.as_str(),
             "Atlassian Statuspage"

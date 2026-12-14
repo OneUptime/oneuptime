@@ -24,7 +24,8 @@ use crate::config::ProbeConfig;
 use crate::monitors::custom_code::{execute_custom_code, CustomCodeOptions};
 use crate::monitors::database::{execute_database_monitor, CounterHistory, DatabaseMonitorConfig};
 use crate::monitors::dns_domain::{
-    is_valid_domain, lookup_domain, normalize_domain, query_dnssec, system_dns_servers, DNS_PORT,
+    is_valid_domain, lookup_domain, normalize_domain, query_dnssec, system_dns_servers, RdapEgress,
+    DNS_PORT,
 };
 use crate::monitors::dns_monitor::{
     dnssec_server, query_dns, DnsCheck, DnsQuestion, DEFAULT_DNS_RETRIES, DNSSEC_FALLBACK_SERVER,
@@ -44,11 +45,13 @@ use crate::monitors::step_limits::{
     resolve_retry_count, resolve_timeout, DEFAULT_REQUEST_TIMEOUT_MS, LOOKUP_REQUEST_TIMEOUT_MS,
     SHORT_REQUEST_TIMEOUT_MS,
 };
-use crate::monitors::synthetic::{BrowserRunnerClient, BrowserRunnerEndpoint};
+use crate::monitors::synthetic::{BrowserRunnerClient, BrowserRunnerEndpoint, BrowserRunnerKey};
 use crate::monitors::totp::{TotpAlgorithm, TotpSecretSpec};
 use crate::monitors::website_api::{
     execute_http_monitor, ApiRequestBody, HttpMonitorRequestConfig,
 };
+use crate::outbound_proxy::ProbeProxy;
+use crate::trusted_ca::TrustedCas;
 use crate::wire::{
     BrowserType, DnsMonitorResponse, DnsRecordType, DnssecMonitorResponse, DomainLookupMethod,
     DomainMonitorResponse, ExternalStatusPageProviderType, NetworkPathTrace, ProbeMonitorResponse,
@@ -85,6 +88,12 @@ const DEFAULT_LOOKUP_RETRIES: u32 = 2;
 #[derive(Debug, Clone)]
 pub struct MonitorExecutor {
     ssrf_policy: SsrfPolicy,
+    /// The certificate authorities of your own every check over TLS trusts beside the
+    /// public ones (`NODE_EXTRA_CA_CERTS`).
+    trusted_cas: TrustedCas,
+    /// The proxy Website, API, External Status Page, SSL Certificate and Domain checks go
+    /// through (`HTTP_PROXY_URL`, `HTTPS_PROXY_URL`, `NO_PROXY`).
+    proxy: ProbeProxy,
     custom_code_timeout: Duration,
     synthetic_timeout: Duration,
     retry_limit: u32,
@@ -122,9 +131,13 @@ impl MonitorExecutor {
             config.billing_enabled,
             config.hold_results_when_offline,
             ssrf_policy.clone(),
-        );
+        )
+        .with_trusted_cas(config.trusted_cas.clone())
+        .with_proxy(config.proxy.clone());
         Self {
             ssrf_policy,
+            trusted_cas: config.trusted_cas.clone(),
+            proxy: config.proxy.clone(),
             custom_code_timeout: Duration::from_millis(config.custom_code_script_timeout_ms),
             synthetic_timeout: Duration::from_millis(config.synthetic_script_timeout_ms),
             retry_limit: config.monitor_retry_limit,
@@ -132,7 +145,12 @@ impl MonitorExecutor {
                 endpoint,
                 config.synthetic_max_concurrency,
                 config.allow_private_network_monitors,
-            ),
+            )
+            .with_key(BrowserRunnerKey::from_settings(
+                config.browser_runner_key.as_deref(),
+                config.browser_runner_key_file.as_deref(),
+            ))
+            .with_screenshot_bytes_per_check(config.synthetic_max_screenshot_bytes_per_check),
             path_monitor: NetworkPathMonitor::new(config.max_concurrent_traceroutes),
             rdap_base_url: DEFAULT_RDAP_BASE_URL.to_string(),
             resolv_conf_path: PathBuf::from(RESOLV_CONF_PATH),
@@ -310,6 +328,8 @@ impl MonitorExecutor {
                 resp.monitor_destination = Some(TaggedDestination::Url(dest.clone()));
                 let mut cfg =
                     HttpMonitorRequestConfig::website(dest, use_head, self.ssrf_policy.clone());
+                cfg.trusted_cas = self.trusted_cas.clone();
+                cfg.proxy = self.proxy.clone();
                 cfg.timeout = request_timeout;
                 cfg.retries = retries;
                 cfg.totp_secrets = totp_secrets;
@@ -341,6 +361,8 @@ impl MonitorExecutor {
                     body,
                     self.ssrf_policy.clone(),
                 );
+                cfg.trusted_cas = self.trusted_cas.clone();
+                cfg.proxy = self.proxy.clone();
                 cfg.timeout = request_timeout;
                 cfg.retries = retries;
                 cfg.totp_secrets = totp_secrets;
@@ -434,7 +456,15 @@ impl MonitorExecutor {
                 let dest = extract_wrapped_str(step.get("monitorDestination")).unwrap_or_default();
                 let (host, port) = parse_host_port(&dest, 443);
                 resp.monitor_destination = Some(TaggedDestination::Url(dest));
-                let out = check_certificate(&host, port, request_timeout, retries).await;
+                let out = check_certificate(
+                    &host,
+                    port,
+                    request_timeout,
+                    retries,
+                    &self.trusted_cas,
+                    &self.proxy,
+                )
+                .await;
                 resp.is_online = Some(out.is_online);
                 resp.is_timeout = out.is_timeout;
                 resp.failure_cause = out.failure_cause;
@@ -613,6 +643,10 @@ impl MonitorExecutor {
                         domain_retries,
                         domain_lookup_method(cfg),
                         Some(&self.online_check),
+                        RdapEgress {
+                            trusted_cas: &self.trusted_cas,
+                            proxy: &self.proxy,
+                        },
                     )
                     .await?;
                     resp.is_online = Some(dom_res.is_online);
@@ -697,6 +731,8 @@ impl MonitorExecutor {
                             LOOKUP_REQUEST_TIMEOUT_MS,
                         ),
                         ssrf_policy: self.ssrf_policy.clone(),
+                        trusted_cas: self.trusted_cas.clone(),
+                        proxy: self.proxy.clone(),
                     },
                     page_retries,
                     Some(&self.online_check),
@@ -775,6 +811,7 @@ impl MonitorExecutor {
                     script,
                     timeout: self.custom_code_timeout,
                     ssrf_policy: self.ssrf_policy.clone(),
+                    trusted_cas: self.trusted_cas.clone(),
                     totp_secrets,
                     ..CustomCodeOptions::default()
                 })
@@ -1167,12 +1204,12 @@ mod tests {
     use tokio::net::{TcpListener, UdpSocket};
     use tokio_rustls::TlsAcceptor;
 
-    type TestResult = Result<(), Box<dyn std::error::Error>>;
+    type TestResult = Result<(), crate::test_support::BoxError>;
 
     /// An executor with fast, retry-free checks that may reach loopback fakes.
     fn executor_with(
         extra_env: &[(&str, &str)],
-    ) -> Result<MonitorExecutor, Box<dyn std::error::Error>> {
+    ) -> Result<MonitorExecutor, crate::test_support::BoxError> {
         let mut env = vec![
             ("ONEUPTIME_URL", "http://127.0.0.1:3002"),
             ("PROBE_ID", "probe-exec"),
@@ -1185,7 +1222,7 @@ mod tests {
         Ok(MonitorExecutor::from_config(&cfg).with_ssrf_policy(loopback_ssrf_policy()))
     }
 
-    fn executor() -> Result<MonitorExecutor, Box<dyn std::error::Error>> {
+    fn executor() -> Result<MonitorExecutor, crate::test_support::BoxError> {
         executor_with(&[])
     }
 
@@ -1193,7 +1230,7 @@ mod tests {
         exec: &MonitorExecutor,
         monitor_type: &str,
         step: Value,
-    ) -> Result<ProbeMonitorResponse, Box<dyn std::error::Error>> {
+    ) -> Result<ProbeMonitorResponse, crate::test_support::BoxError> {
         Ok(
             Box::pin(exec.execute_step(
                 monitor_type,
@@ -1246,7 +1283,7 @@ mod tests {
     /// the task ends once the client has finished or abandoned the handshake.
     async fn start_self_signed_tls() -> Result<
         (SocketAddr, tokio::task::JoinHandle<std::io::Result<()>>),
-        Box<dyn std::error::Error>,
+        crate::test_support::BoxError,
     > {
         let dir = tempfile::tempdir()?;
         let (key_path, cert_path) = (dir.path().join("key.pem"), dir.path().join("cert.der"));
@@ -1684,7 +1721,7 @@ mod tests {
     /// An executor whose pings run the fake `ping` and `ping6` in `dir`.
     fn pinging_executor(
         dir: &std::path::Path,
-    ) -> Result<MonitorExecutor, Box<dyn std::error::Error>> {
+    ) -> Result<MonitorExecutor, crate::test_support::BoxError> {
         Ok(executor()?.with_ping_program(PingProgram::in_dir(dir, Duration::from_secs(5))))
     }
 
@@ -1856,6 +1893,145 @@ mod tests {
         });
         let results = Box::pin(exec.execute_monitor_json(&monitor, "probe-1")).await;
         assert!(results.is_empty());
+        Ok(())
+    }
+
+    /// Each check over TLS, run by an executor whose probe trusts `trusted_ca_file`
+    /// (`NODE_EXTRA_CA_CERTS`, unset when `None`), against a server of `ca`'s: whether each
+    /// was online, by monitor type.
+    async fn checks_over_tls(
+        ca: &crate::test_support::TestCa,
+        trusted_ca_file: Option<&str>,
+    ) -> Result<Vec<(&'static str, Option<bool>)>, crate::test_support::BoxError> {
+        let (addr, server) = crate::test_support::serve_https(ca, "{}").await?;
+        let env: Vec<(&str, &str)> = trusted_ca_file
+            .map(|file| ("NODE_EXTRA_CA_CERTS", file))
+            .into_iter()
+            .collect();
+        let exec = executor_with(&env)?.with_rdap_base_url(format!("https://{addr}/domain/"));
+        let url = format!("https://{addr}/");
+        let mut online = Vec::new();
+        for (monitor_type, step) in [
+            ("Website", json!({ "monitorDestination": url })),
+            ("API", json!({ "monitorDestination": url })),
+            ("SSL Certificate", json!({ "monitorDestination": url })),
+            (
+                "Custom JavaScript Code",
+                json!({ "customCode": format!("const r = await axios.get('{url}'); return r.status;") }),
+            ),
+            (
+                "Domain",
+                json!({ "domainMonitor": { "domainName": "example.com" } }),
+            ),
+        ] {
+            let res = run_step(&exec, monitor_type, step).await?;
+            let is_online = match monitor_type {
+                // An SSL check is online when it reached the server; whether the certificate is
+                // trusted is its validity.
+                "SSL Certificate" => res.ssl_response.and_then(|ssl| ssl.is_valid_certificate),
+                _ => res.is_online,
+            };
+            online.push((monitor_type, is_online));
+        }
+        server.abort();
+        Ok(online)
+    }
+
+    #[tokio::test]
+    async fn checks_over_tls_trust_the_certificate_authorities_of_node_extra_ca_certs() -> TestResult
+    {
+        let ca = crate::test_support::TestCa::new()?;
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("trusted.pem");
+        std::fs::write(&file, ca.pem())?;
+        let file = file.display().to_string();
+        let every = |online: Option<bool>| -> Vec<(&'static str, Option<bool>)> {
+            [
+                "Website",
+                "API",
+                "SSL Certificate",
+                "Custom JavaScript Code",
+                "Domain",
+            ]
+            .into_iter()
+            .map(|monitor_type| (monitor_type, online))
+            .collect()
+        };
+        // Trusted through NODE_EXTRA_CA_CERTS, as the Node probe trusted it.
+        assert_eq!(checks_over_tls(&ca, Some(&file)).await?, every(Some(true)));
+        // Not trusted without it.
+        assert_eq!(checks_over_tls(&ca, None).await?, every(Some(false)));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn checks_go_through_the_proxy_where_the_node_probe_s_went() -> TestResult {
+        use crate::proxy_tunnel::tests::{FakeProxy, ProxyAnswer};
+        let ca = crate::test_support::TestCa::new()?;
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("trusted.pem");
+        std::fs::write(&file, ca.pem())?;
+        let file = file.display().to_string();
+        let (server, task) = crate::test_support::serve_https(&ca, "{}").await?;
+        let proxy = FakeProxy::start(server, ProxyAnswer::Opens, None).await?;
+        let port = server.port();
+        let exec = executor_with(&[
+            ("NODE_EXTRA_CA_CERTS", file.as_str()),
+            ("HTTPS_PROXY_URL", proxy.url.as_str()),
+        ])?
+        .with_ssrf_policy(SsrfPolicy {
+            allow_private_networks: true,
+            allowlist: ["localhost", "127.0.0.1/32", "::1/128"]
+                .into_iter()
+                .flat_map(ou_http_kit::AllowlistEntry::parse)
+                .collect(),
+            ..SsrfPolicy::default()
+        })
+        .with_rdap_base_url(format!("https://localhost:{port}/domain/"));
+        let url = format!("https://localhost:{port}/");
+        for (monitor_type, step) in [
+            ("Website", json!({ "monitorDestination": url })),
+            ("API", json!({ "monitorDestination": url })),
+            ("SSL Certificate", json!({ "monitorDestination": url })),
+            (
+                "Custom JavaScript Code",
+                json!({ "customCode": format!("const r = await axios.get('{url}'); return r.status;") }),
+            ),
+            (
+                "Domain",
+                json!({ "domainMonitor": { "domainName": "example.com" } }),
+            ),
+        ] {
+            let res = run_step(&exec, monitor_type, step).await?;
+            assert_eq!(
+                (monitor_type, res.is_online),
+                (monitor_type, Some(true)),
+                "{}",
+                res.failure_cause
+            );
+        }
+
+        // Website and API checks tunnel to the address they approved; SSL Certificate and
+        // Domain checks to the name; Custom Code checks go directly, as on the Node probe.
+        let address = tokio::net::lookup_host(("localhost", port))
+            .await?
+            .next()
+            .ok_or("localhost resolves to nothing")?;
+        let connects: Vec<String> = proxy
+            .requests()
+            .iter()
+            .map(|head| head.lines().next().unwrap_or_default().to_string())
+            .collect();
+        assert_eq!(
+            connects,
+            [
+                format!("CONNECT {address} HTTP/1.1"),
+                format!("CONNECT {address} HTTP/1.1"),
+                format!("CONNECT localhost:{port} HTTP/1.1"),
+                format!("CONNECT localhost:{port} HTTP/1.1"),
+            ]
+        );
+        task.abort();
         Ok(())
     }
 

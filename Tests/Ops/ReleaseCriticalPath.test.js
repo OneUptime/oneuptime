@@ -716,7 +716,7 @@ describe(`${RELEASE}: push-release-tags moves every image's tags in one job`, ()
     ];
   }
 
-  test("is one job, for the ten images the matrix of ten jobs moved and the SIP Voice Gateway's", () => {
+  test("is one job, for the ten images the matrix of ten jobs moved, the SIP Voice Gateway's and the browser runner's", () => {
     expect(job.strategy).toBeUndefined();
     expect(String(job.name)).not.toContain("matrix");
     expect(releaseTagImages(job)).toEqual([
@@ -726,6 +726,7 @@ describe(`${RELEASE}: push-release-tags moves every image's tags in one job`, ()
       "test-server",
       "test",
       "probe",
+      "browser-runner",
       "runner",
       "sip-voice-gateway",
       "kubernetes-ai-agent",

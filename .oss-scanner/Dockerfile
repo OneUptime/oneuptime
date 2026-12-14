@@ -118,7 +118,6 @@ RUN mkdir -p /usr/src \
 # lines, and fails on a package.json or go.mod that is in neither list):
 # not built: packages/E2E - browser end-to-end tests that drive a running stack; test code, not shipped
 # not built: packages/TestServer - the fixture server the end-to-end tests monitor; never deployed
-# not built: packages/BrowserRunner - the Playwright sidecar the Rust probe sends synthetic monitor scripts to (#13820); no release image or compose file builds it yet, and it has no lockfile for npm ci to install from
 # not built: packages/MobileApp - the on-call app for iOS and Android, built by Expo's cloud service; a client of the same API, whose server enforces every permission, so its large React Native toolchain is left out
 # not built: packages/SDK - @oneuptime/sdk, the TypeScript client of the same API, which runs in its users' own programs with their own API keys; the server enforces every permission, and nothing in the image runs it
 # not built: Scripts - developer and release tooling (OpenAPI, Terraform and docs generators); never deployed

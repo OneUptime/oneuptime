@@ -152,6 +152,7 @@ describe("which templates build Node images", () => {
       "agents/KubernetesLogTailer/Dockerfile.tpl",
       "agents/ResourceAIAgent/Dockerfile.tpl",
       "packages/App/Dockerfile.tpl",
+      "packages/BrowserRunner/Dockerfile.tpl",
       "packages/E2E/Dockerfile.tpl",
       "packages/Nginx/Dockerfile.tpl",
       "packages/Probe/Dockerfile.tpl",
@@ -1216,6 +1217,213 @@ describe("Probe", () => {
     expect(installsToolchain(development[1])).toBe(true);
     expect(developmentLines[developmentLines.length - 1]).toBe(
       'CMD [ "bash", "/usr/src/app/Start.dev.sh" ]',
+    );
+  });
+});
+
+/*
+ * The browser runner (oneuptime/browser-runner) runs the probe's synthetic
+ * checks from the probe's own code: the image is the Node.js probe's without
+ * what only its other monitors needed.
+ */
+describe("Browser runner", () => {
+  const TEMPLATE = "packages/BrowserRunner/Dockerfile.tpl";
+  const stages = stagesOf(TEMPLATE, "production");
+  const final = stages[stages.length - 1];
+  const base = stages.find((stage) => {
+    return stage.name === "base";
+  });
+  const build = stages.find((stage) => {
+    return stage.name === "build";
+  });
+
+  const SYNTHETIC = "/usr/src/app/Utils/Monitors/SyntheticRuntime";
+  const PRUNE_COPY =
+    "COPY ./Scripts/Docker/PruneUnreachablePackages.js /tmp/PruneUnreachablePackages.js";
+  /*
+   * The walk starts from what the runner runs: its entry, the check's worker
+   * ProcessRunner forks by a path the runner computes, and the stack-trace
+   * support its start command requires first. --source takes out of both
+   * folders the modules the runner never loads.
+   */
+  const PRUNE_RUN = `RUN node /tmp/PruneUnreachablePackages.js --entry /usr/src/app/BrowserRunner/Index.ts --entry ${SYNTHETIC}/SyntheticMonitorWorker.ts --entry /usr/src/Common/Server/Utils/TsNode/PrecompiledSourceMaps.js --entry-loader ${SYNTHETIC}/ProcessRunner.ts --package /usr/src/Common --source /usr/src/Common --source /usr/src/app && npm prune --omit=dev --offline --no-audit --no-fund && node -e "for (const name of ['ts-node', 'typescript']) for (const from of ['/usr/src/app', '/usr/src/Common']) { let found = ''; try { found = require.resolve(name, { paths: [from] }); } catch {} if (found) throw new Error(found + ' is still installed, and the image runs JavaScript'); }" && rm -rf /tmp/PruneUnreachablePackages.js /usr/src/app/build && chmod -R a+rX /usr/src/Common /usr/src/app`;
+  const PRECOMPILE =
+    "RUN node /usr/src/Common/Server/Utils/TsNode/Precompile.js --project /usr/src/app/tsconfig.json --root /usr/src/app --root /usr/src/Common";
+  const INSTALL =
+    "RUN --mount=type=cache,target=/tmp/npm npm ci --prefer-offline";
+  const BROWSERS =
+    "RUN apt-get update && npx playwright install --with-deps chromium firefox && apt-get purge -y --auto-remove libavcodec59 xvfb xserver-common && rm -rf /var/lib/apt/lists/* && chmod -R a+rX /ms-playwright-browsers";
+  const NATIVE_CHECK =
+    "RUN { /usr/lib/oneuptime-probe/synthetic-process-memory 2>/dev/null; test $? -eq 2; }";
+
+  function indexOf(lines, line, from = 0) {
+    const index = lines.indexOf(line, from);
+    expect({ line, found: index !== -1 }).toEqual({ line, found: true });
+    return index;
+  }
+
+  function installsToolchain(stage) {
+    return stage.instructions.some((line) => {
+      return installedPackagesIn(line).some((name) => {
+        return COMPILERS.includes(name);
+      });
+    });
+  }
+
+  test("has a base stage, a build stage, and an image that starts from the base", () => {
+    expect(base).toBeDefined();
+    expect(build).toBeDefined();
+    expect(stages).toHaveLength(3);
+    expect(build.from).toBe("base");
+    expect(final.from).toBe("base");
+    expect(final.name).toBeNull();
+  });
+
+  test("the toolchain is installed in the build stage only, before its first npm install", () => {
+    expect(installsToolchain(build)).toBe(true);
+    expect(installsToolchain(base)).toBe(false);
+    expect(installsToolchain(final)).toBe(false);
+    const install = build.instructions.findIndex((line) => {
+      return installedPackagesIn(line).includes("g++");
+    });
+    const firstNpm = build.instructions.findIndex((line) => {
+      return NPM_INSTALLS.test(line);
+    });
+    expect(install).toBeGreaterThanOrEqual(0);
+    expect(install).toBeLessThan(firstNpm);
+  });
+
+  test("the base installs tini and none of the probe's monitors' tools", () => {
+    const installed = base.instructions.flatMap(installedPackagesIn);
+    expect(installed).toContain("tini");
+    for (const tool of [
+      "iputils-ping",
+      "traceroute",
+      "dnsutils",
+      "tcpdump",
+      "krb5-user",
+      "msodbcsql18",
+    ]) {
+      expect(installed).not.toContain(tool);
+    }
+  });
+
+  test("the image copies only /usr/src and the checks' helpers out of the build stage, and installs with npm only Playwright's browsers", () => {
+    expect(
+      final.instructions.filter((line) => {
+        return /^COPY/.test(line);
+      }),
+    ).toEqual([
+      "COPY --from=build /usr/src /usr/src",
+      "COPY --from=build /usr/lib/oneuptime-probe /usr/lib/oneuptime-probe",
+    ]);
+    expect(
+      final.instructions.filter((line) => {
+        return NPM_INSTALLS.test(line);
+      }),
+    ).toEqual([BROWSERS]);
+    // With the runner's own Playwright, which the browsers must match.
+    expect(final.instructions.indexOf("WORKDIR /usr/src/app")).toBeLessThan(
+      final.instructions.indexOf(BROWSERS),
+    );
+    expect(final.instructions.indexOf(BROWSERS)).toBeGreaterThan(
+      final.instructions.indexOf("COPY --from=build /usr/src /usr/src"),
+    );
+  });
+
+  test("the build stage compiles the helpers; the image runs the memory helper once more, after its last install", () => {
+    for (const helper of [
+      "-o /usr/lib/oneuptime-probe/libsynthetic-no-sync.so /tmp/synthetic-no-sync.c",
+      "-o /usr/lib/oneuptime-probe/synthetic-process-memory /tmp/synthetic-process-memory.c",
+    ]) {
+      expect({
+        helper,
+        compiled: build.instructions.some((line) => {
+          return line.includes(helper);
+        }),
+      }).toEqual({ helper, compiled: true });
+    }
+    const check = indexOf(final.instructions, NATIVE_CHECK);
+    expect(check).toBeGreaterThan(indexOf(final.instructions, BROWSERS));
+  });
+
+  test("the build stage installs Common and the probe's code, type-checks, compiles, then prunes both", () => {
+    const lines = build.instructions;
+    const commonInstall = indexOf(lines, INSTALL);
+    const probeInstall = indexOf(lines, INSTALL, commonInstall + 1);
+    expect(lines.slice(commonInstall, probeInstall)).toContain(
+      "COPY --exclude=Tests ./packages/Common /usr/src/Common",
+    );
+    const typeCheck = indexOf(lines, "RUN npm run compile");
+    const compile = indexOf(lines, PRECOMPILE);
+    const copy = indexOf(lines, PRUNE_COPY);
+    const prune = indexOf(lines, PRUNE_RUN);
+    expect(lines.slice(probeInstall, typeCheck)).toContain(
+      "COPY --exclude=Tests ./packages/Probe /usr/src/app",
+    );
+    expect(typeCheck).toBeLessThan(compile);
+    expect(compile).toBeLessThan(copy);
+    expect(prune).toBe(copy + 1);
+    expect(prune).toBe(lines.length - 1);
+  });
+
+  test("every file the prune walks or lets load is where the build stage copies it", () => {
+    const inImage = [
+      ["/usr/src/app/", "packages/Probe/"],
+      ["/usr/src/Common/", "packages/Common/"],
+    ];
+    const files = [...PRUNE_RUN.matchAll(/--(?:entry|entry-loader) (\S+)/g)].map(
+      (match) => {
+        return match[1];
+      },
+    );
+
+    expect(files).toHaveLength(4);
+    for (const file of files) {
+      const [prefix, repository] = inImage.find(([candidate]) => {
+        return file.startsWith(candidate);
+      });
+      expect({
+        file,
+        exists: fs.existsSync(
+          path.join(REPO_ROOT, repository, file.slice(prefix.length)),
+        ),
+      }).toEqual({ file, exists: true });
+    }
+  });
+
+  /*
+   * ProcessRunner forks the worker by the path BrowserRun builds from its own
+   * folder, so the walk from the runner's entry never reads it: it is an
+   * entry of its own. If the worker moves, this fails before the prune does.
+   */
+  test("the prune walks the worker the runner has ProcessRunner fork for each check", () => {
+    expect(read("packages/Probe/BrowserRunner/BrowserRun.ts")).toMatch(
+      /"\.\.\/Utils\/Monitors\/SyntheticRuntime",\s*`SyntheticMonitorWorker\$\{path\.extname\(__filename\)\}`/,
+    );
+    expect(PRUNE_RUN).toContain(
+      `--entry ${SYNTHETIC}/SyntheticMonitorWorker.ts `,
+    );
+  });
+
+  test("starts the runner's compiled entry as root, listening on 127.0.0.1 with a key of its own", () => {
+    expect(
+      fs.existsSync(
+        path.join(REPO_ROOT, "packages/Probe/BrowserRunner/Index.ts"),
+      ),
+    ).toBe(true);
+    expect(final.instructions).toContain("WORKDIR /usr/src/app");
+    expect(final.instructions).toContain("ENV BIND_HOST=127.0.0.1");
+    expect(final.instructions).toContain(
+      "ENV PROBE_BROWSER_RUNNER_KEY_FILE=/run/oneuptime-browser-runner/key",
+    );
+    expect(
+      final.instructions.some((line) => {
+        return /^USER\b/.test(line);
+      }),
+    ).toBe(false);
+    expect(final.instructions[final.instructions.length - 1]).toBe(
+      'CMD [ "node", "--no-node-snapshot", "--require", "Common/Server/Utils/TsNode/PrecompiledSourceMaps.js", "BrowserRunner/Index.js" ]',
     );
   });
 });

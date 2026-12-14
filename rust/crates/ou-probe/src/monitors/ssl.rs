@@ -10,6 +10,9 @@ use crate::monitors::network::{
     connect_host, describe_attempts, HostConnectError, HostResolver, SystemResolver,
 };
 use crate::monitors::step_limits::{can_retry, RETRY_PAUSE};
+use crate::outbound_proxy::ProbeProxy;
+use crate::proxy_tunnel::{authority, open_tunnel, Tunnel};
+use crate::trusted_ca::TrustedCas;
 use crate::wire::{ProbeAttempt, SslMonitorResponse};
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use parking_lot::Mutex;
@@ -27,6 +30,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use thiserror::Error;
 use tokio_rustls::TlsConnector;
+use url::Url;
 
 /// Errors returned by ASN.1 DER / X.509 parsing.
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -570,22 +574,44 @@ pub(crate) struct SslCheckOutcome {
     pub(crate) probe_attempts: Vec<ProbeAttempt>,
 }
 
+/// How an SSL check reaches the server: directly, its name looked up by the resolver, or
+/// through a tunnel the probe's proxy opens, as the Node probe's `SSLMonitor` went through it.
+#[derive(Clone, Copy)]
+enum Route<'a> {
+    Direct(&'a dyn HostResolver),
+    Tunnel(&'a Url),
+}
+
 /// Checks the certificate `host:port` serves as the TS probe's `SSLMonitor.ping` does: a
 /// server that cannot be reached, or whose certificate is not valid, is tried again a second
 /// later, `retries` times, since the next connection may reach another backend or a
-/// certificate just replaced.
+/// certificate just replaced. It goes through `proxy`'s tunnel unless `NO_PROXY` names it.
 pub(crate) async fn check_certificate(
     host: &str,
     port: u16,
     timeout: Duration,
     retries: u32,
+    trusted_cas: &TrustedCas,
+    proxy: &ProbeProxy,
 ) -> SslCheckOutcome {
-    check_certificate_with(&SystemResolver, host, port, timeout, retries, &[]).await
+    let route = match proxy.tunnel_for(host, port) {
+        Some(proxy) => Route::Tunnel(proxy),
+        None => Route::Direct(&SystemResolver),
+    };
+    check_certificate_with(
+        route,
+        host,
+        port,
+        timeout,
+        retries,
+        trusted_cas.certificates(),
+    )
+    .await
 }
 
-/// [`check_certificate`] resolving `host` through `resolver` and trusting `extra_roots` too.
+/// [`check_certificate`] reaching `host` by `route` and trusting `extra_roots` too.
 async fn check_certificate_with(
-    resolver: &dyn HostResolver,
+    route: Route<'_>,
     host: &str,
     port: u16,
     timeout: Duration,
@@ -598,7 +624,7 @@ async fn check_certificate_with(
         let attempted_at = Utc::now();
         let started = Instant::now();
         let timeout = cap_attempt_timeout(timeout, Duration::ZERO);
-        let outcome = match check_ssl_with(resolver, host, port, timeout, extra_roots).await {
+        let outcome = match check_ssl_via(route, host, port, timeout, extra_roots).await {
             Ok(certificate) => SslCheckOutcome {
                 is_online: true,
                 is_timeout: None,
@@ -686,6 +712,17 @@ async fn check_ssl_with(
     timeout: Duration,
     extra_roots: &[CertificateDer<'static>],
 ) -> Result<SslMonitorResponse, SslCheckFailure> {
+    check_ssl_via(Route::Direct(resolver), host, port, timeout, extra_roots).await
+}
+
+/// [`check_ssl`] reaching `host` by `route`.
+async fn check_ssl_via(
+    route: Route<'_>,
+    host: &str,
+    port: u16,
+    timeout: Duration,
+    extra_roots: &[CertificateDer<'static>],
+) -> Result<SslMonitorResponse, SslCheckFailure> {
     let start = Instant::now();
     let provider = Arc::new(aws_lc_rs::default_provider());
     let mut root_store = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
@@ -723,10 +760,27 @@ async fn check_ssl_with(
     };
 
     let deadline = tokio::time::Instant::now() + timeout;
-    let tcp = connect_host(resolver, host, port, deadline)
+    let tcp: Box<dyn Tunnel> = match route {
+        Route::Direct(resolver) => Box::new(
+            connect_host(resolver, host, port, deadline)
+                .await
+                .map_err(|error| connect_failure(host, port, error))?
+                .stream,
+        ),
+        Route::Tunnel(proxy) => tokio::time::timeout_at(
+            deadline,
+            open_tunnel(proxy, &authority(host, port), extra_roots),
+        )
         .await
-        .map_err(|error| connect_failure(host, port, error))?
-        .stream;
+        .map_err(|_| {
+            SslCheckFailure::timed_out(format!(
+                "TCP connect to {host}:{port} through the proxy timed out"
+            ))
+        })?
+        .map_err(|error| {
+            SslCheckFailure::new(format!("TCP connect to {host}:{port} failed: {error}"))
+        })?,
+    };
 
     let connector = TlsConnector::from(Arc::new(tls_config));
     let tls_stream = tokio::time::timeout(timeout, connector.connect(server_name, tcp))
@@ -795,8 +849,9 @@ async fn check_ssl_with(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{joined, FakeResolver};
-    use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+    use crate::proxy_tunnel::tests::{FakeProxy, ProxyAnswer};
+    use crate::test_support::{joined, localhost_leaf, FakeResolver, TestCa};
+    use rustls::pki_types::PrivateKeyDer;
     use rustls::ServerConfig;
     use std::error::Error;
     use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -1312,133 +1367,7 @@ mod tests {
 
     // -- Live TLS handshakes ------------------------------------------------------------------
 
-    /// Runs the `openssl` CLI with `args`.
-    fn openssl(args: &[&str]) -> TestResult {
-        let out = std::process::Command::new("openssl").args(args).output()?;
-        let failure = format!(
-            "openssl {} failed: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        out.status.success().then_some(()).ok_or(failure)?;
-        Ok(())
-    }
-
-    /// An ephemeral P-256 certificate authority made with the `openssl` CLI.
-    struct TestCa {
-        dir: tempfile::TempDir,
-        cert: CertificateDer<'static>,
-    }
-
-    impl TestCa {
-        fn new() -> TestResult<Self> {
-            let dir = tempfile::tempdir()?;
-            let file = |name: &str| dir.path().join(name).display().to_string();
-            openssl(&[
-                "req",
-                "-x509",
-                "-newkey",
-                "ec",
-                "-pkeyopt",
-                "ec_paramgen_curve:prime256v1",
-                "-keyout",
-                &file("ca.key"),
-                "-out",
-                &file("ca.pem"),
-                "-days",
-                "30",
-                "-nodes",
-                "-subj",
-                "/CN=OneUptime Test CA/O=OneUptime Test",
-                "-addext",
-                "basicConstraints=critical,CA:TRUE",
-                "-addext",
-                "keyUsage=critical,keyCertSign,cRLSign",
-            ])?;
-            openssl(&[
-                "x509",
-                "-in",
-                &file("ca.pem"),
-                "-outform",
-                "DER",
-                "-out",
-                &file("ca.der"),
-            ])?;
-            let cert = CertificateDer::from(std::fs::read(file("ca.der"))?);
-            Ok(Self { dir, cert })
-        }
-
-        /// Issues a P-256 leaf for `subject` carrying the openssl extfile `extensions`.
-        fn issue(
-            &self,
-            name: &str,
-            subject: &str,
-            extensions: &str,
-        ) -> TestResult<(Vec<u8>, PrivateKeyDer<'static>)> {
-            let file = |suffix: &str| {
-                self.dir
-                    .path()
-                    .join(format!("{name}.{suffix}"))
-                    .display()
-                    .to_string()
-            };
-            std::fs::write(file("ext"), extensions)?;
-            openssl(&[
-                "req",
-                "-new",
-                "-newkey",
-                "ec",
-                "-pkeyopt",
-                "ec_paramgen_curve:prime256v1",
-                "-keyout",
-                &file("key"),
-                "-out",
-                &file("csr"),
-                "-nodes",
-                "-subj",
-                subject,
-            ])?;
-            openssl(&[
-                "x509",
-                "-req",
-                "-in",
-                &file("csr"),
-                "-CA",
-                &self.dir.path().join("ca.pem").display().to_string(),
-                "-CAkey",
-                &self.dir.path().join("ca.key").display().to_string(),
-                "-CAcreateserial",
-                "-outform",
-                "DER",
-                "-out",
-                &file("der"),
-                "-days",
-                "30",
-                "-extfile",
-                &file("ext"),
-            ])?;
-            let key_base64: String = std::fs::read_to_string(file("key"))?
-                .lines()
-                .filter(|line| !line.starts_with("-----"))
-                .collect();
-            let key =
-                base64::Engine::decode(&base64::engine::general_purpose::STANDARD, key_base64)?;
-            Ok((
-                std::fs::read(file("der"))?,
-                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key)),
-            ))
-        }
-    }
-
-    const SERVER_EXTENSIONS: &str = "basicConstraints=CA:FALSE\nkeyUsage=digitalSignature\n\
-        extendedKeyUsage=serverAuth\nsubjectAltName=DNS:localhost,IP:127.0.0.1\n";
     static TLS12_ONLY: &[&rustls::SupportedProtocolVersion] = &[&rustls::version::TLS12];
-    const LEAF_SUBJECT: &str = "/CN=localhost/O=OneUptime Test/OU=Probe/L=SF/ST=CA/C=US";
-
-    /// Issues the standard `localhost` / `127.0.0.1` server certificate of `ca`.
-    fn localhost_leaf(ca: &TestCa) -> TestResult<(Vec<u8>, PrivateKeyDer<'static>)> {
-        ca.issue("leaf", LEAF_SUBJECT, SERVER_EXTENSIONS)
-    }
 
     /// Byte offset of the notBefore UTCTime element (`17 0d YYMMDDHHMMSSZ`) in `cert`.
     fn not_before_offset(cert: &[u8]) -> TestResult<usize> {
@@ -1504,6 +1433,111 @@ mod tests {
             port,
             tokio::spawn(serve_tls_handshake(listener, versions, cert, key)),
         ))
+    }
+
+    /// A probe whose requests go through `proxy`, apart from the hosts `no_proxy` names.
+    fn through(proxy: &FakeProxy, no_proxy: &str) -> TestResult<ProbeProxy> {
+        let mut warnings = Vec::new();
+        Ok(ProbeProxy::from_env(
+            &ou_config::EnvSource::from_pairs(vec![
+                ("HTTPS_PROXY_URL", proxy.url.as_str()),
+                ("NO_PROXY", no_proxy),
+            ]),
+            &mut warnings,
+        )?)
+    }
+
+    #[tokio::test]
+    async fn certificates_are_checked_through_the_proxy_s_tunnel() -> TestResult {
+        let ca = TestCa::new()?;
+        let (port, server) =
+            start_tls_server(rustls::DEFAULT_VERSIONS, localhost_leaf(&ca)?).await?;
+        let proxy = FakeProxy::start(
+            SocketAddr::from(([127, 0, 0, 1], port)),
+            ProxyAnswer::Opens,
+            None,
+        )
+        .await?;
+        let trusted = TrustedCas::from_pem(&ca.pem()).0;
+
+        let out = check_certificate(
+            "localhost",
+            port,
+            Duration::from_secs(5),
+            0,
+            &trusted,
+            &through(&proxy, "")?,
+        )
+        .await;
+
+        joined(server).await??;
+        assert!(out.is_online, "{}", out.failure_cause);
+        assert_eq!(out.ssl_response.is_valid_certificate, Some(true));
+        assert_eq!(out.ssl_response.common_name.as_deref(), Some("localhost"));
+        // As the Node probe's, the tunnel is to the name: the proxy looks it up.
+        let connects: Vec<String> = proxy
+            .requests()
+            .iter()
+            .map(|head| head.lines().next().unwrap_or_default().to_string())
+            .collect();
+        assert_eq!(connects, [format!("CONNECT localhost:{port} HTTP/1.1")]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_tunnel_the_proxy_refuses_or_never_opens_is_the_check_s_failure() -> TestResult {
+        let unused = SocketAddr::from(([127, 0, 0, 1], 9));
+        let refusing = FakeProxy::start(
+            unused,
+            ProxyAnswer::Answers("HTTP/1.1 403 Forbidden\r\n\r\n"),
+            None,
+        )
+        .await?;
+        let proxy_port = refusing.url.port().ok_or("no port")?;
+
+        let out = check_certificate(
+            "example.com",
+            443,
+            Duration::from_secs(5),
+            0,
+            &TrustedCas::default(),
+            &through(&refusing, "")?,
+        )
+        .await;
+
+        assert!(!out.is_online);
+        assert_eq!(out.is_timeout, Some(false));
+        assert_eq!(
+            out.failure_cause,
+            format!(
+                "TCP connect to example.com:443 failed: the proxy localhost:{proxy_port} did not open a tunnel to example.com:443: it answered \"HTTP/1.1 403 Forbidden\""
+            )
+        );
+
+        // A proxy that takes the connection and never answers.
+        let silent = TcpListener::bind("127.0.0.1:0").await?;
+        let never_answering = format!("http://localhost:{}", silent.local_addr()?.port());
+        let mut warnings = Vec::new();
+        let proxy = ProbeProxy::from_env(
+            &ou_config::EnvSource::from_pairs(vec![("HTTPS_PROXY_URL", never_answering)]),
+            &mut warnings,
+        )?;
+        let out = check_certificate(
+            "example.com",
+            443,
+            Duration::from_millis(200),
+            0,
+            &TrustedCas::default(),
+            &proxy,
+        )
+        .await;
+        assert_eq!(out.is_timeout, Some(true));
+        assert_eq!(
+            out.failure_cause,
+            "TCP connect to example.com:443 through the proxy timed out"
+        );
+        drop(silent);
+        Ok(())
     }
 
     #[tokio::test]
@@ -1586,7 +1620,7 @@ mod tests {
         let started = Instant::now();
 
         let out = check_certificate_with(
-            &SystemResolver,
+            Route::Direct(&SystemResolver),
             "127.0.0.1",
             port,
             Duration::from_secs(5),
@@ -1628,7 +1662,7 @@ mod tests {
             start_tls_server(rustls::DEFAULT_VERSIONS, localhost_leaf(&ca)?).await?;
 
         let out = check_certificate_with(
-            &SystemResolver,
+            Route::Direct(&SystemResolver),
             "127.0.0.1",
             port,
             Duration::from_secs(5),

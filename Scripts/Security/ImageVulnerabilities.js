@@ -121,6 +121,7 @@ const PRODUCT_IMAGES = Object.freeze({
   "app-enterprise": "packages/App/Dockerfile.tpl",
   nginx: "packages/Nginx/Dockerfile.tpl",
   probe: "packages/Probe/Dockerfile.tpl",
+  "browser-runner": "packages/BrowserRunner/Dockerfile.tpl",
   runner: "packages/Runner/Dockerfile.tpl",
   "sip-voice-gateway": "packages/SipVoiceGateway/Dockerfile.tpl",
   "docker-agent": "agents/DockerAgent/Dockerfile.tpl",
