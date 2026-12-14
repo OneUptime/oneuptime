@@ -2383,6 +2383,7 @@ dependencies = [
  "flate2",
  "hex",
  "ou-db-ch",
+ "ou-http-kit",
  "ou-schema-ir",
  "ou-testkit",
  "ou-wire",

@@ -2112,6 +2112,7 @@ dependencies = [
  "crc32fast",
  "flate2",
  "hex",
+ "ou-http-kit",
  "ou-schema-ir",
  "ou-wire",
  "parking_lot",

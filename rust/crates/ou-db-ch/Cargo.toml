@@ -18,6 +18,8 @@ chrono.workspace = true
 crc32fast.workspace = true
 flate2.workspace = true
 hex.workspace = true
+# The roots a TLS connection trusts without CLICKHOUSE_TLS_CA: this process's.
+ou-http-kit.workspace = true
 ou-schema-ir.workspace = true
 ou-testkit = { workspace = true, optional = true }
 ou-wire.workspace = true
@@ -36,5 +38,7 @@ tokio-rustls = { workspace = true, optional = true }
 [dev-dependencies]
 # The integration tests use the fixtures, which only the feature builds.
 ou-db-ch = { workspace = true, features = ["testing"] }
+# The child processes of the tests of what TLS trusts without CLICKHOUSE_TLS_CA.
+ou-http-kit = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
 tempfile.workspace = true

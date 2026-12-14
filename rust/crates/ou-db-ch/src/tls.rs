@@ -1,10 +1,12 @@
 //! TLS to ClickHouse as the Node release sets it up
 //! (`packages/Common/Server/Infrastructure/ClickhouseConfig.ts`). With a CA,
 //! the server's certificate is checked against that CA alone, as Node's `ca`
-//! option replaces the public CAs; with a certificate and key as well, they
-//! are presented to the server.
+//! option replaces the public CAs and `NODE_EXTRA_CA_CERTS`'s; without one,
+//! against this process's roots, those two. With a certificate and key as
+//! well, they are presented to the server.
 
 use crate::{ClickHouseConfig, ClickHouseError};
+use ou_http_kit::trusting_process_roots;
 use reqwest::{Certificate, ClientBuilder, Identity};
 
 /// `builder`, set up for the TLS `config` asks for.
@@ -13,7 +15,7 @@ pub(crate) fn with_tls(
     config: &ClickHouseConfig,
 ) -> Result<ClientBuilder, ClickHouseError> {
     let Some(ca) = &config.tls_ca_pem else {
-        return Ok(builder);
+        return Ok(trusting_process_roots(builder));
     };
     let authorities = Certificate::from_pem_bundle(ca.as_bytes())?;
     if authorities.is_empty() {
@@ -150,6 +152,8 @@ pub mod testing {
 mod tests {
     use super::testing::{TestTls, TestTlsError};
     use crate::{ClickHouseClient, ClickHouseConfig};
+    use ou_http_kit::testing::run_again;
+    use std::ffi::OsString;
 
     /// A client of `url` as an install with `tls` configured would make it.
     fn client(url: &str, ca: Option<&TestTls>, identity: Option<&TestTls>) -> ClickHouseConfig {
@@ -185,6 +189,56 @@ mod tests {
         // The public CAs do not sign it.
         assert!(!pings(client(&tls.serve_once(false).await?, None, None)).await?);
         assert!(pings(client(&tls.serve_once(false).await?, Some(&tls), None)).await?);
+        Ok(())
+    }
+
+    /// Set in the child: the URL of a ClickHouse the test's CA signed for, the
+    /// CA the client is given, if any, and whether the ping must get through.
+    const CHILD_URL: &str = "OU_DB_CH_PROCESS_ROOTS_CHILD_URL";
+    const CHILD_CA: &str = "OU_DB_CH_PROCESS_ROOTS_CHILD_CA";
+    const CHILD_TRUSTED: &str = "OU_DB_CH_PROCESS_ROOTS_CHILD_TRUSTED";
+
+    /// Without a CA of its own, the client trusts what Node's does: the public
+    /// CAs and the certificates of the file `NODE_EXTRA_CA_CERTS` names, which a
+    /// process reads once, so each case is a child process of its own. A CA of
+    /// its own replaces both.
+    #[tokio::test]
+    async fn without_a_ca_the_client_trusts_the_certificates_node_extra_ca_certs_names(
+    ) -> Result<(), TestTlsError> {
+        if let Some(url) = std::env::var_os(CHILD_URL) {
+            let url = url.into_string().map_err(|_| "not text")?;
+            let mut config = ClickHouseConfig::new(&url);
+            config.tls_ca_pem = std::env::var(CHILD_CA).ok();
+            let trusted = std::env::var_os(CHILD_TRUSTED).is_some();
+            assert_eq!(pings(config).await?, trusted);
+            return Ok(());
+        }
+        let test =
+            "tls::tests::without_a_ca_the_client_trusts_the_certificates_node_extra_ca_certs_names";
+        let (tls, other) = (TestTls::generate()?, TestTls::generate()?);
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("ca.pem");
+        std::fs::write(&file, &tls.ca_pem)?;
+        let url = |url: String| (CHILD_URL, OsString::from(url));
+        let trusted = (CHILD_TRUSTED, OsString::from("1"));
+        let extra = ("NODE_EXTRA_CA_CERTS", OsString::from(&file));
+        run_again(
+            test,
+            &[url(tls.serve_once(false).await?), trusted, extra.clone()],
+            &[],
+        )
+        .await?;
+        let unset = ["NODE_EXTRA_CA_CERTS"];
+        run_again(test, &[url(tls.serve_once(false).await?)], &unset).await?;
+        // A file that cannot be read leaves the public CAs alone.
+        let gone = (
+            "NODE_EXTRA_CA_CERTS",
+            OsString::from(dir.path().join("gone")),
+        );
+        run_again(test, &[url(tls.serve_once(false).await?), gone], &[]).await?;
+        // A CA of the client's own is the only one it trusts.
+        let own = (CHILD_CA, OsString::from(&other.ca_pem));
+        run_again(test, &[url(tls.serve_once(false).await?), own, extra], &[]).await?;
         Ok(())
     }
 
