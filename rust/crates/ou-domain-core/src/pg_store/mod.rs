@@ -26,7 +26,7 @@ pub use users::{
 use crate::state::GitHubConnectStateRecord;
 use crate::DomainError;
 use chrono::{DateTime, Utc};
-use ou_db_pg::{AuditEmitter, RehashOnUse};
+use ou_db_pg::{AccessChangeAnnouncer, AuditEmitter, RehashOnUse};
 use parking_lot::Mutex;
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
@@ -77,6 +77,9 @@ pub struct PgCoreStore {
     /// off those still to hash again while `ENCRYPTION_SECRET` is rotated:
     /// none, and none is taken off.
     rehash_on_use: Option<Arc<RehashOnUse>>,
+    /// Where the sessions this store ends are announced to every server
+    /// (Node's `RealtimeAccessChanges`): none, and none is announced.
+    access_changes: Option<Arc<dyn AccessChangeAnnouncer>>,
     /// The GitHub connections started on this server and not yet finished,
     /// by the hash of their state (Node keeps them in its cache).
     github_connect_states: Arc<Mutex<HashMap<String, GitHubConnectStateRecord>>>,
@@ -99,6 +102,7 @@ impl PgCoreStore {
             encryption_secret: None,
             previous_encryption_secret: None,
             rehash_on_use: None,
+            access_changes: None,
             github_connect_states: Arc::default(),
         }
     }
@@ -129,6 +133,15 @@ impl PgCoreStore {
     #[must_use]
     pub fn with_rehash_on_use(mut self, rehash: Arc<RehashOnUse>) -> Self {
         self.rehash_on_use = Some(rehash);
+        self
+    }
+
+    /// This store, announcing each session it ends to every server through
+    /// `announcer`, as Node's `UserSessionService` announces it
+    /// (`endSessionsEverywhere`).
+    #[must_use]
+    pub fn with_access_changes(mut self, announcer: Arc<dyn AccessChangeAnnouncer>) -> Self {
+        self.access_changes = Some(announcer);
         self
     }
 

@@ -21,7 +21,7 @@ use ou_auth::crypto_tokens::{hash_backup_code, totp_otp_url};
 use ou_auth::pg_store::PgIdentityStore;
 use ou_auth::router::IdentityStore;
 use ou_auth::{AuthConfig, HttpProtocol};
-use ou_db_pg::{PlanType, RehashOnUse};
+use ou_db_pg::{AccessChange, AccessChangeAnnouncer, PlanType, RehashOnUse};
 use ou_domain_core::pg_store::{
     hidden_products_of, onboarding_state_json, onboarding_state_of, visible_products_of,
     PgCoreStore, API_KEY_WITHOUT_END_MS, REFERS_TO_NOTHING_MESSAGE, STORE_UNAVAILABLE_MESSAGE,
@@ -89,6 +89,32 @@ fn auth(pool: &PgPool) -> PgIdentityStore {
         pool.clone(),
         &AuthConfig::new("oneuptime.example.com", HttpProtocol::Http, SECRET),
     )
+}
+
+/// What every server was told, in order: what `PgAuthResolver` announces.
+#[derive(Debug, Default)]
+struct Announced(parking_lot::Mutex<Vec<AccessChange>>);
+
+#[async_trait::async_trait]
+impl AccessChangeAnnouncer for Announced {
+    async fn announce(&self, change: AccessChange) {
+        self.0.lock().push(change);
+    }
+}
+
+impl Announced {
+    /// What was announced since this was last asked.
+    fn taken(&self) -> Vec<AccessChange> {
+        std::mem::take(&mut *self.0.lock())
+    }
+}
+
+/// These sessions ended, as Node's `UserSessionService` announces them.
+fn sessions_ended(ids: &[&str]) -> AccessChange {
+    AccessChange::SessionsEnded {
+        user_id: None,
+        session_ids: Some(ids.iter().map(ToString::to_string).collect()),
+    }
 }
 
 async fn column<T>(pool: &PgPool, sql: &str) -> Result<T, Box<dyn std::error::Error>>
@@ -733,6 +759,55 @@ async fn sessions_are_ou_auths_and_end_as_node_ends_them() -> TestResult {
             .fetch_one(&pool)
             .await?;
     assert_eq!(reason, "Signed in without SSO");
+    Ok(())
+}
+
+/// Each session the store ends is announced to every server once it is
+/// ended, as Node's `UserSessionService.onUpdateSuccess` announces it: the
+/// sessions one write ended, newest first, and nothing when it ended none.
+#[tokio::test]
+async fn the_sessions_ended_are_announced_to_every_server() -> TestResult {
+    let (_db, pool) = or_skip!(pool().await?);
+    let announced = Arc::new(Announced::default());
+    let store = PgCoreStore::new(pool.clone()).with_access_changes(announced.clone());
+    let identity = auth(&pool);
+    store
+        .upsert_user(UserRecord::new(USER, "owner@acme.test", "Olive Owner"))
+        .await?;
+    assert!(announced.taken().is_empty(), "no session was there to end");
+    let older = identity.create_session(USER, true, None, None).await?;
+    let newer = identity.create_session(USER, true, None, None).await?;
+    let with_sso = identity.create_session(USER, false, None, None).await?;
+    let deleted = identity.create_session(USER, true, None, None).await?;
+    sqlx::query(
+        r#"UPDATE "UserSession" SET "createdAt" = now() - interval '1 hour' WHERE "_id" = $1"#,
+    )
+    .bind(Uuid::parse_str(&older.id)?)
+    .execute(&pool)
+    .await?;
+    sqlx::query(r#"UPDATE "UserSession" SET "deletedAt" = now() WHERE "_id" = $1"#)
+        .bind(Uuid::parse_str(&deleted.id)?)
+        .execute(&pool)
+        .await?;
+
+    // Too many wrong confirmations end the one session, said once.
+    assert!(store.revoke_live_session(USER, &with_sso.id).await?);
+    assert_eq!(announced.taken(), vec![sessions_ended(&[&with_sso.id])]);
+    assert!(!store.revoke_live_session(USER, &with_sso.id).await?);
+    assert!(!store.revoke_live_session(USER, &deleted.id).await?);
+    assert!(announced.taken().is_empty(), "neither session was live");
+
+    // Ending those without SSO says which, newest first.
+    let mut user = store.get_user(USER).await?.ok_or("no user")?;
+    assert_eq!(user.sessions_without_sso, 2);
+    user.sessions_without_sso = 0;
+    store.upsert_user(user.clone()).await?;
+    assert_eq!(
+        announced.taken(),
+        vec![sessions_ended(&[&newer.id, &older.id])]
+    );
+    store.upsert_user(user).await?;
+    assert!(announced.taken().is_empty(), "none was left to end");
     Ok(())
 }
 

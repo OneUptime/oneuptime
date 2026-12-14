@@ -34,7 +34,7 @@ use crate::DomainError;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_auth::crypto_tokens::totp_otp_url;
-use ou_db_pg::Slug;
+use ou_db_pg::{AccessChange, Slug};
 use sqlx::postgres::PgRow;
 use sqlx::Row;
 use std::collections::HashMap;
@@ -130,6 +130,20 @@ fn api_key_from(row: &PgRow) -> Result<ApiKeyRecord, sqlx::Error> {
 }
 
 impl PgCoreStore {
+    /// Announces the sessions `ended` - those a write just ended, in its
+    /// order - to every server, as Node's `UserSessionService.onUpdateSuccess`
+    /// does (`endSessionsEverywhere`): nothing when it ended none.
+    async fn announce_sessions_ended(&self, ended: Vec<String>) {
+        let Some(announcer) = self.access_changes.as_ref().filter(|_| !ended.is_empty()) else {
+            return;
+        };
+        let change = AccessChange::SessionsEnded {
+            user_id: None,
+            session_ids: Some(ended),
+        };
+        announcer.announce(change).await;
+    }
+
     /// The users `rows` hold, each with its sign-in methods and the count of
     /// its live sessions without SSO.
     async fn users_from(&self, rows: Vec<PgRow>) -> Result<Vec<UserRecord>, DomainError> {
@@ -475,17 +489,21 @@ impl UserStore for PgCoreStore {
         self.write_picture(id, picture).await?;
         self.write_sign_in_methods(id, &user).await?;
         if user.sessions_without_sso == 0 {
-            // `UserSessionService.endSessionsSignedInWithoutSso`, for this user.
-            sqlx::query(&format!(
-                r#"UPDATE "UserSession" s SET "isRevoked" = true, "revokedAt" = now(),
-                   "revokedReason" = $2, "version" = s."version" + 1, "updatedAt" = now()
-                   WHERE s."userId" = $1 AND {LIVE_SESSION_WITHOUT_SSO}"#
+            // `UserSessionService.endSessionsSignedInWithoutSso`, for this user:
+            // the sessions it ends, in the order Node's `updateBy` finds them.
+            let ended: Vec<String> = sqlx::query_scalar(&format!(
+                r#"WITH ended AS (UPDATE "UserSession" s SET "isRevoked" = true,
+                   "revokedAt" = now(), "revokedReason" = $2, "version" = s."version" + 1,
+                   "updatedAt" = now() WHERE s."userId" = $1 AND {LIVE_SESSION_WITHOUT_SSO}
+                   RETURNING s."_id", s."createdAt")
+                   SELECT "_id"::text FROM ended ORDER BY "createdAt" DESC, "_id" ASC"#
             ))
             .bind(id)
             .bind(SIGNED_IN_WITHOUT_SSO_REASON)
-            .execute(&self.pool)
+            .fetch_all(&self.pool)
             .await
             .map_err(failed)?;
+            self.announce_sessions_ended(ended).await;
         }
         Ok(())
     }
@@ -574,18 +592,21 @@ impl UserStore for PgCoreStore {
         };
         // `UserSessionService.revokeLiveSessionOfUser` with cause
         // `ReauthenticationFailed`, the one caller this method has.
-        let done = sqlx::query(
+        let ended: Vec<String> = sqlx::query_scalar(
             r#"UPDATE "UserSession" SET "isRevoked" = true, "revokedAt" = now(),
                "revokedReason" = $3, "updatedAt" = now(), "version" = "version" + 1
-               WHERE "_id" = $2 AND "userId" = $1 AND "isRevoked" = false"#,
+               WHERE "_id" = $2 AND "userId" = $1 AND "isRevoked" = false
+               AND "deletedAt" IS NULL RETURNING "_id"::text"#,
         )
         .bind(user)
         .bind(session)
         .bind(REAUTHENTICATION_FAILED_REASON)
-        .execute(&self.pool)
+        .fetch_all(&self.pool)
         .await
         .map_err(failed)?;
-        Ok(done.rows_affected() == 1)
+        let was_live = !ended.is_empty();
+        self.announce_sessions_ended(ended).await;
+        Ok(was_live)
     }
 
     async fn rehash_password(
