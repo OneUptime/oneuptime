@@ -26,6 +26,8 @@
 //!   provider per process, which the SessionLength area reads at `init`, and
 //!   the one source the server hands its identity routes and its session
 //!   checks.
+//! - the hooks of the models it extends: `EnterpriseLicense`'s, as Node's
+//!   `EnterpriseLicenseService` has them ([`crate::license_hooks`]).
 //! - no worker jobs yet: the server's background jobs report each
 //!   Enterprise job as unported, and neither schedule nor take it.
 //!
@@ -42,6 +44,7 @@ use ou_app::enterprise::{
 use ou_auth::session_length::SessionLengthSource;
 use ou_billing::BillingProvider;
 use ou_config::EnvSource;
+use ou_db_pg::{HookRegistryError, PgHookRegistry};
 
 use crate::billing::StripeBillingProvider;
 use crate::session_length::{PgSessionLengthStore, SessionLengthArea, SessionLengthProvider};
@@ -258,6 +261,10 @@ impl EnterpriseModule for OneUptimeEnterprise {
 
     fn version(&self) -> &str {
         env!("CARGO_PKG_VERSION")
+    }
+
+    fn register_model_hooks(&self, registry: &mut PgHookRegistry) -> Result<(), HookRegistryError> {
+        crate::license_hooks::register_model_hooks(registry)
     }
 
     async fn init(&self, context: &EnterpriseContext<'_>) -> Result<(), EnterpriseError> {
