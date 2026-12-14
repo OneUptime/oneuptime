@@ -80,6 +80,10 @@ pub fn valkey_pairs(url: &str) -> TestResult<Vec<(String, String)>> {
     if let Some(password) = url.password() {
         pairs.push(("VALKEY_PASSWORD".into(), decoded(password)));
     }
+    let db = url.path().trim_start_matches('/');
+    if !db.is_empty() {
+        pairs.push(("VALKEY_DB".into(), db.to_string()));
+    }
     Ok(pairs)
 }
 
@@ -127,6 +131,7 @@ impl Services {
         let mut pairs = postgres_pairs(db.url())?;
         pairs.extend(valkey_pairs(&valkey)?);
         pairs.extend(clickhouse_pairs(&clickhouse)?);
+        pairs.push(("BLOB_STORE_BACKEND".into(), "memory".into()));
         Ok(Some(Self { db, pairs }))
     }
 

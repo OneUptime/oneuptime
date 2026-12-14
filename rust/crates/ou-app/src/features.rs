@@ -1082,9 +1082,18 @@ fn telemetry(context: &Context<'_>, builder: &mut Builder) {
         "ou_ingest::probe_ingest::router (/probe-ingest, /ingestor and the root: probes register, stay alive and take their monitors from Node's tables)",
         probes::router(context.env, context.datastores, context.database),
     );
+    builder.mount(
+        Some(FeatureSet::Telemetry),
+        MONITOR_INGEST_ROUTER,
+        ingest::monitor_ingest_router(context),
+    );
     match ingest::compatible_router(context) {
         Ok(router) => builder.mount(Some(FeatureSet::Telemetry), COMPATIBLE_ROUTER, router),
         Err(lacks) => builder.lacks(Some(FeatureSet::Telemetry), COMPATIBLE_ROUTER, lacks),
+    }
+    match ingest::session_replay_router(context) {
+        Ok(router) => builder.mount(Some(FeatureSet::Telemetry), SESSION_REPLAY_ROUTER, router),
+        Err(lacks) => builder.lacks(Some(FeatureSet::Telemetry), SESSION_REPLAY_ROUTER, lacks),
     }
     for (router, lacks) in TELEMETRY_LACKS {
         builder.lacks(Some(FeatureSet::Telemetry), router, lacks);
@@ -1094,8 +1103,14 @@ fn telemetry(context: &Context<'_>, builder: &mut Builder) {
 /// The compatible ingest routes' name in the report.
 const COMPATIBLE_ROUTER: &str = "ou_ingest::compatible::router (/telemetry and the root: Prometheus remote write, Loki, Splunk HEC, Datadog and Sentry) on Node's ingestion keys and ClickHouse";
 
+/// The session replay ingest routes' name in the report.
+const SESSION_REPLAY_ROUTER: &str = "ou_ingest::session_replay::router (/session-replay and /telemetry/session-replay) on PostgreSQL policies, Valkey, ou-blob, ClickHouse and the image's BrowserRecorder bundle";
+
+/// The server monitor and incoming request ingest routes' name in the report.
+const MONITOR_INGEST_ROUTER: &str = "ou_ingest::monitor_ingest::router (/server-monitor-ingest, /incoming-request-ingest and the root) on PostgreSQL Monitor rows and PgJobEnqueuer";
+
 /// The telemetry routes not mounted yet, each with the stores it lacks.
-const TELEMETRY_LACKS: [(&str, &str); 5] = [
+const TELEMETRY_LACKS: [(&str, &str); 3] = [
     (
         "ou_telemetry::otlp_http::build_otlp_http_router and the OTLP gRPC service (/otlp)",
         "ingestion budgets from PostgreSQL, and a rate limiter and queue shedder scoped as Node scopes them: only in-memory ones exist (InMemoryBudgetGate, InMemoryRpmLimiter, InMemoryQueueShedder); and an insert path that sets the ClickHouse backpressure key (ou_workers::TELEMETRY_INSERT_BACKPRESSURE_KEY) while ClickHouse pushes back, as Node's TelemetryInsertBackpressure.record() does, so the queue size leaves the insert queues out; PgIngestionKeys, PgScrubRuleStore and PgPipelineConfigProvider are ready",
@@ -1105,16 +1120,8 @@ const TELEMETRY_LACKS: [(&str, &str); 5] = [
         "a variant without the root GET /metrics/queue-size, which the App's own metrics answer in Node, in every role; and PostgreSQL stores for dSYMs, product analytics apps and the OpenLineage, dbt, Fivetran, Airbyte and Android feeds: only in-memory ones exist",
     ),
     (
-        "ou_ingest::session_replay::router (/session-replay)",
-        "the session replay apps' policies from PostgreSQL, and the BrowserRecorder bundle the image builds: its recorder.js and loader.js are stand-ins",
-    ),
-    (
         "ou_ingest::source_maps::router (/source-maps/v1/upload)",
         "Node's Service rows and source maps' releases in PostgreSQL: its service ids and releases are kept in memory",
-    ),
-    (
-        "ou_ingest::monitor_ingest::router (server monitors' reports and incoming requests)",
-        "the server and incoming-request monitors read from Node's Monitor rows: MonitorIngestState holds them in in-memory lists",
     ),
 ];
 

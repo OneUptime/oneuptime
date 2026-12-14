@@ -1,14 +1,18 @@
 //! The datastores Node's environment names: PostgreSQL (`DATABASE_*`),
-//! ClickHouse (`CLICKHOUSE_*`) and Valkey (`VALKEY_*`, or Node's `REDIS_*`).
+//! ClickHouse (`CLICKHOUSE_*`), Valkey (`VALKEY_*`, or Node's `REDIS_*`),
+//! and blob storage (`BLOB_STORE_*`).
 //!
 //! PostgreSQL's pool connects as it is first used, so a server whose
 //! database is still starting listens anyway and says so at
 //! `/status/ready`; ClickHouse is spoken to over HTTP, one request at a
-//! time. Valkey is waited for, as Node's boot waits for it.
+//! time. Valkey is waited for, as Node's boot waits for it. Blob storage
+//! defaults to a local directory (`./data/blobs`) and supports S3, GCS,
+//! Azure Blob, and in-memory backends.
 
 use std::sync::Arc;
 use std::time::Duration;
 
+use ou_blob::{BlobBackendConfig, BlobStore};
 use ou_cache::{CacheMode, ValkeyCacheBackend, ValkeyTls};
 use ou_config::{ClickHouseSettings, DatastoreConfig, EnvSource, PostgresSettings};
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
@@ -35,6 +39,8 @@ pub struct Datastores {
     /// Valkey, when the environment names one (`VALKEY_HOST` or `REDIS_HOST`);
     /// without one, nothing is shared between replicas through it.
     pub cache: Option<Arc<ValkeyCacheBackend>>,
+    /// Blob storage (`ou-blob`), built from `BLOB_STORE_*` settings.
+    pub blob: BlobStore,
 }
 
 impl Datastores {
@@ -59,12 +65,22 @@ impl Datastores {
                 Some(Arc::new(connect_valkey(&url, &tls, valkey_wait).await?))
             }
         };
+        let blob = blob_store(env)?;
         Ok(Self {
             postgres,
             clickhouse,
             cache,
+            blob,
         })
     }
+}
+
+/// Builds the [`BlobStore`] named by `BLOB_STORE_*` in `env`.
+pub fn blob_store(env: &EnvSource) -> Result<BlobStore, AppError> {
+    let config = BlobBackendConfig::from_env(env)
+        .map_err(|error| AppError::Datastore(format!("BlobStore: {error}")))?;
+    BlobStore::from_config(&config)
+        .map_err(|error| AppError::Datastore(format!("BlobStore: {error}")))
 }
 
 /// How the app connects to the PostgreSQL in `settings`: its TLS as Node's

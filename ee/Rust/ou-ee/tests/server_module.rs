@@ -30,7 +30,11 @@ struct Parts {
 
 impl Parts {
     async fn new(pairs: &[(&str, &str)]) -> Result<Self, Box<dyn std::error::Error>> {
-        let env = EnvSource::from_pairs(pairs.iter().copied());
+        let mut all_pairs: Vec<(&str, &str)> = pairs.to_vec();
+        if !all_pairs.iter().any(|(k, _)| *k == "BLOB_STORE_BACKEND") {
+            all_pairs.push(("BLOB_STORE_BACKEND", "memory"));
+        }
+        let env = EnvSource::from_pairs(all_pairs);
         let config = AppConfig::from_env(&env, Some(AppRole::All), None)?;
         let mut datastores = Datastores::connect(&env, Duration::ZERO).await?;
         let closed = PgPoolOptions::new().connect_lazy_with(PgConnectOptions::new());

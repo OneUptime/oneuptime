@@ -123,6 +123,12 @@ async fn the_all_role_mounts_what_has_real_stores() -> TestResult {
     assert!(mounted_names
         .iter()
         .any(|name| name.starts_with("ou_ingest::compatible::router")));
+    assert!(mounted_names
+        .iter()
+        .any(|name| name.starts_with("ou_ingest::session_replay::router")));
+    assert!(mounted_names
+        .iter()
+        .any(|name| name.starts_with("ou_ingest::monitor_ingest::router")));
     // The background jobs say which queues they work, and which of the
     // catalog's jobs they cannot run yet.
     assert!(
@@ -310,6 +316,30 @@ async fn the_all_role_mounts_what_has_real_stores() -> TestResult {
     let unknown = [("x-oneuptime-service-token", "no-such-key")];
     let loki = post_json(router, "/telemetry/loki/api/v1/push", &json!({}), &unknown).await?;
     assert_eq!(loki.status, 401, "{}", loki.body);
+
+    // Session replay routes are mounted on PostgreSQL policies, Valkey,
+    // ou-blob, ClickHouse and the image's BrowserRecorder bundle.
+    let replay_config = get(router, "/session-replay/v1/config", &unknown).await?;
+    assert_eq!(replay_config.status, 401, "{}", replay_config.body);
+    let replay_loader = get(router, "/session-replay/v1/recorder.js", &own).await?;
+    assert_eq!(replay_loader.status, 404, "{}", replay_loader.body);
+
+    // ServerMonitorIngest and IncomingRequestIngest are mounted on PostgreSQL
+    // Monitor rows: unknown secret keys are refused with Node's response.
+    let server_verify = get(
+        router,
+        "/server-monitor/secret-key/verify/no-such-monitor-key",
+        &own,
+    )
+    .await?;
+    assert_eq!(server_verify.status, 400, "{}", server_verify.body);
+    assert_eq!(
+        server_verify.json()?,
+        json!({"error": "Monitor not found."})
+    );
+    let incoming_req = get(router, "/incoming-request/no-such-monitor-key", &own).await?;
+    assert_eq!(incoming_req.status, 200, "{}", incoming_req.body);
+    assert_eq!(incoming_req.json()?, json!({}));
 
     // The Admin Dashboard's page is refused to a member who is signed in,
     // their session read from the database with the installation's key.
@@ -505,6 +535,11 @@ async fn what_lacks_a_store_or_a_file_is_not_mounted() -> TestResult {
         .iter()
         .any(|lacks| lacks.starts_with("a Valkey (VALKEY_HOST): the live updates")));
     assert!(lacking.contains(&ou_app::ingest::COMPATIBLE_LACKS));
+    assert!(lacking.contains(&ou_app::ingest::SESSION_REPLAY_LACKS));
+    // Monitor ingest mounts on PostgreSQL alone, even without Valkey.
+    assert!(mounts.mounted.iter().any(|mount| mount
+        .router
+        .starts_with("ou_ingest::monitor_ingest::router")));
     // The AI routes need no Valkey: each check sums the AI Logs. Charging
     // for AI credits waits for a payment provider.
     assert!(mounts

@@ -239,6 +239,7 @@ fn datastores() -> TestResult<Datastores> {
             tls: None,
         })?,
         cache: None,
+        blob: ou_blob::BlobStore::from_config(&ou_blob::BlobBackendConfig::Memory)?,
     })
 }
 
