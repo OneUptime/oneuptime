@@ -87,6 +87,13 @@ const OWN_TARGETS: ReadonlyArray<string> = [
    */
   "packages/SDK/tsconfig.json",
   /*
+   * The Browser Runner: standalone synthetic-monitor Playwright runner,
+   * compiled by its own tsc at ES2020 (below ES2022, >= ES2018 so spreads keep
+   * __proto__) and tested by its own jest; it imports nothing of the other
+   * packages.
+   */
+  "packages/BrowserRunner/tsconfig.json",
+  /*
    * The SIP Voice Gateway (#13375): compiled by its own tsc at ES2022 and
    * run by node, its tests by node --test; it has no models, and imports
    * nothing of the other packages.

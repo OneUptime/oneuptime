@@ -3,14 +3,14 @@
 /**
  * The browser runner image, run as it ships, running synthetic checks.
  *
- * The image (packages/BrowserRunner/Dockerfile.tpl) is pruned to the
- * packages the runner reaches (Scripts/Docker/PruneUnreachablePackages.js)
- * and never has the build toolchain its native helpers were built with: a
- * package the walk missed, or a library only the build stage had, would be
- * gone from it and fail only when a check runs. So this starts the built
- * image as a probe's runner runs (root, every capability dropped but the
- * ones its supervisor needs to give each check a user of its own, the
- * probe's seccomp profile, the Chromium sandbox required) and checks:
+ * The image (packages/BrowserRunner/Dockerfile.tpl) is built standalone from
+ * packages/BrowserRunner, compiles TypeScript to JavaScript with dev packages
+ * pruned, and never has the build toolchain its native helpers were built with:
+ * a missing runtime module, or a library only the build stage had, would fail
+ * only when a check runs. So this starts the built image as a probe's runner
+ * runs (root, every capability dropped but the ones its supervisor needs to
+ * give each check a user of its own, the seccomp profile, the Chromium sandbox
+ * required) and checks:
  *
  *   - it says it is up at /healthz, on 127.0.0.1;
  *   - it runs no check sent without its key;
@@ -54,7 +54,7 @@ jest.setTimeout(WAIT_FOR_RUNNER_MS + 2 * CHECK_TIMEOUT_MS + 60 * 1000);
 const SECCOMP_PROFILE = path.join(
   REPO_ROOT,
   "packages",
-  "Probe",
+  "BrowserRunner",
   "seccomp_profile.json",
 );
 // What the runner's supervisor needs to give each check a user of its own.
@@ -122,103 +122,105 @@ function sleep(milliseconds) {
   });
 }
 
-describeRuntime("the browser runner image, started with its own command", () => {
-  const containerName = `${NAME_PREFIX}-browser-runner-runtime-${crypto.randomBytes(4).toString("hex")}`;
-  const key = crypto.randomBytes(24).toString("hex");
-  let port;
+describeRuntime(
+  "the browser runner image, started with its own command",
+  () => {
+    const containerName = `${NAME_PREFIX}-browser-runner-runtime-${crypto.randomBytes(4).toString("hex")}`;
+    const key = crypto.randomBytes(24).toString("hex");
+    let port;
 
-  async function run(check, withKey = true) {
-    const response = await fetch(`http://127.0.0.1:${port}/run`, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        ...(withKey ? { authorization: `Bearer ${key}` } : {}),
-      },
-      body: JSON.stringify({
-        screenSizeType: "Desktop",
-        viewportWidth: 1920,
-        viewportHeight: 1080,
-        timeoutMs: 60000,
-        allowPrivateNetworks: false,
-        ...check,
-      }),
-      signal: AbortSignal.timeout(CHECK_TIMEOUT_MS),
-    });
-    return { status: response.status, body: await response.json() };
-  }
-
-  beforeAll(async () => {
-    port = await freePort();
-    const started = docker([
-      "run",
-      "-d",
-      "--name",
-      containerName,
-      "--network",
-      "host",
-      "--cap-drop",
-      "ALL",
-      ...CAPABILITIES.flatMap((capability) => {
-        return ["--cap-add", capability];
-      }),
-      "--security-opt",
-      "no-new-privileges:true",
-      "--security-opt",
-      `seccomp=${SECCOMP_PROFILE}`,
-      "--shm-size",
-      "512m",
-      "-e",
-      `PORT=${port}`,
-      "-e",
-      `PROBE_BROWSER_RUNNER_KEY=${key}`,
-      "-e",
-      "PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED=true",
-      IMAGE,
-    ]);
-    if (started.status !== 0) {
-      throw new Error(`docker run failed: ${started.stderr}`);
+    async function run(check, withKey = true) {
+      const response = await fetch(`http://127.0.0.1:${port}/run`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          ...(withKey ? { authorization: `Bearer ${key}` } : {}),
+        },
+        body: JSON.stringify({
+          screenSizeType: "Desktop",
+          viewportWidth: 1920,
+          viewportHeight: 1080,
+          timeoutMs: 60000,
+          allowPrivateNetworks: false,
+          ...check,
+        }),
+        signal: AbortSignal.timeout(CHECK_TIMEOUT_MS),
+      });
+      return { status: response.status, body: await response.json() };
     }
 
-    const deadline = Date.now() + WAIT_FOR_RUNNER_MS;
-    for (;;) {
-      try {
-        const response = await fetch(`http://127.0.0.1:${port}/healthz`);
-        if (response.ok) {
-          return;
+    beforeAll(async () => {
+      port = await freePort();
+      const started = docker([
+        "run",
+        "-d",
+        "--name",
+        containerName,
+        "--network",
+        "host",
+        "--cap-drop",
+        "ALL",
+        ...CAPABILITIES.flatMap((capability) => {
+          return ["--cap-add", capability];
+        }),
+        "--security-opt",
+        "no-new-privileges:true",
+        "--security-opt",
+        `seccomp=${SECCOMP_PROFILE}`,
+        "--shm-size",
+        "512m",
+        "-e",
+        `PORT=${port}`,
+        "-e",
+        `PROBE_BROWSER_RUNNER_KEY=${key}`,
+        "-e",
+        "PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED=true",
+        IMAGE,
+      ]);
+      if (started.status !== 0) {
+        throw new Error(`docker run failed: ${started.stderr}`);
+      }
+
+      const deadline = Date.now() + WAIT_FOR_RUNNER_MS;
+      for (;;) {
+        try {
+          const response = await fetch(`http://127.0.0.1:${port}/healthz`);
+          if (response.ok) {
+            return;
+          }
+        } catch {
+          // Not listening yet.
         }
-      } catch {
-        // Not listening yet.
+        if (Date.now() > deadline) {
+          throw new Error(
+            `The runner did not answer /healthz: ${docker(["logs", containerName]).stderr}`,
+          );
+        }
+        await sleep(1000);
       }
-      if (Date.now() > deadline) {
-        throw new Error(
-          `The runner did not answer /healthz: ${docker(["logs", containerName]).stderr}`,
-        );
-      }
-      await sleep(1000);
-    }
-  });
-
-  afterAll(() => {
-    docker(["rm", "-f", containerName]);
-  });
-
-  test("runs no check sent without its key", async () => {
-    const answer = await run(
-      { script: 'return { data: "ran" };', browserType: "Chromium" },
-      false,
-    );
-    expect(answer).toEqual({
-      status: 401,
-      body: { error: "The browser runner's key is missing or wrong." },
     });
-  });
 
-  test.each(["Chromium", "Firefox"])(
-    "runs a synthetic check in %s, out of the runner's reach",
-    async (browserType) => {
-      const answer = await run({
-        browserType,
-        script: `
+    afterAll(() => {
+      docker(["rm", "-f", containerName]);
+    });
+
+    test("runs no check sent without its key", async () => {
+      const answer = await run(
+        { script: 'return { data: "ran" };', browserType: "Chromium" },
+        false,
+      );
+      expect(answer).toEqual({
+        status: 401,
+        body: { error: "The browser runner's key is missing or wrong." },
+      });
+    });
+
+    test.each(["Chromium", "Firefox"])(
+      "runs a synthetic check in %s, out of the runner's reach",
+      async (browserType) => {
+        const answer = await run({
+          browserType,
+          script: `
           await page.setContent("<h1>OneUptime</h1><p>The browser runner image runs a synthetic check.</p>");
           console.log("set");
           return { data: {
@@ -227,21 +229,22 @@ describeRuntime("the browser runner image, started with its own command", () => 
             requireType: typeof require,
           } };
         `,
-      });
+        });
 
-      expect(answer.status).toBe(200);
-      expect(answer.body.scriptError).toBeUndefined();
-      expect(answer.body.result).toEqual({
-        heading: "OneUptime",
-        processType: "undefined",
-        requireType: "undefined",
-      });
-      expect(answer.body.logMessages).toEqual(["set"]);
-    },
-  );
+        expect(answer.status).toBe(200);
+        expect(answer.body.scriptError).toBeUndefined();
+        expect(answer.body.result).toEqual({
+          heading: "OneUptime",
+          processType: "undefined",
+          requireType: "undefined",
+        });
+        expect(answer.body.logMessages).toEqual(["set"]);
+      },
+    );
 
-  test("its log names no module it could not find", () => {
-    const logs = docker(["logs", containerName]);
-    expect(`${logs.stdout}\n${logs.stderr}`).not.toMatch(MISSING_MODULE);
-  });
-});
+    test("its log names no module it could not find", () => {
+      const logs = docker(["logs", containerName]);
+      expect(`${logs.stdout}\n${logs.stderr}`).not.toMatch(MISSING_MODULE);
+    });
+  },
+);

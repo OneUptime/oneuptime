@@ -64,6 +64,9 @@ const MUST_STAY_IGNORED = {
     "FeatureSet/MobileRecorder/Tests/Fixture.test.ts",
   ],
   "packages/Home/jest.config.json": ["build/dist/Tests/Fixture.test.ts"],
+  "packages/BrowserRunner/jest.config.json": [
+    "build/dist/Tests/Fixture.test.ts",
+  ],
   "packages/Probe/jest.config.json": ["build/dist/Tests/Fixture.test.ts"],
   "packages/Runner/jest.config.json": ["build/dist/Tests/Fixture.test.ts"],
   "packages/TestServer/jest.config.json": ["build/dist/Tests/Fixture.test.ts"],

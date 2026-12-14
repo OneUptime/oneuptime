@@ -4,34 +4,29 @@
 #
 # Where the probe's synthetic monitors run their Playwright scripts: the
 # probe (oneuptime/probe) is the Rust probe, which has no browsers, and sends
-# each check to this image beside it (#14006). Each check runs as the Node.js
-# probe ran it, from the same code (packages/Probe/BrowserRunner and
-# packages/Probe/Utils/Monitors/SyntheticRuntime): a worker process of its
-# own, under a user of its own while the runner runs as root, whose browser
-# reaches the network only through the check's egress proxy, and whose script
-# runs inside the browser.
+# each check to this image beside it (#14006). Each check runs in a worker
+# process of its own, under a user of its own while the runner runs as root,
+# whose browser reaches the network only through the check's egress proxy,
+# and whose script runs inside the browser.
+#
+# Standalone package (packages/BrowserRunner): zero dependency on
+# packages/Probe or packages/Common/Server.
 #
 # Stage graph:
 #
 #   base   Node.js, tini and the browsers' system libraries
-#     -> build  installs, type-checks, compiles and prunes the probe's code
-#               and Common to what the runner runs, and compiles the
-#               synthetic runtime's native helpers
+#     -> build  installs packages/BrowserRunner's packages, compiles its
+#               TypeScript to JavaScript with tsc, compiles the synthetic
+#               runtime's native helpers, prunes devDependencies (ts-node,
+#               typescript, jest), and removes TypeScript sources
 #     \-> (last) copies /usr/src and the helpers out of build, and installs
 #                the browsers with the runner's own Playwright, so they are
 #                always the ones it drives
 #
-# It is the Node.js probe's image (packages/Probe/Dockerfile.tpl before the
-# probe image became the Rust probe) without what only the probe's other
-# monitors needed: the SQL Server driver, the Kerberos client, ping, dig,
-# traceroute and tcpdump. Tests/Ops/ContainerImageHardening.test.js holds the
-# stages to this.
-#
-# Syntax 1.19 is the first whose stable channel has COPY --exclude, which keeps
-# Common's and the probe's tests out of the image.
+# Tests/Ops/ContainerImageHardening.test.js holds the stages to this.
 
 FROM public.ecr.aws/docker/library/node:26-bookworm-slim AS base
-RUN mkdir /tmp/npm &&  chmod 2777 /tmp/npm && chown 1000:1000 /tmp/npm && npm config set cache /tmp/npm --global
+RUN mkdir /tmp/npm && chmod 2777 /tmp/npm && chown 1000:1000 /tmp/npm && npm config set cache /tmp/npm --global
 
 RUN npm config set fetch-retries 5
 RUN npm config set fetch-retry-mintimeout 20000
@@ -86,39 +81,27 @@ ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright-browsers
 ENTRYPOINT ["/usr/bin/tini", "--"]
 
 # ---------------------------------------------------------------------------
-# build: installs Common's packages and the probe's, type-checks, compiles
-# and prunes them, and compiles the synthetic runtime's native helpers. None
-# of this stage's layers ship.
+# build: installs BrowserRunner's dependencies, type-checks and compiles to
+# JavaScript, compiles the synthetic runtime's native helpers, and prunes
+# devDependencies and TypeScript sources. None of this stage's layers ship.
 # ---------------------------------------------------------------------------
 FROM base AS build
 
-# The build toolchain, for node-gyp and the native npm modules the packages
-# install, and gcc for the native helpers below. It stays in this stage.
+# C compiler for the synthetic runtime's native helpers below. Stays in this stage.
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        python3 make g++ unixodbc-dev \
+        gcc libc6-dev \
     && rm -rf /var/lib/apt/lists/*
 
-ARG APP_VERSION
-
-WORKDIR /usr/src/Common
-COPY ./packages/Common/package*.json /usr/src/Common/
-RUN sed -i "s/\"version\": \".*\"/\"version\": \"$APP_VERSION\"/g" /usr/src/Common/package.json
-RUN --mount=type=cache,target=/tmp/npm npm ci --prefer-offline
-# Common without its tests, which no image runs (packages/Probe/Dockerfile.tpl
-# says why they are left out as they are copied).
-COPY --exclude=Tests ./packages/Common /usr/src/Common
-
 WORKDIR /usr/src/app
-COPY ./packages/Probe/package*.json /usr/src/app/
+COPY ./packages/BrowserRunner/package*.json /usr/src/app/
 RUN --mount=type=cache,target=/tmp/npm npm ci --prefer-offline
 
-# The synthetic runtime's native helpers, as the Node.js probe's image built
-# them, at the paths the runtime loads them from: Firefox's no-sync preload
-# (SyntheticBrowser, FIREFOX_NO_SYNC_LIBRARY_PATH) and the process-memory
-# helper (ProcessTreeMemory, PROCESS_MEMORY_HELPER_PATH). Root-owned, the
-# helper 0700: the checks' users can neither replace nor run it.
-COPY ./packages/Probe/Utils/Monitors/SyntheticRuntime/Native/synthetic-no-sync.c /tmp/synthetic-no-sync.c
+# The synthetic runtime's native helpers, at the paths the runtime loads them
+# from: Firefox's no-sync preload (SyntheticBrowser, FIREFOX_NO_SYNC_LIBRARY_PATH)
+# and the process-memory helper (ProcessTreeMemory, PROCESS_MEMORY_HELPER_PATH).
+# Root-owned, the helper 0700: the checks' users can neither replace nor run it.
+COPY ./packages/BrowserRunner/src/SyntheticRuntime/Native/synthetic-no-sync.c /tmp/synthetic-no-sync.c
 RUN mkdir -p /usr/lib/oneuptime-probe \
     && gcc -shared -fPIC -O2 -Wall -Wextra -Werror \
         -o /usr/lib/oneuptime-probe/libsynthetic-no-sync.so /tmp/synthetic-no-sync.c \
@@ -126,43 +109,25 @@ RUN mkdir -p /usr/lib/oneuptime-probe \
     && chown -R root:root /usr/lib/oneuptime-probe \
     && chmod 0755 /usr/lib/oneuptime-probe \
     && chmod 0644 /usr/lib/oneuptime-probe/libsynthetic-no-sync.so
-COPY ./packages/Probe/Utils/Monitors/SyntheticRuntime/Native/synthetic-process-memory.c /tmp/synthetic-process-memory.c
+COPY ./packages/BrowserRunner/src/SyntheticRuntime/Native/synthetic-process-memory.c /tmp/synthetic-process-memory.c
 RUN gcc -O2 -Wall -Wextra -Werror \
         -o /usr/lib/oneuptime-probe/synthetic-process-memory /tmp/synthetic-process-memory.c \
     && rm /tmp/synthetic-process-memory.c \
     && chown root:root /usr/lib/oneuptime-probe/synthetic-process-memory \
     && chmod 0700 /usr/lib/oneuptime-probe/synthetic-process-memory
 
-# The probe's code without its tests, type-checked, then compiled to
-# JavaScript beside its TypeScript, as the Node.js probe's image did: the
-# runner and its checks' workers run JavaScript, and load no TypeScript.
-COPY --exclude=Tests ./packages/Probe /usr/src/app
-RUN npm run compile
-RUN node /usr/src/Common/Server/Utils/TsNode/Precompile.js --project /usr/src/app/tsconfig.json --root /usr/src/app --root /usr/src/Common
-
-# Leave in /usr/src only what the runner runs, as the Node.js probe's image
-# did: Common pruned to the packages its code reaches, both folders of code
-# pruned to the modules it loads (--source), and the probe's packages without
-# their development ones (ts-node and TypeScript go with them: it runs the
-# JavaScript compiled above, and the check after the prune holds it to that),
-# nor the type-check's output. The walk starts from what the runner runs: its
-# entry; the check's worker, which ProcessRunner forks by a path the runner
-# computes; and the stack-trace support its start command requires first.
-# Then the checks' users, which are not image users, must be able to read and
-# traverse every file they execute or import.
-COPY ./Scripts/Docker/PruneUnreachablePackages.js /tmp/PruneUnreachablePackages.js
-RUN node /tmp/PruneUnreachablePackages.js \
-        --entry /usr/src/app/BrowserRunner/Index.ts \
-        --entry /usr/src/app/Utils/Monitors/SyntheticRuntime/SyntheticMonitorWorker.ts \
-        --entry /usr/src/Common/Server/Utils/TsNode/PrecompiledSourceMaps.js \
-        --entry-loader /usr/src/app/Utils/Monitors/SyntheticRuntime/ProcessRunner.ts \
-        --package /usr/src/Common \
-        --source /usr/src/Common \
-        --source /usr/src/app \
+# Only tsconfig.json and src/ enter the build stage (never Tests/). Type-check
+# and emit CommonJS JavaScript + source maps into build/dist/src/, then prune
+# development packages (ts-node, typescript, jest), verify neither ts-node nor
+# typescript remains installed, drop TypeScript sources, and make everything
+# world-readable so each check's non-root worker user can execute and import it.
+COPY ./packages/BrowserRunner/tsconfig.json /usr/src/app/
+COPY ./packages/BrowserRunner/src /usr/src/app/src
+RUN npm run compile \
     && npm prune --omit=dev --offline --no-audit --no-fund \
-    && node -e "for (const name of ['ts-node', 'typescript']) for (const from of ['/usr/src/app', '/usr/src/Common']) { let found = ''; try { found = require.resolve(name, { paths: [from] }); } catch {} if (found) throw new Error(found + ' is still installed, and the image runs JavaScript'); }" \
-    && rm -rf /tmp/PruneUnreachablePackages.js /usr/src/app/build \
-    && chmod -R a+rX /usr/src/Common /usr/src/app
+    && node -e "for (const name of ['ts-node', 'typescript']) { let found = ''; try { found = require.resolve(name, { paths: ['/usr/src/app'] }); } catch {} if (found) throw new Error(found + ' is still installed, and the image runs JavaScript'); }" \
+    && rm -rf /usr/src/app/src /usr/src/app/tsconfig.json \
+    && chmod -R a+rX /usr/src/app
 
 # ---------------------------------------------------------------------------
 # The image that ships: the base, the runner and its helpers as the build
@@ -176,11 +141,9 @@ COPY --from=build /usr/lib/oneuptime-probe /usr/lib/oneuptime-probe
 WORKDIR /usr/src/app
 
 # The browsers, with the runner's own Playwright, so they are the revisions
-# it drives. Chromium and Firefox only: Common/Types/BrowserType.ts enables
-# no other. FFmpeg (libavcodec59), xvfb and xserver-common go again in the
-# same layer, as in the Node.js probe's image: the browsers run headless and
-# play WebM and Ogg with their own decoders
-# (packages/Probe/Tests/Build/ProbeBrowserInstall.test.ts).
+# it drives. Chromium and Firefox only: BrowserType enables no other. FFmpeg
+# (libavcodec59), xvfb and xserver-common go again in the same layer: the
+# browsers run headless and play WebM and Ogg with their own decoders.
 RUN apt-get update \
     && npx playwright install --with-deps chromium firefox \
     && apt-get purge -y --auto-remove libavcodec59 xvfb xserver-common \
@@ -215,4 +178,4 @@ ARG IS_ENTERPRISE_EDITION=false
 ENV IS_ENTERPRISE_EDITION=${IS_ENTERPRISE_EDITION}
 
 # Root, so the supervisor can give each check's worker a user of its own.
-CMD [ "node", "--no-node-snapshot", "--require", "Common/Server/Utils/TsNode/PrecompiledSourceMaps.js", "BrowserRunner/Index.js" ]
+CMD [ "node", "--no-node-snapshot", "--enable-source-maps", "build/dist/src/Index.js" ]

@@ -95,6 +95,7 @@ const INSTALLING_JOBS = {
 
 // The lockfiles that pin Playwright, and the package each one names it by.
 const LOCKFILES = {
+  "packages/BrowserRunner/package-lock.json": "node_modules/playwright",
   "packages/E2E/package-lock.json": "node_modules/@playwright/test",
   "packages/MobileApp/package-lock.json": "node_modules/@playwright/test",
   "packages/Probe/package-lock.json": "node_modules/playwright",
