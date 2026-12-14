@@ -19,6 +19,7 @@ pub mod props;
 pub mod query;
 pub mod rbac;
 pub mod record_privacy;
+pub mod rehash_on_use;
 pub mod relation_id;
 pub mod schema_migrations;
 pub mod service;
@@ -91,6 +92,7 @@ pub use rbac::{
     RbacQueryResult, RbacUpdateResult, MIN_ROTATED_SCIM_BEARER_TOKEN_LENGTH,
     SUBSCRIPTION_UNPAID_MESSAGE,
 };
+pub use rehash_on_use::RehashOnUse;
 pub use service::{
     can_emit_workflow_for_record, compute_move_in_list, parse_list_changes, AuditEmitter,
     AuditEvent, CountByGroupExecRequest, CountByGroupResult, CountByGroupRow, CountExecRequest,
