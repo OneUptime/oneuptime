@@ -2540,22 +2540,35 @@ async fn access_changes_announced_here_are_nodes_messages_on_valkey() -> TestRes
     let announcer: &dyn AccessChangeAnnouncer = &resolver;
 
     // Which server this is: the one whose message names a person no other server names.
+    // Re-publish the probe until the Valkey subscription is live and delivers it, then
+    // drain any duplicate probes in flight before asserting on `accessWrites`.
     let marker = || Uuid::new_v4().to_string();
     let first = marker();
-    announcer
-        .announce(AccessChange::PermissionsChanged {
-            user_id: Some(first.clone()),
-            project_id: None,
-        })
-        .await;
-    let origin = loop {
-        let message = tokio::time::timeout(Duration::from_secs(10), heard.recv())
-            .await?
-            .ok_or("the subscription ended")?;
-        if message.contains(&first) {
-            let envelope: Value = serde_json::from_str(&message)?;
-            break text(&envelope, "origin")?.to_string();
+    let origin = {
+        let mut found: Option<String> = None;
+        for _ in 0..50 {
+            announcer
+                .announce(AccessChange::PermissionsChanged {
+                    user_id: Some(first.clone()),
+                    project_id: None,
+                })
+                .await;
+            let deadline = tokio::time::Instant::now() + Duration::from_millis(200);
+            while let Ok(Some(message)) = tokio::time::timeout_at(deadline, heard.recv()).await {
+                if message.contains(&first) {
+                    let envelope: Value = serde_json::from_str(&message)?;
+                    found = Some(text(&envelope, "origin")?.to_string());
+                    break;
+                }
+            }
+            if found.is_some() {
+                break;
+            }
         }
+        while let Ok(Some(_)) = tokio::time::timeout(Duration::from_millis(50), heard.recv()).await
+        {
+        }
+        found.ok_or("subscription to access-changes never became live")?
     };
     Uuid::parse_str(&origin)?;
 
