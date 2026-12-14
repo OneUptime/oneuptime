@@ -1204,34 +1204,108 @@ impl AiPipelineStore for PgAiPipelinesStore {
             "denied"
         };
 
-        let mut resolved_project_id = parse_opt_uuid("projectId", input.project_id.as_deref())?;
+        let scoped_project_id = parse_opt_uuid("projectId", input.project_id.as_deref())?;
+        let mut resolved_project_id = scoped_project_id;
         let mut resolved_run_id = parse_opt_uuid("aiRunId", input.ai_run_id.as_deref())?;
         let requested_msg_id = parse_opt_uuid("messageId", input.message_id.as_deref())?;
         let user_id = parse_opt_uuid("userId", input.user_id.as_deref())?;
 
-        // Locate the message either by explicit messageId or via aiRunId.
-        let msg_row = if let Some(mid) = requested_msg_id {
-            sqlx::query(
-                r#"SELECT "_id", "projectId", "aiRunId", "toolActions"
-                   FROM "AIConversationMessage"
-                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(mid)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(failed("AIConversationMessage"))?
-        } else if let Some(rid) = resolved_run_id {
-            sqlx::query(
-                r#"SELECT "_id", "projectId", "aiRunId", "toolActions"
-                   FROM "AIConversationMessage"
-                   WHERE "aiRunId" = $1 AND "deletedAt" IS NULL
-                   ORDER BY "createdAt" DESC
-                   LIMIT 1"#,
+        // Verify explicit aiRunId ownership against scoped projectId if supplied.
+        let mut explicit_run_project_id: Option<Uuid> = None;
+        if let Some(rid) = resolved_run_id {
+            explicit_run_project_id = sqlx::query_scalar::<_, Uuid>(
+                r#"SELECT "projectId" FROM "AIRun" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
             )
             .bind(rid)
             .fetch_optional(&self.pool)
             .await
-            .map_err(failed("AIConversationMessage"))?
+            .map_err(failed("AIRun"))?;
+            if let (Some(pid), Some(rproj)) = (scoped_project_id, explicit_run_project_id) {
+                if pid != rproj {
+                    return Err(DbError::Forbidden(
+                        "You are not authorized to access this project's data.".to_string(),
+                    ));
+                }
+            }
+            if resolved_project_id.is_none() {
+                resolved_project_id = explicit_run_project_id;
+            }
+        }
+
+        // Locate the message either by explicit messageId or via aiRunId, scoped by projectId when known.
+        let msg_row = if let Some(mid) = requested_msg_id {
+            if let Some(pid) = resolved_project_id {
+                let scoped = sqlx::query(
+                    r#"SELECT "_id", "projectId", "aiRunId", "toolActions"
+                       FROM "AIConversationMessage"
+                       WHERE "_id" = $1
+                         AND "projectId" = $2
+                         AND "deletedAt" IS NULL"#,
+                )
+                .bind(mid)
+                .bind(pid)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(failed("AIConversationMessage"))?;
+                if scoped.is_none() {
+                    let owner_pid = sqlx::query_scalar::<_, Uuid>(
+                        r#"SELECT "projectId"
+                           FROM "AIConversationMessage"
+                           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+                    )
+                    .bind(mid)
+                    .fetch_optional(&self.pool)
+                    .await
+                    .map_err(failed("AIConversationMessage"))?;
+                    if let Some(owner) = owner_pid {
+                        if owner != pid {
+                            return Err(DbError::Forbidden(
+                                "You are not authorized to access this project's data.".to_string(),
+                            ));
+                        }
+                    }
+                }
+                scoped
+            } else {
+                sqlx::query(
+                    r#"SELECT "_id", "projectId", "aiRunId", "toolActions"
+                       FROM "AIConversationMessage"
+                       WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+                )
+                .bind(mid)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(failed("AIConversationMessage"))?
+            }
+        } else if let Some(rid) = resolved_run_id {
+            if let Some(pid) = resolved_project_id {
+                sqlx::query(
+                    r#"SELECT "_id", "projectId", "aiRunId", "toolActions"
+                       FROM "AIConversationMessage"
+                       WHERE "aiRunId" = $1
+                         AND "projectId" = $2
+                         AND "deletedAt" IS NULL
+                       ORDER BY "createdAt" DESC
+                       LIMIT 1"#,
+                )
+                .bind(rid)
+                .bind(pid)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(failed("AIConversationMessage"))?
+            } else {
+                sqlx::query(
+                    r#"SELECT "_id", "projectId", "aiRunId", "toolActions"
+                       FROM "AIConversationMessage"
+                       WHERE "aiRunId" = $1 AND "deletedAt" IS NULL
+                       ORDER BY "createdAt" DESC
+                       LIMIT 1"#,
+                )
+                .bind(rid)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(failed("AIConversationMessage"))?
+            }
         } else {
             None
         };
@@ -1251,12 +1325,19 @@ impl AiPipelineStore for PgAiPipelinesStore {
                 .try_get("toolActions")
                 .map_err(failed("AIConversationMessage"))?;
 
-            if resolved_project_id.is_none() {
+            if let Some(pid) = resolved_project_id {
+                if pid != mproj {
+                    return Err(DbError::Forbidden(
+                        "You are not authorized to access this project's data.".to_string(),
+                    ));
+                }
+            } else {
                 resolved_project_id = Some(mproj);
             }
             if resolved_run_id.is_none() {
                 resolved_run_id = mrun;
             }
+            let effective_project_id = resolved_project_id.unwrap_or(mproj);
 
             let updated_actions = apply_tool_action_decision(
                 existing_actions,
@@ -1270,26 +1351,40 @@ impl AiPipelineStore for PgAiPipelinesStore {
                        "version" = "version" + 1,
                        "updatedAt" = CURRENT_TIMESTAMP
                    WHERE "_id" = $2
+                     AND "projectId" = $3
                      AND "deletedAt" IS NULL"#,
             )
             .bind(updated_actions)
             .bind(mid)
+            .bind(effective_project_id)
             .execute(&self.pool)
             .await
             .map_err(failed("AIConversationMessage"))?;
             message_updated = res.rows_affected() > 0;
         }
 
-        // Resolve projectId from AIRun if still unknown.
-        if resolved_project_id.is_none() {
-            if let Some(rid) = resolved_run_id {
-                resolved_project_id = sqlx::query_scalar::<_, Uuid>(
+        // Verify or resolve projectId from AIRun before appending an event.
+        if let Some(rid) = resolved_run_id {
+            let run_proj = match explicit_run_project_id {
+                Some(rproj) if input.ai_run_id.is_some() => Some(rproj),
+                _ => sqlx::query_scalar::<_, Uuid>(
                     r#"SELECT "projectId" FROM "AIRun" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
                 )
                 .bind(rid)
                 .fetch_optional(&self.pool)
                 .await
-                .map_err(failed("AIRun"))?;
+                .map_err(failed("AIRun"))?,
+            };
+            if let Some(rproj) = run_proj {
+                if let Some(pid) = resolved_project_id {
+                    if pid != rproj {
+                        return Err(DbError::Forbidden(
+                            "You are not authorized to access this project's data.".to_string(),
+                        ));
+                    }
+                } else {
+                    resolved_project_id = Some(rproj);
+                }
             }
         }
 
@@ -2821,11 +2916,12 @@ impl AiPipelineStore for PgAiPipelinesStore {
     async fn record_security_case_triage(
         &self,
         case_id: &str,
-        _project_id: &str,
+        project_id: &str,
         triage_summary: &str,
         ai_verdict: Option<&str>,
     ) -> Result<Option<SecurityCaseAiRecord>, DbError> {
         let case_uuid = parse_uuid("caseId", case_id)?;
+        let project_uuid = parse_uuid("projectId", project_id)?;
         let row = sqlx::query(
             r#"UPDATE "SecurityCase"
                SET "aiTriageReport" = $1,
@@ -2834,6 +2930,7 @@ impl AiPipelineStore for PgAiPipelinesStore {
                    "version" = "version" + 1,
                    "updatedAt" = CURRENT_TIMESTAMP
                WHERE "_id" = $3
+                 AND "projectId" = $4
                  AND "deletedAt" IS NULL
                RETURNING "_id", "projectId", "aiTriageReport",
                          "aiResponseState", "aiHandOffReason", "aiHoldOutcome""#,
@@ -2841,6 +2938,7 @@ impl AiPipelineStore for PgAiPipelinesStore {
         .bind(triage_summary)
         .bind(ai_verdict.map(|v| truncate_chars(v, 100)))
         .bind(case_uuid)
+        .bind(project_uuid)
         .fetch_optional(&self.pool)
         .await
         .map_err(failed("SecurityCase"))?;

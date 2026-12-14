@@ -22,7 +22,7 @@ use ou_ai::billing::{AiBilling, RechargeGuard};
 use ou_ai::store::memory::InMemoryAiStore;
 use ou_ai::*;
 use ou_base_api::{AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
-use ou_db_pg::{UserPermission, UserTenantAccessPermission};
+use ou_db_pg::{DbError, UserPermission, UserTenantAccessPermission};
 use ou_telemetry::exception::sha256_hex;
 use serde_json::{json, Value};
 use std::net::{IpAddr, Ipv4Addr};
@@ -72,6 +72,7 @@ fn default_provider() -> LLMProviderConfig {
 
 struct SecurityFixture {
     app: axum::Router,
+    full_app: axum::Router,
     store: Arc<InMemoryAiPipelinesStore>,
     project_a: String,
     project_b: String,
@@ -269,9 +270,11 @@ fn build_fixture() -> SecurityFixture {
     state.register_project(project_a.clone(), 10_000);
     state.register_project(project_b.clone(), 10_000);
 
-    let app = build_app_pipelines_router(state);
+    let app = build_app_pipelines_router(Arc::clone(&state));
+    let full_app = pipelines::build_pipelines_router(state);
     SecurityFixture {
         app,
+        full_app,
         store,
         project_a,
         project_b,
@@ -1068,6 +1071,51 @@ async fn viewer_readonly_and_zero_project_users_omitting_project_id_are_rejected
             "/api/external-mcp-server/discover",
             json!({"url": "https://public-mcp.example/mcp"}),
         ),
+        (
+            "/api/ai-first-responder/page-now",
+            json!({"incidentId": "inc-1"}),
+        ),
+        (
+            "/api/ai-chat/respond-to-approval",
+            json!({"approvalId": "ap-none", "decision": "approve"}),
+        ),
+        (
+            "/api/ai-chat/respond-to-approval",
+            json!({
+                "approvalId": "ap-none",
+                "decision": "approve",
+                "runId": "missing-run",
+                "messageId": "missing-msg"
+            }),
+        ),
+        (
+            "/api/ai-chat/cancel-run",
+            json!({"runId": "nonexistent-run-unpriv"}),
+        ),
+        (
+            "/api/ai-chat/message-feedback",
+            json!({"messageId": "nonexistent-msg-unpriv", "rating": "up"}),
+        ),
+        (
+            "/api/ai-chat/rename-conversation",
+            json!({"conversationId": "nonexistent-conv-unpriv", "title": "Tampered"}),
+        ),
+        (
+            "/api/ai-insight/verdict",
+            json!({"insightId": "nonexistent-insight-unpriv", "verdict": "Confirmed"}),
+        ),
+        (
+            "/api/ai-insight/resolve",
+            json!({"insightId": "nonexistent-insight-resolve"}),
+        ),
+        (
+            "/api/ai-insight/reopen",
+            json!({"insightId": "nonexistent-insight-reopen"}),
+        ),
+        (
+            "/api/ai-insight/deploy-regression-revert",
+            json!({"insightId": "nonexistent-insight-revert"}),
+        ),
     ];
 
     for (uri, body) in &payloads_without_project_id {
@@ -1114,6 +1162,38 @@ async fn viewer_readonly_and_zero_project_users_omitting_project_id_are_rejected
             "/api/external-mcp-server/discover",
             json!({"projectId": f.project_a, "url": "https://public-mcp.example/mcp"}),
         ),
+        (
+            "/api/ai-first-responder/page-now",
+            json!({"projectId": f.project_a, "incidentId": "inc-1"}),
+        ),
+        (
+            "/api/ai-chat/cancel-run",
+            json!({"projectId": f.project_a, "runId": "nonexistent-run-unpriv"}),
+        ),
+        (
+            "/api/ai-chat/message-feedback",
+            json!({"projectId": f.project_a, "messageId": "nonexistent-msg-unpriv", "rating": "up"}),
+        ),
+        (
+            "/api/ai-chat/rename-conversation",
+            json!({"projectId": f.project_a, "conversationId": "nonexistent-conv-unpriv", "title": "Tampered"}),
+        ),
+        (
+            "/api/ai-insight/verdict",
+            json!({"projectId": f.project_a, "insightId": "nonexistent-insight-unpriv", "verdict": "Confirmed"}),
+        ),
+        (
+            "/api/ai-insight/resolve",
+            json!({"projectId": f.project_a, "insightId": "nonexistent-insight-resolve"}),
+        ),
+        (
+            "/api/ai-insight/reopen",
+            json!({"projectId": f.project_a, "insightId": "nonexistent-insight-reopen"}),
+        ),
+        (
+            "/api/ai-insight/deploy-regression-revert",
+            json!({"projectId": f.project_a, "insightId": "nonexistent-insight-revert"}),
+        ),
     ] {
         for (label, headers) in [("viewer_jwt", &viewer_jwt), ("zero_jwt", &zero_jwt)] {
             let (st, resp) = send(&f.app, Method::POST, uri, headers, Some(body.clone())).await?;
@@ -1145,6 +1225,81 @@ async fn viewer_readonly_and_zero_project_users_omitting_project_id_are_rejected
             "non-master-admin isGlobalProvider: true must get 403: {resp}"
         );
     }
+
+    // Confirm unprivileged attempts on missing resource IDs NEVER mutated in-memory state.
+    assert!(!f.store.is_run_cancelled("nonexistent-run-unpriv").await?);
+    assert!(f
+        .store
+        .get_insight("nonexistent-insight-unpriv")
+        .await?
+        .is_none());
+    assert!(f
+        .store
+        .get_insight("nonexistent-insight-resolve")
+        .await?
+        .is_none());
+    assert!(f
+        .store
+        .get_insight("nonexistent-insight-reopen")
+        .await?
+        .is_none());
+    assert!(f
+        .store
+        .get_insight("nonexistent-insight-revert")
+        .await?
+        .is_none());
+
+    // Authorized Project A owner gets 404 (not state creation) on missing IDs, and 200 on page-now.
+    let owner_a = [("apikey", f.owner_a_key.as_str())];
+    let (st_page, _) = send(
+        &f.app,
+        Method::POST,
+        "/api/ai-first-responder/page-now",
+        &owner_a,
+        Some(json!({"projectId": f.project_a, "incidentId": "inc-1"})),
+    )
+    .await?;
+    assert_eq!(st_page, StatusCode::OK);
+
+    for (uri, body) in [
+        (
+            "/api/ai-chat/cancel-run",
+            json!({"projectId": f.project_a, "runId": "missing-run-owner"}),
+        ),
+        (
+            "/api/ai-chat/message-feedback",
+            json!({"projectId": f.project_a, "messageId": "missing-msg-owner", "rating": "up"}),
+        ),
+        (
+            "/api/ai-chat/rename-conversation",
+            json!({"projectId": f.project_a, "conversationId": "missing-conv-owner", "title": "x"}),
+        ),
+        (
+            "/api/ai-insight/verdict",
+            json!({"projectId": f.project_a, "insightId": "missing-ins-owner", "verdict": "Confirmed"}),
+        ),
+        (
+            "/api/ai-insight/resolve",
+            json!({"projectId": f.project_a, "insightId": "missing-ins-owner"}),
+        ),
+        (
+            "/api/ai-insight/reopen",
+            json!({"projectId": f.project_a, "insightId": "missing-ins-owner"}),
+        ),
+        (
+            "/api/ai-insight/deploy-regression-revert",
+            json!({"projectId": f.project_a, "insightId": "missing-ins-owner"}),
+        ),
+    ] {
+        let (st, resp) = send(&f.app, Method::POST, uri, &owner_a, Some(body)).await?;
+        assert_eq!(
+            st,
+            StatusCode::NOT_FOUND,
+            "owner on missing resource at {uri} must get 404: {resp}"
+        );
+    }
+    assert!(!f.store.is_run_cancelled("missing-run-owner").await?);
+    assert!(f.store.get_insight("missing-ins-owner").await?.is_none());
 
     Ok(())
 }
@@ -1228,6 +1383,306 @@ async fn investigation_start_cannot_settle_other_projects_remediation_decision()
         .await?
         .ok_or("missing decision B")?;
     assert_eq!(dec_after_legit.stage, "Evaluated");
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn chat_respond_to_approval_blocks_cross_tenant_message_id_idor() -> TestResult {
+    let f = build_fixture();
+    let owner_a = [("apikey", f.owner_a_key.as_str())];
+    let owner_b = [("apikey", f.owner_b_key.as_str())];
+    let owner_a_bearer = format!("Bearer {}", f.owner_a_user_jwt);
+    let owner_a_jwt = [("authorization", owner_a_bearer.as_str())];
+    let viewer_bearer = format!("Bearer {}", f.viewer_user_jwt);
+    let viewer_jwt = [("authorization", viewer_bearer.as_str())];
+
+    // 1. Seed a conversation, run, and pending-approval message in Project B.
+    let conv_b = Uuid::new_v4().to_string();
+    let run_b = Uuid::new_v4().to_string();
+    f.store
+        .upsert_conversation(UpsertConversationInput {
+            conversation_id: conv_b.clone(),
+            project_id: f.project_b.clone(),
+            title: Some("Project B incident chat".to_string()),
+            ..UpsertConversationInput::default()
+        })
+        .await?;
+    f.store
+        .create_run(AiRunRecord::new(
+            run_b.clone(),
+            f.project_b.clone(),
+            "Chat",
+            "WaitingForApproval",
+        ))
+        .await?;
+    let initial_tool_actions = json!([
+        {"id": "ap-b-1", "toolName": "restart_prod_db", "status": "pending"}
+    ]);
+    let msg_b = f
+        .store
+        .create_conversation_message(CreateConversationMessageInput {
+            id: None,
+            project_id: f.project_b.clone(),
+            conversation_id: conv_b,
+            user_id: None,
+            role: "Assistant".to_string(),
+            content_in_markdown: Some("Approve restarting prod DB?".to_string()),
+            status: "WaitingForApproval".to_string(),
+            ai_run_id: Some(run_b.clone()),
+            tool_actions: Some(initial_tool_actions.clone()),
+            ..CreateConversationMessageInput::default()
+        })
+        .await?;
+
+    // Also seed a legitimate run in Project A so we can test cross-project runId + messageId.
+    let run_a = Uuid::new_v4().to_string();
+    f.store
+        .create_run(AiRunRecord::new(
+            run_a.clone(),
+            f.project_a.clone(),
+            "Chat",
+            "WaitingForApproval",
+        ))
+        .await?;
+    let msg_a = f
+        .store
+        .create_conversation_message(CreateConversationMessageInput {
+            id: None,
+            project_id: f.project_a.clone(),
+            conversation_id: Uuid::new_v4().to_string(),
+            user_id: None,
+            role: "Assistant".to_string(),
+            content_in_markdown: Some("Project A action".to_string()),
+            status: "WaitingForApproval".to_string(),
+            ai_run_id: Some(run_a.clone()),
+            tool_actions: Some(json!([
+                {"id": "ap-a-1", "toolName": "restart_api", "status": "pending"}
+            ])),
+            ..CreateConversationMessageInput::default()
+        })
+        .await?;
+
+    // 2. Project A owner (API key & JWT) CANNOT approve/reject Project B's messageId,
+    //    whether omitting runId, pairing with Project A's runId, or passing/omitting projectId.
+    let attack_bodies = [
+        json!({
+            "projectId": f.project_a,
+            "approvalId": "ap-b-1",
+            "decision": "approve",
+            "messageId": msg_b.id
+        }),
+        json!({
+            "projectId": f.project_a,
+            "approvalId": "ap-b-1",
+            "decision": "approve",
+            "runId": run_a,
+            "messageId": msg_b.id
+        }),
+        json!({
+            "approvalId": "ap-b-1",
+            "decision": "approve",
+            "messageId": msg_b.id
+        }),
+        json!({
+            "projectId": f.project_b,
+            "approvalId": "ap-b-1",
+            "decision": "approve",
+            "messageId": msg_b.id
+        }),
+    ];
+    for (label, headers) in [("owner_a_api", &owner_a), ("owner_a_jwt", &owner_a_jwt)] {
+        for body in &attack_bodies {
+            for endpoint in [
+                "/api/ai-chat/respond-to-approval",
+                "/api/ai-investigation/conversation/respond-to-approval",
+            ] {
+                let (st, resp) =
+                    send(&f.app, Method::POST, endpoint, headers, Some(body.clone())).await?;
+                assert_eq!(
+                    st,
+                    StatusCode::FORBIDDEN,
+                    "{label} cross-tenant messageId IDOR on {endpoint} with {body} must get 403: {resp}"
+                );
+            }
+        }
+    }
+
+    // Viewer JWT passing Project A's messageId without projectId must also get 403 Forbidden.
+    let (st_viewer, resp_viewer) = send(
+        &f.app,
+        Method::POST,
+        "/api/ai-chat/respond-to-approval",
+        &viewer_jwt,
+        Some(json!({
+            "approvalId": "ap-a-1",
+            "decision": "approve",
+            "messageId": msg_a.id
+        })),
+    )
+    .await?;
+    assert_eq!(
+        st_viewer,
+        StatusCode::FORBIDDEN,
+        "viewer JWT passing Project A messageId must get 403: {resp_viewer}"
+    );
+
+    // 3. Defense-in-depth at store layer: direct cross-tenant record_approval_decision returns Forbidden.
+    assert!(matches!(
+        f.store
+            .record_approval_decision(ApprovalDecisionInput {
+                approval_id: "ap-b-1".to_string(),
+                decision: "approve".to_string(),
+                project_id: Some(f.project_a.clone()),
+                ai_run_id: None,
+                message_id: Some(msg_b.id.clone()),
+                tool_name: Some("restart_prod_db".to_string()),
+                user_id: None,
+            })
+            .await,
+        Err(DbError::Forbidden(_))
+    ));
+    assert!(matches!(
+        f.store
+            .record_approval_decision(ApprovalDecisionInput {
+                approval_id: "ap-b-1".to_string(),
+                decision: "approve".to_string(),
+                project_id: Some(f.project_a.clone()),
+                ai_run_id: Some(run_a.clone()),
+                message_id: Some(msg_b.id.clone()),
+                tool_name: Some("restart_prod_db".to_string()),
+                user_id: None,
+            })
+            .await,
+        Err(DbError::Forbidden(_))
+    ));
+
+    // 4. Verify Project B's message toolActions and run events remain completely unmodified!
+    let intact_msg_b = f
+        .store
+        .get_conversation_message(&msg_b.id)
+        .await?
+        .ok_or("missing msg_b")?;
+    assert_eq!(intact_msg_b.tool_actions, Some(initial_tool_actions));
+    assert!(
+        f.store.list_run_events(&run_b).await?.is_empty(),
+        "Project B run events must remain untouched after cross-tenant attack"
+    );
+
+    // 5. Project B owner CAN legitimately approve Project B's messageId (even without runId).
+    let (st_ok, resp_ok) = send(
+        &f.app,
+        Method::POST,
+        "/api/ai-chat/respond-to-approval",
+        &owner_b,
+        Some(json!({
+            "projectId": f.project_b,
+            "approvalId": "ap-b-1",
+            "decision": "approve",
+            "messageId": msg_b.id
+        })),
+    )
+    .await?;
+    assert_eq!(st_ok, StatusCode::OK, "{resp_ok}");
+    assert_eq!(resp_ok["eventType"], json!("ActionExecuted"));
+    let updated_msg_b = f
+        .store
+        .get_conversation_message(&msg_b.id)
+        .await?
+        .ok_or("missing msg_b")?;
+    assert_eq!(
+        updated_msg_b
+            .tool_actions
+            .as_ref()
+            .and_then(|v| v[0]["status"].as_str()),
+        Some("approved")
+    );
+    assert_eq!(f.store.list_run_events(&run_b).await?.len(), 1);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn security_case_triage_and_response_enforce_tenant_isolation() -> TestResult {
+    let f = build_fixture();
+    let owner_a = [("apikey", f.owner_a_key.as_str())];
+    let viewer_bearer = format!("Bearer {}", f.viewer_user_jwt);
+    let viewer_jwt = [("authorization", viewer_bearer.as_str())];
+    let zero_bearer = format!("Bearer {}", f.zero_project_user_jwt);
+    let zero_jwt = [("authorization", zero_bearer.as_str())];
+
+    // Seed an existing SecurityCase owned by Project B.
+    let case_b_id = Uuid::new_v4().to_string();
+    f.store
+        .record_security_case_triage(&case_b_id, &f.project_b, "Project B original triage", None)
+        .await?;
+
+    // Project A owner CANNOT overwrite Project B's security case via triage or response routes.
+    for uri in [
+        format!("/security-case/{case_b_id}/ai-triage"),
+        format!("/security-case/{case_b_id}/ai-triage/start"),
+        format!("/security-case/{case_b_id}/ai-response"),
+        format!("/security-case/{case_b_id}/ai-response/start"),
+    ] {
+        let (st, resp) = send(
+            &f.full_app,
+            Method::POST,
+            &uri,
+            &owner_a,
+            Some(json!({"projectId": f.project_a})),
+        )
+        .await?;
+        assert_eq!(
+            st,
+            StatusCode::FORBIDDEN,
+            "Project A must get 403 on Project B security case {uri}: {resp}"
+        );
+    }
+
+    // Store defense-in-depth: cross-project record_security_case_triage returns None without mutating.
+    assert!(f
+        .store
+        .record_security_case_triage(&case_b_id, &f.project_a, "Tampered by A", None)
+        .await?
+        .is_none());
+    let intact = f
+        .store
+        .get_security_case_ai(&case_b_id)
+        .await?
+        .ok_or("missing case_b")?;
+    assert_eq!(intact.triage_summary, "Project B original triage");
+
+    // Viewer & zero-project JWTs calling missing security-case write actions are rejected.
+    for uri in [
+        "/security-case/missing-case/ai-response/take-over",
+        "/security-case/missing-case/ai-response/page-now",
+        "/security-case/missing-case/ai-response/actions/act-1/approve",
+    ] {
+        for headers in [&viewer_jwt, &zero_jwt] {
+            let (st, resp) = send(&f.full_app, Method::POST, uri, headers, None).await?;
+            assert_eq!(
+                st,
+                StatusCode::BAD_REQUEST,
+                "unprivileged JWT without project header on {uri} must get 400: {resp}"
+            );
+        }
+        let (st_forbidden, resp_forbidden) = send(
+            &f.full_app,
+            Method::POST,
+            uri,
+            &[
+                ("authorization", viewer_bearer.as_str()),
+                ("projectid", f.project_a.as_str()),
+            ],
+            None,
+        )
+        .await?;
+        assert_eq!(
+            st_forbidden,
+            StatusCode::FORBIDDEN,
+            "viewer JWT with project header on {uri} must get 403: {resp_forbidden}"
+        );
+    }
 
     Ok(())
 }

@@ -556,7 +556,7 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
             &app,
             Method::POST,
             "/ai-first-responder/page-now",
-            Some(json!({"incidentId": "inc-1"}))
+            Some(json!({"projectId": "proj-1", "incidentId": "inc-1"}))
         )
         .await?
         .0,
