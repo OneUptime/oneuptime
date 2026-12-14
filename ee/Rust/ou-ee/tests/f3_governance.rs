@@ -1304,16 +1304,22 @@ async fn admin_health_routes_need_an_admin_and_the_feature() -> TestResult {
         }
     }
 
-    // Defense-in-depth SQL validator covers comments, quotes, quoted identifiers, escape strings,
-    // EXPLAIN ANALYZE, writable CTEs, stacked queries, and side-effecting PG functions.
+    // Defense-in-depth SQL validator covers comments (including PostgreSQL nested block comments),
+    // quotes, quoted identifiers, escape strings, EXPLAIN ANALYZE, writable CTEs, stacked queries,
+    // and side-effecting PG functions.
     assert!(validate_readonly_query("SELECT 'it''s fine' AS txt;").is_ok());
     assert!(validate_readonly_query("SELECT \"id\", \"a\"\"b\" FROM \"User\"").is_ok());
     assert!(validate_readonly_query("-- ok\n/* safe */ EXPLAIN SELECT 1").is_ok());
+    assert!(validate_readonly_query("SELECT 1 /* outer /* inner */ outer */").is_ok());
+    assert!(validate_readonly_query("SELECT 4 / 2 /* nested /* a / b * c */ end */").is_ok());
     assert!(validate_readonly_query("SHOW server_version").is_ok());
     for bad in [
         "",
         "   -- comment only",
         "/* unterminated",
+        "SELECT 1 /* outer /* inner */",
+        "SELECT 1 /* /* */ ' */ , pg_terminate_backend(1234) -- '",
+        "SELECT 1 /* /* */ ' */ , pg_read_file(chr(47)) -- '",
         "SELECT 'unterminated",
         "SELECT \"unterminated",
         "SELECT $$dollar$$",
