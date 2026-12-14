@@ -59,7 +59,7 @@ pub fn register_model_hooks(
     ou_domain_platform::security_data_hooks::register_model_hooks(
         registry,
         &ou_domain_platform::security_data_hooks::SecurityDataHookDeps::new(
-            postgres.cloned(),
+            deps.postgres.clone(),
             None,
         ),
     )?;

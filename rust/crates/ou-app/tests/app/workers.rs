@@ -7,20 +7,14 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use ou_app::datastores::Datastores;
-<<<<<<< HEAD
 use ou_app::edition::decide;
 use ou_app::enterprise::{EnterpriseBranding, EnterpriseModule};
-use ou_app::workers;
-use ou_cache::CacheBackend;
-use ou_config::EnvSource;
-use ou_frontend_host::spa::ProductBranding;
-=======
 use ou_app::workers::{self, ServerProductsGate};
 use ou_cache::CacheBackend;
 use ou_config::EnvSource;
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
->>>>>>> 733ef0fea0e (feat(rust): the Rust server holds back the products switched off on this server, as Node's ServerProducts does)
+use ou_frontend_host::spa::ProductBranding;
 use ou_jobs::EnqueueJob;
 use ou_runtime::StartupGate;
 use ou_workers::owner_dispatch::OwnerProductGate;
