@@ -1,7 +1,8 @@
 //! Synthetic monitor client (`BrowserRunnerClient`) dispatching browser script jobs
 //! over HTTP (`http://...`) or Unix domain socket (`unix:///path/to.sock`) to the
 //! isolated `oneuptime-browser-runner` Playwright sidecar with strict timeouts,
-//! concurrency limits, TOTP redaction, screenshot byte caps, and complete fault isolation.
+//! concurrency limits, TOTP redaction, the check's screenshot budget, and complete fault
+//! isolation.
 
 use crate::monitors::totp::{TotpCodeIssuer, TotpSecretSpec};
 use crate::wire::{BrowserType, CapturedMetric, ScreenSizeType, SyntheticMonitorResponse};
@@ -20,8 +21,63 @@ use std::time::{Duration, Instant};
 use tokio::net::UnixStream;
 use tokio::sync::Semaphore;
 
-/// Maximum combined base64 screenshot bytes accepted per synthetic run (`10 MiB`).
-pub const MAX_SYNTHETIC_SCREENSHOT_BYTES: usize = 10 * 1024 * 1024;
+/// The screenshot bytes one check keeps unless told otherwise
+/// (`PROBE_SYNTHETIC_MONITOR_MAX_SCREENSHOT_BYTES_PER_CHECK`, 8 MiB).
+pub const DEFAULT_SYNTHETIC_SCREENSHOT_BYTES_PER_CHECK: u64 = 8 * 1024 * 1024;
+
+/// The most that setting may be (`MAX_SYNTHETIC_MONITOR_SCREENSHOT_BYTES_PER_CHECK`, 24 MiB).
+pub const MAX_SYNTHETIC_SCREENSHOT_BYTES_PER_CHECK: u64 = 24 * 1024 * 1024;
+
+/// How much longer than its script a check may take in the runner, as the TS probe allowed it:
+/// two minutes waiting for a worker (`queueTimeoutInMs`), two more for the worker and its
+/// browser to start (`SYNTHETIC_MONITOR_WORKER_STARTUP_ALLOWANCE_IN_MS`), and five seconds
+/// for the request itself.
+const RUNNER_TIME_ALLOWANCE: Duration =
+    Duration::from_millis(2 * crate::config::SYNTHETIC_WORKER_STARTUP_ALLOWANCE_MS + 5_000);
+
+/// The bytes of screenshots base64 holds (`getScreenshotBytes` in the TS probe's
+/// `SyntheticMonitorWorkerTypes.ts`).
+fn screenshot_bytes(encoded: &str) -> u64 {
+    let length = u64::try_from(encoded.len()).unwrap_or(u64::MAX);
+    let padding = if encoded.ends_with("==") {
+        2
+    } else {
+        u64::from(encoded.ends_with('='))
+    };
+    (length / 4 * 3).saturating_sub(padding)
+}
+
+/// The screenshot bytes one check keeps, over all its runs, as the TS probe's
+/// `CheckScreenshotBudget` kept them: each run is given an equal share of what the runs
+/// before it left, and what it does not keep is left to the runs after it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CheckScreenshotBudget {
+    bytes_left: u64,
+    runs_left: u64,
+}
+
+impl CheckScreenshotBudget {
+    const fn new(bytes: u64, runs: u64) -> Self {
+        Self {
+            bytes_left: bytes,
+            runs_left: runs,
+        }
+    }
+
+    /// What the next run may keep.
+    const fn allowance(&self) -> u64 {
+        match self.bytes_left.checked_div(self.runs_left) {
+            Some(share) => share,
+            None => 0,
+        }
+    }
+
+    /// A run is done, and kept `bytes`.
+    const fn take(&mut self, bytes: u64) {
+        self.bytes_left = self.bytes_left.saturating_sub(bytes);
+        self.runs_left = self.runs_left.saturating_sub(1);
+    }
+}
 
 /// Transport endpoint for reaching the `oneuptime-browser-runner` sidecar.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,6 +125,9 @@ pub struct BrowserRunnerJobRequest {
     pub timeout_ms: u64,
     /// Whether the sidecar's SSRF guard may allow RFC 1918 private IPs.
     pub allow_private_networks: bool,
+    /// The screenshot bytes this run may keep: its share of the check's budget.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_screenshot_bytes: Option<u64>,
 }
 
 /// JSON response payload returned by `oneuptime-browser-runner` `POST /run`.
@@ -95,6 +154,55 @@ pub struct BrowserRunnerJobResponse {
     pub execution_time_in_ms: f64,
 }
 
+/// What each check sent to the browser runner carries to show it comes from this probe: the
+/// runner refuses any other (`Authorization: Bearer <key>`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum BrowserRunnerKey {
+    /// No key is set: the runner refuses the checks.
+    #[default]
+    Unset,
+    /// The key itself (`PROBE_BROWSER_RUNNER_KEY`).
+    Value(String),
+    /// The file the key is in (`PROBE_BROWSER_RUNNER_KEY_FILE`), read for each check: a runner
+    /// beside the probe writes a new key there each time it starts.
+    File(PathBuf),
+}
+
+impl BrowserRunnerKey {
+    /// `PROBE_BROWSER_RUNNER_KEY`, else `PROBE_BROWSER_RUNNER_KEY_FILE`.
+    pub fn from_settings(key: Option<&str>, file: Option<&str>) -> Self {
+        match (key, file) {
+            (Some(key), _) => Self::Value(key.to_string()),
+            (None, Some(file)) => Self::File(PathBuf::from(file)),
+            (None, None) => Self::Unset,
+        }
+    }
+
+    /// The key a check carries now, if one is set.
+    fn current(&self) -> Result<Option<String>, String> {
+        match self {
+            Self::Unset => Ok(None),
+            Self::Value(key) => Ok(Some(key.clone())),
+            Self::File(file) => {
+                let key = std::fs::read_to_string(file).map_err(|error| {
+                    format!(
+                        "Could not read the browser runner's key from {} ({error})",
+                        file.display()
+                    )
+                })?;
+                let key = key.trim();
+                if key.is_empty() {
+                    return Err(format!(
+                        "The browser runner's key file {} is empty",
+                        file.display()
+                    ));
+                }
+                Ok(Some(key.to_string()))
+            }
+        }
+    }
+}
+
 /// Fault-isolated client for dispatching `SyntheticMonitor` checks to `oneuptime-browser-runner`.
 #[derive(Debug, Clone)]
 pub struct BrowserRunnerClient {
@@ -102,6 +210,8 @@ pub struct BrowserRunnerClient {
     http: Client,
     concurrency_sem: Arc<Semaphore>,
     allow_private_networks: bool,
+    key: BrowserRunnerKey,
+    screenshot_bytes_per_check: u64,
 }
 
 impl BrowserRunnerClient {
@@ -112,8 +222,10 @@ impl BrowserRunnerClient {
         max_concurrency: usize,
         allow_private_networks: bool,
     ) -> Self {
+        // The runner is beside the probe: never reached through a proxy the environment names.
         let http = Client::builder()
             .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
             .build()
             .unwrap_or_default();
         Self {
@@ -121,7 +233,22 @@ impl BrowserRunnerClient {
             http,
             concurrency_sem: Arc::new(Semaphore::new(max_concurrency.max(1))),
             allow_private_networks,
+            key: BrowserRunnerKey::Unset,
+            screenshot_bytes_per_check: DEFAULT_SYNTHETIC_SCREENSHOT_BYTES_PER_CHECK,
         }
+    }
+
+    /// This client, each check keeping at most `bytes` of screenshots over all its runs
+    /// (`PROBE_SYNTHETIC_MONITOR_MAX_SCREENSHOT_BYTES_PER_CHECK`).
+    pub const fn with_screenshot_bytes_per_check(mut self, bytes: u64) -> Self {
+        self.screenshot_bytes_per_check = bytes;
+        self
+    }
+
+    /// This client, its checks carrying `key`.
+    pub fn with_key(mut self, key: BrowserRunnerKey) -> Self {
+        self.key = key;
+        self
     }
 
     /// Returns `true` if a sidecar endpoint is configured.
@@ -151,12 +278,31 @@ impl BrowserRunnerClient {
             screen_sizes
         };
 
-        let mut results = Vec::with_capacity(effective_browsers.len() * effective_screens.len());
+        let runs = effective_browsers.len() * effective_screens.len();
+        let mut budget = CheckScreenshotBudget::new(
+            self.screenshot_bytes_per_check,
+            u64::try_from(runs).unwrap_or(u64::MAX),
+        );
+        let mut results = Vec::with_capacity(runs);
         for &browser in effective_browsers {
             for &screen in effective_screens {
                 let res = self
-                    .run_single(script, browser, screen, timeout, totp_secrets)
+                    .run_single(
+                        script,
+                        browser,
+                        screen,
+                        timeout,
+                        totp_secrets,
+                        budget.allowance(),
+                    )
                     .await;
+                budget.take(
+                    res.screenshots
+                        .iter()
+                        .flat_map(BTreeMap::values)
+                        .map(|encoded| screenshot_bytes(encoded))
+                        .sum(),
+                );
                 results.push(res);
             }
         }
@@ -170,6 +316,7 @@ impl BrowserRunnerClient {
         screen_size_type: ScreenSizeType,
         timeout: Duration,
         totp_secrets: &BTreeMap<String, TotpSecretSpec>,
+        max_screenshot_bytes: u64,
     ) -> SyntheticMonitorResponse {
         let start = Instant::now();
         let Some(ref endpoint) = self.endpoint else {
@@ -214,30 +361,41 @@ impl BrowserRunnerClient {
             viewport_height,
             timeout_ms: u64::try_from(timeout.as_millis()).unwrap_or(60_000),
             allow_private_networks: self.allow_private_networks,
+            max_screenshot_bytes: Some(max_screenshot_bytes),
         };
 
-        let transport_timeout = timeout + Duration::from_secs(5);
-        let dispatch_res = match endpoint {
-            BrowserRunnerEndpoint::Http(base_url) => {
-                self.dispatch_http(base_url, &req_body, transport_timeout)
+        let transport_timeout = timeout + RUNNER_TIME_ALLOWANCE;
+        let dispatch_res = match self.key.current() {
+            Err(error) => Err(error),
+            Ok(key) => match endpoint {
+                BrowserRunnerEndpoint::Http(base_url) => {
+                    self.dispatch_http(base_url, &req_body, key.as_deref(), transport_timeout)
+                        .await
+                }
+                BrowserRunnerEndpoint::UnixSocket(sock_path) => {
+                    self.dispatch_unix_socket(
+                        sock_path,
+                        &req_body,
+                        key.as_deref(),
+                        transport_timeout,
+                    )
                     .await
-            }
-            BrowserRunnerEndpoint::UnixSocket(sock_path) => {
-                self.dispatch_unix_socket(sock_path, &req_body, transport_timeout)
-                    .await
-            }
+                }
+            },
         };
 
         let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
         match dispatch_res {
             Ok(runner_resp) => {
-                let screenshots = runner_resp.screenshots.map(|mut map| {
+                // The runner keeps a run to its share; one that kept more keeps no more here.
+                let screenshots = runner_resp.screenshots.map(|map| {
                     let mut kept = BTreeMap::new();
-                    let mut total = 0usize;
-                    for (k, v) in std::mem::take(&mut map) {
-                        if total.saturating_add(v.len()) <= MAX_SYNTHETIC_SCREENSHOT_BYTES {
-                            total = total.saturating_add(v.len());
-                            kept.insert(k, v);
+                    let mut total = 0u64;
+                    for (name, encoded) in map {
+                        let bytes = screenshot_bytes(&encoded);
+                        if total.saturating_add(bytes) <= max_screenshot_bytes {
+                            total = total.saturating_add(bytes);
+                            kept.insert(name, encoded);
                         }
                     }
                     kept
@@ -276,14 +434,15 @@ impl BrowserRunnerClient {
         &self,
         base_url: &str,
         job: &BrowserRunnerJobRequest,
+        key: Option<&str>,
         timeout: Duration,
     ) -> Result<BrowserRunnerJobResponse, String> {
         let url = format!("{base_url}/run");
-        let resp = self
-            .http
-            .post(&url)
-            .timeout(timeout)
-            .json(job)
+        let mut request = self.http.post(&url).timeout(timeout).json(job);
+        if let Some(key) = key {
+            request = request.bearer_auth(key);
+        }
+        let resp = request
             .send()
             .await
             .map_err(|e| format!("browser runner HTTP request failed: {e}"))?;
@@ -306,6 +465,7 @@ impl BrowserRunnerClient {
         &self,
         socket_path: &PathBuf,
         job: &BrowserRunnerJobRequest,
+        key: Option<&str>,
         timeout: Duration,
     ) -> Result<BrowserRunnerJobResponse, String> {
         // A plain struct of strings, numbers and enums always serializes.
@@ -319,6 +479,11 @@ impl BrowserRunnerClient {
             header::CONTENT_TYPE,
             HeaderValue::from_static("application/json"),
         );
+        if let Some(value) =
+            key.and_then(|key| HeaderValue::from_str(&format!("Bearer {key}")).ok())
+        {
+            req.headers_mut().insert(header::AUTHORIZATION, value);
+        }
 
         let fut = async move {
             let stream = UnixStream::connect(socket_path)
@@ -408,11 +573,147 @@ mod tests {
             script: "return 1;".to_string(),
             browser_type: BrowserType::Chromium,
             screen_size_type: ScreenSizeType::Desktop,
-            viewport_width: 1440,
-            viewport_height: 900,
+            viewport_width: 1920,
+            viewport_height: 1080,
             timeout_ms: 1_000,
             allow_private_networks: false,
+            max_screenshot_bytes: None,
         }
+    }
+
+    /// The key a check carried to a runner that wants `Bearer secret-key`, or why it carried
+    /// none it took.
+    async fn carried_key(key: BrowserRunnerKey) -> Result<String, crate::test_support::BoxError> {
+        let app = Router::new().route(
+            "/run",
+            post(|headers: axum::http::HeaderMap| async move {
+                let auth = headers
+                    .get("authorization")
+                    .and_then(|value| value.to_str().ok())
+                    .unwrap_or_default()
+                    .to_string();
+                if auth == "Bearer secret-key" {
+                    (StatusCode::OK, json!({ "result": auth }).to_string())
+                } else {
+                    (StatusCode::UNAUTHORIZED, "no key".to_string())
+                }
+            }),
+        );
+        let addr = serve(app).await?;
+        let client = BrowserRunnerClient::new(
+            Some(BrowserRunnerEndpoint::Http(format!("http://{addr}"))),
+            1,
+            false,
+        )
+        .with_key(key);
+        let res = run_once(&client, "return 1;").await;
+        Ok(match res.result {
+            Some(Value::String(auth)) => auth,
+            _ => res.script_error.unwrap_or_default(),
+        })
+    }
+
+    #[tokio::test]
+    async fn the_runner_is_not_reached_through_a_proxy_the_environment_names(
+    ) -> Result<(), crate::test_support::BoxError> {
+        use crate::proxy_tunnel::tests::{FakeProxy, ProxyAnswer};
+        let app = Router::new().route("/run", post(|| async { Json(json!({ "result": "ran" })) }));
+        let addr = serve(app).await?;
+        let proxy = FakeProxy::start(
+            addr,
+            ProxyAnswer::Answers("HTTP/1.1 502 Bad Gateway\r\ncontent-length: 0\r\n\r\n"),
+            None,
+        )
+        .await?;
+        // A proxy in the probe's environment, as a host or a cluster may set for every container:
+        // the client is made while it is set, as the probe makes its own at start.
+        std::env::set_var("http_proxy", proxy.url.as_str());
+        let client = BrowserRunnerClient::new(
+            Some(BrowserRunnerEndpoint::Http(format!("http://{addr}"))),
+            1,
+            false,
+        );
+        std::env::remove_var("http_proxy");
+
+        let res = run_once(&client, "return 1;").await;
+
+        assert_eq!(res.result, Some(json!("ran")), "{:?}", res.script_error);
+        assert!(proxy.requests().is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn each_check_carries_the_runner_key() -> Result<(), crate::test_support::BoxError> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("key");
+        std::fs::write(&file, "secret-key\n")?;
+        let empty = dir.path().join("empty");
+        std::fs::write(&empty, " \n")?;
+        let missing = dir.path().join("missing");
+
+        assert_eq!(
+            BrowserRunnerKey::from_settings(Some("k"), Some("/f")),
+            BrowserRunnerKey::Value("k".to_string())
+        );
+        assert_eq!(
+            BrowserRunnerKey::from_settings(None, Some("/f")),
+            BrowserRunnerKey::File(PathBuf::from("/f"))
+        );
+        assert_eq!(
+            BrowserRunnerKey::from_settings(None, None),
+            BrowserRunnerKey::Unset
+        );
+
+        // The key, set or read from its file for each check.
+        assert_eq!(
+            carried_key(BrowserRunnerKey::Value("secret-key".to_string())).await?,
+            "Bearer secret-key"
+        );
+        assert_eq!(
+            carried_key(BrowserRunnerKey::File(file)).await?,
+            "Bearer secret-key"
+        );
+        // No key: the runner refuses the check.
+        assert!(carried_key(BrowserRunnerKey::Unset)
+            .await?
+            .contains("HTTP 401 Unauthorized: no key"));
+        // A key file that cannot be read, or holds nothing: the check is not sent.
+        assert_eq!(
+            carried_key(BrowserRunnerKey::File(missing.clone())).await?,
+            format!(
+                "Could not read the browser runner's key from {} (No such file or directory (os error 2))",
+                missing.display()
+            )
+        );
+        assert_eq!(
+            carried_key(BrowserRunnerKey::File(empty.clone())).await?,
+            format!("The browser runner's key file {} is empty", empty.display())
+        );
+
+        // Over a Unix socket too.
+        let sock_path = dir.path().join("runner.sock");
+        let listener = UnixListener::bind(&sock_path)?;
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await?;
+            let mut request = vec![0u8; 8192];
+            let read = stream.read(&mut request).await?;
+            stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\
+                      Connection: close\r\n\r\n{}",
+                )
+                .await?;
+            Ok::<_, std::io::Error>(String::from_utf8_lossy(&request[..read]).to_lowercase())
+        });
+        let unix_client =
+            BrowserRunnerClient::new(Some(BrowserRunnerEndpoint::UnixSocket(sock_path)), 1, false)
+                .with_key(BrowserRunnerKey::Value("secret-key".to_string()));
+        let res = run_once(&unix_client, "return 1;").await;
+        assert_eq!(res.script_error, None);
+        assert!(joined(server)
+            .await??
+            .contains("authorization: bearer secret-key"));
+        Ok(())
     }
 
     async fn run_once(client: &BrowserRunnerClient, script: &str) -> SyntheticMonitorResponse {
@@ -424,7 +725,7 @@ mod tests {
 
     #[tokio::test]
     async fn synthetic_client_dispatches_over_http_unix_and_isolates_faults(
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    ) -> Result<(), crate::test_support::BoxError> {
         // Endpoint parsing
         assert!(matches!(
             BrowserRunnerEndpoint::parse("http://127.0.0.1:4100")?,
@@ -490,13 +791,14 @@ mod tests {
             .await;
         assert_eq!(ok.len(), 2);
         assert!(ok[0].script_error.is_none());
+        // The viewports the TS probe gave each screen size.
         assert_eq!(
             ok[0].result,
-            Some(json!({ "title": "OneUptime", "width": 1440 }))
+            Some(json!({ "title": "OneUptime", "width": 1920 }))
         );
         assert_eq!(
             ok[1].result,
-            Some(json!({ "title": "OneUptime", "width": 375 }))
+            Some(json!({ "title": "OneUptime", "width": 360 }))
         );
 
         // Sidecar 500/OOM fault isolation
@@ -695,19 +997,57 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn screenshot_bytes_are_counted_as_base64_holds_them() {
+        assert_eq!(screenshot_bytes(""), 0);
+        assert_eq!(screenshot_bytes("QUJD"), 3);
+        assert_eq!(screenshot_bytes("QUI="), 2);
+        assert_eq!(screenshot_bytes("QQ=="), 1);
+        assert_eq!(screenshot_bytes("="), 0);
+    }
+
+    #[test]
+    fn each_run_gets_an_equal_share_of_what_the_check_has_left() {
+        let mut budget = CheckScreenshotBudget::new(900, 3);
+        assert_eq!(budget.allowance(), 300);
+        // What a run does not keep is left to the runs after it.
+        budget.take(100);
+        assert_eq!(budget.allowance(), 400);
+        budget.take(400);
+        assert_eq!(budget.allowance(), 400);
+        budget.take(400);
+        assert_eq!(budget.allowance(), 0);
+        budget.take(1);
+        assert_eq!(budget, CheckScreenshotBudget::new(0, 0));
+    }
+
     #[tokio::test]
-    async fn runner_script_errors_are_redacted_and_screenshots_are_capped(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let big = "A".repeat(MAX_SYNTHETIC_SCREENSHOT_BYTES / 2 + 1);
+    async fn runner_script_errors_are_redacted_and_the_check_keeps_its_screenshot_budget(
+    ) -> Result<(), crate::test_support::BoxError> {
+        // Each run keeps what it was given, as its share; the second's runner keeps too much.
+        let asked = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let seen = Arc::clone(&asked);
         let app = Router::new().route(
             "/run",
-            post(move || {
-                let body = json!({
-                    "scriptError": "assertion failed",
-                    "screenshots": { "a-first": big.clone(), "b-second": big.clone(), "c-small": "x" },
-                    "executionTimeInMS": 5.0
-                });
-                async move { body.to_string() }
+            post(move |Json(job): Json<Value>| {
+                let seen = Arc::clone(&seen);
+                async move {
+                    let share = job["maxScreenshotBytes"].as_u64().unwrap_or_default();
+                    seen.lock().push(share);
+                    let first = if job["screenSizeType"] == "Desktop" {
+                        // 300 bytes, within its share.
+                        "A".repeat(400)
+                    } else {
+                        // More than its share: kept within it.
+                        "A".repeat(4_000)
+                    };
+                    json!({
+                        "scriptError": "assertion failed",
+                        "screenshots": { "a-first": first, "b-second": "QUJD" },
+                        "executionTimeInMS": 5.0
+                    })
+                    .to_string()
+                }
             }),
         );
         let addr = serve(app).await?;
@@ -715,18 +1055,37 @@ mod tests {
             Some(BrowserRunnerEndpoint::Http(format!("http://{addr}"))),
             1,
             false,
-        );
-        let res = run_once(&client, "return 1;").await;
-        assert_eq!(res.script_error.as_deref(), Some("assertion failed"));
-        let kept: Vec<String> = res.screenshots.unwrap_or_default().into_keys().collect();
-        // The second large screenshot would exceed the cap; the small one still fits.
-        assert_eq!(kept, vec!["a-first".to_string(), "c-small".to_string()]);
+        )
+        .with_screenshot_bytes_per_check(1_000);
+        let res = client
+            .run_synthetic_monitor(
+                "return 1;",
+                &[BrowserType::Chromium],
+                &[ScreenSizeType::Desktop, ScreenSizeType::Mobile],
+                Duration::from_secs(2),
+                &BTreeMap::new(),
+            )
+            .await;
+        assert_eq!(res[0].script_error.as_deref(), Some("assertion failed"));
+        let kept = |i: usize| -> Vec<String> {
+            res[i]
+                .screenshots
+                .clone()
+                .unwrap_or_default()
+                .into_keys()
+                .collect()
+        };
+        assert_eq!(kept(0), vec!["a-first".to_string(), "b-second".to_string()]);
+        // 3,000 bytes are past the 697 the first run left it; the small one still fits.
+        assert_eq!(kept(1), vec!["b-second".to_string()]);
+        // Half of 1,000 for the first run, and what it left for the second.
+        assert_eq!(asked.lock().clone(), vec![500, 697]);
         Ok(())
     }
 
     #[tokio::test]
     async fn a_truncated_http_response_from_the_runner_is_an_error(
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    ) -> Result<(), crate::test_support::BoxError> {
         let (addr, server) =
             serve_raw_http(b"HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\n{\"result\"").await?;
         let client = BrowserRunnerClient::new(
@@ -746,7 +1105,7 @@ mod tests {
 
     #[tokio::test]
     async fn unix_runner_that_hangs_up_or_truncates_is_an_error(
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    ) -> Result<(), crate::test_support::BoxError> {
         let dir = tempfile::tempdir()?;
         let hang_up = dir.path().join("hang-up.sock");
         serve_raw_unix(&hang_up, b"")?;
@@ -780,14 +1139,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unix_runner_that_never_answers_times_out() -> Result<(), Box<dyn std::error::Error>> {
+    async fn unix_runner_that_never_answers_times_out() -> Result<(), crate::test_support::BoxError>
+    {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("silent.sock");
         // Bound but never accepted: the connection queues in the backlog unanswered.
         let _silent = UnixListener::bind(&path)?;
         let client = BrowserRunnerClient::new(None, 1, false);
         let err = client
-            .dispatch_unix_socket(&path, &job(), Duration::from_millis(50))
+            .dispatch_unix_socket(&path, &job(), None, Duration::from_millis(50))
             .await
             .err();
         assert_eq!(

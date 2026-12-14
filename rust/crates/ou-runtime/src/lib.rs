@@ -454,10 +454,13 @@ pub fn init_tracing(json_logs: bool) {
     init_tracing_on(json_logs, LogStream::Stdout);
 }
 
-/// `init_tracing`, writing to `stream`.
+/// `init_tracing`, writing to `stream`, at the level [`log_filter`] gives for
+/// this process's `RUST_LOG` and `LOG_LEVEL`. A `LOG_LEVEL` it cannot use is
+/// logged as a warning once the logs are set up, as Node logs it at boot.
 pub fn init_tracing_on(json_logs: bool, stream: LogStream) {
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    let rust_log = std::env::var("RUST_LOG").ok();
+    let log_level = std::env::var("LOG_LEVEL").ok();
+    let (filter, warning) = log_filter(rust_log.as_deref(), log_level.as_deref());
     let writer = match stream {
         LogStream::Stdout => BoxMakeWriter::new(std::io::stdout),
         LogStream::Stderr => BoxMakeWriter::new(std::io::stderr),
@@ -470,6 +473,49 @@ pub fn init_tracing_on(json_logs: bool, stream: LogStream) {
     } else {
         logs.try_init()
     };
+    if let Some(warning) = warning {
+        tracing::warn!("{warning}");
+    }
+}
+
+/// The levels `LOG_LEVEL` takes, as Node's `CONFIG_LOG_LEVELS` lists them.
+const LOG_LEVELS: &str = "DEBUG, INFO, WARN, ERROR, OFF";
+
+/// What the logs let through: `rust_log` (`RUST_LOG`) when it is set and
+/// valid, for whoever debugs the Rust code; else `log_level` (`LOG_LEVEL`),
+/// read as Node's `readLogLevel` (Common/Server/EnvironmentConfig.ts) reads
+/// it: unset or blank, INFO; else DEBUG, INFO, WARN (or WARNING), ERROR or
+/// OFF, in any case and with any space around it. Anything else is INFO, with
+/// Node's warning, which comes back beside the filter.
+pub fn log_filter(
+    rust_log: Option<&str>,
+    log_level: Option<&str>,
+) -> (tracing_subscriber::EnvFilter, Option<String>) {
+    if let Some(filter) = rust_log
+        .filter(|directives| !directives.trim().is_empty())
+        .and_then(|directives| tracing_subscriber::EnvFilter::try_new(directives).ok())
+    {
+        return (filter, None);
+    }
+    let Some(raw) = log_level.filter(|raw| !raw.trim().is_empty()) else {
+        return (tracing_subscriber::EnvFilter::new("info"), None);
+    };
+    let directive = match raw.trim().to_uppercase().as_str() {
+        "DEBUG" => "debug",
+        "INFO" => "info",
+        "WARN" | "WARNING" => "warn",
+        "ERROR" => "error",
+        "OFF" => "off",
+        _ => {
+            return (
+                tracing_subscriber::EnvFilter::new("info"),
+                Some(format!(
+                    "Invalid environment variable LOG_LEVEL=\"{raw}\" (expected one of {LOG_LEVELS}, in any case). Logging at INFO instead."
+                )),
+            );
+        }
+    };
+    (tracing_subscriber::EnvFilter::new(directive), None)
 }
 
 #[cfg(test)]
@@ -674,6 +720,56 @@ mod tests {
         init_tracing(true);
         init_tracing_on(false, LogStream::Stderr);
         assert!(tracing::dispatcher::has_been_set());
+    }
+
+    /// The filter's level, as `EnvFilter` reports the most detailed one it lets through.
+    fn level_of(rust_log: Option<&str>, log_level: Option<&str>) -> (String, Option<String>) {
+        let (filter, warning) = log_filter(rust_log, log_level);
+        let level = filter
+            .max_level_hint()
+            .map_or_else(|| "none".to_string(), |level| level.to_string());
+        (level, warning)
+    }
+
+    #[test]
+    fn logs_are_at_log_level_as_node_reads_it() {
+        let invalid = |raw: &str| {
+            Some(format!(
+                "Invalid environment variable LOG_LEVEL=\"{raw}\" (expected one of DEBUG, INFO, WARN, ERROR, OFF, in any case). Logging at INFO instead."
+            ))
+        };
+        // Unset or blank: INFO, as Node.
+        assert_eq!(level_of(None, None), ("info".to_string(), None));
+        assert_eq!(level_of(None, Some("  ")), ("info".to_string(), None));
+        // Each level, in any case and with space around it.
+        assert_eq!(level_of(None, Some("debug")), ("debug".to_string(), None));
+        assert_eq!(level_of(None, Some(" Info ")), ("info".to_string(), None));
+        assert_eq!(level_of(None, Some("WARN")), ("warn".to_string(), None));
+        assert_eq!(level_of(None, Some("warning")), ("warn".to_string(), None));
+        assert_eq!(level_of(None, Some("Error")), ("error".to_string(), None));
+        assert_eq!(level_of(None, Some("off")), ("off".to_string(), None));
+        // Anything else: INFO, and Node's warning with the value as written.
+        assert_eq!(
+            level_of(None, Some("trace")),
+            ("info".to_string(), invalid("trace"))
+        );
+        assert_eq!(
+            level_of(None, Some(" 2 ")),
+            ("info".to_string(), invalid(" 2 "))
+        );
+        // RUST_LOG, when set and valid, wins over LOG_LEVEL.
+        assert_eq!(
+            level_of(Some("trace"), Some("error")),
+            ("trace".to_string(), None)
+        );
+        assert_eq!(
+            level_of(Some(" "), Some("error")),
+            ("error".to_string(), None)
+        );
+        assert_eq!(
+            level_of(Some("=["), Some("warn")),
+            ("warn".to_string(), None)
+        );
     }
 
     #[test]

@@ -11,7 +11,10 @@ pub mod config;
 pub mod daemon;
 pub mod ingress;
 pub mod monitors;
+pub mod outbound_proxy;
+pub mod proxy_tunnel;
 pub mod receivers;
 #[cfg(test)]
 pub(crate) mod test_support;
+pub mod trusted_ca;
 pub mod wire;

@@ -77,6 +77,8 @@ const SHARED_CLIENT_CALLS_TO_OTHER_SERVICES: Record<string, string> = {
  * KEY_CARRYING_OTHER_CLIENTS.
  */
 const OTHER_CLIENTS: Record<string, string> = {
+  "packages/Probe/BrowserRunner/BrowserRunnerServer.ts":
+    "the browser runner's own server, which takes synthetic checks from the probe beside it; it sends no request itself",
   "packages/Probe/Utils/ControlPlaneAgents.ts":
     "the keep-alive agents the shared client sends the probe's requests to OneUptime through; it sends no request itself",
   "packages/Probe/Utils/Host/HostTlsHelper.ts":

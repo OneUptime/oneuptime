@@ -13,6 +13,7 @@ use crate::monitors::totp::{TotpCodeIssuer, TotpSecretSpec};
 use crate::monitors::website_api::{
     execute_http_monitor, ApiRequestBody, HttpMonitorRequestConfig,
 };
+use crate::trusted_ca::TrustedCas;
 use crate::wire::{CapturedMetric, CustomCodeMonitorResponse};
 use http::Method;
 use ou_http_kit::SsrfPolicy;
@@ -45,6 +46,8 @@ pub struct CustomCodeOptions {
     pub max_memory_bytes: usize,
     /// SSRF policy applied to outbound HTTP calls from `axios` / `fetch`.
     pub ssrf_policy: SsrfPolicy,
+    /// The certificate authorities of your own those calls trust beside the public ones.
+    pub trusted_cas: TrustedCas,
     /// Optional TOTP secrets available via `{{monitorSecrets.NAME}}` and `oneuptime.getTotpCode`.
     pub totp_secrets: BTreeMap<String, TotpSecretSpec>,
 }
@@ -57,6 +60,7 @@ impl Default for CustomCodeOptions {
             max_steps: DEFAULT_SANDBOX_MAX_STEPS,
             max_memory_bytes: DEFAULT_SANDBOX_MAX_MEMORY_BYTES,
             ssrf_policy: SsrfPolicy::default(),
+            trusted_cas: TrustedCas::default(),
             totp_secrets: BTreeMap::new(),
         }
     }
@@ -861,6 +865,7 @@ struct EvalContext {
     max_memory_bytes: usize,
     deadline: Instant,
     ssrf_policy: SsrfPolicy,
+    trusted_cas: TrustedCas,
     totp: TotpCodeIssuer,
 }
 
@@ -1281,6 +1286,7 @@ impl EvalContext {
             self.ssrf_policy.clone(),
         );
         cfg.timeout = remaining;
+        cfg.trusted_cas = self.trusted_cas.clone();
         cfg.max_response_bytes = self.max_memory_bytes.min(1024 * 1024);
 
         let res = execute_http_monitor(&cfg).await;
@@ -1523,6 +1529,7 @@ pub async fn execute_custom_code(options: &CustomCodeOptions) -> CustomCodeMonit
         max_memory_bytes: options.max_memory_bytes.max(1024),
         deadline: Instant::now() + options.timeout,
         ssrf_policy: options.ssrf_policy.clone(),
+        trusted_cas: options.trusted_cas.clone(),
         totp,
     };
 
@@ -1776,6 +1783,7 @@ mod tests {
                 allowlist: AllowlistEntry::parse("127.0.0.1/32").into_iter().collect(),
                 ..SsrfPolicy::default()
             },
+            trusted_cas: TrustedCas::default(),
             totp_secrets: secrets,
         };
         let res = execute_custom_code(&opts).await;
@@ -2125,6 +2133,7 @@ mod tests {
             max_memory_bytes: DEFAULT_SANDBOX_MAX_MEMORY_BYTES,
             deadline: Instant::now(),
             ssrf_policy: SsrfPolicy::default(),
+            trusted_cas: TrustedCas::default(),
             totp: TotpCodeIssuer::default(),
         };
         let res = ctx

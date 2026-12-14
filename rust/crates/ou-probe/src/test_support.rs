@@ -1,6 +1,7 @@
 //! Shared helpers for `ou-probe` unit tests.
 
 use parking_lot::Mutex;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use std::sync::Arc;
 
 /// Waits up to 10 s for a spawned test task (a fake server, say) to finish: a check that
@@ -581,6 +582,206 @@ pub(crate) fn capture_logs() -> (CapturedLogs, CaptureGuard) {
         logs: logs.clone(),
     });
     (logs, CaptureGuard { id })
+}
+
+/// What a test helper fails with.
+pub(crate) type BoxError = Box<dyn std::error::Error + Send + Sync>;
+type TestResult<T = ()> = Result<T, BoxError>;
+
+/// Runs the `openssl` CLI with `args`.
+fn openssl(args: &[&str]) -> TestResult {
+    let out = std::process::Command::new("openssl").args(args).output()?;
+    let failure = format!(
+        "openssl {} failed: {}",
+        args.join(" "),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    out.status.success().then_some(()).ok_or(failure)?;
+    Ok(())
+}
+
+/// An ephemeral P-256 certificate authority made with the `openssl` CLI.
+pub(crate) struct TestCa {
+    dir: tempfile::TempDir,
+    /// The authority's own certificate.
+    pub(crate) cert: CertificateDer<'static>,
+}
+
+impl TestCa {
+    pub(crate) fn new() -> TestResult<Self> {
+        let dir = tempfile::tempdir()?;
+        let file = |name: &str| dir.path().join(name).display().to_string();
+        openssl(&[
+            "req",
+            "-x509",
+            "-newkey",
+            "ec",
+            "-pkeyopt",
+            "ec_paramgen_curve:prime256v1",
+            "-keyout",
+            &file("ca.key"),
+            "-out",
+            &file("ca.pem"),
+            "-days",
+            "30",
+            "-nodes",
+            "-subj",
+            "/CN=OneUptime Test CA/O=OneUptime Test",
+            "-addext",
+            "basicConstraints=critical,CA:TRUE",
+            "-addext",
+            "keyUsage=critical,keyCertSign,cRLSign",
+        ])?;
+        openssl(&[
+            "x509",
+            "-in",
+            &file("ca.pem"),
+            "-outform",
+            "DER",
+            "-out",
+            &file("ca.der"),
+        ])?;
+        let cert = CertificateDer::from(std::fs::read(file("ca.der"))?);
+        Ok(Self { dir, cert })
+    }
+
+    /// The authority's certificate as a PEM block, as OpenSSL writes it.
+    pub(crate) fn pem(&self) -> String {
+        pem_of(&self.cert)
+    }
+
+    /// Issues a P-256 leaf for `subject` carrying the openssl extfile `extensions`.
+    pub(crate) fn issue(
+        &self,
+        name: &str,
+        subject: &str,
+        extensions: &str,
+    ) -> TestResult<(Vec<u8>, PrivateKeyDer<'static>)> {
+        let file = |suffix: &str| {
+            self.dir
+                .path()
+                .join(format!("{name}.{suffix}"))
+                .display()
+                .to_string()
+        };
+        std::fs::write(file("ext"), extensions)?;
+        openssl(&[
+            "req",
+            "-new",
+            "-newkey",
+            "ec",
+            "-pkeyopt",
+            "ec_paramgen_curve:prime256v1",
+            "-keyout",
+            &file("key"),
+            "-out",
+            &file("csr"),
+            "-nodes",
+            "-subj",
+            subject,
+        ])?;
+        openssl(&[
+            "x509",
+            "-req",
+            "-in",
+            &file("csr"),
+            "-CA",
+            &self.dir.path().join("ca.pem").display().to_string(),
+            "-CAkey",
+            &self.dir.path().join("ca.key").display().to_string(),
+            "-CAcreateserial",
+            "-outform",
+            "DER",
+            "-out",
+            &file("der"),
+            "-days",
+            "30",
+            "-extfile",
+            &file("ext"),
+        ])?;
+        let key_base64: String = std::fs::read_to_string(file("key"))?
+            .lines()
+            .filter(|line| !line.starts_with("-----"))
+            .collect();
+        let key = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, key_base64)?;
+        Ok((
+            std::fs::read(file("der"))?,
+            PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key)),
+        ))
+    }
+}
+
+pub(crate) const SERVER_EXTENSIONS: &str = "basicConstraints=CA:FALSE\nkeyUsage=digitalSignature\n\
+    extendedKeyUsage=serverAuth\nsubjectAltName=DNS:localhost,IP:127.0.0.1\n";
+pub(crate) const LEAF_SUBJECT: &str = "/CN=localhost/O=OneUptime Test/OU=Probe/L=SF/ST=CA/C=US";
+
+/// Issues the standard `localhost` / `127.0.0.1` server certificate of `ca`.
+pub(crate) fn localhost_leaf(ca: &TestCa) -> TestResult<(Vec<u8>, PrivateKeyDer<'static>)> {
+    ca.issue("leaf", LEAF_SUBJECT, SERVER_EXTENSIONS)
+}
+
+/// `der` as a PEM certificate block, its base64 in lines of 64 as OpenSSL writes them.
+pub(crate) fn pem_of(der: &[u8]) -> String {
+    let base64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, der);
+    let lines: Vec<&str> = base64
+        .as_bytes()
+        .chunks(64)
+        .filter_map(|line| std::str::from_utf8(line).ok())
+        .collect();
+    format!(
+        "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
+        lines.join("\n")
+    )
+}
+
+/// Serves HTTPS on 127.0.0.1 with `ca`'s `localhost` certificate, answering every request
+/// `200` with the JSON `body`, until the task is dropped.
+pub(crate) async fn serve_https(
+    ca: &TestCa,
+    body: &'static str,
+) -> TestResult<(std::net::SocketAddr, tokio::task::JoinHandle<()>)> {
+    let (cert, key) = localhost_leaf(ca)?;
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()?
+    .with_no_client_auth()
+    .with_single_cert(vec![CertificateDer::from(cert)], key)?;
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let task = tokio::spawn(async move {
+        loop {
+            let accepted = listener.accept().await;
+            tokio::spawn(answer_https(accepted, acceptor.clone(), body));
+        }
+    });
+    Ok((addr, task))
+}
+
+/// Answers the request on `accepted`, over TLS through `acceptor`, with `body`.
+async fn answer_https(
+    accepted: std::io::Result<(tokio::net::TcpStream, std::net::SocketAddr)>,
+    acceptor: tokio_rustls::TlsAcceptor,
+    body: &'static str,
+) -> std::io::Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (stream, _) = accepted?;
+    // A client that does not trust the certificate ends here.
+    let mut tls = acceptor.accept(stream).await?;
+    let mut request = Vec::new();
+    let mut chunk = [0_u8; 1024];
+    let mut read = 1;
+    while read > 0 && !request.windows(4).any(|end| end == b"\r\n\r\n") {
+        read = tls.read(&mut chunk).await?;
+        request.extend_from_slice(chunk.get(..read).unwrap_or_default());
+    }
+    let response = format!(
+        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    tls.write_all(response.as_bytes()).await?;
+    tls.shutdown().await
 }
 
 #[cfg(test)]

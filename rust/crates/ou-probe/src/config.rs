@@ -1,6 +1,8 @@
 //! Probe runtime configuration parsed from `ou_config::EnvSource`, matching
 //! `packages/Probe/Config.ts` defaults and shipped-secret refusal rules.
 
+use crate::outbound_proxy::ProbeProxy;
+use crate::trusted_ca::TrustedCas;
 use ou_config::{ConfigError, ConfigWarning, EnvSource};
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -20,6 +22,10 @@ pub const SYNTHETIC_WORKER_STARTUP_ALLOWANCE_MS: u64 = 120_000;
 /// The longest deadline the TS probe's timers could hold (`MAX_NODE_TIMER_DELAY_IN_MS`).
 pub const MAX_TIMER_DELAY_MS: u64 = 2_147_483_647;
 
+/// The longest a synthetic script may run (`MAX_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS`): what a
+/// timer holds, less the worker's time to start.
+pub const MAX_SYNTHETIC_SCRIPT_TIMEOUT_MS: i64 = 2_147_483_647 - 120_000;
+
 /// Returns `true` if `value` is empty or matches a secret value shipped in the
 /// OneUptime repository (`"secret"` or containing `"please-change-this-to-random-value"`).
 pub fn is_shipped_secret_value(value: Option<&str>) -> bool {
@@ -32,6 +38,23 @@ pub fn is_shipped_secret_value(value: Option<&str>) -> bool {
         || trimmed
             .to_ascii_lowercase()
             .contains(SHIPPED_SECRET_PLACEHOLDER_MARK)
+}
+
+/// The secret in the file `key` names, as `SecretFiles` reads a `NAME_FILE`: trimmed, and an
+/// error when the file cannot be read or holds nothing.
+fn read_secret_file(key: &str, file: &str) -> Result<String, ConfigError> {
+    let content = std::fs::read_to_string(file).map_err(|error| ConfigError::FileRead {
+        path: file.to_string(),
+        reason: error.to_string(),
+    })?;
+    let secret = content.trim();
+    if secret.is_empty() {
+        return Err(ConfigError::InvalidValue {
+            key: key.to_string(),
+            reason: format!("secret file '{file}' is empty"),
+        });
+    }
+    Ok(secret.to_string())
 }
 
 /// Complete validated probe configuration matching `packages/Probe/Config.ts`.
@@ -77,6 +100,10 @@ pub struct ProbeConfig {
     pub synthetic_max_queue_size: usize,
     /// Synthetic monitor script timeout in ms (`PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS`, default `60_000`).
     pub synthetic_script_timeout_ms: u64,
+    /// The most screenshot bytes one synthetic check keeps, over every browser and screen size
+    /// it runs (`PROBE_SYNTHETIC_MONITOR_MAX_SCREENSHOT_BYTES_PER_CHECK`, default 8 MiB, at most
+    /// 24 MiB): each run is given its share of what the runs before it left.
+    pub synthetic_max_screenshot_bytes_per_check: u64,
     /// Custom code script timeout in ms (`PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS`, default `60_000`).
     pub custom_code_script_timeout_ms: u64,
     /// Control-plane HTTP timeout in ms (`PROBE_API_REQUEST_TIMEOUT_IN_MS`, default `45_000`).
@@ -131,10 +158,23 @@ pub struct ProbeConfig {
     /// Optional `oneuptime-browser-runner` sidecar endpoint (`PROBE_BROWSER_RUNNER_URL`),
     /// supporting `http://...` or `unix:///path/to.sock`.
     pub browser_runner_url: Option<String>,
+    /// The key the browser runner wants with each check (`PROBE_BROWSER_RUNNER_KEY`).
+    pub browser_runner_key: Option<String>,
+    /// The file that key is in when it is not set (`PROBE_BROWSER_RUNNER_KEY_FILE`), read for
+    /// each check: a runner beside the probe writes a key of its own there when it starts.
+    pub browser_runner_key_file: Option<String>,
     /// Reported probe build version (`APP_VERSION` or crate version).
     pub probe_version: String,
     /// Whether structured JSON logs are enabled (`LOG_FORMAT=json`).
     pub json_logs: bool,
+    /// The certificate authorities of your own in the file `NODE_EXTRA_CA_CERTS` names,
+    /// trusted beside the public ones in every TLS connection the probe makes.
+    #[serde(skip)]
+    pub trusted_cas: TrustedCas,
+    /// The proxies the probe's requests go through (`HTTP_PROXY_URL`, `HTTPS_PROXY_URL`) and
+    /// the hosts they skip (`NO_PROXY`), as the Node probe read them.
+    #[serde(skip)]
+    pub proxy: ProbeProxy,
     /// Non-fatal configuration warnings collected while parsing.
     pub warnings: Vec<ConfigWarning>,
 }
@@ -154,12 +194,17 @@ impl ProbeConfig {
 
         let (oneuptime_base_url, probe_ingest_url) = normalize_ingest_urls(&raw_url)?;
 
-        let probe_key =
-            env.get_non_empty("PROBE_KEY")
+        // PROBE_KEY_FILE, as SecretFiles reads a NAME_FILE: the file wins over PROBE_KEY, and
+        // one that cannot be read or is empty stops the probe.
+        let probe_key = match env.get_non_empty("PROBE_KEY_FILE") {
+            Some(file) => read_secret_file("PROBE_KEY_FILE", &file)?,
+            None => env
+                .get_non_empty("PROBE_KEY")
                 .ok_or_else(|| ConfigError::InvalidValue {
                     key: "PROBE_KEY".to_string(),
                     reason: "PROBE_KEY is required".to_string(),
-                })?;
+                })?,
+        };
 
         let probe_id = env.get_non_empty("PROBE_ID");
         let register_probe_key = env.get_non_empty("REGISTER_PROBE_KEY");
@@ -263,14 +308,25 @@ impl ProbeConfig {
         ))
         .unwrap_or(16);
 
+        // At most what a timer holds less the worker's time to start, as the TS probe's
+        // MAX_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS has it.
         let synthetic_script_timeout_ms = u64::try_from(env.parse_int(
             "PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS",
             60_000,
             Some(1),
-            Some(300_000),
+            Some(MAX_SYNTHETIC_SCRIPT_TIMEOUT_MS),
             &mut warnings,
         ))
         .unwrap_or(60_000);
+
+        let synthetic_max_screenshot_bytes_per_check = u64::try_from(env.parse_int(
+            "PROBE_SYNTHETIC_MONITOR_MAX_SCREENSHOT_BYTES_PER_CHECK",
+            8 * 1024 * 1024,
+            Some(0),
+            Some(24 * 1024 * 1024),
+            &mut warnings,
+        ))
+        .unwrap_or(8 * 1024 * 1024);
 
         let custom_code_script_timeout_ms = u64::try_from(env.parse_int(
             "PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS",
@@ -430,6 +486,8 @@ impl ProbeConfig {
         .unwrap_or(6000);
 
         let log_format = env.parse_enum("LOG_FORMAT", &["text", "json"], "text", &mut warnings);
+        let trusted_cas = TrustedCas::from_env(env, &mut warnings);
+        let proxy = ProbeProxy::from_env(env, &mut warnings)?;
 
         Ok(Self {
             oneuptime_base_url,
@@ -456,6 +514,7 @@ impl ProbeConfig {
             synthetic_max_concurrency,
             synthetic_max_queue_size,
             synthetic_script_timeout_ms,
+            synthetic_max_screenshot_bytes_per_check,
             custom_code_script_timeout_ms,
             api_request_timeout_ms,
             monitor_check_timeout_ms,
@@ -479,10 +538,14 @@ impl ProbeConfig {
             sflow_receiver_port,
             netflow_rate_limit_per_minute,
             browser_runner_url: env.get_non_empty("PROBE_BROWSER_RUNNER_URL"),
+            browser_runner_key: env.get_non_empty("PROBE_BROWSER_RUNNER_KEY"),
+            browser_runner_key_file: env.get_non_empty("PROBE_BROWSER_RUNNER_KEY_FILE"),
             probe_version: env
                 .get_non_empty("APP_VERSION")
                 .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string()),
             json_logs: log_format == "json",
+            trusted_cas,
+            proxy,
             warnings,
         })
     }
@@ -601,6 +664,11 @@ mod tests {
         assert_eq!(cfg.network_device_poll_concurrency, 25);
         assert_eq!(cfg.synthetic_max_concurrency, 4);
         assert_eq!(cfg.synthetic_max_queue_size, 16);
+        assert_eq!(cfg.synthetic_script_timeout_ms, 60_000);
+        assert_eq!(
+            cfg.synthetic_max_screenshot_bytes_per_check,
+            8 * 1024 * 1024
+        );
         assert!(!cfg.allow_private_network_monitors);
         assert_eq!(cfg.ingress_port, None);
         assert_eq!(cfg.snmp_trap_receiver_port, 162);
@@ -612,6 +680,91 @@ mod tests {
         assert_eq!(cfg.monitor_retry_limit, 3);
         assert!(!cfg.billing_enabled);
         assert!(cfg.hold_results_when_offline);
+        Ok(())
+    }
+
+    #[test]
+    fn the_probe_key_is_read_from_probe_key_file_when_it_names_one(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("probe-key");
+        std::fs::write(&file, "  a-long-random-key-from-a-file-123  \n")?;
+        let file = file.display().to_string();
+        let empty = dir.path().join("empty");
+        std::fs::write(&empty, " \n")?;
+        let empty = empty.display().to_string();
+        let missing = dir.path().join("missing").display().to_string();
+        let with = |extra: &[(&str, &str)]| {
+            let mut pairs = vec![("ONEUPTIME_URL", "https://oneuptime.example.com/")];
+            pairs.extend_from_slice(extra);
+            ProbeConfig::from_env(&EnvSource::from_pairs(pairs), None)
+        };
+        // The file wins over PROBE_KEY, trimmed, as SecretFiles reads a NAME_FILE.
+        let cfg = with(&[("PROBE_KEY", "the-variable"), ("PROBE_KEY_FILE", &file)])?;
+        assert_eq!(cfg.probe_key, "a-long-random-key-from-a-file-123");
+        // A file that cannot be read, or holds nothing, stops the probe.
+        assert!(matches!(
+            with(&[("PROBE_KEY", "the-variable"), ("PROBE_KEY_FILE", &missing)]),
+            Err(ConfigError::FileRead { path, .. }) if path == missing
+        ));
+        assert!(matches!(
+            with(&[("PROBE_KEY_FILE", &empty)]),
+            Err(ConfigError::InvalidValue { key, reason })
+                if key == "PROBE_KEY_FILE" && reason == format!("secret file '{empty}' is empty")
+        ));
+        // Without it, PROBE_KEY.
+        let cfg = with(&[("PROBE_KEY", "the-variable")])?;
+        assert_eq!(cfg.probe_key, "the-variable");
+        assert_eq!(cfg.browser_runner_key, None);
+        assert_eq!(cfg.browser_runner_key_file, None);
+        // The browser runner's key, and the file it is in.
+        let cfg = with(&[
+            ("PROBE_KEY", "the-variable"),
+            ("PROBE_BROWSER_RUNNER_KEY", " runner-key "),
+            (
+                "PROBE_BROWSER_RUNNER_KEY_FILE",
+                "/run/oneuptime-browser-runner/key",
+            ),
+        ])?;
+        assert_eq!(cfg.browser_runner_key.as_deref(), Some("runner-key"));
+        assert_eq!(
+            cfg.browser_runner_key_file.as_deref(),
+            Some("/run/oneuptime-browser-runner/key")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_probe_reads_its_proxy_as_the_node_probe_did() -> Result<(), Box<dyn std::error::Error>> {
+        let with = |extra: &[(&'static str, &'static str)]| {
+            let mut pairs = vec![
+                ("ONEUPTIME_URL", "https://oneuptime.example.com/"),
+                ("PROBE_KEY", "a-long-random-production-probe-key-12345"),
+            ];
+            pairs.extend_from_slice(extra);
+            ProbeConfig::from_env(&EnvSource::from_pairs(pairs), None)
+        };
+        let cfg = with(&[
+            ("HTTPS_PROXY_URL", "http://proxy.internal:3128"),
+            ("NO_PROXY", "oneuptime.example.com,a*b"),
+        ])?;
+        assert!(cfg.proxy.is_configured());
+        let oneuptime = Url::parse("https://oneuptime.example.com/api/probe")?;
+        assert_eq!(
+            cfg.proxy.bypass_entry(&oneuptime),
+            Some("oneuptime.example.com")
+        );
+        assert!(cfg
+            .warnings
+            .iter()
+            .any(|warning| warning.key == "NO_PROXY" && warning.message.contains("\"a*b\"")));
+        // Without one, none.
+        assert!(!with(&[])?.proxy.is_configured());
+        // A proxy setting that is not a proxy's URL stops the probe.
+        assert!(matches!(
+            with(&[("HTTP_PROXY_URL", "proxy.internal:3128")]),
+            Err(ConfigError::InvalidValue { key, .. }) if key == "HTTP_PROXY_URL"
+        ));
         Ok(())
     }
 
@@ -645,6 +798,41 @@ mod tests {
         assert_eq!(set.monitor_check_timeout_ms, 1_000);
         let too_long = with(&[("PROBE_MONITOR_CHECK_TIMEOUT_IN_MS", "2147483648")])?;
         assert_eq!(too_long.monitor_check_timeout_ms, 900_000);
+        // A script may run longer than five minutes, up to what a timer holds less the
+        // worker's time to start, as on the TS probe.
+        let hour = with(&[("PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS", "3600000")])?;
+        assert_eq!(hour.synthetic_script_timeout_ms, 3_600_000);
+        assert_eq!(hour.monitor_check_timeout_ms, 3_765_000);
+        let longest = with(&[("PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS", "2147363647")])?;
+        assert_eq!(longest.synthetic_script_timeout_ms, 2_147_363_647);
+        assert_eq!(longest.monitor_check_timeout_ms, MAX_TIMER_DELAY_MS);
+        let past = with(&[("PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS", "2147363648")])?;
+        assert_eq!(past.synthetic_script_timeout_ms, 60_000);
+        Ok(())
+    }
+
+    #[test]
+    fn each_synthetic_check_keeps_the_screenshot_bytes_the_ts_probe_kept(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let with = |value: &'static str| {
+            ProbeConfig::from_env(
+                &EnvSource::from_pairs([
+                    ("ONEUPTIME_URL", "https://oneuptime.example.com/"),
+                    ("PROBE_KEY", "a-long-random-production-probe-key-12345"),
+                    (
+                        "PROBE_SYNTHETIC_MONITOR_MAX_SCREENSHOT_BYTES_PER_CHECK",
+                        value,
+                    ),
+                ]),
+                None,
+            )
+            .map(|cfg| cfg.synthetic_max_screenshot_bytes_per_check)
+        };
+        assert_eq!(with("0")?, 0);
+        assert_eq!(with("25165824")?, 25_165_824);
+        // Past 24 MiB, or not a number of bytes: the default, as NumberUtil reads it.
+        assert_eq!(with("25165825")?, 8_388_608);
+        assert_eq!(with("-1")?, 8_388_608);
         Ok(())
     }
 

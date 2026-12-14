@@ -301,6 +301,63 @@ jobs:
       - name: start the image and have it run monitors
         run: cd Tests/Ops && RUN_PROBE_IMAGE_RUNTIME_TESTS=1 PROBE_IMAGE=oneuptime-probe:ci npx jest --config ./jest.config.json ProbeImageRuntime
 
+  # The browser runner, where the probe's synthetic monitors run their
+  # scripts (packages/BrowserRunner/Dockerfile.tpl). Pruned as the probe's
+  # image was, so start it as a probe's runner runs and have it run a check
+  # in Chromium and in Firefox (Tests/Ops/BrowserRunnerImageRuntime.test.js).
+  docker-build-browser-runner:
+    runs-on: ubuntu-latest
+    env:
+      CI_PIPELINE_ID: ${{github.run_number}}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # The pinned, cached gomplate, so prerun's configure.sh does not download
+      # it from GitHub's release CDN (see .github/actions/setup-gomplate).
+      - name: Set up gomplate
+        uses: ./.github/actions/setup-gomplate
+
+      - name: Preinstall
+        uses: nick-fields/retry@v3
+        with:
+          timeout_minutes: 10
+          max_attempts: 3
+          command: npm run prerun
+
+      # See docker-build-probe: seed the base images so a rate-limited mirror
+      # does not fail the build.
+      - name: Warm base images
+        run: bash ./Scripts/GHA/warm_base_images.sh ./packages/BrowserRunner/Dockerfile
+
+      - name: build docker image
+        uses: nick-fields/retry@v3
+        with:
+          timeout_minutes: 45
+          max_attempts: 3
+          command: docker build --no-cache -t oneuptime-browser-runner:ci -f ./packages/BrowserRunner/Dockerfile .
+
+      - name: SBOM for the vulnerability gate
+        if: env.VULNERABILITY_GATE == 'true'
+        uses: ./.github/actions/image-sbom
+        with:
+          image: oneuptime-browser-runner:ci
+          name: browser-runner
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: 'Tests/Ops/package-lock.json'
+
+      - name: Install Ops test dependencies
+        uses: ./.github/actions/npm-install
+        with:
+          working-directory: Tests/Ops
+
+      - name: start the image and have it run synthetic checks
+        run: cd Tests/Ops && RUN_BROWSER_RUNNER_IMAGE_RUNTIME_TESTS=1 BROWSER_RUNNER_IMAGE=oneuptime-browser-runner:ci npx jest --config ./jest.config.json BrowserRunnerImageRuntime
+
   docker-build-runner:
     runs-on: ubuntu-latest
     env:
@@ -817,6 +874,7 @@ jobs:
     needs:
       - docker-build-app
       - docker-build-probe
+      - docker-build-browser-runner
       - docker-build-runner
       - docker-build-sip-voice-gateway
       - docker-build-kubernetes-ai-agent

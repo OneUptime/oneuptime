@@ -8,6 +8,8 @@ use crate::monitors::step_limits::{can_retry, probe_timeout_failure_cause, RETRY
 use crate::monitors::website_api::{
     execute_http_monitor, ApiRequestBody, HttpMonitorOutcome, HttpMonitorRequestConfig,
 };
+use crate::outbound_proxy::ProbeProxy;
+use crate::trusted_ca::TrustedCas;
 use crate::wire::{
     ExternalStatusPageComponentStatus, ExternalStatusPageMonitorResponse,
     ExternalStatusPageProviderType, ProbeAttempt,
@@ -43,6 +45,10 @@ pub struct ExternalStatusPageConfig {
     pub timeout: Duration,
     /// SSRF policy for outbound HTTP requests.
     pub ssrf_policy: SsrfPolicy,
+    /// The certificate authorities of your own trusted beside the public ones.
+    pub trusted_cas: TrustedCas,
+    /// The proxy the requests go through.
+    pub proxy: ProbeProxy,
 }
 
 #[derive(Debug, Clone)]
@@ -719,6 +725,8 @@ async fn fetch_status_page(
         config.ssrf_policy.clone(),
     );
     http_cfg.timeout = config.timeout;
+    http_cfg.trusted_cas = config.trusted_cas.clone();
+    http_cfg.proxy = config.proxy.clone();
 
     let res = execute_http_monitor(&http_cfg).await;
     if !res.is_online {
@@ -972,6 +980,8 @@ mod tests {
             component_names: vec!["Web".to_string()],
             timeout: Duration::from_secs(2),
             ssrf_policy: loopback_ssrf_policy(),
+            trusted_cas: TrustedCas::default(),
+            proxy: ProbeProxy::default(),
         };
         let res = check_external_status_page(&cfg, 0, None)
             .await
@@ -1223,6 +1233,8 @@ mod tests {
             component_names: vec!["Web".to_string()],
             timeout: Duration::from_secs(2),
             ssrf_policy: loopback_ssrf_policy(),
+            trusted_cas: TrustedCas::default(),
+            proxy: ProbeProxy::default(),
         };
         let empty = check_external_status_page(&cfg, 0, None)
             .await
@@ -1265,6 +1277,8 @@ mod tests {
             component_names: Vec::new(),
             timeout: Duration::from_millis(300),
             ssrf_policy: loopback_ssrf_policy(),
+            trusted_cas: TrustedCas::default(),
+            proxy: ProbeProxy::default(),
         };
         Ok((cfg, visits))
     }

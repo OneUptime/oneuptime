@@ -172,7 +172,10 @@ pub struct IngressState {
 impl IngressState {
     /// Constructs an `IngressState` from `ProbeConfig` and `ProbeApiClient`.
     pub fn new(config: &ProbeConfig, client: ProbeApiClient) -> Result<Self, String> {
-        Self::with_forward_client_builder(config, client, Client::builder())
+        let builder = config
+            .proxy
+            .for_oneuptime(config.trusted_cas.trusted_by(Client::builder()));
+        Self::with_forward_client_builder(config, client, builder)
     }
 
     /// [`Self::new`], starting the forward client from `builder` (which can carry

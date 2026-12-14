@@ -5,6 +5,9 @@
 use crate::monitors::check_budget::cap_attempt_timeout;
 use crate::monitors::step_limits::{can_retry, RETRY_PAUSE};
 use crate::monitors::totp::{expand_dynamic_placeholders, TotpCodeIssuer, TotpSecretSpec};
+use crate::outbound_proxy::ProbeProxy;
+use crate::proxy_tunnel::{authority, PinnedTunnel};
+use crate::trusted_ca::TrustedCas;
 use crate::wire::{HttpPhaseTimings, ProbeAttempt, RequestFailedDetails, RequestFailedPhase};
 use bytes::Bytes;
 use chrono::Utc;
@@ -14,7 +17,7 @@ use reqwest::{redirect, Client};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::net::lookup_host;
@@ -65,6 +68,11 @@ pub struct HttpMonitorRequestConfig {
     pub ssrf_policy: SsrfPolicy,
     /// Optional TOTP secrets for `{{monitorSecrets.NAME}}` expansion & redaction.
     pub totp_secrets: BTreeMap<String, TotpSecretSpec>,
+    /// The certificate authorities of your own trusted beside the public ones.
+    pub trusted_cas: TrustedCas,
+    /// The proxy the request goes through (`HTTP_PROXY_URL`, `HTTPS_PROXY_URL`, `NO_PROXY`);
+    /// none by default.
+    pub proxy: ProbeProxy,
 }
 
 impl HttpMonitorRequestConfig {
@@ -84,6 +92,8 @@ impl HttpMonitorRequestConfig {
             fallback_head_to_get: use_head,
             ssrf_policy,
             totp_secrets: BTreeMap::new(),
+            trusted_cas: TrustedCas::default(),
+            proxy: ProbeProxy::default(),
         }
     }
 
@@ -109,6 +119,8 @@ impl HttpMonitorRequestConfig {
             fallback_head_to_get: false,
             ssrf_policy,
             totp_secrets: BTreeMap::new(),
+            trusted_cas: TrustedCas::default(),
+            proxy: ProbeProxy::default(),
         }
     }
 }
@@ -311,10 +323,56 @@ async fn run_single_http_attempt(
             .trim_end_matches(']')
             .to_string();
 
-        let mut builder = Client::builder()
+        let mut builder = config
+            .trusted_cas
+            .trusted_by(Client::builder())
             .redirect(redirect::Policy::none())
-            .timeout(timeout);
-        if !resolved_ips.is_empty() && bare_host.parse::<IpAddr>().is_err() {
+            .timeout(timeout)
+            .no_proxy();
+        let mut request_url = validated_url.clone();
+        let mut request_headers = req_headers.clone();
+        let mut pinned_tunnel = None;
+        // Through the proxy, the request still goes to the address just approved, as the Node
+        // probe's went: the proxy is not left to look the name up again.
+        let proxied = config
+            .proxy
+            .proxy_for(&validated_url)
+            .zip(resolved_ips.first());
+        if let Some((proxy, &address)) = proxied {
+            let port = validated_url.port_or_known_default().unwrap_or(80);
+            if is_https {
+                // reqwest's TLS goes to the URL's name, inside a tunnel to the address.
+                let started = PinnedTunnel::start(
+                    proxy,
+                    authority(raw_host, port),
+                    SocketAddr::new(address, port),
+                    config.trusted_cas.certificates(),
+                )
+                .await;
+                let tunnel = started.map_err(proxy_failure)?;
+                builder = builder.proxy(
+                    reqwest::Proxy::all(tunnel.url().as_str()).map_err(classify_reqwest_error)?,
+                );
+                pinned_tunnel = Some(tunnel);
+            } else {
+                // The proxy is asked for the address, and the server for the name in Host.
+                if !request_headers.contains_key(header::HOST) {
+                    let host = match validated_url.port() {
+                        Some(port) => format!("{raw_host}:{port}"),
+                        None => raw_host.to_string(),
+                    };
+                    // A URL's host is always a header value.
+                    request_headers.extend(
+                        HeaderValue::from_str(&host)
+                            .ok()
+                            .map(|host| (header::HOST, host)),
+                    );
+                }
+                let _ = request_url.set_ip_host(address);
+                builder = builder
+                    .proxy(reqwest::Proxy::all(proxy.as_str()).map_err(classify_reqwest_error)?);
+            }
+        } else if !resolved_ips.is_empty() && bare_host.parse::<IpAddr>().is_err() {
             builder =
                 builder.dns_resolver(Arc::new(PinnedDnsResolver::new(bare_host, resolved_ips)));
         }
@@ -322,15 +380,20 @@ async fn run_single_http_attempt(
 
         let send_start = Instant::now();
         let mut req = client
-            .request(current_method.clone(), validated_url.clone())
-            .headers(req_headers.clone());
+            .request(current_method.clone(), request_url)
+            .headers(request_headers);
         if let Some(ref b) = current_body {
             if current_method != Method::GET && current_method != Method::HEAD {
                 req = req.body(b.clone());
             }
         }
 
-        let resp = req.send().await.map_err(classify_reqwest_error)?;
+        let resp = req.send().await.map_err(|e| {
+            match pinned_tunnel.as_ref().and_then(PinnedTunnel::refusal) {
+                Some(refusal) => proxy_failure(refusal),
+                None => classify_reqwest_error(e),
+            }
+        })?;
         let ttfb_ms = send_start.elapsed().as_secs_f64() * 1000.0;
         let status = resp.status();
         let resp_headers = resp.headers().clone();
@@ -527,6 +590,17 @@ async fn read_bounded_bytes(
     Ok(Bytes::from(acc))
 }
 
+/// The failure for the proxy not carrying a request: why, as `why` says.
+fn proxy_failure(why: impl std::fmt::Display) -> AttemptFailure {
+    AttemptFailure {
+        phase: RequestFailedPhase::TcpConnection,
+        error_code: Some("ECONNREFUSED".to_string()),
+        failure_cause: format!("connection failed: {why}"),
+        is_timeout: false,
+        refusal: None,
+    }
+}
+
 fn classify_reqwest_error(err: reqwest::Error) -> AttemptFailure {
     if err.is_timeout() {
         return AttemptFailure {
@@ -559,6 +633,7 @@ fn classify_reqwest_error(err: reqwest::Error) -> AttemptFailure {
 mod tests {
     use super::*;
     use crate::monitors::totp::TotpAlgorithm;
+    use crate::proxy_tunnel::tests::{FakeProxy, ProxyAnswer};
     use crate::test_support::{joined, serve, serve_raw_http};
     use axum::{
         body::Bytes as AxumBytes,
@@ -578,7 +653,7 @@ mod tests {
         }
     }
 
-    async fn spawn_target_http() -> Result<String, Box<dyn std::error::Error>> {
+    async fn spawn_target_http() -> Result<String, crate::test_support::BoxError> {
         let app = Router::new()
             .route("/ok", get(|| async { Json(json!({ "healthy": true })) }))
             .route(
@@ -621,7 +696,7 @@ mod tests {
 
     #[tokio::test]
     async fn website_and_api_monitors_redirects_totp_redaction_and_ssrf(
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    ) -> Result<(), crate::test_support::BoxError> {
         let base = spawn_target_http().await?;
 
         // Website GET with redirect + {{timestamp}}/{{random}}
@@ -862,7 +937,7 @@ mod tests {
         Ok(())
     }
 
-    async fn spawn_edge_case_http() -> Result<String, Box<dyn std::error::Error>> {
+    async fn spawn_edge_case_http() -> Result<String, crate::test_support::BoxError> {
         let app = Router::new()
             .route(
                 "/echo-headers",
@@ -965,7 +1040,7 @@ mod tests {
 
     #[tokio::test]
     async fn invalid_custom_headers_are_dropped_and_an_explicit_content_type_wins(
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    ) -> Result<(), crate::test_support::BoxError> {
         let base = spawn_edge_case_http().await?;
         let cfg = api(
             format!("{base}/echo-headers"),
@@ -989,7 +1064,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_unparseable_redirect_location_fails_the_attempt(
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    ) -> Result<(), crate::test_support::BoxError> {
         let base = spawn_edge_case_http().await?;
         let res = execute_http_monitor(&api(
             format!("{base}/bad-redirect"),
@@ -1012,8 +1087,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn get_requests_never_carry_the_configured_body() -> Result<(), Box<dyn std::error::Error>>
-    {
+    async fn get_requests_never_carry_the_configured_body(
+    ) -> Result<(), crate::test_support::BoxError> {
         let base = spawn_edge_case_http().await?;
         let cfg = api(
             format!("{base}/echo"),
@@ -1028,7 +1103,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_307_redirect_keeps_the_method_and_body() -> Result<(), Box<dyn std::error::Error>> {
+    async fn a_307_redirect_keeps_the_method_and_body() -> Result<(), crate::test_support::BoxError>
+    {
         let base = spawn_edge_case_http().await?;
         let cfg = api(
             format!("{base}/temp-redirect"),
@@ -1044,7 +1120,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_redirect_without_location_is_the_final_response(
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    ) -> Result<(), crate::test_support::BoxError> {
         let base = spawn_edge_case_http().await?;
         let res = execute_http_monitor(&api(
             format!("{base}/no-location"),
@@ -1061,7 +1137,7 @@ mod tests {
 
     #[tokio::test]
     async fn response_headers_that_are_not_visible_ascii_are_left_out(
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    ) -> Result<(), crate::test_support::BoxError> {
         let base = spawn_edge_case_http().await?;
         let res = execute_http_monitor(&api(
             format!("{base}/odd-header"),
@@ -1079,9 +1155,208 @@ mod tests {
         Ok(())
     }
 
+    /// A policy that lets checks reach this machine by name: `localhost` may be either
+    /// loopback address.
+    fn localhost_policy() -> SsrfPolicy {
+        SsrfPolicy {
+            allow_private_networks: true,
+            allowlist: ["localhost", "127.0.0.1/32", "::1/128"]
+                .into_iter()
+                .flat_map(AllowlistEntry::parse)
+                .collect(),
+            ..SsrfPolicy::default()
+        }
+    }
+
+    /// The address a check of `localhost:port` approves and connects to: the first it
+    /// resolves to.
+    async fn localhost_address(port: u16) -> Result<SocketAddr, crate::test_support::BoxError> {
+        Ok(lookup_host(("localhost", port))
+            .await?
+            .next()
+            .ok_or("localhost resolves to nothing")?)
+    }
+
+    /// A probe whose `scheme` requests go through `proxy`, apart from the hosts `no_proxy`
+    /// names.
+    fn through(
+        scheme: &str,
+        proxy: &FakeProxy,
+        no_proxy: &str,
+    ) -> Result<ProbeProxy, crate::test_support::BoxError> {
+        let setting = if scheme == "https" {
+            "HTTPS_PROXY_URL"
+        } else {
+            "HTTP_PROXY_URL"
+        };
+        let mut warnings = Vec::new();
+        Ok(ProbeProxy::from_env(
+            &ou_config::EnvSource::from_pairs(vec![
+                (setting, proxy.url.as_str()),
+                ("NO_PROXY", no_proxy),
+            ]),
+            &mut warnings,
+        )?)
+    }
+
+    #[tokio::test]
+    async fn http_checks_ask_the_proxy_for_the_address_they_approved(
+    ) -> Result<(), crate::test_support::BoxError> {
+        let unused: SocketAddr = "127.0.0.1:9".parse()?;
+        let proxy = FakeProxy::start(
+            unused,
+            ProxyAnswer::Answers(
+                "HTTP/1.1 203 Non-Authoritative Information\r\ncontent-length: 7\r\nconnection: close\r\n\r\nproxied",
+            ),
+            None,
+        )
+        .await?;
+        let address = localhost_address(8080).await?;
+        let mut cfg = HttpMonitorRequestConfig::website(
+            "http://localhost:8080/status?x=1",
+            false,
+            localhost_policy(),
+        );
+        cfg.proxy = through("http", &proxy, "")?;
+
+        let res = execute_http_monitor(&cfg).await;
+
+        assert!(res.is_online, "{}", res.failure_cause);
+        assert_eq!(res.response_code, Some(203));
+        assert_eq!(
+            res.response_body,
+            Some(Value::String("proxied".to_string()))
+        );
+        let requests = proxy.requests();
+        let head = requests
+            .first()
+            .ok_or("the proxy was not asked")?
+            .to_lowercase();
+        // The proxy is sent the address, the server the name it was asked for.
+        assert!(
+            head.starts_with(&format!("get http://{address}/status?x=1 http/1.1\r\n")),
+            "{head}"
+        );
+        assert!(head.contains("\r\nhost: localhost:8080\r\n"), "{head}");
+        assert!(head.contains("\r\nproxy-authorization: basic "), "{head}");
+
+        // A Host header of the check's own is sent as it is.
+        cfg.headers
+            .insert("Host".to_string(), "status.example".to_string());
+        let res = execute_http_monitor(&cfg).await;
+        assert!(res.is_online, "{}", res.failure_cause);
+        let requests = proxy.requests();
+        let head = requests
+            .get(1)
+            .ok_or("the proxy was not asked again")?
+            .to_lowercase();
+        assert!(head.contains("\r\nhost: status.example\r\n"), "{head}");
+        assert!(!head.contains("host: localhost"), "{head}");
+
+        // A URL without a port: the address alone, and the name alone in Host.
+        let mut cfg =
+            HttpMonitorRequestConfig::website("http://localhost/status", false, localhost_policy());
+        cfg.proxy = through("http", &proxy, "")?;
+        let res = execute_http_monitor(&cfg).await;
+        assert!(res.is_online, "{}", res.failure_cause);
+        let expected = url::Url::parse(&format!("http://{}/status", localhost_address(80).await?))?;
+        let requests = proxy.requests();
+        let head = requests
+            .get(2)
+            .ok_or("the proxy was not asked a third time")?
+            .to_lowercase();
+        assert!(
+            head.starts_with(&format!("get {expected} http/1.1\r\n")),
+            "{head}"
+        );
+        assert!(head.contains("\r\nhost: localhost\r\n"), "{head}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn https_checks_tunnel_through_the_proxy_to_the_address_they_approved(
+    ) -> Result<(), crate::test_support::BoxError> {
+        let ca = crate::test_support::TestCa::new()?;
+        let (server, task) = crate::test_support::serve_https(&ca, "{\"ok\":true}").await?;
+        let proxy = FakeProxy::start(server, ProxyAnswer::Opens, None).await?;
+        let address = localhost_address(server.port()).await?;
+        let mut cfg = HttpMonitorRequestConfig::website(
+            format!("https://localhost:{}/", server.port()),
+            false,
+            localhost_policy(),
+        );
+        cfg.trusted_cas = TrustedCas::from_pem(&ca.pem()).0;
+        cfg.proxy = through("https", &proxy, "")?;
+
+        let res = execute_http_monitor(&cfg).await;
+
+        // The TLS inside the tunnel is to the name, its certificate checked for it.
+        assert!(res.is_online, "{}", res.failure_cause);
+        assert_eq!(res.response_body, Some(json!({ "ok": true })));
+        let connects: Vec<String> = proxy
+            .requests()
+            .iter()
+            .map(|head| head.lines().next().unwrap_or_default().to_string())
+            .collect();
+        assert_eq!(connects, [format!("CONNECT {address} HTTP/1.1")]);
+        task.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_tunnel_the_proxy_refuses_is_the_check_s_failure(
+    ) -> Result<(), crate::test_support::BoxError> {
+        let unused: SocketAddr = "127.0.0.1:9".parse()?;
+        let proxy = FakeProxy::start(
+            unused,
+            ProxyAnswer::Answers("HTTP/1.1 403 Forbidden\r\n\r\n"),
+            None,
+        )
+        .await?;
+        let address = localhost_address(8443).await?;
+        let mut cfg =
+            HttpMonitorRequestConfig::website("https://localhost:8443/", false, localhost_policy());
+        cfg.proxy = through("https", &proxy, "")?;
+
+        let res = execute_http_monitor(&cfg).await;
+
+        assert!(!res.is_online);
+        let port = proxy.url.port().ok_or("no port")?;
+        assert_eq!(
+            res.failure_cause,
+            format!(
+                "connection failed: the proxy localhost:{port} did not open a tunnel to {address}: it answered \"HTTP/1.1 403 Forbidden\""
+            )
+        );
+        let details = res.request_failed_details.ok_or("missing details")?;
+        assert_eq!(details.failed_phase, RequestFailedPhase::TcpConnection);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn checks_of_hosts_no_proxy_names_go_directly(
+    ) -> Result<(), crate::test_support::BoxError> {
+        let target = spawn_target_http().await?;
+        let unused: SocketAddr = "127.0.0.1:9".parse()?;
+        let proxy = FakeProxy::start(unused, ProxyAnswer::Closes, None).await?;
+        let mut cfg = HttpMonitorRequestConfig::website(
+            format!("{target}/ok"),
+            false,
+            loopback_allowlist_policy(),
+        );
+        cfg.proxy = through("http", &proxy, "127.0.0.0/8")?;
+
+        let res = execute_http_monitor(&cfg).await;
+
+        assert!(res.is_online, "{}", res.failure_cause);
+        assert_eq!(res.response_body, Some(json!({ "healthy": true })));
+        assert!(proxy.requests().is_empty());
+        Ok(())
+    }
+
     #[tokio::test]
     async fn a_body_cut_short_is_reported_as_a_network_error(
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    ) -> Result<(), crate::test_support::BoxError> {
         let (addr, server) =
             serve_raw_http(b"HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\npartial").await?;
         let res = execute_http_monitor(&api(

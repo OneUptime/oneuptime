@@ -792,6 +792,58 @@ jobs:
             --platforms ${{ matrix.platform }} \
             --git-sha "${{ github.sha }}"
 
+  # The browser runner (packages/BrowserRunner/Dockerfile.tpl), where the
+  # probe's synthetic monitors run their scripts: built wherever the probe is.
+  browser-runner-docker-image-build:
+    needs: [read-version]
+    strategy:
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-latest
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    # Tells prerun's Scripts/Install/configure.sh it is in CI, so it does not
+    # `git pull` (every branch and tag of the repository, ~45s a job).
+    env:
+      CI_PIPELINE_ID: ${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      # The pinned, cached gomplate, so prerun's configure.sh does not download
+      # it from GitHub's release CDN (see .github/actions/setup-gomplate).
+      - name: Set up gomplate
+        uses: ./.github/actions/setup-gomplate
+
+      - name: Generate Dockerfile from Dockerfile.tpl
+        run: npm run prerun
+
+      - name: Login to Docker Hub
+        run: |
+          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
+
+      - name: Login to GitHub Container Registry
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
+
+      - name: Build and push
+        run: |
+          bash ./Scripts/GHA/build_docker_images.sh \
+            --image browser-runner \
+            --version "${{needs.read-version.outputs.major_minor}}" \
+            --dockerfile ./packages/BrowserRunner/Dockerfile \
+            --context . \
+            --platforms ${{ matrix.platform }} \
+            --git-sha "${{ github.sha }}"
+
   runner-docker-image-build:
     needs: [read-version]
     strategy:
@@ -1309,6 +1361,7 @@ jobs:
       - test-server-docker-image-build
       - test-docker-image-build
       - probe-docker-image-build
+      - browser-runner-docker-image-build
       - runner-docker-image-build
       - sip-voice-gateway-docker-image-build
       - kubernetes-ai-agent-docker-image-build
@@ -1361,6 +1414,7 @@ jobs:
           run_merge test-server bash ./Scripts/GHA/merge_docker_manifests.sh --image test-server --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION}"
           run_merge test bash ./Scripts/GHA/merge_docker_manifests.sh --image test --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION}"
           run_merge probe bash ./Scripts/GHA/merge_docker_manifests.sh --image probe --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION}"
+          run_merge browser-runner bash ./Scripts/GHA/merge_docker_manifests.sh --image browser-runner --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION}"
           run_merge runner bash ./Scripts/GHA/merge_docker_manifests.sh --image runner --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION}"
           run_merge sip-voice-gateway bash ./Scripts/GHA/merge_docker_manifests.sh --image sip-voice-gateway --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION}"
           run_merge kubernetes-ai-agent bash ./Scripts/GHA/merge_docker_manifests.sh --image kubernetes-ai-agent --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION}"
@@ -2031,6 +2085,7 @@ jobs:
         test-server
         test
         probe
+        browser-runner
         runner
         sip-voice-gateway
         kubernetes-ai-agent

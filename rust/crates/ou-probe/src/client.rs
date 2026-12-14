@@ -217,7 +217,9 @@ impl ProbeApiClient {
             }
         });
 
-        let http = Client::builder()
+        let http = config
+            .proxy
+            .for_oneuptime(config.trusted_cas.trusted_by(Client::builder()))
             .redirect(redirect_policy)
             .timeout(Duration::from_millis(config.api_request_timeout_ms))
             .build()
@@ -779,6 +781,38 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[tokio::test]
+    async fn reaches_a_oneuptime_whose_certificate_authority_is_in_node_extra_ca_certs(
+    ) -> Result<(), crate::test_support::BoxError> {
+        let ca = crate::test_support::TestCa::new()?;
+        let (addr, server) = crate::test_support::serve_https(&ca, "{}").await?;
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("trusted.pem");
+        std::fs::write(&file, ca.pem())?;
+        let url = format!("https://{addr}");
+        let file = file.display().to_string();
+        let client_trusting =
+            |trusted: Option<&str>| -> Result<ProbeApiClient, crate::test_support::BoxError> {
+                let mut env = vec![
+                    ("ONEUPTIME_URL", url.as_str()),
+                    ("PROBE_ID", "probe-test"),
+                    ("PROBE_KEY", "a-strong-random-key-for-tests"),
+                ];
+                env.extend(trusted.map(|file| ("NODE_EXTRA_CA_CERTS", file)));
+                let config = ProbeConfig::from_env(&EnvSource::from_pairs(env), None)?;
+                Ok(ProbeApiClient::new(&config)?)
+            };
+        // Trusted through NODE_EXTRA_CA_CERTS, as the Node probe trusted it.
+        assert_eq!(
+            client_trusting(Some(&file))?.fetch_pending_work().await?,
+            json!({})
+        );
+        // Not without it.
+        assert!(client_trusting(None)?.fetch_pending_work().await.is_err());
+        server.abort();
+        Ok(())
+    }
 
     #[derive(Clone, Default)]
     struct MockServerState {

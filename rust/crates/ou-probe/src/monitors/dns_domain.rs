@@ -10,6 +10,8 @@ use crate::monitors::network::wildcard_bind_addr;
 use crate::monitors::online_check::OnlineCheck;
 use crate::monitors::sql::is_js_space;
 use crate::monitors::step_limits::{can_retry, probe_timeout_failure_cause, RETRY_PAUSE};
+use crate::outbound_proxy::ProbeProxy;
+use crate::trusted_ca::TrustedCas;
 use crate::wire::{
     DnsRecordType, DnssecDsRecord, DnssecKeyRecord, DnssecMonitorResponse, DnssecNameserverCheck,
     DnssecResolverCheck, DnssecRrsigRecord, DomainLookupMethod, DomainMonitorResponse,
@@ -1143,9 +1145,11 @@ pub async fn query_rdap_url(
     domain_name: &str,
     rdap_url: &str,
     timeout: Duration,
+    trusted_cas: &TrustedCas,
+    proxy: &ProbeProxy,
 ) -> Result<DomainMonitorResponse, DomainLookupFailure> {
     let start = Instant::now();
-    let resp = send_rdap_request(rdap_url, timeout)
+    let resp = send_rdap_request(rdap_url, timeout, trusted_cas, proxy)
         .await
         .map_err(|e| DomainLookupFailure::transient(format!("RDAP request failed: {e}"), &e))?;
     let status = resp.status();
@@ -1180,13 +1184,21 @@ pub(crate) async fn lookup_domain(
     retries: u32,
     lookup_method: DomainLookupMethod,
     online_check: Option<&OnlineCheck>,
+    egress: RdapEgress<'_>,
 ) -> Option<DomainMonitorResponse> {
     let mut attempts = Vec::new();
     loop {
         let attempt_number = attempts.len() as u32 + 1;
         let attempted_at = Utc::now();
         let started = Instant::now();
-        let result = query_rdap_url(domain_name, rdap_url, timeout).await;
+        let result = query_rdap_url(
+            domain_name,
+            rdap_url,
+            timeout,
+            egress.trusted_cas,
+            egress.proxy,
+        )
+        .await;
         let response_time_in_ms = started.elapsed().as_secs_f64() * 1000.0;
         let failure = match result {
             Ok(mut record) => {
@@ -1248,12 +1260,25 @@ pub(crate) async fn lookup_domain(
     }
 }
 
-/// Issues the RDAP `GET` (a client that cannot be built fails like the request itself).
+/// How a Domain check's RDAP requests go out: trusting `trusted_cas` beside the public
+/// certificate authorities, and through `proxy`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RdapEgress<'a> {
+    pub(crate) trusted_cas: &'a TrustedCas,
+    pub(crate) proxy: &'a ProbeProxy,
+}
+
+/// Issues the RDAP `GET` (a client that cannot be built fails like the request itself),
+/// trusting `trusted_cas` beside the public certificate authorities and going through
+/// `proxy`, as the Node probe's went.
 async fn send_rdap_request(
     rdap_url: &str,
     timeout: Duration,
+    trusted_cas: &TrustedCas,
+    proxy: &ProbeProxy,
 ) -> reqwest::Result<reqwest::Response> {
-    Client::builder()
+    proxy
+        .for_checks(trusted_cas.trusted_by(Client::builder()))
         .timeout(timeout)
         .build()?
         .get(rdap_url)
@@ -2445,6 +2470,8 @@ mod tests {
             "example.com",
             &format!("http://{rdap_addr}/domain/example.com"),
             Duration::from_secs(5),
+            &TrustedCas::default(),
+            &ProbeProxy::default(),
         )
         .await?;
         assert!(rdap_res.is_online);
@@ -2492,7 +2519,9 @@ mod tests {
             query_rdap_url(
                 "e.com",
                 &format!("http://{err_addr}/404"),
-                Duration::from_secs(5)
+                Duration::from_secs(5),
+                &TrustedCas::default(),
+                &ProbeProxy::default(),
             )
             .await,
             Err(DomainLookupFailure {
@@ -2505,6 +2534,8 @@ mod tests {
             "e.com",
             &format!("http://{err_addr}/badjson"),
             Duration::from_secs(5),
+            &TrustedCas::default(),
+            &ProbeProxy::default(),
         )
         .await;
         assert!(
@@ -2513,7 +2544,14 @@ mod tests {
                 .is_err_and(|e| e.message.starts_with("RDAP invalid JSON: ") && e.is_retryable),
             "{bad_json:?}"
         );
-        let refused = query_rdap_url("e.com", "http://127.0.0.1:1/x", Duration::from_secs(5)).await;
+        let refused = query_rdap_url(
+            "e.com",
+            "http://127.0.0.1:1/x",
+            Duration::from_secs(5),
+            &TrustedCas::default(),
+            &ProbeProxy::default(),
+        )
+        .await;
         assert!(
             refused
                 .as_ref()

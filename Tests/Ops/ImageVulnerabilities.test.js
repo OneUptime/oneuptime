@@ -811,7 +811,9 @@ describe("the gate's summary", () => {
     expect(result.passed).toBe(false);
     expect(result.errors).toEqual([
       'exceptions[0] needs "reason".',
-      expect.stringMatching(/^No report for app, app-enterprise, runner/),
+      expect.stringMatching(
+        /^No report for app, app-enterprise, browser-runner, runner/,
+      ),
     ]);
   });
 });
