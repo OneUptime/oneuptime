@@ -1978,16 +1978,20 @@ impl SpaHostState {
             }
             SpaApp::StatusPage => {
                 // A preview link names its page (`isStatusPagePreviewPath`); else the host does.
+                // Bare `/status-page` (without a trailing slash) names no page, just like `/status-page/`.
                 let (id_or_host, is_preview) = match path.strip_prefix("/status-page/") {
                     Some(rest) => (rest.split('/').next().unwrap_or_default(), true),
+                    None if path == "/status-page" => ("", true),
                     None => (crate::public_pages::request_hostname(raw_host), false),
                 };
                 self.render_status_page_document(raw_host, id_or_host, path, is_preview)
                     .await
             }
             SpaApp::PublicDashboard => {
+                // Bare `/public-dashboard` (without a trailing slash) names no dashboard, just like `/public-dashboard/`.
                 let (id_or_host, is_preview) = match path.strip_prefix("/public-dashboard/") {
                     Some(rest) => (rest.split('/').next().unwrap_or_default(), true),
+                    None if path == "/public-dashboard" => ("", true),
                     None => (crate::public_pages::request_hostname(raw_host), false),
                 };
                 self.render_public_dashboard_document(id_or_host, is_preview)

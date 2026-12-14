@@ -761,22 +761,55 @@ async fn status_pages_dashboards_and_forms_are_served_with_their_own_pages() -> 
         ] {
             assert!(hidden.body.contains(part), "{store}: {part}");
         }
-        // A link that names no dashboard: Node's defaults, indexed, the
-        // app reading the dashboard itself.
-        let unnamed = host.get("/public-dashboard/", PRIMARY_HOST).await?;
-        assert_eq!(
-            (unnamed.status, unnamed.header("x-robots-tag")),
-            (200, ""),
-            "{store}"
-        );
-        for part in [
-            r#"<html lang="en" data-public-dashboard-theme="system">"#,
-            r#"<meta name="description" content="View dashboard metrics and insights.">"#,
-            "<title>Dashboard</title>",
+        // A link that names no dashboard — with or without a trailing slash,
+        // including on `localhost` (checked by `Tests/Scripts/status-check.sh`)
+        // — renders Node's defaults as HTTP 200, indexed, without falling back
+        // to custom-domain lookup on the request Host.
+        for (req_path, req_host) in [
+            ("/public-dashboard/", PRIMARY_HOST),
+            ("/public-dashboard", PRIMARY_HOST),
+            ("/public-dashboard", "localhost"),
         ] {
-            assert!(unnamed.body.contains(part), "{store}: {part}");
+            let unnamed = host.get(req_path, req_host).await?;
+            assert_eq!(
+                (unnamed.status, unnamed.header("x-robots-tag")),
+                (200, ""),
+                "{store} {req_host}{req_path}"
+            );
+            for part in [
+                r#"<html lang="en" data-public-dashboard-theme="system">"#,
+                r#"<meta name="description" content="View dashboard metrics and insights.">"#,
+                "<title>Dashboard</title>",
+            ] {
+                assert!(
+                    unnamed.body.contains(part),
+                    "{store} {req_host}{req_path}: {part}"
+                );
+            }
+            assert!(
+                !unnamed.body.contains("noindex"),
+                "{store} {req_host}{req_path}"
+            );
         }
-        assert!(!unnamed.body.contains("noindex"), "{store}");
+        // Same for bare `/status-page` (without a trailing slash): serves the
+        // default noindex preview shell as HTTP 200 rather than looking up the
+        // request Host as a custom domain.
+        for (req_path, req_host) in [
+            ("/status-page/", PRIMARY_HOST),
+            ("/status-page", PRIMARY_HOST),
+            ("/status-page", "localhost"),
+        ] {
+            let unnamed_sp = host.get(req_path, req_host).await?;
+            assert_eq!(
+                (unnamed_sp.status, unnamed_sp.header("x-robots-tag")),
+                (200, NOINDEX_ROBOTS_DIRECTIVE),
+                "{store} {req_host}{req_path}"
+            );
+            assert!(
+                unnamed_sp.body.contains("<title>Status Page</title>"),
+                "{store} {req_host}{req_path}"
+            );
+        }
 
         // A form's own domain: its page at the root, titled with its name.
         let expected = format!(
