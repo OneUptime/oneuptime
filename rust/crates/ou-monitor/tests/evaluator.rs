@@ -422,21 +422,30 @@ async fn leaves_alone_what_it_cannot_judge_as_node_does() -> TestResult {
     let now = Utc::now();
     let offline = node_verdict("offline", "Check if Website monitor is offline")?;
 
-    // Two probes: Node waits for them to agree, which is not ported.
+    // Two enabled probes: probe 1 alone waits for agreement (status unchanged),
+    // and probe 2 agreeing applies the offline status transition.
     let monitor_id = seed_monitor(&pool, &row, "Website").await?;
+    store.upsert_monitor(monitor_record(monitor_id)).await?;
     let probe = seed_probe(&pool, monitor_id, true).await?;
-    seed_probe(&pool, monitor_id, true).await?;
+    let probe_two = seed_probe(&pool, monitor_id, true).await?;
     seed_probe(&pool, monitor_id, false).await?;
     let checked = check(&row, monitor_id, probe, &offline["probeResponse"]);
-    let result = evaluator.evaluate_probe_response(&checked, now).await;
-    assert!(
-        matches!(result, Err(EvaluationError::NotJudged(_))),
-        "{result:?}"
-    );
+    let first = evaluator.evaluate_probe_response(&checked, now).await?;
+    assert_eq!(first.status_changed_to, None);
     assert!(store
         .list_monitor_timeline(&monitor_id.to_string())
         .await?
         .is_empty());
+    let checked_two = check(&row, monitor_id, probe_two, &offline["probeResponse"]);
+    let second = evaluator.evaluate_probe_response(&checked_two, now).await?;
+    assert_eq!(second.status_changed_to.as_deref(), Some(OFFLINE));
+    assert_eq!(
+        store
+            .list_monitor_timeline(&monitor_id.to_string())
+            .await?
+            .len(),
+        1
+    );
 
     // A criteria that sets a status from another project: skipped, as Node skips it.
     let mut foreign = row.clone();
@@ -666,6 +675,7 @@ async fn a_status_another_check_wrote_first_is_left_as_node_leaves_it() -> TestR
         starts_at: at(1)?,
         root_cause: "Down.".to_string(),
         is_owner_notified: false,
+        status_change_log: None,
     };
     assert_eq!(
         writer.change_status(change.clone()).await?,

@@ -658,10 +658,7 @@ pub fn judge_filter(
     if monitor.monitor_type == INCOMING_REQUEST {
         return judge_incoming_request_filter(response, filter, monitor.now);
     }
-    Err(NotJudged(format!(
-        "checks of {} monitors are judged by criteria not ported yet",
-        monitor.monitor_type
-    )))
+    crate::criteria_types::judge_extended_filter(monitor, response, filter)
 }
 
 /// A criteria's filters on a check (`isMonitorInstanceCriteriaFiltersMet`):

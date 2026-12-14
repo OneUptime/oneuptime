@@ -158,7 +158,7 @@ fn leaves_unjudged_what_node_judges_with_more_than_the_check() {
     let script = criteria(json!({"checkOn": "JavaScript Expression", "value": "true"}));
     assert!(judge_criteria(monitor, &json!({}), &script).is_err());
     let other_type = JudgedMonitor {
-        monitor_type: "Kubernetes",
+        monitor_type: "Manual",
         now: Utc::now(),
     };
     let plain = criteria(json!({"checkOn": "Is Online", "filterType": "True"}));
