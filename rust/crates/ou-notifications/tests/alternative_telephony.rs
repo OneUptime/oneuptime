@@ -824,7 +824,8 @@ async fn unreachable_dispatch_is_a_bad_gateway() -> TestResult {
 /// across all telephony provider kinds without ever connecting to the target.
 #[tokio::test]
 async fn default_dispatcher_blocks_ssrf_telephony_base_urls() -> TestResult {
-    let server = FakeServer::start(vec![Answer::json(200, &json!({ "id": "should-not-hit" }))]).await?;
+    let server =
+        FakeServer::start(vec![Answer::json(200, &json!({ "id": "should-not-hit" }))]).await?;
     let dispatcher = AlternativeTelephonyDispatcher::new();
 
     for kind in [

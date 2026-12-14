@@ -176,11 +176,26 @@ fn build_fixture() -> SecurityFixture {
     });
 
     let dns = Arc::new(StaticDnsLookup::new());
-    dns.insert("public-mcp.example", vec![IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))]);
-    dns.insert("public-llm.example", vec![IpAddr::V4(Ipv4Addr::new(104, 18, 7, 192))]);
-    dns.insert("rebind-loopback.example", vec![IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1))]);
-    dns.insert("rebind-private.example", vec![IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5))]);
-    dns.insert("rebind-imds.example", vec![IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254))]);
+    dns.insert(
+        "public-mcp.example",
+        vec![IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))],
+    );
+    dns.insert(
+        "public-llm.example",
+        vec![IpAddr::V4(Ipv4Addr::new(104, 18, 7, 192))],
+    );
+    dns.insert(
+        "rebind-loopback.example",
+        vec![IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1))],
+    );
+    dns.insert(
+        "rebind-private.example",
+        vec![IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5))],
+    );
+    dns.insert(
+        "rebind-imds.example",
+        vec![IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254))],
+    );
 
     let cache = Arc::new(ou_cache::LocalCacheBackend::new(100));
     let billing = Arc::new(AIBillingService::new(cache, Arc::new(AlwaysSucceedCharger)));
@@ -362,11 +377,7 @@ async fn unauthenticated_and_spoofed_header_calls_to_ai_pipelines_return_401() -
             "/api/auto-remediation/approve",
             Some(json!({"projectId": f.project_a})),
         ),
-        (
-            Method::POST,
-            "/api/ai-readiness/code-fix",
-            Some(json!({})),
-        ),
+        (Method::POST, "/api/ai-readiness/code-fix", Some(json!({}))),
         (
             Method::POST,
             "/api/llm-provider/test",
@@ -401,7 +412,11 @@ async fn unauthenticated_and_spoofed_header_calls_to_ai_pipelines_return_401() -
 
     for (method, uri, body) in routes {
         let (st_anon, _) = send(&f.app, method.clone(), uri, &[], body.clone()).await?;
-        assert_eq!(st_anon, StatusCode::UNAUTHORIZED, "anon must get 401 on {uri}");
+        assert_eq!(
+            st_anon,
+            StatusCode::UNAUTHORIZED,
+            "anon must get 401 on {uri}"
+        );
 
         let (st_forged, _) = send(&f.app, method, uri, &forged_headers, body).await?;
         assert_eq!(
@@ -470,10 +485,7 @@ async fn cross_tenant_and_rbac_violations_return_403() -> TestResult {
             "/api/ai-chat/rename-conversation",
             json!({"conversationId": conv_id, "title": "pwned"}),
         ),
-        (
-            "/api/ai-chat/cancel-run",
-            json!({"runId": run_id}),
-        ),
+        ("/api/ai-chat/cancel-run", json!({"runId": run_id})),
         (
             "/api/ai-chat/message-feedback",
             json!({"messageId": msg_id, "rating": "down"}),
@@ -652,10 +664,17 @@ async fn global_llm_provider_test_requires_master_admin_and_blocks_ssrf() -> Tes
         })),
     )
     .await?;
-    assert_eq!(st, StatusCode::OK, "master admin global RFC1918 should pass: {resp}");
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "master admin global RFC1918 should pass: {resp}"
+    );
 
     // 5. External MCP server test & discover MUST block loopback, RFC1918, metadata, and DNS-rebind targets!
-    for endpoint in ["/api/external-mcp-server/test", "/api/external-mcp-server/discover"] {
+    for endpoint in [
+        "/api/external-mcp-server/test",
+        "/api/external-mcp-server/discover",
+    ] {
         for blocked in [
             "http://127.0.0.1:8080/mcp",
             "http://[::1]:8080/mcp",
@@ -694,7 +713,11 @@ async fn global_llm_provider_test_requires_master_admin_and_blocks_ssrf() -> Tes
             Some(json!({"projectId": f.project_a, "url": "https://public-mcp.example/mcp"})),
         )
         .await?;
-        assert_eq!(st_ok, StatusCode::OK, "{endpoint} public URL failed: {resp_ok}");
+        assert_eq!(
+            st_ok,
+            StatusCode::OK,
+            "{endpoint} public URL failed: {resp_ok}"
+        );
     }
 
     Ok(())
@@ -797,7 +820,11 @@ async fn ai_agent_routes_enforce_constant_time_key_auth_and_project_scope() -> T
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(body["task"], Value::Null, "Project A agent must not claim Project B task");
+    assert_eq!(
+        body["task"],
+        Value::Null,
+        "Project A agent must not claim Project B task"
+    );
 
     Ok(())
 }

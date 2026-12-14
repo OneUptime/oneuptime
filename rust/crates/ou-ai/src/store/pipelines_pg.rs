@@ -2581,9 +2581,7 @@ impl AiPipelineStore for PgAiPipelinesStore {
         };
         let id: Uuid = row.try_get("_id").map_err(failed("AIAgent"))?;
         let project_id: Option<Uuid> = row.try_get("projectId").map_err(failed("AIAgent"))?;
-        let is_global_ai_agent: bool = row
-            .try_get("isGlobalAIAgent")
-            .map_err(failed("AIAgent"))?;
+        let is_global_ai_agent: bool = row.try_get("isGlobalAIAgent").map_err(failed("AIAgent"))?;
         let key: String = row.try_get("key").map_err(failed("AIAgent"))?;
         Ok(Some(AiAgentRecord {
             id: id.to_string(),

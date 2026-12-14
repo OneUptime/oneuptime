@@ -7,6 +7,7 @@ use async_trait::async_trait;
 use axum::routing::post;
 use axum::{Json, Router};
 use ou_cache::LocalCacheBackend;
+use ou_http_kit::ssrf::{AllowlistEntry, SsrfPolicy};
 use ou_notifications::email::{SmtpAuth, SmtpTlsMode};
 use ou_notifications::email_service::{
     EmailSendError, MailTransports, ProviderMailTransports, AMAZON_SES_IAM_ROLE_REGION_MESSAGE,
@@ -254,7 +255,12 @@ async fn an_smtp_session_is_secured_and_signed_in_as_nodemailer_is() -> TestResu
 
 #[tokio::test]
 async fn an_smtp_session_signs_in_with_oauth_as_nodes_does() -> TestResult {
-    let all = transports(true);
+    let mut all = transports(true);
+    let mut loopback_policy = SsrfPolicy::default();
+    if let Some(entry) = AllowlistEntry::parse("127.0.0.1") {
+        loopback_policy.allowlist.push(entry);
+    }
+    all.oauth = all.oauth.with_ssrf_policy(loopback_policy);
     let token_url = token_server().await?;
     let oauth = |username: Option<&str>| EmailServer {
         auth_type: Some(SMTP_AUTH_OAUTH.to_string()),

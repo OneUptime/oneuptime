@@ -323,9 +323,8 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
             93, 184, 216, 34,
         ))],
     );
-    let state = Arc::new(
-        AiState::with_backends(default_provider(), billing, llm).with_dns_lookup(dns),
-    );
+    let state =
+        Arc::new(AiState::with_backends(default_provider(), billing, llm).with_dns_lookup(dns));
     state.register_project("proj-1", 5_000);
     let mut disabled = ProjectBillingState::enabled("proj-off", 5_000);
     disabled.enable_ai = false;

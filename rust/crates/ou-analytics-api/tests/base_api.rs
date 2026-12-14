@@ -1735,12 +1735,7 @@ async fn cloud_cost_breakdown_tag_key_is_parameterized() -> Result<(), Box<dyn s
     let router = mock.router()?;
     let hdrs = owner_headers();
 
-    for payload in [
-        "env",
-        r"foo\",
-        "foo' OR 1=1--",
-        r"a\' UNION SELECT 1--",
-    ] {
+    for payload in ["env", r"foo\", "foo' OR 1=1--", r"a\' UNION SELECT 1--"] {
         mock.requests.lock().clear();
         let (st, resp) = send_json(
             &router,

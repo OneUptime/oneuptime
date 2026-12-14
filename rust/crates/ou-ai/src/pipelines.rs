@@ -1123,7 +1123,10 @@ fn authorize_resource_project(
 /// Returns the authoritative acting user ID: authenticated `props.user_id` when
 /// auth is active (ignoring client-supplied `body["userId"]`), or `body["userId"]`
 /// only in unauthenticated unit-test mode.
-fn effective_user_id(body: &Map<String, Value>, caller: Option<&InteractionProps>) -> Option<String> {
+fn effective_user_id(
+    body: &Map<String, Value>,
+    caller: Option<&InteractionProps>,
+) -> Option<String> {
     match caller {
         Some(props) => props.user_id.clone(),
         None => opt_str(body, "userId").map(ToString::to_string),
@@ -1870,7 +1873,8 @@ async fn chat_providers(
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
     let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    let project_id = authorize_optional_project(Some(&body), caller.as_ref(), PipelineAccess::Read)?;
+    let project_id =
+        authorize_optional_project(Some(&body), caller.as_ref(), PipelineAccess::Read)?;
     let list = state
         .pipeline_store
         .list_chat_providers(project_id.as_deref())
@@ -2740,7 +2744,12 @@ async fn exception_get_task(
         .find_code_fix_task_by_source_id(&id)
         .await?;
     if let Some(ref task) = found {
-        authorize_resource_project(None, caller.as_ref(), &task.project_id, PipelineAccess::Read)?;
+        authorize_resource_project(
+            None,
+            caller.as_ref(),
+            &task.project_id,
+            PipelineAccess::Read,
+        )?;
     }
     Ok(Json(json!({ "exceptionId": id, "task": found })))
 }
@@ -3353,7 +3362,8 @@ async fn ai_recharge(
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
     let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Billing)?;
+    let project_id =
+        require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Billing)?;
     let amount_cents = body
         .get("amountUsdCents")
         .and_then(Value::as_i64)
