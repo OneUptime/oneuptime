@@ -32,6 +32,7 @@ ou-ops.workspace = true
 ou-probe.workspace = true
 ou-runtime.workspace = true
 ou-setup.workspace = true
+ou-telemetry.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
 tokio.workspace = true
