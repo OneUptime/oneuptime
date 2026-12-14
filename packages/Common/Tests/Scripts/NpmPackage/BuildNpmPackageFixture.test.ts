@@ -1592,6 +1592,57 @@ describe("a build deletes only a directory of its own", () => {
    * checkout. Checked on the paths alone: nothing is built or written in
    * this checkout to show it.
    */
+  test("ships JSON data files required by a published module and loads them via require and import", () => {
+    const configWithJson: Record<string, unknown> = JSON.parse(
+      STAND_IN["tsconfig.json"] as string,
+    ) as Record<string, unknown>;
+    const compilerOptions: Record<string, unknown> = configWithJson[
+      "compilerOptions"
+    ] as Record<string, unknown>;
+    compilerOptions["resolveJsonModule"] = true;
+
+    const { run }: { run: BuildRun } = buildStandIn(
+      "json-data-file",
+      {
+        "tsconfig.json": JSON.stringify(configWithJson),
+        "Utils/Rules.json": JSON.stringify({ rules: ["secretA", "secretB"] }),
+        "Utils/RuleReader.ts": [
+          'import rulesJson from "./Rules.json";',
+          "export const RULE_COUNT: number = rulesJson.rules.length;",
+          "",
+        ].join("\n"),
+      },
+      {},
+    );
+
+    expect(run.error).toBeUndefined();
+    expect(run.report?.published).toContain("Utils/RuleReader");
+
+    const packageDirectory: string = run.report?.packageDirectory as string;
+
+    expect(
+      fs.existsSync(path.join(packageDirectory, "Utils", "Rules.json")),
+    ).toBe(true);
+
+    const runnerDirectory: string = path.join(scratch, "json-data-file-run");
+    fs.mkdirSync(runnerDirectory, { recursive: true });
+
+    expect(
+      runScript(
+        runnerDirectory,
+        "load.cjs",
+        `const mod = require(${JSON.stringify(path.join(packageDirectory, "Utils", "RuleReader.js"))});\nconsole.log(JSON.stringify({ count: mod.RULE_COUNT }));\n`,
+      ),
+    ).toEqual({ count: 2 });
+    expect(
+      runScript(
+        runnerDirectory,
+        "load.mjs",
+        `import { RULE_COUNT } from ${JSON.stringify(path.join(packageDirectory, "Utils", "RuleReader.mjs"))};\nconsole.log(JSON.stringify({ count: RULE_COUNT }));\n`,
+      ),
+    ).toEqual({ count: 2 });
+  });
+
   test("no test here builds or writes in this checkout, or in a directory that holds it", () => {
     const link: string = path.join(scratch, "link-to-this-checkout");
 

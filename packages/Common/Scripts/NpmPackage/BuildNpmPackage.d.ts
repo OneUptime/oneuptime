@@ -24,6 +24,8 @@ export interface ModuleReferences {
   packages: Array<string>;
   // The relative specifiers that name no module.
   unresolved: Array<string>;
+  // Emitted relative JSON data files required by a compiled module.
+  dataFiles?: Array<string>;
 }
 
 export interface LeftOutModule {
