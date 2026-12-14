@@ -33,6 +33,7 @@ ou-testkit = { workspace = true, optional = true }
 ou-wire.workspace = true
 ou-workers = { version = "18.7.0", path = "../ou-workers" }
 parking_lot.workspace = true
+rand.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha1.workspace = true

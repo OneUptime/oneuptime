@@ -12,8 +12,8 @@
 //! port them: the create and state path works without them.
 
 use super::{
-    columns, find_rows, id_of, is_project_member, is_set, is_uuid, moment_of, object, read, refuse,
-    table, IncidentsHookDeps,
+    columns, find_rows, id_of, is_project_member, is_set, is_uuid, millis_text, moment_of,
+    now_text, object, read, refuse, table, IncidentsHookDeps,
 };
 use crate::record_locks::{RecordLockGuard, RecordLocks};
 use crate::state::{
@@ -21,7 +21,7 @@ use crate::state::{
 };
 use crate::state_timeline::{NumberPrefixUtil, StateMoveState, StateMoveUtil};
 use async_trait::async_trait;
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, Utc};
 use ou_db_pg::relation_id::{is_present, read as read_id, read_consistent, stamp};
 use ou_db_pg::{
     CarryForward, CreateBy, DbError, HookContext, HookRegistryError, InteractionProps, ModelHooks,
@@ -241,16 +241,6 @@ fn picked_start(
         Some(stage) => Ok((picked, stage)),
         None => refuse(INVALID_INCIDENT_STATE_MESSAGE),
     }
-}
-
-/// The moment `at`, as Node writes a `Date`: to the millisecond.
-fn millis_text(at: &DateTime<Utc>) -> String {
-    at.to_rfc3339_opts(SecondsFormat::Millis, true)
-}
-
-/// Now (`OneUptimeDate.getCurrentDate()`).
-fn now_text() -> String {
-    millis_text(&Utc::now())
 }
 
 /// A place in a list as Node reads one (`toListOrderNumber`, of a whole-number column).
