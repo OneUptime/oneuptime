@@ -7,6 +7,7 @@
 //! `LocalDiskWal` before asynchronously draining and compacting them into
 //! ClickHouse.
 
+use crate::valkey_gates::{is_retryable_clickhouse_insert_error, TelemetryInsertBackpressure};
 use ou_db_ch::{
     ClickHouseClient, ClickHouseError, IngestBuffer, LocalDiskWal, WalConfig, WalRecord,
 };
@@ -14,6 +15,7 @@ use parking_lot::Mutex;
 use serde::Serialize;
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use thiserror::Error;
@@ -130,6 +132,9 @@ pub struct WalBatchWriter {
     wal: Arc<LocalDiskWal>,
     state: Mutex<BatcherState>,
     flush_notify: Arc<Notify>,
+    backpressure: Option<Arc<TelemetryInsertBackpressure>>,
+    backpressure_failure_threshold: u32,
+    consecutive_drain_failures: AtomicU32,
 }
 
 impl std::fmt::Debug for WalBatchWriter {
@@ -140,6 +145,7 @@ impl std::fmt::Debug for WalBatchWriter {
             .field("in_memory_bytes", &stats.in_memory_bytes)
             .field("in_memory_rows", &stats.in_memory_rows)
             .field("wal_disk_bytes", &stats.wal_disk_bytes)
+            .field("has_backpressure_recorder", &self.backpressure.is_some())
             .finish()
     }
 }
@@ -156,7 +162,36 @@ impl WalBatchWriter {
                 in_memory_bytes: 0,
             }),
             flush_notify: Arc::new(Notify::new()),
+            backpressure: None,
+            backpressure_failure_threshold: 1,
+            consecutive_drain_failures: AtomicU32::new(0),
         })
+    }
+
+    /// Attaches a Valkey [`TelemetryInsertBackpressure`] recorder so ClickHouse
+    /// insert failures and WAL backpressure set [`ou_workers::TELEMETRY_INSERT_BACKPRESSURE_KEY`].
+    pub fn with_backpressure(mut self, recorder: Arc<TelemetryInsertBackpressure>) -> Self {
+        self.backpressure = Some(recorder);
+        self
+    }
+
+    /// Sets how many consecutive retryable drain failures are required before
+    /// recording backpressure (defaults to `1`; set to `2` to mirror
+    /// `TelemetryFanInWriter`'s second-attempt threshold).
+    pub fn with_backpressure_threshold(mut self, threshold: u32) -> Self {
+        self.backpressure_failure_threshold = threshold.max(1);
+        self
+    }
+
+    /// Returns the attached backpressure recorder, if any.
+    pub fn backpressure(&self) -> Option<&Arc<TelemetryInsertBackpressure>> {
+        self.backpressure.as_ref()
+    }
+
+    async fn record_backpressure(&self) {
+        if let Some(bp) = &self.backpressure {
+            bp.record().await;
+        }
     }
 
     /// Returns a reference to the underlying `LocalDiskWal`.
@@ -217,12 +252,12 @@ impl WalBatchWriter {
             return Ok(0);
         }
 
-        let ready_to_commit: Option<WalRecord> = {
+        let ready_to_commit: Result<Option<WalRecord>, WalWriterError> = {
             let mut guard = self.state.lock();
             if guard.in_memory_bytes.saturating_add(ndjson_lines.len())
                 > self.config.max_in_memory_bytes
             {
-                return Err(WalWriterError::Backpressure {
+                Err(WalWriterError::Backpressure {
                     status_code: self.config.backpressure_status,
                     message: format!(
                         "in-memory telemetry batch buffer full: {} + {} > {}",
@@ -230,46 +265,62 @@ impl WalBatchWriter {
                         ndjson_lines.len(),
                         self.config.max_in_memory_bytes
                     ),
-                });
-            }
-
-            let state = &mut *guard;
-            state.in_memory_bytes = state.in_memory_bytes.saturating_add(ndjson_lines.len());
-            let mut entry = match state.tables.entry(table.to_string()) {
-                Entry::Occupied(entry) => entry,
-                Entry::Vacant(entry) => entry.insert_entry(TableBatch::new()),
-            };
-            let batch = entry.get_mut();
-            batch.ndjson.extend_from_slice(ndjson_lines);
-            batch.rows = batch.rows.saturating_add(row_count);
-            let should_flush = batch.rows >= self.config.max_batch_rows
-                || batch.ndjson.len() >= self.config.max_batch_bytes;
-
-            if should_flush {
-                let b = entry.remove();
-                state.in_memory_bytes = state.in_memory_bytes.saturating_sub(b.ndjson.len());
-                Some(WalRecord {
-                    table: table.to_string(),
-                    payload: b.ndjson,
                 })
             } else {
-                None
+                let state = &mut *guard;
+                state.in_memory_bytes = state.in_memory_bytes.saturating_add(ndjson_lines.len());
+                let mut entry = match state.tables.entry(table.to_string()) {
+                    Entry::Occupied(entry) => entry,
+                    Entry::Vacant(entry) => entry.insert_entry(TableBatch::new()),
+                };
+                let batch = entry.get_mut();
+                batch.ndjson.extend_from_slice(ndjson_lines);
+                batch.rows = batch.rows.saturating_add(row_count);
+                let should_flush = batch.rows >= self.config.max_batch_rows
+                    || batch.ndjson.len() >= self.config.max_batch_bytes;
+
+                if should_flush {
+                    let b = entry.remove();
+                    state.in_memory_bytes = state.in_memory_bytes.saturating_sub(b.ndjson.len());
+                    Ok(Some(WalRecord {
+                        table: table.to_string(),
+                        payload: b.ndjson,
+                    }))
+                } else {
+                    Ok(None)
+                }
+            }
+        };
+
+        let ready_to_commit = match ready_to_commit {
+            Ok(rec) => rec,
+            Err(err) => {
+                if matches!(err, WalWriterError::Backpressure { .. }) {
+                    self.record_backpressure().await;
+                }
+                return Err(err);
             }
         };
 
         if let Some(rec) = ready_to_commit {
             if let Err(err) = self.wal.append(&rec).await {
                 // Restore bytes back into memory if WAL append failed (e.g. WAL backpressure)
-                let mut guard = self.state.lock();
-                let restored_len = rec.payload.len();
-                let batch = guard
-                    .tables
-                    .entry(rec.table)
-                    .or_insert_with(TableBatch::new);
-                batch.ndjson.extend_from_slice(&rec.payload);
-                batch.rows = batch.rows.saturating_add(row_count);
-                guard.in_memory_bytes = guard.in_memory_bytes.saturating_add(restored_len);
-                return Err(err.into());
+                {
+                    let mut guard = self.state.lock();
+                    let restored_len = rec.payload.len();
+                    let batch = guard
+                        .tables
+                        .entry(rec.table)
+                        .or_insert_with(TableBatch::new);
+                    batch.ndjson.extend_from_slice(&rec.payload);
+                    batch.rows = batch.rows.saturating_add(row_count);
+                    guard.in_memory_bytes = guard.in_memory_bytes.saturating_add(restored_len);
+                }
+                let converted: WalWriterError = err.into();
+                if matches!(converted, WalWriterError::Backpressure { .. }) {
+                    self.record_backpressure().await;
+                }
+                return Err(converted);
             }
             self.flush_notify.notify_one();
             return Ok(1);
@@ -346,14 +397,31 @@ impl WalBatchWriter {
     }
 
     /// Drains all committed `LocalDiskWal` segments into ClickHouse and compacts
-    /// acknowledged segments. If ClickHouse is unreachable, segments stay safely
-    /// on disk for the next retry.
+    /// acknowledged segments. If ClickHouse is unreachable or pushes back,
+    /// segments stay safely on disk for the next retry and the Valkey
+    /// [`ou_workers::TELEMETRY_INSERT_BACKPRESSURE_KEY`] marker is recorded.
     pub async fn drain_wal_to_clickhouse(
         &self,
         client: &ClickHouseClient,
     ) -> Result<usize, WalWriterError> {
-        let flushed = client.flush_wal(&self.wal).await?;
-        Ok(flushed)
+        match client.flush_wal(&self.wal).await {
+            Ok(flushed) => {
+                self.consecutive_drain_failures.store(0, Ordering::Relaxed);
+                Ok(flushed)
+            }
+            Err(err) => {
+                if is_retryable_clickhouse_insert_error(&err) {
+                    let count = self
+                        .consecutive_drain_failures
+                        .fetch_add(1, Ordering::SeqCst)
+                        .saturating_add(1);
+                    if count >= self.backpressure_failure_threshold {
+                        self.record_backpressure().await;
+                    }
+                }
+                Err(err.into())
+            }
+        }
     }
 
     /// Convenience helper: flushes memory -> WAL and drains WAL -> ClickHouse.

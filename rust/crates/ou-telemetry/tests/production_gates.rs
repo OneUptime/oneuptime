@@ -1,0 +1,832 @@
+//! Live PostgreSQL + Valkey + ClickHouse integration tests for Wave 2D
+//! production telemetry gates:
+//! - `PgValkeyBudgetGate` (3-tier hierarchy, Valkey Lua accounting, reconciliation, fail-open)
+//! - `ValkeyRpmLimiter` (atomic INCRBY+EXPIRE Lua, window reset, fail-open)
+//! - `ValkeyQueueShedder` (PG `ou_jobs` backlog + hysteresis + Valkey memory/backpressure)
+//! - `TelemetryInsertBackpressure` + `WalBatchWriter` (ClickHouse insert failure -> Valkey marker)
+//! - `PgBillingProjectAdmission` (`BILLING_ENABLED=true`: Free/Paid/Marketplace/Reseller/provider)
+//! - `build_production_otlp_router` + `spawn_production_otlp_grpc_server` end-to-end
+
+use async_trait::async_trait;
+use axum::body::Body;
+use chrono::{Duration as ChronoDuration, TimeZone, Utc};
+use fred::interfaces::KeysInterface;
+use fred::prelude::Builder;
+use http::{Method, Request, StatusCode};
+use ou_billing::{
+    BillingError, BillingProvider, BillingService, BillingSettings, BillingSubscription, Invoice,
+    InvoicePaymentResult, MeteredPlanPrice, MeteredSubscription, MeteredUsageWriteOptions,
+    NewCustomer, PaymentMethod, PlanSubscription, SubscribeToMeteredPlan, SubscribeToPlan,
+    SubscriptionItemSpec, SubscriptionPlans, SubscriptionStatus, SubscriptionStatusPage,
+};
+use ou_cache::{CacheBackend, ValkeyCacheBackend};
+use ou_crypto::{encrypt, legacy_hash_bare};
+use ou_db_ch::{ClickHouseClient, ClickHouseConfig, WalConfig};
+use ou_jobs::{EnqueueJob, PgJobQueue};
+use ou_telemetry::auth::{
+    BudgetRefusalKind, BudgetScope, BudgetSignal, QueueShedder, RpmDecision, HEADER_ONEUPTIME_TOKEN,
+};
+use ou_telemetry::billing_admission::{
+    shared_generation_key, shared_verdict_key, PgBillingProjectAdmission,
+};
+use ou_telemetry::budget_gate::{
+    budget_active_set_key, budget_day_key, budget_rate_key, compute_budget_day, PgValkeyBudgetGate,
+    BUDGET_TOTAL_SIGNAL_SLUG, GLOBAL_CONFIG_ID,
+};
+use ou_telemetry::ingestion_keys::{
+    IngestionKeyError, PayAsYouGo, PAY_AS_YOU_GO_PAYMENT_REQUIRED_MESSAGE,
+};
+use ou_telemetry::production::{build_production_otlp_router, ProductionOtlpConfig};
+use ou_telemetry::ttl_cache::ManualClock;
+use ou_telemetry::valkey_gates::{
+    is_valkey_over_memory_limit, parse_queued_telemetry_job_key, parse_valkey_info, rpm_rate_key,
+    QueueShedderSettings, TelemetryInsertBackpressure, ValkeyQueueShedder, ValkeyRpmLimiter,
+};
+use ou_telemetry::wal_writer::{WalBatchWriter, WalBatcherConfig};
+use ou_workers::TELEMETRY_INSERT_BACKPRESSURE_KEY;
+use serde_json::json;
+use sqlx::PgPool;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+use tower::ServiceExt;
+use uuid::Uuid;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+async fn valkey_backend() -> Result<Option<Arc<ValkeyCacheBackend>>, Box<dyn std::error::Error>> {
+    let Some(url) = ou_testkit::service_url(ou_testkit::VALKEY_URL_VAR)? else {
+        return Ok(None);
+    };
+    Ok(Some(Arc::new(ValkeyCacheBackend::connect(&url).await?)))
+}
+
+async fn insert_project(pool: &PgPool) -> Result<Uuid, sqlx::Error> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Test', $2)"#,
+    )
+    .bind(id)
+    .bind(format!("test-{id}"))
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+async fn insert_ingestion_key(
+    pool: &PgPool,
+    project_id: Uuid,
+    raw_secret: &str,
+    encryption_secret: &str,
+) -> Result<Uuid, sqlx::Error> {
+    let id = Uuid::new_v4();
+    let hash = legacy_hash_bare(&raw_secret.to_lowercase(), encryption_secret);
+    let sealed = encrypt(raw_secret, encryption_secret);
+    sqlx::query(
+        r#"INSERT INTO "TelemetryIngestionKey"
+           ("_id", "version", "projectId", "name", "secretKey", "secretKeyHash", "keyType", "isEnabled")
+           VALUES ($1, 1, $2, 'Test Key', $3, $4, 'Server', true)"#,
+    )
+    .bind(id)
+    .bind(project_id)
+    .bind(sealed)
+    .bind(hash)
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+fn sample_plans() -> SubscriptionPlans {
+    SubscriptionPlans::from_env([
+        (
+            "SUBSCRIPTION_PLAN_FREE",
+            "Free,price_free_m,price_free_y,0,0,1,0",
+        ),
+        (
+            "SUBSCRIPTION_PLAN_GROWTH",
+            "Growth,price_growth_m,price_growth_y,22,220,2,14",
+        ),
+        (
+            "SUBSCRIPTION_PLAN_SCALE",
+            "Scale,price_scale_m,price_scale_y,99,990,3,14",
+        ),
+    ])
+}
+
+#[derive(Debug)]
+struct MockBillingProvider {
+    has_methods: AtomicBool,
+    calls: AtomicUsize,
+}
+
+impl MockBillingProvider {
+    fn new(has_methods: bool) -> Self {
+        Self {
+            has_methods: AtomicBool::new(has_methods),
+            calls: AtomicUsize::new(0),
+        }
+    }
+}
+
+#[async_trait]
+impl BillingProvider for MockBillingProvider {
+    async fn create_customer(&self, _: NewCustomer<'_>) -> Result<String, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn subscribe_to_plan(
+        &self,
+        _: SubscribeToPlan<'_>,
+    ) -> Result<PlanSubscription, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn subscribe_to_metered_plan(
+        &self,
+        _: SubscribeToMeteredPlan<'_>,
+    ) -> Result<MeteredSubscription, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn is_promo_code_valid(&self, _: &str) -> Result<bool, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn change_plan(
+        &self,
+        _: &str,
+        _: &[SubscriptionItemSpec],
+        _: &str,
+    ) -> Result<BillingSubscription, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn change_quantity(&self, _: &str, _: u64, _: &str) -> Result<(), BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn add_or_update_metered_pricing(
+        &self,
+        _: &str,
+        _: &MeteredPlanPrice,
+        _: u64,
+        _: MeteredUsageWriteOptions<'_>,
+    ) -> Result<(), BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn pay_invoice(&self, _: &str) -> Result<InvoicePaymentResult, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn extend_trial(&self, _: &str, _: u32, _: i64) -> Result<i64, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn cancel_subscription(&self, _: &str) -> Result<(), BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn get_customer_balance(&self, _: &str) -> Result<i64, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn get_subscription_items(
+        &self,
+        _: &str,
+    ) -> Result<Vec<SubscriptionItemSpec>, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn get_subscription(&self, _: &str) -> Result<BillingSubscription, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn get_subscription_status(&self, _: &str) -> Result<SubscriptionStatus, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn list_subscription_statuses(
+        &self,
+        _: Option<&str>,
+        _: u32,
+    ) -> Result<SubscriptionStatusPage, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn get_payment_methods(&self, _: &str) -> Result<Vec<PaymentMethod>, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn has_payment_methods(&self, _customer_id: &str) -> Result<bool, BillingError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(self.has_methods.load(Ordering::SeqCst))
+    }
+    async fn set_default_payment_method(&self, _: &str, _: &str) -> Result<(), BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn make_payment_method_default(&self, _: &str, _: &str) -> Result<(), BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn sync_subscription_payment_methods_with_customer_default(
+        &self,
+        _: &str,
+    ) -> Result<Vec<String>, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn delete_payment_method(&self, _: &str, _: &str) -> Result<(), BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn get_setup_intent_secret(&self, _: &str) -> Result<String, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn get_invoices(&self, _: &str) -> Result<Vec<Invoice>, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn get_invoice(&self, _: &str, _: &str) -> Result<Invoice, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn void_invoice(&self, _: &str) -> Result<(), BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+}
+
+#[tokio::test]
+async fn pg_valkey_budget_gate_enforces_three_tier_hierarchy_and_rate_limits() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let valkey = ou_testkit::or_skip!(valkey_backend().await?);
+    let client = valkey.client().clone();
+
+    let project_id = insert_project(&pool).await?;
+    let key_id =
+        insert_ingestion_key(&pool, project_id, &Uuid::new_v4().to_string(), "sec").await?;
+    let pid = project_id.to_string();
+    let kid = key_id.to_string();
+
+    let now = Utc
+        .with_ymd_and_hms(2026, 12, 14, 10, 0, 0)
+        .single()
+        .ok_or("bad date")?;
+    let day = compute_budget_day(now, Some("00:00"), Some("UTC"));
+    assert_eq!(day.id, "20261214T0000Z");
+
+    let gate = PgValkeyBudgetGate::new(pool.clone(), Some(client.clone()));
+
+    // 1. Unlimited project admits immediately without writing Valkey counters.
+    assert!(gate
+        .admit_at(&pid, &kid, BudgetSignal::Logs, 1024, now)
+        .await
+        .is_ok());
+    let proj_log_key = budget_day_key(&day.id, "project", &pid, "logs");
+    let exists: i64 = client.exists(&proj_log_key).await?;
+    assert_eq!(exists, 0);
+
+    // 2. Configure small per-signal daily limit on Project (~1 KiB = 1024 / 2^30 GiB)
+    //    and a slightly tighter key limit (~512 B).
+    let one_kib_gb = 1024.0_f64 / (1024.0 * 1024.0 * 1024.0);
+    let half_kib_gb = 512.0_f64 / (1024.0 * 1024.0 * 1024.0);
+    sqlx::query(r#"UPDATE "Project" SET "logsDailyIngestionBudgetInGB" = $2 WHERE "_id" = $1"#)
+        .bind(project_id)
+        .bind(one_kib_gb)
+        .execute(&pool)
+        .await?;
+    sqlx::query(
+        r#"UPDATE "TelemetryIngestionKey" SET "logsDailyIngestionBudgetInGB" = $2 WHERE "_id" = $1"#,
+    )
+    .bind(key_id)
+    .bind(half_kib_gb)
+    .execute(&pool)
+    .await?;
+    gate.clear_project_cache(Some(&pid));
+    gate.clear_key_cache(Some(&kid));
+
+    // First 600 bytes crosses key's 512 B limit (Node admits crossing request, refuses next).
+    assert!(gate
+        .admit_at(&pid, &kid, BudgetSignal::Logs, 600, now)
+        .await
+        .is_ok());
+    // Second request is refused at IngestionKey scope (403 DailyBudgetExhausted).
+    let refusal = gate
+        .admit_at(&pid, &kid, BudgetSignal::Logs, 100, now)
+        .await
+        .err()
+        .ok_or("expected key daily exhaustion")?;
+    assert_eq!(refusal.kind, BudgetRefusalKind::DailyBudgetExhausted);
+    assert_eq!(refusal.scope, BudgetScope::IngestionKey);
+    assert!(refusal.retry_after_seconds.is_none());
+
+    // Another key in the same project can still send up to the project's 1024 B limit (600 already used).
+    let key2 = insert_ingestion_key(&pool, project_id, &Uuid::new_v4().to_string(), "sec").await?;
+    let kid2 = key2.to_string();
+    assert!(gate
+        .admit_at(&pid, &kid2, BudgetSignal::Logs, 500, now)
+        .await
+        .is_ok());
+    // Now project total logs used = 1100 >= 1024 -> refused at ProjectSignal scope!
+    let proj_refusal = gate
+        .admit_at(&pid, &kid2, BudgetSignal::Logs, 50, now)
+        .await
+        .err()
+        .ok_or("expected project signal daily exhaustion")?;
+    assert_eq!(proj_refusal.kind, BudgetRefusalKind::DailyBudgetExhausted);
+    assert_eq!(proj_refusal.scope, BudgetScope::ProjectSignal);
+
+    // 3. Reconcile negative delta (-900) brings project back under 1024 B so it admits again.
+    assert!(
+        gate.reconcile(&day.id, &[("project", &pid, "logs", None)], -900, now)
+            .await
+    );
+    assert!(gate
+        .admit_at(&pid, &kid2, BudgetSignal::Logs, 100, now)
+        .await
+        .is_ok());
+
+    // 4. Project total budget overrides everything when exhausted (tier 1 beats tier 2).
+    sqlx::query(r#"UPDATE "Project" SET "totalDailyIngestionBudgetInGB" = $2 WHERE "_id" = $1"#)
+        .bind(project_id)
+        .bind(half_kib_gb)
+        .execute(&pool)
+        .await?;
+    gate.clear_project_cache(Some(&pid));
+    assert!(gate
+        .admit_at(&pid, &kid2, BudgetSignal::Traces, 600, now)
+        .await
+        .is_ok());
+    let total_refusal = gate
+        .admit_at(&pid, &kid2, BudgetSignal::Metrics, 10, now)
+        .await
+        .err()
+        .ok_or("expected project total daily exhaustion")?;
+    assert_eq!(total_refusal.kind, BudgetRefusalKind::DailyBudgetExhausted);
+    assert_eq!(total_refusal.scope, BudgetScope::ProjectTotal);
+
+    // 5. Project 0 override lifts instance default set in GlobalConfig.
+    sqlx::query(
+        r#"UPDATE "GlobalConfig" SET "tracesDailyIngestionBudgetInGB" = $2 WHERE "_id" = $1"#,
+    )
+    .bind(GLOBAL_CONFIG_ID)
+    .bind(half_kib_gb)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"UPDATE "Project" SET "totalDailyIngestionBudgetInGB" = 0, "tracesDailyIngestionBudgetInGB" = 0 WHERE "_id" = $1"#,
+    )
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    gate.clear_instance_cache();
+    gate.clear_project_cache(Some(&pid));
+    assert!(gate
+        .admit_at(&pid, &kid2, BudgetSignal::Traces, 5_000, now)
+        .await
+        .is_ok());
+
+    // 6. Per-second GCRA rate limit (~1 KiB/s) refuses burst > 1s with RateLimited + retry_after.
+    let one_kib_mb = 1024.0_f64 / (1024.0 * 1024.0);
+    sqlx::query(
+        r#"UPDATE "Project" SET "metricsIngestionRateLimitInMBPerSecond" = $2 WHERE "_id" = $1"#,
+    )
+    .bind(project_id)
+    .bind(one_kib_mb)
+    .execute(&pool)
+    .await?;
+    gate.clear_project_cache(Some(&pid));
+    assert!(gate
+        .admit_at(&pid, &kid2, BudgetSignal::Metrics, 3_072, now)
+        .await
+        .is_ok());
+    let rate_refusal = gate
+        .admit_at(&pid, &kid2, BudgetSignal::Metrics, 100, now)
+        .await
+        .err()
+        .ok_or("expected rate limit refusal")?;
+    assert_eq!(rate_refusal.kind, BudgetRefusalKind::RateLimited);
+    assert_eq!(rate_refusal.scope, BudgetScope::ProjectSignal);
+    assert!(rate_refusal.retry_after_seconds.unwrap_or(0) >= 1);
+
+    // 7. Fail-open when Valkey is None or disconnected.
+    let fail_open_gate = PgValkeyBudgetGate::new(pool.clone(), None);
+    assert!(fail_open_gate
+        .admit_at(&pid, &kid2, BudgetSignal::Metrics, 100_000, now)
+        .await
+        .is_ok());
+
+    // Cleanup Valkey keys created by this test.
+    for k in [
+        budget_day_key(&day.id, "project", &pid, "logs"),
+        budget_day_key(&day.id, "project", &pid, "traces"),
+        budget_day_key(&day.id, "project", &pid, "metrics"),
+        budget_day_key(&day.id, "project", &pid, BUDGET_TOTAL_SIGNAL_SLUG),
+        budget_day_key(&day.id, "ingestion-key", &kid, "logs"),
+        budget_rate_key("project", &pid, "logs"),
+        budget_rate_key("project", &pid, "traces"),
+        budget_rate_key("project", &pid, "metrics"),
+        budget_rate_key("project", &pid, BUDGET_TOTAL_SIGNAL_SLUG),
+        budget_rate_key("ingestion-key", &kid, "logs"),
+        budget_active_set_key(&day.id),
+    ] {
+        let _: i64 = client.del(&k).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn valkey_rpm_limiter_counts_sets_ttl_and_fails_open() -> TestResult {
+    let valkey = ou_testkit::or_skip!(valkey_backend().await?);
+    let client = valkey.client().clone();
+    let limiter = ValkeyRpmLimiter::with_jitter(client.clone(), 0);
+
+    let key_id = Uuid::new_v4().to_string();
+    let now = Utc
+        .with_ymd_and_hms(2026, 12, 14, 10, 15, 20)
+        .single()
+        .ok_or("bad date")?;
+    let bucket = now.timestamp_millis().div_euclid(60_000);
+    let redis_key = rpm_rate_key(&key_id, bucket);
+
+    // 0 limit -> unlimited without touching Valkey.
+    assert_eq!(
+        limiter.consume_at(&key_id, 0, now).await,
+        RpmDecision::Allowed
+    );
+    let exists: i64 = client.exists(&redis_key).await?;
+    assert_eq!(exists, 0);
+
+    // Limit = 3: first 3 allowed, 4th rate-limited with retry_after = 40s.
+    for _ in 0..3 {
+        assert_eq!(
+            limiter.consume_at(&key_id, 3, now).await,
+            RpmDecision::Allowed
+        );
+    }
+    assert_eq!(
+        limiter.consume_at(&key_id, 3, now).await,
+        RpmDecision::RateLimited {
+            retry_after_seconds: 40,
+            first_in_window: true,
+        }
+    );
+    assert_eq!(
+        limiter.consume_at(&key_id, 3, now).await,
+        RpmDecision::RateLimited {
+            retry_after_seconds: 40,
+            first_in_window: false,
+        }
+    );
+
+    let ttl: i64 = client.ttl(&redis_key).await?;
+    assert!(ttl > 60 && ttl <= 120, "unexpected TTL: {ttl}");
+
+    // Disconnected client fails open (`CounterUnavailable`).
+    let disconnected = Builder::default_centralized().build()?;
+    let offline_limiter = ValkeyRpmLimiter::with_jitter(disconnected, 0);
+    assert_eq!(
+        offline_limiter.consume_at(&key_id, 1, now).await,
+        RpmDecision::CounterUnavailable
+    );
+
+    let _: i64 = client.del(&redis_key).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn valkey_queue_shedder_and_clickhouse_backpressure_integration() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let valkey = ou_testkit::or_skip!(valkey_backend().await?);
+    let client = valkey.client().clone();
+
+    // Ensure clean backpressure key before starting.
+    let _: i64 = client.del(TELEMETRY_INSERT_BACKPRESSURE_KEY).await?;
+
+    // 1. PG ou_jobs shedding + 80% release hysteresis.
+    let pg_jobs = PgJobQueue::new(pool.clone());
+    pg_jobs.ensure_schema().await?;
+    let project_a = Uuid::new_v4().to_string();
+    let project_b = Uuid::new_v4().to_string();
+
+    for i in 0..5 {
+        let mut job = EnqueueJob::new(
+            "Telemetry",
+            json!({ "projectId": project_a, "signal": "logs" }),
+        );
+        job.idempotency_key = Some(format!("logs-{project_a}-batch-{i}"));
+        pg_jobs.enqueue(&job).await?;
+    }
+
+    let shedder = ValkeyQueueShedder::new(
+        Some(pool.clone()),
+        Some(client.clone()),
+        QueueShedderSettings {
+            project_queue_limit: 5,
+            valkey_memory_limit_percent: 85,
+            retry_after_seconds: 30,
+            refresh_interval: Duration::from_secs(10),
+            stale_after: Duration::from_secs(60),
+            shed_on_clickhouse_backpressure: true,
+        },
+    );
+
+    // Before first refresh -> fails open.
+    assert!(shedder.check_shed(&project_a, BudgetSignal::Logs).is_none());
+
+    shedder.refresh().await;
+    // Project A logs >= 5 -> shed; Project A traces & Project B logs -> NOT shed.
+    let shed = shedder
+        .check_shed(&project_a, BudgetSignal::Logs)
+        .ok_or("expected project A logs to shed")?;
+    assert_eq!(shed.scope, BudgetScope::QueueShedding);
+    assert_eq!(shed.retry_after_seconds, Some(30));
+    assert!(shedder
+        .check_shed(&project_a, BudgetSignal::Traces)
+        .is_none());
+    assert!(shedder.check_shed(&project_b, BudgetSignal::Logs).is_none());
+
+    // Delete 1 job -> 4 left = 80% of 5 -> STILL shed because of hysteresis!
+    sqlx::query(
+        r#"DELETE FROM "ou_jobs" WHERE "id" = (SELECT "id" FROM "ou_jobs" WHERE "queue" = 'Telemetry' LIMIT 1)"#,
+    )
+    .execute(&pool)
+    .await?;
+    shedder.refresh().await;
+    assert!(shedder.check_shed(&project_a, BudgetSignal::Logs).is_some());
+
+    // Delete 1 more -> 3 left < 80% of 5 -> released!
+    sqlx::query(
+        r#"DELETE FROM "ou_jobs" WHERE "id" = (SELECT "id" FROM "ou_jobs" WHERE "queue" = 'Telemetry' LIMIT 1)"#,
+    )
+    .execute(&pool)
+    .await?;
+    shedder.refresh().await;
+    assert!(shedder.check_shed(&project_a, BudgetSignal::Logs).is_none());
+
+    // 2. ClickHouse insert failure via WalBatchWriter sets TELEMETRY_INSERT_BACKPRESSURE_KEY in Valkey!
+    let wal_dir = tempfile::tempdir()?;
+    let bp = Arc::new(TelemetryInsertBackpressure::new(
+        Arc::clone(&valkey) as Arc<dyn CacheBackend>
+    ));
+    let wal_writer = WalBatchWriter::open(WalBatcherConfig::new(WalConfig::new(wal_dir.path())))?
+        .with_backpressure(Arc::clone(&bp));
+    wal_writer
+        .enqueue_row("LogItemV3", &json!({ "body": "hello" }))
+        .await?;
+    wal_writer.flush_all_to_wal().await?;
+
+    // Drain against an unreachable ClickHouse endpoint -> error AND Valkey key set with ~120s TTL.
+    let bad_ch = ClickHouseClient::new(ClickHouseConfig {
+        request_timeout: Duration::from_millis(500),
+        ..ClickHouseConfig::new("http://127.0.0.1:1")
+    })?;
+    assert!(wal_writer.drain_wal_to_clickhouse(&bad_ch).await.is_err());
+    assert!(bp.is_active().await);
+    assert!(ou_workers::is_clickhouse_pushing_back(valkey.as_ref()).await);
+    let ttl: i64 = client.ttl(TELEMETRY_INSERT_BACKPRESSURE_KEY).await?;
+    assert!(ttl > 60 && ttl <= 120, "unexpected backpressure TTL: {ttl}");
+
+    // Shedder sees active ClickHouse backpressure on refresh and sheds bulk signals when enabled.
+    shedder.refresh().await;
+    assert!(shedder.is_clickhouse_backpressure_active());
+    assert!(shedder
+        .check_shed(&project_b, BudgetSignal::Metrics)
+        .is_some());
+
+    // Throttle prevents immediate rewrite within 10s.
+    assert!(!bp.record().await);
+
+    // Cleanup global backpressure key.
+    let _: i64 = client.del(TELEMETRY_INSERT_BACKPRESSURE_KEY).await?;
+
+    // Pure helper unit assertions.
+    let info = parse_valkey_info("# Memory\nused_memory:900\nmaxmemory:1000\n");
+    assert!(is_valkey_over_memory_limit(&info, 85));
+    assert!(!is_valkey_over_memory_limit(&info, 95));
+    let parsed_job = parse_queued_telemetry_job_key(&format!("traces-{project_a}-123"));
+    assert_eq!(
+        parsed_job,
+        Some((project_a.to_lowercase(), BudgetSignal::Traces))
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn pg_billing_project_admission_enforces_payg_rules() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let valkey = ou_testkit::or_skip!(valkey_backend().await?);
+    let cache: Arc<dyn CacheBackend> = Arc::clone(&valkey) as Arc<dyn CacheBackend>;
+    let clock = ManualClock::new();
+    let plans = sample_plans();
+
+    // 1. BILLING_ENABLED=false admits everything.
+    let off = PgBillingProjectAdmission::new(
+        pool.clone(),
+        false,
+        plans.clone(),
+        None,
+        Some(Arc::clone(&cache)),
+        clock.clone(),
+    );
+    let free_no_card = insert_project(&pool).await?;
+    off.require(&free_no_card.to_string()).await?;
+
+    // 2. BILLING_ENABLED=true: Free plan without card -> 402 PaymentRequired.
+    let provider = Arc::new(MockBillingProvider::new(false));
+    let billing_svc = Arc::new(BillingService::new(
+        BillingSettings::new(true, "sk_test_mock", ""),
+        Some(provider.clone()),
+    ));
+    let on = PgBillingProjectAdmission::new(
+        pool.clone(),
+        true,
+        plans,
+        Some(billing_svc),
+        Some(Arc::clone(&cache)),
+        clock.clone(),
+    );
+
+    sqlx::query(
+        r#"UPDATE "Project" SET "paymentProviderPlanId" = 'price_free_m', "paymentProviderCustomerId" = 'cus_1' WHERE "_id" = $1"#,
+    )
+    .bind(free_no_card)
+    .execute(&pool)
+    .await?;
+
+    let err = on
+        .require(&free_no_card.to_string())
+        .await
+        .err()
+        .ok_or("expected PaymentRequired for free project without card")?;
+    assert_eq!(
+        err,
+        IngestionKeyError::PaymentRequired(PAY_AS_YOU_GO_PAYMENT_REQUIRED_MESSAGE.to_string())
+    );
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+
+    // Adding a card and invalidating makes the provider check succeed and cache true in PG + Valkey.
+    provider.has_methods.store(true, Ordering::SeqCst);
+    on.invalidate(&free_no_card.to_string()).await;
+    // Also clear kept payment method readAt so live check runs.
+    sqlx::query(
+        r#"UPDATE "Project" SET "paymentProviderPaymentMethodReadAt" = NULL WHERE "_id" = $1"#,
+    )
+    .bind(free_no_card)
+    .execute(&pool)
+    .await?;
+    on.require(&free_no_card.to_string()).await?;
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
+    let kept: Option<bool> = sqlx::query_scalar(
+        r#"SELECT "paymentProviderHasPaymentMethod" FROM "Project" WHERE "_id" = $1"#,
+    )
+    .bind(free_no_card)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(kept, Some(true));
+
+    // 3. Paid plan (Growth) -> admitted without touching provider.
+    let paid = insert_project(&pool).await?;
+    sqlx::query(
+        r#"UPDATE "Project" SET "paymentProviderPlanId" = 'price_growth_m' WHERE "_id" = $1"#,
+    )
+    .bind(paid)
+    .execute(&pool)
+    .await?;
+    on.require(&paid.to_string()).await?;
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
+
+    // 4. Marketplace project -> active admitted, canceled refused.
+    let mkt = insert_project(&pool).await?;
+    sqlx::query(
+        r#"UPDATE "Project" SET "billingMarketplace" = 'aws', "paymentProviderSubscriptionStatus" = 'active' WHERE "_id" = $1"#,
+    )
+    .bind(mkt)
+    .execute(&pool)
+    .await?;
+    on.require(&mkt.to_string()).await?;
+
+    sqlx::query(
+        r#"UPDATE "Project" SET "paymentProviderSubscriptionStatus" = 'canceled' WHERE "_id" = $1"#,
+    )
+    .bind(mkt)
+    .execute(&pool)
+    .await?;
+    on.invalidate(&mkt.to_string()).await;
+    assert!(matches!(
+        on.require(&mkt.to_string()).await,
+        Err(IngestionKeyError::PaymentRequired(_))
+    ));
+
+    // 5. Reseller agreement with redeemed PromoCode -> admitted!
+    let reseller_proj = insert_project(&pool).await?;
+    let reseller_id = Uuid::new_v4();
+    let reseller_plan_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Reseller" ("_id", "version", "name", "description", "username", "password", "resellerId", "changePlanLink", "enableTelemetryFeatures")
+           VALUES ($1, 1, 'R', 'Reseller desc', 'r-user', 'r-pass', 'r-1', 'https://example.com', true)"#,
+    )
+    .bind(reseller_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "ResellerPlan" ("_id", "version", "resellerId", "name", "description", "planId", "planType")
+           VALUES ($1, 1, $2, 'RP', 'Reseller plan desc', 'rp-1', 'Scale')"#,
+    )
+    .bind(reseller_plan_id)
+    .bind(reseller_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"UPDATE "Project" SET "resellerId" = $2, "resellerPlanId" = $3 WHERE "_id" = $1"#,
+    )
+    .bind(reseller_proj)
+    .bind(reseller_id)
+    .bind(reseller_plan_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "PromoCode" ("_id", "version", "promoCodeId", "resellerId", "projectId", "isPromoCodeUsed")
+           VALUES ($1, 1, 'PROMO-1', $2, $3, true)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(reseller_id)
+    .bind(reseller_proj)
+    .execute(&pool)
+    .await?;
+    on.require(&reseller_proj.to_string()).await?;
+
+    // 6. Fresh kept payment method within 24h on Free plan -> admitted without provider call.
+    let fresh_card = insert_project(&pool).await?;
+    sqlx::query(
+        r#"UPDATE "Project"
+           SET "paymentProviderPlanId" = 'price_free_m',
+               "paymentProviderCustomerId" = 'cus_fresh',
+               "paymentProviderHasPaymentMethod" = true,
+               "paymentProviderPaymentMethodReadAt" = $2
+           WHERE "_id" = $1"#,
+    )
+    .bind(fresh_card)
+    .bind(Utc::now() - ChronoDuration::hours(2))
+    .execute(&pool)
+    .await?;
+    on.require(&fresh_card.to_string()).await?;
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
+
+    // Cleanup Valkey keys.
+    for pid in [free_no_card, paid, mkt, reseller_proj, fresh_card] {
+        let s = pid.to_string();
+        let _ = cache.delete(&shared_verdict_key(&s)).await;
+        let _ = cache.delete(&shared_generation_key(&s)).await;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn build_production_otlp_router_and_grpc_server_end_to_end() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let valkey = ou_testkit::or_skip!(valkey_backend().await?);
+    let wal_dir = tempfile::tempdir()?;
+    let enc = "prod-otlp-test-secret";
+
+    let mut config = ProductionOtlpConfig::new(
+        pool.clone(),
+        Some(Arc::clone(&valkey)),
+        WalBatcherConfig::new(WalConfig::new(wal_dir.path())),
+        enc,
+        None,
+    );
+    config.billing_enabled = true;
+    config.subscription_plans = sample_plans();
+
+    let runtime = build_production_otlp_router(config)?;
+
+    // Unpaid project -> HTTP 402 Payment Required.
+    let unpaid_proj = insert_project(&pool).await?;
+    let unpaid_token = Uuid::new_v4().to_string();
+    insert_ingestion_key(&pool, unpaid_proj, &unpaid_token, enc).await?;
+
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/otlp/v1/logs")
+        .header("content-type", "application/json")
+        .header(HEADER_ONEUPTIME_TOKEN, &unpaid_token)
+        .body(Body::from(r#"{"resourceLogs":[]}"#))?;
+    let resp = runtime.router.clone().oneshot(req).await?;
+    assert_eq!(resp.status(), StatusCode::PAYMENT_REQUIRED);
+
+    // Paid project -> HTTP 200 OK under /telemetry/otlp/v1/logs.
+    let paid_proj = insert_project(&pool).await?;
+    sqlx::query(
+        r#"UPDATE "Project" SET "paymentProviderPlanId" = 'price_growth_m' WHERE "_id" = $1"#,
+    )
+    .bind(paid_proj)
+    .execute(&pool)
+    .await?;
+    let paid_token = Uuid::new_v4().to_string();
+    insert_ingestion_key(&pool, paid_proj, &paid_token, enc).await?;
+
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/telemetry/otlp/v1/logs")
+        .header("content-type", "application/json")
+        .header(HEADER_ONEUPTIME_TOKEN, &paid_token)
+        .body(Body::from(r#"{"resourceLogs":[]}"#))?;
+    let resp = runtime.router.clone().oneshot(req).await?;
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    // Spawn OTLP gRPC server on ephemeral port and shut down cleanly.
+    let handle = runtime
+        .spawn_grpc_server(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+        .await?;
+    assert_ne!(handle.local_addr.port(), 0);
+    handle.shutdown().await;
+
+    // Cleanup Valkey keys.
+    for pid in [unpaid_proj, paid_proj] {
+        let s = pid.to_string();
+        let _ = valkey.delete(&shared_verdict_key(&s)).await;
+        let _ = valkey.delete(&shared_generation_key(&s)).await;
+    }
+    Ok(())
+}

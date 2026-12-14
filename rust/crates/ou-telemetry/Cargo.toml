@@ -14,6 +14,7 @@ axum.workspace = true
 base64.workspace = true
 bytes.workspace = true
 chrono.workspace = true
+chrono-tz.workspace = true
 flate2.workspace = true
 fred.workspace = true
 futures.workspace = true
@@ -23,10 +24,12 @@ http.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
+ou-billing.workspace = true
 ou-cache.workspace = true
 ou-crypto.workspace = true
 ou-db-ch.workspace = true
 ou-db-pg.workspace = true
+ou-workers = { version = "18.7.0", path = "../ou-workers" }
 parking_lot.workspace = true
 rand.workspace = true
 regex-automata.workspace = true
@@ -45,6 +48,7 @@ uuid.workspace = true
 # The Postgres-backed tests use the baseline fixtures, which only the feature builds.
 ou-db-ch = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
+ou-jobs.workspace = true
 ou-testkit.workspace = true
 tempfile.workspace = true
 tower.workspace = true
