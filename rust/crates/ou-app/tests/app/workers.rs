@@ -68,6 +68,7 @@ async fn the_background_jobs_work_node_s_queues_until_the_server_shuts_down() ->
         ou_domain_core::infra_jobs::discovered_device_age_out::AGE_OUT_DISCOVERED_DEVICES,
         ou_telemetry_jobs::telemetry_usage::jobs::DELETE_OLD_TELEMETRY_USAGE,
         check_heartbeat,
+        "TelemetryMonitor:MonitorTelemetryMonitor",
     ];
     ported.extend(
         ou_domain_core::infra_jobs::connection_tests::KINDS
@@ -84,26 +85,36 @@ async fn the_background_jobs_work_node_s_queues_until_the_server_shuts_down() ->
             "{ported}: {info}"
         );
     }
-    // MonitorIngest queue is worked via also_work and both probe-ingest and
-    // incoming-request-ingest handlers are registered in the job dictionary.
-    assert!(
-        info["queuesWorked"]
-            .as_array()
-            .is_some_and(|queues| queues.iter().any(|q| q == "MonitorIngest")),
-        "expected MonitorIngest in queuesWorked: {info}"
-    );
-    assert!(
-        jobs.runtime
-            .dictionary()
-            .has(ou_monitor::ingest_jobs::jobs::PROBE_INGEST),
-        "probe-ingest handler must be registered"
-    );
-    assert!(
-        jobs.runtime
-            .dictionary()
-            .has(ou_monitor::ingest_jobs::jobs::INCOMING_REQUEST_INGEST),
-        "incoming-request-ingest handler must be registered"
-    );
+    // MonitorIngest, TelemetryMonitorEvaluation, Workflow, and Runbook queues are
+    // all worked via also_work and their handlers are registered in the job dictionary.
+    for queue_name in [
+        "MonitorIngest",
+        "TelemetryMonitorEvaluation",
+        "Workflow",
+        "Runbook",
+    ] {
+        assert!(
+            info["queuesWorked"]
+                .as_array()
+                .is_some_and(|queues| queues.iter().any(|q| q == queue_name)),
+            "expected {queue_name} in queuesWorked: {info}"
+        );
+    }
+    for handler_name in [
+        ou_monitor::ingest_jobs::jobs::PROBE_INGEST,
+        ou_monitor::ingest_jobs::jobs::INCOMING_REQUEST_INGEST,
+        ou_monitor::telemetry_monitor::extra_ingest_jobs::SERVER_MONITOR_INGEST,
+        ou_monitor::telemetry_monitor::extra_ingest_jobs::INCOMING_EMAIL_INGEST,
+        ou_monitor::telemetry_monitor::TELEMETRY_MONITOR_EVALUATION_JOB,
+        ou_monitor::telemetry_monitor::EVALUATE_TELEMETRY_MONITOR_JOB,
+        ou_workflow::WORKFLOW_RUN_JOB_NAME,
+        ou_runbook::RUNBOOK_EXECUTION_JOB_NAME,
+    ] {
+        assert!(
+            jobs.runtime.dictionary().has(handler_name),
+            "{handler_name} handler must be registered"
+        );
+    }
     // ServerAlerts:Standby BasicCron timer is scheduled outside the queue subsystem.
     assert!(
         jobs.runtime
