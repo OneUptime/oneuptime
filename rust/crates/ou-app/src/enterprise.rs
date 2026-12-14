@@ -52,6 +52,8 @@ use ou_billing::BillingProvider;
 use ou_config::{AppConfig, EnvSource, FeatureSet};
 use ou_db_pg::{AuditEmitter, HookRegistryError, PgHookRegistry};
 use ou_frontend_host::spa::{ProductBranding, ProductBrandingProvider};
+use ou_workers::catalog::DomainExecutorRegistry;
+use ou_workers::ExecutorDeps;
 use serde_json::Value;
 
 use crate::database::AppDatabase;
@@ -286,6 +288,33 @@ pub trait EnterpriseModule: Send + Sync + fmt::Debug {
     fn licensing(&self, context: &EnterpriseContext<'_>) -> Option<Arc<dyn EnterpriseLicensing>> {
         let _ = context;
         None
+    }
+
+    /// Registers the Enterprise Edition's background worker job executors into
+    /// `executors` (Node's `registerWorkerJobs`), using `deps`, `env` and
+    /// `datastores`. Default is a no-op (Community Edition).
+    fn register_worker_jobs(
+        &self,
+        executors: &mut DomainExecutorRegistry,
+        deps: &ExecutorDeps,
+        env: &EnvSource,
+        datastores: &Datastores,
+    ) {
+        let _ = (executors, deps, env, datastores);
+    }
+}
+
+/// Registers `module`'s Enterprise worker job executors into `executors`;
+/// nothing without one.
+pub fn register_worker_jobs(
+    module: Option<&Arc<dyn EnterpriseModule>>,
+    executors: &mut DomainExecutorRegistry,
+    deps: &ExecutorDeps,
+    env: &EnvSource,
+    datastores: &Datastores,
+) {
+    if let Some(module) = module {
+        module.register_worker_jobs(executors, deps, env, datastores);
     }
 }
 

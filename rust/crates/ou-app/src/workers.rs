@@ -227,6 +227,13 @@ pub async fn start_with_auth(
     ou_domain_core::register_executors(&mut executors, &deps);
     ou_telemetry_jobs::register_executors(&mut executors, &deps);
     ou_monitor::incoming_jobs::register_executors(&mut executors, check_heartbeat);
+    crate::enterprise::register_worker_jobs(
+        composition.edition.module(),
+        &mut executors,
+        &deps,
+        env,
+        &composition.datastores,
+    );
     runtime.init_catalog(executors).await.map_err(not_started)?;
     ou_monitor::ingest_jobs::register(&runtime, &[probe_check_job, incoming_request_job]);
 
