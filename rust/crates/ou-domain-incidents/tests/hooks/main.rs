@@ -4,6 +4,7 @@
 
 mod calendar_feeds;
 mod common;
+mod incident_templates;
 mod incidents;
 mod oncall;
 mod records;
