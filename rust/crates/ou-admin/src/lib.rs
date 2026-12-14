@@ -1,5 +1,5 @@
-//! The app-level routes the ingress and the Admin Dashboard ask OneUptime
-//! (#14023), as the Node app answers them:
+//! The app-level routes the ingress, KEDA/monitoring scrapers, and the Admin
+//! Dashboard ask OneUptime (#14023), as the Node app answers them:
 //!
 //! - `POST /api/ingress/certificates`: the TLS certificates nginx serves, for
 //!   the ingress's certificate fetch, behind the cluster key
@@ -8,42 +8,73 @@
 //!   verified custom domain, for an ingress that issues certificates on
 //!   demand (`App/API/CustomDomainAllowed.ts`);
 //! - `GET /status/health`: OneUptime Health in a word, for monitors outside
-//!   the installation (`App/API/StatusHealth.ts`).
+//!   the installation (`App/API/StatusHealth.ts`), backed by
+//!   [`health_findings::PgInstallationHealthFindings`] when wired;
+//! - `GET /metrics/probe-scheduling`: unauthenticated fleet probe scheduling
+//!   metrics from PostgreSQL `"Probe"`/`"MonitorProbe"` + Valkey
+//!   (`App/API/Metrics.ts`);
+//! - `GET /api/admin/health` (and `/api/admin/health/doctor`): master-admin
+//!   instance health summary across PostgreSQL, ClickHouse, Valkey, queues,
+//!   workers, probes, and process system metrics (`App/API/AdminHealth.ts`);
+//! - `GET`/`POST /api/admin/log-level` and `POST /api/admin/log-level/end`:
+//!   master-admin dynamic tracing log level inspection & temporary raises
+//!   (`App/API/AdminLogLevel.ts`);
+//! - `GET /api/admin/configuration`: master-admin redacted server
+//!   configuration inspection (`App/API/AdminConfiguration.ts`);
+//! - `GET`/`POST /api/admin/self-monitoring`: master-admin self-monitoring
+//!   status, toggle, and probe heartbeats (`App/API/AdminSelfMonitoring.ts`).
 //!
 //! [`build_admin_router`] gives them to the app's router.
 
+pub mod admin_configuration;
+pub mod admin_health;
+pub mod admin_log_level;
+pub mod admin_self_monitoring;
 pub mod answers;
 pub mod certificates;
 pub mod clock;
 pub mod custom_domain_allowed;
+pub mod health_findings;
 pub mod ingress_certificates;
+pub mod master_admin_auth;
+pub mod probe_scheduling;
 pub mod status_health;
 pub mod text;
 
+use std::fmt;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::extract::{Request, State};
 use axum::middleware::Next;
 use axum::response::Response;
 use axum::routing::{get, post};
 use axum::Router;
+use ou_base_api::AuthResolver;
+use ou_cache::CacheBackend;
+use ou_config::EnvSource;
+use ou_db_ch::ClickHouseClient;
 use ou_security::{ClientIpResolver, ClusterKeyAuthorization, RateLimitStore};
 use sqlx::PgPool;
 
+use crate::admin_configuration::{AdminConfigSnapshot, ConfigurationAnswer};
+use crate::admin_log_level::DynamicLogLevelController;
 use crate::certificates::{CertificateRows, EncryptionSecrets, PgCertificateRows};
 use crate::clock::{system_clock, Clock};
 use crate::custom_domain_allowed::{
     CustomDomainAllowedRateLimit, CustomDomainAllowedReader, CustomDomainAllowedState,
     CustomDomainLookup, PgCustomDomainLookup, CUSTOM_DOMAIN_ALLOWED_CACHE_ENTRIES,
 };
+use crate::health_findings::{HealthThresholds, PgInstallationHealthFindings};
 use crate::ingress_certificates::IngressCertificatesState;
+use crate::master_admin_auth::{require_master_admin_or_api_key, require_master_admin_session};
+use crate::probe_scheduling::PROBE_SCHEDULING_METRICS_KEY;
 use crate::status_health::{
     InstallationHealthFindings, StatusHealthReader, STATUS_HEALTH_TIMEOUT_MS,
 };
 
 /// What the routes read, kept for the life of the app.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct AdminState {
     /// The ingress's certificates.
     pub ingress: IngressCertificatesState,
@@ -53,6 +84,34 @@ pub struct AdminState {
     pub status_health: Arc<StatusHealthReader>,
     /// The cluster key the ingress's route takes.
     pub cluster_key: Arc<ClusterKeyAuthorization>,
+    postgres: Option<PgPool>,
+    clickhouse: Option<Arc<ClickHouseClient>>,
+    cache: Option<Arc<dyn CacheBackend>>,
+    auth_resolver: Option<Arc<dyn AuthResolver>>,
+    log_level: Arc<DynamicLogLevelController>,
+    config_snapshot: Arc<AdminConfigSnapshot>,
+    health_thresholds: HealthThresholds,
+    probe_scheduling_key: Arc<str>,
+    clock: Clock,
+    started_at: Instant,
+    telemetry_env_endpoint_set: bool,
+    telemetry_ingestion_disabled: bool,
+}
+
+impl fmt::Debug for AdminState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AdminState")
+            .field("ingress", &self.ingress)
+            .field("custom_domain_allowed", &self.custom_domain_allowed)
+            .field("status_health", &self.status_health)
+            .field("cluster_key", &self.cluster_key)
+            .field("has_postgres", &self.postgres.is_some())
+            .field("has_clickhouse", &self.clickhouse.is_some())
+            .field("has_cache", &self.cache.is_some())
+            .field("has_auth_resolver", &self.auth_resolver.is_some())
+            .field("log_level", &self.log_level)
+            .finish_non_exhaustive()
+    }
 }
 
 /// What the app hands the routes.
@@ -85,8 +144,10 @@ impl AdminState {
     pub fn new(pool: PgPool, settings: AdminSettings, services: AdminServices) -> Self {
         let rows: Arc<dyn CertificateRows> =
             Arc::new(PgCertificateRows::new(pool.clone(), settings.encryption));
-        let lookup: Arc<dyn CustomDomainLookup> = Arc::new(PgCustomDomainLookup::new(pool));
-        Self::from_parts(rows, lookup, &settings.host, services, system_clock())
+        let lookup: Arc<dyn CustomDomainLookup> = Arc::new(PgCustomDomainLookup::new(pool.clone()));
+        let mut state = Self::from_parts(rows, lookup, &settings.host, services, system_clock());
+        state.postgres = Some(pool);
+        state
     }
 
     /// The routes' state over `rows` and `lookup`, on `clock`.
@@ -97,6 +158,7 @@ impl AdminState {
         services: AdminServices,
         clock: Clock,
     ) -> Self {
+        let default_env = EnvSource::new();
         Self {
             ingress: IngressCertificatesState {
                 rows,
@@ -117,10 +179,154 @@ impl AdminState {
             status_health: Arc::new(StatusHealthReader::new(
                 services.installation_health,
                 Duration::from_millis(STATUS_HEALTH_TIMEOUT_MS),
-                clock,
+                Arc::clone(&clock),
             )),
             cluster_key: services.cluster_key,
+            postgres: None,
+            clickhouse: None,
+            cache: None,
+            auth_resolver: None,
+            log_level: Arc::new(DynamicLogLevelController::default()),
+            config_snapshot: Arc::new(AdminConfigSnapshot::from_env(&default_env)),
+            health_thresholds: HealthThresholds::default(),
+            probe_scheduling_key: Arc::from(PROBE_SCHEDULING_METRICS_KEY),
+            clock,
+            started_at: Instant::now(),
+            telemetry_env_endpoint_set: false,
+            telemetry_ingestion_disabled: false,
         }
+    }
+
+    /// Attaches an [`AuthResolver`] used to enforce master-admin authentication
+    /// on all `/api/admin/*` routes.
+    pub fn with_auth_resolver(mut self, resolver: Arc<dyn AuthResolver>) -> Self {
+        self.auth_resolver = Some(resolver);
+        self
+    }
+
+    /// Attaches a ClickHouse client for live connectivity and disk-usage health checks.
+    pub fn with_clickhouse(mut self, clickhouse: Arc<ClickHouseClient>) -> Self {
+        self.clickhouse = Some(clickhouse);
+        self
+    }
+
+    /// Attaches a Valkey/cache backend for live health checks, raised log levels, and
+    /// fleet probe-scheduling metrics.
+    pub fn with_cache(mut self, cache: Arc<dyn CacheBackend>) -> Self {
+        self.cache = Some(cache);
+        self
+    }
+
+    /// Attaches a redacted [`AdminConfigSnapshot`] (e.g. built from `EnvSource::from_process()`).
+    pub fn with_config_snapshot(mut self, snapshot: AdminConfigSnapshot) -> Self {
+        self.telemetry_env_endpoint_set = snapshot
+            .rows
+            .iter()
+            .any(|r| r.name == "OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT" && r.value.is_some());
+        self.telemetry_ingestion_disabled = snapshot.rows.iter().any(|r| {
+            r.name == "DISABLE_TELEMETRY"
+                && r.value
+                    .as_deref()
+                    .is_some_and(|v| v.eq_ignore_ascii_case("true"))
+        });
+        self.config_snapshot = Arc::new(snapshot);
+        self
+    }
+
+    /// Attaches a custom [`DynamicLogLevelController`] (e.g. wired to a tracing reload handle).
+    pub fn with_log_level_controller(mut self, controller: Arc<DynamicLogLevelController>) -> Self {
+        self.log_level = controller;
+        self
+    }
+
+    /// Replaces the [`StatusHealthReader`]'s underlying [`InstallationHealthFindings`].
+    pub fn with_installation_health(
+        mut self,
+        findings: Arc<dyn InstallationHealthFindings>,
+    ) -> Self {
+        self.status_health = Arc::new(StatusHealthReader::new(
+            Some(findings),
+            Duration::from_millis(STATUS_HEALTH_TIMEOUT_MS),
+            Arc::clone(&self.clock),
+        ));
+        self
+    }
+
+    /// Configures real [`PgInstallationHealthFindings`] (using attached PostgreSQL, ClickHouse,
+    /// Valkey, and `thresholds`) for BOTH `GET /status/health` and `GET /api/admin/health`.
+    pub fn with_pg_installation_health(mut self, thresholds: HealthThresholds) -> Self {
+        self.health_thresholds = thresholds;
+        if let Some(evaluator) = self.health_evaluator() {
+            self.status_health = Arc::new(StatusHealthReader::new(
+                Some(Arc::new(evaluator)),
+                Duration::from_millis(STATUS_HEALTH_TIMEOUT_MS),
+                Arc::clone(&self.clock),
+            ));
+        }
+        self
+    }
+
+    /// Overrides the Valkey key read by `GET /metrics/probe-scheduling` (for isolated tests).
+    pub fn with_probe_scheduling_cache_key(mut self, key: impl Into<String>) -> Self {
+        self.probe_scheduling_key = Arc::from(key.into());
+        self
+    }
+
+    /// Returns the attached PostgreSQL pool, if any.
+    pub fn postgres_pool(&self) -> Option<&PgPool> {
+        self.postgres.as_ref()
+    }
+
+    /// Returns the attached Valkey/cache backend, if any.
+    pub fn cache_backend(&self) -> Option<&Arc<dyn CacheBackend>> {
+        self.cache.as_ref()
+    }
+
+    /// Returns the attached [`AuthResolver`], if any.
+    pub fn auth_resolver(&self) -> Option<&Arc<dyn AuthResolver>> {
+        self.auth_resolver.as_ref()
+    }
+
+    /// Returns the dynamic tracing log-level controller.
+    pub fn log_level(&self) -> &Arc<DynamicLogLevelController> {
+        &self.log_level
+    }
+
+    /// Builds a [`PgInstallationHealthFindings`] evaluator from the state's attached datastores.
+    pub fn health_evaluator(&self) -> Option<PgInstallationHealthFindings> {
+        let pool = self.postgres.clone()?;
+        let mut eval =
+            PgInstallationHealthFindings::new(pool).with_thresholds(self.health_thresholds.clone());
+        if let Some(ref ch) = self.clickhouse {
+            eval = eval.with_clickhouse(Arc::clone(ch));
+        }
+        if let Some(ref cache) = self.cache {
+            eval = eval.with_cache(Arc::clone(cache));
+        }
+        Some(eval)
+    }
+
+    /// Returns the redacted [`ConfigurationAnswer`].
+    pub fn config_answer(&self) -> ConfigurationAnswer {
+        self.config_snapshot.to_answer(&self.ingress.host)
+    }
+
+    /// Returns the Valkey key for probe scheduling fleet metrics.
+    pub fn probe_scheduling_cache_key(&self) -> &str {
+        &self.probe_scheduling_key
+    }
+
+    /// Seconds elapsed since this [`AdminState`] was constructed.
+    pub fn uptime_seconds(&self) -> u64 {
+        self.started_at.elapsed().as_secs()
+    }
+
+    /// Returns `(is_environment_endpoint_set, is_telemetry_ingestion_disabled)`.
+    pub(crate) fn telemetry_flags(&self) -> (bool, bool) {
+        (
+            self.telemetry_env_endpoint_set,
+            self.telemetry_ingestion_disabled,
+        )
     }
 }
 
@@ -148,12 +354,49 @@ pub fn build_admin_router(state: AdminState) -> Router {
             state.clone(),
             require_cluster_key,
         ));
+
+    let admin_health_routes = Router::new()
+        .route("/api/admin/health", get(admin_health::handle_get_health))
+        .route(
+            "/api/admin/health/doctor",
+            get(admin_health::handle_get_health),
+        )
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            require_master_admin_or_api_key,
+        ));
+
+    let admin_session_routes = Router::new()
+        .route(
+            "/api/admin/log-level",
+            get(admin_log_level::handle_get).post(admin_log_level::handle_post),
+        )
+        .route(
+            "/api/admin/log-level/end",
+            post(admin_log_level::handle_post_end),
+        )
+        .route(
+            "/api/admin/configuration",
+            get(admin_configuration::handle_get),
+        )
+        .route(
+            "/api/admin/self-monitoring",
+            get(admin_self_monitoring::handle_get).post(admin_self_monitoring::handle_post),
+        )
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            require_master_admin_session,
+        ));
+
     Router::new()
         .route(
             "/api/status-page/custom-domain-allowed",
             get(custom_domain_allowed::handle),
         )
         .route("/status/health", get(status_health::handle))
+        .route("/metrics/probe-scheduling", get(probe_scheduling::handle))
         .merge(ingress)
+        .merge(admin_health_routes)
+        .merge(admin_session_routes)
         .with_state(state)
 }

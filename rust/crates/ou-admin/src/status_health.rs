@@ -24,7 +24,7 @@ use crate::clock::Clock;
 use crate::AdminState;
 
 /// What the route answers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum StatusHealth {
     /// Nothing to fix.
