@@ -108,6 +108,7 @@ pub async fn start(
     let mut executors = DomainExecutorRegistry::ported_only();
     register_executors(&mut executors, &deps);
     ou_domain_incidents::register_executors(&mut executors, &deps);
+    ou_domain_core::register_executors(&mut executors, &deps);
     runtime.init_catalog(executors).await.map_err(not_started)?;
     // PostgreSQL answered: the catalog's jobs are on its queue.
     let clickhouse = health::check_clickhouse(&composition.datastores.clickhouse)

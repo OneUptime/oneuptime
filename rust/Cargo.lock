@@ -2457,6 +2457,7 @@ dependencies = [
  "ou-security",
  "ou-testkit",
  "ou-wire",
+ "ou-workers",
  "parking_lot",
  "rand 0.8.8",
  "serde",
@@ -2468,6 +2469,7 @@ dependencies = [
  "tokio",
  "tower",
  "tracing",
+ "tracing-subscriber",
  "uuid",
 ]
 

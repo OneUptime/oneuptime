@@ -52,16 +52,20 @@ async fn the_background_jobs_work_node_s_queues_until_the_server_shuts_down() ->
         "{info}"
     );
     assert!(info["unportedJobs"].is_array(), "{info}");
-    // The on-call policy runs' jobs run here.
-    let stuck_runs = ou_domain_incidents::policy_runs::stuck::TIMEOUT_STUCK_EXECUTIONS;
-    assert!(
-        !jobs
-            .runtime
-            .unported_jobs()
-            .iter()
-            .any(|job| job.job_name == stuck_runs),
-        "{info}"
-    );
+    // The on-call policy runs' jobs and the packet capture retention sweep run here.
+    for ported in [
+        ou_domain_incidents::policy_runs::stuck::TIMEOUT_STUCK_EXECUTIONS,
+        ou_domain_core::infra_jobs::packet_capture::DELETE_EXPIRED_CAPTURES,
+    ] {
+        assert!(
+            !jobs
+                .runtime
+                .unported_jobs()
+                .iter()
+                .any(|job| job.job_name == ported),
+            "{ported}: {info}"
+        );
+    }
     assert!(!jobs.driver.is_finished());
 
     composition.gate.begin_shutdown();

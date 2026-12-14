@@ -2174,6 +2174,7 @@ dependencies = [
  "ou-http-kit",
  "ou-security",
  "ou-wire",
+ "ou-workers",
  "parking_lot",
  "rand 0.8.8",
  "serde",
