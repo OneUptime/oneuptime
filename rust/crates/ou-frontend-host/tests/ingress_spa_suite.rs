@@ -692,6 +692,20 @@ async fn a_public_dashboard_answering_nobody_is_kept_out_of_search_results(
             "{on}{uri}"
         );
     }
+    // Bare `/public-dashboard` and `/status-page` (with or without a trailing slash)
+    // name no specific page and must return HTTP 200 rather than resolving `Host`
+    // as a custom domain (status-check.sh checks `localhost/public-dashboard`).
+    for (on, uri) in [
+        ("oneuptime.test", "/public-dashboard"),
+        ("oneuptime.test", "/public-dashboard/"),
+        ("localhost", "/public-dashboard"),
+        ("oneuptime.test", "/status-page"),
+        ("oneuptime.test", "/status-page/"),
+        ("localhost", "/status-page"),
+    ] {
+        let answer = get(&host, on, uri, &[]).await?;
+        assert_eq!(answer.status(), StatusCode::OK, "{on}{uri}");
+    }
     Ok(())
 }
 

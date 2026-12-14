@@ -311,7 +311,8 @@ impl FrontendHost {
         request: &HeaderMap,
     ) -> Option<Response> {
         let path = uri.path();
-        let preview = named_in_path(path, STATUS_PAGE_PREVIEW_SEGMENT);
+        let preview = named_in_path(path, STATUS_PAGE_PREVIEW_SEGMENT)
+            .or_else(|| (path == Frontend::StatusPage.route_prefix()).then_some(""));
         let raw_host_str = raw_host(request);
         let asked = preview.unwrap_or_else(|| request_hostname(raw_host_str));
         let data = match asked {
@@ -403,7 +404,9 @@ impl FrontendHost {
         uri: &Uri,
         request: &HeaderMap,
     ) -> Option<Response> {
-        let preview = named_in_path(uri.path(), PUBLIC_DASHBOARD_PREVIEW_SEGMENT);
+        let path = uri.path();
+        let preview = named_in_path(path, PUBLIC_DASHBOARD_PREVIEW_SEGMENT)
+            .or_else(|| (path == Frontend::PublicDashboard.route_prefix()).then_some(""));
         let asked = preview.unwrap_or_else(|| request_hostname(raw_host(request)));
         let data = match asked {
             "" => None,
