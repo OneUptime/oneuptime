@@ -114,12 +114,15 @@ const ouAppEnterpriseSource: string = readRepoSource(
 const ouAppFeaturesSource: string = readRepoSource(
   "rust/crates/ou-app/src/features.rs",
 );
-const eeGovernanceSource: string = readRepoSource(
-  "ee/Rust/ou-ee/src/governance.rs",
-);
-const eePgGovernanceSource: string = readRepoSource(
-  "ee/Rust/ou-ee/src/pg_governance.rs",
-);
+
+/*
+ * Core CI jobs (App Test) delete ee/ before running; Enterprise Edition Test
+ * keeps ee/. When ee/ is present, the Rust governance files must exist —
+ * never silently skip.
+ */
+function hasEe(): boolean {
+  return fs.existsSync(nodePath.join(REPO_ROOT, "ee"));
+}
 
 /*
  * Every Health page whose content is an Enterprise feature, and the plugin
@@ -442,7 +445,17 @@ describe("API wiring", () => {
   });
 
   test("the enterprise governance router serves both ingestion paths", () => {
-    for (const source of [eeGovernanceSource, eePgGovernanceSource]) {
+    if (!hasEe()) {
+      return;
+    }
+
+    for (const relativePath of [
+      "ee/Rust/ou-ee/src/governance.rs",
+      "ee/Rust/ou-ee/src/pg_governance.rs",
+    ]) {
+      expect(fs.existsSync(nodePath.join(REPO_ROOT, relativePath))).toBe(true);
+      const source: string = readRepoSource(relativePath);
+
       expect(source).toContain('"/clickhouse-telemetry-ingestion"');
       expect(source).toContain('"/clickhouse-telemetry-ingestion-by-project"');
     }

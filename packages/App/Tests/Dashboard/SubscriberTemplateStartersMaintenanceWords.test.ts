@@ -18,7 +18,7 @@ import path from "path";
 
 const TEMPLATES: string = path.join(
   __dirname,
-  "../../../rust/crates/ou-notifications/templates",
+  "../../../../rust/crates/ou-notifications/templates",
 );
 
 const OLD_NAME: RegExp = /scheduled maintenance event/i;
