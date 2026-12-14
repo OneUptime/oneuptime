@@ -789,7 +789,8 @@ async fn runner_runtime_polls_and_executes_code_fix_task_end_to_end() -> TestRes
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let runner_handle = tokio::spawn(runtime.run_until(shutdown_rx));
 
-    // Wait up to 5 seconds for heartbeat + code-fix poll + execution + Completed report.
+    // Wait up to 5 seconds for heartbeat + code-fix poll + execution + Completed report
+    // and for the runner loop to increment `completed_jobs` after reporting completion.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     loop {
         let completed = mock_state
@@ -797,7 +798,7 @@ async fn runner_runtime_polls_and_executes_code_fix_task_end_to_end() -> TestRes
             .lock()
             .iter()
             .any(|(id, status)| id == &task_id && status == "Completed");
-        if completed {
+        if completed && metrics.completed_jobs.load(Ordering::Relaxed) >= 1 {
             break;
         }
         if tokio::time::Instant::now() >= deadline {
