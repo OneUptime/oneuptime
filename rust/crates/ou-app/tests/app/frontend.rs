@@ -7,7 +7,7 @@ use axum::http::{HeaderMap, HeaderValue, Method, Uri};
 use axum::response::Response;
 use http_body_util::BodyExt;
 use ou_app::frontend::env::FrontendEnvironment;
-use ou_app::frontend::page::{Page, PageVariant, FORM_DOMAIN_PAGE_FILE};
+use ou_app::frontend::page::{Page, PageVariant, Slot, FORM_DOMAIN_PAGE_FILE};
 use ou_app::frontend::{
     is_sign_in_page_path, FirstAccount, Frontend, FrontendHost, FrontendSettings, PublicPages,
     NOINDEX_ROBOTS_DIRECTIVE, REGISTER_PAGE_PATH,
@@ -257,6 +257,15 @@ async fn each_frontend_is_served_as_node_serves_it() -> TestResult {
         "app/FeatureSet/PublicDashboard/views/index.html",
         "<html>no environment</html>",
     )?;
+    // And the Dashboard's holds a marker it has no value for.
+    write(
+        root,
+        "app/FeatureSet/Dashboard/views/index.html",
+        format!(
+            "<html><head><title>Dashboard</title><script>{PLACEHOLDER}</script></head><body>{}</body></html>",
+            Slot::Title.marker()
+        ),
+    )?;
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
@@ -328,6 +337,8 @@ async fn each_frontend_is_served_as_node_serves_it() -> TestResult {
         .await?
         .ok_or("answered")?;
     assert!(dashboard.body.contains("<title>Dashboard</title>"));
+    // A marker a page has no value for is written as nothing.
+    assert!(dashboard.body.ends_with("<body></body></html>"));
     // Another host is a page's own: here, of no page there is.
     let elsewhere = ask(&frontends, Method::GET, "/dashboard/project/1", other)
         .await?
