@@ -644,29 +644,33 @@ fn identity(context: &Context<'_>, builder: &mut Builder) {
             IDENTITY_ROUTER,
             "a Valkey (VALKEY_HOST): the passkey challenges and the sign-in attempt counts are kept there, the same for every replica",
         ),
-        Some(valkey) => builder.mount_built(
-            feature_set,
-            IDENTITY_ROUTER,
-            crate::identity::router(
+        Some(valkey) => {
+            let mailer = crate::mail::account_mailer(
                 context.config,
                 context.env,
-                context.signing_key,
-                context.datastores.postgres.clone(),
-                valkey,
-                crate::enterprise::session_lengths(
-                    context.edition.module(),
-                    &EnterpriseContext::of(context),
+                context.database,
+                Some(Arc::clone(&valkey)),
+            );
+            builder.mount_built(
+                feature_set,
+                IDENTITY_ROUTER,
+                crate::identity::router(
+                    context.config,
+                    context.env,
+                    context.signing_key,
+                    context.datastores.postgres.clone(),
+                    valkey,
+                    crate::enterprise::session_lengths(
+                        context.edition.module(),
+                        &EnterpriseContext::of(context),
+                    ),
+                    Arc::clone(context.auth),
+                    mailer,
                 ),
-                Arc::clone(context.auth),
-            ),
-            "a HOST a passkey's relying party can be named for",
-        ),
+                "a HOST a passkey's relying party can be named for",
+            )
+        }
     }
-    builder.lacks(
-        feature_set,
-        "account email (verification, password reset, sign-in links) from the identity routes",
-        "an ou_auth::account_mail::AccountMailer that sends: only UndeliveredAccountMailer and InMemoryAccountMailer exist",
-    );
 }
 
 fn notification(_: &Context<'_>, builder: &mut Builder) {

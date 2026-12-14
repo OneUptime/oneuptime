@@ -1,5 +1,6 @@
 //! OneUptime Notification Delivery Engine, Channel Transports, Rules, and Routers (`ou-notifications`).
 
+pub mod account_mailer;
 pub mod blocked_projects;
 pub mod email;
 pub mod email_address;
@@ -24,6 +25,7 @@ pub mod teams;
 pub mod voice_sms;
 pub mod whatsapp_store;
 
+pub use account_mailer::NotificationAccountMailer;
 pub use email::{
     build_mime_message, format_mailbox, send_broadcast_email, send_even_without_images,
     send_even_without_images_linking, sign_aws_sigv4, verify_amazon_sns_event,

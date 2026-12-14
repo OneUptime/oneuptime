@@ -2969,6 +2969,7 @@ dependencies = [
  "hyper",
  "log",
  "md-5",
+ "ou-auth",
  "ou-base-api",
  "ou-cache",
  "ou-db-pg",

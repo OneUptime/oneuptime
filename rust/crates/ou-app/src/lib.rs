@@ -34,6 +34,7 @@ pub mod incidents;
 pub mod ingest;
 pub mod keys;
 pub mod licensing;
+pub mod mail;
 pub mod not_served;
 pub mod platform;
 pub mod probes;

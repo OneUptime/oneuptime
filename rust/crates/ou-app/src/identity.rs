@@ -11,6 +11,7 @@
 use std::sync::Arc;
 
 use axum::Router;
+use ou_auth::account_mail::AccountMailer;
 use ou_auth::attempt_limits::AttemptLimits;
 use ou_auth::crypto_tokens::TokenSigningKey;
 use ou_auth::message_limits::{MessageLimitConfig, MessageLimits};
@@ -106,9 +107,10 @@ pub fn first_account_setup_token(env: &EnvSource, auth: &AuthConfig) -> Option<S
 }
 
 /// The identity routers, on `postgres` and `valkey`, signing with
-/// `signing_key` and holding sign-ins to `session_lengths` (the Enterprise
-/// module's, where it holds some). `resolver` is told of the sessions they
-/// end and builds the permissions of whoever signs in, for every server.
+/// `signing_key`, delivering account emails through `mailer`, and holding
+/// sign-ins to `session_lengths` (the Enterprise module's, where it holds
+/// some). `resolver` is told of the sessions they end and builds the
+/// permissions of whoever signs in, for every server.
 pub fn router(
     config: &AppConfig,
     env: &EnvSource,
@@ -117,6 +119,7 @@ pub fn router(
     valkey: Arc<ValkeyCacheBackend>,
     session_lengths: Option<Arc<dyn SessionLengthSource>>,
     resolver: Arc<PgAuthResolver>,
+    mailer: Arc<dyn AccountMailer>,
 ) -> Result<Router, String> {
     let auth = auth_config(config, env, signing_key);
     let store = PgIdentityStore::new(postgres, &auth)
@@ -142,6 +145,7 @@ pub fn router(
         Arc::new(SsrfGuardedOidcHttpFetcher::default()),
     )
     .map_err(|error| error.to_string())?
+    .with_mailer(mailer)
     .with_attempt_limits(attempt_limits)
     .with_message_limits(message_limits)
     .with_permission_refresher(resolver);
