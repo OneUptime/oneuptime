@@ -1,0 +1,2027 @@
+//! Live PostgreSQL integration tests for `PgAiPipelinesStore` and the full
+//! `ou_ai::pipelines::build_pipelines_router` HTTP pipeline stack backed by PostgreSQL.
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use axum::body::Body;
+use axum::http::{header, Method, Request, StatusCode};
+use chrono::Utc;
+use http_body_util::BodyExt as _;
+use ou_ai::store::{
+    AiInsightAction, AiInsightRecord, AiPipelineStore, AiRunRecord, AiRunUpdate,
+    AppendRunEventInput, ApprovalDecisionInput, AutoRemediationDecisionRecord,
+    AutoRemediationSuggestionRecord, AutoRemediationSuggestionUpdate, BeginInvestigationInput,
+    CompleteInvestigationInput, CreateConversationMessageInput, OpenPullRequestInput,
+    PgAiPipelinesStore, PullRequestRecord, SecurityCaseAiActionRecord, SecurityCaseEvidenceRecord,
+    UpsertConversationInput, UpsertExternalMcpServerInput,
+};
+use ou_ai::*;
+use ou_db_pg::{DbError, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
+use serde_json::{json, Value};
+use sqlx::{PgPool, Row};
+use tower::ServiceExt as _;
+use uuid::Uuid;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+#[derive(Debug)]
+struct StaticLlm {
+    reply: String,
+}
+
+#[async_trait]
+impl LlmCompletionBackend for StaticLlm {
+    async fn complete(
+        &self,
+        _request: &LLMCompletionRequest,
+    ) -> Result<LLMCompletionResponse, LlmError> {
+        Ok(LLMCompletionResponse {
+            content: self.reply.clone(),
+            tool_calls: None,
+            stop_reason: Some(StopReason::Stop),
+            usage: Some(LLMUsage {
+                prompt_tokens: 40,
+                completion_tokens: 20,
+                total_tokens: 60,
+                cached_input_tokens: None,
+                cache_creation_tokens: None,
+            }),
+            model_name: Some("gpt-4o-mini".to_string()),
+            reasoning: None,
+        })
+    }
+}
+
+fn default_provider() -> LLMProviderConfig {
+    LLMProviderConfig {
+        llm_type: LlmType::OpenAI,
+        api_key: Some("sk-test".to_string()),
+        base_url: Some("https://api.openai.com/v1".to_string()),
+        model_name: Some("gpt-4o-mini".to_string()),
+        is_global_provider: false,
+        request_timeout_in_seconds: None,
+        azure_api_version: None,
+    }
+}
+
+async fn seed_project(pool: &PgPool) -> Result<Uuid, Box<dyn std::error::Error>> {
+    let project_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "enableAi", "aiCurrentBalanceInUSDCents")
+           VALUES ($1, 1, 'AI Pipeline Test', $2, true, 10000)"#,
+    )
+    .bind(project_id)
+    .bind(format!("ai-pipe-{project_id}"))
+    .execute(pool)
+    .await?;
+    Ok(project_id)
+}
+
+async fn seed_user(pool: &PgPool, email_prefix: &str) -> Result<Uuid, Box<dyn std::error::Error>> {
+    let user_id = Uuid::new_v4();
+    let email = format!("{email_prefix}-{user_id}@example.test");
+    sqlx::query(r#"INSERT INTO "User" ("_id", "version", "email", "slug") VALUES ($1, 1, $2, $2)"#)
+        .bind(user_id)
+        .bind(&email)
+        .execute(pool)
+        .await?;
+    Ok(user_id)
+}
+
+async fn seed_incident_and_alert(
+    pool: &PgPool,
+    project_id: Uuid,
+) -> Result<(Uuid, Uuid), Box<dyn std::error::Error>> {
+    let inc_state = Uuid::new_v4();
+    let inc_sev = Uuid::new_v4();
+    let alert_state = Uuid::new_v4();
+    let alert_sev = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ($1, 1, $2, 'Investigating', $3, '#ff0000', 1)"#,
+    )
+    .bind(inc_state)
+    .bind(project_id)
+    .bind(format!("inc-state-{inc_state}"))
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ($1, 1, $2, 'Sev1', $3, '#ff0000', 1)"#,
+    )
+    .bind(inc_sev)
+    .bind(project_id)
+    .bind(format!("inc-sev-{inc_sev}"))
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "AlertState" ("_id", "version", "projectId", "name", "color", "order")
+           VALUES ($1, 1, $2, 'Firing', '#ff0000', 1)"#,
+    )
+    .bind(alert_state)
+    .bind(project_id)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "AlertSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ($1, 1, $2, 'Critical', $3, '#ff0000', 1)"#,
+    )
+    .bind(alert_sev)
+    .bind(project_id)
+    .bind(format!("alert-sev-{alert_sev}"))
+    .execute(pool)
+    .await?;
+
+    let incident_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug", "currentIncidentStateId", "incidentSeverityId")
+           VALUES ($1, 1, $2, 'Database saturation', $3, $4, $5)"#,
+    )
+    .bind(incident_id)
+    .bind(project_id)
+    .bind(format!("inc-{incident_id}"))
+    .bind(inc_state)
+    .bind(inc_sev)
+    .execute(pool)
+    .await?;
+
+    let alert_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Alert" ("_id", "version", "projectId", "title", "currentAlertStateId", "alertSeverityId")
+           VALUES ($1, 1, $2, 'High p99 latency', $3, $4)"#,
+    )
+    .bind(alert_id)
+    .bind(project_id)
+    .bind(alert_state)
+    .bind(alert_sev)
+    .execute(pool)
+    .await?;
+
+    Ok((incident_id, alert_id))
+}
+
+async fn seed_security_case(
+    pool: &PgPool,
+    project_id: Uuid,
+) -> Result<Uuid, Box<dyn std::error::Error>> {
+    let status_id = Uuid::new_v4();
+    let priority_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "SecurityCaseStatus" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ($1, 1, $2, 'New', $3, '#3366ff', 1)"#,
+    )
+    .bind(status_id)
+    .bind(project_id)
+    .bind(format!("sec-status-{status_id}"))
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "SecurityCasePriority" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ($1, 1, $2, 'High', $3, '#ff6600', 1)"#,
+    )
+    .bind(priority_id)
+    .bind(project_id)
+    .bind(format!("sec-prio-{priority_id}"))
+    .execute(pool)
+    .await?;
+    let case_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "SecurityCase" ("_id", "version", "projectId", "title", "securityCaseStatusId", "securityCasePriorityId")
+           VALUES ($1, 1, $2, 'Suspicious credential stuffing', $3, $4)"#,
+    )
+    .bind(case_id)
+    .bind(project_id)
+    .bind(status_id)
+    .bind(priority_id)
+    .execute(pool)
+    .await?;
+    Ok(case_id)
+}
+
+async fn seed_ai_agent(
+    pool: &PgPool,
+    project_id: Uuid,
+) -> Result<Uuid, Box<dyn std::error::Error>> {
+    let agent_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AIAgent" ("_id", "version", "key", "name", "slug", "aiAgentVersion", "projectId")
+           VALUES ($1, 1, $2, 'CodeFix Agent', $3, '1.0.0', $4)"#,
+    )
+    .bind(agent_id)
+    .bind(format!("agent-key-{agent_id}"))
+    .bind(format!("agent-{agent_id}"))
+    .bind(project_id)
+    .execute(pool)
+    .await?;
+    Ok(agent_id)
+}
+
+async fn seed_llm_provider(
+    pool: &PgPool,
+    project_id: Option<Uuid>,
+    name: &str,
+    llm_type: &str,
+    model_name: &str,
+    is_global: bool,
+    is_default: bool,
+) -> Result<Uuid, Box<dyn std::error::Error>> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "LlmProvider" ("_id", "version", "name", "slug", "llmType", "modelName", "projectId", "isGlobalLlm", "isDefault")
+           VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8)"#,
+    )
+    .bind(id)
+    .bind(name)
+    .bind(format!("llm-{id}"))
+    .bind(llm_type)
+    .bind(model_name)
+    .bind(project_id)
+    .bind(is_global)
+    .bind(is_default)
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+async fn send_json(
+    app: &axum::Router,
+    method: Method,
+    uri: &str,
+    body: Option<Value>,
+) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
+    let mut builder = Request::builder().method(method).uri(uri);
+    let req = if let Some(b) = body {
+        builder = builder.header(header::CONTENT_TYPE, "application/json");
+        builder.body(Body::from(serde_json::to_vec(&b)?))?
+    } else {
+        builder.body(Body::empty())?
+    };
+    let resp = app.clone().oneshot(req).await?;
+    let status = resp.status();
+    let bytes = resp.into_body().collect().await?.to_bytes();
+    let parsed: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    Ok((status, parsed))
+}
+
+#[tokio::test]
+async fn pg_conversations_messages_runs_events_and_approvals() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = seed_project(&pool).await?;
+    let user_id = seed_user(&pool, "chat-user").await?;
+    let (incident_id, _alert_id) = seed_incident_and_alert(&pool, project_id).await?;
+    let store = PgAiPipelinesStore::new(pool.clone());
+
+    // Invalid UUID handling: lookups return None/empty/false, writes return DbError::BadData.
+    assert_eq!(store.get_conversation("not-a-uuid").await?, None);
+    assert_eq!(store.get_run("not-a-uuid").await?, None);
+    assert!(store.list_run_events("not-a-uuid").await?.is_empty());
+    assert!(!store.is_run_cancelled("not-a-uuid").await?);
+    assert!(matches!(
+        store.rename_conversation("not-a-uuid", "Title").await,
+        Err(DbError::BadData(_))
+    ));
+    assert!(matches!(
+        store.record_message_feedback("not-a-uuid", "up").await,
+        Err(DbError::BadData(_))
+    ));
+    assert!(matches!(
+        store.cancel_run("not-a-uuid").await,
+        Err(DbError::BadData(_))
+    ));
+
+    // Upsert conversation (create then follow-up upsert preserves title).
+    let conv_id = Uuid::new_v4().to_string();
+    let conv = store
+        .upsert_conversation(UpsertConversationInput {
+            conversation_id: conv_id.clone(),
+            project_id: project_id.to_string(),
+            title: Some("Initial latency investigation".to_string()),
+            last_message_at: Some(Utc::now()),
+            created_by_user_id: Some(user_id.to_string()),
+            permission_mode: Some("AskForApproval".to_string()),
+            page_context: Some(json!({"path": "/incidents"})),
+            incident_id: Some(incident_id.to_string()),
+            ..UpsertConversationInput::default()
+        })
+        .await?;
+    assert_eq!(conv.title.as_deref(), Some("Initial latency investigation"));
+
+    let conv_updated = store
+        .upsert_conversation(UpsertConversationInput {
+            conversation_id: conv_id.clone(),
+            project_id: project_id.to_string(),
+            title: Some("Follow-up should not clobber title".to_string()),
+            ..UpsertConversationInput::default()
+        })
+        .await?;
+    assert_eq!(
+        conv_updated.title.as_deref(),
+        Some("Initial latency investigation")
+    );
+
+    // Rename conversation (>100 chars truncated to varchar(100)).
+    let long_title = "R".repeat(140);
+    assert!(store.rename_conversation(&conv_id, &long_title).await?);
+    let renamed = store
+        .get_conversation(&conv_id)
+        .await?
+        .ok_or("missing conversation")?;
+    assert_eq!(renamed.title.as_deref().map(str::len), Some(100));
+
+    // Create AIRun + update metrics + append ordered AIRunEvents.
+    let run_id = Uuid::new_v4().to_string();
+    let mut run = AiRunRecord::new(run_id.clone(), project_id.to_string(), "Chat", "Running");
+    run.user_id = Some(user_id.to_string());
+    run.conversation_id = Some(conv_id.clone());
+    run.started_at = Some(Utc::now());
+    let created_run = store.create_run(run).await?;
+    assert_eq!(created_run.status, "Running");
+
+    let updated_run = store
+        .update_run(
+            &run_id,
+            AiRunUpdate {
+                llm_call_count: Some(2),
+                tool_call_count: Some(3),
+                total_tokens: Some(1500),
+                total_cost_in_usd_cents: Some(12),
+                analysis_tldr: Some("Pool exhausted".to_string()),
+                ..AiRunUpdate::default()
+            },
+        )
+        .await?
+        .ok_or("missing updated run")?;
+    assert_eq!(updated_run.llm_call_count, 2);
+    assert_eq!(updated_run.tool_call_count, 3);
+    assert_eq!(updated_run.total_tokens, 1500);
+    assert_eq!(updated_run.total_cost_in_usd_cents, 12);
+
+    let ev0 = store
+        .append_run_event(AppendRunEventInput {
+            project_id: project_id.to_string(),
+            ai_run_id: run_id.clone(),
+            user_id: Some(user_id.to_string()),
+            event_type: "RunStarted".to_string(),
+            ..AppendRunEventInput::default()
+        })
+        .await?;
+    let ev1 = store
+        .append_run_event(AppendRunEventInput {
+            project_id: project_id.to_string(),
+            ai_run_id: run_id.clone(),
+            event_type: "ToolCallCompleted".to_string(),
+            tool_name: Some("search_logs".to_string()),
+            result_summary: Some(json!({"rows": 42})),
+            ..AppendRunEventInput::default()
+        })
+        .await?;
+    assert_eq!((ev0.sequence, ev1.sequence), (0, 1));
+
+    // Create user & assistant messages + feedback + approval decisions.
+    let user_msg = store
+        .create_conversation_message(CreateConversationMessageInput {
+            project_id: project_id.to_string(),
+            conversation_id: conv_id.clone(),
+            user_id: Some(user_id.to_string()),
+            role: "User".to_string(),
+            content_in_markdown: Some("Restart the worker pod?".to_string()),
+            status: "Completed".to_string(),
+            ai_run_id: Some(run_id.clone()),
+            ..CreateConversationMessageInput::default()
+        })
+        .await?;
+    let assistant_msg = store
+        .create_conversation_message(CreateConversationMessageInput {
+            project_id: project_id.to_string(),
+            conversation_id: conv_id.clone(),
+            role: "Assistant".to_string(),
+            content_in_markdown: Some("Waiting for your approval.".to_string()),
+            status: "WaitingForApproval".to_string(),
+            ai_run_id: Some(run_id.clone()),
+            tool_actions: Some(json!([
+                {"id": "ap-1", "toolName": "restart_pod", "status": "pending"},
+                {"id": "ap-2", "toolName": "scale_deploy", "status": "pending"}
+            ])),
+            ..CreateConversationMessageInput::default()
+        })
+        .await?;
+
+    assert!(
+        store
+            .record_message_feedback(&assistant_msg.id, "up")
+            .await?
+    );
+    let read_msg = store
+        .get_conversation_message(&assistant_msg.id)
+        .await?
+        .ok_or("missing message")?;
+    assert_eq!(read_msg.user_feedback.as_deref(), Some("up"));
+
+    let approved = store
+        .record_approval_decision(ApprovalDecisionInput {
+            approval_id: "ap-1".to_string(),
+            decision: "approve".to_string(),
+            project_id: Some(project_id.to_string()),
+            ai_run_id: Some(run_id.clone()),
+            message_id: Some(assistant_msg.id.clone()),
+            tool_name: Some("restart_pod".to_string()),
+            user_id: Some(user_id.to_string()),
+        })
+        .await?;
+    assert_eq!(approved.event_type, "ActionExecuted");
+    assert!(approved.event_id.is_some());
+    assert!(approved.message_updated);
+
+    let denied = store
+        .record_approval_decision(ApprovalDecisionInput {
+            approval_id: "ap-2".to_string(),
+            decision: "reject".to_string(),
+            ai_run_id: Some(run_id.clone()),
+            message_id: Some(assistant_msg.id.clone()),
+            tool_name: Some("scale_deploy".to_string()),
+            ..ApprovalDecisionInput::default()
+        })
+        .await?;
+    assert_eq!(denied.event_type, "ActionDenied");
+    assert!(denied.event_id.is_some());
+    assert!(denied.message_updated);
+
+    let events = store.list_run_events(&run_id).await?;
+    assert_eq!(events.len(), 4);
+    assert_eq!(
+        events
+            .iter()
+            .map(|e| (e.sequence, e.event_type.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            (0, "RunStarted"),
+            (1, "ToolCallCompleted"),
+            (2, "ActionExecuted"),
+            (3, "ActionDenied"),
+        ]
+    );
+
+    let msg_after = store
+        .get_conversation_message(&assistant_msg.id)
+        .await?
+        .ok_or("missing msg")?;
+    let actions = msg_after
+        .tool_actions
+        .as_ref()
+        .and_then(Value::as_array)
+        .ok_or("missing toolActions")?;
+    assert_eq!(actions[0]["status"], json!("approved"));
+    assert_eq!(actions[1]["status"], json!("denied"));
+
+    // Verify full conversation retrieval includes both messages and latest run/answer.
+    let loaded_conv = store
+        .get_conversation(&conv_id)
+        .await?
+        .ok_or("missing loaded conv")?;
+    assert_eq!(loaded_conv.messages.len(), 2);
+    assert_eq!(loaded_conv.messages[0].id, user_msg.id);
+    assert_eq!(loaded_conv.messages[1].id, assistant_msg.id);
+    assert_eq!(loaded_conv.last_run_id.as_deref(), Some(run_id.as_str()));
+    assert_eq!(
+        loaded_conv.last_answer.as_deref(),
+        Some("Waiting for your approval.")
+    );
+
+    // Cancel run transitions AIRun -> Cancelled with completedAt, and cancels WaitingForApproval message.
+    assert!(store.cancel_run(&run_id).await?);
+    assert!(store.is_run_cancelled(&run_id).await?);
+    let cancelled_run = store.get_run(&run_id).await?.ok_or("missing run")?;
+    assert_eq!(cancelled_run.status, "Cancelled");
+    assert!(cancelled_run.completed_at.is_some());
+    let cancelled_msg = store
+        .get_conversation_message(&assistant_msg.id)
+        .await?
+        .ok_or("missing msg")?;
+    assert_eq!(cancelled_msg.status, "Cancelled");
+
+    // Soft-deleted rows are filtered out.
+    sqlx::query(r#"UPDATE "AIConversation" SET "deletedAt" = CURRENT_TIMESTAMP WHERE "_id" = $1"#)
+        .bind(Uuid::parse_str(&conv_id)?)
+        .execute(&pool)
+        .await?;
+    assert_eq!(store.get_conversation(&conv_id).await?, None);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn pg_investigations_locks_evidence_verdicts_and_remediation_cas() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = seed_project(&pool).await?;
+    let user_id = seed_user(&pool, "sre-user").await?;
+    let (incident_id, alert_id) = seed_incident_and_alert(&pool, project_id).await?;
+    let store = PgAiPipelinesStore::new(pool.clone());
+
+    // Subject lock via active AIRun (runType = 'Investigation', status IN ('Queued', 'Running')).
+    assert!(
+        !store
+            .has_active_investigation("incident", &incident_id.to_string())
+            .await?
+    );
+    let started = store
+        .try_begin_investigation(BeginInvestigationInput {
+            id: None,
+            project_id: project_id.to_string(),
+            subject_kind: "incident".to_string(),
+            subject_id: incident_id.to_string(),
+            title: Some("Investigate DB saturation".to_string()),
+        })
+        .await?
+        .ok_or("first begin should succeed")?;
+    assert_eq!(started.status, "Running");
+    assert!(
+        store
+            .has_active_investigation("incident", &incident_id.to_string())
+            .await?
+    );
+
+    // Concurrent duplicate investigation for the same incident is refused.
+    let duplicate = store
+        .try_begin_investigation(BeginInvestigationInput {
+            id: None,
+            project_id: project_id.to_string(),
+            subject_kind: "incident".to_string(),
+            subject_id: incident_id.to_string(),
+            title: Some("Duplicate".to_string()),
+        })
+        .await?;
+    assert!(duplicate.is_none());
+
+    // Different subject (alert) is not blocked.
+    let alert_run = store
+        .try_begin_investigation(BeginInvestigationInput {
+            id: None,
+            project_id: project_id.to_string(),
+            subject_kind: "alert".to_string(),
+            subject_id: alert_id.to_string(),
+            title: Some("Investigate alert".to_string()),
+        })
+        .await?
+        .ok_or("alert begin should succeed")?;
+
+    // Failing releases the active lock.
+    assert!(store.fail_investigation(&alert_run.id, "timeout").await?);
+    assert!(
+        !store
+            .has_active_investigation("alert", &alert_id.to_string())
+            .await?
+    );
+
+    // Complete incident investigation with evidence & TL;DR.
+    let analysis = "Connection pool exhausted after v42 release.";
+    let completed = store
+        .complete_investigation(
+            &started.id,
+            CompleteInvestigationInput {
+                analysis: analysis.to_string(),
+                confidence: ConfidenceSignal::classify(analysis, 2, false),
+                tldr: InvestigationTldr::summarize(analysis),
+                evidence: vec![
+                    json!({"kind": "log", "message": "pool exhausted"}),
+                    json!({"kind": "metric", "name": "pg_active_conns", "value": 200}),
+                ],
+            },
+        )
+        .await?
+        .ok_or("complete_investigation returned None")?;
+    assert_eq!(completed.status, "Completed");
+    assert_eq!(completed.evidence.len(), 2);
+    assert!(
+        !store
+            .has_active_investigation("incident", &incident_id.to_string())
+            .await?
+    );
+
+    // Append additional evidence and verify ordered retrieval & find_by_subject.
+    store
+        .append_investigation_evidence(
+            &started.id,
+            &project_id.to_string(),
+            json!({"kind": "deploy", "version": "v42"}),
+        )
+        .await?;
+    let evidence = store
+        .list_investigation_evidence(&started.id)
+        .await?
+        .ok_or("missing evidence")?;
+    assert_eq!(evidence.len(), 3);
+    assert_eq!(evidence[2]["version"], json!("v42"));
+
+    // Record human verdict and confirm PG columns + version bump.
+    assert!(
+        store
+            .record_investigation_verdict(&started.id, "Confirmed", Some(&user_id.to_string()))
+            .await?
+    );
+    let found = store
+        .find_investigation_by_subject("incident", &incident_id.to_string())
+        .await?
+        .ok_or("missing investigation by subject")?;
+    assert_eq!(found.id, started.id);
+    assert_eq!(found.verdict.as_deref(), Some("Confirmed"));
+    assert_eq!(found.evidence.len(), 3);
+
+    let db_row = sqlx::query(
+        r#"SELECT "humanVerdict", "humanVerdictAt", "humanVerdictByUserId", "version"
+           FROM "AIRun" WHERE "_id" = $1"#,
+    )
+    .bind(Uuid::parse_str(&started.id)?)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        db_row
+            .try_get::<Option<String>, _>("humanVerdict")?
+            .as_deref(),
+        Some("Confirmed")
+    );
+    assert!(db_row
+        .try_get::<Option<chrono::DateTime<Utc>>, _>("humanVerdictAt")?
+        .is_some());
+    assert_eq!(
+        db_row.try_get::<Option<Uuid>, _>("humanVerdictByUserId")?,
+        Some(user_id)
+    );
+    assert!(db_row.try_get::<i32, _>("version")? >= 3);
+
+    // AutoRemediationSuggestion CRUD.
+    let sug_id = Uuid::new_v4().to_string();
+    let mut sug =
+        AutoRemediationSuggestionRecord::new(sug_id.clone(), project_id.to_string(), "Suggested");
+    sug.incident_id = Some(incident_id.to_string());
+    sug.suggestion_type = "CommandPlan".to_string();
+    sug.command_plan = Some(json!({"command": "kubectl rollout restart deploy/api"}));
+    let created_sug = store.create_remediation_suggestion(sug).await?;
+    assert_eq!(created_sug.status, "Suggested");
+
+    let approved_sug = store
+        .update_remediation_suggestion(
+            &sug_id,
+            AutoRemediationSuggestionUpdate {
+                status: Some("Approved".to_string()),
+                approved_by_user_id: Some(user_id.to_string()),
+                approved_at: Some(Utc::now()),
+                ..AutoRemediationSuggestionUpdate::default()
+            },
+        )
+        .await?
+        .ok_or("missing updated suggestion")?;
+    assert_eq!(approved_sug.status, "Approved");
+    assert!(approved_sug.approved_at.is_some());
+    assert_eq!(
+        store
+            .get_remediation_suggestion(&sug_id)
+            .await?
+            .map(|s| s.status),
+        Some("Approved".to_string())
+    );
+
+    // AutoRemediationDecision atomic settle-once CAS under concurrency.
+    let decision_id = Uuid::new_v4().to_string();
+    let now = Utc::now();
+    store
+        .create_remediation_decision(AutoRemediationDecisionRecord {
+            id: decision_id.clone(),
+            project_id: project_id.to_string(),
+            incident_id: Some(incident_id.to_string()),
+            alert_id: None,
+            stage: "WaitingForInvestigation".to_string(),
+            entries: Some(json!([])),
+            created_at: now,
+            updated_at: now,
+        })
+        .await?;
+
+    let (w1, w2, w3, w4, w5) = tokio::join!(
+        store.try_settle_remediation_decision(&decision_id, Some(json!([{"winner": 1}]))),
+        store.try_settle_remediation_decision(&decision_id, Some(json!([{"winner": 2}]))),
+        store.try_settle_remediation_decision(&decision_id, Some(json!([{"winner": 3}]))),
+        store.try_settle_remediation_decision(&decision_id, Some(json!([{"winner": 4}]))),
+        store.try_settle_remediation_decision(&decision_id, Some(json!([{"winner": 5}]))),
+    );
+    let wins = [w1?, w2?, w3?, w4?, w5?].into_iter().filter(|&b| b).count();
+    assert_eq!(wins, 1, "exactly one caller must win CAS settle-once");
+
+    // Subsequent attempt must lose.
+    assert!(
+        !store
+            .try_settle_remediation_decision(&decision_id, None)
+            .await?
+    );
+    let settled_dec = store
+        .get_remediation_decision(&decision_id)
+        .await?
+        .ok_or("missing decision")?;
+    assert_eq!(settled_dec.stage, "Evaluated");
+
+    let dec_version: i32 =
+        sqlx::query_scalar(r#"SELECT "version" FROM "AutoRemediationDecision" WHERE "_id" = $1"#)
+            .bind(Uuid::parse_str(&decision_id)?)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(dec_version, 2);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn pg_code_fix_tasks_pull_requests_cap_and_agent_heartbeat() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = seed_project(&pool).await?;
+    let agent_id = seed_ai_agent(&pool, project_id).await?;
+    let store = PgAiPipelinesStore::new(pool.clone());
+
+    let exc_id = Uuid::new_v4().to_string();
+    let inc_id = Uuid::new_v4().to_string();
+
+    let task1 = store
+        .create_code_fix_task(CodeFixTaskRecord {
+            id: Uuid::new_v4().to_string(),
+            project_id: project_id.to_string(),
+            task_type: "FixException".to_string(),
+            status: "Scheduled".to_string(),
+            source_id: Some(exc_id.clone()),
+            pull_request_url: None,
+        })
+        .await?;
+    let task2 = store
+        .create_code_fix_task(CodeFixTaskRecord {
+            id: Uuid::new_v4().to_string(),
+            project_id: project_id.to_string(),
+            task_type: "FixFromIncident".to_string(),
+            status: "Queued".to_string(),
+            source_id: Some(inc_id.clone()),
+            pull_request_url: None,
+        })
+        .await?;
+
+    // Find by source ID works for both exception and incident.
+    assert_eq!(
+        store
+            .find_code_fix_task_by_source_id(&exc_id)
+            .await?
+            .map(|t| t.id),
+        Some(task1.id.clone())
+    );
+    assert_eq!(
+        store
+            .find_code_fix_task_by_source_id(&inc_id)
+            .await?
+            .map(|t| t.id),
+        Some(task2.id.clone())
+    );
+
+    // Peek pending task does not mutate status.
+    let peeked = store
+        .get_pending_code_fix_task(Some(&project_id.to_string()))
+        .await?
+        .ok_or("expected pending task")?;
+    assert_eq!(peeked.id, task1.id);
+
+    // Concurrent claims yield distinct tasks with zero double-claims.
+    let project_id_str = project_id.to_string();
+    let agent_id_str = agent_id.to_string();
+    let (c1, c2) = tokio::join!(
+        store.claim_next_pending_code_fix_task(Some(&project_id_str), Some(&agent_id_str)),
+        store.claim_next_pending_code_fix_task(Some(&project_id_str), Some(&agent_id_str)),
+    );
+    let c1 = c1?.ok_or("first claim failed")?;
+    let c2 = c2?.ok_or("second claim failed")?;
+    assert_ne!(c1.id, c2.id);
+    assert_eq!(c1.status, "Running");
+    assert_eq!(c2.status, "Running");
+    assert!(store
+        .claim_next_pending_code_fix_task(Some(&project_id.to_string()), None)
+        .await?
+        .is_none());
+
+    // Record PR with >100-char title truncation and bigint (>i32::MAX) pullRequestId.
+    let mut pr = PullRequestRecord::new_open(
+        Uuid::new_v4().to_string(),
+        project_id.to_string(),
+        "F".repeat(150),
+    );
+    pr.ai_agent_id = Some(agent_id.to_string());
+    pr.ai_run_id = Some(task1.id.clone());
+    pr.pull_request_url = Some("https://github.com/acme/api/pull/99".to_string());
+    pr.pull_request_number = Some(99);
+    pr.pull_request_id = Some(9_876_543_210_i64);
+    pr.repo_organization_name = Some("acme".to_string());
+    pr.repo_name = Some("api".to_string());
+    let saved_pr = store.record_pull_request(pr).await?;
+    assert_eq!(saved_pr.title.len(), 100);
+    assert_eq!(saved_pr.pull_request_state, "open");
+    assert_eq!(saved_pr.pull_request_id, Some(9_876_543_210_i64));
+    assert_eq!(saved_pr.pull_request_number, Some(99));
+
+    // Verify AIRun.taskOutcome carries pullRequestUrl.
+    let task1_after = store
+        .get_code_fix_task(&task1.id)
+        .await?
+        .ok_or("missing task1")?;
+    assert_eq!(
+        task1_after.pull_request_url.as_deref(),
+        Some("https://github.com/acme/api/pull/99")
+    );
+
+    // Update task status to Completed.
+    let done = store
+        .update_code_fix_task_status(&task1.id, "Completed")
+        .await?
+        .ok_or("missing task1")?;
+    assert_eq!(done.status, "Completed");
+
+    // Open PR cap enforcement (cap = 2 for acme/api; 1 already open from above).
+    let open2 = store
+        .open_pull_request_if_under_cap(
+            OpenPullRequestInput {
+                project_id: Some(project_id.to_string()),
+                ai_run_id: Some(task2.id.clone()),
+                ai_agent_id: Some(agent_id.to_string()),
+                code_repository_id: None,
+                repo_organization_name: "acme".to_string(),
+                repo_name: "api".to_string(),
+                title: "Second PR".to_string(),
+                description: None,
+                head_ref_name: Some("fix/2".to_string()),
+                base_ref_name: Some("main".to_string()),
+                pull_request_id: Some(5_000_000_002_i64),
+            },
+            2,
+        )
+        .await?;
+    assert!(open2.is_some());
+    assert_eq!(
+        store
+            .count_open_pull_requests_for_repo(Some(&project_id.to_string()), "acme", "api")
+            .await?,
+        2
+    );
+
+    // 3rd PR rejected under cap = 2.
+    let blocked = store
+        .open_pull_request_if_under_cap(
+            OpenPullRequestInput {
+                project_id: Some(project_id.to_string()),
+                ai_run_id: None,
+                ai_agent_id: None,
+                code_repository_id: None,
+                repo_organization_name: "acme".to_string(),
+                repo_name: "api".to_string(),
+                title: "Blocked PR".to_string(),
+                description: None,
+                head_ref_name: None,
+                base_ref_name: None,
+                pull_request_id: None,
+            },
+            2,
+        )
+        .await?;
+    assert!(blocked.is_none());
+
+    // Merging one PR frees a slot.
+    assert!(
+        store
+            .update_pull_request_state(&saved_pr.id, "merged")
+            .await?
+    );
+    assert_eq!(
+        store
+            .count_open_pull_requests_for_repo(Some(&project_id.to_string()), "acme", "api")
+            .await?,
+        1
+    );
+    let reopened_slot = store
+        .open_pull_request_if_under_cap(
+            OpenPullRequestInput {
+                project_id: Some(project_id.to_string()),
+                ai_run_id: None,
+                ai_agent_id: None,
+                code_repository_id: None,
+                repo_organization_name: "acme".to_string(),
+                repo_name: "api".to_string(),
+                title: "Third PR after merge".to_string(),
+                description: None,
+                head_ref_name: None,
+                base_ref_name: None,
+                pull_request_id: None,
+            },
+            2,
+        )
+        .await?;
+    assert!(reopened_slot.is_some());
+
+    // AIAgent heartbeat updates lastAlive and connectionStatus.
+    let beat_at = Utc::now();
+    assert!(
+        store
+            .heartbeat_ai_agent(&agent_id.to_string(), beat_at)
+            .await?
+    );
+    let agent_row = sqlx::query(
+        r#"SELECT "lastAlive", "connectionStatus", "version" FROM "AIAgent" WHERE "_id" = $1"#,
+    )
+    .bind(agent_id)
+    .fetch_one(&pool)
+    .await?;
+    assert!(agent_row
+        .try_get::<Option<chrono::DateTime<Utc>>, _>("lastAlive")?
+        .is_some());
+    assert_eq!(
+        agent_row
+            .try_get::<Option<String>, _>("connectionStatus")?
+            .as_deref(),
+        Some("connected")
+    );
+    assert_eq!(agent_row.try_get::<i32, _>("version")?, 2);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn pg_insights_security_cases_global_llms_and_external_mcp_servers() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = seed_project(&pool).await?;
+    let other_project_id = seed_project(&pool).await?;
+    let user_id = seed_user(&pool, "sec-user").await?;
+    let case_id = seed_security_case(&pool, project_id).await?;
+
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            encryption_secret: "pipeline-pg-test-secret".to_string(),
+            hooks: PgHookRegistry::new(),
+            ..PgServiceConfig::default()
+        },
+    ));
+    let store = PgAiPipelinesStore::with_service(pool.clone(), service);
+    assert!(store.service().is_some());
+
+    // AIInsight lifecycle: create -> verdict -> triage -> resolve -> reopen -> deploy regression revert.
+    let now = Utc::now();
+    let insight_id = Uuid::new_v4().to_string();
+    let created_insight = store
+        .create_insight(AiInsightRecord {
+            id: insight_id.clone(),
+            project_id: project_id.to_string(),
+            insight_type: "DeployRegression".to_string(),
+            status: "ActionRequired".to_string(),
+            severity: "High".to_string(),
+            fingerprint: "fp-checkout-500".to_string(),
+            title: "500 spike after deploy v42".to_string(),
+            detail_markdown: "Error rate rose from 0.1% to 14%.".to_string(),
+            service_name: Some("checkout".to_string()),
+            evidence: Some(json!({"deploy": "v42"})),
+            first_seen_at: now,
+            last_seen_at: now,
+            occurrence_count: 3,
+            triage_ai_run_id: None,
+            fix_ai_run_id: None,
+            triage_summary_markdown: None,
+            triage_completed_at: None,
+            human_verdict: None,
+            human_verdict_at: None,
+            human_verdict_by_user_id: None,
+            classification: None,
+        })
+        .await?;
+    assert_eq!(created_insight.status, "ActionRequired");
+
+    let after_verdict = store
+        .apply_insight_action(
+            &insight_id,
+            AiInsightAction::Verdict {
+                verdict: "Confirmed".to_string(),
+                user_id: Some(user_id.to_string()),
+            },
+        )
+        .await?
+        .ok_or("missing insight")?;
+    assert_eq!(after_verdict.human_verdict.as_deref(), Some("Confirmed"));
+
+    let after_triage = store
+        .apply_insight_action(
+            &insight_id,
+            AiInsightAction::RecordTriage {
+                triage_ai_run_id: None,
+                summary_markdown: "Confirmed null dereference in v42.".to_string(),
+            },
+        )
+        .await?
+        .ok_or("missing insight")?;
+    assert!(after_triage.triage_completed_at.is_some());
+
+    let resolved = store
+        .apply_insight_action(&insight_id, AiInsightAction::Resolve)
+        .await?
+        .ok_or("missing insight")?;
+    assert_eq!(resolved.status, "Resolved");
+
+    let reopened = store
+        .apply_insight_action(&insight_id, AiInsightAction::Reopen)
+        .await?
+        .ok_or("missing insight")?;
+    assert_eq!(reopened.status, "ActionRequired");
+
+    let reverted = store
+        .apply_insight_action(
+            &insight_id,
+            AiInsightAction::DeployRegressionRevert {
+                payload: json!({"targetCommit": "abc123"}),
+            },
+        )
+        .await?
+        .ok_or("missing insight")?;
+    assert_eq!(reverted.status, "Resolved");
+    assert_eq!(
+        reverted
+            .evidence
+            .as_ref()
+            .and_then(|e| e.get("deployRegressionRevert"))
+            .and_then(|v| v.get("targetCommit")),
+        Some(&json!("abc123"))
+    );
+
+    // SecurityCase triage, evidence, action approval/denial, take-over, and page-now.
+    let triaged = store
+        .record_security_case_triage(
+            &case_id.to_string(),
+            &project_id.to_string(),
+            "Likely credential stuffing from 198.51.100.10.",
+            Some("LikelyMalicious"),
+        )
+        .await?
+        .ok_or("missing security case")?;
+    assert!(triaged.triage_summary.contains("198.51.100.10"));
+
+    store
+        .add_security_case_evidence(SecurityCaseEvidenceRecord {
+            id: Uuid::new_v4().to_string(),
+            project_id: project_id.to_string(),
+            security_case_id: case_id.to_string(),
+            kind: "LogQuery".to_string(),
+            name: "Failed logins spike".to_string(),
+            description: Some("240 failures in 60s".to_string()),
+            url: None,
+            event_uid: Some("evt-001".to_string()),
+            event_time: Some(now),
+            event_snapshot: Some(json!({"ip": "198.51.100.10"})),
+            created_at: now,
+        })
+        .await?;
+    let sec_ev = store
+        .list_security_case_evidence(&case_id.to_string())
+        .await?;
+    assert_eq!(sec_ev.len(), 1);
+    assert_eq!(sec_ev[0].name, "Failed logins spike");
+
+    let action_approve_id = Uuid::new_v4().to_string();
+    let action_reject_id = Uuid::new_v4().to_string();
+    for (aid, target) in [
+        (&action_approve_id, "198.51.100.10"),
+        (&action_reject_id, "198.51.100.11"),
+    ] {
+        store
+            .create_security_case_ai_action(SecurityCaseAiActionRecord {
+                id: aid.clone(),
+                project_id: project_id.to_string(),
+                security_case_id: case_id.to_string(),
+                ai_run_id: None,
+                kind: "BlockAddress".to_string(),
+                area: Some("Edge".to_string()),
+                mode: Some("Ask".to_string()),
+                status: "Asked".to_string(),
+                reason: "SettingAsks".to_string(),
+                step_key: Some("edge:block".to_string()),
+                target: Some(target.to_string()),
+                evidence: None,
+                report: None,
+                asked_at: Some(now),
+                decided_at: None,
+                decided_by_user_id: None,
+                done_at: None,
+            })
+            .await?;
+    }
+
+    let approved_act = store
+        .decide_security_case_ai_action(
+            &case_id.to_string(),
+            &action_approve_id,
+            "approve",
+            Some(&user_id.to_string()),
+        )
+        .await?
+        .ok_or("missing approved action")?;
+    assert_eq!(approved_act.status, "Done");
+    assert_eq!(approved_act.reason, "Approved");
+    assert!(approved_act.done_at.is_some());
+
+    let rejected_act = store
+        .decide_security_case_ai_action(
+            &case_id.to_string(),
+            &action_reject_id,
+            "reject",
+            Some(&user_id.to_string()),
+        )
+        .await?
+        .ok_or("missing rejected action")?;
+    assert_eq!(rejected_act.status, "Declined");
+    assert_eq!(rejected_act.reason, "DeclinedByPerson");
+
+    assert!(
+        store
+            .take_over_security_case(&case_id.to_string(), Some(&user_id.to_string()))
+            .await?
+    );
+    let after_take_over = store
+        .get_security_case_ai(&case_id.to_string())
+        .await?
+        .ok_or("missing case")?;
+    assert!(after_take_over.taken_over);
+    assert_eq!(
+        after_take_over
+            .actions
+            .get(&action_approve_id)
+            .map(String::as_str),
+        Some("Done")
+    );
+
+    assert!(
+        store
+            .page_now_security_case(&case_id.to_string(), Some(&user_id.to_string()))
+            .await?
+    );
+    let after_page = store
+        .get_security_case_ai(&case_id.to_string())
+        .await?
+        .ok_or("missing case")?;
+    assert!(after_page.paged);
+
+    // LlmProvider global list & project-scoped chat provider list.
+    seed_llm_provider(
+        &pool,
+        None,
+        "Global Claude",
+        "Anthropic",
+        "claude-sonnet-5-5",
+        true,
+        true,
+    )
+    .await?;
+    seed_llm_provider(
+        &pool,
+        Some(project_id),
+        "Project GPT",
+        "OpenAI",
+        "gpt-5.1",
+        false,
+        true,
+    )
+    .await?;
+    seed_llm_provider(
+        &pool,
+        Some(other_project_id),
+        "Other Private",
+        "Groq",
+        "llama-3.3-70b-versatile",
+        false,
+        false,
+    )
+    .await?;
+
+    let globals = store.list_global_llms().await?;
+    assert_eq!(globals.len(), 1);
+    assert_eq!(globals[0].name, "Global Claude");
+    assert_eq!(globals[0].llm_type, LlmType::Anthropic);
+
+    let chat_providers = store
+        .list_chat_providers(Some(&project_id.to_string()))
+        .await?;
+    assert_eq!(
+        chat_providers
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["Project GPT", "Global Claude"]
+    );
+
+    // ExternalMcpServer tool discovery create + update persistence.
+    let mcp = store
+        .upsert_external_mcp_server(UpsertExternalMcpServerInput {
+            id: None,
+            project_id: Some(project_id.to_string()),
+            name: "Cluster MCP".to_string(),
+            url: "https://mcp.example.com/v1".to_string(),
+            discovered_tools: vec!["list_pods".to_string(), "describe_node".to_string()],
+        })
+        .await?;
+    assert_eq!(mcp.discovered_tools, vec!["list_pods", "describe_node"]);
+
+    let mcp_updated = store
+        .upsert_external_mcp_server(UpsertExternalMcpServerInput {
+            id: Some(mcp.id.clone()),
+            project_id: None,
+            name: "Cluster MCP v2".to_string(),
+            url: "https://mcp.example.com/v2".to_string(),
+            discovered_tools: vec!["list_pods".to_string(), "get_events".to_string()],
+        })
+        .await?;
+    assert_eq!(mcp_updated.name, "Cluster MCP v2");
+    assert_eq!(
+        mcp_updated.discovered_tools,
+        vec!["list_pods", "get_events"]
+    );
+
+    let fetched_mcp = store
+        .get_external_mcp_server(&mcp.id)
+        .await?
+        .ok_or("missing mcp server")?;
+    assert_eq!(
+        fetched_mcp.discovered_tools,
+        vec!["list_pods", "get_events"]
+    );
+    assert_eq!(
+        store
+            .list_external_mcp_servers(&project_id.to_string())
+            .await?
+            .len(),
+        1
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn pg_pipelines_http_router_end_to_end() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = seed_project(&pool).await?;
+    let user_id = seed_user(&pool, "http-user").await?;
+    let (incident_id, alert_id) = seed_incident_and_alert(&pool, project_id).await?;
+    let case_id = seed_security_case(&pool, project_id).await?;
+    let agent_id = seed_ai_agent(&pool, project_id).await?;
+    seed_llm_provider(
+        &pool,
+        None,
+        "Global OpenAI",
+        "OpenAI",
+        "gpt-5.1",
+        true,
+        true,
+    )
+    .await?;
+
+    let pg_store = Arc::new(PgAiPipelinesStore::new(pool.clone()));
+    let cache = Arc::new(ou_cache::LocalCacheBackend::new(100));
+    let billing = Arc::new(AIBillingService::new(cache, Arc::new(AlwaysSucceedCharger)));
+    let llm = Arc::new(StaticLlm {
+        reply: "- Connection pool limit hit on primary DB".to_string(),
+    });
+    let state = Arc::new(AiState::with_pipeline_store(
+        default_provider(),
+        billing,
+        llm,
+        pg_store.clone(),
+    ));
+    state.register_project(project_id.to_string(), 10_000);
+    let app = pipelines::build_pipelines_router(Arc::clone(&state));
+
+    // 1. Ask AI Chat persisted to PostgreSQL.
+    let (st, chat_resp) = send_json(
+        &app,
+        Method::POST,
+        "/ai-chat/send-message",
+        Some(json!({
+            "projectId": project_id.to_string(),
+            "userId": user_id.to_string(),
+            "message": "Why are requests timing out?"
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{chat_resp}");
+    let conv_id = chat_resp["conversationId"]
+        .as_str()
+        .ok_or("convId")?
+        .to_string();
+    let run_id = chat_resp["runId"].as_str().ok_or("runId")?.to_string();
+    let msg_id = chat_resp["messageId"]
+        .as_str()
+        .ok_or("messageId")?
+        .to_string();
+
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        "/ai-chat/rename-conversation",
+        Some(json!({"conversationId": conv_id, "title": "Timeout triage"})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        "/ai-chat/message-feedback",
+        Some(json!({"messageId": msg_id, "rating": "up"})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, appr) = send_json(
+        &app,
+        Method::POST,
+        "/ai-chat/respond-to-approval",
+        Some(json!({
+            "approvalId": "ap-http-1",
+            "decision": "approve",
+            "runId": run_id,
+            "messageId": msg_id,
+            "toolName": "restart_service"
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{appr}");
+    assert_eq!(appr["eventType"], json!("ActionExecuted"));
+    assert!(appr["eventId"].is_string());
+
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        "/ai-chat/cancel-run",
+        Some(json!({"runId": run_id})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, conv_get) = send_json(
+        &app,
+        Method::POST,
+        "/ai-investigation/conversation",
+        Some(json!({"conversationId": conv_id})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(conv_get["conversation"]["title"], json!("Timeout triage"));
+    assert_eq!(
+        conv_get["conversation"]["messages"]
+            .as_array()
+            .map(Vec::len),
+        Some(2)
+    );
+
+    // 2. SRE Investigation + PG AutoRemediationDecision settle-once handoff + active PG lock.
+    let decision_id = Uuid::new_v4().to_string();
+    pg_store
+        .create_remediation_decision(AutoRemediationDecisionRecord {
+            id: decision_id.clone(),
+            project_id: project_id.to_string(),
+            incident_id: Some(incident_id.to_string()),
+            alert_id: None,
+            stage: "WaitingForInvestigation".to_string(),
+            entries: Some(json!([])),
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        })
+        .await?;
+
+    let (st, inv_resp) = send_json(
+        &app,
+        Method::POST,
+        "/ai-investigation/investigate-now",
+        Some(json!({
+            "projectId": project_id.to_string(),
+            "incidentId": incident_id.to_string(),
+            "title": "Primary DB saturation"
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{inv_resp}");
+    assert_eq!(inv_resp["remediationHandoffSettled"], json!(true));
+    let inv_id = inv_resp["investigation"]["id"]
+        .as_str()
+        .ok_or("inv_id")?
+        .to_string();
+
+    let settled_dec = pg_store
+        .get_remediation_decision(&decision_id)
+        .await?
+        .ok_or("missing decision")?;
+    assert_eq!(settled_dec.stage, "Evaluated");
+
+    // Pre-seed an active Running investigation in PG for alert -> HTTP returns 409 Conflict.
+    let active_alert_run = pg_store
+        .try_begin_investigation(BeginInvestigationInput {
+            id: None,
+            project_id: project_id.to_string(),
+            subject_kind: "alert".to_string(),
+            subject_id: alert_id.to_string(),
+            title: Some("In-flight alert investigation".to_string()),
+        })
+        .await?
+        .ok_or("expected active alert run")?;
+    let (st_conflict, _) = send_json(
+        &app,
+        Method::POST,
+        "/ai-investigation/investigate-now",
+        Some(json!({
+            "projectId": project_id.to_string(),
+            "alertId": alert_id.to_string()
+        })),
+    )
+    .await?;
+    assert_eq!(st_conflict, StatusCode::CONFLICT);
+    pg_store
+        .fail_investigation(&active_alert_run.id, "cleanup")
+        .await?;
+
+    let (st, ev_resp) = send_json(
+        &app,
+        Method::POST,
+        "/ai-investigation/evidence",
+        Some(json!({"investigationId": inv_id})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(ev_resp["evidence"].as_array().map(Vec::len), Some(1));
+
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        "/ai-investigation/verdict",
+        Some(json!({"investigationId": inv_id, "verdict": "Confirmed"})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, inc_lookup) = send_json(
+        &app,
+        Method::POST,
+        "/ai-investigation/incident",
+        Some(json!({"incidentId": incident_id.to_string()})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(inc_lookup["investigation"]["verdict"], json!("Confirmed"));
+
+    // 3. Auto-Remediation HTTP routes persisted to AutoRemediationSuggestion.
+    let (st, rem_resp) = send_json(
+        &app,
+        Method::POST,
+        "/auto-remediation/approve",
+        Some(json!({
+            "projectId": project_id.to_string(),
+            "incidentId": incident_id.to_string(),
+            "command": "kubectl rollout restart deploy/api"
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{rem_resp}");
+    let rem_id = rem_resp["remediationId"]
+        .as_str()
+        .ok_or("rem_id")?
+        .to_string();
+    assert_eq!(
+        pg_store
+            .get_remediation_suggestion(&rem_id)
+            .await?
+            .map(|s| s.status),
+        Some("Approved".to_string())
+    );
+
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        "/auto-remediation/dismiss",
+        Some(json!({
+            "projectId": project_id.to_string(),
+            "remediationId": rem_id
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        pg_store
+            .get_remediation_suggestion(&rem_id)
+            .await?
+            .map(|s| s.status),
+        Some("Dismissed".to_string())
+    );
+
+    // 4. AI Insights persisted to AIInsight.
+    let insight_id = Uuid::new_v4().to_string();
+    let now = Utc::now();
+    pg_store
+        .create_insight(AiInsightRecord {
+            id: insight_id.clone(),
+            project_id: project_id.to_string(),
+            insight_type: "LatencyAnomaly".to_string(),
+            status: "ActionRequired".to_string(),
+            severity: "High".to_string(),
+            fingerprint: "fp-http-1".to_string(),
+            title: "p99 latency spike".to_string(),
+            detail_markdown: "Latency jumped 5x.".to_string(),
+            service_name: Some("api".to_string()),
+            evidence: None,
+            first_seen_at: now,
+            last_seen_at: now,
+            occurrence_count: 1,
+            triage_ai_run_id: None,
+            fix_ai_run_id: None,
+            triage_summary_markdown: None,
+            triage_completed_at: None,
+            human_verdict: None,
+            human_verdict_at: None,
+            human_verdict_by_user_id: None,
+            classification: None,
+        })
+        .await?;
+    for (uri, payload) in [
+        (
+            "/ai-insight/verdict",
+            json!({"insightId": insight_id, "verdict": "Confirmed"}),
+        ),
+        (
+            "/ai-insight/triage-run",
+            json!({"projectId": project_id.to_string(), "insightId": insight_id}),
+        ),
+        ("/ai-insight/resolve", json!({"insightId": insight_id})),
+        ("/ai-insight/reopen", json!({"insightId": insight_id})),
+        (
+            "/ai-insight/deploy-regression-revert",
+            json!({"insightId": insight_id, "sha": "deadbeef"}),
+        ),
+    ] {
+        let (st, resp) = send_json(&app, Method::POST, uri, Some(payload)).await?;
+        assert_eq!(st, StatusCode::OK, "{uri}: {resp}");
+    }
+    let final_insight = pg_store
+        .get_insight(&insight_id)
+        .await?
+        .ok_or("missing insight")?;
+    assert_eq!(final_insight.status, "Resolved");
+    assert_eq!(final_insight.human_verdict.as_deref(), Some("Confirmed"));
+    assert!(final_insight.triage_summary_markdown.is_some());
+
+    // 5. Code-Fix Tasks, Heartbeat, and PR Cap persisted to PostgreSQL.
+    let exc_id = Uuid::new_v4().to_string();
+    let (st, created_task) = send_json(
+        &app,
+        Method::POST,
+        &format!("/telemetry-exception/create-ai-agent-task/{exc_id}"),
+        Some(json!({"projectId": project_id.to_string()})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{created_task}");
+    let task_id = created_task["task"]["id"]
+        .as_str()
+        .ok_or("task_id")?
+        .to_string();
+
+    let (st, fetched_task) = send_json(
+        &app,
+        Method::GET,
+        &format!("/telemetry-exception/get-ai-agent-task/{exc_id}"),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(fetched_task["task"]["id"], json!(task_id));
+
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/ai-agent/alive",
+        Some(json!({"aiAgentId": agent_id.to_string()})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, claimed) = send_json(
+        &app,
+        Method::POST,
+        "/api/ai-agent-task/get-pending-task",
+        Some(json!({"projectId": project_id.to_string(), "aiAgentId": agent_id.to_string()})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(claimed["task"]["id"], json!(task_id));
+
+    // Second claim sees empty queue.
+    let (st, empty_claim) = send_json(
+        &app,
+        Method::POST,
+        "/api/ai-agent-task/get-pending-task",
+        Some(json!({"projectId": project_id.to_string()})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert!(empty_claim["task"].is_null());
+
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/ai-agent-task/update-task-status",
+        Some(json!({"taskId": task_id, "status": "Completed"})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/ai-agent-data/record-pull-request",
+        Some(json!({
+            "taskId": task_id,
+            "pullRequestUrl": "https://github.com/org/svc/pull/10",
+            "repository": "org/svc",
+            "title": "Fix nil pointer",
+            "pullRequestNumber": 10,
+            "pullRequestId": 7000000001_i64
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    // 4 more PRs hit the default cap of 5 (1 already open from record-pull-request), 6th returns 429.
+    for idx in 0..4 {
+        let (st, pr_resp) = send_json(
+            &app,
+            Method::POST,
+            "/api/ai-agent-data/open-pull-request",
+            Some(json!({
+                "projectId": project_id.to_string(),
+                "repository": "org/svc",
+                "title": format!("Fix #{idx}")
+            })),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK, "{pr_resp}");
+    }
+    let (st_cap, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/ai-agent-data/open-pull-request",
+        Some(json!({
+            "projectId": project_id.to_string(),
+            "repository": "org/svc",
+            "title": "Over cap"
+        })),
+    )
+    .await?;
+    assert_eq!(st_cap, StatusCode::TOO_MANY_REQUESTS);
+
+    // 6. Security Case AI routes persisted to SecurityCase / SecurityCaseAiAction / SecurityCaseEvidence.
+    let action_id = Uuid::new_v4().to_string();
+    pg_store
+        .create_security_case_ai_action(SecurityCaseAiActionRecord {
+            id: action_id.clone(),
+            project_id: project_id.to_string(),
+            security_case_id: case_id.to_string(),
+            ai_run_id: None,
+            kind: "BlockAddress".to_string(),
+            area: Some("Edge".to_string()),
+            mode: Some("Ask".to_string()),
+            status: "Asked".to_string(),
+            reason: "SettingAsks".to_string(),
+            step_key: None,
+            target: Some("203.0.113.5".to_string()),
+            evidence: None,
+            report: None,
+            asked_at: Some(now),
+            decided_at: None,
+            decided_by_user_id: None,
+            done_at: None,
+        })
+        .await?;
+    pg_store
+        .add_security_case_evidence(SecurityCaseEvidenceRecord {
+            id: Uuid::new_v4().to_string(),
+            project_id: project_id.to_string(),
+            security_case_id: case_id.to_string(),
+            kind: "Alert".to_string(),
+            name: "WAF block event".to_string(),
+            description: None,
+            url: None,
+            event_uid: None,
+            event_time: Some(now),
+            event_snapshot: None,
+            created_at: now,
+        })
+        .await?;
+
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/security-case/{case_id}/ai-triage/start"),
+        Some(json!({"projectId": project_id.to_string()})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, sec_ev_resp) = send_json(
+        &app,
+        Method::POST,
+        &format!("/security-case/{case_id}/ai-triage/evidence"),
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(sec_ev_resp["hasTriage"], json!(true));
+    assert_eq!(sec_ev_resp["evidence"].as_array().map(Vec::len), Some(1));
+
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/security-case/{case_id}/ai-response/actions/{action_id}/approve"),
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/security-case/{case_id}/ai-response/take-over"),
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/security-case/{case_id}/ai-response/page-now"),
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    let sec_state = pg_store
+        .get_security_case_ai(&case_id.to_string())
+        .await?
+        .ok_or("missing sec case")?;
+    assert!(sec_state.paged);
+    assert_eq!(
+        sec_state.actions.get(&action_id).map(String::as_str),
+        Some("Done")
+    );
+
+    // 7. Global LLMs & External MCP Server discovery over HTTP backed by PG.
+    let (st, llms_resp) = send_json(
+        &app,
+        Method::POST,
+        "/llm-provider/global-llms",
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(llms_resp["globalLlms"][0]["name"], json!("Global OpenAI"));
+
+    let (st, mcp_resp) = send_json(
+        &app,
+        Method::POST,
+        "/external-mcp-server/discover",
+        Some(json!({
+            "projectId": project_id.to_string(),
+            "name": "Prod MCP",
+            "url": "https://mcp.example.com/mcp",
+            "tools": ["status_check", "metrics_read"]
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{mcp_resp}");
+    let mcp_id = mcp_resp["server"]["id"]
+        .as_str()
+        .ok_or("mcp id")?
+        .to_string();
+    let stored_mcp = pg_store
+        .get_external_mcp_server(&mcp_id)
+        .await?
+        .ok_or("missing persisted mcp")?;
+    assert_eq!(
+        stored_mcp.discovered_tools,
+        vec!["status_check", "metrics_read"]
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn pg_soft_deletes_error_paths_and_builder_wiring() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = seed_project(&pool).await?;
+    let (incident_id, alert_id) = seed_incident_and_alert(&pool, project_id).await?;
+    let case_id = seed_security_case(&pool, project_id).await?;
+    let agent_id = seed_ai_agent(&pool, project_id).await?;
+    let store = PgAiPipelinesStore::new(pool.clone());
+    assert!(!store.pool().is_closed());
+
+    // Verify both export paths (ou_ai::PgAiPipelinesStore and ou_ai::store::PgAiPipelinesStore)
+    // and the AiState::with_store builder method.
+    let pg_store: Arc<dyn ou_ai::AiPipelineStore> =
+        Arc::new(ou_ai::PgAiPipelinesStore::new(pool.clone()));
+    let state = AiState::new(default_provider()).with_store(pg_store);
+    assert!(format!("{state:?}").contains("PgAiPipelinesStore"));
+
+    // Error paths: invalid decisions, invalid subject kind, missing projectId on ExternalMcpServer.
+    assert!(matches!(
+        store
+            .record_approval_decision(ApprovalDecisionInput {
+                approval_id: "a1".to_string(),
+                decision: "maybe".to_string(),
+                ..ApprovalDecisionInput::default()
+            })
+            .await,
+        Err(DbError::BadData(_))
+    ));
+    assert!(matches!(
+        store
+            .decide_security_case_ai_action(
+                &case_id.to_string(),
+                &Uuid::new_v4().to_string(),
+                "maybe",
+                None,
+            )
+            .await,
+        Err(DbError::BadData(_))
+    ));
+    assert!(matches!(
+        store
+            .try_begin_investigation(BeginInvestigationInput {
+                id: None,
+                project_id: project_id.to_string(),
+                subject_kind: "monitor".to_string(),
+                subject_id: Uuid::new_v4().to_string(),
+                title: None,
+            })
+            .await,
+        Err(DbError::BadData(_))
+    ));
+    assert!(matches!(
+        store
+            .upsert_external_mcp_server(UpsertExternalMcpServerInput {
+                id: None,
+                project_id: None,
+                name: "NoProj".to_string(),
+                url: "https://mcp.example.com".to_string(),
+                discovered_tools: vec!["t".to_string()],
+            })
+            .await,
+        Err(DbError::BadData(_))
+    ));
+    assert!(matches!(
+        store
+            .upsert_external_mcp_server(UpsertExternalMcpServerInput {
+                id: Some(Uuid::new_v4().to_string()),
+                project_id: None,
+                name: "Missing".to_string(),
+                url: "https://mcp.example.com".to_string(),
+                discovered_tools: vec!["t".to_string()],
+            })
+            .await,
+        Err(DbError::NotFound(_))
+    ));
+
+    // Direct create_investigation + get_investigation + alert subject lookup + soft-delete.
+    let inv_id = Uuid::new_v4().to_string();
+    let created_inv = store
+        .create_investigation(InvestigationRecord {
+            id: inv_id.clone(),
+            project_id: project_id.to_string(),
+            subject_kind: "alert".to_string(),
+            subject_id: alert_id.to_string(),
+            status: "Completed".to_string(),
+            analysis: "CPU throttling observed.".to_string(),
+            confidence: ConfidenceSignal::classify("CPU throttling observed.", 1, false),
+            tldr: InvestigationTldr::summarize("CPU throttling observed."),
+            evidence: vec![json!({"kind": "metric", "cpu": 0.99})],
+            verdict: None,
+            created_at: Utc::now(),
+        })
+        .await?;
+    assert_eq!(created_inv.evidence.len(), 1);
+    assert_eq!(
+        store
+            .find_investigation_by_subject("alert", &alert_id.to_string())
+            .await?
+            .map(|i| i.id),
+        Some(inv_id.clone())
+    );
+    assert!(store.get_investigation(&inv_id).await?.is_some());
+    sqlx::query(r#"UPDATE "AIRun" SET "deletedAt" = CURRENT_TIMESTAMP WHERE "_id" = $1"#)
+        .bind(Uuid::parse_str(&inv_id)?)
+        .execute(&pool)
+        .await?;
+    assert!(store.get_investigation(&inv_id).await?.is_none());
+    assert_eq!(store.list_investigation_evidence(&inv_id).await?, None);
+
+    // Alert AutoRemediationDecision lookup, update, and soft-delete isolation.
+    let dec_id = Uuid::new_v4().to_string();
+    let now = Utc::now();
+    store
+        .create_remediation_decision(AutoRemediationDecisionRecord {
+            id: dec_id.clone(),
+            project_id: project_id.to_string(),
+            incident_id: None,
+            alert_id: Some(alert_id.to_string()),
+            stage: "WaitingForInvestigation".to_string(),
+            entries: None,
+            created_at: now,
+            updated_at: now,
+        })
+        .await?;
+    let updated_dec = store
+        .update_remediation_decision(
+            &dec_id,
+            "Evaluated",
+            Some(json!([{"reason": "NoRuleMatched"}])),
+        )
+        .await?
+        .ok_or("missing updated decision")?;
+    assert_eq!(updated_dec.stage, "Evaluated");
+    assert_eq!(
+        store
+            .find_latest_remediation_decision_for_subject("alert", &alert_id.to_string())
+            .await?
+            .map(|d| d.id),
+        Some(dec_id.clone())
+    );
+    sqlx::query(
+        r#"UPDATE "AutoRemediationDecision" SET "deletedAt" = CURRENT_TIMESTAMP WHERE "_id" = $1"#,
+    )
+    .bind(Uuid::parse_str(&dec_id)?)
+    .execute(&pool)
+    .await?;
+    assert_eq!(store.get_remediation_decision(&dec_id).await?, None);
+
+    // Soft-deleted AIAgent returns false on heartbeat; soft-deleted suggestion/PR/insight/MCP are invisible.
+    let sug_id = Uuid::new_v4().to_string();
+    let mut sug =
+        AutoRemediationSuggestionRecord::new(sug_id.clone(), project_id.to_string(), "Suggested");
+    sug.incident_id = Some(incident_id.to_string());
+    store.create_remediation_suggestion(sug).await?;
+    sqlx::query(
+        r#"UPDATE "AutoRemediationSuggestion" SET "deletedAt" = CURRENT_TIMESTAMP WHERE "_id" = $1"#,
+    )
+    .bind(Uuid::parse_str(&sug_id)?)
+    .execute(&pool)
+    .await?;
+    assert_eq!(store.get_remediation_suggestion(&sug_id).await?, None);
+
+    let mut pr = PullRequestRecord::new_open(
+        Uuid::new_v4().to_string(),
+        project_id.to_string(),
+        "Temp PR",
+    );
+    pr.repo_organization_name = Some("acme".to_string());
+    pr.repo_name = Some("softdel".to_string());
+    let pr = store.record_pull_request(pr).await?;
+    assert_eq!(
+        store
+            .count_open_pull_requests_for_repo(Some(&project_id.to_string()), "acme", "softdel")
+            .await?,
+        1
+    );
+    sqlx::query(
+        r#"UPDATE "AIAgentTaskPullRequest" SET "deletedAt" = CURRENT_TIMESTAMP WHERE "_id" = $1"#,
+    )
+    .bind(Uuid::parse_str(&pr.id)?)
+    .execute(&pool)
+    .await?;
+    assert_eq!(
+        store
+            .count_open_pull_requests_for_repo(Some(&project_id.to_string()), "acme", "softdel")
+            .await?,
+        0
+    );
+
+    sqlx::query(r#"UPDATE "AIAgent" SET "deletedAt" = CURRENT_TIMESTAMP WHERE "_id" = $1"#)
+        .bind(agent_id)
+        .execute(&pool)
+        .await?;
+    assert!(!store.heartbeat_ai_agent(&agent_id.to_string(), now).await?);
+
+    let mcp = store
+        .upsert_external_mcp_server(UpsertExternalMcpServerInput {
+            id: Some(Uuid::new_v4().to_string()),
+            project_id: Some(project_id.to_string()),
+            name: "Explicit ID MCP".to_string(),
+            url: "https://mcp.example.com/explicit".to_string(),
+            discovered_tools: vec!["tool_a".to_string()],
+        })
+        .await?;
+    sqlx::query(
+        r#"UPDATE "ExternalMcpServer" SET "deletedAt" = CURRENT_TIMESTAMP WHERE "_id" = $1"#,
+    )
+    .bind(Uuid::parse_str(&mcp.id)?)
+    .execute(&pool)
+    .await?;
+    assert!(store.get_external_mcp_server(&mcp.id).await?.is_none());
+
+    Ok(())
+}

@@ -127,6 +127,16 @@ pub use pipelines::{
 };
 pub use redaction::{RedactionOptions, RedactionResult, ToolResultSerializer};
 pub use service::{AiLogRequest, AiLogResponse, AiService, ProjectLlm};
+pub use store::{
+    AiInsightAction, AiInsightRecord, AiPipelineStore, AiRunEventRecord, AiRunRecord, AiRunUpdate,
+    AppendRunEventInput, ApprovalDecisionInput, ApprovalDecisionRecord,
+    AutoRemediationDecisionRecord, AutoRemediationSuggestionRecord,
+    AutoRemediationSuggestionUpdate, BeginInvestigationInput, CompleteInvestigationInput,
+    ConversationMessageRecord, ConversationRecord, CreateConversationMessageInput,
+    InMemoryAiPipelinesStore, OpenPullRequestInput, PgAiPipelinesStore, PullRequestRecord,
+    SecurityCaseAiActionRecord, SecurityCaseEvidenceRecord, UpsertConversationInput,
+    UpsertExternalMcpServerInput,
+};
 
 /// Wire-compliant HTTP error type for `ou-ai` routes.
 #[derive(Debug, Error)]
@@ -189,6 +199,29 @@ impl From<LlmError> for AiError {
             | LlmError::Unanswered(m)
             | LlmError::ProviderHttp { message: m, .. } => Self::BadData(m),
             other => Self::Internal(other.to_string()),
+        }
+    }
+}
+
+impl From<ou_db_pg::DbError> for AiError {
+    fn from(err: ou_db_pg::DbError) -> Self {
+        match err {
+            ou_db_pg::DbError::BadData(m) => Self::BadData(m),
+            ou_db_pg::DbError::NameTaken { message, .. }
+            | ou_db_pg::DbError::ValueTaken { message, .. } => Self::BadData(message),
+            ou_db_pg::DbError::PaymentRequired(m) => Self::PaymentRequired(m),
+            ou_db_pg::DbError::Forbidden(m)
+            | ou_db_pg::DbError::NotAuthenticated(m)
+            | ou_db_pg::DbError::NotAuthorized(m)
+            | ou_db_pg::DbError::SsoRequired(m) => Self::Forbidden(m),
+            ou_db_pg::DbError::NotFound(m) | ou_db_pg::DbError::TenantNotFound(m) => {
+                Self::NotFound(m)
+            }
+            ou_db_pg::DbError::Conflict(m) => Self::Conflict(m),
+            ou_db_pg::DbError::TooManyRequests(m) => Self::TooManyRequests(m),
+            ou_db_pg::DbError::Database(m)
+            | ou_db_pg::DbError::ServiceUnavailable(m)
+            | ou_db_pg::DbError::QueryTimeout(m) => Self::Internal(m),
         }
     }
 }
