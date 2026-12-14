@@ -47,6 +47,7 @@ fn the_registry_holds_every_crates_hooks_once() -> TestResult {
         "AIConversation",
         "AIConversationMessage",
         "AIRunEvent",
+        "ExternalMcpToolReadOnlyMark",
         "WorkspaceUserAuthToken",
         "File",
         "Project",

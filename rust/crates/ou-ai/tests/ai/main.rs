@@ -7,6 +7,8 @@ mod code_fix_types;
 mod common;
 mod daily_usage;
 mod hooks;
+mod logged;
+mod mcp_tool_marks;
 mod prompt_text;
 mod service;
 mod stores;

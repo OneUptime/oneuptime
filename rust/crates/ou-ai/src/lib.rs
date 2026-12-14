@@ -13,6 +13,8 @@
 //!   `redact_and_omit_embedded_data`, with the data embedded in the text left out around them.
 //! - `prompt_text`: Node's `PromptText`: embedded files and long runs of base64 left out of what a
 //!   model is given, each a note saying what it was, and a field held to its length.
+//! - `external_mcp_tools`: an external MCP server's tools as its row keeps them, and whether
+//!   OneUptime AI calls one without asking (Node's `ExternalMcpServerTool`).
 //! - `agentic`: Reusable `AgenticStepRunner` with bounded 22-tool read-only observability toolbox,
 //!   external read-only MCP tool dispatch, and JSON Schema structured output extraction + repair.
 //! - `pipelines`: Axum HTTP router and domain services for Ask AI Chat, SRE Investigations,
@@ -32,6 +34,7 @@ pub mod billing;
 pub mod code_fix;
 pub mod daily_limits;
 pub mod daily_usage;
+pub mod external_mcp_tools;
 pub mod governance;
 pub mod hooks;
 pub mod llm;
