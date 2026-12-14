@@ -67,12 +67,19 @@ const authPgStoreSource: string = stripComments(
     "utf8",
   ),
 );
-const eeLicenseSource: string = stripComments(
-  fs.readFileSync(
-    nodePath.join(REPO_ROOT, "ee/Rust/ou-ee/src/license.rs"),
-    "utf8",
-  ),
+const EE_LICENSE_PATH: string = nodePath.join(
+  REPO_ROOT,
+  "ee/Rust/ou-ee/src/license.rs",
 );
+
+/*
+ * Core CI jobs (App Test) delete ee/ before running; Enterprise Edition Test
+ * keeps ee/. When ee/ is present, the Rust license file must exist — never
+ * silently skip.
+ */
+function hasEe(): boolean {
+  return fs.existsSync(nodePath.join(REPO_ROOT, "ee"));
+}
 
 const LOCALES_DIR: string = nodePath.join(ADMIN_DASHBOARD_SRC, "Locales");
 
@@ -251,8 +258,16 @@ describe("Project > Subscription > Users", () => {
     });
 
     test("the server enforces seat limits with billing gating", () => {
-      expect(eeLicenseSource).toContain("pub fn evaluate_seat_limit(");
       expect(authPgStoreSource).toContain('SELECT p."seatLimit"');
+
+      if (hasEe()) {
+        expect(fs.existsSync(EE_LICENSE_PATH)).toBe(true);
+        const eeLicenseSource: string = stripComments(
+          fs.readFileSync(EE_LICENSE_PATH, "utf8"),
+        );
+
+        expect(eeLicenseSource).toContain("pub fn evaluate_seat_limit(");
+      }
     });
   });
 });

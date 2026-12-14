@@ -1,11 +1,3 @@
-/*
- * The alerting module pulls the native isolated-vm addon through its
- * template renderer; stub it out before anything imports it.
- */
-jest.mock("isolated-vm", () => {
-  return {};
-});
-
 import { describe, expect, jest, test } from "@jest/globals";
 import type { SpyInstance } from "jest-mock";
 import { Lexer, Token, Tokens } from "marked";

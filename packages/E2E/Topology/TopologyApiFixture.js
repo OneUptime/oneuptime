@@ -33,7 +33,7 @@ import {
   referenceEpochMs,
   referenceInfrastructure,
   referenceServiceMap,
-} from "Common/Tests/Server/Utils/Topology/TopologyReference";
+} from "../Helpers/TopologyReference";
 
 function envelope(rangeStart) {
   return {

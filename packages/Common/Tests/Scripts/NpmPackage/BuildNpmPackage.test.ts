@@ -63,6 +63,7 @@ function graph(
       modules: found.modules || [],
       packages: found.packages || [],
       unresolved: found.unresolved || [],
+      ...(found.dataFiles ? { dataFiles: found.dataFiles } : {}),
     };
   };
 }
@@ -491,6 +492,28 @@ describe("which modules npm users get", () => {
           module: "Types/Uses",
           reason:
             "needs @faker-js/faker, which Common does not depend on (Types/Uses -> Types/Faker)",
+        },
+      ],
+    });
+  });
+
+  test("publishes a module that loads a JSON data file under a public directory, and leaves out one that loads JSON outside", () => {
+    const selection: ModuleSelection = selectModules({
+      candidates: ["Utils/Rules", "Utils/ServerRules"],
+      requiresOf: graph({
+        "Utils/Rules": { dataFiles: ["Utils/Rules.json"] },
+        "Utils/ServerRules": { dataFiles: ["Server/Rules.json"] },
+      }),
+      dependencies,
+      leftOut: {},
+    });
+
+    expect(selection).toEqual({
+      published: ["Utils/Rules"],
+      leftOut: [
+        {
+          module: "Utils/ServerRules",
+          reason: "loads Server/Rules.json when it runs (Utils/ServerRules)",
         },
       ],
     });
@@ -1297,6 +1320,40 @@ describe("checking the package it wrote", () => {
         "Types/Helper.d.mts refers to ./ObjectID, which does not name an ES module",
       ].sort(),
     );
+  });
+
+  test("allows a public JSON data file required by a published script, and flags unreferenced or missing JSON", () => {
+    const directory: string = path.join(scratch, "json-data");
+    writeGoodPackage(directory);
+
+    writeFiles(directory, {
+      "Types/Rules.js":
+        '"use strict";\nconst data = require("./Rules.json");\nexports.count = data.rules.length;\n',
+      "Types/Rules.mjs":
+        'import commonJsModule from "./Rules.js";\nexport const count = commonJsModule.count;\n',
+      "Types/Rules.d.ts": "export declare const count: number;\n",
+      "Types/Rules.d.mts": "export declare const count: number;\n",
+      "Types/Rules.json": '{"rules":["a"]}\n',
+    });
+
+    expect(verifyPackage(ts, directory)).toEqual([]);
+
+    // An unreferenced JSON file under a public directory is rejected.
+    writeFiles(directory, {
+      "Types/Stray.json": "{}\n",
+    });
+
+    expect(verifyPackage(ts, directory)).toEqual([
+      "Types/Stray.json should not be in the package",
+    ]);
+
+    // Removing the required JSON file reports the missing require.
+    fs.rmSync(path.join(directory, "Types", "Stray.json"));
+    fs.rmSync(path.join(directory, "Types", "Rules.json"));
+
+    expect(verifyPackage(ts, directory)).toEqual([
+      "Types/Rules.js requires ./Rules.json, which is not there",
+    ]);
   });
 
   test("says so when there is no manifest at all", () => {

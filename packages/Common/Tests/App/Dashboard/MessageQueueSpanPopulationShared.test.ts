@@ -22,9 +22,14 @@ import * as OverviewQueries from "../../../../App/FeatureSet/Dashboard/src/Compo
 import * as Shared from "../../../Types/MessageQueue/MessageQueueSpanPopulation";
 
 const REPO_PACKAGES: string = path.join(__dirname, "..", "..", "..", "..");
+const REPO_ROOT: string = path.join(REPO_PACKAGES, "..");
 
 function source(...segments: Array<string>): string {
   return fs.readFileSync(path.join(REPO_PACKAGES, ...segments), "utf8");
+}
+
+function repoSource(...segments: Array<string>): string {
+  return fs.readFileSync(path.join(REPO_ROOT, ...segments), "utf8");
 }
 
 describe("the Overview and the topology read one definition", () => {
@@ -84,31 +89,23 @@ describe("the Overview and the topology read one definition", () => {
     );
   });
 
-  test("the topology's read compiles the shared filters and combines with the cards' rules", () => {
-    const read: string = source(
-      "Common",
-      "Server",
-      "Utils",
-      "Telemetry",
-      "MessageQueueTopology.ts",
+  test("the Rust topology route gates on SpanItemV3 read permission and defines no ad-hoc span filters", () => {
+    const read: string = repoSource(
+      "rust",
+      "crates",
+      "ou-domain-platform",
+      "src",
+      "dashboards_integrations.rs",
     );
-    expect(read).toContain(
-      'from "../../../Types/MessageQueue/MessageQueueSpanPopulation";',
-    );
-    expect(read).toContain(
-      "getMessageQueueSpanPopulationFilter(population, system)",
-    );
-    expect(read).toContain(
-      "isMessageQueueSpanPopulationRead(population, system)",
-    );
-    expect(read).toContain("combineMessageQueueProducerServices({");
-    expect(read).toContain("combineMessageQueueConsumerServices({");
-    // No filter of its own: every condition is compiled by the query builder.
+    expect(read).toContain('"/telemetry/message-queues/topology"');
+    expect(read).toContain("static MESSAGE_QUEUE_TOPOLOGY");
+    expect(read).toContain('Model::Analytics("SpanItemV3")');
+    // No filter of its own: must never hardcode ad-hoc span kinds or batch attributes.
     expect(read).not.toMatch(/SPAN_KIND_(PRODUCER|CONSUMER|CLIENT)/);
     expect(read).not.toContain("messaging.batch.message_count");
   });
 
-  test("both scale a p95 to milliseconds with the one factor, never by dividing", () => {
+  test("the Overview and Rust topology route never divide to scale p95 to milliseconds", () => {
     const overview: string = source(
       "App",
       "FeatureSet",
@@ -118,12 +115,12 @@ describe("the Overview and the topology read one definition", () => {
       "MessageQueue",
       "MessageQueueTelemetryQueries.ts",
     );
-    const read: string = source(
-      "Common",
-      "Server",
-      "Utils",
-      "Telemetry",
-      "MessageQueueTopology.ts",
+    const read: string = repoSource(
+      "rust",
+      "crates",
+      "ou-domain-platform",
+      "src",
+      "dashboards_integrations.rs",
     );
     // The cards' p95s, the processing chart's and the tile's.
     for (const use of [
@@ -133,13 +130,10 @@ describe("the Overview and the topology read one definition", () => {
     ]) {
       expect(overview).toMatch(use);
     }
-    expect(read).toContain(
-      "number * MESSAGE_QUEUE_MILLISECONDS_PER_NANOSECOND",
-    );
     const divides: RegExp = /\/\s*(1_000_000|1000000|1e6|NANOSECONDS)/;
     for (const [name, text] of [
       ["the Overview", overview],
-      ["the topology", read],
+      ["the Rust topology route", read],
     ] as Array<[string, string]>) {
       expect({
         name,

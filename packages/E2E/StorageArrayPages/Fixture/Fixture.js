@@ -82,10 +82,7 @@ import ObjectID from "Common/Types/ObjectID";
 import Permission from "Common/Types/Permission";
 import StorageSystem from "Common/Types/StorageArray/StorageSystem";
 import StorageArrayPlatformRegistry from "Common/Types/StorageArray/StorageArrayPlatformRegistry";
-import {
-  ACME_AGGREGATE_KIND,
-  ACME_PLATFORM,
-} from "Common/Tests/Helpers/StorageArray/AcmePlatform";
+import { ACME_AGGREGATE_KIND, ACME_PLATFORM } from "../../Helpers/AcmePlatform";
 import API from "Common/UI/Utils/API/API";
 import AnalyticsModelAPI from "Common/UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";

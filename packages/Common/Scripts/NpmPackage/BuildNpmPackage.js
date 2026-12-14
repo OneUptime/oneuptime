@@ -107,6 +107,8 @@ const PINNED_LEFT_OUT = Object.freeze({
     "the workspace notification rule forms' choices, as dropdown options (UI/Utils/Dropdown)",
   "Types/Workspace/NotificationRules/NotificationRuleConditionMatch":
     "matches one condition of a workspace notification rule by the condition types NotificationRuleCondition declares; new in 16.0.0 and never published (UI/Utils/Dropdown)",
+  "Types/Workspace/NotificationRules/NotificationRuleUtil":
+    "matches workspace notification rules by the condition types NotificationRuleCondition declares (UI/Utils/Dropdown)",
   "Types/Workspace/NotificationRules/PolicyNameConditionSwitch":
     "switches an on-call rule's policy-name condition to the policies it names, with the conditions NotificationRuleCondition declares; new in 16.0.0 and never published (UI/Utils/Dropdown)",
   "Types/Workspace/NotificationRules/SloRuleChanges":
@@ -314,6 +316,30 @@ function resolveRelativeModule(fromId, specifier, exists) {
   }
 
   return null;
+}
+
+/**
+ * Resolves a relative JSON specifier from a module against emitted JSON
+ * data files.
+ * @param {string} fromId - the module the specifier is written in
+ * @param {string} specifier - e.g. "./SecretPatterns.json"
+ * @param {(file: string) => boolean} exists - whether a JSON file exists at that relative path
+ * @returns {string | null} the relative path of the JSON file, or null when there is none
+ */
+function resolveRelativeJson(fromId, specifier, exists) {
+  if (!specifier.endsWith(".json")) {
+    return null;
+  }
+
+  const joined = path.posix.normalize(
+    path.posix.join(path.posix.dirname(fromId), specifier),
+  );
+
+  if (joined.startsWith("../") || joined === "..") {
+    return null;
+  }
+
+  return exists(joined) ? joined : null;
 }
 
 /**
@@ -1377,22 +1403,38 @@ function readCompiledTree(ts, compiledDirectory) {
       return DECLARATION_FILE.test(name);
     }).map(moduleIdOf),
   );
+  const jsonFiles = new Set(
+    listFiles(compiledDirectory, (name) => {
+      return name.endsWith(".json");
+    }),
+  );
   const scriptCache = new Map();
   const declarationCache = new Map();
 
-  const sort = (specifiers, fromId, exists) => {
+  const sort = (specifiers, fromId, exists, jsonExists) => {
     const modules = [];
     const packages = [];
     const unresolved = [];
+    const dataFiles = [];
 
     for (const specifier of specifiers) {
       if (specifier.startsWith(".")) {
-        const target = resolveRelativeModule(fromId, specifier, exists);
+        const jsonTarget = jsonExists
+          ? resolveRelativeJson(fromId, specifier, jsonExists)
+          : null;
 
-        if (target === null) {
-          unresolved.push(specifier);
-        } else if (!modules.includes(target)) {
-          modules.push(target);
+        if (jsonTarget !== null) {
+          if (!dataFiles.includes(jsonTarget)) {
+            dataFiles.push(jsonTarget);
+          }
+        } else {
+          const target = resolveRelativeModule(fromId, specifier, exists);
+
+          if (target === null) {
+            unresolved.push(specifier);
+          } else if (!modules.includes(target)) {
+            modules.push(target);
+          }
         }
       } else if (!isBuiltinModule(specifier)) {
         const name = packageNameOf(specifier);
@@ -1403,7 +1445,7 @@ function readCompiledTree(ts, compiledDirectory) {
       }
     }
 
-    return { modules, packages, unresolved };
+    return { modules, packages, unresolved, dataFiles };
   };
 
   return {
@@ -1420,9 +1462,16 @@ function readCompiledTree(ts, compiledDirectory) {
 
         scriptCache.set(
           id,
-          sort(specifiers, id, (candidate) => {
-            return scripts.has(candidate);
-          }),
+          sort(
+            specifiers,
+            id,
+            (candidate) => {
+              return scripts.has(candidate);
+            },
+            (candidate) => {
+              return jsonFiles.has(candidate);
+            },
+          ),
         );
       }
 
@@ -1531,6 +1580,12 @@ function leftOutReason(id, input) {
 
     if (required.unresolved.length > 0) {
       return `${current} requires ${required.unresolved[0]}, which is not there (${chain(current)})`;
+    }
+
+    for (const dataFile of required.dataFiles || []) {
+      if (!isCandidateModule(moduleIdOf(dataFile))) {
+        return `loads ${dataFile} when it runs (${chain(current)})`;
+      }
     }
 
     for (const name of required.packages) {
@@ -1921,11 +1976,51 @@ function verifyPackage(ts, packageDirectory) {
     return id !== ROOT_ENTRY;
   });
 
+  const requiredJsonFiles = new Set();
+
+  for (const id of scripts) {
+    const text = fs.readFileSync(
+      path.join(packageDirectory, `${id}.js`),
+      "utf8",
+    );
+
+    for (const specifier of requiredSpecifiers(ts, `${id}.js`, text)) {
+      if (specifier.startsWith(".")) {
+        const jsonTarget = resolveRelativeJson(id, specifier, (candidate) => {
+          return fileSet.has(candidate);
+        });
+
+        if (jsonTarget !== null) {
+          requiredJsonFiles.add(jsonTarget);
+        } else if (
+          resolveRelativeModule(id, specifier, (candidate) => {
+            return scripts.has(candidate);
+          }) === null
+        ) {
+          problems.push(`${id}.js requires ${specifier}, which is not there`);
+        }
+      } else if (
+        !isBuiltinModule(specifier) &&
+        !Object.prototype.hasOwnProperty.call(
+          dependencies,
+          packageNameOf(specifier),
+        )
+      ) {
+        problems.push(
+          `${id}.js requires ${specifier}, which is not a dependency`,
+        );
+      }
+    }
+  }
+
   for (const file of files) {
     const allowed =
       ["package.json", "README.md", "LICENSE"].includes(file) ||
       file.endsWith(".d.ts") ||
       file.endsWith(".d.mts") ||
+      (file.endsWith(".json") &&
+        isCandidateModule(moduleIdOf(file)) &&
+        requiredJsonFiles.has(file)) ||
       ((file.endsWith(".js") || file.endsWith(".mjs")) &&
         (moduleIdOf(file) === ROOT_ENTRY ||
           isCandidateModule(moduleIdOf(file))));
@@ -1985,35 +2080,6 @@ function verifyPackage(ts, packageDirectory) {
   for (const id of esModules) {
     if (!scripts.has(id)) {
       problems.push(`${id}.mjs has no CommonJS module beside it`);
-    }
-  }
-
-  for (const id of scripts) {
-    const text = fs.readFileSync(
-      path.join(packageDirectory, `${id}.js`),
-      "utf8",
-    );
-
-    for (const specifier of requiredSpecifiers(ts, `${id}.js`, text)) {
-      if (specifier.startsWith(".")) {
-        if (
-          resolveRelativeModule(id, specifier, (candidate) => {
-            return scripts.has(candidate);
-          }) === null
-        ) {
-          problems.push(`${id}.js requires ${specifier}, which is not there`);
-        }
-      } else if (
-        !isBuiltinModule(specifier) &&
-        !Object.prototype.hasOwnProperty.call(
-          dependencies,
-          packageNameOf(specifier),
-        )
-      ) {
-        problems.push(
-          `${id}.js requires ${specifier}, which is not a dependency`,
-        );
-      }
     }
   }
 
@@ -2534,6 +2600,8 @@ function buildNpmPackage(options) {
   const shippedDeclarations = new Set(declarations.files);
   const packageSpecifier = esModulePackageSpecifiers(ts, packageDirectory);
 
+  const publishedDataFiles = new Set();
+
   for (const id of selection.published) {
     fs.mkdirSync(path.dirname(path.join(packageDirectory, id)), {
       recursive: true,
@@ -2542,6 +2610,16 @@ function buildNpmPackage(options) {
       path.join(compiledDirectory, `${id}.js`),
       path.join(packageDirectory, `${id}.js`),
     );
+
+    for (const dataFile of tree.requiresOf(id).dataFiles || []) {
+      publishedDataFiles.add(dataFile);
+    }
+  }
+
+  for (const dataFile of [...publishedDataFiles].sort()) {
+    const target = path.join(packageDirectory, dataFile);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.copyFileSync(path.join(compiledDirectory, dataFile), target);
   }
 
   for (const id of declarations.files) {

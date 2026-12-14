@@ -223,8 +223,9 @@ test("DocsTranslationChecks.ts, which hands the shared escape on to the docs sui
   );
 });
 
-test("DocsEscapeRegExp.test.ts, which checks the docs' escape is Common's, is not reported", () => {
-  const file = "packages/App/Tests/FeatureSet/Docs/DocsEscapeRegExp.test.ts";
+test("ProbeWordPerLanguage.test.ts, a docs suite that imports escapeRegExp from ./DocsTranslationChecks, is not reported", () => {
+  const file =
+    "packages/App/Tests/FeatureSet/Docs/ProbeWordPerLanguage.test.ts";
 
   assert.deepEqual(lint(readFromRoot(file), file), []);
 });

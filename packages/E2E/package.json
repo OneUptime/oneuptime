@@ -168,6 +168,7 @@
   "dependencies": {
     "@playwright/test": "^1.63.0",
     "Common": "file:../Common",
+    "js-yaml": "^4.3.2",
     "lighthouse": "^13.5.0",
     "playwright": "^1.63.0",
     "typescript": "^5.9.2"
