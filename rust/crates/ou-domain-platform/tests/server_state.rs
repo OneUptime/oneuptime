@@ -346,7 +346,12 @@ impl RateLimitStore for Unreachable {
         Err(down())
     }
 
-    async fn claim_once(&self, _key: &str, _ttl_seconds: u64) -> Result<bool, RateLimitStoreError> {
+    async fn claim_once(
+        &self,
+        _key: &str,
+        _value: &str,
+        _ttl_seconds: u64,
+    ) -> Result<bool, RateLimitStoreError> {
         Err(down())
     }
 }

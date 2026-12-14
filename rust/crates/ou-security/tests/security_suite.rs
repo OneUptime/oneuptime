@@ -59,7 +59,12 @@ impl RateLimitStore for FailingRateLimitStore {
     ) -> Result<DistinctRefusal, RateLimitStoreError> {
         Err(RateLimitStoreError::Unavailable("down".to_string()))
     }
-    async fn claim_once(&self, _key: &str, _ttl_seconds: u64) -> Result<bool, RateLimitStoreError> {
+    async fn claim_once(
+        &self,
+        _key: &str,
+        _value: &str,
+        _ttl_seconds: u64,
+    ) -> Result<bool, RateLimitStoreError> {
         Err(RateLimitStoreError::Unavailable("down".to_string()))
     }
 }
@@ -326,10 +331,10 @@ async fn in_memory_and_cache_stores_enforce_non_sliding_ttl_and_ipv6_dual_tier(
     assert_eq!(mem.decrement_by("missing-k", 5, 60).await?, 0);
 
     // claim_once semantics
-    assert!(mem.claim_once("replay-1", 10).await?);
-    assert!(!mem.claim_once("replay-1", 10).await?);
+    assert!(mem.claim_once("replay-1", "1", 10).await?);
+    assert!(!mem.claim_once("replay-1", "1", 10).await?);
     clock.advance_ms(11_000);
-    assert!(mem.claim_once("replay-1", 10).await?);
+    assert!(mem.claim_once("replay-1", "1", 10).await?);
 
     // Empty distinct value rejected
     assert!(mem
@@ -347,8 +352,8 @@ async fn in_memory_and_cache_stores_enforce_non_sliding_ttl_and_ipv6_dual_tier(
     assert_eq!(cache_store.increment_by("ck", 2, 60).await?, 3);
     assert_eq!(cache_store.get_count("ck").await?, 3);
     assert_eq!(cache_store.decrement_by("ck", 1, 60).await?, 2);
-    assert!(cache_store.claim_once("c-replay", 60).await?);
-    assert!(!cache_store.claim_once("c-replay", 60).await?);
+    assert!(cache_store.claim_once("c-replay", "1", 60).await?);
+    assert!(!cache_store.claim_once("c-replay", "1", 60).await?);
     assert_eq!(
         cache_store
             .check_and_add_distinct("ca", Some("cn"), Some("v1"), 1, 2, 60)
@@ -378,8 +383,8 @@ async fn in_memory_and_cache_stores_enforce_non_sliding_ttl_and_ipv6_dual_tier(
 
     // CacheRateLimitStore::from_cache (without DistributedLock)
     let cache_only = CacheRateLimitStore::from_cache(Arc::new(LocalCacheBackend::new(100)));
-    assert!(cache_only.claim_once("co-replay", 60).await?);
-    assert!(!cache_only.claim_once("co-replay", 60).await?);
+    assert!(cache_only.claim_once("co-replay", "1", 60).await?);
+    assert!(!cache_only.claim_once("co-replay", "1", 60).await?);
     assert_eq!(cache_only.decrement_by("co-missing", 1, 60).await?, 0);
 
     // Cache failure propagates cleanly as RateLimitStoreError::Unavailable

@@ -210,6 +210,11 @@ pub trait CacheBackend: Send + Sync {
     async fn set(&self, key: &str, value: String, ttl: Duration) -> Result<(), CacheError>;
     /// Deletes `key`.
     async fn delete(&self, key: &str) -> Result<(), CacheError>;
+    /// The Valkey this backend is, for a caller that keeps a value there in a type of
+    /// Valkey's own (an integer, a set) as Node does: `None` for any other backend.
+    fn as_valkey(&self) -> Option<&ValkeyCacheBackend> {
+        None
+    }
 }
 
 /// Lease token returned by `DistributedLock::acquire`.
@@ -671,6 +676,10 @@ impl CacheBackend for ValkeyCacheBackend {
     async fn delete(&self, key: &str) -> Result<(), CacheError> {
         let _: i64 = self.client.del(key).await?;
         Ok(())
+    }
+
+    fn as_valkey(&self) -> Option<&ValkeyCacheBackend> {
+        Some(self)
     }
 }
 

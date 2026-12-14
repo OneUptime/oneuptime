@@ -306,7 +306,12 @@ impl RateLimitStore for CountingStore {
         })
     }
 
-    async fn claim_once(&self, _key: &str, _ttl: u64) -> Result<bool, RateLimitStoreError> {
+    async fn claim_once(
+        &self,
+        _key: &str,
+        _value: &str,
+        _ttl: u64,
+    ) -> Result<bool, RateLimitStoreError> {
         Ok(true)
     }
 }

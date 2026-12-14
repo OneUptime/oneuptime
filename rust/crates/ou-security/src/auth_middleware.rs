@@ -49,8 +49,9 @@ pub const MCP_DELEGATION_MAX_CLOCK_SKEW_MS: i64 = 5 * 60 * 1000;
 /// Maximum request age accepted for Slack webhooks (±300 seconds).
 pub const SLACK_MAX_REQUEST_AGE_SECONDS: i64 = 5 * 60;
 
-/// Replay cache prefix for Slack webhook digests.
-pub const SLACK_REPLAY_CACHE_PREFIX: &str = "slack-request-replay:";
+/// Replay cache prefix for Slack webhook digests: Node's `GlobalCache` key of the
+/// `slack-request-replay` namespace (`<namespace>-<digest>`).
+pub const SLACK_REPLAY_CACHE_PREFIX: &str = "slack-request-replay-";
 
 const MAX_WEBHOOK_VERIFY_BODY_BYTES: usize = 50 * 1024 * 1024;
 const MULTI_TENANT_QUERY_HEADER: &str = "is-multi-tenant-query";
@@ -246,20 +247,22 @@ impl ClusterKeyAuthorization {
             .is_some_and(|query| query.split('&').any(query_name_names_cluster_key))
     }
 
-    /// Reads the cluster key from request headers only (`CLUSTER_KEY_HEADER` or
-    /// `x-{CLUSTER_KEY_HEADER}`, the first that holds a value: an empty header is no
-    /// key, as in `getPresentedClusterKey`). Returns `None` if absent, `Some(None)` if
-    /// repeated or non-UTF-8, or `Some(Some(val))` if a single string header was
-    /// presented.
-    pub fn presented_cluster_key(headers: &HeaderMap) -> Option<Option<String>> {
+    /// Reads the cluster key from request headers only (`CLUSTER_KEY_HEADER`, then
+    /// `x-{CLUSTER_KEY_HEADER}`) as Node's `req.headers` holds it: a header sent more than
+    /// once is its values joined with `", "`, and each byte of a value is one character
+    /// (latin1). The first that holds anything is the key, as in `getPresentedClusterKey`:
+    /// an empty header is no key. `None` when neither holds one.
+    pub fn presented_cluster_key(headers: &HeaderMap) -> Option<String> {
         let prefixed = Self::prefixed_header_name();
         for name in [CLUSTER_KEY_HEADER, prefixed.as_str()] {
-            let values: Vec<&HeaderValue> = headers.get_all(name).iter().collect();
-            match values.as_slice() {
-                [] => {}
-                [only] if only.is_empty() => {}
-                [only] => return Some(only.to_str().ok().map(ToString::to_string)),
-                _ => return Some(None),
+            let presented = headers
+                .get_all(name)
+                .iter()
+                .map(|value| value.as_bytes().iter().copied().map(char::from).collect())
+                .collect::<Vec<String>>()
+                .join(", ");
+            if !presented.is_empty() {
+                return Some(presented);
             }
         }
         None
@@ -324,18 +327,14 @@ impl ClusterKeyAuthorization {
             );
         };
 
-        if let Some(ref text) = presented {
-            if Self::is_shipped_presented_key(text) {
-                return json_error(
-                    StatusCode::BAD_REQUEST,
-                    "This cluster key is a value the OneUptime repository ships (\"secret\", or a \"please-change-this-to-random-value\" placeholder), so OneUptime does not accept it. Set ONEUPTIME_SECRET to the same long random value on the OneUptime app and on this service.",
-                );
-            }
+        if Self::is_shipped_presented_key(&presented) {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                "This cluster key is a value the OneUptime repository ships (\"secret\", or a \"please-change-this-to-random-value\" placeholder), so OneUptime does not accept it. Set ONEUPTIME_SECRET to the same long random value on the OneUptime app and on this service.",
+            );
         }
 
-        let is_accepted = presented
-            .as_deref()
-            .is_some_and(|text| self.is_accepted_key(text));
+        let is_accepted = self.is_accepted_key(&presented);
 
         let client_ip = self
             .ip_resolver
@@ -345,7 +344,7 @@ impl ClusterKeyAuthorization {
         let digest = if is_accepted {
             None
         } else {
-            Some(self.wrong_key_digest(presented.as_deref()))
+            Some(self.wrong_key_digest(Some(&presented)))
         };
 
         if let Some(refusal) = self
@@ -895,7 +894,12 @@ impl SlackAuthorization {
                 u64::try_from((ts_secs + SLACK_MAX_REQUEST_AGE_SECONDS - now_secs + 1).max(1))
                     .unwrap_or(1);
 
-            match self.replay_store.claim_once(&replay_key, ttl_secs).await {
+            // The claim holds the request's timestamp, as Node's does.
+            match self
+                .replay_store
+                .claim_once(&replay_key, ts_raw, ttl_secs)
+                .await
+            {
                 Ok(true) => {}
                 Ok(false) => {
                     return (

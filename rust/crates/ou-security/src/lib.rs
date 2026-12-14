@@ -7,6 +7,7 @@ pub mod http_guards;
 mod node_env;
 mod node_text;
 pub mod rate_limit;
+mod valkey_counters;
 
 pub use auth_middleware::{
     sign_mcp_delegation_token, verify_mcp_delegation_token, AllowAllMcpPolicyCheck,
