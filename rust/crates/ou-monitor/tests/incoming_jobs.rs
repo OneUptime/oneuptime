@@ -16,6 +16,7 @@ use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_core::{CoreDomainConfig, CoreDomainState, MonitorStore, PgCoreStore};
 use ou_jobs::PgJobQueue;
+use ou_monitor::edge::{kept_monitor_key, key_digest, known_key, KnownKeys, KNOWN_KEY_TTL};
 use ou_monitor::evaluator::{
     refusals, CoreStatusWriter, Evaluation, EvaluationError, MonitorStatusWriter,
     PgMonitorEvaluator, StatusChange, StatusWrite,
@@ -1099,5 +1100,161 @@ async fn a_sweep_reports_what_failed_and_stops_at_its_deadline() -> TestResult {
     let Err(HandlerError::Failed(_)) = sweep.sweep(&ctx, now).await else {
         return Err("the run failed".into());
     };
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_worker_tells_the_endpoint_which_keys_are_real_as_node_does() -> TestResult {
+    let Some((_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let (secret, secrets) = secrets();
+    let project = seed_project(&pool, true).await?;
+    sqlx::query(r#"UPDATE "Project" SET "requireIncomingRequestSecret" = true WHERE "_id" = $1"#)
+        .bind(project)
+        .execute(&pool)
+        .await?;
+    let heartbeat = node_steps("heartbeat")?;
+    let (_, state) = domain(&pool);
+    let cache = Arc::new(LocalCacheBackend::new(100));
+    let known = KnownKeys::new(cache.clone());
+    assert!(format!("{known:?}").starts_with("KnownKeys"));
+    let job = IncomingRequestJob::new(
+        core_evaluator(&pool, &state),
+        MonitorKeys::new(pool.clone(), secrets.clone()),
+        SecretGate::new(pool.clone(), secrets.clone(), None),
+    )
+    .with_known_keys(known.clone());
+    let request = |key: &str| {
+        json!({
+            "secretKey": key,
+            "requestHeaders": {},
+            "requestBody": "ok",
+            "ingestionTimestamp": iso(Utc::now()),
+        })
+    };
+
+    // A key its monitor holds is remembered for a day, even when its
+    // request is refused for want of the project's secret.
+    let monitor = seed_monitor(&pool, project, &heartbeat, UP).await?;
+    let key = give_key(&pool, monitor, &secret).await?;
+    assert_eq!(job.apply(&request(&key)).await, Ok(None));
+    let digest = key_digest(&key).ok_or("a digest")?;
+    assert_eq!(cache.get(&known_key(&digest)).await?, Some("1".to_string()));
+    assert_eq!(KNOWN_KEY_TTL, Duration::from_secs(86_400));
+
+    // A key no monitor holds is forgotten, with the monitor kept for it.
+    let gone = Uuid::new_v4().to_string();
+    let gone_digest = key_digest(&gone).ok_or("a digest")?;
+    for kept in [known_key(&gone_digest), kept_monitor_key(&gone_digest)] {
+        cache
+            .set(&kept, "1".to_string(), Duration::from_secs(60))
+            .await?;
+    }
+    assert_eq!(
+        job.apply(&request(&gone)).await,
+        Err(IngestError::Dropped(
+            refusals::MONITOR_NOT_FOUND.to_string()
+        ))
+    );
+    for kept in [known_key(&gone_digest), kept_monitor_key(&gone_digest)] {
+        assert_eq!(cache.get(&kept).await?, None, "{kept}");
+    }
+
+    // Each key once, in any case; an empty one not at all.
+    let other = Uuid::new_v4().to_string();
+    let upper = other.to_uppercase();
+    known
+        .remember(&["", " ", other.as_str(), upper.as_str()])
+        .await;
+    let other_digest = key_digest(&other).ok_or("a digest")?;
+    assert_eq!(
+        cache.get(&known_key(&other_digest)).await?,
+        Some("1".to_string())
+    );
+    known.forget(" ").await;
+    assert_eq!(
+        cache.get(&known_key(&other_digest)).await?,
+        Some("1".to_string())
+    );
+
+    // A cache nobody can reach: the request is still applied.
+    let unreachable = IncomingRequestJob::new(
+        core_evaluator(&pool, &state),
+        MonitorKeys::new(pool.clone(), secrets.clone()),
+        SecretGate::new(pool.clone(), secrets.clone(), None),
+    )
+    .with_known_keys(KnownKeys::new(Arc::new(NoCache)));
+    assert_eq!(unreachable.apply(&request(&key)).await, Ok(None));
+    assert_eq!(
+        unreachable.apply(&request(&gone)).await,
+        Err(IngestError::Dropped(
+            refusals::MONITOR_NOT_FOUND.to_string()
+        ))
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_heartbeat_sweep_tells_the_endpoint_every_monitors_key_as_node_does() -> TestResult {
+    let Some((_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let (secret, secrets) = secrets();
+    let (_, state) = domain(&pool);
+    let project = seed_project(&pool, true).await?;
+    let heartbeat = node_steps("heartbeat")?;
+    // Judged, not judged for want of steps, and not swept at all.
+    let judged = seed_monitor(&pool, project, &heartbeat, UP).await?;
+    let judged_key = give_key(&pool, judged, &secret).await?;
+    let stepless = seed_monitor(&pool, project, &Value::Null, UP).await?;
+    let stepless_key = give_key(&pool, stepless, &secret).await?;
+    let paused = seed_monitor(&pool, project, &heartbeat, UP).await?;
+    let paused_key = give_key(&pool, paused, &secret).await?;
+    sqlx::query(r#"UPDATE "Monitor" SET "disableActiveMonitoring" = true WHERE "_id" = $1"#)
+        .bind(paused)
+        .execute(&pool)
+        .await?;
+    // And one whose key cannot be read.
+    let unreadable = seed_monitor(&pool, project, &heartbeat, UP).await?;
+    give_key(&pool, unreadable, &format!("other-{secret}")).await?;
+
+    let known = Arc::new(LocalCacheBackend::new(100));
+    let sweep = CheckHeartbeat::new(
+        pool.clone(),
+        core_evaluator(&pool, &state),
+        Arc::new(LocalCacheBackend::new(100)),
+        Arc::new(LocalCacheBackend::new(100)),
+    )
+    .with_known_keys(KnownKeys::new(known.clone()), secrets.clone());
+    let outcome = sweep
+        .sweep(&sweep_context(JobDeadline::none()), Utc::now())
+        .await?;
+    assert!(!outcome.skipped);
+    for (key, is_known) in [
+        (&judged_key, true),
+        (&stepless_key, true),
+        (&paused_key, false),
+    ] {
+        let digest = key_digest(key).ok_or("a digest")?;
+        assert_eq!(
+            known.get(&known_key(&digest)).await?.is_some(),
+            is_known,
+            "{key}"
+        );
+    }
+
+    // A cache nobody can reach: the sweep still judges.
+    let unreachable = CheckHeartbeat::new(
+        pool.clone(),
+        core_evaluator(&pool, &state),
+        Arc::new(LocalCacheBackend::new(100)),
+        Arc::new(LocalCacheBackend::new(100)),
+    )
+    .with_known_keys(KnownKeys::new(Arc::new(NoCache)), secrets);
+    let outcome = unreachable
+        .sweep(&sweep_context(JobDeadline::none()), Utc::now())
+        .await?;
+    assert!(!outcome.skipped);
     Ok(())
 }

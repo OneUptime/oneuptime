@@ -75,7 +75,7 @@ fn header_text(value: &Value) -> Option<String> {
 
 /// A value as `Array.join` writes it in a list: `null` as nothing, a list
 /// as its items joined with `","`, anything else as `String(value)`.
-fn item_text(value: &Value) -> String {
+pub(crate) fn item_text(value: &Value) -> String {
     match value {
         Value::Null => String::new(),
         Value::String(text) => text.clone(),
@@ -491,7 +491,10 @@ impl SecretGate {
     }
 
     /// The monitor's label ids, lower-cased (`IncomingRequestMonitorLabels`).
-    async fn monitor_label_ids(&self, monitor_id: Uuid) -> Result<Vec<String>, sqlx::Error> {
+    pub(crate) async fn monitor_label_ids(
+        &self,
+        monitor_id: Uuid,
+    ) -> Result<Vec<String>, sqlx::Error> {
         sqlx::query_scalar(
             r#"SELECT ml."labelId"::text FROM "MonitorLabel" ml
                JOIN "Label" l ON l."_id" = ml."labelId" AND l."deletedAt" IS NULL
@@ -588,7 +591,7 @@ impl SecretGate {
     /// `IncomingRequestSecretActivity.record`: when a request for the monitor
     /// last sent a valid secret, or last did not and why, at most every five
     /// minutes.
-    async fn record_activity(
+    pub(crate) async fn record_activity(
         &self,
         monitor_id: Uuid,
         sent_valid_secret: bool,

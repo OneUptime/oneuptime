@@ -2424,6 +2424,7 @@ dependencies = [
  "ou-blob",
  "ou-cache",
  "ou-config",
+ "ou-crypto",
  "ou-db-ch",
  "ou-db-pg",
  "ou-http-kit",
@@ -2527,6 +2528,7 @@ version = "18.7.0"
 dependencies = [
  "async-trait",
  "chrono",
+ "hmac",
  "ou-cache",
  "ou-config",
  "ou-crypto",

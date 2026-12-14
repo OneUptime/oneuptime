@@ -15,13 +15,20 @@
 //!   status, and the incidents and alerts its criteria open and resolve
 //!   ([`records`]: `MonitorIncident`, `MonitorAlert`), titled from the
 //!   criteria's templates ([`record_text`]: `MonitorRecordText`).
+//! - [`edge`]: what the ingest endpoint reads of a monitor's key before it
+//!   answers (`IncomingRequestSecretGate.findMonitorAtEdge`, the Server
+//!   monitor's key check), with [`incoming_signature`]
+//!   (`IncomingRequestSignature`) and [`server_process_watch`]
+//!   (`ServerProcessWatch`).
 
 pub mod claimed_monitor;
 pub mod criteria;
+pub mod edge;
 pub mod evaluator;
 pub mod incoming_jobs;
 pub mod incoming_request;
 pub mod incoming_secrets;
+pub mod incoming_signature;
 pub mod ingest_jobs;
 pub mod json;
 pub mod monitor_keys;
@@ -30,4 +37,5 @@ pub mod record_text;
 pub mod records;
 pub mod retry_hints;
 pub mod schedule;
+pub mod server_process_watch;
 pub mod url_in_text;

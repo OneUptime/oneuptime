@@ -1,33 +1,56 @@
 //! Phase 3.5 (#13719): `ServerMonitorIngest` and `IncomingRequestIngest`
 //! (header sanitization, webhook signature masking, all 5 inline verification
-//! handshakes, edge secret gate, job coalescing, and 503 backpressure).
+//! handshakes, the edge secret gate and 503 backpressure).
+//!
+//! Monitors are found by the keys requests present through a
+//! [`MonitorKeyLookup`]: [`PgMonitorKeys`] reads Node's rows and what Node
+//! keeps of their keys in Valkey (`ou_monitor::edge`), as Node's endpoints
+//! do; [`MemoryMonitorKeys`] holds monitors registered in memory, for tests.
 
-use crate::auth::{JobEnqueuer, MemoryJobEnqueuer, REDACTED};
-use crate::probe_ingest::WrongKeyLimiter;
+use crate::auth::{JobEnqueuer, MemoryJobEnqueuer, PgJobEnqueuer, REDACTED};
 use crate::secondary::LARGE_BODY_LIMIT;
 use crate::wire::{
-    ct_eq_bytes, decode_http_body, header_str, json_error, json_error_with_retry_after, sha256_hex,
-    wrong_key_client, ClientPeer, WireCodecError,
+    ct_eq_bytes, decode_http_body, header_str, hmac_sha256_hex, json_error_with_retry_after,
+    json_refusal, json_refusal_with_retry_after, sha256_hex, wrong_key_client, ClientPeer,
+    WireCodecError, UNEXPLAINED_SERVER_ERROR_MESSAGE,
 };
+use async_trait::async_trait;
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use chrono::{SecondsFormat, Utc};
-use ou_http_kit::{
-    verify_sha256_signature, verify_slack_signature, verify_timestamped_v1, CLUSTER_KEY_HEADER,
-};
+use chrono::{DateTime, SecondsFormat, Utc};
+use ou_cache::{CacheBackend, DistributedLock};
+use ou_http_kit::CLUSTER_KEY_HEADER;
 use ou_jobs::EnqueueJob;
+use ou_monitor::edge::EdgeKeys;
+use ou_monitor::incoming_secrets::{
+    decide, hash_secret, monitor_access, PolicyMonitor, PolicySecret, SecretDecision, SecretPolicy,
+    SecretProblem, SecretVerdict,
+};
+use ou_monitor::incoming_signature::{
+    read_presented_signatures, seen_key, verify, MatchedSignature, SignatureProblem, SigningSecret,
+};
 use ou_monitor::ingest_jobs::{ingest_job, jobs};
-use ou_security::ClientIpResolver;
-use parking_lot::RwLock;
+use ou_monitor::json::canonical_id;
+use ou_monitor::monitor_keys::KeySecrets;
+use ou_monitor::server_process_watch::WatchedProcesses;
+use ou_security::{
+    get_ipv6_network_rate_limit, seconds_until_window_end, window_index_for, CacheRateLimitStore,
+    ClientIpResolver, DistinctRefusal, InMemoryRateLimitStore, RateLimitClient, RateLimitStore,
+    RATE_LIMIT_TTL_MULTIPLIER,
+};
+use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use sqlx::PgPool;
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use uuid::Uuid;
 
 /// Maximum length preserved from `x-oneuptime-agent-version`.
 pub const MAX_AGENT_VERSION_LENGTH: usize = 128;
@@ -46,6 +69,15 @@ pub const REDACTED_VALUE: &str = "[REDACTED]";
 /// array (RequestBodyRefusal's invalidJson).
 pub const INVALID_JSON_BODY_MESSAGE: &str = "The request body is not valid JSON, so this did not finish. Check the JSON, and that the Content-Type header names what the body is, then send the request again.";
 
+/// Node's answer to a key check whose key names no Server monitor of an
+/// active project (`ExceptionMessages.MonitorNotFound`).
+pub const MONITOR_NOT_FOUND_MESSAGE: &str = "Monitor not found.";
+
+/// Node's answer to an incoming request that could not be queued
+/// (`INCOMING_REQUEST_NOT_QUEUED_MESSAGE`).
+pub const INCOMING_REQUEST_NOT_QUEUED_MESSAGE: &str =
+    "This request could not be queued for its monitor. Send it again.";
+
 /// Node's refusal when a monitor whose project requires a secret gets a
 /// request that presents none (INCOMING_REQUEST_SECRET_MISSING_MESSAGE).
 pub const INCOMING_REQUEST_SECRET_MISSING_MESSAGE: &str = "This project requires a secret on every incoming request. Send one of the project's incoming request secrets in the X-OneUptime-Secret header or as a Bearer token in the Authorization header, or sign the request with one (X-OneUptime-Signature). Whoever manages them finds them under Monitors > Settings > Inbound Webhook Secrets.";
@@ -59,15 +91,19 @@ pub const INCOMING_REQUEST_SECRET_NOT_RECOGNIZED_MESSAGE: &str = "The secret sen
 /// far from now to be checked (INCOMING_REQUEST_SIGNATURE_EXPIRED_MESSAGE).
 pub const INCOMING_REQUEST_SIGNATURE_EXPIRED_MESSAGE: &str = "This request's signature was made more than 5 minutes away from OneUptime's clock, so it is refused: a request someone captured cannot be sent again later. Sign each request when you send it, with the current time, and check the sender's clock.";
 
-/// How far from now a signature's time may be
-/// (INCOMING_REQUEST_SIGNATURE_TOLERANCE_SECONDS).
-const SIGNATURE_TOLERANCE_SECS: i64 = 300;
+/// Node's refusal of a signed request sent again
+/// (INCOMING_REQUEST_SIGNATURE_REPLAYED_MESSAGE).
+pub const INCOMING_REQUEST_SIGNATURE_REPLAYED_MESSAGE: &str = "A request with this signature was already received, so this one is refused: a signed request is accepted once. Sign each request again when you send it.";
+
+/// Node's refusal of a client that sent a monitor too many different wrong
+/// secrets (WRONG_INCOMING_REQUEST_SECRETS_MESSAGE).
+pub const WRONG_INCOMING_REQUEST_SECRETS_MESSAGE: &str = "This address has sent too many different wrong incoming request secrets or signatures to this monitor, so its requests to this monitor are refused for now. Wait for the time in the Retry-After header, then send one of the project's incoming request secrets that this monitor accepts.";
 
 // ============================================================================
-// 1. ServerMonitorIngest & IncomingRequestIngest State Models
+// 1. What the endpoint reads of monitors' keys
 // ============================================================================
 
-/// Registered server monitor configuration (keyed by secret key).
+/// A server monitor registered in memory, by its agent's key.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerMonitorRecord {
@@ -75,13 +111,13 @@ pub struct ServerMonitorRecord {
     pub monitor_id: String,
     /// Server monitor secret key.
     pub secret_key: String,
-    /// Process filters watched by this monitor's criteria.
-    pub watched_processes: Vec<String>,
+    /// What its process filters name (`ServerProcessWatch.fromMonitorSteps`).
+    pub watched_processes: WatchedProcesses,
 }
 
 /// The monitor's secret key is a credential: never printed.
-impl std::fmt::Debug for ServerMonitorRecord {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for ServerMonitorRecord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ServerMonitorRecord")
             .field("monitor_id", &self.monitor_id)
             .field("secret_key", &REDACTED)
@@ -90,7 +126,8 @@ impl std::fmt::Debug for ServerMonitorRecord {
     }
 }
 
-/// Incoming request monitor secret policy enforced at the edge.
+/// An Incoming Request monitor registered in memory, by its URL key, with
+/// its project's secrets, each one for every monitor.
 #[derive(Clone, PartialEq, Eq)]
 pub struct IncomingRequestMonitorPolicy {
     /// Monitor ID.
@@ -100,58 +137,87 @@ pub struct IncomingRequestMonitorPolicy {
     /// Whether this project requires an incoming request secret (`X-OneUptime-Secret`,
     /// `Authorization: Bearer`, or HMAC webhook signature).
     pub require_secret: bool,
-    /// Raw active project secrets (hashed to SHA-256 for header checks and used for HMAC).
+    /// The project's secrets.
     pub project_secrets: Vec<String>,
-    /// Whether pending jobs for this monitor should coalesce via idempotency key.
-    pub coalesce_pending: bool,
 }
 
 /// The monitor's key and its project's secrets are credentials: never printed.
-impl std::fmt::Debug for IncomingRequestMonitorPolicy {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for IncomingRequestMonitorPolicy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("IncomingRequestMonitorPolicy")
             .field("monitor_id", &self.monitor_id)
             .field("secret_key", &REDACTED)
             .field("require_secret", &self.require_secret)
             .field("project_secrets", &self.project_secrets.len())
-            .field("coalesce_pending", &self.coalesce_pending)
             .finish()
     }
 }
 
-/// Shared runtime state for `ServerMonitorIngest` and `IncomingRequestIngest`.
-#[derive(Debug, Clone)]
-pub struct MonitorIngestState {
-    /// Registered server monitors.
-    pub server_monitors: Arc<RwLock<Vec<ServerMonitorRecord>>>,
-    /// Registered incoming request monitors.
-    pub incoming_monitors: Arc<RwLock<Vec<IncomingRequestMonitorPolicy>>>,
-    /// Pluggable job enqueuer (`PgJobEnqueuer` or `MemoryJobEnqueuer`).
-    pub job_enqueuer: Arc<dyn JobEnqueuer>,
-    /// Brute-force wrong-secret limiter for incoming request edge gate.
-    pub wrong_secret_limiter: Arc<WrongKeyLimiter>,
-    /// Who a wrong secret is counted for (`TRUSTED_PROXY_HOPS`).
-    pub client_ip: ClientIpResolver,
+/// An Incoming Request monitor the endpoint placed, and what its project's
+/// policy needs of it (`MonitorOfSecretKey`, `getPolicy`,
+/// `getMonitorForPolicy`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IncomingMonitorAtEdge {
+    /// The monitor's id, as one spelling.
+    pub monitor_id: String,
+    /// Its project's id.
+    pub project_id: String,
+    /// What its project asks of its requests.
+    pub policy: SecretPolicy,
+    /// The monitor as the policy's secrets cover it.
+    pub monitor: PolicyMonitor,
 }
 
-impl MonitorIngestState {
-    /// Creates a new `MonitorIngestState`.
-    pub fn new(job_enqueuer: Arc<dyn JobEnqueuer>) -> Self {
-        Self {
-            server_monitors: Arc::new(RwLock::new(Vec::new())),
-            incoming_monitors: Arc::new(RwLock::new(Vec::new())),
-            job_enqueuer,
-            wrong_secret_limiter: Arc::new(WrongKeyLimiter::new(5, Duration::from_secs(60))),
-            client_ip: ClientIpResolver::default(),
-        }
-    }
+/// Why a lookup could not answer: the database, say.
+pub type LookupError = Box<dyn std::error::Error + Send + Sync>;
 
-    /// Creates an in-memory `MonitorIngestState` for tests.
-    pub fn in_memory() -> (Self, Arc<MemoryJobEnqueuer>) {
-        let jobs = Arc::new(MemoryJobEnqueuer::new());
-        (Self::new(jobs.clone()), jobs)
-    }
+/// Where the endpoint finds monitors by the keys requests present.
+#[async_trait]
+pub trait MonitorKeyLookup: Send + Sync + fmt::Debug {
+    /// The Incoming Request monitor of `secret_key`, as the endpoint may
+    /// place it (`findMonitorAtEdge`): any key when `place_untracked`, else
+    /// only one known to be a real monitor's.
+    async fn find_incoming(
+        &self,
+        secret_key: &str,
+        place_untracked: bool,
+    ) -> Result<Option<IncomingMonitorAtEdge>, LookupError>;
 
+    /// The values of the monitor's project's secrets, to check signatures
+    /// with (`IncomingRequestSecretValues.getSigningSecrets`).
+    async fn signing_secrets(
+        &self,
+        monitor: &IncomingMonitorAtEdge,
+    ) -> Result<Vec<SigningSecret>, LookupError>;
+
+    /// Remembers an accepted signature (`rememberAccepted`): `false` when it
+    /// was accepted before.
+    async fn remember_accepted(&self, signature: &MatchedSignature) -> bool;
+
+    /// Writes down on the monitor what a refused request said of its secret
+    /// (`recordRefusal`).
+    async fn record_refusal(&self, monitor: &IncomingMonitorAtEdge, decision: &SecretDecision);
+
+    /// What the process filters of the Server monitor that `secret_key`
+    /// names, of an active project, name; `None` when there is none.
+    async fn find_server(&self, secret_key: &str) -> Result<Option<WatchedProcesses>, LookupError>;
+}
+
+/// The id a secret registered in memory has: its place in the list.
+fn memory_secret_id(index: usize) -> String {
+    format!("secret-{index}")
+}
+
+/// Monitors registered in memory: every key registered is known, and each
+/// of a project's secrets is for every monitor.
+#[derive(Debug, Default)]
+pub struct MemoryMonitorKeys {
+    server_monitors: RwLock<Vec<ServerMonitorRecord>>,
+    incoming_monitors: RwLock<Vec<IncomingRequestMonitorPolicy>>,
+    seen_signatures: Mutex<HashSet<String>>,
+}
+
+impl MemoryMonitorKeys {
     /// Registers a server monitor record.
     pub fn register_server_monitor(&self, rec: ServerMonitorRecord) {
         let mut guard = self.server_monitors.write();
@@ -166,24 +232,428 @@ impl MonitorIngestState {
         guard.push(policy);
     }
 
-    fn find_server_monitor(&self, secret_key: &str) -> Option<ServerMonitorRecord> {
+    fn incoming_where(
+        &self,
+        matches: impl Fn(&IncomingRequestMonitorPolicy) -> bool,
+    ) -> Option<IncomingRequestMonitorPolicy> {
+        self.incoming_monitors
+            .read()
+            .iter()
+            .find(|m| matches(m))
+            .cloned()
+    }
+}
+
+#[async_trait]
+impl MonitorKeyLookup for MemoryMonitorKeys {
+    async fn find_incoming(
+        &self,
+        secret_key: &str,
+        _place_untracked: bool,
+    ) -> Result<Option<IncomingMonitorAtEdge>, LookupError> {
+        let found =
+            self.incoming_where(|m| ct_eq_bytes(m.secret_key.as_bytes(), secret_key.as_bytes()));
+        Ok(found.map(|registered| {
+            let secrets = registered
+                .project_secrets
+                .iter()
+                .enumerate()
+                .map(|(index, secret)| PolicySecret {
+                    secret_id: memory_secret_id(index),
+                    secret_hash: hash_secret(secret),
+                    monitor_access: monitor_access::ALL_MONITORS.to_string(),
+                    monitor_ids: Vec::new(),
+                    label_ids: Vec::new(),
+                })
+                .collect();
+            IncomingMonitorAtEdge {
+                project_id: registered.monitor_id.clone(),
+                policy: SecretPolicy {
+                    is_required: registered.require_secret,
+                    secrets,
+                },
+                monitor: PolicyMonitor {
+                    monitor_id: Some(registered.monitor_id.clone()),
+                    label_ids: Vec::new(),
+                },
+                monitor_id: registered.monitor_id,
+            }
+        }))
+    }
+
+    async fn signing_secrets(
+        &self,
+        monitor: &IncomingMonitorAtEdge,
+    ) -> Result<Vec<SigningSecret>, LookupError> {
+        let registered = self.incoming_where(|m| m.monitor_id == monitor.monitor_id);
+        Ok(registered
+            .map(|registered| {
+                registered
+                    .project_secrets
+                    .iter()
+                    .enumerate()
+                    .map(|(index, secret)| SigningSecret {
+                        secret_id: memory_secret_id(index),
+                        value: secret.trim().to_string(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
+    async fn remember_accepted(&self, signature: &MatchedSignature) -> bool {
+        self.seen_signatures.lock().insert(seen_key(signature))
+    }
+
+    /// Nothing is written down of a monitor registered in memory.
+    async fn record_refusal(&self, _monitor: &IncomingMonitorAtEdge, _decision: &SecretDecision) {}
+
+    async fn find_server(&self, secret_key: &str) -> Result<Option<WatchedProcesses>, LookupError> {
         let guard = self.server_monitors.read();
-        for rec in guard.iter() {
-            if ct_eq_bytes(rec.secret_key.as_bytes(), secret_key.as_bytes()) {
-                return Some(rec.clone());
+        Ok(guard
+            .iter()
+            .find(|rec| ct_eq_bytes(rec.secret_key.as_bytes(), secret_key.as_bytes()))
+            .map(|rec| rec.watched_processes.clone()))
+    }
+}
+
+/// Monitors as Node keeps them: their rows in PostgreSQL, and what Node
+/// keeps of their keys and their projects' secrets in Valkey.
+#[derive(Debug)]
+pub struct PgMonitorKeys {
+    edge: EdgeKeys,
+}
+
+impl PgMonitorKeys {
+    /// Finds monitors through `edge`.
+    pub fn new(edge: EdgeKeys) -> Self {
+        Self { edge }
+    }
+}
+
+#[async_trait]
+impl MonitorKeyLookup for PgMonitorKeys {
+    async fn find_incoming(
+        &self,
+        secret_key: &str,
+        place_untracked: bool,
+    ) -> Result<Option<IncomingMonitorAtEdge>, LookupError> {
+        let Some(found) = self.edge.find_incoming(secret_key, place_untracked).await? else {
+            return Ok(None);
+        };
+        let policy = self.edge.policy(found.project_id).await?;
+        let monitor = self.edge.policy_monitor(&policy, found.monitor_id).await?;
+        Ok(Some(IncomingMonitorAtEdge {
+            monitor_id: found.monitor_id.to_string(),
+            project_id: found.project_id.to_string(),
+            policy,
+            monitor,
+        }))
+    }
+
+    async fn signing_secrets(
+        &self,
+        monitor: &IncomingMonitorAtEdge,
+    ) -> Result<Vec<SigningSecret>, LookupError> {
+        // The ids are this lookup's own, so they read as ids.
+        let project_id = Uuid::parse_str(&monitor.project_id).unwrap_or_default();
+        Ok(self
+            .edge
+            .signing_secrets(project_id, &monitor.policy)
+            .await?)
+    }
+
+    async fn remember_accepted(&self, signature: &MatchedSignature) -> bool {
+        self.edge.remember_accepted(signature).await
+    }
+
+    async fn record_refusal(&self, monitor: &IncomingMonitorAtEdge, decision: &SecretDecision) {
+        let monitor_id = Uuid::parse_str(&monitor.monitor_id).unwrap_or_default();
+        self.edge
+            .record_refusal(monitor_id, decision, Utc::now())
+            .await;
+    }
+
+    async fn find_server(&self, secret_key: &str) -> Result<Option<WatchedProcesses>, LookupError> {
+        Ok(self
+            .edge
+            .find_server(secret_key)
+            .await?
+            .map(|monitor| monitor.watched_processes))
+    }
+}
+
+/// Node's limit on the wrong secrets one client presents to one monitor
+/// (`WrongIncomingRequestSecretLimit`, #8499), counted in Valkey as Node
+/// counts it, so every server shares one count:
+/// [`Self::PER_ADDRESS`] different wrong secrets, or signatures no secret
+/// made, in a [`Self::WINDOW_SECONDS`] window; then every request the
+/// client sends that monitor with a secret or a signature is refused until
+/// the window ends. A private network address is never counted, and a
+/// count that fails refuses nothing.
+///
+/// What is kept of a wrong secret is an HMAC of it with the monitor, under
+/// a key derived from the installation's token signing key: never the
+/// secret.
+///
+/// Node keeps each set as a Valkey set; `CacheRateLimitStore` keeps it as
+/// JSON in a string, and the two cannot share a key. So the sets are kept
+/// under [`Self::KEY_PREFIX`], next to Node's [`Self::NODE_KEY_PREFIX`],
+/// and a server of each counts on its own until the store keeps Node's
+/// sets.
+pub struct WrongIncomingRequestSecretLimit {
+    store: Arc<dyn RateLimitStore>,
+    digest_key: [u8; 32],
+    count_timeout: Duration,
+    failure_logged_at: Mutex<Option<Instant>>,
+}
+
+/// The digest key is a secret: never printed.
+impl fmt::Debug for WrongIncomingRequestSecretLimit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WrongIncomingRequestSecretLimit")
+            .field("store", &self.store)
+            .field("count_timeout", &self.count_timeout)
+            .finish_non_exhaustive()
+    }
+}
+
+impl WrongIncomingRequestSecretLimit {
+    /// Where Node keeps the sets of wrong secrets (`keyPrefix`).
+    pub const NODE_KEY_PREFIX: &'static str = "incoming-request-secret:wrong-secrets:";
+    /// Where they are kept here, in the store's encoding.
+    pub const KEY_PREFIX: &'static str = "incoming-request-secret:wrong-secrets:json:";
+    /// The window (`WRONG_INCOMING_REQUEST_SECRET_WINDOW_SECONDS`).
+    pub const WINDOW_SECONDS: u64 = 15 * 60;
+    /// Different wrong secrets one address may present to one monitor in a
+    /// window (`WRONG_INCOMING_REQUEST_SECRETS_PER_ADDRESS`).
+    pub const PER_ADDRESS: u64 = 10;
+    /// What the digest key is derived for
+    /// (`WRONG_INCOMING_REQUEST_SECRET_DIGEST_LABEL`).
+    pub const DIGEST_LABEL: &'static str = "oneuptime-wrong-incoming-request-secret-digest";
+    /// How long a count may take before it is given up
+    /// (`WRONG_KEY_COUNT_TIMEOUT_MS`).
+    pub const COUNT_TIMEOUT: Duration = Duration::from_millis(2000);
+    /// How often a failing count is logged (`COUNTER_FAILED_LOG_INTERVAL_MS`).
+    pub const FAILURE_LOG_INTERVAL: Duration = Duration::from_secs(60);
+
+    /// Counts in `store`, keeping digests made with a key derived from the
+    /// installation's token signing key.
+    pub fn new(store: Arc<dyn RateLimitStore>, signing_key: &str) -> Self {
+        Self {
+            store,
+            digest_key: ou_crypto::derive_purpose_key(signing_key, Self::DIGEST_LABEL),
+            count_timeout: Self::COUNT_TIMEOUT,
+            failure_logged_at: Mutex::new(None),
+        }
+    }
+
+    /// The same, giving a count up after `timeout`.
+    pub fn with_count_timeout(self, timeout: Duration) -> Self {
+        Self {
+            count_timeout: timeout,
+            ..self
+        }
+    }
+
+    /// What is kept of a wrong secret's SHA-256, or of a signature, presented
+    /// to the monitor (`digestOf`).
+    pub fn digest_of(&self, monitor_id: &str, value: &str) -> String {
+        let text = format!("{monitor_id}\n{}", value.to_lowercase());
+        hmac_sha256_hex(&self.digest_key, text.as_bytes())
+    }
+
+    /// Before a request's secrets are compared (`checkBeforeComparing`):
+    /// the seconds until `client`, a public address, may present secrets to
+    /// the monitor again when it is over the limit already; nothing is
+    /// counted.
+    pub async fn check_before_comparing(&self, client: &str, monitor_id: &str) -> Option<u64> {
+        let subject = canonical_id(monitor_id)?;
+        self.check(client, &subject, None).await
+    }
+
+    /// Once none of a request's secrets was right (`countWrong`): counts
+    /// each wrong one, and answers the seconds until the client may present
+    /// secrets again when that took it over the limit.
+    pub async fn count_wrong(
+        &self,
+        client: &str,
+        monitor_id: &str,
+        wrong_values: &[String],
+    ) -> Option<u64> {
+        let subject = canonical_id(monitor_id)?;
+        let mut counted = HashSet::new();
+        for value in wrong_values {
+            if value.is_empty() || !counted.insert(value) {
+                continue;
+            }
+            let digest = self.digest_of(&subject, value);
+            if let Some(retry_after) = self.check(client, &subject, Some(&digest)).await {
+                return Some(retry_after);
             }
         }
         None
     }
 
-    fn find_incoming_monitor(&self, secret_key: &str) -> Option<IncomingRequestMonitorPolicy> {
-        let guard = self.incoming_monitors.read();
-        for rec in guard.iter() {
-            if ct_eq_bytes(rec.secret_key.as_bytes(), secret_key.as_bytes()) {
-                return Some(rec.clone());
+    /// `WrongKeyLimit.check`: the client's sets for the monitor, its
+    /// address's and, for IPv6, its `/64`'s, in the current window.
+    async fn check(&self, client: &str, subject: &str, wrong_key: Option<&str>) -> Option<u64> {
+        let client = RateLimitClient::from_client_ip(client);
+        let now_ms = self.store.now_ms();
+        let index = window_index_for(now_ms, Self::WINDOW_SECONDS);
+        // The monitor's id in a hash tag, so both sets share a slot.
+        let key_for = |part: &str| format!("{}{{{subject}}}:{part}:{index}", Self::KEY_PREFIX);
+        let address_key = key_for(&client.address);
+        let network_key = client.ipv6_network_64.as_deref().map(key_for);
+        let counting = self.store.check_and_add_distinct(
+            &address_key,
+            network_key.as_deref(),
+            wrong_key,
+            Self::PER_ADDRESS,
+            get_ipv6_network_rate_limit(Self::PER_ADDRESS),
+            Self::WINDOW_SECONDS * RATE_LIMIT_TTL_MULTIPLIER,
+        );
+        let first_in_window = match tokio::time::timeout(self.count_timeout, counting).await {
+            Ok(Ok(DistinctRefusal::Allowed)) => return None,
+            Ok(Ok(
+                DistinctRefusal::Address { first_in_window }
+                | DistinctRefusal::Ipv6Network { first_in_window },
+            )) => first_in_window,
+            Ok(Err(_)) | Err(_) => {
+                self.log_count_failed();
+                return None;
             }
+        };
+        if first_in_window {
+            tracing::warn!(
+                "IncomingRequestSecretGate: {} sent more than {} different wrong incoming request secrets for monitor {subject} in 15 minutes, so its requests for it are refused until the window ends",
+                client.address,
+                Self::PER_ADDRESS
+            );
         }
-        None
+        Some(seconds_until_window_end(now_ms, Self::WINDOW_SECONDS))
+    }
+
+    /// Logs a failing count, once a minute at most.
+    fn log_count_failed(&self) {
+        let mut logged_at = self.failure_logged_at.lock();
+        if logged_at.is_some_and(|at| at.elapsed() < Self::FAILURE_LOG_INTERVAL) {
+            return;
+        }
+        *logged_at = Some(Instant::now());
+        tracing::warn!("WrongIncomingRequestSecretLimit: the wrong incoming request secret count failed, so incoming request secrets are compared without it");
+    }
+}
+
+/// Shared runtime state for `ServerMonitorIngest` and `IncomingRequestIngest`.
+#[derive(Debug, Clone)]
+pub struct MonitorIngestState {
+    /// Where monitors are found by their keys.
+    pub keys: Arc<dyn MonitorKeyLookup>,
+    /// Pluggable job enqueuer (`PgJobEnqueuer` or `MemoryJobEnqueuer`).
+    pub job_enqueuer: Arc<dyn JobEnqueuer>,
+    /// Wrong incoming request secrets, counted where Node counts them;
+    /// nothing is counted without one, as in Node without Valkey.
+    pub wrong_secrets: Option<Arc<WrongIncomingRequestSecretLimit>>,
+    /// Who a wrong secret is counted for (`TRUSTED_PROXY_HOPS`).
+    pub client_ip: ClientIpResolver,
+    /// The clock a signature's time is held to, and a request's arrival
+    /// read from.
+    pub clock: fn() -> DateTime<Utc>,
+    /// The monitors registered in memory, when those are what it finds.
+    memory: Option<Arc<MemoryMonitorKeys>>,
+}
+
+impl MonitorIngestState {
+    /// Finds the monitors registered in memory, and counts nothing.
+    pub fn new(job_enqueuer: Arc<dyn JobEnqueuer>) -> Self {
+        let memory = Arc::new(MemoryMonitorKeys::default());
+        Self {
+            memory: Some(memory.clone()),
+            ..Self::with_lookup(memory, job_enqueuer)
+        }
+    }
+
+    /// Finds monitors through `keys`, and counts nothing.
+    pub fn with_lookup(
+        keys: Arc<dyn MonitorKeyLookup>,
+        job_enqueuer: Arc<dyn JobEnqueuer>,
+    ) -> Self {
+        Self {
+            keys,
+            job_enqueuer,
+            wrong_secrets: None,
+            client_ip: ClientIpResolver::default(),
+            clock: Utc::now,
+            memory: None,
+        }
+    }
+
+    /// Creates an in-memory `MonitorIngestState` for tests: wrong secrets
+    /// are counted in this process.
+    pub fn in_memory() -> (Self, Arc<MemoryJobEnqueuer>) {
+        let jobs = Arc::new(MemoryJobEnqueuer::new());
+        let signing_key = Uuid::new_v4().to_string();
+        let wrong_secrets = WrongIncomingRequestSecretLimit::new(
+            Arc::new(InMemoryRateLimitStore::new()),
+            &signing_key,
+        );
+        let state = Self {
+            wrong_secrets: Some(Arc::new(wrong_secrets)),
+            ..Self::new(jobs.clone())
+        };
+        (state, jobs)
+    }
+
+    /// Node's endpoints on Node's datastores: monitors found in `pool`'s
+    /// rows, their keys and secrets kept encrypted under `secrets`; what
+    /// Node keeps in Valkey kept in `valkey`, where wrong secrets are
+    /// counted, their digests made with a key derived from `signing_key`
+    /// (the installation's token signing key), for the client
+    /// `client_ip` resolves; jobs queued in `pool`. Without Valkey nothing
+    /// is kept or counted, as in Node.
+    pub fn on_postgres<B>(
+        pool: PgPool,
+        secrets: KeySecrets,
+        valkey: Option<Arc<B>>,
+        signing_key: &str,
+        client_ip: ClientIpResolver,
+    ) -> Self
+    where
+        B: CacheBackend + DistributedLock + 'static,
+    {
+        let cache = valkey.clone().map(|valkey| valkey as Arc<dyn CacheBackend>);
+        let fence = valkey
+            .clone()
+            .map(|valkey| valkey as Arc<dyn DistributedLock>);
+        let wrong_secrets = valkey.map(|valkey| {
+            let store = Arc::new(CacheRateLimitStore::new(valkey));
+            Arc::new(WrongIncomingRequestSecretLimit::new(store, signing_key))
+        });
+        let keys = PgMonitorKeys::new(EdgeKeys::new(pool.clone(), secrets, cache, fence));
+        Self {
+            wrong_secrets,
+            client_ip,
+            ..Self::with_lookup(Arc::new(keys), Arc::new(PgJobEnqueuer::new(pool)))
+        }
+    }
+
+    /// Registers a server monitor in memory: `false`, and nothing
+    /// registered, for a state that finds monitors in Node's rows.
+    pub fn register_server_monitor(&self, rec: ServerMonitorRecord) -> bool {
+        self.memory
+            .as_ref()
+            .map(|memory| memory.register_server_monitor(rec))
+            .is_some()
+    }
+
+    /// Registers an incoming request monitor in memory: `false`, and
+    /// nothing registered, for a state that finds monitors in Node's rows.
+    pub fn register_incoming_monitor(&self, policy: IncomingRequestMonitorPolicy) -> bool {
+        self.memory
+            .as_ref()
+            .map(|memory| memory.register_incoming_monitor(policy))
+            .is_some()
     }
 }
 
@@ -229,16 +699,23 @@ async fn verify_server_monitor_secret(
 ) -> Response {
     let trimmed = secret_key.trim();
     if trimmed.is_empty() {
-        return json_error(StatusCode::BAD_REQUEST, "Invalid Secret Key");
+        return json_refusal(StatusCode::BAD_REQUEST, "Invalid Secret Key");
     }
-    let Some(monitor) = state.find_server_monitor(trimmed) else {
-        return json_error(StatusCode::BAD_REQUEST, "Monitor not found");
-    };
-    (
-        StatusCode::OK,
-        Json(json!({ "watchedProcesses": monitor.watched_processes })),
-    )
-        .into_response()
+    match state.keys.find_server(trimmed).await {
+        // With the answer, what the monitor's process filters name, for the
+        // agent to look for among every process (#12655).
+        Ok(Some(watched)) => {
+            (StatusCode::OK, Json(json!({ "watchedProcesses": watched }))).into_response()
+        }
+        Ok(None) => json_refusal(StatusCode::BAD_REQUEST, MONITOR_NOT_FOUND_MESSAGE),
+        Err(error) => {
+            tracing::error!(%error, "Could not look up a server monitor's key.");
+            json_refusal(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                UNEXPLAINED_SERVER_ERROR_MESSAGE,
+            )
+        }
+    }
 }
 
 async fn ingest_server_monitor_response(
@@ -249,30 +726,30 @@ async fn ingest_server_monitor_response(
 ) -> Response {
     let trimmed_key = secret_key.trim();
     if trimmed_key.is_empty() {
-        return json_error(StatusCode::BAD_REQUEST, "Invalid Secret Key");
+        return json_refusal(StatusCode::BAD_REQUEST, "Invalid Secret Key");
     }
 
     let decoded = match decode_http_body(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)
     {
         Ok(b) => b,
         Err(WireCodecError::TooLarge { max_bytes }) => {
-            return json_error(
+            return json_refusal(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 format!("Payload exceeds {max_bytes} bytes."),
             )
         }
-        Err(err) => return json_error(StatusCode::BAD_REQUEST, err.to_string()),
+        Err(err) => return json_refusal(StatusCode::BAD_REQUEST, err.to_string()),
     };
 
     let mut payload: Value = match serde_json::from_slice(&decoded) {
         Ok(Value::Object(obj)) => Value::Object(obj),
         Ok(_) => {
-            return json_error(
+            return json_refusal(
                 StatusCode::BAD_REQUEST,
                 "Request body must be a JSON object.",
             )
         }
-        Err(_) => return json_error(StatusCode::BAD_REQUEST, "Invalid JSON payload."),
+        Err(_) => return json_refusal(StatusCode::BAD_REQUEST, "Invalid JSON payload."),
     };
 
     // Copy `x-oneuptime-agent-version` (<= 128 chars) onto nested `serverMonitorResponse.agentVersion` if absent.
@@ -681,25 +1158,26 @@ async fn handle_incoming_request(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    let received_at = (state.clock)();
     let trimmed_key = secret_key.trim();
     if trimmed_key.is_empty() {
-        return json_error(StatusCode::BAD_REQUEST, "Invalid Secret Key");
+        return json_refusal(StatusCode::BAD_REQUEST, "Invalid Secret Key");
     }
 
     let decoded = match decode_http_body(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)
     {
         Ok(b) => b,
         Err(WireCodecError::TooLarge { max_bytes }) => {
-            return json_error(
+            return json_refusal(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 format!("Incoming request body exceeds {max_bytes} bytes."),
             )
         }
-        Err(err) => return json_error(StatusCode::BAD_REQUEST, err.to_string()),
+        Err(err) => return json_refusal(StatusCode::BAD_REQUEST, err.to_string()),
     };
 
     let Some(parsed_body) = parse_incoming_body(&headers, &decoded) else {
-        return json_error(StatusCode::BAD_REQUEST, INVALID_JSON_BODY_MESSAGE);
+        return json_refusal(StatusCode::BAD_REQUEST, INVALID_JSON_BODY_MESSAGE);
     };
     let raw_empty = decoded.is_empty();
     let sanitized = sanitize_incoming_headers(&headers);
@@ -707,74 +1185,54 @@ async fn handle_incoming_request(
     let verification =
         recognize_webhook_verification(&method, &headers, &query, &parsed_body, raw_empty);
 
-    // Edge secret gate enforcement when monitor requires a secret
-    let monitor_policy = state.find_incoming_monitor(trimmed_key);
-    let mut signed_secret_hash: Option<String> = None;
-
-    if let Some(ref policy) = monitor_policy {
-        if policy.require_secret {
-            let bucket = wrong_key_client(&headers, peer, &state.client_ip)
-                .map(|client| format!("incoming-secret:{client}:{trimmed_key}"));
-
-            if let Some(retry_after) = bucket
-                .as_deref()
-                .and_then(|bucket| state.wrong_secret_limiter.check_blocked(bucket))
-            {
-                return json_error_with_retry_after(
-                    StatusCode::TOO_MANY_REQUESTS,
-                    "Too many invalid incoming request secrets. Try again later.",
-                    retry_after,
-                );
-            }
-
-            let project_hashes: Vec<String> = policy
-                .project_secrets
-                .iter()
-                .map(|s| sha256_hex(s.trim().as_bytes()))
-                .collect();
-
-            let header_matched = sanitized.presented_secret_hashes.iter().any(|ph| {
-                project_hashes
-                    .iter()
-                    .any(|eh| ct_eq_bytes(ph.as_bytes(), eh.as_bytes()))
-            });
-
-            if !header_matched {
-                signed_secret_hash =
-                    verify_incoming_webhook_signature(&headers, &decoded, &policy.project_secrets);
-            }
-
-            if !header_matched && signed_secret_hash.is_none() {
-                // Track wrong secret attempts for brute-force 429 protection
-                if let (Some(first_wrong), Some(bucket)) =
-                    (sanitized.presented_secret_hashes.first(), bucket.as_deref())
-                {
-                    if let Some(retry_after) = state
-                        .wrong_secret_limiter
-                        .record_wrong_key(bucket, first_wrong)
-                    {
-                        return json_error_with_retry_after(
-                            StatusCode::TOO_MANY_REQUESTS,
-                            "Too many invalid incoming request secrets. Try again later.",
-                            retry_after,
-                        );
-                    }
-                }
-                return json_error(
-                    StatusCode::UNAUTHORIZED,
-                    incoming_secret_refusal(&sanitized.presented_secret_hashes, &headers),
-                );
-            }
+    // A project that requires a secret refuses a request without one here,
+    // before anything about it is recorded; a request the endpoint cannot
+    // place goes on, and the worker decides.
+    let client = wrong_key_client(&headers, peer, &state.client_ip);
+    let edge = EdgeRequest {
+        secret_key: trimmed_key,
+        presented: &sanitized.presented_secret_hashes,
+        place_untracked: verification.is_some(),
+        client: client.as_deref(),
+        headers: &headers,
+        body: &decoded,
+        now_seconds: received_at.timestamp(),
+    };
+    let decision = match decide_at_edge(&state, edge).await {
+        Ok(decision) => decision,
+        Err(EdgeRefusal::TooManyWrongSecrets {
+            retry_after_seconds,
+        }) => {
+            return json_refusal_with_retry_after(
+                StatusCode::TOO_MANY_REQUESTS,
+                WRONG_INCOMING_REQUEST_SECRETS_MESSAGE,
+                retry_after_seconds,
+            )
         }
-    }
+        Err(EdgeRefusal::NotAuthenticated(message)) => {
+            return json_refusal(StatusCode::UNAUTHORIZED, message)
+        }
+    };
+
+    // A handshake is answered only for a monitor's key, once its project's
+    // requirement lets it through.
+    let answered = verification.filter(|_| decision.may_record_arrival);
+    let probe_id = sanitized
+        .safe_headers
+        .get("oneuptime-probe-id")
+        .filter(|id| !id.is_empty())
+        .cloned();
 
     // CloudEvents OPTIONS validation does not enqueue a monitor heartbeat
     let is_for_monitor = method != Method::OPTIONS;
     if is_for_monitor {
+        // A signature checked here presents the secret it was made with.
         let mut all_hashes = sanitized.presented_secret_hashes.clone();
-        // A signature is checked only when no presented secret matched, so
-        // the secret it was made with is never among them already.
-        all_hashes.extend(signed_secret_hash.clone());
+        if let Some(signed) = &decision.signed_with_secret_hash {
+            if !all_hashes.contains(signed) {
+                all_hashes.push(signed.clone());
+            }
+        }
         // On MonitorIngest, in Node's fields (`IncomingRequestIngestJobData`),
         // for ou-monitor's IncomingRequestJob. Each request is a job of its
         // own, as Node queues them with coalescing off: a job waiting under
@@ -785,105 +1243,227 @@ async fn handle_incoming_request(
             "requestHeaders": sanitized.safe_headers,
             "requestBody": parsed_body,
             "requestMethod": method.as_str(),
-            "ingestionTimestamp": Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
+            "ingestionTimestamp": received_at.to_rfc3339_opts(SecondsFormat::Millis, true),
             "presentedSecretHashes": all_hashes,
         });
-        if let Some(answer) = &verification {
+        if let Some(probe_id) = &probe_id {
+            data["receivedViaProbeId"] = json!(probe_id);
+        }
+        if let Some(problem) = decision.signature_problem {
+            data["signatureProblem"] = json!(problem.as_str());
+        }
+        // A probe that relayed the request has answered its sender itself.
+        if let (Some(answer), None) = (&answered, &probe_id) {
             data["answeredVerification"] = json!(answer.provider.as_str());
         }
         let job = ingest_job(jobs::INCOMING_REQUEST_INGEST, data);
 
         if state.job_enqueuer.enqueue(&job).await.is_err() {
-            return json_error_with_retry_after(
+            return json_refusal_with_retry_after(
                 StatusCode::SERVICE_UNAVAILABLE,
-                "This request could not be queued for its monitor. Send it again.",
+                INCOMING_REQUEST_NOT_QUEUED_MESSAGE,
                 MONITOR_INGEST_RETRY_AFTER_SECS,
             );
         }
     }
 
-    if let Some(answer) = verification {
+    // Node records the arrival here too (`IncomingRequestReceivedAtStore`,
+    // #14207), which Rust does not keep yet: the worker records it.
+    if let Some(answer) = answered {
         return answer.into_response();
     }
 
     (StatusCode::OK, Json(json!({}))).into_response()
 }
 
-/// What a monitor whose project requires a secret answers a request that
-/// matched none, as Node's IncomingRequestSecretPolicy words it: "not
-/// recognized" when it presented a secret or a signature that was checked,
-/// "expired" when its only signatures were too old to check, else "missing".
-/// A signature header Node cannot parse presents nothing.
-fn incoming_secret_refusal(
-    presented_secret_hashes: &[String],
-    headers: &HeaderMap,
-) -> &'static str {
-    if !presented_secret_hashes.is_empty() {
-        return INCOMING_REQUEST_SECRET_NOT_RECOGNIZED_MESSAGE;
-    }
-    // The time of each signature Node's readPresentedSignatures parses;
-    // `None` for GitHub's, which has none and so is always checked.
-    let mut times: Vec<Option<i64>> = Vec::new();
-    for name in ["x-oneuptime-signature", "stripe-signature"] {
-        let time = header_str(headers, name).and_then(timed_signature_time);
-        times.extend(time.map(Some));
-    }
-    if header_str(headers, "x-hub-signature-256").is_some_and(|v| is_digest_after(v, "sha256=")) {
-        times.push(None);
-    }
-    if header_str(headers, "x-slack-signature").is_some_and(|v| is_digest_after(v, "v0=")) {
-        let time = header_str(headers, "x-slack-request-timestamp").and_then(unix_seconds);
-        times.extend(time.map(Some));
-    }
-    let now = Utc::now().timestamp();
-    let checked =
-        |time: &Option<i64>| time.is_none_or(|t| (now - t).abs() <= SIGNATURE_TOLERANCE_SECS);
-    if times.is_empty() {
-        INCOMING_REQUEST_SECRET_MISSING_MESSAGE
-    } else if times.iter().any(checked) {
-        INCOMING_REQUEST_SECRET_NOT_RECOGNIZED_MESSAGE
-    } else {
-        INCOMING_REQUEST_SIGNATURE_EXPIRED_MESSAGE
+/// What the endpoint decided of a request it lets through
+/// (`IncomingRequestSecretEdgeDecision`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EdgeDecision {
+    /// Whether the request is known to count for its monitor: a handshake
+    /// is answered only then.
+    pub may_record_arrival: bool,
+    /// The SHA-256 of the secret a signature checked here was made with.
+    pub signed_with_secret_hash: Option<String>,
+    /// Why a signature checked here was not accepted, when no secret made
+    /// one.
+    pub signature_problem: Option<SecretProblem>,
+}
+
+/// Why the endpoint refused a request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EdgeRefusal {
+    /// 401, in these words.
+    NotAuthenticated(&'static str),
+    /// 429: the client sent the monitor too many different wrong secrets.
+    TooManyWrongSecrets { retry_after_seconds: u64 },
+}
+
+/// A request as the endpoint decides on it.
+struct EdgeRequest<'a> {
+    secret_key: &'a str,
+    /// The SHA-256 of each secret it presents.
+    presented: &'a [String],
+    /// Whether its key is looked up whatever it is: a handshake's.
+    place_untracked: bool,
+    /// Its client, when that is a public address.
+    client: Option<&'a str>,
+    headers: &'a HeaderMap,
+    /// The body as it came, for its signatures.
+    body: &'a [u8],
+    now_seconds: i64,
+}
+
+/// What a project that requires a secret answers a request it refuses
+/// (`getRefusalMessage`).
+pub fn refusal_message(verdict: SecretVerdict, problem: Option<SecretProblem>) -> &'static str {
+    match (verdict, problem) {
+        (SecretVerdict::NotRecognized, Some(SecretProblem::ExpiredSignature)) => {
+            INCOMING_REQUEST_SIGNATURE_EXPIRED_MESSAGE
+        }
+        (SecretVerdict::NotRecognized, _) => INCOMING_REQUEST_SECRET_NOT_RECOGNIZED_MESSAGE,
+        _ => INCOMING_REQUEST_SECRET_MISSING_MESSAGE,
     }
 }
 
-/// `<prefix><SHA-256 hex digest>`, the prefix in any case, as Node's
-/// GITHUB_SIGNATURE and SLACK_SIGNATURE match.
-fn is_digest_after(value: &str, prefix: &str) -> bool {
-    let value = value.trim();
-    value
-        .get(..prefix.len())
-        .is_some_and(|p| p.eq_ignore_ascii_case(prefix))
-        && is_sha256_hex(&value[prefix.len()..])
+/// What a signature that was not accepted means for the request
+/// (`toSecretProblem`).
+fn to_secret_problem(problem: Option<SignatureProblem>) -> Option<SecretProblem> {
+    problem.map(|problem| match problem {
+        SignatureProblem::NoMatch => SecretProblem::WrongSecret,
+        SignatureProblem::Expired => SecretProblem::ExpiredSignature,
+    })
 }
 
-fn is_sha256_hex(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
+/// A header's values as Node's HTTP parser hands them on: joined with `", "`.
+fn joined_header(headers: &HeaderMap, name: &str) -> Option<String> {
+    let values: Vec<&str> = headers
+        .get_all(name)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .collect();
+    (!values.is_empty()).then(|| values.join(", "))
 }
 
-/// Seconds as Node's UNIX_SECONDS reads them: one to twelve digits.
-fn unix_seconds(value: &str) -> Option<i64> {
-    let value = value.trim();
-    let is_seconds = (1..=12).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_digit());
-    is_seconds.then(|| value.bytes().fold(0, |n, b| n * 10 + i64::from(b - b'0')))
+/// The edge could not decide - PostgreSQL unreachable, say: the worker
+/// decides on the job, and nothing is answered as for the monitor.
+fn could_not_decide(error: &LookupError) -> EdgeDecision {
+    tracing::error!(%error, "Could not check an incoming request against its project's secret requirement at the endpoint. The worker checks it.");
+    EdgeDecision::default()
 }
 
-/// The time of a `t=<secs>,v1=<hex>` signature as Node's parseTimedList
-/// reads one: every part `key=value`, one `t`, each `v1` a digest and at
-/// least one of them; `None` when it does not parse.
-fn timed_signature_time(value: &str) -> Option<i64> {
-    let mut time = None;
-    let mut has_digest = false;
-    for part in value.trim().split(',') {
-        let (key, part_value) = part.split_once('=').filter(|(key, _)| !key.is_empty())?;
-        match (key.trim(), part_value.trim()) {
-            ("t", secs) if time.is_none() => time = Some(unix_seconds(secs)?),
-            ("v1", digest) if is_sha256_hex(digest) => has_digest = true,
-            ("t" | "v1", _) => return None,
-            _ => {}
+/// The project's decision on the request, at the endpoint
+/// (`IncomingRequestSecretGate.decideAtEdge`): a request it cannot place
+/// in a project goes on undecided, one its project's requirement refuses
+/// is refused, and a client that sent the monitor too many different wrong
+/// secrets is refused until its window ends.
+async fn decide_at_edge(
+    state: &MonitorIngestState,
+    request: EdgeRequest<'_>,
+) -> Result<EdgeDecision, EdgeRefusal> {
+    let signatures = read_presented_signatures(|name| joined_header(request.headers, name));
+    let place_untracked = request.place_untracked || !signatures.is_empty();
+    let monitor = match state
+        .keys
+        .find_incoming(request.secret_key, place_untracked)
+        .await
+    {
+        Ok(Some(monitor)) => monitor,
+        Ok(None) => return Ok(EdgeDecision::default()),
+        Err(error) => return Ok(could_not_decide(&error)),
+    };
+    let policy = &monitor.policy;
+    let presents_credential = !request.presented.is_empty() || !signatures.is_empty();
+    // Only a refusal can be guessed against: only then is it counted.
+    let counter = state
+        .wrong_secrets
+        .as_deref()
+        .zip(request.client)
+        .filter(|_| policy.is_required && presents_credential);
+    if let Some((limit, client)) = counter {
+        if let Some(retry_after_seconds) = limit
+            .check_before_comparing(client, &monitor.monitor_id)
+            .await
+        {
+            return Err(EdgeRefusal::TooManyWrongSecrets {
+                retry_after_seconds,
+            });
         }
     }
-    time.filter(|_| has_digest)
+    let verification = if signatures.is_empty() || policy.secrets.is_empty() {
+        None
+    } else {
+        match state.keys.signing_secrets(&monitor).await {
+            Ok(secrets) => Some(verify(
+                &signatures,
+                request.body,
+                &secrets,
+                request.now_seconds,
+            )),
+            Err(error) => return Ok(could_not_decide(&error)),
+        }
+    };
+    let matched_secret = verification
+        .as_ref()
+        .and_then(|verification| verification.matched_secret_id.as_deref());
+    let signed_with_secret_hash = matched_secret
+        .and_then(|id| policy.secrets.iter().find(|secret| secret.secret_id == id))
+        .map(|secret| secret.secret_hash.clone());
+    let signature_problem = to_secret_problem(
+        verification
+            .as_ref()
+            .and_then(|verification| verification.problem),
+    );
+    let mut presented = request.presented.to_vec();
+    presented.extend(signed_with_secret_hash.clone());
+    let decision = decide(policy, &presented, &monitor.monitor, signature_problem);
+
+    // A request the requirement accepts on its signature alone is accepted
+    // once: the same signed request sent again is refused.
+    let accepted_signature = verification
+        .as_ref()
+        .and_then(|verification| verification.matched_signature.as_ref())
+        .filter(|_| policy.is_required && decision.verdict == SecretVerdict::Accepted);
+    if let Some(signature) = accepted_signature {
+        let accepted_without_signature = !request.presented.is_empty()
+            && decide(policy, request.presented, &monitor.monitor, None).verdict
+                == SecretVerdict::Accepted;
+        if !accepted_without_signature && !state.keys.remember_accepted(signature).await {
+            return Err(EdgeRefusal::NotAuthenticated(
+                INCOMING_REQUEST_SIGNATURE_REPLAYED_MESSAGE,
+            ));
+        }
+    }
+
+    if decision.verdict.is_refused() {
+        // Each secret it presented, and each signature no secret made.
+        let mut wrong_values = decision.wrong_secret_hashes.clone();
+        wrong_values.extend(verification.map(|v| v.wrong_digests).unwrap_or_default());
+        let counted = counter.filter(|_| !wrong_values.is_empty());
+        if let Some((limit, client)) = counted {
+            if let Some(retry_after_seconds) = limit
+                .count_wrong(client, &monitor.monitor_id, &wrong_values)
+                .await
+            {
+                state.keys.record_refusal(&monitor, &decision).await;
+                return Err(EdgeRefusal::TooManyWrongSecrets {
+                    retry_after_seconds,
+                });
+            }
+        }
+        // It never reaches the worker: the monitor learns of it here.
+        state.keys.record_refusal(&monitor, &decision).await;
+        return Err(EdgeRefusal::NotAuthenticated(refusal_message(
+            decision.verdict,
+            decision.problem,
+        )));
+    }
+
+    Ok(EdgeDecision {
+        may_record_arrival: true,
+        signature_problem: signature_problem.filter(|_| signed_with_secret_hash.is_none()),
+        signed_with_secret_hash,
+    })
 }
 
 /// The body as Node's parsers leave it for the monitor: StartServer's JSON
@@ -931,46 +1511,4 @@ fn webhook_text_body(bytes: &[u8]) -> Value {
         Ok(json @ (Value::Object(_) | Value::Array(_))) => json,
         _ => Value::String(text.to_string()),
     }
-}
-
-fn verify_incoming_webhook_signature(
-    headers: &HeaderMap,
-    raw_body: &[u8],
-    secrets: &[String],
-) -> Option<String> {
-    let now_secs = Utc::now().timestamp();
-
-    // 1. GitHub `X-Hub-Signature-256: sha256=<hex>`
-    if let Some(sig) = header_str(headers, "x-hub-signature-256") {
-        for secret in secrets {
-            if verify_sha256_signature(secret, raw_body, sig) {
-                return Some(sha256_hex(secret.trim().as_bytes()));
-            }
-        }
-    }
-
-    // 2. Slack `X-Slack-Signature: v0=<hex>` + `X-Slack-Request-Timestamp`
-    if let (Some(sig), Some(ts)) = (
-        header_str(headers, "x-slack-signature"),
-        header_str(headers, "x-slack-request-timestamp"),
-    ) {
-        for secret in secrets {
-            if verify_slack_signature(secret, raw_body, ts, sig, now_secs, 300) {
-                return Some(sha256_hex(secret.trim().as_bytes()));
-            }
-        }
-    }
-
-    // 3. Stripe `Stripe-Signature` or OneUptime `X-OneUptime-Signature` (`t=<secs>,v1=<hex>`)
-    for hdr_name in ["x-oneuptime-signature", "stripe-signature"] {
-        if let Some(sig) = header_str(headers, hdr_name) {
-            for secret in secrets {
-                if verify_timestamped_v1(secret, raw_body, sig, now_secs, 300) {
-                    return Some(sha256_hex(secret.trim().as_bytes()));
-                }
-            }
-        }
-    }
-
-    None
 }

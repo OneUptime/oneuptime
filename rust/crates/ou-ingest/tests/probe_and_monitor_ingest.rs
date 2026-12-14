@@ -25,6 +25,7 @@ use ou_ingest::session_replay::{SessionReplayChunkStorage, SessionReplayState};
 use ou_ingest::source_maps::SourceMapState;
 use ou_ingest::wire::hmac_sha256_hex;
 use ou_ingest::wire::sha256_hex;
+use ou_monitor::server_process_watch::WatchedProcesses;
 use ou_security::ClientIpResolver;
 use serde_json::{json, Value};
 use std::io::Write;
@@ -640,21 +641,22 @@ async fn server_monitor_and_incoming_request_ingest_with_all_5_handshakes_and_sa
     state.register_server_monitor(ServerMonitorRecord {
         monitor_id: "sm-1".to_string(),
         secret_key: "sm-secret-123".to_string(),
-        watched_processes: vec!["postgres".to_string(), "nginx".to_string()],
+        watched_processes: WatchedProcesses {
+            names: vec!["postgres".to_string(), "nginx".to_string()],
+            ..WatchedProcesses::default()
+        },
     });
     state.register_incoming_monitor(IncomingRequestMonitorPolicy {
         monitor_id: "ir-open".to_string(),
         secret_key: "open-key".to_string(),
         require_secret: false,
         project_secrets: Vec::new(),
-        coalesce_pending: true,
     });
     state.register_incoming_monitor(IncomingRequestMonitorPolicy {
-        monitor_id: "ir-sec".to_string(),
+        monitor_id: "6a0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c5".to_string(),
         secret_key: "sec-key".to_string(),
         require_secret: true,
         project_secrets: vec!["proj-wh-secret-999".to_string()],
-        coalesce_pending: false,
     });
 
     let app = monitor_ingest::router(state.clone());
@@ -668,9 +670,10 @@ async fn server_monitor_and_incoming_request_ingest_with_all_5_handshakes_and_sa
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
+    // Node's object of what the monitor's process filters name (#12655).
     assert_eq!(
-        serde_json::from_slice::<Value>(&b)?["watchedProcesses"],
-        json!(["postgres", "nginx"])
+        serde_json::from_slice::<Value>(&b)?,
+        json!({"watchedProcesses": {"names": ["postgres", "nginx"], "commands": [], "pids": []}})
     );
     assert_eq!(
         send(
@@ -959,9 +962,10 @@ async fn server_monitor_and_incoming_request_ingest_with_all_5_handshakes_and_sa
         StatusCode::OK
     );
 
-    // Brute-force 5 distinct wrong secrets -> 429 + Retry-After
+    // Node's limit: 10 different wrong secrets from one client in 15
+    // minutes, then 429 + Retry-After.
     let mut got_429 = false;
-    for i in 0..6 {
+    for i in 0..11 {
         let (st, hdrs, _) = send(
             &app,
             Request::builder()
@@ -973,10 +977,12 @@ async fn server_monitor_and_incoming_request_ingest_with_all_5_handshakes_and_sa
         )
         .await?;
         if st == StatusCode::TOO_MANY_REQUESTS {
+            assert_eq!(i, 10);
             assert!(hdrs.get("retry-after").is_some());
             got_429 = true;
             break;
         }
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
     }
     assert!(got_429);
 
@@ -1543,14 +1549,16 @@ async fn monitor_ingest_edge_cases_and_negative_handshakes() -> TestResult {
     state.register_server_monitor(ServerMonitorRecord {
         monitor_id: "sm-edge".to_string(),
         secret_key: "sm-key-edge".to_string(),
-        watched_processes: vec!["redis".to_string()],
+        watched_processes: WatchedProcesses {
+            names: vec!["redis".to_string()],
+            ..WatchedProcesses::default()
+        },
     });
     state.register_incoming_monitor(IncomingRequestMonitorPolicy {
-        monitor_id: "ir-edge".to_string(),
+        monitor_id: "7c0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4".to_string(),
         secret_key: "ir-key-edge".to_string(),
         require_secret: true,
         project_secrets: vec!["slack-signing-secret-1".to_string()],
-        coalesce_pending: false,
     });
     let app = monitor_ingest::router(state.clone());
 
@@ -1741,8 +1749,9 @@ async fn monitor_ingest_edge_cases_and_negative_handshakes() -> TestResult {
     );
     jobs.set_fail_enqueue(false);
 
-    // Brute force -> hit both record_wrong_key 429 and subsequent check_blocked 429
-    for i in 0..7 {
+    // Brute force: the 11th different wrong secret is refused 429, and so is
+    // every secret after it, before it is compared.
+    for i in 0..13 {
         let (st, _, _) = send(
             &app,
             Request::builder()
@@ -1753,8 +1762,10 @@ async fn monitor_ingest_edge_cases_and_negative_handshakes() -> TestResult {
                 .body(Body::from("{}"))?,
         )
         .await?;
-        if i >= 5 {
+        if i >= 10 {
             assert_eq!(st, StatusCode::TOO_MANY_REQUESTS);
+        } else {
+            assert_eq!(st, StatusCode::UNAUTHORIZED);
         }
     }
 
@@ -1930,7 +1941,6 @@ async fn incoming_requests_are_refused_in_nodes_words() -> TestResult {
         secret_key: "sec-key".to_string(),
         require_secret: true,
         project_secrets: vec!["proj-secret".to_string()],
-        coalesce_pending: false,
     });
     let app = monitor_ingest::router(state.clone());
 
@@ -2056,8 +2066,8 @@ async fn incoming_requests_are_refused_in_nodes_words() -> TestResult {
         let (status, _, body) = send(&app, req.body(Body::from("{\"a\":1}"))?).await?;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{sent:?}");
         assert_eq!(
-            serde_json::from_slice::<Value>(&body)?["message"],
-            said,
+            serde_json::from_slice::<Value>(&body)?,
+            json!({ "error": said }),
             "{sent:?}"
         );
     }
@@ -2071,7 +2081,7 @@ async fn server_monitors_take_their_agent_version_and_a_new_key_as_node_does() -
     let record = |key: &str| ServerMonitorRecord {
         monitor_id: "sm-1".to_string(),
         secret_key: key.to_string(),
-        watched_processes: Vec::new(),
+        watched_processes: WatchedProcesses::default(),
     };
     // Registering a monitor again replaces it: its old key stops working.
     state.register_server_monitor(record("k-old"));
@@ -2400,8 +2410,8 @@ async fn incoming_request_bodies_are_read_as_node_reads_them() -> TestResult {
         let (status, _, answer) = send(&app, req).await?;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
         assert_eq!(
-            serde_json::from_slice::<Value>(&answer)?["message"],
-            INVALID_JSON_BODY_MESSAGE
+            serde_json::from_slice::<Value>(&answer)?,
+            json!({ "error": INVALID_JSON_BODY_MESSAGE })
         );
         assert!(jobs.snapshot().is_empty());
     }
@@ -2468,11 +2478,10 @@ async fn wrong_keys_are_counted_for_the_address_the_proxy_saw_not_one_the_client
 
     let (monitors_state, _jobs) = MonitorIngestState::in_memory();
     monitors_state.register_incoming_monitor(IncomingRequestMonitorPolicy {
-        monitor_id: "ir-xff".to_string(),
+        monitor_id: "8d0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c6".to_string(),
         secret_key: "xff-key".to_string(),
         require_secret: true,
         project_secrets: vec![concat!("monitor", "-secret-", "right").to_string()],
-        coalesce_pending: false,
     });
     let monitors = monitor_ingest::router(monitors_state);
 
@@ -2517,8 +2526,9 @@ async fn wrong_keys_are_counted_for_the_address_the_proxy_saw_not_one_the_client
         "{statuses:?}"
     );
 
+    // A monitor's limit is Node's: 10 different wrong secrets.
     let mut statuses = Vec::new();
-    for guess in 0..6 {
+    for guess in 0..11 {
         let forwarded = format!("192.0.2.{guess}, 198.51.100.42");
         let secret = format!("wrong-secret-{guess}");
         statuses.push(
@@ -2596,11 +2606,10 @@ async fn without_a_proxy_wrong_keys_are_counted_for_the_socket_so_one_client_loc
 
     let (monitors_state, _jobs) = MonitorIngestState::in_memory();
     monitors_state.register_incoming_monitor(IncomingRequestMonitorPolicy {
-        monitor_id: "ir-peer".to_string(),
+        monitor_id: "9e0f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c7".to_string(),
         secret_key: "peer-key".to_string(),
         require_secret: true,
         project_secrets: vec![right_secret.to_string()],
-        coalesce_pending: false,
     });
     let monitors = monitor_ingest::router(monitors_state);
 
@@ -2668,7 +2677,7 @@ async fn without_a_proxy_wrong_keys_are_counted_for_the_socket_so_one_client_loc
         );
 
         let mut statuses = Vec::new();
-        for guess in 0..5 {
+        for guess in 0..11 {
             let secret = format!("wrong-secret-{guess}");
             statuses.push(
                 send_from_peer(
@@ -2696,6 +2705,18 @@ async fn without_a_proxy_wrong_keys_are_counted_for_the_socket_so_one_client_loc
             )
             .await?,
             StatusCode::OK
+        );
+        // Checked before its secret is compared: the right one is refused too.
+        assert_eq!(
+            send_from_peer(
+                &monitors,
+                "/incoming-request/peer-key",
+                guesser,
+                &[("x-oneuptime-secret", right_secret)],
+                "{}".to_string(),
+            )
+            .await?,
+            StatusCode::TOO_MANY_REQUESTS
         );
     }
 
@@ -2773,14 +2794,13 @@ fn probe_and_monitor_records_print_no_secret() {
     let server = ServerMonitorRecord {
         monitor_id: "sm-1".to_string(),
         secret_key: concat!("server", "-secret-", "value").to_string(),
-        watched_processes: Vec::new(),
+        watched_processes: WatchedProcesses::default(),
     };
     let incoming = IncomingRequestMonitorPolicy {
         monitor_id: "ir-1".to_string(),
         secret_key: concat!("incoming", "-secret-", "value").to_string(),
         require_secret: true,
         project_secrets: vec![concat!("project", "-secret-", "value").to_string()],
-        coalesce_pending: false,
     };
     for printed in [
         format!("{probe:?}"),
