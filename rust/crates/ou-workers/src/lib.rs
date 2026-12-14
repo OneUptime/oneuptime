@@ -1217,6 +1217,7 @@ pub struct WorkerRuntime {
     boot: Arc<BootCoordinator>,
     unported: Mutex<Vec<UnportedJob>>,
     also_worked: Mutex<Vec<QueueName>>,
+    shutdown_begun: tokio::sync::watch::Sender<bool>,
 }
 
 impl fmt::Debug for WorkerRuntime {
@@ -1255,7 +1256,17 @@ impl WorkerRuntime {
             boot: Arc::new(BootCoordinator::new()),
             unported: Mutex::new(Vec::new()),
             also_worked: Mutex::new(Vec::new()),
+            shutdown_begun: tokio::sync::watch::Sender::new(false),
         }
+    }
+
+    /// Whether the server has begun to shut down: `true` from when the
+    /// driver stops taking jobs, before it waits for the running ones, as
+    /// Node's `GracefulShutdown` handlers of the Workers tier run while its
+    /// workers close. A job that hands its work back on shutdown (Node's
+    /// `AIInvestigationQueue:HandBackRunsInFlight`) waits for it.
+    pub fn shutdown_begun(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.shutdown_begun.subscribe()
     }
 
     /// Creates a self-contained in-memory [`WorkerRuntime`] with working defaults for

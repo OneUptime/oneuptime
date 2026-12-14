@@ -282,6 +282,7 @@ impl WorkerRuntime {
         tasks.spawn(Arc::clone(&self).keep_schedule_claims(settings.claim_refresh_every, stop));
 
         shutdown.await;
+        self.shutdown_begun.send_replace(true);
         let _ = stop_all.send(Some(Drain {
             deadline: Instant::now() + settings.drain,
             budget: settings.drain,
