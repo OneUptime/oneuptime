@@ -15,30 +15,16 @@
   },
   "author": "OneUptime <hello@oneuptime.com> (https://oneuptime.com/)",
   "license": "Apache-2.0",
-  "dependencies": {
-    "Common": "file:../Common",
-    "ejs": "^3.1.10",
-    "xmlbuilder2": "^4.0.3"
-  },
+  "dependencies": {},
   "devDependencies": {
-    "@types/ejs": "^3.1.1",
-    "@types/jest": "^29.5.11",
-    "@types/jsdom": "^21.1.7",
     "@types/node": "^26.1.1",
     "autoprefixer": "^10.6.1",
-    "jest": "^28.1.0",
-    "jsdom": "^26.1.0",
-    "nodemon": "^3.1.14",
     "postcss": "^8.5.28",
     "tailwindcss": "3.4.5",
-    "ts-jest": "^28.0.8",
     "ts-node": "^10.9.2",
     "typescript": "^5.9.3"
   },
   "overrides": {
-    "@istanbuljs/load-nyc-config": {
-      "js-yaml": "^4.3.2"
-    },
     "postcss-selector-parser": "^7.1.6",
     "sucrase": "^3.35.1"
   }
