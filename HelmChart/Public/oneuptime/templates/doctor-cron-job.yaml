@@ -1,6 +1,6 @@
 {{- /*
   The scheduled doctor (#12820): every doctor.schedule.everyMinutes,
-  files/scheduled-doctor.js downloads the release's own diagnose.sh from the
+  files/scheduled-doctor.script downloads the release's own diagnose.sh from the
   app, runs it with --scheduled --json, and posts what it found to the app's
   POST /api/admin/health/host-checks with the cluster key. OneUptime Health
   lists it under "Seen from the cluster" and tells master admins of a new
@@ -10,7 +10,7 @@
   Its Role reads the pods, events, Jobs, Deployments, ReplicaSets,
   PersistentVolumeClaims and HorizontalPodAutoscalers of the release's
   namespace, and nothing else: no Secret, no exec, no pod log, and nothing
-  it may change. The pod runs the Runner image, which has the node, bash and
+  it may change. The pod runs the Runner image, which has the bash, curl and
   kubectl it needs, with no privileges.
 
   Its resources, when doctor.schedule.resources is empty: what one run of
@@ -161,10 +161,10 @@ spec:
                 {{- with include "oneuptime.keyFile.env" $ }}
                 {{- . | nindent 16 }}
                 {{- end }}
-              command: ["node", "-e"]
+              command: ["bash", "-e", "-c"]
               args:
                 - |
-                  {{- $.Files.Get "files/scheduled-doctor.js" | nindent 18 }}
+                  {{- $.Files.Get "files/scheduled-doctor.script" | nindent 18 }}
               volumeMounts:
                 - name: tmp
                   mountPath: /tmp

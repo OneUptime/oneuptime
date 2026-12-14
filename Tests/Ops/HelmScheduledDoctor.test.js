@@ -3,12 +3,12 @@
 /**
  * The chart's scheduled doctor (#12820): a CronJob that runs diagnose.sh
  * --scheduled --json in the cluster and tells OneUptime Health what it found
- * (templates/doctor-cron-job.yaml, files/scheduled-doctor.js).
+ * (templates/doctor-cron-job.yaml, files/scheduled-doctor.script).
  *
  * These render the chart (helm on PATH; CI has it) and hold what it makes:
  * a CronJob on the schedule doctor.schedule.everyMinutes says, whose Role
  * reads and nothing more - no Secret, no exec, no pod log - and whose pod
- * runs the chart's script as it is. Then they run the script with node, as
+ * runs the chart's script as it is. Then they run the script with bash, as
  * the pod does, against a stand-in app that serves a stand-in diagnose.sh
  * and takes the report only with the right cluster key.
  * Tests/Ops/DiagnoseScheduled.test.js runs diagnose.sh --scheduled itself
@@ -24,7 +24,7 @@ const yaml = require("js-yaml");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const CHART = path.join(REPO_ROOT, "HelmChart", "Public", "oneuptime");
-const SCRIPT_FILE = path.join(CHART, "files", "scheduled-doctor.js");
+const SCRIPT_FILE = path.join(CHART, "files", "scheduled-doctor.script");
 const TEMPLATE = "templates/doctor-cron-job.yaml";
 
 const RELEASE = "ou";
@@ -249,11 +249,11 @@ function standInApp(options) {
   });
 }
 
-// Runs the pod's script as the pod does (`node -e`), with its environment and the app's address pointed at the stand-in.
+// Runs the pod's script as the pod does (`bash -e -c`), with its environment and the app's address pointed at the stand-in.
 function runPod(cronJob, env) {
   const container = podOf(cronJob).spec.containers[0];
 
-  expect(container.command).toEqual(["node", "-e"]);
+  expect(container.command).toEqual(["bash", "-e", "-c"]);
 
   const environment = {
     PATH: process.env.PATH,
@@ -265,7 +265,7 @@ function runPod(cronJob, env) {
   };
 
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, ["-e", container.args[0]], {
+    const child = spawn("bash", ["--norc", "-e", "-c", container.args[0]], {
       env: environment,
     });
     let output = "";
@@ -318,7 +318,7 @@ describeWithHelm("the chart's scheduled doctor", () => {
     expect(pod.spec.containers[0].args).toEqual([
       fs.readFileSync(SCRIPT_FILE, "utf8"),
     ]);
-    // The Runner image: node, bash and kubectl.
+    // The Runner image: bash, curl and kubectl.
     expect(pod.spec.containers[0].image).toMatch(/\/runner:/);
     expect(env.ONEUPTIME_DOCTOR_APP_URL).toBe(
       `http://${RELEASE}-app.${NAMESPACE}.svc.cluster.local:3002`,
