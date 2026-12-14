@@ -2436,6 +2436,7 @@ dependencies = [
  "flate2",
  "hex",
  "ou-cache",
+ "ou-config",
  "ou-crypto",
  "ou-db-pg",
  "ou-schema-ir",
@@ -2450,6 +2451,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "tracing-subscriber",
  "url",
  "uuid",
 ]

@@ -2139,6 +2139,7 @@ dependencies = [
  "chrono",
  "hex",
  "ou-cache",
+ "ou-config",
  "ou-crypto",
  "ou-schema-ir",
  "ou-testkit",
