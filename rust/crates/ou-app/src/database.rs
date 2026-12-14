@@ -56,6 +56,13 @@ pub fn register_model_hooks(
     ou_notifications::model_hooks::register_model_hooks(registry)?;
     ou_domain_core::hooks::register_model_hooks(registry)?;
     ou_workflow::hooks::register_model_hooks(registry, workflow)?;
+    ou_domain_platform::security_data_hooks::register_model_hooks(
+        registry,
+        &ou_domain_platform::security_data_hooks::SecurityDataHookDeps::new(
+            postgres.cloned(),
+            None,
+        ),
+    )?;
     Ok(())
 }
 

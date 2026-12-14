@@ -24,6 +24,7 @@ pub mod not_served;
 pub mod pg_store;
 pub mod request_transport;
 pub mod security_data;
+pub mod security_data_hooks;
 pub mod slo;
 pub mod state;
 pub mod status_pages_forms;

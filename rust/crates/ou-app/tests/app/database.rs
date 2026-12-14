@@ -36,6 +36,10 @@ async fn the_registry_holds_every_crates_hooks_once() -> TestResult {
     ou_notifications::model_hooks::register_model_hooks(&mut each_crates)?;
     ou_domain_core::hooks::register_model_hooks(&mut each_crates)?;
     ou_workflow::hooks::register_model_hooks(&mut each_crates, &workflow)?;
+    ou_domain_platform::security_data_hooks::register_model_hooks(
+        &mut each_crates,
+        &ou_domain_platform::security_data_hooks::SecurityDataHookDeps::default(),
+    )?;
     assert_eq!(app.table_names(), each_crates.table_names());
     // The incidents', the on-call policies', the AI models', the chat links',
     // the files', projects' and saved views' and the workflow variables' hooks
@@ -58,6 +62,8 @@ async fn the_registry_holds_every_crates_hooks_once() -> TestResult {
         "Project",
         "TableView",
         "WorkflowVariable",
+        "SecurityBlock",
+        "SecurityAutomaticResponsePolicy",
     ] {
         assert!(tables.contains(&table), "{tables:?}");
     }
