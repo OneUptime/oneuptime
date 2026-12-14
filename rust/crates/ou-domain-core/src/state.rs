@@ -1851,6 +1851,20 @@ pub trait ProjectStore: Send + Sync {
     ) -> Result<bool, DomainError>;
 }
 
+/// A password hashed again: the hash and salt it was read with, and its new
+/// ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PasswordRehash<'a> {
+    /// The hash the password was read with.
+    pub read_hash: &'a str,
+    /// The salt the password was read with.
+    pub read_salt: Option<&'a str>,
+    /// Its new hash.
+    pub hash: &'a str,
+    /// Its new salt.
+    pub salt: &'a str,
+}
+
 /// Users, their sign-in methods and sessions, and API keys.
 #[async_trait]
 pub trait UserStore: Send + Sync {
@@ -1890,6 +1904,22 @@ pub trait UserStore: Send + Sync {
         user_id: &str,
         session_id: &str,
     ) -> Result<bool, DomainError>;
+    /// Stores `user_id`'s password hashed again, while it is still the hash
+    /// and salt it was read with - not once it has changed since - without
+    /// hooks, leaving `updatedAt` alone, and as a password of the person's
+    /// own (Node's `verifyHashedColumnValue` upgrade: an
+    /// `updateColumnsByIdWithoutHooks` held to what it read, which clears
+    /// `isPasswordGenerated`).
+    async fn rehash_password(
+        &self,
+        user_id: &str,
+        rehash: PasswordRehash<'_>,
+    ) -> Result<(), DomainError>;
+    /// Takes `user_id`'s password off those still to hash again with
+    /// `ENCRYPTION_SECRET` while it is rotated (Node's
+    /// `RehashOnUse.markPresented` of `User.password`): never refused, a
+    /// failure is logged.
+    async fn mark_password_presented(&self, user_id: &str);
     /// Fetches an API key by ID.
     async fn get_api_key(&self, id: &str) -> Result<Option<ApiKeyRecord>, DomainError>;
     /// Inserts or updates an API key (hash-only!).
@@ -2919,6 +2949,28 @@ impl UserStore for InMemoryCoreStore {
             .revoked_sessions
             .insert(session_id.to_ascii_lowercase()))
     }
+
+    async fn rehash_password(
+        &self,
+        user_id: &str,
+        rehash: PasswordRehash<'_>,
+    ) -> Result<(), DomainError> {
+        let mut inner = self.inner.write();
+        let user = inner.users.get_mut(&user_id.to_ascii_lowercase());
+        let as_read = user.filter(|user| {
+            user.password_hash.as_deref() == Some(rehash.read_hash)
+                && user.password_salt.as_deref() == rehash.read_salt
+        });
+        if let Some(user) = as_read {
+            user.password_hash = Some(rehash.hash.to_string());
+            user.password_salt = Some(rehash.salt.to_string());
+            user.is_password_generated = false;
+        }
+        Ok(())
+    }
+
+    /// No rotation is kept here: there is no list to take a password off.
+    async fn mark_password_presented(&self, _user_id: &str) {}
 
     async fn get_api_key(&self, id: &str) -> Result<Option<ApiKeyRecord>, DomainError> {
         Ok(self

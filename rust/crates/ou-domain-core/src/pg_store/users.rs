@@ -27,7 +27,8 @@
 
 use super::{at, failed, flag, id_of, ms_of, nonempty, text, uuid_text, PgCoreStore, SYSTEM_ACTOR};
 use crate::state::{
-    ApiKeyRecord, UserRecord, UserStore, UserTotpAuthenticator, UserWebAuthnCredential,
+    ApiKeyRecord, PasswordRehash, UserRecord, UserStore, UserTotpAuthenticator,
+    UserWebAuthnCredential,
 };
 use crate::DomainError;
 use async_trait::async_trait;
@@ -585,6 +586,34 @@ impl UserStore for PgCoreStore {
         .await
         .map_err(failed)?;
         Ok(done.rows_affected() == 1)
+    }
+
+    async fn rehash_password(
+        &self,
+        user_id: &str,
+        rehash: PasswordRehash<'_>,
+    ) -> Result<(), DomainError> {
+        sqlx::query(
+            r#"UPDATE "User" SET "password" = $1, "passwordSalt" = $2,
+               "isPasswordGenerated" = false
+               WHERE "_id" = $3::uuid AND "password" IS NOT DISTINCT FROM $4
+               AND "passwordSalt" IS NOT DISTINCT FROM $5"#,
+        )
+        .bind(rehash.hash)
+        .bind(rehash.salt)
+        .bind(user_id)
+        .bind(rehash.read_hash)
+        .bind(rehash.read_salt)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn mark_password_presented(&self, user_id: &str) {
+        if let Some(rehash) = &self.rehash_on_use {
+            rehash.mark_presented("User", "password", user_id).await;
+        }
     }
 
     async fn get_api_key(&self, id: &str) -> Result<Option<ApiKeyRecord>, DomainError> {

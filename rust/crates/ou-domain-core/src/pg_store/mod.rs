@@ -26,7 +26,7 @@ pub use users::{
 use crate::state::GitHubConnectStateRecord;
 use crate::DomainError;
 use chrono::{DateTime, Utc};
-use ou_db_pg::AuditEmitter;
+use ou_db_pg::{AuditEmitter, RehashOnUse};
 use parking_lot::Mutex;
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
@@ -73,6 +73,10 @@ pub struct PgCoreStore {
     /// `ENCRYPTION_SECRET` was rotated (`ENCRYPTION_SECRET_PREVIOUS`), read
     /// too while the rotation is under way.
     previous_encryption_secret: Option<Arc<str>>,
+    /// The process's `RehashOnUse`, which takes a password that was right
+    /// off those still to hash again while `ENCRYPTION_SECRET` is rotated:
+    /// none, and none is taken off.
+    rehash_on_use: Option<Arc<RehashOnUse>>,
     /// The GitHub connections started on this server and not yet finished,
     /// by the hash of their state (Node keeps them in its cache).
     github_connect_states: Arc<Mutex<HashMap<String, GitHubConnectStateRecord>>>,
@@ -94,6 +98,7 @@ impl PgCoreStore {
             audited: Arc::new(AtomicU64::new(0)),
             encryption_secret: None,
             previous_encryption_secret: None,
+            rehash_on_use: None,
             github_connect_states: Arc::default(),
         }
     }
@@ -114,6 +119,16 @@ impl PgCoreStore {
     #[must_use]
     pub fn with_previous_encryption_secret(mut self, secret: Option<&str>) -> Self {
         self.previous_encryption_secret = secret.filter(|s| !s.is_empty()).map(Arc::from);
+        self
+    }
+
+    /// This store, taking a password that was right off those still to hash
+    /// again while `ENCRYPTION_SECRET` is rotated, through `rehash`: the
+    /// process's one, which everything that checks a credential shares, as
+    /// Node's `RehashOnUse` is one per process.
+    #[must_use]
+    pub fn with_rehash_on_use(mut self, rehash: Arc<RehashOnUse>) -> Self {
+        self.rehash_on_use = Some(rehash);
         self
     }
 

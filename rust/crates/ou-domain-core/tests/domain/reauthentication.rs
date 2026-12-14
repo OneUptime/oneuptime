@@ -13,7 +13,9 @@ use axum::http::StatusCode;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use fred::prelude::{Builder, ClientLike, Config, Expiration, KeysInterface};
-use ou_auth::crypto_tokens::{generate_backup_codes, generate_totp_code, generate_totp_secret};
+use ou_auth::crypto_tokens::{
+    generate_backup_codes, generate_totp_code, generate_totp_secret, PASSWORD_HASH_CURRENT_PREFIX,
+};
 use ou_auth::passkeys::FailingChallengeStore;
 use ou_auth::reauthentication::{
     KIND_REQUIRED_MESSAGE, NO_PASSKEY_MESSAGE, NO_SECURITY_KEY_MESSAGE,
@@ -22,7 +24,9 @@ use ou_auth::reauthentication::{
 use ou_auth::HttpProtocol;
 use ou_base_api::UserSessionClaims;
 use ou_cache::{CacheBackend, LocalCacheBackend, ValkeyCacheBackend};
-use ou_crypto::{generate_password_salt, hash_password};
+use ou_crypto::{
+    generate_password_salt, hash_password, legacy_hash_bare, legacy_hash_v2, verify_password,
+};
 use ou_domain_core::reauthentication::{
     CHALLENGE_STORE_UNAVAILABLE_MESSAGE, NO_PASSWORD_MESSAGE, PASSWORD_REQUIRED_MESSAGE,
     SECOND_STEP_REQUIRED_MESSAGE, SIGNED_OUT_MESSAGE, SIGN_IN_AGAIN_MESSAGE,
@@ -778,6 +782,104 @@ async fn a_confirmation_lasts_ten_minutes_for_its_own_session() -> TestResult {
         .set(&key, upper_case.to_string(), ten_minutes)
         .await?;
     assert_eq!(status(&fx).await?["isConfirmed"], json!(true));
+    Ok(())
+}
+
+/// `OWNER`'s password, stored as `hash` with `salt`.
+fn owner_hashed(fx: &Fixture, hash: &str, salt: Option<&str>) -> Res<()> {
+    owner(fx, |owner| {
+        owner.password_hash = Some(hash.to_string());
+        owner.password_salt = salt.map(ToString::to_string);
+    })
+}
+
+/// Whether `user`'s password is `PASSWORD`, hashed as today's are under
+/// `secret`, with a salt other than `salt`.
+fn hashed_again(user: &UserRecord, secret: &str, salt: Option<&str>) -> Res<bool> {
+    let hash = user.password_hash.as_deref().unwrap_or_default();
+    let new_salt = user.password_salt.as_deref();
+    Ok(hash.starts_with(PASSWORD_HASH_CURRENT_PREFIX)
+        && new_salt.is_some()
+        && new_salt != salt
+        && verify_password(PASSWORD, hash, new_salt, secret)?
+        && !user.is_password_generated)
+}
+
+/// While `ENCRYPTION_SECRET` is rotated, a password hashed with the secret
+/// before confirms, and is hashed again with the secret now and a new salt,
+/// as Node's `verifyHashedColumnValue` hashes it; one hashed with another
+/// secret confirms nothing and is left as it is, as is one hashed as today's
+/// are. Once the rotation is over, the secret before confirms nothing.
+#[tokio::test]
+async fn a_password_hashed_with_the_secret_before_confirms_and_is_hashed_again() -> TestResult {
+    let before = ["the", "secret", "before"].join("-");
+    let rotating = CoreDomainConfig {
+        previous_encryption_secret: Some(before.clone()),
+        ..at_host()
+    };
+    let fx = Fixture::build(rotating, |_| {})?;
+    let secret = fx.state.config.encryption_secret.clone();
+    let salt = generate_password_salt();
+
+    let other = hash_password(PASSWORD, &salt, "another-secret")?;
+    owner_hashed(&fx, &other, Some(&salt))?;
+    confirm(&fx, json!({ "password": PASSWORD }))
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, WRONG_PASSWORD_MESSAGE);
+    assert_eq!(stored_owner(&fx).await?.password_hash, Some(other));
+
+    let under_before = hash_password(PASSWORD, &salt, &before)?;
+    owner_hashed(&fx, &under_before, Some(&salt))?;
+    confirm(&fx, json!({ "password": PASSWORD }))
+        .await?
+        .assert_ok();
+    let rehashed = stored_owner(&fx).await?;
+    assert!(hashed_again(&rehashed, &secret, Some(&salt))?);
+
+    confirm(&fx, json!({ "password": PASSWORD }))
+        .await?
+        .assert_ok();
+    let again = stored_owner(&fx).await?;
+    assert_eq!(
+        (again.password_hash, again.password_salt),
+        (rehashed.password_hash, rehashed.password_salt)
+    );
+
+    let over = world()?;
+    owner_hashed(&over, &under_before, Some(&salt))?;
+    confirm(&over, json!({ "password": PASSWORD }))
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, WRONG_PASSWORD_MESSAGE);
+    assert_eq!(stored_owner(&over).await?.password_hash, Some(under_before));
+    Ok(())
+}
+
+/// A password whose hash an older scheme wrote - salted or bare SHA-256 -
+/// confirms and is hashed again as today's are, with a new salt. One that
+/// could not be stored hashed again still confirms, its hash left as it was:
+/// a right password is not refused for a write that failed, as Node's is not.
+#[tokio::test]
+async fn an_older_hash_is_hashed_again_and_a_failed_write_refuses_nothing() -> TestResult {
+    let fx = world()?;
+    let secret = fx.state.config.encryption_secret.clone();
+    let salt = generate_password_salt();
+    let salted = legacy_hash_v2(PASSWORD, &secret, &salt);
+    let bare = legacy_hash_bare(PASSWORD, &secret);
+    for (hash, salt) in [(&salted, Some(salt.as_str())), (&bare, None)] {
+        owner_hashed(&fx, hash, salt)?;
+        confirm(&fx, json!({ "password": PASSWORD }))
+            .await?
+            .assert_ok();
+        assert!(hashed_again(&stored_owner(&fx).await?, &secret, salt)?);
+    }
+
+    fx.store.fail_password_rehash();
+    owner_hashed(&fx, &bare, None)?;
+    confirm(&fx, json!({ "password": PASSWORD }))
+        .await?
+        .assert_ok();
+    let kept = stored_owner(&fx).await?;
+    assert_eq!((kept.password_hash, kept.password_salt), (Some(bare), None));
     Ok(())
 }
 
