@@ -17,7 +17,10 @@ use chrono::{DateTime, Duration, Utc};
 use ou_auth::account_links::hash_link_token;
 use ou_auth::crypto_tokens::PasswordHash;
 use ou_auth::pg_store::PgIdentityStore;
-use ou_auth::router::{EmailVerificationTokenRecord, IdentityStore, SessionRenewal, UserRecord};
+use ou_auth::router::{
+    EmailVerificationTokenRecord, IdentityStore, PrivateResourceConfig, PrivateResourceKind,
+    PrivateUserRecord, SessionRenewal, UserRecord,
+};
 use ou_auth::{AuthConfig, HttpProtocol};
 use ou_db_pg::{AccessChange, AccessChangeAnnouncer};
 use parking_lot::Mutex;
@@ -535,5 +538,115 @@ async fn a_password_is_stored_again_as_node_stores_it() -> TestResult {
         )
         .await?;
     assert_eq!(password_row(&pool).await?, stored_again);
+    Ok(())
+}
+
+/// What a private user's row holds of their password: its hash, its salt,
+/// and the row's `version` and `updatedAt`.
+type PrivatePasswordRow = (Option<String>, Option<String>, i32, DateTime<Utc>);
+
+async fn private_password_row(
+    pool: &PgPool,
+    table: &str,
+    id: Uuid,
+) -> Result<PrivatePasswordRow, Box<dyn std::error::Error>> {
+    let sql = format!(
+        r#"SELECT "password", "passwordSalt", "version", "updatedAt" FROM "{table}"
+           WHERE "_id" = $1"#
+    );
+    let row = sqlx::query(&sql).bind(id).fetch_one(pool).await?;
+    Ok((
+        row.try_get("password")?,
+        row.try_get("passwordSalt")?,
+        row.try_get("version")?,
+        row.try_get("updatedAt")?,
+    ))
+}
+
+/// A private user's password is stored again as Node's
+/// `verifyHashedColumnValue` stores the password of a status page's, a
+/// dashboard's or a form's private user (each `hashSaltColumn:
+/// "passwordSalt"`): the same statement, on its own table, which keeps no
+/// `isPasswordGenerated`.
+#[tokio::test]
+async fn a_private_users_password_is_stored_again_as_node_stores_it() -> TestResult {
+    let Some((_database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let store = store(&pool);
+    let written_at = DateTime::parse_from_rfc3339("2026-01-02T03:04:05.678Z")?.with_timezone(&Utc);
+    let tables = [
+        (PrivateResourceKind::StatusPage, "StatusPagePrivateUser"),
+        (PrivateResourceKind::Dashboard, "DashboardPrivateUser"),
+        (PrivateResourceKind::Form, "FormPrivateUser"),
+    ];
+    for (kind, table) in tables {
+        let resource = Uuid::new_v4().to_string();
+        store
+            .seed_private_resource(&PrivateResourceConfig {
+                kind,
+                resource_id: resource.clone(),
+                project_id: resource.clone(),
+                require_sign_in: true,
+                allow_password_sign_in: true,
+                public_url: String::new(),
+                name: "Private Page".to_string(),
+                allow_magic_link_sign_in: false,
+            })
+            .await?;
+        let visitor = Uuid::new_v4();
+        store
+            .upsert_private_user(PrivateUserRecord {
+                id: visitor.to_string(),
+                kind,
+                resource_id: resource.clone(),
+                project_id: resource,
+                email: "ada@example.com".to_string(),
+                password_hash: NODE_BARE_HASH.to_string(),
+                password_salt: None,
+                reset_password_token: None,
+                reset_password_expires_at: None,
+                magic_link_token: None,
+                magic_link_expires_at: None,
+            })
+            .await?;
+        let sql =
+            format!(r#"UPDATE "{table}" SET "version" = 3, "updatedAt" = $2 WHERE "_id" = $1"#);
+        sqlx::query(&sql)
+            .bind(visitor)
+            .bind(written_at)
+            .execute(&pool)
+            .await?;
+        let id = visitor.to_string();
+        let as_node_left_it = (Some(NODE_BARE_HASH.to_string()), None, 3, written_at);
+
+        store
+            .upgrade_private_user_password_hash(kind, &id, NODE_PASSWORD_HASH, None, "x", SALT)
+            .await?;
+        assert_eq!(
+            private_password_row(&pool, table, visitor).await?,
+            as_node_left_it
+        );
+        store
+            .upgrade_private_user_password_hash(
+                kind,
+                &id,
+                NODE_BARE_HASH,
+                None,
+                NODE_PASSWORD_HASH,
+                SALT,
+            )
+            .await?;
+        let stored_again = (
+            Some(NODE_PASSWORD_HASH.to_string()),
+            Some(SALT.to_string()),
+            3,
+            written_at,
+        );
+        assert_eq!(
+            private_password_row(&pool, table, visitor).await?,
+            stored_again
+        );
+    }
     Ok(())
 }

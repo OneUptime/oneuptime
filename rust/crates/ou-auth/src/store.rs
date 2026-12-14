@@ -882,6 +882,17 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
         &self,
         user: PrivateUserRecord,
     ) -> Result<PrivateUserRecord, AuthError>;
+    /// [`IdentityStore::upgrade_password_hash`] for the private user
+    /// `user_id` of `kind`, whose table keeps no `isPasswordGenerated`.
+    async fn upgrade_private_user_password_hash(
+        &self,
+        kind: PrivateResourceKind,
+        user_id: &str,
+        stored_hash: &str,
+        stored_salt: Option<&str>,
+        hash: &str,
+        salt: &str,
+    ) -> Result<(), AuthError>;
     async fn create_private_session(
         &self,
         kind: PrivateResourceKind,
@@ -2027,6 +2038,32 @@ impl IdentityStore for InMemoryIdentityStore {
             .private_users
             .insert(user.id.clone(), user.clone());
         Ok(user)
+    }
+
+    async fn upgrade_private_user_password_hash(
+        &self,
+        kind: PrivateResourceKind,
+        user_id: &str,
+        stored_hash: &str,
+        stored_salt: Option<&str>,
+        hash: &str,
+        salt: &str,
+    ) -> Result<(), AuthError> {
+        let mut inner = self.inner.write();
+        if inner.is_account_store_down {
+            let refusal = "The password could not be stored again.".to_string();
+            return Err(AuthError::ServiceUnavailable(refusal));
+        }
+        let user = inner.private_users.get_mut(user_id).filter(|user| {
+            user.kind == kind
+                && user.password_hash == stored_hash
+                && user.password_salt.as_deref() == stored_salt
+        });
+        if let Some(user) = user {
+            user.password_hash = hash.to_string();
+            user.password_salt = Some(salt.to_string());
+        }
+        Ok(())
     }
 
     async fn create_private_session(

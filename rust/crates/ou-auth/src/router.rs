@@ -1073,7 +1073,16 @@ async fn verify_password_credentials(
         ));
     }
     if outcome.needs_upgrade {
-        upgrade_password_hash(state, &user, password).await;
+        let user_id = user.id.as_str();
+        let stored_hash = user.password_hash.as_str();
+        let stored_salt = user.password_salt.as_deref();
+        store_password_again(state, password, |hash, salt| async move {
+            let store = state.store.as_ref();
+            store
+                .upgrade_password_hash(user_id, stored_hash, stored_salt, &hash, &salt)
+                .await
+        })
+        .await;
     }
 
     // `ExceptionMessages.UserBlocked`, then `SsoRequiredSignIn`: each a
@@ -1097,19 +1106,20 @@ async fn verify_password_credentials(
     Ok(user)
 }
 
-/// Stores `user`'s password, which `password` proved under a hash older than
-/// today's, again under today's (Node's `verifyHashedColumnValue`): over only
-/// the hash and salt it proved. A write that fails is logged, not refused, as
-/// Node logs it, and the sign-in goes on with the hash and salt it read.
-async fn upgrade_password_hash(state: &IdentityAppState, user: &UserRecord, password: &str) {
+/// Stores a password a sign-in proved under a hash older than today's again,
+/// hashed under today's, as Node's `verifyHashedColumnValue` does: `write`
+/// stores the new hash and salt over only the hash and salt the sign-in
+/// proved. A write that fails is logged, not refused, as Node logs it, and the
+/// sign-in goes on with the hash and salt it read.
+async fn store_password_again<W, F>(state: &IdentityAppState, password: &str, write: W)
+where
+    W: FnOnce(String, String) -> F,
+    F: std::future::Future<Output = Result<(), AuthError>>,
+{
     let salt = PasswordHash::generate_salt();
-    let written = async {
+    let written = async move {
         let hash = PasswordHash::hash(password, &salt, &state.config.encryption_secret)?;
-        let stored_salt = user.password_salt.as_deref();
-        let store = state.store.as_ref();
-        store
-            .upgrade_password_hash(&user.id, &user.password_hash, stored_salt, &hash, &salt)
-            .await
+        write(hash, salt).await
     };
     if let Err(error) = written.await {
         tracing::error!(%error, "A password could not be stored again under today's hash.");
@@ -6209,18 +6219,36 @@ async fn private_login_common(
             "That email and password do not match.".to_string(),
         ));
     };
-    let ok = PasswordHash::verify_with_rotation(
+    let outcome = PasswordHash::verify_with_rotation(
         password,
         &user.password_hash,
         user.password_salt.as_deref(),
         &state.config.encryption_secret,
         state.config.previous_encryption_secret.as_deref(),
-    )?
-    .matched;
-    if !ok {
+    )?;
+    if !outcome.matched {
         return Err(AuthError::BadData(
             "That email and password do not match.".to_string(),
         ));
+    }
+    if outcome.needs_upgrade {
+        let user_id = user.id.as_str();
+        let stored_hash = user.password_hash.as_str();
+        let stored_salt = user.password_salt.as_deref();
+        store_password_again(state, password, |hash, salt| async move {
+            let store = state.store.as_ref();
+            store
+                .upgrade_private_user_password_hash(
+                    kind,
+                    user_id,
+                    stored_hash,
+                    stored_salt,
+                    &hash,
+                    &salt,
+                )
+                .await
+        })
+        .await;
     }
     issue_private_session_response(state, kind, resource_id, &user, true).await
 }

@@ -2321,6 +2321,34 @@ impl IdentityStore for PgIdentityStore {
         })
     }
 
+    async fn upgrade_private_user_password_hash(
+        &self,
+        kind: PrivateResourceKind,
+        user_id: &str,
+        stored_hash: &str,
+        stored_salt: Option<&str>,
+        hash: &str,
+        salt: &str,
+    ) -> Result<(), AuthError> {
+        // The statement `updateColumnsByIdWithoutHooks` builds for it.
+        let sql = format!(
+            r#"UPDATE "{users}" SET "password" = $1, "passwordSalt" = $2
+               WHERE "_id" = $3::uuid AND "password" IS NOT DISTINCT FROM $4
+               AND "passwordSalt" IS NOT DISTINCT FROM $5"#,
+            users = private_tables(kind).users,
+        );
+        sqlx::query(&sql)
+            .bind(hash)
+            .bind(salt)
+            .bind(user_id)
+            .bind(stored_hash)
+            .bind(stored_salt)
+            .execute(&self.pool)
+            .await
+            .map_err(failed)?;
+        Ok(())
+    }
+
     async fn create_private_session(
         &self,
         kind: PrivateResourceKind,
