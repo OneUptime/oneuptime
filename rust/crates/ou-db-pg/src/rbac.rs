@@ -7,6 +7,7 @@ use crate::metadata::{
     is_server_owned_on_update, join_table_columns, operational_wildcard_for, parent_access_rule,
     target_table_of, BillingPlanGateRegistry, OwnerTableRegistry,
 };
+use crate::owned_scope::{narrows_records, owned_records_condition};
 use crate::props::{
     DatabaseRequestType, DbError, InteractionProps, PlanType, UserPermission,
     UserTenantAccessPermission, UserType,
@@ -757,6 +758,19 @@ impl RbacEngine {
         // Record Scope: Labelled Blocks + (Label Grants OR Owned Grants) + @CanAccessIfCanReadOn parent scope
         let record_preds = self.build_record_scope_predicates(table, props, op, &held)?;
         scope_predicates.extend(record_preds);
+        // A write needs a read (Node's `ReadPermission.getNarrowingOperations`): an update's or a
+        // delete's records are narrowed by the read's grants and blocks as well as by its own.
+        if matches!(
+            op,
+            DatabaseRequestType::Update | DatabaseRequestType::Delete
+        ) {
+            let read = DatabaseRequestType::Read;
+            for pred in self.build_record_scope_predicates(table, props, read, &held)? {
+                if !scope_predicates.contains(&pred) {
+                    scope_predicates.push(pred);
+                }
+            }
+        }
 
         // SelectPermission & per-record column withholding
         let withholding = if let Some(sel) = raw_select {
@@ -903,7 +917,11 @@ impl RbacEngine {
 
     /// Builds RBAC record-level `ScopePredicate`s:
     /// - Labelled Blocks (always ANDed)
-    /// - Label Grants OR Owned Grants (strictly using grant-row `team_id`s!)
+    /// - Label Grants OR Owned Grants (strictly using grant-row `team_id`s!): an Owned grant
+    ///   reaches the records the caller or the grant rows' teams own, of the kind itself or of the
+    ///   parent a model takes its owners from, where the Owned scope narrows the operation on the
+    ///   model's records (Node's `OwnedScopePermission.narrowsRecords`), and every record where it
+    ///   does not
     /// - `@CanAccessIfCanReadOn` parent inheritance
     pub fn build_record_scope_predicates(
         &self,
@@ -945,8 +963,13 @@ impl RbacEngine {
         let has_global_allow = accepted.iter().any(|&p| {
             matches!(p, "Public" | "CurrentUser") && held.allowed_project_wide.contains(p)
         });
-        let has_project_wide =
-            has_global_allow || matching_rows.iter().any(|r| r.is_project_wide());
+        // A grant scoped to Owned reaches every record of an operation the scope narrows nothing
+        // of: a model without owners, or a read of one other records are set up with.
+        let owned_reaches_everything =
+            !narrows_records(table, op) && matching_rows.iter().any(|r| r.is_owned_scoped());
+        let has_project_wide = has_global_allow
+            || owned_reaches_everything
+            || matching_rows.iter().any(|r| r.is_project_wide());
 
         if !has_project_wide && !matching_rows.is_empty() {
             let mut positive_branches = Vec::new();
@@ -979,39 +1002,30 @@ impl RbacEngine {
                 .filter(|r| r.is_owned_scoped())
                 .collect();
             if !owned_rows.is_empty() {
-                if let Some(owner_entry) = OwnerTableRegistry::get(table.table_name) {
-                    if owner_entry.owned_scope_leaves_reads && op == DatabaseRequestType::Read {
-                        // Reads left open for picker/schedule/probe/team tables; only writes narrow!
-                        positive_branches.clear();
-                        // Treat as project-wide for Read (labelled blocks already pushed above).
-                        return Ok(predicates);
-                    }
-                    let user_uuid = props
-                        .user_id
-                        .as_deref()
-                        .and_then(|s| Uuid::parse_str(s.trim()).ok());
-                    let mut grant_team_ids = BTreeSet::new();
-                    for row in owned_rows {
-                        if let Some(tid) = row.team_id.as_deref() {
-                            if let Ok(uuid) = Uuid::parse_str(tid.trim()) {
-                                grant_team_ids.insert(uuid);
-                            }
+                let user_uuid = props
+                    .user_id
+                    .as_deref()
+                    .and_then(|s| Uuid::parse_str(s.trim()).ok());
+                let mut grant_team_ids = BTreeSet::new();
+                for row in owned_rows {
+                    if let Some(tid) = row.team_id.as_deref() {
+                        if let Ok(uuid) = Uuid::parse_str(tid.trim()) {
+                            grant_team_ids.insert(uuid);
                         }
                     }
-                    positive_branches.push(ScopePredicate::OwnedByGrant {
-                        owner_user_table: owner_entry.owner_user_table.to_string(),
-                        owner_team_table: owner_entry.owner_team_table.to_string(),
-                        fk_column: owner_entry.fk_column.to_string(),
-                        user_id: user_uuid,
-                        grant_team_ids: grant_team_ids.into_iter().collect(),
-                    });
                 }
+                positive_branches.push(owned_records_condition(
+                    table,
+                    props,
+                    user_uuid,
+                    grant_team_ids.into_iter().collect(),
+                ));
             }
 
             match positive_branches.len() {
                 0 => {
-                    // Caller had only scoped rows (e.g. labels/owned) on a table that doesn't support them
-                    // unless parent inheritance applies below; check parent first!
+                    // Caller had only grants limited to labels on a table without labels, unless
+                    // parent inheritance applies below; check parent first!
                     // This differs from Node, which also narrows a label-less model's grants
                     // limited to labels through the labels of the records its rows name
                     // (AccessControlPermission.addGrantToQuery). That narrowing is not ported:
@@ -1790,7 +1804,7 @@ mod tests {
     use crate::props::{
         PermissionScope, PlanType, UserGlobalAccessPermission, UserTenantAccessPermission,
     };
-    use crate::query::ParamBinder;
+    use crate::query::{OwnerTables, ParamBinder};
     use serde_json::json;
 
     const P1: &str = "11111111-1111-4111-8111-111111111111";
@@ -2180,7 +2194,8 @@ mod tests {
 
     /// Grants narrower than the project: labels that are no ids reach nothing, Owned rows
     /// reach what the caller and the rows' own teams own (a team that is no id reaches nothing),
-    /// and a table with no owner tables gives an Owned row nothing to reach.
+    /// and on a model the Owned scope has nothing of (no owners, Node's `narrowsRecords`) an
+    /// Owned row reaches every record, as a row over the whole project does.
     #[test]
     fn narrow_grants_reach_only_what_they_name() -> Result<(), Box<dyn std::error::Error>> {
         let rbac = RbacEngine::new();
@@ -2213,7 +2228,106 @@ mod tests {
         assert_eq!(scope(incident, &rows)?, vec![expected]);
         let owned_cloud =
             UserPermission::allow("ReadCloudResource").with_scope(PermissionScope::Owned);
-        assert_eq!(scope(cloud, &[owned_cloud])?, vec![ScopePredicate::False]);
+        assert_eq!(scope(cloud, &[owned_cloud])?, Vec::new());
+        Ok(())
+    }
+
+    /// A write needs a read (Node's `ReadPermission.getNarrowingOperations`): an update's and a
+    /// delete's records are the ones the write's grants and the read's both reach, a condition
+    /// the two share asked once. An Owned grant on a model that takes its owners from another
+    /// reaches the rows naming the records the caller or the grant's teams own - an owner table
+    /// on a change or a delete, its reads being left to its resource's.
+    #[test]
+    fn a_write_reaches_only_the_records_its_read_reaches_too(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let rbac = RbacEngine::new();
+        let incident = find_table("Incident").ok_or("Incident")?;
+        let owners = find_table("IncidentOwnerTeam").ok_or("IncidentOwnerTeam")?;
+        let (read, update, delete) = (
+            DatabaseRequestType::Read,
+            DatabaseRequestType::Update,
+            DatabaseRequestType::Delete,
+        );
+        let scope = |table, op, rows: Vec<UserPermission>| -> Result<_, DbError> {
+            let props = user_with_perms(P1, rows);
+            let checked =
+                rbac.check_query_permissions(table, &Map::new(), None, None, &props, op, None)?;
+            Ok(checked
+                .branches
+                .into_iter()
+                .flat_map(|branch| branch.scope_predicates)
+                .collect::<Vec<_>>())
+        };
+        let owned = |permission: &str, team: &str| {
+            UserPermission::allow(permission)
+                .with_scope(PermissionScope::Owned)
+                .with_team(team, None::<String>)
+        };
+        let owned_by = |team: &str| -> Result<ScopePredicate, uuid::Error> {
+            Ok(ScopePredicate::OwnedByGrant {
+                owner_user_table: "IncidentOwnerUser".to_string(),
+                owner_team_table: "IncidentOwnerTeam".to_string(),
+                fk_column: "incidentId".to_string(),
+                user_id: Some(uuid(U1)?),
+                grant_team_ids: vec![uuid(team)?],
+            })
+        };
+
+        // A change any incident may have, by a caller who reads only those with a label.
+        let labelled_read = UserPermission::allow("ReadProjectIncident").with_labels([L1]);
+        let rows = vec![UserPermission::allow("EditProjectIncident"), labelled_read];
+        let expected = ScopePredicate::HasAnyLabel {
+            join_table: "IncidentLabel".to_string(),
+            source_fk: "incidentId".to_string(),
+            target_fk: "labelId".to_string(),
+            label_ids: vec![uuid(L1)?],
+        };
+        assert_eq!(scope(incident, update, rows)?, vec![expected]);
+
+        // A delete of any, by a caller who reads only what a team of theirs owns.
+        let rows = vec![
+            UserPermission::allow("DeleteProjectIncident"),
+            owned("ReadProjectIncident", T1),
+        ];
+        assert_eq!(scope(incident, delete, rows)?, vec![owned_by(T1)?]);
+
+        // Both limited to what one team owns: asked once. To what two teams own: each asked.
+        let one_team = vec![
+            owned("EditProjectIncident", T1),
+            owned("ReadProjectIncident", T1),
+        ];
+        assert_eq!(scope(incident, update, one_team)?, vec![owned_by(T1)?]);
+        let two_teams = vec![
+            owned("EditProjectIncident", T1),
+            owned("ReadProjectIncident", T2),
+        ];
+        let expected = vec![owned_by(T1)?, owned_by(T2)?];
+        assert_eq!(scope(incident, update, two_teams)?, expected);
+
+        // An owner row is changed only on the incidents the caller or the team owns; owner rows
+        // are read through the incident, whose read here is the project's.
+        let rows = || {
+            vec![
+                owned("EditIncidentOwnerTeam", T1),
+                owned("ReadIncidentOwnerTeam", T1),
+                UserPermission::allow("ReadProjectIncident"),
+            ]
+        };
+        let expected = ScopePredicate::InOwnedRecords {
+            column: "incidentId".to_string(),
+            kinds: vec![OwnerTables {
+                user_table: "IncidentOwnerUser".to_string(),
+                team_table: "IncidentOwnerTeam".to_string(),
+                fk_column: "incidentId".to_string(),
+            }],
+            user_id: Some(uuid(U1)?),
+            grant_team_ids: vec![uuid(T1)?],
+            project_id: Some(uuid(P1)?),
+            also_ids: Vec::new(),
+            or_null: false,
+        };
+        assert!(scope(owners, update, rows())?.contains(&expected));
+        assert!(!scope(owners, read, rows())?.contains(&expected));
         Ok(())
     }
 

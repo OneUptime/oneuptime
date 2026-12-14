@@ -624,6 +624,27 @@ pub enum ScopePredicate {
         /// Strictly the team UUIDs from the granting `Owned` permission rows.
         grant_team_ids: Vec<Uuid>,
     },
+    /// The rows naming a record the caller or one of the grant's teams owns, by the key a model
+    /// that takes its owners from another names it by (Node's `QueryHelper.inOwnedRecords` on
+    /// that key: `@OwnedThrough`, or an owner table's resource): a record of one of `kinds`
+    /// owned by `user_id` or one of `grant_team_ids`, by owner rows of `project_id` alone when
+    /// it is given; or one of `also_ids`; or, with `or_null`, no record at all.
+    InOwnedRecords {
+        /// The narrowed row's column naming the record (`"monitorId"`).
+        column: String,
+        /// The owner tables of each kind the column may name a record of.
+        kinds: Vec<OwnerTables>,
+        /// Caller's user UUID, if any.
+        user_id: Option<Uuid>,
+        /// Strictly the team UUIDs from the granting `Owned` permission rows.
+        grant_team_ids: Vec<Uuid>,
+        /// The request's project, the only one whose owner rows count.
+        project_id: Option<Uuid>,
+        /// Records the column may name besides those owned (the project itself).
+        also_ids: Vec<Uuid>,
+        /// Whether a row naming no record is reached.
+        or_null: bool,
+    },
     /// `@CanAccessIfCanReadOn` parent inheritance subquery.
     ParentReadable {
         /// FK column on child table.
@@ -637,6 +658,18 @@ pub enum ScopePredicate {
     Or(Vec<ScopePredicate>),
     /// Logical AND of predicates.
     And(Vec<ScopePredicate>),
+}
+
+/// The owner tables of a kind with owners of its own (`OwnerTableRegistry`), as a condition reads
+/// who owns its records.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnerTables {
+    /// The table of its owners who are people (`"MonitorOwnerUser"`).
+    pub user_table: String,
+    /// The table of its owners that are teams (`"MonitorOwnerTeam"`).
+    pub team_table: String,
+    /// The column of both naming the record they own (`"monitorId"`).
+    pub fk_column: String,
 }
 
 impl ScopePredicate {
@@ -704,6 +737,60 @@ impl ScopePredicate {
                     branches.push(format!(
                         "EXISTS (SELECT 1 FROM {tt} {sub} WHERE {sub}.{fk} = {alias}.\"_id\" AND {sub}.\"deletedAt\" IS NULL AND {sub}.\"teamId\" = ANY({p}::uuid[]))"
                     ));
+                }
+                if branches.is_empty() {
+                    Ok("FALSE".to_string())
+                } else {
+                    Ok(format!("({})", branches.join(" OR ")))
+                }
+            }
+            Self::InOwnedRecords {
+                column,
+                kinds,
+                user_id,
+                grant_team_ids,
+                project_id,
+                also_ids,
+                or_null,
+            } => {
+                let named = format!("{alias}.{}", quote_ident(column)?);
+                let mut branches = Vec::new();
+                for kind in kinds {
+                    let fk = quote_ident(&kind.fk_column)?;
+                    // Each owner table's rows naming the row's record, as Node's
+                    // getOwnedRecordIdsSelect reads them: of the caller, or of one of the teams.
+                    let mut owned = Vec::new();
+                    if let Some(uid) = user_id {
+                        let sub = binder.next_alias("io");
+                        let p = binder.push(SqlParam::Uuid(*uid));
+                        let owned_by = format!("{sub}.\"userId\" = {p}");
+                        owned.push((quote_ident(&kind.user_table)?, sub, owned_by));
+                    }
+                    if !grant_team_ids.is_empty() {
+                        let sub = binder.next_alias("io");
+                        let p = binder.push(SqlParam::UuidArray(grant_team_ids.clone()));
+                        let owned_by = format!("{sub}.\"teamId\" = ANY({p}::uuid[])");
+                        owned.push((quote_ident(&kind.team_table)?, sub, owned_by));
+                    }
+                    for (table, sub, owned_by) in owned {
+                        let in_project = match project_id {
+                            Some(pid) => {
+                                let p = binder.push(SqlParam::Uuid(*pid));
+                                format!(" AND {sub}.\"projectId\" = {p}")
+                            }
+                            None => String::new(),
+                        };
+                        branches.push(format!(
+                            "EXISTS (SELECT 1 FROM {table} {sub} WHERE {sub}.{fk} = {named} AND {sub}.\"deletedAt\" IS NULL AND {owned_by}{in_project})"
+                        ));
+                    }
+                }
+                if !also_ids.is_empty() {
+                    let p = binder.push(SqlParam::UuidArray(also_ids.clone()));
+                    branches.push(format!("{named} = ANY({p}::uuid[])"));
+                }
+                if *or_null {
+                    branches.push(format!("{named} IS NULL"));
                 }
                 if branches.is_empty() {
                     Ok("FALSE".to_string())
@@ -3901,6 +3988,102 @@ mod tests {
         assert!(update
             .sql
             .contains("\"version\" = COALESCE(\"version\", 1) + 1 WHERE"));
+        Ok(())
+    }
+
+    /// The rows of a model that takes its owners from another, as Node's `inOwnedRecords`
+    /// narrows them by the key naming the record: a record owned by the caller or by a team of
+    /// the grant, by live owner rows of the request's project alone where there is one; a
+    /// record kept for the project; or, where such rows are the project's, none. With nothing
+    /// to own a record by, no row.
+    #[test]
+    fn rows_owned_through_another_are_narrowed_by_the_key_naming_the_record() -> Result<(), DbError>
+    {
+        let (user, team, project) = (validate_uuid(U1)?, validate_uuid(U2)?, Uuid::nil());
+        let monitor = OwnerTables {
+            user_table: "MonitorOwnerUser".into(),
+            team_table: "MonitorOwnerTeam".into(),
+            fk_column: "monitorId".into(),
+        };
+        let owned = |column: &str, kinds: Vec<OwnerTables>, user_id, project_id| {
+            ScopePredicate::InOwnedRecords {
+                column: column.into(),
+                kinds,
+                user_id,
+                grant_team_ids: vec![team],
+                project_id,
+                also_ids: Vec::new(),
+                or_null: false,
+            }
+        };
+
+        let mut binder = ParamBinder::new();
+        let in_project = owned(
+            "monitorId",
+            vec![monitor.clone()],
+            Some(user),
+            Some(project),
+        );
+        assert_eq!(
+            in_project.compile("t0", &mut binder)?,
+            "(EXISTS (SELECT 1 FROM \"MonitorOwnerUser\" io1 WHERE io1.\"monitorId\" = t0.\"monitorId\" AND io1.\"deletedAt\" IS NULL AND io1.\"userId\" = $1 AND io1.\"projectId\" = $3) OR EXISTS (SELECT 1 FROM \"MonitorOwnerTeam\" io2 WHERE io2.\"monitorId\" = t0.\"monitorId\" AND io2.\"deletedAt\" IS NULL AND io2.\"teamId\" = ANY($2::uuid[]) AND io2.\"projectId\" = $4))"
+        );
+        assert_eq!(
+            binder.into_params(),
+            vec![
+                SqlParam::Uuid(user),
+                SqlParam::UuidArray(vec![team]),
+                SqlParam::Uuid(project),
+                SqlParam::Uuid(project),
+            ]
+        );
+
+        // No project: owner rows of every project. A key holding the project, or none.
+        let mut binder = ParamBinder::new();
+        let anywhere = owned("monitorId", vec![monitor.clone()], None, None);
+        assert_eq!(
+            anywhere.compile("t0", &mut binder)?,
+            "(EXISTS (SELECT 1 FROM \"MonitorOwnerTeam\" io1 WHERE io1.\"monitorId\" = t0.\"monitorId\" AND io1.\"deletedAt\" IS NULL AND io1.\"teamId\" = ANY($1::uuid[])))"
+        );
+        // A grant of no team: the records the caller owns, alone.
+        let mut binder = ParamBinder::new();
+        let alone = ScopePredicate::InOwnedRecords {
+            column: "monitorId".into(),
+            kinds: vec![monitor.clone()],
+            user_id: Some(user),
+            grant_team_ids: Vec::new(),
+            project_id: None,
+            also_ids: Vec::new(),
+            or_null: false,
+        };
+        assert_eq!(
+            alone.compile("t0", &mut binder)?,
+            "(EXISTS (SELECT 1 FROM \"MonitorOwnerUser\" io1 WHERE io1.\"monitorId\" = t0.\"monitorId\" AND io1.\"deletedAt\" IS NULL AND io1.\"userId\" = $1))"
+        );
+        let kept = ScopePredicate::InOwnedRecords {
+            column: "telemetryServiceId".into(),
+            kinds: Vec::new(),
+            user_id: Some(user),
+            grant_team_ids: vec![team],
+            project_id: Some(project),
+            also_ids: vec![project],
+            or_null: true,
+        };
+        let mut binder = ParamBinder::new();
+        assert_eq!(
+            kept.compile("t0", &mut binder)?,
+            "(t0.\"telemetryServiceId\" = ANY($1::uuid[]) OR t0.\"telemetryServiceId\" IS NULL)"
+        );
+
+        // Nothing to own a record by: no row. A column that is no identifier: refused.
+        let mut binder = ParamBinder::new();
+        let unowned = owned("securityCaseId", Vec::new(), Some(user), Some(project));
+        assert_eq!(unowned.compile("t0", &mut binder)?, "FALSE");
+        let bad = owned("monitor id", vec![monitor], Some(user), None);
+        assert!(matches!(
+            bad.compile("t0", &mut binder),
+            Err(DbError::BadData(_))
+        ));
         Ok(())
     }
 }

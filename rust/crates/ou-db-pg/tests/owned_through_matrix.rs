@@ -1,0 +1,426 @@
+//! Every model that takes its owners from another (`OWNED_THROUGH`: the models declared
+//! `@OwnedThrough`, and the owner tables of every kind with owners): a caller whose grants on it
+//! are all scoped to Owned reads, changes and deletes its rows only under a parent they or the
+//! grants' team own, creates one only under such a parent, and moves one only to such a parent,
+//! as Node's `OwnedScopePermission` and `CreateScopePermission` hold them - never a row under a
+//! parent nobody of theirs owns, whatever else they may read. Each operation is asked where
+//! Node's `narrowsRecords` says the scope narrows it and a grant the scope applies to lets it
+//! through; a create every caller may make (`Public`) is granted over the whole project, as Node
+//! reads every caller's global permissions, and so is let through under any parent. Run on the
+//! in-memory executor, which weighs the conditions the SQL does.
+
+use ou_db_pg::{
+    find_table, narrows_records, parent_access_rule, DatabaseRequestType, DbError, DeleteBy,
+    InMemoryPgExecutor, InteractionProps, OwnedThrough, OwnerTableRegistry, PermissionScope, PgRow,
+    PgService, PgServiceConfig, PlanType, RbacEngine, UpdateBy, UserPermission,
+    UserTenantAccessPermission, OPERATIONAL_RESOURCE_WILDCARDS, OWNED_THROUGH,
+    SCOPE_EXEMPT_PERMISSIONS,
+};
+use ou_schema_ir::PgTableDescriptor;
+use serde_json::{json, Map, Value};
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use uuid::Uuid;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+const PROJECT: &str = "b2000000-0000-4000-8000-000000000001";
+const CALLER: &str = "a2000000-0000-4000-8000-000000000001";
+const TEAM: &str = "d2000000-0000-4000-8000-000000000001";
+const OWNED_PARENT: &str = "c2000000-0000-4000-8000-000000000001";
+const OTHER_PARENT: &str = "c2000000-0000-4000-8000-000000000002";
+const OWNER_ROW: &str = "c2000000-0000-4000-8000-000000000003";
+const UNDER_OWNED: &str = "e2000000-0000-4000-8000-000000000001";
+const UNDER_OTHER: &str = "e2000000-0000-4000-8000-000000000002";
+const UNDER_PROJECT: &str = "e2000000-0000-4000-8000-000000000003";
+const UNDER_NONE: &str = "e2000000-0000-4000-8000-000000000004";
+
+/// Permissions no scope applies to: every caller's, or a key's.
+const NOT_SCOPED: &[&str] = &[
+    "CurrentUser",
+    "Public",
+    "UnAuthorizedSsoUser",
+    "ProjectApiKey",
+];
+
+/// The models no permission a scope applies to grants anything on: the server's alone, or each
+/// person's own (`CurrentUser`), so no grant of a project's can be scoped to Owned on them.
+const GRANTED_TO_NO_ROLE: &[&str] = &[
+    "FormSubmissionFollower",
+    "FormSubmissionMessage",
+    "FormPrivateUserSession",
+    "StatusPagePrivateUserSession",
+    "UserOnCallLog",
+    "UserOnCallLogTimeline",
+    "DashboardPrivateUserSession",
+];
+
+const OPERATIONS: [DatabaseRequestType; 3] = [
+    DatabaseRequestType::Read,
+    DatabaseRequestType::Update,
+    DatabaseRequestType::Delete,
+];
+
+fn is_scoped(permission: &str) -> bool {
+    !SCOPE_EXEMPT_PERMISSIONS.contains(&permission)
+        && !NOT_SCOPED.contains(&permission)
+        && !OPERATIONAL_RESOURCE_WILDCARDS
+            .iter()
+            .any(|&(wildcard, _)| wildcard == permission)
+}
+
+/// A permission granting `op` on `table` that a scope applies to, and that `fits` takes.
+fn scoped_permission(
+    table: &PgTableDescriptor,
+    op: DatabaseRequestType,
+    fits: impl Fn(&str) -> bool,
+) -> Option<&'static str> {
+    RbacEngine::table_permissions(table, op)
+        .iter()
+        .copied()
+        .find(|&permission| is_scoped(permission) && fits(permission))
+}
+
+/// Why `op` on `table` is not asked, if it isn't: Node's scope leaves it alone (an Owned grant
+/// reaches every row, as in Node), every caller may (`CurrentUser`, `Public`), or no grant a
+/// scope applies to lets it through.
+fn not_asked(table: &PgTableDescriptor, op: DatabaseRequestType) -> Option<&'static str> {
+    let permissions = RbacEngine::table_permissions(table, op);
+    if !narrows_records(table, op) {
+        Some("left alone by the scope")
+    } else if permissions.iter().any(|p| NOT_SCOPED.contains(p)) {
+        Some("open to every caller")
+    } else if scoped_permission(table, op, |_| true).is_none() {
+        Some("granted by no scoped permission")
+    } else {
+        None
+    }
+}
+
+fn owned(permission: &str) -> UserPermission {
+    UserPermission::allow(permission)
+        .with_scope(PermissionScope::Owned)
+        .with_team(TEAM, Some("Owners"))
+}
+
+fn caller(rows: Vec<UserPermission>) -> InteractionProps {
+    let mut props = InteractionProps::for_user(CALLER, Some(PROJECT));
+    props.current_plan = Some(PlanType::Enterprise);
+    props.is_enterprise_edition = true;
+    props.user_team_ids = vec![TEAM.to_string()];
+    props.user_tenant_access_permission.insert(
+        PROJECT.to_string(),
+        UserTenantAccessPermission {
+            permissions: rows,
+            is_sso_sign_in_awaited: false,
+        },
+    );
+    props
+}
+
+fn record(id: &str, column: &str, value: Value) -> PgRow {
+    let mut row = Map::new();
+    row.insert("_id".to_string(), json!(id));
+    row.insert("projectId".to_string(), json!(PROJECT));
+    row.insert(column.to_string(), value);
+    row
+}
+
+fn key_column_permissions(
+    table: &PgTableDescriptor,
+    key: &str,
+) -> (&'static [&'static str], &'static [&'static str]) {
+    table
+        .columns()
+        .iter()
+        .find(|column| column.name == key)
+        .map_or((&[], &[]), |column| {
+            (column.create_permissions(), column.update_permissions())
+        })
+}
+
+/// One model, set up: its rows under an owned parent, another parent, the project and none; and
+/// the caller, holding every grant on it scoped to Owned on their team.
+struct Case {
+    model: &'static OwnedThrough,
+    table: &'static PgTableDescriptor,
+    service: PgService,
+    props: InteractionProps,
+    /// Whether the create grant given may write the key column.
+    creates: bool,
+    /// Whether the update grant given may write the key column.
+    moves: bool,
+    /// Whether the parent kind has owner tables to own a record by.
+    is_ownable: bool,
+    /// Whether the parent it is read through is read only as owned: every permission reading
+    /// it grants on the model too.
+    parent_read_as_owned: bool,
+}
+
+impl Case {
+    fn new(model: &'static OwnedThrough) -> Result<Self, String> {
+        let table = find_table(model.table_name).ok_or(model.table_name)?;
+        let kind = model
+            .parents
+            .iter()
+            .copied()
+            .find(|parent| OwnerTableRegistry::get(parent).is_some());
+        let parent = kind.or(model.parents.first().copied()).ok_or("parent")?;
+        let exec = Arc::new(InMemoryPgExecutor::new());
+        for id in [OWNED_PARENT, OTHER_PARENT] {
+            exec.seed_row(parent, record(id, "_id", json!(id)));
+        }
+        if let Some(entry) = kind.and_then(OwnerTableRegistry::get) {
+            let mut owner = record(OWNER_ROW, entry.fk_column, json!(OWNED_PARENT));
+            owner.insert("teamId".to_string(), json!(TEAM));
+            exec.seed_row(entry.owner_team_table, owner);
+        }
+        let key = model.key;
+        let rows = [
+            (UNDER_OWNED, json!(OWNED_PARENT)),
+            (UNDER_OTHER, json!(OTHER_PARENT)),
+            (UNDER_PROJECT, json!(PROJECT)),
+            (UNDER_NONE, Value::Null),
+        ];
+        for (id, parent_id) in rows {
+            exec.seed_row(model.table_name, record(id, key, parent_id));
+        }
+
+        let (key_creators, key_updaters) = key_column_permissions(table, key);
+        let create = scoped_permission(table, DatabaseRequestType::Create, |permission| {
+            key_creators.contains(&permission)
+        });
+        let update = scoped_permission(table, DatabaseRequestType::Update, |permission| {
+            key_updaters.contains(&permission)
+        });
+        let mut grants: Vec<UserPermission> = create.into_iter().chain(update).map(owned).collect();
+        for op in OPERATIONS {
+            grants.extend(scoped_permission(table, op, |_| true).map(owned));
+        }
+        // The parent it is read through, read across the project by a permission that grants
+        // nothing on the model: the model's own grants alone narrow its rows. Where every
+        // permission reading the parent grants on the model too, the parent is read only as
+        // owned - by the same parents, on the same key.
+        let mut parent_read_as_owned = false;
+        if let Some(rule) = parent_access_rule(table) {
+            let read_by = find_table(&rule.parent_table).ok_or("parent table")?;
+            let models_own: BTreeSet<&str> = [DatabaseRequestType::Create]
+                .into_iter()
+                .chain(OPERATIONS)
+                .flat_map(|op| RbacEngine::table_permissions(table, op).iter().copied())
+                .collect();
+            let reads_alone = |permission: &str| !models_own.contains(permission);
+            match scoped_permission(read_by, DatabaseRequestType::Read, reads_alone) {
+                Some(reader) => grants.push(UserPermission::allow(reader)),
+                None if rule.parent_table == parent && rule.parent_fk_column == key => {
+                    let reader = scoped_permission(read_by, DatabaseRequestType::Read, |_| true)
+                        .ok_or("no permission reads the parent")?;
+                    grants.push(owned(reader));
+                    parent_read_as_owned = true;
+                }
+                None => {
+                    return Err(format!(
+                        "{} is read through {}, which no permission reads alone",
+                        model.table_name, rule.parent_table
+                    ))
+                }
+            }
+        }
+        Ok(Self {
+            model,
+            table,
+            service: PgService::new(exec, PgServiceConfig::default()),
+            props: caller(grants),
+            creates: create.is_some(),
+            moves: update.is_some(),
+            is_ownable: kind.is_some(),
+            parent_read_as_owned,
+        })
+    }
+
+    /// The rows the caller's grants may reach: under the owned parent, the team's owner row of
+    /// it on an owner table, and those the model keeps for the project - naming the project
+    /// itself, or no record.
+    fn reachable(&self) -> BTreeSet<String> {
+        let mut ids = BTreeSet::new();
+        if self.is_ownable {
+            ids.insert(UNDER_OWNED.to_string());
+        }
+        let is_owner_team_table = self.model.parents.iter().any(|parent| {
+            OwnerTableRegistry::get(parent)
+                .is_some_and(|entry| entry.owner_team_table == self.model.table_name)
+        });
+        if is_owner_team_table {
+            ids.insert(OWNER_ROW.to_string());
+        }
+        if self.model.includes_project_scope {
+            ids.insert(UNDER_PROJECT.to_string());
+        }
+        if self.model.includes_unattributed {
+            ids.insert(UNDER_NONE.to_string());
+        }
+        ids
+    }
+
+    /// The rows `op` reaches: a read's, or the ones an update or a delete would write.
+    async fn reached(&self, op: DatabaseRequestType) -> Result<BTreeSet<String>, DbError> {
+        let mut select = Map::new();
+        select.insert("_id".to_string(), Value::Bool(true));
+        let (table, props) = (self.table, &self.props);
+        let rows = match op {
+            DatabaseRequestType::Update => {
+                let mut update_by = UpdateBy::new(Map::new(), Map::new(), props.clone());
+                self.service
+                    .find_rows_and_hold_update_to_them(table, &mut update_by, &select)
+                    .await?
+            }
+            DatabaseRequestType::Delete => {
+                let mut delete_by = DeleteBy::new(Map::new(), props.clone());
+                self.service
+                    .find_rows_and_hold_delete_to_them(table, &mut delete_by, &select)
+                    .await?
+            }
+            _ => {
+                let found = self.service.find_by(
+                    table,
+                    Map::new(),
+                    Some(&select),
+                    None,
+                    0,
+                    100,
+                    props,
+                    false,
+                );
+                found.await?.rows
+            }
+        };
+        Ok(rows
+            .iter()
+            .filter_map(|row| row.get("_id").and_then(Value::as_str))
+            .map(str::to_lowercase)
+            .collect())
+    }
+
+    fn naming(&self, parent: &str) -> PgRow {
+        let mut data = Map::new();
+        data.insert(self.model.key.to_string(), json!(parent));
+        data
+    }
+
+    /// A create of a row under `parent`.
+    async fn create_under(&self, parent: &str) -> Result<(), DbError> {
+        let data = self.naming(parent);
+        let created = self
+            .service
+            .create(self.table, data, &self.props, Vec::new());
+        created.await.map(|_| ())
+    }
+
+    /// A move of the row under the owned parent to `parent`.
+    async fn move_to(&self, parent: &str) -> Result<u64, Box<dyn std::error::Error>> {
+        let id = Uuid::parse_str(UNDER_OWNED)?;
+        let data = self.naming(parent);
+        let moved = self
+            .service
+            .update_one_by_id(self.table, id, data, None, &self.props);
+        Ok(moved.await?)
+    }
+}
+
+/// The message of a refusal, or what came back instead.
+fn refusal<T: std::fmt::Debug>(model: &str, result: Result<T, DbError>) -> Result<String, String> {
+    match result {
+        Err(DbError::NotAuthorized(message)) => Ok(message),
+        other => Err(format!("{model}: {other:?}")),
+    }
+}
+
+#[tokio::test]
+async fn an_owned_grant_reaches_only_the_rows_of_owned_parents_on_every_model_owned_through_another(
+) -> TestResult {
+    let mut asked_models = BTreeSet::new();
+    let mut parents_read_as_owned = Vec::new();
+    let mut moved = Vec::new();
+    let mut created_by_every_caller = Vec::new();
+    for model in OWNED_THROUGH {
+        let case = Case::new(model)?;
+        let name = model.table_name;
+        for op in OPERATIONS {
+            if not_asked(case.table, op).is_some() {
+                continue;
+            }
+            let reached = case.reached(op).await?;
+            assert_eq!(
+                reached,
+                case.reachable(),
+                "{op:?} of {name} by Owned grants"
+            );
+            assert!(!reached.contains(UNDER_OTHER), "{op:?} of {name}");
+            asked_models.insert(name);
+        }
+
+        let created_by_anyone =
+            RbacEngine::table_permissions(case.table, DatabaseRequestType::Create)
+                .iter()
+                .any(|permission| matches!(*permission, "Public" | "CurrentUser"));
+        if case.creates && narrows_records(case.table, DatabaseRequestType::Create) {
+            if created_by_anyone {
+                case.create_under(OTHER_PARENT).await?;
+                created_by_every_caller.push(name);
+            } else {
+                let message = refusal(name, case.create_under(OTHER_PARENT).await)?;
+                assert!(
+                    message.ends_with(" you or your teams own."),
+                    "{name}: {message}"
+                );
+                if case.is_ownable {
+                    case.create_under(OWNED_PARENT).await?;
+                } else {
+                    refusal(name, case.create_under(OWNED_PARENT).await)?;
+                }
+                if model.includes_project_scope {
+                    case.create_under(PROJECT).await?;
+                }
+            }
+            asked_models.insert(name);
+        }
+
+        let changes_key = not_asked(case.table, DatabaseRequestType::Update).is_none();
+        if case.moves && changes_key && case.is_ownable {
+            let message = match case.move_to(OTHER_PARENT).await {
+                Err(error) => error.to_string(),
+                Ok(count) => return Err(format!("{name}: moved {count}").into()),
+            };
+            assert!(
+                message.contains("only to keep them under the"),
+                "{name}: {message}"
+            );
+            assert_eq!(case.move_to(OWNED_PARENT).await?, 1, "{name}");
+            moved.push(name);
+        }
+        if case.parent_read_as_owned {
+            parents_read_as_owned.push(name);
+        }
+    }
+
+    // Every model is asked something but those no grant of a project's can be scoped on.
+    let never: Vec<&str> = OWNED_THROUGH
+        .iter()
+        .map(|model| model.table_name)
+        .filter(|name| !asked_models.contains(name))
+        .collect();
+    assert_eq!(never, GRANTED_TO_NO_ROLE);
+    for name in GRANTED_TO_NO_ROLE {
+        let table = find_table(name).ok_or(*name)?;
+        for op in OPERATIONS {
+            assert!(not_asked(table, op).is_some(), "{op:?} of {name}");
+        }
+    }
+    assert_eq!(
+        parents_read_as_owned,
+        ["WorkflowVersion", "TeamOwnerTeam", "TeamOwnerUser"]
+    );
+    assert!(moved.contains(&"MetricPipelineRule"), "{moved:?}");
+    assert_eq!(created_by_every_caller, ["StatusPageSubscriber"]);
+    Ok(())
+}

@@ -2005,6 +2005,45 @@ fn eval_scope_pred(state: &InMemoryState, row: &PgRow, pred: &ScopePredicate) ->
                 });
             user_owns || team_owns
         }
+        ScopePredicate::InOwnedRecords {
+            column,
+            kinds,
+            user_id,
+            grant_team_ids,
+            project_id,
+            also_ids,
+            or_null,
+        } => {
+            let Some(named) = row.get(column).filter(|v| !v.is_null()) else {
+                return *or_null;
+            };
+            let Ok(named) = extract_uuid(named) else {
+                return false;
+            };
+            let is_uuid_in = |r: &PgRow, col: &str, ids: &[Uuid]| {
+                r.get(col)
+                    .and_then(|v| extract_uuid(v).ok())
+                    .is_some_and(|id| ids.contains(&id))
+            };
+            // An owner row of `table` naming the record, of the project when there is one, whose
+            // `owner_column` is one of `owners`.
+            let owned_in = |table: &str, fk_column: &str, owner_column: &str, owners: &[Uuid]| {
+                state.tables.get(table).is_some_and(|rows| {
+                    rows.iter().any(|r| {
+                        r.get("deletedAt").is_none_or(Value::is_null)
+                            && is_uuid_in(r, fk_column, &[named])
+                            && project_id.is_none_or(|pid| is_uuid_in(r, "projectId", &[pid]))
+                            && is_uuid_in(r, owner_column, owners)
+                    })
+                })
+            };
+            let user_ids: Vec<Uuid> = user_id.iter().copied().collect();
+            also_ids.contains(&named)
+                || kinds.iter().any(|kind| {
+                    owned_in(&kind.user_table, &kind.fk_column, "userId", &user_ids)
+                        || owned_in(&kind.team_table, &kind.fk_column, "teamId", grant_team_ids)
+                })
+        }
         ScopePredicate::ParentReadable {
             child_fk_column,
             parent_table,
@@ -3030,18 +3069,6 @@ pub struct CountResult {
     pub is_capped: bool,
 }
 
-/// Ownership information for one record returned by `POST /<path>/record-ownership`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RecordOwnershipInfo {
-    /// Whether the caller (or one of their teams) owns this record.
-    pub is_owner: bool,
-    /// Owning user UUIDs.
-    pub user_ids: Vec<String>,
-    /// Owning team UUIDs.
-    pub team_ids: Vec<String>,
-}
-
 /// The related rows a read fills in, by id: a boxed future, as the read of them is itself a
 /// read that may fill in related rows of its own.
 type RelatedRows<'a> =
@@ -3283,6 +3310,14 @@ impl PgService {
             }
             None => handed_back.insert(OnCreate::new(create_by)),
         };
+        // Node's DatabaseService.checkCreateScope, on the record as it will be saved.
+        self.check_create_scope_of(
+            table,
+            &on_create.create_by.data,
+            &on_create.create_by.props,
+            None,
+        )
+        .await?;
         let data = &mut on_create.create_by.data;
 
         // Generate UUIDv7 for time-ordered tables (@TimeOrderedIds), UUIDv4 otherwise
@@ -4105,6 +4140,9 @@ impl PgService {
             &update_by.data,
             &update_by.props,
         )?;
+        // Node's CreateScopePermission.checkOwnedUpdate: the parent it names, if it names one.
+        self.check_owned_update(table, &update_by.data, &update_by.props)
+            .await?;
         let (on_update, checked) = if hooks.is_some() || checks_references {
             // Node's keepRowsCallerMayWrite: the hooks run for the rows the caller may
             // write, and for none when there are none.
@@ -4135,6 +4173,8 @@ impl PgService {
                 &update_by.data,
                 &update_by.props,
             )?;
+            self.check_owned_update(table, &update_by.data, &update_by.props)
+                .await?;
             (on_update, checked)
         } else {
             (handed_back.insert(OnUpdate::new(update_by)), checked)
@@ -4629,85 +4669,6 @@ impl PgService {
             column: spec.column.to_string(),
             changed_rows: changed,
         })
-    }
-
-    /// Resolves ownership info for `ids` (`POST /<path>/record-ownership`) after verifying read access.
-    pub async fn record_ownership(
-        &self,
-        table: &'static PgTableDescriptor,
-        ids: &[Uuid],
-        props: &InteractionProps,
-    ) -> Result<HashMap<String, RecordOwnershipInfo>, DbError> {
-        let entry = OwnerTableRegistry::get(table.table_name).ok_or_else(|| {
-            DbError::BadData(format!(
-                "{} does not have dedicated owner tables.",
-                table.singular_name
-            ))
-        })?;
-        if ids.is_empty() {
-            return Ok(HashMap::new());
-        }
-        // Only reveal ownership for records the caller can read!
-        let mut q = Map::new();
-        q.insert(
-            "_id".to_string(),
-            json!({ "_type": "Includes", "value": ids.iter().map(ToString::to_string).collect::<Vec<_>>() }),
-        );
-        let mut sel = Map::new();
-        sel.insert("_id".to_string(), Value::Bool(true));
-        let readable = self
-            .find_by(
-                table,
-                q,
-                Some(&sel),
-                None,
-                0,
-                ids.len() as u32,
-                props,
-                false,
-            )
-            .await?;
-        let readable_ids: Vec<Uuid> = readable
-            .rows
-            .iter()
-            .filter_map(|r| r.get("_id").and_then(|v| extract_uuid(v).ok()))
-            .collect();
-
-        let owners = self
-            .executor
-            .read_owners(
-                entry.owner_user_table,
-                entry.owner_team_table,
-                entry.fk_column,
-                &readable_ids,
-            )
-            .await?;
-
-        let caller_uid = props
-            .user_id
-            .as_deref()
-            .and_then(|s| Uuid::parse_str(s.trim()).ok());
-        let caller_tids: HashSet<Uuid> = props
-            .user_team_ids
-            .iter()
-            .filter_map(|s| Uuid::parse_str(s.trim()).ok())
-            .collect();
-
-        let mut out = HashMap::new();
-        for rid in readable_ids {
-            let (uids, tids) = owners.get(&rid).cloned().unwrap_or_default();
-            let is_owner = caller_uid.is_some_and(|u| uids.contains(&u))
-                || tids.iter().any(|t| caller_tids.contains(t));
-            out.insert(
-                rid.to_string(),
-                RecordOwnershipInfo {
-                    is_owner,
-                    user_ids: uids.into_iter().map(|u| u.to_string()).collect(),
-                    team_ids: tids.into_iter().map(|t| t.to_string()).collect(),
-                },
-            );
-        }
-        Ok(out)
     }
 
     fn stamp_attribution(
@@ -6259,9 +6220,10 @@ mod tests {
                 .cloned()
                 .ok_or("obj")?,
         );
-        let ownership = service.record_ownership(monitor, &[mon_id], &owner).await?;
-        assert!(ownership[&mon_id.to_string()].is_owner);
-        assert_eq!(ownership[&mon_id.to_string()].user_ids, vec![U1]);
+        let ownership = service
+            .owners_of(monitor, &owner, &[], &[mon_id.to_string()])
+            .await?;
+        assert!(ownership[&mon_id.to_string()].is_owned_by_caller);
 
         // 9. MoveInList ascending (1..=n) & descending (n..=1)
         let policy_id = Uuid::new_v4().to_string();
@@ -6917,7 +6879,7 @@ mod tests {
         )
         .is_err());
 
-        // ListChanges validation errors + empty record_ownership + non-owner table error
+        // ListChanges validation errors
         for bad_lc in [
             json!({"addToList": "not-obj"}),
             json!({"addToList": {"notAList": [L1]}}),
@@ -6926,14 +6888,6 @@ mod tests {
         ] {
             assert!(parse_list_changes(incident, bad_lc.as_object().ok_or("obj")?, None).is_err());
         }
-        assert!(service
-            .record_ownership(incident, &[], &owner)
-            .await?
-            .is_empty());
-        assert!(service
-            .record_ownership(find_pg_table("Label").ok_or("Label")?, &[id1], &owner)
-            .await
-            .is_err());
 
         // Exercise SqlxPgExecutor construction, Debug, pool_for, bind_sqlx_params (all 10 variants), & translate_sqlx!
         let lazy_primary =
@@ -7869,17 +7823,14 @@ mod tests {
         assert_eq!(moved.changed_rows, renumbered);
 
         // Ownership through a team of the caller's only.
-        let team_owner = json!({"_id": Uuid::new_v4().to_string(), "monitorId": first_id.to_string(), "teamId": T1});
+        let team_owner = json!({"_id": Uuid::new_v4().to_string(), "projectId": P1, "monitorId": first_id.to_string(), "teamId": T1});
         exec.seed_row("MonitorOwnerTeam", row_of(team_owner));
         let owners = service
-            .record_ownership(monitor, &[first_id], &owner)
+            .owners_of(monitor, &owner, &[T1.to_string()], &[first_id.to_string()])
             .await?;
         let info = owners.get(&first_id.to_string()).ok_or("ownership")?;
-        assert!(info.is_owner);
-        assert_eq!(
-            (info.user_ids.len(), info.team_ids.clone()),
-            (0, vec![T1.to_string()])
-        );
+        assert!(!info.is_owned_by_caller);
+        assert_eq!(info.team_ids, vec![T1.to_string()]);
 
         // Hashed columns: a master password with no salt column is hashed bare, a user's
         // password with the salt it was sent with.
@@ -8046,6 +7997,69 @@ mod tests {
         let mut data = creator();
         fill(&mut data, &InteractionProps::root(), create);
         assert_eq!(data.get("createdByUserId"), Some(&json!(U1)));
+        Ok(())
+    }
+
+    /// The executor weighs a model's rows owned through another as the SQL does: a row whose
+    /// key names a record owned by the caller or a team of the grant, by a live owner row of the
+    /// project; a record kept for the project; and, only where the model keeps them, a row
+    /// naming none. A key that is no id names nothing.
+    #[test]
+    fn rows_owned_through_another_are_weighed_as_the_sql_weighs_them(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let id = |n: u8| format!("c4000000-0000-4000-8000-0000000000{n:02}");
+        let (project, elsewhere, user, team) = (id(1), id(2), id(3), id(4));
+        let (by_user, deleted, other_project, by_team) = (id(11), id(12), id(13), id(14));
+        let mut state = InMemoryState::default();
+        let owner = |monitor: &str, owner_column: &str, owner: &str, in_project: &str| {
+            row_of(json!({"monitorId": monitor, owner_column: owner, "projectId": in_project}))
+        };
+        let mut gone = owner(&deleted, "userId", &user, &project);
+        gone.insert("deletedAt".into(), json!("2026-01-01T00:00:00.000Z"));
+        state.tables.insert(
+            "MonitorOwnerUser".into(),
+            vec![
+                owner(&by_user, "userId", &user, &project),
+                gone,
+                owner(&other_project, "userId", &user, &elsewhere),
+            ],
+        );
+        let team_row = owner(&by_team, "teamId", &team, &project);
+        state
+            .tables
+            .insert("MonitorOwnerTeam".into(), vec![team_row]);
+        let pred = |project_id: Option<&str>, or_null: bool| -> Result<_, uuid::Error> {
+            Ok(ScopePredicate::InOwnedRecords {
+                column: "monitorId".into(),
+                kinds: vec![crate::query::OwnerTables {
+                    user_table: "MonitorOwnerUser".into(),
+                    team_table: "MonitorOwnerTeam".into(),
+                    fk_column: "monitorId".into(),
+                }],
+                user_id: Some(Uuid::parse_str(&user)?),
+                grant_team_ids: vec![Uuid::parse_str(&team)?],
+                project_id: project_id.map(Uuid::parse_str).transpose()?,
+                also_ids: vec![Uuid::parse_str(&project)?],
+                or_null,
+            })
+        };
+        let in_project = pred(Some(&project), false)?;
+        let naming = |value: Value| row_of(json!({ "monitorId": value }));
+        let reached = |row: &PgRow, pred: &ScopePredicate| eval_scope_pred(&state, row, pred);
+
+        assert!(reached(&naming(json!(by_user)), &in_project));
+        assert!(reached(&naming(json!(by_team.to_uppercase())), &in_project));
+        let wire = json!({"_type": "ObjectID", "value": by_user});
+        assert!(reached(&naming(wire), &in_project));
+        assert!(reached(&naming(json!(project)), &in_project));
+        assert!(!reached(&naming(json!(deleted)), &in_project));
+        assert!(!reached(&naming(json!(other_project)), &in_project));
+        assert!(reached(&naming(json!(other_project)), &pred(None, false)?));
+        assert!(!reached(&naming(json!("not-an-id")), &in_project));
+        assert!(!reached(&naming(Value::Null), &in_project));
+        assert!(!reached(&row_of(json!({})), &in_project));
+        assert!(reached(&naming(Value::Null), &pred(Some(&project), true)?));
+        assert!(reached(&row_of(json!({})), &pred(Some(&project), true)?));
         Ok(())
     }
 }

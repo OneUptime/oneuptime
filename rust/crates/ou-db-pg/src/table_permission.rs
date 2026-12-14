@@ -24,7 +24,8 @@
 //! gives it ([`ModelPermissions`]), and a test holds every declaration to the
 //! IR's lists.
 
-use crate::metadata::{find_table, OwnerTableRegistry, OPERATIONAL_RESOURCE_WILDCARDS};
+use crate::metadata::{find_table, OPERATIONAL_RESOURCE_WILDCARDS};
+use crate::owned_scope::narrows_records;
 use crate::props::{DatabaseRequestType, DbError, InteractionProps, UserPermission, UserType};
 use crate::rbac::{HeldPermissions, RbacEngine};
 use ou_schema_ir::PgTableDescriptor;
@@ -382,11 +383,10 @@ fn carries_any(record_labels: &[String], labels: &[String]) -> bool {
 }
 
 /// Whether the Owned scope narrows `op` on the model's records (Node's
-/// `OwnedScopePermission.narrowsRecords`): it has owners, and `op` is not a
-/// read of a model whose Owned grants leave reads alone.
+/// `OwnedScopePermission.narrowsRecords`, `narrows_records`): it has owners, or
+/// takes them from a parent, and `op` is not a read the scope leaves alone.
 fn owned_scope_narrows(model: &ModelPermissions, op: DatabaseRequestType) -> bool {
-    OwnerTableRegistry::get(model.table_name)
-        .is_some_and(|entry| !(op == DatabaseRequestType::Read && entry.owned_scope_leaves_reads))
+    find_table(model.table_name).is_some_and(|table| narrows_records(table, op))
 }
 
 /// What one operation's grants and blocks leave a record carrying

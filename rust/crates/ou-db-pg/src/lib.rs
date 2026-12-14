@@ -5,6 +5,7 @@
 
 pub mod access_changes;
 pub mod baseline;
+pub mod create_scope;
 pub mod hooks;
 pub mod metadata;
 pub mod migration_lock;
@@ -28,14 +29,16 @@ pub use baseline::{
     Baseline, BaselineStep, DatabaseState, TypeOrmMigration, DATA_MIGRATIONS_NOT_YET_PORTED,
     DATA_MIGRATIONS_RUN_BY_THIS_RELEASE, DEFAULT_CHUNK_STATEMENTS,
 };
+pub use create_scope::PendingRecord;
 pub use hooks::{
     CarryForward, CreateBy, DeleteBy, FailedStatement, FindBy, HookContext, HookRegistryError,
     ModelHooks, OnCreate, OnDelete, OnFind, OnUpdate, PgHookRegistry, UpdateBy, WriteStep,
 };
 pub use migration_lock::{AdvisoryLockPolicy, AdvisoryLockTimeout};
 pub use owned_scope::{
-    has_owners, leaves_reads_alone, narrows_records, owned_through, tables_owned_through,
-    team_ids_of_owned_rows, OwnedThrough, RecordOwners, TableOwnedThrough, OWNED_THROUGH,
+    has_owners, leaves_reads_alone, narrows_records, owned_records_condition, owned_through,
+    tables_owned_through, team_ids_of_owned_rows, OwnedThrough, RecordOwners, TableOwnedThrough,
+    OWNED_THROUGH,
 };
 pub use project_references::{
     describe_references, project_reference_table, project_reference_tables, refusal_message,
@@ -70,11 +73,11 @@ pub use query::{
     escape_like_literal, extract_uuid, glob_to_like_pattern, holds_for_empty_column, quote_ident,
     sanitize_retired_query, sanitize_retired_select, sanitize_retired_sort, sanitize_select,
     single_pk_lookup_id, unwrap_typed_wire_scalar, validate_uuid, CompiledSql, FindStrategy,
-    PagedFindPlan, ParamBinder, RetiredQuerySanitization, ScopePredicate, ScopedQueryBranch,
-    SelectPlan, SelectedRelation, SortDirection, SortItem, SqlParam, WhereOptions,
-    COUNT_BY_GROUP_MAX_COLUMNS, COUNT_BY_GROUP_MAX_GROUPS, EXAMPLE_UUID, MAX_JSON_QUERY_KEYS,
-    MAX_JSON_QUERY_KEY_LENGTH, MAX_JSON_QUERY_VALUES_PER_KEY, MAX_SELECT_DEPTH,
-    MAX_WILDCARD_PATTERNS, MONOTONIC_UPDATED_AT_SQL, NUMERIC_TEXT_SQL_REGEX,
+    OwnerTables, PagedFindPlan, ParamBinder, RetiredQuerySanitization, ScopePredicate,
+    ScopedQueryBranch, SelectPlan, SelectedRelation, SortDirection, SortItem, SqlParam,
+    WhereOptions, COUNT_BY_GROUP_MAX_COLUMNS, COUNT_BY_GROUP_MAX_GROUPS, EXAMPLE_UUID,
+    MAX_JSON_QUERY_KEYS, MAX_JSON_QUERY_KEY_LENGTH, MAX_JSON_QUERY_VALUES_PER_KEY,
+    MAX_SELECT_DEPTH, MAX_WILDCARD_PATTERNS, MONOTONIC_UPDATED_AT_SQL, NUMERIC_TEXT_SQL_REGEX,
 };
 pub use rbac::{
     plan_required_message, ColumnWithholdingPlan, HeldPermissions, RbacCreateResult, RbacEngine,
@@ -88,9 +91,9 @@ pub use service::{
     InsertExecRequest, ListChange, ListChanges, M2mWrite, MoveInListExecRequest, MoveInListResult,
     MovedRow, NoopPgHooks, OneRowOfWrite, PgDriverErrorInfo, PgExecutor, PgHooks, PgRow, PgService,
     PgServiceConfig, PostgresErrorTranslator, PubSubRealtimeEmitter, ReadReplicaDecision,
-    ReadReplicaRouter, RealtimeEvent, RealtimeEventEmitter, RecordOwnershipInfo,
-    RecordingAuditEmitter, RecordingWorkflowEmitter, Slug, SqlxPgExecutor, UpdateExecRequest,
-    WorkflowTriggerEmitter, WorkflowTriggerEvent, LISTS_FROM_REPLICA_TABLES, SLUG_SUFFIX_LENGTH,
+    ReadReplicaRouter, RealtimeEvent, RealtimeEventEmitter, RecordingAuditEmitter,
+    RecordingWorkflowEmitter, Slug, SqlxPgExecutor, UpdateExecRequest, WorkflowTriggerEmitter,
+    WorkflowTriggerEvent, LISTS_FROM_REPLICA_TABLES, SLUG_SUFFIX_LENGTH,
 };
 
 use async_trait::async_trait;
