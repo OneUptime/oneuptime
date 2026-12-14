@@ -1,0 +1,205 @@
+//! `ou-workers` job executor for the `Workflow` queue (`Workflow:Run`), executing queued
+//! workflow runs end-to-end through [`WorkflowEngine`].
+
+use std::fmt;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult, JobSpec};
+use ou_workers::cron::{HandlerError, WorkerJobContext, WorkerJobHandler};
+use ou_workers::queues::QueueName;
+use ou_workers::WorkerRuntime;
+use serde_json::Value;
+
+use crate::engine::WorkflowEngine;
+use crate::run_queue::WORKFLOW_RUN_JOB_NAME;
+use crate::types::{
+    ExecuteWorkflowRequest, ResumeState, WorkflowError, WorkflowRunAs, DEFAULT_WORKFLOW_TIMEOUT_MS,
+};
+
+/// Executes queued `Workflow:Run` jobs from `ou_workers::WorkerRuntime` using [`WorkflowEngine`].
+#[derive(Clone)]
+pub struct WorkflowJobExecutor {
+    engine: Arc<WorkflowEngine>,
+    timeout_ms: u64,
+}
+
+impl fmt::Debug for WorkflowJobExecutor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WorkflowJobExecutor")
+            .field("timeout_ms", &self.timeout_ms)
+            .finish()
+    }
+}
+
+impl WorkflowJobExecutor {
+    /// Creates a `WorkflowJobExecutor` backed by `engine` with the default 2-minute timeout.
+    pub fn new(engine: Arc<WorkflowEngine>) -> Self {
+        Self {
+            engine,
+            timeout_ms: DEFAULT_WORKFLOW_TIMEOUT_MS,
+        }
+    }
+
+    /// Overrides the per-job timeout registered on `WorkerRuntime`.
+    pub fn with_timeout_ms(mut self, timeout_ms: u64) -> Self {
+        self.timeout_ms = timeout_ms;
+        self
+    }
+
+    /// Registers this executor on `runtime` for [`WORKFLOW_RUN_JOB_NAME`] (`"Workflow:Run"`)
+    /// and marks [`QueueName::Workflow`] as worked by `runtime`.
+    pub fn register_on(self: &Arc<Self>, runtime: &WorkerRuntime) {
+        runtime.dictionary().register_handler(
+            WORKFLOW_RUN_JOB_NAME,
+            Some(self.timeout_ms),
+            Arc::clone(self) as Arc<dyn WorkerJobHandler>,
+        );
+        runtime.also_work(QueueName::Workflow);
+    }
+
+    /// Parses either a `WorkerRuntime` job envelope (`{ jobName: "Workflow:Run", data: { ... } }`)
+    /// or a bare [`ExecuteWorkflowRequest`] JSON payload into an [`ExecuteWorkflowRequest`].
+    pub fn parse_job_payload(payload: &Value) -> Result<ExecuteWorkflowRequest, HandlerError> {
+        let inner = payload
+            .get("data")
+            .filter(|v| v.is_object())
+            .unwrap_or(payload);
+
+        // Try direct serde deserialization first (handles full ExecuteWorkflowRequest shapes).
+        if let Ok(req) = serde_json::from_value::<ExecuteWorkflowRequest>(inner.clone()) {
+            if !req.workflow_id.trim().is_empty() {
+                return Ok(req);
+            }
+        }
+
+        // Fall back to Node's `buildWorkflowRunJobData` field mapping (`workflowId`,
+        // `workflowLogId`, `data`, `callChain`, `runOnlyComponentId`, `isTestRun`,
+        // `resumeState`, `callerRunAs`).
+        let workflow_id = inner
+            .get("workflowId")
+            .or_else(|| inner.get("workflow_id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                HandlerError::Failed(
+                    "Workflow:Run job payload is missing required 'workflowId'".to_owned(),
+                )
+            })?
+            .to_owned();
+
+        let workflow_log_id = inner
+            .get("workflowLogId")
+            .or_else(|| inner.get("workflow_log_id"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+
+        let data = inner
+            .get("data")
+            .cloned()
+            .unwrap_or_else(|| Value::Object(Default::default()));
+
+        let call_chain: Vec<String> = inner
+            .get("callChain")
+            .or_else(|| inner.get("call_chain"))
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let run_only_component_id = inner
+            .get("runOnlyComponentId")
+            .or_else(|| inner.get("run_only_component_id"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+
+        let is_test_run = inner
+            .get("isTestRun")
+            .or_else(|| inner.get("is_test_run"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
+        let resume_state: Option<ResumeState> = inner
+            .get("resumeState")
+            .or_else(|| inner.get("resume_state"))
+            .filter(|v| !v.is_null())
+            .map(|v| serde_json::from_value(v.clone()))
+            .transpose()
+            .map_err(|e| HandlerError::Failed(format!("Invalid workflow resumeState: {e}")))?;
+
+        let caller_run_as: Option<WorkflowRunAs> = inner
+            .get("callerRunAs")
+            .or_else(|| inner.get("caller_run_as"))
+            .filter(|v| !v.is_null())
+            .map(|v| serde_json::from_value(v.clone()))
+            .transpose()
+            .map_err(|e| HandlerError::Failed(format!("Invalid workflow callerRunAs: {e}")))?;
+
+        let timeout_ms = inner
+            .get("timeoutMs")
+            .or_else(|| inner.get("timeout_ms"))
+            .and_then(Value::as_u64);
+
+        Ok(ExecuteWorkflowRequest {
+            workflow_id,
+            workflow_log_id,
+            data,
+            resume_state,
+            is_test_run,
+            is_dry_run: false,
+            pinned_step_outputs: Default::default(),
+            call_chain,
+            caller_run_as,
+            run_only_component_id,
+            timeout_ms,
+            started_by_user_id: None,
+        })
+    }
+
+    async fn execute_payload(&self, ctx: &WorkerJobContext) -> Result<String, HandlerError> {
+        if ctx.deadline.has_passed() {
+            return Err(HandlerError::Timeout(
+                "Workflow:Run job deadline passed before execution started".to_owned(),
+            ));
+        }
+        let req = Self::parse_job_payload(&ctx.payload)?;
+        let log = self.engine.execute(req).await.map_err(|err| match err {
+            WorkflowError::Timeout(msg) => HandlerError::Timeout(msg),
+            other => HandlerError::Failed(other.to_string()),
+        })?;
+        Ok(format!(
+            "workflow {} log {} finished with status {:?}",
+            log.workflow_id, log.id, log.workflow_status
+        ))
+    }
+}
+
+#[async_trait]
+impl WorkerJobHandler for WorkflowJobExecutor {
+    async fn run(&self, ctx: WorkerJobContext) -> Result<(), HandlerError> {
+        self.execute_payload(&ctx).await.map(|_| ())
+    }
+}
+
+#[async_trait]
+impl DomainJobExecutor for WorkflowJobExecutor {
+    async fn execute(
+        &self,
+        _spec: &'static JobSpec,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        let summary = self.execute_payload(ctx).await?;
+        Ok(JobExecutionResult {
+            records_processed: 1,
+            summary,
+        })
+    }
+}

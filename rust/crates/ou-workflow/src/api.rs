@@ -27,14 +27,17 @@ use axum::{
 };
 use chrono::Utc;
 use hmac::{Hmac, Mac};
+use ou_base_api::{resolve_user_middleware, AuthRequestInput, AuthResolver};
 use ou_cache::{DistributedLock, LocalCacheBackend};
+use ou_db_pg::{DbError, InteractionProps, UserType};
 use ou_http_kit::{encode_cluster_key_header_value, is_shipped_secret_value, CLUSTER_KEY_HEADER};
 use ou_schema_ir::{find_pg_table, pg_tables, PgColumnDescriptor, PgTableDescriptor};
 use parking_lot::Mutex;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use sha2::Sha256;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 use subtle::ConstantTimeEq;
@@ -91,7 +94,6 @@ pub trait HuntressDeliveryStore: DistributedLock + std::fmt::Debug {}
 impl<T: DistributedLock + std::fmt::Debug> HuntressDeliveryStore for T {}
 
 /// Shared state powering `build_router(state: Arc<WorkflowState>)`.
-#[derive(Debug)]
 pub struct WorkflowState {
     /// Expected internal cluster key secret (validated via `encode_cluster_key_header_value`).
     pub cluster_key: String,
@@ -111,8 +113,26 @@ pub struct WorkflowState {
     /// delivery sent again starts nothing more: Valkey, which every replica shares, as
     /// Node keeps them in its GlobalCache.
     pub huntress_deliveries: Arc<dyn HuntressDeliveryStore>,
-    /// Authorized member tokens -> [`AuthenticatedMember`] (for operator routes).
+    /// Authorized member tokens -> [`AuthenticatedMember`] (for operator routes in tests).
     pub member_tokens: Mutex<BTreeMap<String, AuthenticatedMember>>,
+    /// Optional [`ou_base_api::AuthResolver`] (e.g. `PgAuthResolver`) authenticating real
+    /// signed-in users (`user-token` cookie or `Authorization: Bearer`), API keys, and MCP
+    /// delegation tokens on member routes.
+    pub auth_resolver: Option<Arc<dyn AuthResolver>>,
+}
+
+impl fmt::Debug for WorkflowState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WorkflowState")
+            .field("workflows_product_enabled", &self.workflows_product_enabled)
+            .field("store", &self.store)
+            .field("queue", &self.queue)
+            .field("model_store", &self.model_store)
+            .field("engine", &self.engine)
+            .field("huntress_deliveries", &self.huntress_deliveries)
+            .field("has_auth_resolver", &self.auth_resolver.is_some())
+            .finish()
+    }
 }
 
 impl WorkflowState {
@@ -138,7 +158,15 @@ impl WorkflowState {
             schedule_reconciler: Mutex::new(BTreeMap::new()),
             huntress_deliveries: Arc::new(LocalCacheBackend::new(1)),
             member_tokens: Mutex::new(BTreeMap::new()),
+            auth_resolver: None,
         }
+    }
+
+    /// Configures an [`ou_base_api::AuthResolver`] so member routes authenticate real sessions,
+    /// API keys, and project permissions in addition to test `member_tokens`.
+    pub fn with_auth_resolver(mut self, resolver: Arc<dyn AuthResolver>) -> Self {
+        self.auth_resolver = Some(resolver);
+        self
     }
 
     /// Registers a bearer token representing an authenticated project member (for tests/adapters).
@@ -420,17 +448,41 @@ struct MemberRequest {
     session: Option<AuthenticatedMember>,
 }
 
+/// Permissions that allow editing workflows (and running them / individual steps).
+const WORKFLOW_EDIT_PERMISSIONS: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "EditWorkflow",
+    "WorkflowAdmin",
+    "EditAllOperationalResources",
+];
+
+/// Permissions that allow running workflows without editing them.
+const WORKFLOW_RUN_ONLY_PERMISSIONS: &[&str] = &["WorkflowMember"];
+
+/// Permissions that allow reading `WorkflowLog` records.
+const WORKFLOW_READ_LOG_PERMISSIONS: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "ReadWorkflowLog",
+    "WorkflowAdmin",
+    "WorkflowMember",
+    "ReadAllProjectResources",
+    "ReadAllOperationalResources",
+];
+
 /// What runs before a member route's handler: StartServer's body parsers,
 /// `UserMiddleware.getUserMiddleware`, and on the routes behind it
 /// `ServerProductRoutes.refuseWhileOff(ProductKey.Workflows)`.
-fn member_request(
+async fn member_request(
     state: &WorkflowState,
+    raw_query: Option<&str>,
     headers: &HeaderMap,
     raw_body: &[u8],
     refuses_while_off: bool,
 ) -> Result<MemberRequest, Response> {
     let body = parse_request_body(headers, raw_body, false)?;
-    let session = read_session(state, headers)?;
+    let session = read_session(state, raw_query, headers, Some(&body)).await?;
     if refuses_while_off && !state.workflows_product_enabled {
         return Err(json_err(
             StatusCode::FORBIDDEN,
@@ -440,17 +492,117 @@ fn member_request(
     Ok(MemberRequest { body, session })
 }
 
-/// The member whose session a request carries, as `UserMiddleware.getUserMiddleware` reads
-/// it: none without a bearer token, and a 401 for a token that is no session's.
-///
-/// Sessions are the tokens registered on [`WorkflowState`]. Not ported: the session
-/// cookie, API keys, MCP delegation, session lengths, blocked users, and the permission
-/// model behind a session (labels, owned scope, Run-As authority), which the flags of
-/// [`AuthenticatedMember`] stand in for.
-fn read_session(
+fn db_error_to_workflow_response(err: DbError) -> Response {
+    let status = match &err {
+        DbError::NotAuthenticated(_) => StatusCode::UNAUTHORIZED,
+        DbError::Forbidden(_) => StatusCode::FORBIDDEN,
+        DbError::NotAuthorized(_) => StatusCode::UNPROCESSABLE_ENTITY,
+        DbError::BadData(_) => StatusCode::BAD_REQUEST,
+        DbError::TenantNotFound(_) => StatusCode::METHOD_NOT_ALLOWED,
+        DbError::SsoRequired(_) => StatusCode::NOT_ACCEPTABLE,
+        DbError::NotFound(_) => StatusCode::NOT_FOUND,
+        _ => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    json_err(status, &err.to_string())
+}
+
+fn member_from_interaction_props(props: &InteractionProps) -> Option<AuthenticatedMember> {
+    if props.user_type == UserType::Public
+        && props.user_id.is_none()
+        && !props.is_master_admin
+        && !props.is_root
+    {
+        return None;
+    }
+
+    let user_id = props
+        .user_id
+        .clone()
+        .or_else(|| props.api_key_id.clone())
+        .unwrap_or_else(|| "api".to_owned());
+    let project_id = props.tenant_id.clone().unwrap_or_default();
+
+    if props.is_root || props.is_master_admin {
+        let can_write = !props.is_read_only_credential;
+        return Some(AuthenticatedMember {
+            user_id,
+            project_id,
+            can_run_workflows: can_write,
+            can_edit_workflows: can_write,
+            can_read_logs: true,
+        });
+    }
+
+    let (can_edit, can_run, can_read_logs) = if let Some(tp) = props
+        .tenant_id
+        .as_deref()
+        .and_then(|tid| props.user_tenant_access_permission.get(tid))
+    {
+        let blocked_wide: HashSet<&str> = tp
+            .permissions
+            .iter()
+            .filter(|p| p.is_block_permission && p.label_ids.is_empty())
+            .map(|p| p.permission.as_str())
+            .collect();
+        let allowed: HashSet<&str> = tp
+            .permissions
+            .iter()
+            .filter(|p| !p.is_block_permission && !blocked_wide.contains(p.permission.as_str()))
+            .map(|p| p.permission.as_str())
+            .collect();
+        let has_any = |list: &[&str]| list.iter().any(|p| allowed.contains(*p));
+        let edit = !props.is_read_only_credential && has_any(WORKFLOW_EDIT_PERMISSIONS);
+        let run =
+            !props.is_read_only_credential && (edit || has_any(WORKFLOW_RUN_ONLY_PERMISSIONS));
+        let read_logs = has_any(WORKFLOW_READ_LOG_PERMISSIONS);
+        (edit, run, read_logs)
+    } else {
+        (false, false, false)
+    };
+
+    Some(AuthenticatedMember {
+        user_id,
+        project_id,
+        can_run_workflows: can_run,
+        can_edit_workflows: can_edit,
+        can_read_logs,
+    })
+}
+
+/// The member whose session a request carries, as `UserMiddleware.getUserMiddleware` reads it:
+/// checks test `member_tokens` first, then delegates to `state.auth_resolver` (supporting
+/// `user-token` cookie, `Authorization: Bearer`, `apikey`, and MCP delegation) when configured.
+async fn read_session(
     state: &WorkflowState,
+    raw_query: Option<&str>,
     headers: &HeaderMap,
+    body: Option<&Value>,
 ) -> Result<Option<AuthenticatedMember>, Response> {
+    if let Some(token) = node_header_text(headers, "authorization")
+        .and_then(|value| value.strip_prefix("Bearer ").map(str::to_string))
+    {
+        if let Some(member) = state.member_tokens.lock().get(&token).cloned() {
+            return Ok(Some(member));
+        }
+    }
+
+    if let Some(resolver) = &state.auth_resolver {
+        let query_params: HashMap<String, String> = express_query(raw_query)
+            .into_iter()
+            .filter_map(|(k, v)| v.as_str().map(|s| (k, s.to_owned())))
+            .collect();
+        let input = AuthRequestInput {
+            path_params: HashMap::new(),
+            query_params,
+            headers: headers.clone(),
+            body: body.and_then(Value::as_object).cloned(),
+        };
+        let props = resolve_user_middleware(resolver.as_ref(), &input)
+            .await
+            .map_err(|refusal| db_error_to_workflow_response(refusal.error))?;
+        return Ok(member_from_interaction_props(&props));
+    }
+
     let Some(token) = node_header_text(headers, "authorization")
         .and_then(|value| value.strip_prefix("Bearer ").map(str::to_string))
     else {
@@ -701,7 +853,7 @@ async fn manual_run(
     headers: &HeaderMap,
     raw_body: &[u8],
 ) -> Result<Response, Response> {
-    let request = member_request(state, headers, raw_body, true)?;
+    let request = member_request(state, raw_query, headers, raw_body, true).await?;
     let member = assert_project_member(&request, raw_query, headers)?;
     assert_may_run(&member)?;
     let wf = workflow_in_project(state, &member, workflow_id).await?;
@@ -778,7 +930,7 @@ async fn run_again(
     headers: &HeaderMap,
     raw_body: &[u8],
 ) -> Result<Response, Response> {
-    let request = member_request(state, headers, raw_body, true)?;
+    let request = member_request(state, raw_query, headers, raw_body, true).await?;
     let member = assert_project_member(&request, raw_query, headers)?;
     let run = state
         .store
@@ -832,7 +984,7 @@ async fn run_step(
     headers: &HeaderMap,
     raw_body: &[u8],
 ) -> Result<Response, Response> {
-    let request = member_request(state, headers, raw_body, true)?;
+    let request = member_request(state, raw_query, headers, raw_body, true).await?;
     let Some(component_id) = request
         .body
         .get("componentId")
@@ -944,7 +1096,7 @@ async fn step_samples(
     headers: &HeaderMap,
     raw_body: &[u8],
 ) -> Result<Response, Response> {
-    let request = member_request(state, headers, raw_body, false)?;
+    let request = member_request(state, raw_query, headers, raw_body, false).await?;
     validate_uuid(workflow_id)?;
     let wanted = parse_component_ids(request.body.get("componentIds"))?;
     let member = assert_project_member(&request, raw_query, headers)?;
@@ -1118,7 +1270,7 @@ async fn run_records(
     headers: &HeaderMap,
     raw_body: &[u8],
 ) -> Result<Response, Response> {
-    let request = member_request(state, headers, raw_body, true)?;
+    let request = member_request(state, raw_query, headers, raw_body, true).await?;
     validate_uuid(workflow_id)?;
     let search = parse_search(request.body.get("search"))?;
     let member = assert_project_member(&request, raw_query, headers)?;
@@ -1215,12 +1367,7 @@ async fn handle_model_schema(
     RawQuery(raw_query): RawQuery,
     headers: HeaderMap,
 ) -> Response {
-    answer(model_schema(
-        &state,
-        &table_name,
-        raw_query.as_deref(),
-        &headers,
-    ))
+    answer(model_schema(&state, &table_name, raw_query.as_deref(), &headers).await)
 }
 
 /// `ModelSchemaAPI.getModelSchema`, behind getUserMiddleware only: no member is needed,
@@ -1230,13 +1377,13 @@ async fn handle_model_schema(
 /// relations and their columns, linked records, defaults and examples, sorted by title -
 /// which ou-schema-ir does not hold. These are the columns as ou-schema-ir describes them,
 /// chosen by Node's access rule.
-fn model_schema(
+async fn model_schema(
     state: &WorkflowState,
     table_name: &str,
     raw_query: Option<&str>,
     headers: &HeaderMap,
 ) -> Result<Response, Response> {
-    read_session(state, headers)?;
+    read_session(state, raw_query, headers, None).await?;
     let Some(table) = find_pg_table(table_name) else {
         return Err(bad_request(&format!(
             "No model found for tableName: {table_name}"

@@ -18,6 +18,7 @@ mod integration_step;
 mod javascript;
 mod js;
 mod json_steps;
+pub mod live_integration;
 pub mod model_store;
 pub mod principal;
 pub mod private_records;
@@ -31,6 +32,7 @@ pub mod template;
 mod test_step_context;
 mod transform;
 pub mod types;
+pub mod worker_executor;
 pub mod workflow_store;
 
 pub use api::{
@@ -56,6 +58,7 @@ pub use engine::{
     MIN_RUNNING_STALE_TIMEOUT_MS, SCHEDULED_TIMEOUT_SECS, TIMEOUT_SWEEPER_BATCH_SIZE,
     WAITING_TIMEOUT_SECS, WORKFLOW_QUEUE_NAME,
 };
+pub use live_integration::LiveIntegrationBackend;
 pub use model_store::PgBaseModelStore;
 pub use record_events::PgWorkflowTriggerEmitter;
 pub use redaction::{
@@ -78,4 +81,5 @@ pub use types::{
     WorkflowVariableType, DEFAULT_SCRIPT_TIMEOUT_MS, DEFAULT_WORKFLOW_TIMEOUT_MS, MAX_SLEEP_IN_MS,
     MAX_WORKFLOW_CALL_DEPTH, WORKFLOW_MAX_RESUME_DATA_BYTES,
 };
+pub use worker_executor::WorkflowJobExecutor;
 pub use workflow_store::PgWorkflowStore;
