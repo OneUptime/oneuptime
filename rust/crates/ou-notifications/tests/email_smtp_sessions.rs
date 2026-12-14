@@ -231,6 +231,7 @@ fn transport(scenario: &Scenario, host: &str, port: u16, tls_mode: SmtpTlsMode) 
     SmtpTransport {
         host: host.to_owned(),
         port,
+        pinned_addresses: Vec::new(),
         tls_mode,
         auth: if scenario.auth {
             SmtpAuth::Plain {
@@ -406,6 +407,30 @@ fn relay(starttls: bool) -> Scenario {
             error: None,
         },
     }
+}
+
+#[tokio::test]
+async fn a_pinned_session_connects_only_to_the_addresses_its_host_was_checked_at() -> TestResult {
+    // A host no resolver knows: the session goes to the checked address all the same,
+    // as Node's pinned socket does for a project's SMTP server.
+    let scenario = relay(false);
+    let (port, log) = serve(
+        scenario.clone(),
+        acceptor(&[&rustls::version::TLS13])?,
+        true,
+    )
+    .await?;
+    let mut pinned = transport(
+        &scenario,
+        "smtp.no-such-host.invalid",
+        port,
+        SmtpTlsMode::ImplicitTlsUnverified,
+    );
+    pinned.pinned_addresses = vec![std::net::Ipv4Addr::LOCALHOST.into()];
+    let sent = tokio::time::timeout(BOUND, pinned.send_mail(&message(&scenario))).await?;
+    assert_eq!(sent?, Some("4ABCDEF123".to_owned()));
+    assert!(log.lock().iter().any(|l| l == "<message>"));
+    Ok(())
 }
 
 #[tokio::test]

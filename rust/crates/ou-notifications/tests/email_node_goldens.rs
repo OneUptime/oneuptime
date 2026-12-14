@@ -690,6 +690,7 @@ async fn smtp_gets_nodes_session_and_message() -> TestResult {
         let transport = SmtpTransport {
             host: "127.0.0.1".to_owned(),
             port,
+            pinned_addresses: Vec::new(),
             tls_mode: SmtpTlsMode::None,
             auth: SmtpAuth::Plain {
                 username: "fixture-user".to_owned(),
@@ -721,6 +722,7 @@ fn smtp_message_is_composed_as_nodemailer_composes_it() -> TestResult {
     let transport = SmtpTransport {
         host: "127.0.0.1".to_owned(),
         port: 25,
+        pinned_addresses: Vec::new(),
         tls_mode: SmtpTlsMode::None,
         auth: SmtpAuth::None,
         ehlo_domain: "[127.0.0.1]".to_owned(),

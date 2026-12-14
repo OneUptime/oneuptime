@@ -2897,6 +2897,7 @@ dependencies = [
  "http",
  "http-body-util",
  "hyper",
+ "log",
  "md-5",
  "ou-cache",
  "ou-db-pg",

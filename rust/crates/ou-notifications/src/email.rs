@@ -1123,6 +1123,10 @@ pub struct SmtpTransport {
     pub host: String,
     /// SMTP server port (25 / 465 / 587).
     pub port: u16,
+    /// The addresses the host was checked at, the only ones the session may connect
+    /// to (Node's pinned socket for a project's SMTP server); empty, the host is
+    /// looked up as it connects.
+    pub pinned_addresses: Vec<std::net::IpAddr>,
     /// TLS mode.
     pub tls_mode: SmtpTlsMode,
     /// Authentication credentials.
@@ -1864,9 +1868,18 @@ impl SmtpTransport {
         let step_deadline = || instant_after(greeting).min(deadline);
 
         let addr = format!("{}:{}", self.host, self.port);
-        let tcp = by_deadline(deadline, TcpStream::connect(&addr))
-            .await
-            .map_err(|e| EmailError::Transport(format!("SMTP connect {addr}: {e}")))?;
+        let pinned: Vec<std::net::SocketAddr> = self
+            .pinned_addresses
+            .iter()
+            .map(|ip| std::net::SocketAddr::new(*ip, self.port))
+            .collect();
+        let connecting = if pinned.is_empty() {
+            by_deadline(deadline, TcpStream::connect(addr.as_str())).await
+        } else {
+            by_deadline(deadline, TcpStream::connect(pinned.as_slice())).await
+        };
+        let tcp =
+            connecting.map_err(|e| EmailError::Transport(format!("SMTP connect {addr}: {e}")))?;
         let peer = tcp
             .peer_addr()
             .map_or(Ipv4Addr::LOCALHOST.into(), |a| a.ip());

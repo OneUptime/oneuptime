@@ -48,6 +48,7 @@ webpki-roots.workspace = true
 [dev-dependencies]
 hmac.workspace = true
 http-body-util.workspace = true
+log.workspace = true
 # The PostgreSQL tests use the fixtures, which only the feature builds.
 ou-db-pg = { workspace = true, features = ["testing"] }
 ou-schema-ir.workspace = true

@@ -2,16 +2,22 @@
 
 pub mod email;
 pub mod email_address;
+pub mod email_log;
 pub mod email_mime;
 pub mod email_providers;
+pub mod email_service;
+pub mod email_settings;
+pub mod email_store;
 pub mod email_templates;
 pub mod email_words;
 pub mod handlebars;
 pub mod messaging_push;
 pub mod model_hooks;
+pub mod node_url;
 pub mod router;
 pub mod rules;
 pub mod slack;
+pub mod smtp_egress;
 pub mod teams;
 pub mod voice_sms;
 
