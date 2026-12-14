@@ -6,6 +6,7 @@
 //!   `Retry-After`, and `Date` clock-skew detection (`> 30s` warning).
 
 use crate::config::ProbeConfig;
+use crate::registration::js_trim;
 use crate::wire::{
     build_probe_key_headers, AuthenticatedPayload, ListData, NetworkFlowRecord, ProbeAuthBody,
     ProbeMonitorResponse, ProbeStatusReport, SnmpTrap, SyslogMessage, NO_MONITOR_DUE,
@@ -59,6 +60,11 @@ pub enum ProbeClientError {
         message: String,
         /// Parsed `Retry-After` duration if present.
         retry_after: Option<Duration>,
+        /// What OneUptime said, as the Node probe read an error answer
+        /// (`HTTPErrorResponse.statedMessage`): "" when it said nothing that reads as words.
+        stated: String,
+        /// The answer's `Retry-After`, as written.
+        retry_after_value: Option<String>,
     },
     /// JSON serialization or deserialization error.
     #[error("wire JSON error: {0}")]
@@ -306,7 +312,7 @@ impl ProbeApiClient {
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| {
                     ProbeClientError::Json(
-                        "probe registration response missing '_id' string".to_string(),
+                        "Probe registration succeeded but probe ID is missing".to_string(),
                     )
                 })?
                 .to_string();
@@ -652,7 +658,7 @@ impl ProbeApiClient {
             .send()
             .await
             .map_err(|e| {
-                ProbeClientError::Transport(scrub_secret(&e.to_string(), &self.probe_key))
+                ProbeClientError::Transport(scrub_secret(&error_chain(&e), &self.probe_key))
             })?;
 
         let status = resp.status();
@@ -665,6 +671,11 @@ impl ProbeApiClient {
                 status,
                 message: msg,
                 retry_after: extract_retry_after(&resp_headers),
+                stated: scrub_secret(&stated_message(&body_bytes), &self.probe_key),
+                retry_after_value: resp_headers
+                    .get(header::RETRY_AFTER)
+                    .and_then(|value| value.to_str().ok())
+                    .map(str::to_string),
             });
         }
 
@@ -722,7 +733,19 @@ fn json_error(err: serde_json::Error) -> ProbeClientError {
 }
 
 fn transport_error(err: reqwest::Error) -> ProbeClientError {
-    ProbeClientError::Transport(err.to_string())
+    ProbeClientError::Transport(error_chain(&err))
+}
+
+/// `error` in its own words, then each cause's in turn: why a request got no answer.
+fn error_chain(error: &dyn std::error::Error) -> String {
+    let mut text = error.to_string();
+    let mut cause = error.source();
+    while let Some(source) = cause {
+        text.push_str(": ");
+        text.push_str(&source.to_string());
+        cause = source.source();
+    }
+    text
 }
 
 fn gzip_compress(input: &[u8]) -> std::io::Result<Vec<u8>> {
@@ -752,6 +775,28 @@ fn extract_error_message(body: &[u8], secret: &str) -> String {
         })
         .unwrap_or_else(|| String::from_utf8_lossy(body).chars().take(256).collect());
     scrub_secret(&raw, secret)
+}
+
+/// What an error answer states, as the Node probe read it (`HTTPErrorResponse.statedMessage`):
+/// the first of its `data`, `message` and `error` that is text with words in it, or that holds
+/// a `message` or `error` that is; "" when none does.
+fn stated_message(body: &[u8]) -> String {
+    let Ok(Value::Object(answer)) = serde_json::from_slice::<Value>(body) else {
+        return String::new();
+    };
+    let words = |value: Option<&Value>| match value {
+        Some(Value::String(text)) if !js_trim(text).is_empty() => Some(text.clone()),
+        _ => None,
+    };
+    ["data", "message", "error"]
+        .iter()
+        .find_map(|key| match answer.get(*key) {
+            Some(Value::Object(nested)) => {
+                words(nested.get("message")).or_else(|| words(nested.get("error")))
+            }
+            value => words(value),
+        })
+        .unwrap_or_default()
 }
 
 fn scrub_secret(text: &str, secret: &str) -> String {
@@ -1519,6 +1564,74 @@ mod tests {
         assert!(client.is_gzip_refused());
         assert_eq!(logs.count("route=\"/probe/syslog\""), 1);
         assert_eq!(logs.count(GZIP_REFUSED_WARNING), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn an_error_answer_states_what_the_node_probe_read_from_it() {
+        for (body, stated) in [
+            (
+                r#"{"data":"From data","message":"From message"}"#,
+                "From data",
+            ),
+            (r#"{"data":"  ","message":"From message"}"#, "From message"),
+            (r#"{"message":{"error":" Nested "}}"#, " Nested "),
+            (r#"{"error":{"message":"Inner","error":"Other"}}"#, "Inner"),
+            (r#"{"error":{"message":"\u00a0","error":"Other"}}"#, "Other"),
+            (r#"{"data":{"code":1},"error":"Plain"}"#, "Plain"),
+            (r#"{"message":5,"error":null}"#, ""),
+            (r#"["message"]"#, ""),
+            (r#""message""#, ""),
+            ("<html>Bad gateway</html>", ""),
+            ("", ""),
+        ] {
+            assert_eq!(stated_message(body.as_bytes()), stated, "{body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_error_answer_keeps_its_words_and_its_retry_after() -> TestResult {
+        let app = Router::new().route(
+            "/probe-ingest/alive",
+            post(|| async {
+                (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    [(header::RETRY_AFTER, "600")],
+                    Json(json!({ "message": "Too many requests from a-strong-random-key-for-tests" })),
+                )
+            }),
+        );
+        let client = probe_client(&format!("http://{}", serve(app).await?))?;
+        let busy = client.send_alive(json!({})).await.err();
+        assert!(
+            matches!(
+                &busy,
+                Some(ProbeClientError::HttpStatus { stated, retry_after_value, .. })
+                    if stated == "Too many requests from [REDACTED]"
+                        && retry_after_value.as_deref() == Some("600")
+            ),
+            "{busy:?}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_request_with_no_answer_says_why() -> TestResult {
+        // Port 1 is closed.
+        let client = probe_client("http://127.0.0.1:1")?;
+        let error = client
+            .send_alive(json!({}))
+            .await
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
+        assert!(
+            error.starts_with(
+                "control-plane transport error: error sending request for url (http://127.0.0.1:1/probe-ingest/alive): "
+            ),
+            "{error}"
+        );
+        assert!(error.contains("Connection refused"), "{error}");
         Ok(())
     }
 }
