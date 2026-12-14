@@ -54,7 +54,7 @@ fn runner_config_parsing_and_narrow_only_capability_intersection(
     assert_eq!(def.job_heartbeat_interval_ms, 10_000);
     assert!(def.mcp_stdio_allowlist.is_empty()); // fail-closed empty default!
     assert_eq!(def.sandbox_mode, SandboxRuntimeMode::Host);
-    assert!(!def.takes_code_fixes());
+    assert!(def.takes_code_fixes());
     assert!(def.validate_for_run().is_err());
 
     // Full overrides

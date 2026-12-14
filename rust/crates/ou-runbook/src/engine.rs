@@ -47,6 +47,8 @@ pub const RUNNER_ALIVE_WINDOW_MS: i64 = 120_000;
 pub const SCHEDULED_LOST_WINDOW_MS: i64 = 300_000;
 /// Logical queue name on `ou-jobs` for Runbook execution & delayed check-backs.
 pub const RUNBOOK_QUEUE_NAME: &str = "Runbook";
+/// Canonical `ou-workers` job name for Runbook execution ticks.
+pub const RUNBOOK_EXECUTION_JOB_NAME: &str = "Runbook:Execute";
 
 /// Why an AI command is failed at claim: OneUptime AI was turned off for
 /// its project after it was queued (Node's `AI_COMMANDS_OFF_CLAIM_MESSAGE`,
@@ -467,11 +469,19 @@ impl PgRunbookQueueDispatcher {
 
     /// Converts a `QueuedRunbookJob` into an `ou_jobs::EnqueueJob` targeting the `"Runbook"` queue.
     pub fn to_enqueue_job(job: &QueuedRunbookJob) -> ou_jobs::EnqueueJob {
+        let exec_id = job.runbook_execution_id.to_string();
         let mut enq = ou_jobs::EnqueueJob::new(
             RUNBOOK_QUEUE_NAME,
             json!({
-                "runbookExecutionId": job.runbook_execution_id.to_string(),
+                "jobName": RUNBOOK_EXECUTION_JOB_NAME,
+                "isScheduledRun": false,
+                "dueAt": job.enqueued_at,
+                "runbookExecutionId": exec_id,
                 "enqueuedAt": job.enqueued_at,
+                "data": {
+                    "runbookExecutionId": exec_id,
+                    "enqueuedAt": job.enqueued_at,
+                },
             }),
         );
         enq.delay = job.delay;
@@ -983,9 +993,39 @@ impl RunbookExecutionEngine {
         self.executions.read().get(&execution_id).cloned()
     }
 
+    /// Inserts or updates a `RunbookExecution` (used when hydrating from PostgreSQL).
+    pub fn upsert_execution(&self, execution: RunbookExecution) {
+        self.executions.write().insert(execution.id, execution);
+    }
+
     /// Reads a `RunnerJob` by ID.
     pub fn get_job(&self, job_id: Uuid) -> Option<RunnerJob> {
         self.jobs.read().get(&job_id).cloned()
+    }
+
+    /// Inserts or updates a `RunnerJob` and its optional claiming agent ID (used when
+    /// hydrating from PostgreSQL).
+    pub fn upsert_job(&self, job: RunnerJob, assigned_agent_id: Option<Uuid>) {
+        let job_id = job.job_id;
+        self.jobs.write().insert(job_id, job);
+        if let Some(agent_id) = assigned_agent_id {
+            self.job_claimers.write().insert(job_id, agent_id);
+        }
+    }
+
+    /// Returns all `RunnerJob`s currently cached in the engine for `execution_id`.
+    pub fn jobs_for_execution(&self, execution_id: Uuid) -> Vec<RunnerJob> {
+        self.jobs
+            .read()
+            .values()
+            .filter(|job| job.runbook_execution_id == Some(execution_id))
+            .cloned()
+            .collect()
+    }
+
+    /// Returns the agent ID currently recorded as holding `job_id`, if any.
+    pub fn job_claimer(&self, job_id: Uuid) -> Option<Uuid> {
+        self.job_claimers.read().get(&job_id).copied()
     }
 
     /// Lists all recorded audit entries.

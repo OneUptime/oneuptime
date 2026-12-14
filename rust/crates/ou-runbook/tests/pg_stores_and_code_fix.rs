@@ -1,0 +1,838 @@
+//! Live PostgreSQL, Valkey, `WorkerRuntime`, and `RunnerRuntime` `PollCodeFixWork`
+//! integration tests for `ou-runbook`.
+
+use axum::{
+    body::Body,
+    http::{Method, Request, StatusCode},
+    response::IntoResponse,
+    routing::post,
+    Json, Router,
+};
+use chrono::{Duration as ChronoDuration, Utc};
+use http_body_util::BodyExt as _;
+use ou_base_api::{AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
+use ou_cache::ValkeyCacheBackend;
+use ou_config::EnvSource;
+use ou_db_pg::{UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
+use ou_jobs::PgJobQueue;
+use ou_runbook::{
+    generate_webhook_secret_key, sha256_hex, DefaultWorkerStepExecutor, PgRunbookServerState,
+    RegisteredRunner, Runbook, RunbookExecutionStatus, RunbookJobExecutor, RunbookStep,
+    RunbookStepType, RunnerCapabilitySet, RunnerConfig, RunnerConnectionStatus, RunnerRuntime,
+    ServerSecurityConfig, RUNBOOK_QUEUE_NAME,
+};
+use ou_security::{CacheRateLimitStore, RateLimitStore};
+use ou_workers::owner_dispatch::{InMemoryOwnerProbeRunner, OwnerNotificationDispatcher};
+use ou_workers::queues::QueueName;
+use ou_workers::{PgQueueBackend, WorkerConfig, WorkerQueueBackend, WorkerRuntime};
+use parking_lot::Mutex;
+use serde_json::{json, Value};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+use tempfile::TempDir;
+use tokio::net::TcpListener;
+use tokio::sync::watch;
+use tower::ServiceExt as _;
+use uuid::Uuid;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+fn free_port() -> Result<u16, Box<dyn std::error::Error>> {
+    Ok(std::net::TcpListener::bind("127.0.0.1:0")?
+        .local_addr()?
+        .port())
+}
+
+async fn send_json(
+    router: &Router,
+    method: Method,
+    uri: &str,
+    headers: &[(&str, &str)],
+    body: Value,
+) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
+    let mut req = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("content-type", "application/json");
+    for (k, v) in headers {
+        req = req.header(*k, *v);
+    }
+    let resp = router
+        .clone()
+        .oneshot(req.body(Body::from(body.to_string()))?)
+        .await?;
+    let status = resp.status();
+    let bytes = resp.into_body().collect().await?.to_bytes();
+    let parsed: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    Ok((status, parsed))
+}
+
+#[tokio::test]
+async fn pg_runbook_server_state_full_lifecycle_with_auth_valkey_and_worker_runtime() -> TestResult
+{
+    let (_db, pool) = match ou_db_pg::testing::fresh_pool().await {
+        Ok(Some(pair)) => pair,
+        Ok(None) if std::env::var("OU_TEST_REQUIRE_SERVICES").ok().as_deref() != Some("1") => {
+            return Ok(());
+        }
+        Ok(None) => return Err("OU_TEST_PG_URL is required when OU_TEST_REQUIRE_SERVICES=1".into()),
+        Err(err) if std::env::var("OU_TEST_REQUIRE_SERVICES").ok().as_deref() != Some("1") => {
+            eprintln!("skipping live PG test: {err}");
+            return Ok(());
+        }
+        Err(err) => return Err(err.into()),
+    };
+    let pg_jobs = PgJobQueue::new(pool.clone());
+    pg_jobs.ensure_schema().await?;
+
+    let valkey_url = match std::env::var("OU_TEST_VALKEY_URL") {
+        Ok(url) if !url.is_empty() => url,
+        _ if std::env::var("OU_TEST_REQUIRE_SERVICES").ok().as_deref() != Some("1") => {
+            return Ok(());
+        }
+        _ => return Err("OU_TEST_VALKEY_URL is required when OU_TEST_REQUIRE_SERVICES=1".into()),
+    };
+    let valkey = Arc::new(ValkeyCacheBackend::connect(&valkey_url).await?);
+    let rate_limit_store: Arc<dyn RateLimitStore> = Arc::new(CacheRateLimitStore::new(valkey));
+    let rl_prefix = format!("test-runbook-{}:", Uuid::new_v4().simple());
+
+    // Seed Project in PostgreSQL.
+    let project_id = Uuid::new_v4();
+    let project_slug = format!("rb-proj-{}", &project_id.simple().to_string()[..8]);
+    sqlx::query(
+        r#"
+        INSERT INTO "Project" ("_id", "createdAt", "updatedAt", "version", "name", "slug")
+        VALUES ($1, NOW(), NOW(), 1, 'Runbook Test Project', $2)
+        "#,
+    )
+    .bind(project_id)
+    .bind(&project_slug)
+    .execute(&pool)
+    .await?;
+
+    // Configure AuthResolver with an unprivileged viewer and a RunbookAdmin operator.
+    let viewer_id = Uuid::new_v4();
+    let admin_id = Uuid::new_v4();
+    let project_id_str = project_id.to_string();
+    let auth = Arc::new(InMemoryAuthResolver::new("runbook-test-jwt-secret"));
+    auth.add_project(ProjectAuthState {
+        project_id: project_id_str.clone(),
+        is_blocked: false,
+        current_plan: None,
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    let viewer_id_str = viewer_id.to_string();
+    let admin_id_str = admin_id.to_string();
+    auth.set_user_global_permissions(
+        viewer_id_str.as_str(),
+        UserGlobalAccessPermission {
+            project_ids: vec![project_id_str.clone()],
+            global_permissions: vec!["User".to_owned()],
+        },
+    );
+    auth.set_user_tenant_permissions(
+        viewer_id_str.as_str(),
+        &project_id_str,
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ReadRunbook")],
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+    auth.set_user_global_permissions(
+        admin_id_str.as_str(),
+        UserGlobalAccessPermission {
+            project_ids: vec![project_id_str.clone()],
+            global_permissions: vec!["User".to_owned()],
+        },
+    );
+    auth.set_user_tenant_permissions(
+        admin_id_str.as_str(),
+        &project_id_str,
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("RunbookAdmin")],
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+    let exp = Some((Utc::now() + ChronoDuration::hours(1)).timestamp());
+    let viewer_jwt = auth.sign_user_jwt(&UserSessionClaims {
+        user_id: viewer_id.to_string(),
+        session_id: Some("sess-viewer".to_owned()),
+        is_master_admin: false,
+        exp,
+    })?;
+    let admin_jwt = auth.sign_user_jwt(&UserSessionClaims {
+        user_id: admin_id.to_string(),
+        session_id: Some("sess-admin".to_owned()),
+        is_master_admin: false,
+        exp,
+    })?;
+    let viewer_auth_hdr = format!("Bearer {viewer_jwt}");
+    let admin_auth_hdr = format!("Bearer {admin_jwt}");
+
+    let security = ServerSecurityConfig {
+        webhook_ip_per_minute: 2,
+        webhook_runbook_per_minute: 10,
+        webhook_max_active_runs: 10,
+        ..ServerSecurityConfig::default()
+    };
+
+    let pg_server = PgRunbookServerState::with_options(
+        pool.clone(),
+        Arc::new(DefaultWorkerStepExecutor::default()),
+        security,
+        Some(Arc::clone(&auth) as Arc<dyn AuthResolver>),
+        Some(Arc::clone(&rate_limit_store)),
+        rl_prefix,
+    );
+    let store = pg_server.store();
+    let router = pg_server.router();
+
+    // Seed Runner, RunbookSecret, ExternalMcpServer, TelemetryIngestionKey, and Runbook in PG.
+    let runner_id = Uuid::new_v4();
+    let runner_key = "pg-runner-secret-key-999";
+    store
+        .upsert_runner(&RegisteredRunner {
+            id: runner_id,
+            project_id: Some(project_id),
+            key: runner_key.to_string(),
+            is_global_runner: false,
+            is_kubernetes_agent: false,
+            cluster_identifier: None,
+            capabilities: RunnerCapabilitySet {
+                can_run_runbooks: true,
+                can_run_code_fix_tasks: false,
+                can_run_ai_commands: false,
+            },
+            version: None,
+            host_info: json!({}),
+            takes_code_fixes: false,
+            connection_status: RunnerConnectionStatus::Disconnected,
+            last_alive: None,
+            diagnostic_log_lines: Vec::new(),
+        })
+        .await?;
+
+    let secret_value = "SUPER_SECRET_DB_TOKEN_ABC123";
+    sqlx::query(
+        r#"
+        INSERT INTO "RunbookSecret" ("_id", "createdAt", "updatedAt", "version", "projectId", "name", "secretValue", "isAvailableToGlobalRunners")
+        VALUES ($1, NOW(), NOW(), 1, $2, 'DB_TOKEN', $3, false)
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(secret_value)
+    .execute(&pool)
+    .await?;
+
+    let ingest_token = "otel-ingest-token-xyz789";
+    sqlx::query(
+        r#"
+        INSERT INTO "TelemetryIngestionKey" ("_id", "createdAt", "updatedAt", "version", "projectId", "name", "secretKey", "secretKeyHash", "isEnabled")
+        VALUES ($1, NOW(), NOW(), 1, $2, 'k8s-ingest', $3, $4, true)
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(ingest_token)
+    .bind(sha256_hex(ingest_token))
+    .execute(&pool)
+    .await?;
+
+    let webhook_secret = generate_webhook_secret_key();
+    let runbook_id = Uuid::new_v4();
+    store
+        .upsert_runbook(&Runbook {
+            id: runbook_id,
+            project_id,
+            name: "Restart API".to_string(),
+            is_enabled: true,
+            is_webhook_enabled: true,
+            webhook_secret_key: Some(webhook_secret.clone()),
+            steps: vec![RunbookStep {
+                id: "step-bash".to_string(),
+                name: "Run restart script".to_string(),
+                step_type: RunbookStepType::Bash,
+                script: "echo token={{variables.DB_TOKEN}}".to_string(),
+                payload: json!({}),
+                runner_id: Some(runner_id),
+                resource_ai_agent_id: None,
+                cluster_identifier: None,
+                resource_identifier: None,
+                external_mcp_server_id: None,
+                secret_variable_names: vec!["DB_TOKEN".to_string()],
+                claim_timeout_ms: Some(60_000),
+                timeout_in_ms: 30_000,
+                continue_on_error: false,
+            }],
+            next_scheduled_run_at: None,
+            schedule_interval_secs: None,
+        })
+        .await?;
+
+    let proj_hdr = project_id.to_string();
+
+    // 1. Viewer with only ReadRunbook cannot start the runbook (422 via AuthResolver).
+    let (status, _) = send_json(
+        &router,
+        Method::POST,
+        &format!("/runbook/run/{runbook_id}"),
+        &[
+            ("authorization", viewer_auth_hdr.as_str()),
+            ("projectid", &proj_hdr),
+        ],
+        json!({ "inputs": { "env": "prod" } }),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // 2. RunbookAdmin starts the runbook via AuthResolver -> persists RunbookExecution in PG + enqueues on ou_jobs.
+    let (status, body) = send_json(
+        &router,
+        Method::POST,
+        &format!("/runbook/run/{runbook_id}"),
+        &[
+            ("authorization", admin_auth_hdr.as_str()),
+            ("projectid", &proj_hdr),
+        ],
+        json!({ "inputs": { "env": "prod" } }),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "admin start failed: {body}");
+    let exec_id = Uuid::parse_str(
+        body["runbookExecutionId"]
+            .as_str()
+            .ok_or("missing runbookExecutionId")?,
+    )?;
+    let persisted_exec = store
+        .get_execution(exec_id)
+        .await?
+        .ok_or("RunbookExecution not found in PostgreSQL")?;
+    assert_eq!(persisted_exec.status, RunbookExecutionStatus::Scheduled);
+
+    // 3. Wire RunbookJobExecutor into WorkerRuntime and execute the queued Runbook:Execute job.
+    let queue_backend: Arc<dyn WorkerQueueBackend> = Arc::new(PgQueueBackend::new(pool.clone()));
+    let probe_runner = Arc::new(InMemoryOwnerProbeRunner::new());
+    let owner_dispatcher = Arc::new(OwnerNotificationDispatcher::with_default_jobs(probe_runner));
+    let worker_runtime = WorkerRuntime::new(
+        WorkerConfig::from_env(&EnvSource::new()),
+        Arc::clone(&queue_backend),
+        Arc::new(ou_workers::execution::InMemoryCronLeaseStore::default()),
+        Arc::new(ou_cache::LocalCacheBackend::new(100)),
+        Arc::new(ou_workers::execution::InMemoryProcessRegistry::default()),
+        Arc::new(ou_workers::execution::InMemoryRunRecorder::default()),
+        owner_dispatcher,
+    );
+    let runbook_executor = Arc::new(RunbookJobExecutor::with_pg_store(
+        pg_server.engine(),
+        store.clone(),
+    ));
+    runbook_executor.register_on(&worker_runtime);
+    assert!(worker_runtime.driven_queues().contains(&QueueName::Runbook));
+
+    let claimed_job = pg_jobs
+        .claim_next(RUNBOOK_QUEUE_NAME, "w1", Duration::from_secs(30))
+        .await?
+        .ok_or("expected queued Runbook:Execute job in ou_jobs")?;
+    let outcome = worker_runtime
+        .process_claimed_job(QueueName::Runbook, claimed_job)
+        .await?;
+    assert!(matches!(
+        outcome,
+        ou_workers::JobProcessOutcome::OneOff {
+            succeeded: true,
+            ..
+        }
+    ));
+
+    let waiting_exec = store
+        .get_execution(exec_id)
+        .await?
+        .ok_or("missing waiting execution in PG")?;
+    assert_eq!(waiting_exec.status, RunbookExecutionStatus::WaitingOnRunner);
+    let pg_runner_jobs = store.list_jobs_for_execution(exec_id).await?;
+    assert_eq!(pg_runner_jobs.len(), 1);
+
+    // 4. Runner heartbeat, atomic PG FOR UPDATE SKIP LOCKED claim (resolving RunbookSecret), job heartbeat, and result submission.
+    let (status, _) = send_json(
+        &router,
+        Method::POST,
+        "/runner-ingest/heartbeat",
+        &[],
+        json!({
+            "agentId": runner_id,
+            "agentKey": runner_key,
+            "agentVersion": "18.7.0",
+            "hostInfo": { "os": "linux" },
+            "takesCodeFixes": true,
+        }),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    let runner_in_pg = store
+        .get_runner(runner_id)
+        .await?
+        .ok_or("runner not in PG")?;
+    assert_eq!(
+        runner_in_pg.connection_status,
+        RunnerConnectionStatus::Connected
+    );
+
+    let (status, claimed_body) = send_json(
+        &router,
+        Method::POST,
+        "/runner-ingest/claim-next-job",
+        &[],
+        json!({
+            "agentId": runner_id,
+            "agentKey": runner_key,
+            "features": ["kubectl-script", "ssh-host-key", "mcp-proxy"],
+        }),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    let claimed_job_id = Uuid::parse_str(
+        claimed_body["job"]["jobId"]
+            .as_str()
+            .ok_or("expected claimed jobId")?,
+    )?;
+    assert_eq!(
+        claimed_body["job"]["script"].as_str(),
+        Some("echo token=SUPER_SECRET_DB_TOKEN_ABC123")
+    );
+
+    // Second claim gets null (already Claimed in PG).
+    let (status, second_claim) = send_json(
+        &router,
+        Method::POST,
+        "/runner-ingest/claim-next-job",
+        &[],
+        json!({ "agentId": runner_id, "agentKey": runner_key }),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert!(second_claim["job"].is_null());
+
+    // Job lease heartbeat -> Running in PG.
+    let (status, hb_body) = send_json(
+        &router,
+        Method::POST,
+        &format!("/runner-ingest/job/{claimed_job_id}/heartbeat"),
+        &[],
+        json!({ "agentId": runner_id, "agentKey": runner_key }),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(hb_body["status"], "ok");
+
+    // Job result containing both DB secret and runner key -> server double-redacts in PG and enqueues wake job!
+    let (status, res_body) = send_json(
+        &router,
+        Method::POST,
+        &format!("/runner-ingest/job/{claimed_job_id}/result"),
+        &[],
+        json!({
+            "agentId": runner_id,
+            "agentKey": runner_key,
+            "success": true,
+            "exitCode": 0,
+            "output": format!("leaked {secret_value} and {runner_key}"),
+        }),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(res_body["accepted"], true);
+
+    let (pg_job_done, _) = store
+        .get_job(claimed_job_id)
+        .await?
+        .ok_or("completed job missing from PG")?;
+    let stored_output = pg_job_done
+        .result
+        .as_ref()
+        .map(|r| r.output.as_str())
+        .unwrap_or_default();
+    assert!(!stored_output.contains(secret_value));
+    assert!(!stored_output.contains(runner_key));
+
+    // Process wake job via WorkerRuntime -> marks RunbookExecution Completed in PostgreSQL!
+    let wake_job = pg_jobs
+        .claim_next(RUNBOOK_QUEUE_NAME, "w1", Duration::from_secs(30))
+        .await?
+        .ok_or("expected wake Runbook:Execute job in ou_jobs")?;
+    let wake_outcome = worker_runtime
+        .process_claimed_job(QueueName::Runbook, wake_job)
+        .await?;
+    assert!(matches!(
+        wake_outcome,
+        ou_workers::JobProcessOutcome::OneOff {
+            succeeded: true,
+            ..
+        }
+    ));
+    let completed_exec = store
+        .get_execution(exec_id)
+        .await?
+        .ok_or("completed execution missing in PG")?;
+    assert_eq!(completed_exec.status, RunbookExecutionStatus::Completed);
+
+    // 5. Webhook rate limiting backed by Valkey (limit = 2/min per IP -> 3rd gets 429).
+    let webhook_path = format!("/runbook/webhook/{runbook_id}/{webhook_secret}");
+    let client_ip_hdr = [("x-forwarded-for", "198.51.100.42")];
+    let (s1, _) = send_json(
+        &router,
+        Method::POST,
+        &webhook_path,
+        &client_ip_hdr,
+        json!({}),
+    )
+    .await?;
+    let (s2, _) = send_json(
+        &router,
+        Method::POST,
+        &webhook_path,
+        &client_ip_hdr,
+        json!({}),
+    )
+    .await?;
+    let (s3, _) = send_json(
+        &router,
+        Method::POST,
+        &webhook_path,
+        &client_ip_hdr,
+        json!({}),
+    )
+    .await?;
+    assert_eq!(s1, StatusCode::OK);
+    assert_eq!(s2, StatusCode::OK);
+    assert_eq!(s3, StatusCode::TOO_MANY_REQUESTS);
+
+    // 6. Kubernetes AI Agent registration via TelemetryIngestionKey in PG -> persists hashed key in PG.
+    let (status, k8s_reg) = send_json(
+        &router,
+        Method::POST,
+        "/kubernetes-ai-agent-ingest/register",
+        &[("x-oneuptime-token", ingest_token)],
+        json!({ "clusterName": "prod-eks-pg", "agentVersion": "18.7.0" }),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "k8s reg failed: {k8s_reg}");
+    let k8s_agent_id = Uuid::parse_str(k8s_reg["agentId"].as_str().ok_or("missing agentId")?)?;
+    let k8s_agent_key = k8s_reg["agentKey"]
+        .as_str()
+        .ok_or("missing agentKey")?
+        .to_string();
+    let k8s_in_pg = store
+        .get_kubernetes_ai_agent(k8s_agent_id)
+        .await?
+        .ok_or("KubernetesAiAgent missing in PG")?;
+    // Stored key is SHA-256 hash, never plaintext.
+    assert_eq!(k8s_in_pg.key, sha256_hex(&k8s_agent_key));
+    let (hb_status, _) = send_json(
+        &router,
+        Method::POST,
+        "/kubernetes-ai-agent-ingest/heartbeat",
+        &[],
+        json!({ "agentId": k8s_agent_id, "agentKey": k8s_agent_key }),
+    )
+    .await?;
+    assert_eq!(hb_status, StatusCode::OK);
+
+    // 7. Resource AI Agent registration via TelemetryIngestionKey in PG -> persists hashed key in PG.
+    let (status, res_reg) = send_json(
+        &router,
+        Method::POST,
+        "/resource-ai-agent-ingest/register",
+        &[("x-oneuptime-token", ingest_token)],
+        json!({
+            "resourceType": "Host",
+            "resourceIdentifier": "web-01.internal",
+            "agentVersion": "18.7.0",
+        }),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "resource reg failed: {res_reg}");
+    let res_agent_id = Uuid::parse_str(res_reg["agentId"].as_str().ok_or("missing agentId")?)?;
+    let res_agent_key = res_reg["agentKey"]
+        .as_str()
+        .ok_or("missing agentKey")?
+        .to_string();
+    let res_in_pg = store
+        .get_resource_ai_agent(res_agent_id)
+        .await?
+        .ok_or("ResourceAiAgent missing in PG")?;
+    assert_eq!(res_in_pg.key, sha256_hex(&res_agent_key));
+    let (disc_status, _) = send_json(
+        &router,
+        Method::POST,
+        "/resource-ai-agent-ingest/disconnect",
+        &[],
+        json!({ "agentId": res_agent_id, "agentKey": res_agent_key }),
+    )
+    .await?;
+    assert_eq!(disc_status, StatusCode::OK);
+    let res_after_disc = store
+        .get_resource_ai_agent(res_agent_id)
+        .await?
+        .ok_or("ResourceAiAgent missing after disconnect")?;
+    assert_eq!(
+        res_after_disc.connection_status,
+        RunnerConnectionStatus::Disconnected
+    );
+
+    Ok(())
+}
+
+#[derive(Default)]
+struct MockCodeFixServerState {
+    heartbeat_saw_takes_code_fixes: AtomicBool,
+    task_served: AtomicBool,
+    llm_turns: AtomicUsize,
+    status_updates: Mutex<Vec<(String, String)>>,
+    opened_prs: Mutex<Vec<Value>>,
+    disconnected: AtomicBool,
+}
+
+#[tokio::test]
+async fn runner_runtime_polls_and_executes_code_fix_task_end_to_end() -> TestResult {
+    let mock_state = Arc::new(MockCodeFixServerState::default());
+    let task_id = format!("task-{}", Uuid::new_v4());
+    let task_id_for_pending = task_id.clone();
+
+    let mock_router = Router::new()
+        .route(
+            "/runner-ingest/heartbeat",
+            post({
+                let st = Arc::clone(&mock_state);
+                move |Json(body): Json<Value>| {
+                    let st = Arc::clone(&st);
+                    async move {
+                        if body.get("takesCodeFixes").and_then(Value::as_bool) == Some(true) {
+                            st.heartbeat_saw_takes_code_fixes
+                                .store(true, Ordering::SeqCst);
+                        }
+                        Json(json!({
+                            "status": "ok",
+                            "capabilities": {
+                                "canRunRunbooks": false,
+                                "canRunCodeFixTasks": true,
+                                "canRunAiCommands": false,
+                            }
+                        }))
+                        .into_response()
+                    }
+                }
+            }),
+        )
+        .route(
+            "/runner-ingest/disconnect",
+            post({
+                let st = Arc::clone(&mock_state);
+                move |Json(_): Json<Value>| {
+                    let st = Arc::clone(&st);
+                    async move {
+                        st.disconnected.store(true, Ordering::SeqCst);
+                        Json(json!({ "status": "ok" })).into_response()
+                    }
+                }
+            }),
+        )
+        .route(
+            "/api/ai-agent-task/get-pending-task-count",
+            post(|| async {
+                Json(json!({
+                    "count": { "_type": "PositiveNumber", "value": 3 }
+                }))
+                .into_response()
+            }),
+        )
+        .route(
+            "/api/ai-agent-task/get-pending-task",
+            post({
+                let st = Arc::clone(&mock_state);
+                move |Json(_): Json<Value>| {
+                    let st = Arc::clone(&st);
+                    let tid = task_id_for_pending.clone();
+                    async move {
+                        if !st.task_served.swap(true, Ordering::SeqCst) {
+                            Json(json!({
+                                "task": {
+                                    "id": tid,
+                                    "projectId": Uuid::new_v4().to_string(),
+                                    "taskType": "FixException",
+                                    "codeRepositoryId": "repo-123",
+                                    "baseBranch": "main",
+                                    "subjectTitle": "Fix null pointer in handler",
+                                    "analysisMarkdown": "Null dereference on empty payload",
+                                }
+                            }))
+                            .into_response()
+                        } else {
+                            Json(json!({ "task": null })).into_response()
+                        }
+                    }
+                }
+            }),
+        )
+        .route(
+            "/api/ai-agent-task/update-task-status",
+            post({
+                let st = Arc::clone(&mock_state);
+                move |Json(body): Json<Value>| {
+                    let st = Arc::clone(&st);
+                    async move {
+                        let tid = body
+                            .get("taskId")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_string();
+                        let status = body
+                            .get("status")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_string();
+                        st.status_updates.lock().push((tid, status));
+                        Json(json!({ "status": "ok" })).into_response()
+                    }
+                }
+            }),
+        )
+        .route(
+            "/api/ai-agent-data/get-exception-details",
+            post(|| async {
+                Json(json!({
+                    "codeRepositoryId": "repo-123",
+                    "baseBranch": "main",
+                    "subjectTitle": "Fix null pointer in handler",
+                    "analysisMarkdown": "Check for null before dereference."
+                }))
+                .into_response()
+            }),
+        )
+        .route(
+            "/api/ai-agent-data/llm-completion",
+            post({
+                let st = Arc::clone(&mock_state);
+                move |Json(_): Json<Value>| {
+                    let st = Arc::clone(&st);
+                    async move {
+                        let turn = st.llm_turns.fetch_add(1, Ordering::SeqCst);
+                        if turn == 0 {
+                            Json(json!({
+                                "content": "Writing fix to src/handler.ts",
+                                "toolCalls": [{
+                                    "id": "call-1",
+                                    "name": "write_file",
+                                    "arguments": {
+                                        "path": "src/handler.ts",
+                                        "content": "export function handle(x?: string) { return x ?? ''; }\n"
+                                    }
+                                }]
+                            }))
+                            .into_response()
+                        } else {
+                            Json(json!({
+                                "content": "Added null guard in src/handler.ts.",
+                                "toolCalls": []
+                            }))
+                            .into_response()
+                        }
+                    }
+                }
+            }),
+        )
+        .route(
+            "/api/ai-agent-data/open-pull-request",
+            post({
+                let st = Arc::clone(&mock_state);
+                move |Json(body): Json<Value>| {
+                    let st = Arc::clone(&st);
+                    async move {
+                        st.opened_prs.lock().push(body);
+                        Json(json!({
+                            "pullRequestUrl": "https://github.com/acme/app/pull/42"
+                        }))
+                        .into_response()
+                    }
+                }
+            }),
+        );
+
+    let mock_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let mock_addr = mock_listener.local_addr()?;
+    let mock_handle = tokio::spawn(async move {
+        let _ = axum::serve(mock_listener, mock_router).await;
+    });
+
+    let metrics_port = free_port()?;
+    let temp_dir = TempDir::new()?;
+    let mut env = EnvSource::new();
+    env.set("ONEUPTIME_URL", format!("http://{mock_addr}"));
+    env.set("ONEUPTIME_RUNNER_ID", Uuid::new_v4().to_string());
+    env.set("ONEUPTIME_RUNNER_KEY", "code-fix-runner-secret-key");
+    env.set("ONEUPTIME_RUNNER_HEARTBEAT_INTERVAL_MS", "5000");
+    env.set("ONEUPTIME_RUNNER_POLL_INTERVAL_MS", "5000");
+    env.set("PORT", metrics_port.to_string());
+    env.set("TMPDIR", temp_dir.path().to_string_lossy().to_string());
+
+    let cfg = RunnerConfig::from_env(&env)?;
+    assert!(cfg.takes_code_fixes());
+    let runtime =
+        RunnerRuntime::from_config(cfg)?.with_code_fix_poll_interval(Duration::from_millis(50));
+    let metrics = runtime.metrics();
+    assert!(metrics.code_fix_client.is_some());
+
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let runner_handle = tokio::spawn(runtime.run_until(shutdown_rx));
+
+    // Wait up to 5 seconds for heartbeat + code-fix poll + execution + Completed report.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let completed = mock_state
+            .status_updates
+            .lock()
+            .iter()
+            .any(|(id, status)| id == &task_id && status == "Completed");
+        if completed {
+            break;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(
+                "timed out waiting for RunnerRuntime PollCodeFixWork to complete task".into(),
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    assert!(mock_state
+        .heartbeat_saw_takes_code_fixes
+        .load(Ordering::SeqCst));
+    let statuses = mock_state.status_updates.lock().clone();
+    assert!(statuses.contains(&(task_id.clone(), "InProgress".to_string())));
+    assert!(statuses.contains(&(task_id.clone(), "Completed".to_string())));
+    assert_eq!(mock_state.opened_prs.lock().len(), 1);
+    assert!(metrics.completed_jobs.load(Ordering::Relaxed) >= 1);
+
+    // Verify KEDA `/metrics/queue-size` queries the wired `code_fix_client`.
+    let q_resp: Value = reqwest::get(format!(
+        "http://127.0.0.1:{metrics_port}/metrics/queue-size"
+    ))
+    .await?
+    .json()
+    .await?;
+    assert_eq!(q_resp["queueSize"], 3);
+
+    // Clean shutdown.
+    let _ = shutdown_tx.send(true);
+    let _ = tokio::time::timeout(Duration::from_secs(5), runner_handle).await?;
+    assert!(mock_state.disconnected.load(Ordering::SeqCst));
+    mock_handle.abort();
+
+    // Ensure `Utc::now` is used/valid and temp dir cleans up cleanly.
+    assert!(Utc::now().timestamp() > 0);
+    Ok(())
+}

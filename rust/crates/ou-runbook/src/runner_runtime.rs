@@ -5,13 +5,14 @@
 //! `/metrics` KEDA endpoint, and concurrent work loops (`ou-runbook::runner_runtime`).
 
 use crate::code_agent::{
-    is_same_server_redirect, without_runner_own_environment, CodeFixBackendClient,
-    RunnerSandboxConfig, SandboxRuntimeMode,
+    is_same_server_redirect, without_runner_own_environment, CodeAgentRunOutcome,
+    CodeFixBackendClient, CodeFixTaskContext, CodeFixTaskType, InHouseCodeAgent,
+    RunnerSandboxConfig, RunnerSandboxDriver, SandboxRuntimeMode, TaskHandlerRegistry,
 };
 use crate::governance::{
     build_runbook_input_env, evaluate_kubectl_argv, redact_runner_own_credentials,
     redact_secret_values, CommandPolicy, KubectlPosture, RunbookStepType, RunnerJobOrigin,
-    RunnerJobResult,
+    RunnerJobResult, SecretRedactor,
 };
 use crate::kubectl_policy::js_trim;
 use crate::kubectl_step::{
@@ -76,6 +77,10 @@ pub type BoxedFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub const DEFAULT_RUNNER_CONCURRENCY: usize = 1;
 /// Default poll interval in ms (`ONEUPTIME_RUNNER_POLL_INTERVAL_MS`).
 pub const DEFAULT_POLL_INTERVAL_MS: u64 = 5_000;
+/// Default code-fix poll interval in ms (Node's `SLEEP_WHEN_NO_TASKS_MS = 60_000`).
+pub const DEFAULT_CODE_FIX_POLL_INTERVAL_MS: u64 = 60_000;
+/// Retry attempts for final code-fix status reports (Node's `FINAL_STATUS_REPORT_RETRIES`).
+pub const CODE_FIX_FINAL_STATUS_RETRIES: usize = 3;
 /// Default runner heartbeat interval in ms (`ONEUPTIME_RUNNER_HEARTBEAT_INTERVAL_MS`).
 pub const DEFAULT_HEARTBEAT_INTERVAL_MS: u64 = 60_000;
 /// Default per-job lease renewal heartbeat interval in ms (`ONEUPTIME_RUNNER_JOB_HEARTBEAT_INTERVAL_MS`).
@@ -508,12 +513,10 @@ impl RunnerConfig {
 
     /// Whether this Runner says, on every heartbeat, that it takes AI code
     /// fixes when they are granted (Node's `RunnerCapabilities.takesCodeFixes`):
-    /// never, as it runs no code-fix loop, which Node's Runner says too where
-    /// it runs none (the Kubernetes agent's). OneUptime then counts it for no
-    /// repository's fixes and says why nothing takes them, rather than
-    /// leaving them queued for a Runner that never claims them.
+    /// every Runner except an in-cluster Kubernetes-agent Runner or one whose
+    /// `ONEUPTIME_RUNNER_ENABLE_CODE_FIXES` override turned code fixes off.
     pub fn takes_code_fixes(&self) -> bool {
-        false
+        !self.is_kubernetes_agent_mode && self.local_overrides.enable_code_fixes != Some(false)
     }
 }
 
@@ -3007,11 +3010,249 @@ async fn handle_runner_health() -> impl IntoResponse {
     (StatusCode::OK, Json(json!({ "status": "ok" })))
 }
 
-/// Production Runner runtime orchestrating all 3 concurrent loops + `/metrics` server.
+/// Outcome of executing one claimed code-fix task via [`poll_code_fix_work_once`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodeFixPollOutcome {
+    /// Claimed task ID.
+    pub task_id: String,
+    /// Task type executed.
+    pub task_type: CodeFixTaskType,
+    /// Final status reported to `/api/ai-agent-task/update-task-status` (`"Completed"` or `"Error"`).
+    pub reported_status: String,
+    /// Agent run outcome when execution completed without error.
+    pub run_outcome: Option<CodeAgentRunOutcome>,
+    /// Error message when execution failed.
+    pub error_message: Option<String>,
+}
+
+/// RAII cleanup guard ensuring temporary code-fix workspaces are removed on drop.
+struct CodeFixWorkspaceCleanup(PathBuf);
+
+impl Drop for CodeFixWorkspaceCleanup {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+async fn report_code_fix_final_status(
+    client: &CodeFixBackendClient,
+    task_id: &str,
+    status: &str,
+    status_message: Option<&str>,
+) {
+    for attempt in 0..CODE_FIX_FINAL_STATUS_RETRIES {
+        if client
+            .update_task_status(task_id, status, status_message)
+            .await
+            .is_ok()
+        {
+            return;
+        }
+        if attempt + 1 < CODE_FIX_FINAL_STATUS_RETRIES {
+            tokio::time::sleep(Duration::from_millis(250 * (1u64 << attempt))).await;
+        }
+    }
+}
+
+/// Fetches optional task details from the handler's backend endpoint and builds a
+/// [`CodeFixTaskContext`] from the claimed task + fetched detail payload.
+async fn build_code_fix_task_context(
+    client: &CodeFixBackendClient,
+    task: &Value,
+    task_id: &str,
+    task_type: CodeFixTaskType,
+    detail_endpoint: &str,
+) -> CodeFixTaskContext {
+    let fetched = match detail_endpoint {
+        "/api/ai-agent-data/get-exception-details" => {
+            client.get_exception_details(task_id).await.ok()
+        }
+        "/api/ai-agent-data/get-instrumentation-task-details" => {
+            client.get_instrumentation_task_details(task_id).await.ok()
+        }
+        "/api/ai-agent-data/get-github-task-details" => {
+            client.get_github_task_details(task_id).await.ok()
+        }
+        "/api/ai-agent-data/get-code-task-details" => {
+            client.get_code_task_details(task_id).await.ok()
+        }
+        _ => None,
+    };
+
+    let str_field = |key: &str| -> Option<String> {
+        fetched
+            .as_ref()
+            .and_then(|v| v.get(key))
+            .or_else(|| task.get(key))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+    };
+    let bool_field = |key: &str| -> bool {
+        fetched
+            .as_ref()
+            .and_then(|v| v.get(key))
+            .or_else(|| task.get(key))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    };
+
+    let code_repository_id = str_field("codeRepositoryId").unwrap_or_default();
+    let base_branch = str_field("baseBranch").unwrap_or_else(|| "main".to_string());
+    let subject_title = str_field("subjectTitle")
+        .or_else(|| str_field("title"))
+        .or_else(|| str_field("exceptionMessage"))
+        .unwrap_or_else(|| format!("Code fix task {task_id}"));
+    let analysis_markdown = str_field("analysisMarkdown")
+        .or_else(|| str_field("description"))
+        .or_else(|| str_field("stackTrace"))
+        .unwrap_or_default();
+
+    CodeFixTaskContext {
+        task_id: task_id.to_string(),
+        task_type,
+        code_repository_id,
+        base_branch,
+        subject_title,
+        analysis_markdown,
+        subject_is_private: bool_field("subjectIsPrivate"),
+        memory_brief: str_field("memoryBrief"),
+        setup_command: str_field("setupCommand"),
+        build_command: str_field("buildCommand"),
+        test_command: str_field("testCommand"),
+    }
+}
+
+/// Executes a single `PollCodeFixWork` iteration: checks effective capabilities,
+/// polls `/api/ai-agent-task/get-pending-task`, transitions `InProgress`, runs
+/// [`InHouseCodeAgent`] inside an ephemeral workspace under `config.temp_dir`,
+/// and reports `Completed` or `Error` back to OneUptime.
+pub async fn poll_code_fix_work_once(
+    client: &CodeFixBackendClient,
+    config: &RunnerConfig,
+    standing: &RunnerStanding,
+) -> Result<Option<CodeFixPollOutcome>, RunnerRuntimeError> {
+    if !standing.capabilities().can_run_code_fix_tasks {
+        return Ok(None);
+    }
+
+    let pending_resp = client
+        .get_pending_task()
+        .await
+        .map_err(|err| RunnerRuntimeError::Ingest(err.to_string()))?;
+
+    let Some(task) = pending_resp.get("task").filter(|v| v.is_object()) else {
+        return Ok(None);
+    };
+    let Some(task_id) = task
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+    else {
+        return Ok(None);
+    };
+
+    let task_type = task
+        .get("taskType")
+        .and_then(Value::as_str)
+        .and_then(CodeFixTaskType::parse)
+        .unwrap_or(CodeFixTaskType::FixException);
+
+    // Notify server we are starting the claimed task (idempotent with server-side claim).
+    if let Err(err) = client
+        .update_task_status(&task_id, "InProgress", None)
+        .await
+    {
+        return Err(RunnerRuntimeError::Ingest(err.to_string()));
+    }
+
+    let registry = TaskHandlerRegistry::new();
+    let detail_endpoint = registry
+        .get(task_type)
+        .map(|spec| spec.detail_endpoint)
+        .unwrap_or("/api/ai-agent-data/get-exception-details");
+    let posts_github_review = registry
+        .get(task_type)
+        .is_some_and(|spec| spec.posts_github_review);
+
+    let ctx = build_code_fix_task_context(client, task, &task_id, task_type, detail_endpoint).await;
+
+    let workspace_dir = config
+        .temp_dir
+        .join(format!("oneuptime-code-fix-{}", Uuid::new_v4()));
+    if let Err(err) = std::fs::create_dir_all(&workspace_dir) {
+        let msg = format!("failed to prepare code-fix workspace: {err}");
+        report_code_fix_final_status(client, &task_id, "Error", Some(&msg)).await;
+        return Ok(Some(CodeFixPollOutcome {
+            task_id,
+            task_type,
+            reported_status: "Error".to_string(),
+            run_outcome: None,
+            error_message: Some(msg),
+        }));
+    }
+    let _cleanup = CodeFixWorkspaceCleanup(workspace_dir.clone());
+
+    let mut sandbox_cfg = config.sandbox_config();
+    sandbox_cfg.require_isolated_sandbox = standing.is_global_runner();
+    let sandbox = RunnerSandboxDriver::new(sandbox_cfg);
+
+    let redactor = SecretRedactor::new();
+    if let Some(ref key) = config.runner_key {
+        redactor.register(key, "runnerKey");
+    }
+    let redactor = Arc::new(redactor);
+    let agent = InHouseCodeAgent::new(Arc::new(client.clone()), sandbox, redactor.clone());
+    let head_branch = format!(
+        "oneuptime/fix-{}",
+        task_id.chars().take(12).collect::<String>()
+    );
+    let open_pr = !ctx.code_repository_id.is_empty();
+
+    match agent.run(&ctx, &workspace_dir, &head_branch, open_pr).await {
+        Ok(outcome) => {
+            if posts_github_review && !outcome.summary.is_empty() {
+                let _ = client
+                    .post_github_review(&task_id, &outcome.summary, "COMMENT")
+                    .await;
+            }
+            let summary = redactor.redact(&outcome.summary, &[]);
+            let status_msg = (!summary.is_empty()).then_some(summary.as_str());
+            report_code_fix_final_status(client, &task_id, "Completed", status_msg).await;
+            Ok(Some(CodeFixPollOutcome {
+                task_id,
+                task_type,
+                reported_status: "Completed".to_string(),
+                run_outcome: Some(outcome),
+                error_message: None,
+            }))
+        }
+        Err(err) => {
+            let msg = redactor.redact(&err.to_string(), &[]);
+            report_code_fix_final_status(client, &task_id, "Error", Some(&msg)).await;
+            Ok(Some(CodeFixPollOutcome {
+                task_id,
+                task_type,
+                reported_status: "Error".to_string(),
+                run_outcome: None,
+                error_message: Some(msg),
+            }))
+        }
+    }
+}
+
+/// Production Runner runtime orchestrating all 3 concurrent loops (`Heartbeat`,
+/// `PollRunbookWork`, and `PollCodeFixWork`) + `/metrics` server.
 #[derive(Debug)]
 pub struct RunnerRuntime {
     config: RunnerConfig,
     ingest_client: RunnerIngestClient,
+    code_fix_client: Option<CodeFixBackendClient>,
+    code_fix_poll_interval: Duration,
     executor: Arc<RunnerStepExecutor>,
     metrics: Arc<RunnerMetricsState>,
 }
@@ -3024,22 +3265,40 @@ impl RunnerRuntime {
         let ingest_client = RunnerIngestClient::trusting(
             &config.oneuptime_url,
             runner_id,
-            runner_key,
+            runner_key.clone(),
             &executor.trust_roots,
         )?;
-        // No code-fix lane runs here (`takes_code_fixes`), so its queue is
-        // none of this Runner's: KEDA is told it is empty, never to scale the
-        // Runner up for fixes it does not take.
+        let code_fix_client = if config.takes_code_fixes() {
+            Some(
+                CodeFixBackendClient::trusting(
+                    &config.oneuptime_url,
+                    runner_id.to_string(),
+                    runner_key,
+                    &executor.trust_roots,
+                )
+                .map_err(|err| RunnerRuntimeError::Config(err.to_string()))?,
+            )
+        } else {
+            None
+        };
         let metrics = Arc::new(RunnerMetricsState::new(
             executor.standing.capabilities(),
-            None,
+            code_fix_client.clone(),
         ));
         Ok(Self {
             config,
             ingest_client,
+            code_fix_client,
+            code_fix_poll_interval: Duration::from_millis(DEFAULT_CODE_FIX_POLL_INTERVAL_MS),
             executor,
             metrics,
         })
+    }
+
+    /// Overrides the `PollCodeFixWork` polling interval (defaults to 60 seconds).
+    pub fn with_code_fix_poll_interval(mut self, interval: Duration) -> Self {
+        self.code_fix_poll_interval = interval.max(Duration::from_millis(25));
+        self
     }
 
     /// Returns shared metrics state.
@@ -3082,10 +3341,13 @@ impl RunnerRuntime {
 
         let standing = self.executor.standing.clone();
         let concurrency_sem = Arc::new(Semaphore::new(self.config.concurrency));
+        let code_fix_sem = Arc::new(Semaphore::new(1));
         let mut hb_interval =
             tokio::time::interval(Duration::from_millis(self.config.heartbeat_interval_ms));
         let mut poll_interval =
             tokio::time::interval(Duration::from_millis(self.config.poll_interval_ms));
+        let mut code_fix_interval = tokio::time::interval(self.code_fix_poll_interval);
+        code_fix_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
         loop {
             tokio::select! {
@@ -3161,6 +3423,28 @@ impl RunnerRuntime {
                             let _ = run_claimed_job_lifecycle(&client, &executor, job, job_hb).await;
                             metrics.active_jobs.fetch_sub(1, Ordering::Relaxed);
                             metrics.completed_jobs.fetch_add(1, Ordering::Relaxed);
+                        });
+                    }
+                }
+                _ = code_fix_interval.tick(), if self.code_fix_client.is_some() => {
+                    if !standing.capabilities().can_run_code_fix_tasks {
+                        continue;
+                    }
+                    let Ok(permit) = code_fix_sem.clone().try_acquire_owned() else {
+                        continue;
+                    };
+                    if let Some(client) = self.code_fix_client.clone() {
+                        let cfg = self.config.clone();
+                        let st = standing.clone();
+                        let metrics = self.metrics.clone();
+                        tokio::spawn(async move {
+                            let _permit = permit;
+                            metrics.active_jobs.fetch_add(1, Ordering::Relaxed);
+                            let ran = poll_code_fix_work_once(&client, &cfg, &st).await;
+                            metrics.active_jobs.fetch_sub(1, Ordering::Relaxed);
+                            if matches!(ran, Ok(Some(_))) {
+                                metrics.completed_jobs.fetch_add(1, Ordering::Relaxed);
+                            }
                         });
                     }
                 }

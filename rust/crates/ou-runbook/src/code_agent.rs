@@ -5,6 +5,7 @@
 
 use crate::governance::{redact_secrets, SecretRedactor};
 use async_trait::async_trait;
+use ou_http_kit::{node_tls_config_with, CertificateCheck, TrustRoots};
 use reqwest::redirect::Policy as RedirectPolicy;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -286,7 +287,17 @@ impl CodeFixBackendClient {
         agent_id: impl Into<String>,
         agent_key: impl Into<String>,
     ) -> Result<Self, CodeAgentError> {
-        Self::connect(base_url, agent_id.into(), agent_key.into())
+        Self::connect(base_url, agent_id.into(), agent_key.into(), None)
+    }
+
+    /// Creates a new backend client trusting the provided TLS `roots` (OpenSSL + `NODE_EXTRA_CA_CERTS`).
+    pub fn trusting(
+        base_url: &str,
+        agent_id: impl Into<String>,
+        agent_key: impl Into<String>,
+        roots: &TrustRoots,
+    ) -> Result<Self, CodeAgentError> {
+        Self::connect(base_url, agent_id.into(), agent_key.into(), Some(roots))
     }
 
     // One function whatever types `new` is called with, so every client shares one
@@ -295,6 +306,7 @@ impl CodeFixBackendClient {
         base_url: &str,
         agent_id: String,
         agent_key: String,
+        roots: Option<&TrustRoots>,
     ) -> Result<Self, CodeAgentError> {
         let parsed = Url::parse(base_url).map_err(backend_failure("invalid URL"))?;
         let origin_for_redirect = parsed.clone();
@@ -309,7 +321,13 @@ impl CodeFixBackendClient {
                 attempt.error(refusal)
             }
         });
-        let http = reqwest::Client::builder()
+        let tls =
+            roots.and_then(|roots| node_tls_config_with(CertificateCheck::Required, roots).ok());
+        let http = tls
+            .into_iter()
+            .fold(reqwest::Client::builder(), |builder, tls| {
+                builder.use_preconfigured_tls(tls)
+            })
             .redirect(redirect_policy)
             .timeout(Duration::from_secs(60))
             .build()
@@ -688,6 +706,13 @@ pub enum CodeFixTaskType {
     GitHubPullRequestReview,
     /// Execute an interactive engineering code request.
     CodeRequest,
+}
+
+impl CodeFixTaskType {
+    /// Parses a task type discriminator string from `/api/ai-agent-task/get-pending-task`.
+    pub fn parse(raw: &str) -> Option<Self> {
+        serde_json::from_value(Value::String(raw.trim().to_string())).ok()
+    }
 }
 
 /// Complete array of all 17 `CodeFixTaskType` variants.
