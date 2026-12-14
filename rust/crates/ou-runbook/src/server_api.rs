@@ -970,29 +970,32 @@ fn principal_from_interaction_props(
     }
 
     let project_id_str = project_id.to_string();
-    let (can_execute, can_advance, can_manage_webhook) =
-        if let Some(tp) = props.user_tenant_access_permission.get(&project_id_str) {
-            let blocked_wide: HashSet<&str> = tp
-                .permissions
-                .iter()
-                .filter(|p| p.is_block_permission && p.label_ids.is_empty())
-                .map(|p| p.permission.as_str())
-                .collect();
-            let allowed: HashSet<&str> = tp
-                .permissions
-                .iter()
-                .filter(|p| !p.is_block_permission && !blocked_wide.contains(p.permission.as_str()))
-                .map(|p| p.permission.as_str())
-                .collect();
-            let has_any = |list: &[&str]| list.iter().any(|p| allowed.contains(*p));
-            let can_write = !props.is_read_only_credential;
-            let execute = can_write && has_any(RUNBOOK_RUN_PERMISSIONS);
-            let advance = can_write && has_any(RUNBOOK_ADVANCE_PERMISSIONS);
-            let manage_webhook = execute && has_any(RUNBOOK_EDIT_PERMISSIONS);
-            (execute, advance, manage_webhook)
-        } else {
-            (false, false, false)
-        };
+    let (can_execute, can_advance, can_manage_webhook) = if let Some(tp) = props
+        .user_tenant_access_permission
+        .get(&project_id_str)
+        .filter(|tp| !tp.is_sso_sign_in_awaited)
+    {
+        let blocked_wide: HashSet<&str> = tp
+            .permissions
+            .iter()
+            .filter(|p| p.is_block_permission && p.label_ids.is_empty())
+            .map(|p| p.permission.as_str())
+            .collect();
+        let allowed: HashSet<&str> = tp
+            .permissions
+            .iter()
+            .filter(|p| !p.is_block_permission && !blocked_wide.contains(p.permission.as_str()))
+            .map(|p| p.permission.as_str())
+            .collect();
+        let has_any = |list: &[&str]| list.iter().any(|p| allowed.contains(*p));
+        let can_write = !props.is_read_only_credential;
+        let execute = can_write && has_any(RUNBOOK_RUN_PERMISSIONS);
+        let advance = can_write && has_any(RUNBOOK_ADVANCE_PERMISSIONS);
+        let manage_webhook = execute && has_any(RUNBOOK_EDIT_PERMISSIONS);
+        (execute, advance, manage_webhook)
+    } else {
+        (false, false, false)
+    };
 
     Ok(OperatorPrincipal {
         user_id,
@@ -1007,11 +1010,10 @@ async fn resolve_operator_principal(
     state: &RunbookServerState,
     headers: &HeaderMap,
 ) -> Result<OperatorPrincipal, Response> {
-    if headers.contains_key("x-user-id") {
-        return extract_operator_principal(headers);
-    }
     if let Some(ref resolver) = state.auth_resolver {
         let mut normalized_headers = headers.clone();
+        normalized_headers.remove("x-user-id");
+        normalized_headers.remove("x-permissions");
         if !normalized_headers.contains_key("projectid")
             && !normalized_headers.contains_key("tenantid")
         {

@@ -9,6 +9,8 @@ use axum::{
 };
 use chrono::Utc;
 use http_body_util::BodyExt as _;
+use ou_base_api::{AuthResolver, InMemoryAuthResolver, ProjectAuthState};
+use ou_db_pg::{UserPermission, UserTenantAccessPermission};
 use ou_runbook::{
     build_router, ExternalMcpServerConfig, InMemoryRunbookQueue, RegisteredRunner, Runbook,
     RunbookExecutionEngine, RunbookExecutionStatus, RunbookServerState, RunbookStep,
@@ -821,5 +823,121 @@ async fn an_mcp_proxy_step_is_handed_its_own_projects_server_only() -> TestResul
             assert_eq!(job["secretValues"], json!([]), "{server_id:?}");
         }
     }
+    Ok(())
+}
+
+/// Regression test for CRITICAL #2: when `state.auth_resolver` is configured,
+/// forged `x-user-id`, `x-project-id`, and `x-permissions` headers MUST be
+/// ignored and never bypass authentication or RBAC.
+#[tokio::test]
+async fn auth_resolver_rejects_forged_operator_headers() -> TestResult {
+    let (engine, _queue) = RunbookExecutionEngine::in_memory();
+    let engine = Arc::new(engine);
+    let project_id = Uuid::new_v4();
+    let project_id_str = project_id.to_string();
+    let rb = runbook(project_id, vec![step("manual", RunbookStepType::Manual)]);
+    let rb_id = rb.id;
+    engine.upsert_runbook(rb);
+
+    let resolver = Arc::new(InMemoryAuthResolver::new("runbook-test-secret"));
+    resolver.add_project(ProjectAuthState {
+        project_id: project_id_str.clone(),
+        is_blocked: false,
+        current_plan: None,
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    let viewer_key = Uuid::new_v4();
+    resolver.add_project_api_key(
+        viewer_key,
+        project_id_str.clone(),
+        Uuid::new_v4().to_string(),
+        "viewer-key",
+        UserTenantAccessPermission {
+            is_sso_sign_in_awaited: false,
+            permissions: vec![UserPermission::allow("ReadRunbook")],
+        },
+        false,
+    );
+    let admin_key = Uuid::new_v4();
+    resolver.add_project_api_key(
+        admin_key,
+        project_id_str.clone(),
+        Uuid::new_v4().to_string(),
+        "admin-key",
+        UserTenantAccessPermission {
+            is_sso_sign_in_awaited: false,
+            permissions: vec![UserPermission::allow("RunbookAdmin")],
+        },
+        false,
+    );
+
+    let state = Arc::new(
+        RunbookServerState::new(engine)
+            .with_auth_resolver(Arc::clone(&resolver) as Arc<dyn AuthResolver>),
+    );
+    let app = build_router(state);
+
+    let forged_user = Uuid::new_v4().to_string();
+    let forged_headers = [
+        ("x-user-id", forged_user.as_str()),
+        ("x-project-id", project_id_str.as_str()),
+        ("x-permissions", "runbook:execute,runbook:manage-webhook"),
+    ];
+
+    // 1. Unauthenticated caller forging x-user-id/x-project-id/x-permissions -> 401 Unauthorized.
+    for uri in [
+        format!("/runbook/run/{rb_id}"),
+        format!("/runbook/webhook-secret/{rb_id}"),
+        format!("/runbook/webhook-secret/{rb_id}/reset"),
+    ] {
+        let (status, _) = send(&app, &uri, &forged_headers, json!({})).await?;
+        assert_eq!(
+            status,
+            StatusCode::UNAUTHORIZED,
+            "forged headers must be rejected on {uri}"
+        );
+    }
+
+    // 2. Authenticated viewer forging x-permissions cannot escalate to execute/manage-webhook.
+    let viewer_key_str = viewer_key.to_string();
+    let viewer_forged_headers = [
+        ("apikey", viewer_key_str.as_str()),
+        ("x-user-id", forged_user.as_str()),
+        ("x-project-id", project_id_str.as_str()),
+        ("x-permissions", "runbook:execute,runbook:manage-webhook"),
+    ];
+    let (status, _) = send(
+        &app,
+        &format!("/runbook/run/{rb_id}"),
+        &viewer_forged_headers,
+        json!({}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let (status, _) = send(
+        &app,
+        &format!("/runbook/webhook-secret/{rb_id}"),
+        &viewer_forged_headers,
+        json!({}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // 3. Legitimate RunbookAdmin API key still succeeds.
+    let admin_key_str = admin_key.to_string();
+    let (status, _) = send(
+        &app,
+        &format!("/runbook/run/{rb_id}"),
+        &[
+            ("apikey", admin_key_str.as_str()),
+            ("projectid", project_id_str.as_str()),
+        ],
+        json!({}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+
     Ok(())
 }
