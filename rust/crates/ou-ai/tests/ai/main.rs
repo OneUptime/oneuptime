@@ -3,6 +3,7 @@
 
 mod api;
 mod billing;
+mod code_fix_types;
 mod common;
 mod daily_usage;
 mod hooks;
