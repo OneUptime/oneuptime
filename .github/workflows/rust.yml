@@ -41,9 +41,15 @@ jobs:
     timeout-minutes: 30
     env:
       CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
       RUSTFLAGS: "-D warnings"
     steps:
       - uses: actions/checkout@v4
+
+      - name: Free disk space if the runner is short of it
+        uses: ./.github/actions/free-disk-space
+        with:
+          min-free-gb: "40"
 
       - name: Install native linker and Rust components
         run: |
@@ -102,6 +108,7 @@ jobs:
     timeout-minutes: 60
     env:
       CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
       RUSTFLAGS: "-D warnings"
       # The servers the tests run against (rust/crates/ou-testkit), started
       # below. OU_TEST_REQUIRE_SERVICES fails a test whose server is missing
@@ -113,6 +120,12 @@ jobs:
       OU_TEST_REQUIRE_SERVICES: "1"
     steps:
       - uses: actions/checkout@v4
+
+      - name: Free disk space if the runner is short of it
+        uses: ./.github/actions/free-disk-space
+        with:
+          min-free-gb: "70"
+          aggressive: "true"
 
       # The datastores every install runs (docker-compose.base.yml): PostgreSQL
       # 15, and ClickHouse with its one-node "oneuptime" cluster and embedded
@@ -208,7 +221,9 @@ jobs:
       # hangs is stopped after five minutes (rust/.config/nextest.toml).
       - name: Run the tests with coverage (cargo-llvm-cov nextest)
         working-directory: rust
-        run: cargo llvm-cov nextest --workspace --all-features --no-fail-fast --summary-only
+        run: |
+          cargo llvm-cov clean --workspace
+          cargo llvm-cov nextest --workspace --all-features --no-fail-fast --summary-only
 
       # The generated code the repository commits - the TypeScript SDK's
       # models in packages/SDK/src/generated - must be what the generator
@@ -331,9 +346,15 @@ jobs:
     timeout-minutes: 30
     env:
       CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
       RUSTFLAGS: "-D warnings"
     steps:
       - uses: actions/checkout@v4
+
+      - name: Free disk space if the runner is short of it
+        uses: ./.github/actions/free-disk-space
+        with:
+          min-free-gb: "40"
 
       - name: Install native linker and Rust components
         run: |
@@ -407,6 +428,7 @@ jobs:
     timeout-minutes: 45
     env:
       CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
       RUSTFLAGS: "-D warnings"
       OU_TEST_PG_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
       OU_TEST_CLICKHOUSE_URL: http://default:password@127.0.0.1:8123
@@ -414,6 +436,11 @@ jobs:
       OU_TEST_REQUIRE_SERVICES: "1"
     steps:
       - uses: actions/checkout@v4
+
+      - name: Free disk space if the runner is short of it
+        uses: ./.github/actions/free-disk-space
+        with:
+          min-free-gb: "50"
 
       - name: Start PostgreSQL, ClickHouse and Valkey
         run: |
@@ -487,7 +514,9 @@ jobs:
       # covered: --fail-under-lines fails the step on the first that is not.
       - name: Run the tests with coverage (cargo-llvm-cov nextest)
         working-directory: ee/Rust
-        run: cargo llvm-cov nextest --workspace --all-features --no-fail-fast --summary-only --fail-under-lines 100
+        run: |
+          cargo llvm-cov clean --workspace
+          cargo llvm-cov nextest --workspace --all-features --no-fail-fast --summary-only --fail-under-lines 100
 
   cross-compile-check:
     name: Cross-Target Compile Check (amd64 & arm64)

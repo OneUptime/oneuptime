@@ -82,6 +82,12 @@ ou-wire = { path = "../../rust/crates/ou-wire" }
 # directory the Community server was built in: with the same profile it is
 # the same kind of build, and it reuses the artifacts of the crates the
 # two share instead of compiling them again with other flags.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = 0
+
 [profile.release]
 lto = "thin"
 codegen-units = 1
