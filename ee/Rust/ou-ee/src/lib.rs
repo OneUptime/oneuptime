@@ -20,6 +20,7 @@ pub mod billing;
 pub mod caller;
 pub mod governance;
 pub mod license;
+pub mod license_hooks;
 pub mod marketplace;
 pub mod scim;
 pub mod server;
