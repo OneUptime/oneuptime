@@ -21,9 +21,10 @@ import path from "path";
  * The end state, which every image has reached: no ts-node in a running
  * image at all. The agents (KubernetesCostAgent, KubernetesLogTailer, ...)
  * run `CMD ["node", "build/dist/Index.js"]`, which tsc wrote; the servers
- * (App, Home, ingress, Probe, Runner, test server) compile each TypeScript
- * file beside itself with Common/Server/Utils/TsNode/Precompile.js and their
- * start script runs Index.js after PrecompiledSourceMaps.js. These tests hold
+ * (App, Probe, Runner, test server) compile each TypeScript file beside
+ * itself with Common/Server/Utils/TsNode/Precompile.js and their start
+ * script runs Index.js after PrecompiledSourceMaps.js. Home's image and the
+ * ingress's run Rust binaries instead. These tests hold
  * every image to that, and to checking its types at build time, since
  * nothing checks them when it runs.
  */
@@ -325,19 +326,21 @@ const SERVICE_IMAGES: Array<ServiceImage> = listServiceImages();
 // Services whose production image runs a compiled native Rust binary instead of Node.js.
 const NATIVE_RUST_SERVICES: Array<string> = ["Home"];
 
-// The nginx image boots run.sh, which calls `npm start` internally.
-const NGINX_WRAPPER_SERVICES: Array<string> = ["Nginx"];
+/*
+ * The ingress image runs nginx, and run.sh starts its certificate sidecar,
+ * oneuptime-ingress, a Rust binary the image compiles: it runs no Node.js,
+ * whatever its package's start script says.
+ */
+const RUST_SIDECAR_SERVICES: Array<string> = ["Nginx"];
 
-const bootsThroughTsNodeIncludingWrappers: (image: ServiceImage) => boolean = (
+// A service whose image runs no Node.js at all.
+const runsNoNode: (image: ServiceImage) => boolean = (
   image: ServiceImage,
 ): boolean => {
-  if (NGINX_WRAPPER_SERVICES.includes(image.service)) {
-    return (
-      image.startScript !== null &&
-      image.startScript.includes("ts-node/register")
-    );
-  }
-  return bootsThroughTsNode(image);
+  return (
+    NATIVE_RUST_SERVICES.includes(image.service) ||
+    RUST_SIDECAR_SERVICES.includes(image.service)
+  );
 };
 
 describe("Container boot configuration", () => {
@@ -357,11 +360,9 @@ describe("Container boot configuration", () => {
      */
     test("not one does", () => {
       expect(
-        SERVICE_IMAGES.filter(bootsThroughTsNodeIncludingWrappers).map(
-          (image: ServiceImage) => {
-            return image.service;
-          },
-        ),
+        SERVICE_IMAGES.filter(bootsThroughTsNode).map((image: ServiceImage) => {
+          return image.service;
+        }),
       ).toEqual([]);
     });
 
@@ -380,21 +381,21 @@ describe("Container boot configuration", () => {
     const servers: Array<ServiceImage> = SERVICE_IMAGES.filter(
       (image: ServiceImage) => {
         return (
-          !NATIVE_RUST_SERVICES.includes(image.service) &&
+          !runsNoNode(image) &&
           image.startScript !== null &&
           STARTS_PRECOMPILED_SERVER.test(image.startScript)
         );
       },
     );
 
-    test("the App, the ingress, the Probe, the Runner and the test server", () => {
+    test("the App, the Probe, the Runner and the test server", () => {
       expect(
         servers
           .map((image: ServiceImage) => {
             return image.service;
           })
           .sort(),
-      ).toEqual(["App", "Nginx", "Probe", "Runner", "TestServer"]);
+      ).toEqual(["App", "Probe", "Runner", "TestServer"]);
     });
 
     /*
@@ -460,7 +461,7 @@ describe("Container boot configuration", () => {
     const compiledImages: Array<ServiceImage> = SERVICE_IMAGES.filter(
       (image: ServiceImage) => {
         return (
-          !NATIVE_RUST_SERVICES.includes(image.service) &&
+          !runsNoNode(image) &&
           (CMD_PRECOMPILED_ENTRYPOINT.test(image.productionStanza) ||
             (image.startScript !== null &&
               STARTS_PRECOMPILED_SERVER.test(image.startScript)))
@@ -508,6 +509,37 @@ describe("Container boot configuration", () => {
         expect(stanza).toMatch(USER_NODE_INSTRUCTION);
         expect(stanza).toMatch(/ENTRYPOINT\s*\[\s*"\/usr\/local\/bin\//);
         expect(stanza).not.toMatch(TS_NODE_ANYWHERE);
+      },
+    );
+  });
+
+  describe("the ingress image compiles its Rust sidecar at build time and runs no Node.js", () => {
+    test.each(RUST_SIDECAR_SERVICES)(
+      "%s builds oneuptime-ingress in release, and its run.sh starts that and no Node.js",
+      (service: string) => {
+        const image: ServiceImage | undefined = SERVICE_IMAGES.find(
+          (i: ServiceImage) => {
+            return i.service === service;
+          },
+        );
+        const runScript: string = fs
+          .readFileSync(
+            path.join(REPO_ROOT, "packages", service, "run.sh"),
+            "utf8",
+          )
+          .split("\n")
+          .filter((line: string) => {
+            return !line.trim().startsWith("#");
+          })
+          .join("\n");
+
+        expect(image).toBeDefined();
+        expect(image?.productionDockerfile ?? "").toMatch(
+          /RUN\s+cargo\s+build\s+--release\s+--bin\s+oneuptime-ingress\b/,
+        );
+        expect(image?.productionStanza ?? "").not.toMatch(TS_NODE_ANYWHERE);
+        expect(runScript).toContain("exec oneuptime-ingress");
+        expect(runScript).not.toMatch(/\bnode\b|\bnpm\b/);
       },
     );
   });

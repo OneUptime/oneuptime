@@ -8,12 +8,15 @@
  * with the certificate and key in that Secret. The chart's notes can say a
  * Secret is not there, but not whether its key is the certificate's or the
  * certificate covers host: the gateway checks that, and diagnose.sh runs the
- * same check in a gateway pod (node HostCertificate.js --check) and reports
- * each line it prints, with the gateway's own id.
+ * same check in a gateway pod (oneuptime-ingress host-certificate --check,
+ * or node HostCertificate.js --check in a gateway image from before the
+ * certificate sidecar was written in Rust) and reports each line it prints,
+ * with the gateway's own id.
  *
  * The script's functions are sourced with a fake kubectl, and the check the
- * pod runs is the real packages/Nginx/HostCertificate.js, run here with this
- * machine's node against certificates made with openssl when the suite
+ * pod runs is the real packages/Nginx/HostCertificate.js, whose lines the
+ * Rust sidecar's check prints too (rust/crates/ou-ingress), run here with
+ * this machine's node against certificates made with openssl when the suite
  * starts. Nothing reaches a cluster. The last tests run the whole script
  * against a fake cluster (Utils/FakeKubectl.js).
  */
@@ -38,6 +41,9 @@ const HOST_CERTIFICATE = path.join(
 const HOST = "oneuptime.example.com";
 const POD = "oneuptime-nginx-6d9f7c5b8-x2k4q";
 const SECRET_FILE = "/etc/oneuptime/host-certificate/tls.crt";
+// What a gateway pod runs: the Rust sidecar's check, or Node's in an older image.
+const OWN_CERTIFICATE_CHECK =
+  "if command -v oneuptime-ingress >/dev/null 2>&1; then exec oneuptime-ingress host-certificate --check; fi; exec node /usr/src/app/HostCertificate.js --check";
 
 const hasBash = spawnSync("bash", ["--version"]).status === 0;
 const hasOpenssl = spawnSync("openssl", ["version"]).status === 0;
@@ -254,12 +260,7 @@ describeWithTools("diagnose.sh checks your own certificate for host", () => {
     expect(result.findings).toEqual([]);
     // The gateway's own check, in a gateway pod.
     expect(result.selectors.trim()).toBe("app=oneuptime-nginx");
-    expect(result.execArgs).toEqual([
-      POD,
-      "node",
-      "/usr/src/app/HostCertificate.js",
-      "--check",
-    ]);
+    expect(result.execArgs).toEqual([POD, "sh", "-c", OWN_CERTIFICATE_CHECK]);
   });
 
   test("a key that is not the certificate's is critical, with the gateway's id and its fix", () => {
@@ -379,7 +380,7 @@ describeWithTools("diagnose.sh checks your own certificate for host", () => {
     });
 
     expect(result.findings).toEqual([
-      `own-certificate-unchecked|SKIP|nginx|Could not run node HostCertificate.js --check in the gateway pod ${POD} (error: unable to upgrade connection: container not found ("oneuptime-nginx")), so whether it can serve your own certificate for host (ssl.certificate.existingSecret) was not checked|Read the gateway's log (kubectl -n oneuptime logs ${POD}): it says why it cannot serve your certificate, when it cannot. A gateway image older than the chart serves no certificate of yours at all: run the image of the chart's own version (image.tag).`,
+      `own-certificate-unchecked|SKIP|nginx|Could not run oneuptime-ingress host-certificate --check in the gateway pod ${POD} (error: unable to upgrade connection: container not found ("oneuptime-nginx")), so whether it can serve your own certificate for host (ssl.certificate.existingSecret) was not checked|Read the gateway's log (kubectl -n oneuptime logs ${POD}): it says why it cannot serve your certificate, when it cannot. A gateway image older than the chart serves no certificate of yours at all: run the image of the chart's own version (image.tag).`,
     ]);
     expect(result.accessExec).toBe("yes");
   });
@@ -405,7 +406,7 @@ describeWithTools("diagnose.sh checks your own certificate for host", () => {
 
     expect(result.findings).toEqual([
       expect.stringContaining(
-        `own-certificate-unchecked|SKIP|nginx|Could not run node HostCertificate.js --check in the gateway pod ${POD} (its image has no HostCertificate.js: it is older than the chart)`,
+        `own-certificate-unchecked|SKIP|nginx|Could not run oneuptime-ingress host-certificate --check in the gateway pod ${POD} (its image has no check of your own certificate: it is older than the chart)`,
       ),
     ]);
   });
@@ -419,7 +420,7 @@ describeWithTools("diagnose.sh checks your own certificate for host", () => {
 
     expect(result.findings).toEqual([
       expect.stringContaining(
-        `own-certificate-unchecked|SKIP|nginx|Could not run node HostCertificate.js --check in the gateway pod ${POD} (the gateway pod did not answer within 1 seconds)`,
+        `own-certificate-unchecked|SKIP|nginx|Could not run oneuptime-ingress host-certificate --check in the gateway pod ${POD} (the gateway pod did not answer within 1 seconds)`,
       ),
     ]);
   });
@@ -465,7 +466,7 @@ describeWithTools(
       cluster.exec = [
         {
           pod: "^oneuptime-nginx-",
-          command: "^node /usr/src/app/HostCertificate\\.js --check$",
+          command: "^sh -c .*oneuptime-ingress host-certificate --check",
           stdout: lines.join("\n") + "\n",
         },
       ].concat(cluster.exec);

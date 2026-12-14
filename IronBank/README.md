@@ -66,10 +66,10 @@ sets, those suites say what to change here.
   that, SCIM and audit logging stop and enterprise configuration becomes
   read-only, while core monitoring carries on. Activating a license turns the
   enterprise features back on without a restart.
-- **Ingress.** It copies the nginx configuration, the certificate sidecar in
-  `/usr/src` and the Node.js that runs it. Iron Bank's nginx image already has
-  nginx 1.30's modules, `njs` included, so this adds only `libxml2`, which
-  `njs` links.
+- **Ingress.** It copies the nginx configuration, `run.sh` in `/usr/src` and
+  the certificate sidecar, `oneuptime-ingress`, a static binary. Iron Bank's
+  nginx image already has nginx 1.30's modules, `njs` included, so this adds
+  only `libxml2`, which `njs` links.
 - **Runner.** It copies `/usr/src`, kubectl (which the release downloads and
   checks against its sha256), the release's CA certificates and the JavaScript
   sandbox in `/usr/lib/oneuptime-runner`: the launcher that starts each of a

@@ -106,7 +106,7 @@ function shippedStages(stages) {
 const NODE_IMAGE = /(^|\/)node:/;
 
 // A stage that has Node: FROM a node image, or a copy of the node binary and
-// global node_modules out of one (the Nginx image).
+// global node_modules out of one (as the Nginx image's test stage does).
 function stageHasNode(stage, stages) {
   if (NODE_IMAGE.test(stage.from)) {
     return true;
@@ -154,7 +154,6 @@ describe("which templates build Node images", () => {
       "packages/App/Dockerfile.tpl",
       "packages/BrowserRunner/Dockerfile.tpl",
       "packages/E2E/Dockerfile.tpl",
-      "packages/Nginx/Dockerfile.tpl",
       "packages/Probe/Dockerfile.tpl",
       "packages/Runner/Dockerfile.tpl",
       "packages/SipVoiceGateway/Dockerfile.tpl",
@@ -162,11 +161,12 @@ describe("which templates build Node images", () => {
     ]);
   });
 
-  test("and the collector-based agent images and Rust Home image are not among them", () => {
+  test("and the collector-based agent images and the Rust Home and Nginx images are not among them", () => {
     for (const template of [
       "agents/DockerAgent/Dockerfile.tpl",
       "agents/PodmanAgent/Dockerfile.tpl",
       "packages/Home/Dockerfile.tpl",
+      "packages/Nginx/Dockerfile.tpl",
     ]) {
       expect(TEMPLATES).toContain(template);
       expect(nodeTemplates()).not.toContain(template);
@@ -235,7 +235,7 @@ describe("every Node image updates npm with Scripts/Docker/UpdateNpmCli.js", () 
           return /^COPY --from=\S+ \/usr\/local\/lib\/node_modules /.test(line);
         });
         if (nodeCopy !== -1) {
-          // A copied-in npm (Nginx) is updated after it arrives.
+          // A copied-in npm is updated after it arrives.
           expect(runIndex).toBeGreaterThan(nodeCopy);
         }
       }
@@ -2431,31 +2431,47 @@ describe("App", () => {
 describe("Nginx", () => {
   const stages = stagesOf("packages/Nginx/Dockerfile.tpl", "production");
   const final = stages[stages.length - 1];
-  // nginx with Node.js and npm: what the build stage and the image start from.
-  const base = stages.find((stage) => {
-    return stage.name === "base";
-  });
-  const build = stages.find((stage) => {
-    return stage.name === "build";
-  });
+  const stageNamed = (name) => {
+    return stages.find((stage) => {
+      return stage.name === name;
+    });
+  };
+  // nginx, bash, curl, openssl and njs: what the image and its test stage
+  // start from.
+  const base = stageNamed("base");
+  // The base with Node.js, which packages/Nginx's tests run on (the Nginx
+  // Test workflow's image job). It does not ship.
+  const testStage = stageNamed("test");
+  // The certificate sidecar, oneuptime-ingress, compiled.
+  const rustBuild = stageNamed("rust-build");
 
   function alpineOf(image) {
     const match = /-alpine(\d+\.\d+)$/.exec(image);
     return match ? match[1] : null;
   }
 
-  test("has a base stage, a build stage, and an image that starts from the base", () => {
+  function packagesInstalledBy(stage) {
+    return stage.instructions
+      .filter((line) => {
+        return /\bapk add\b/.test(line);
+      })
+      .flatMap((line) => {
+        return installedPackagesIn(line);
+      });
+  }
+
+  test("has a rust-build stage, a base stage, a test stage built from it, and an image that starts from the base", () => {
+    expect(rustBuild).toBeDefined();
+    expect(rustBuild.from).toBe("mirror.gcr.io/library/rust:1.100-alpine");
     expect(base).toBeDefined();
-    expect(build).toBeDefined();
-    expect(build.from).toBe("base");
+    expect(testStage).toBeDefined();
+    expect(testStage.from).toBe("base");
     expect(final.from).toBe("base");
-    expect(final.name).not.toBe("build");
+    expect(final.name).toBeNull();
   });
 
-  test("the node donor and the nginx base are pinned to the same Alpine release", () => {
-    const donor = stages.find((stage) => {
-      return stage.name === "node26";
-    });
+  test("the test stage's node donor and the nginx base are pinned to the same Alpine release", () => {
+    const donor = stageNamed("node26");
     expect(donor).toBeDefined();
     expect(alpineOf(donor.from)).not.toBeNull();
     expect(alpineOf(base.from)).toBe(alpineOf(donor.from));
@@ -2487,217 +2503,108 @@ describe("Nginx", () => {
     expect(configuration).not.toMatch(/^\s*(image_filter|xslt_|geoip)/m);
   });
 
-  test("keeps the njs module it does load", () => {
-    const install = base.instructions.find((line) => {
-      return /\bapk add\b/.test(line);
-    });
-    expect(installedPackagesIn(install)).toEqual(
-      expect.arrayContaining(["nginx-module-njs", "libstdc++"]),
-    );
+  /*
+   * What the image installs: bash for run.sh, curl for the status checks
+   * Docker Compose and the Helm chart run in the container, openssl for the
+   * placeholder certificate envsubst-on-templates.sh writes, and the njs
+   * module nginx.conf loads. Nothing for Node.js: the sidecar is a static
+   * binary.
+   */
+  test("installs bash, curl, openssl and the njs module it loads, and nothing for Node.js", () => {
+    expect(packagesInstalledBy(base)).toEqual([
+      "bash",
+      "curl",
+      "openssl",
+      "nginx-module-njs",
+    ]);
+    expect(packagesInstalledBy(final)).toEqual([]);
   });
 
   /*
    * node is copied from the official node image, not installed with apk, so
    * nothing pulls in the libraries it links against. Node 26.11's x86-64
    * build links libatomic: when the node:26-alpine tag moved to it, every
-   * build of this image stopped at "libatomic.so.1: No such file or
-   * directory (needed by /usr/local/bin/node)".
+   * build of the stage that copied it stopped at "libatomic.so.1: No such
+   * file or directory (needed by /usr/local/bin/node)".
    */
-  test("installs the libraries the copied node binary links against", () => {
-    const install = base.instructions.find((line) => {
-      return /\bapk add\b/.test(line);
-    });
-    expect(installedPackagesIn(install)).toEqual(
+  test("the test stage installs the libraries the copied node binary links against", () => {
+    expect(packagesInstalledBy(testStage)).toEqual(
       expect.arrayContaining(["libstdc++", "libatomic"]),
+    );
+    expect(testStage.instructions).toContain(
+      "COPY --from=node26 /usr/local/bin/node /usr/local/bin/node",
     );
   });
 
   /*
-   * Installing Common in the image that ships put 1.1 GB in an image of
-   * 1.5 GB: every package any part of OneUptime needs, npm's download cache
-   * and Common's tests, for a sidecar that loads about 105 MB of packages.
-   * The build stage installs, type-checks and prunes, Common's packages and
-   * the modules of its source the sidecar never loads (--source); the image
-   * copies /usr/src out of it and installs nothing
-   * (PruneUnreachablePackages.test.js covers the prune itself).
+   * The certificate sidecar was a Node.js program, and the image shipped
+   * Node.js, npm and the part of Common it loaded, pruned: 0.7 GB on disk, a
+   * 175 MB download. It is now oneuptime-ingress (rust/bins/oneuptime-ingress),
+   * one binary, and the image runs no JavaScript.
    */
-  describe("ships only what the certificate sidecar runs", () => {
-    const PRUNE_COPY =
-      "COPY ./Scripts/Docker/PruneUnreachablePackages.js /tmp/PruneUnreachablePackages.js";
-    /*
-     * Data Security's names-and-addresses model, whose worker thread alone
-     * requires ONNX Runtime. The sidecar reaches, through Common, the code
-     * that starts it, so the prune walks the worker as an entry and lets its
-     * starter through as an entry loader, as the App's image does.
-     */
-    const MODEL = "/usr/src/Common/Server/Utils/DataSecurity/Model";
-    const PRUNE_RUN = `RUN node /tmp/PruneUnreachablePackages.js --entry /usr/src/app/Index.ts --entry ${MODEL}/NameAddressModelWorker.cjs --entry /usr/src/Common/Server/Utils/TsNode/PrecompiledSourceMaps.js --entry-loader ${MODEL}/NameAddressModelThread.ts --package /usr/src/Common --source /usr/src/Common && npm prune --omit=dev --offline --no-audit --no-fund && node -e "for (const name of ['ts-node', 'typescript']) for (const from of ['/usr/src/app', '/usr/src/Common']) { let found = ''; try { found = require.resolve(name, { paths: [from] }); } catch {} if (found) throw new Error(found + ' is still installed, and the image runs JavaScript'); }" && rm -rf /tmp/PruneUnreachablePackages.js /usr/src/Common/Tests /usr/src/app/build /usr/src/app/Tests && chmod +x /usr/src/app/run.sh`;
-    // What the prune keeps of ONNX Runtime: what the model's thread loads.
-    const SLIM_COPY =
-      "COPY ./Scripts/Docker/FetchDataSecurityModel.js /tmp/FetchDataSecurityModel.js";
-    const SLIM_RUN =
-      "RUN node /tmp/FetchDataSecurityModel.js --runtime /usr/src/Common/node_modules/onnxruntime-web && rm /tmp/FetchDataSecurityModel.js";
-    const PRECOMPILE =
-      "RUN node /usr/src/Common/Server/Utils/TsNode/Precompile.js --project /usr/src/app/tsconfig.json --root /usr/src/app --root /usr/src/Common";
-    // The schema migrations' names the sidecar waits on (#12145).
-    const PREBUILD_MIGRATION_NAMES =
-      "RUN node /usr/src/Common/Server/Infrastructure/Postgres/SchemaMigrationNamesPrebuild.js";
-
-    function indexOf(lines, line) {
-      const index = lines.indexOf(line);
-      expect({ line, found: index !== -1 }).toEqual({ line, found: true });
-      return index;
-    }
-
-    test("the image installs nothing with npm, and takes only /usr/src from the build stage", () => {
-      expect(
-        final.instructions.filter((line) => {
-          return NPM_INSTALLS.test(line);
-        }),
-      ).toEqual([]);
-      expect(
-        final.instructions.filter((line) => {
-          return /^COPY --from=/.test(line);
-        }),
-      ).toEqual(["COPY --from=build /usr/src /usr/src"]);
-    });
-
-    test("the build stage installs Common and the sidecar, type-checks, then prunes", () => {
-      const lines = build.instructions;
-      const commonInstall = indexOf(lines, "RUN npm ci --no-audit --no-fund");
-      expect(lines[commonInstall - 2]).toBe("WORKDIR /usr/src/Common");
-      const sidecarInstall = lines.indexOf(
-        "RUN npm ci --no-audit --no-fund",
-        commonInstall + 1,
-      );
-      expect(sidecarInstall).toBeGreaterThan(commonInstall);
-      expect(lines.slice(commonInstall, sidecarInstall)).toContain(
-        "COPY ./packages/Common /usr/src/Common",
-      );
-      const typeCheck = indexOf(lines, "RUN npm run compile");
-      const compile = indexOf(lines, PRECOMPILE);
-      const names = indexOf(lines, PREBUILD_MIGRATION_NAMES);
-      const copy = indexOf(lines, PRUNE_COPY);
-      const prune = indexOf(lines, PRUNE_RUN);
-      expect(sidecarInstall).toBeLessThan(typeCheck);
-      expect(lines.slice(sidecarInstall, typeCheck)).toContain(
-        "COPY ./packages/Nginx /usr/src/app",
-      );
-      // The JavaScript is compiled once the types are checked, with the
-      // TypeScript and ts-node the prune then takes away.
-      expect(typeCheck).toBeLessThan(compile);
-      /*
-       * The sidecar waits for the schema migrations its code needs: their
-       * names are written from that JavaScript, and it reads them instead of
-       * loading the migrations.
-       */
-      expect(names).toBe(compile + 1);
-      // The prune comes last: the development packages (the @types the
-      // type-check reads, ts-node and TypeScript) go with it.
-      expect(compile).toBeLessThan(copy);
-      expect(prune).toBe(copy + 1);
-      expect(prune).toBe(lines.length - 1);
-    });
-
-    /*
-     * The prune keeps ONNX Runtime's WebAssembly package, which the model's
-     * worker requires: 146 MB, of which the thread loads 15 in Node.js. The
-     * App's image slims it as it fetches the model; this one fetches no
-     * model, since the sidecar never scans.
-     */
-    test("the build stage keeps of ONNX Runtime only what the model's thread loads, and fetches none of the model", () => {
-      const lines = build.instructions;
-      const commonInstall = indexOf(lines, "RUN npm ci --no-audit --no-fund");
-      const slim = indexOf(lines, SLIM_RUN);
-
-      expect(lines[slim - 1]).toBe(SLIM_COPY);
-      // After the install that puts the package there, before Common's
-      // sources, so a change to them does not slim it again.
-      expect(slim - 1).toBe(commonInstall + 1);
-      expect(lines[slim + 1]).toBe("COPY ./packages/Common /usr/src/Common");
-      expect(
-        stages
-          .flatMap((stage) => {
-            return stage.instructions;
-          })
-          .filter((line) => {
-            return /NameAddressModel\.json|--manifest|huggingface/.test(line);
-          }),
-      ).toEqual([]);
-    });
-
-    test("every file the prune walks or lets load is where the build stage copies it", () => {
-      const inImage = [
-        ["/usr/src/app/", "packages/Nginx/"],
-        ["/usr/src/Common/", "packages/Common/"],
-      ];
-      const prune = build.instructions.find((line) => {
-        return line.startsWith("RUN node /tmp/PruneUnreachablePackages.js");
-      });
-      const files = [...prune.matchAll(/--(?:entry|entry-loader) (\S+)/g)].map(
-        (match) => {
-          return match[1];
-        },
-      );
-
-      expect(files).toHaveLength(4);
-      for (const file of files) {
-        const [prefix, repository] = inImage.find(([candidate]) => {
-          return file.startsWith(candidate);
-        });
+  describe("ships only nginx, its configuration and the Rust certificate sidecar", () => {
+    test("neither the image nor its base has Node.js, npm or a package of either", () => {
+      for (const stage of [base, final]) {
         expect({
-          file,
-          exists: fs.existsSync(
-            path.join(REPO_ROOT, repository, file.slice(prefix.length)),
-          ),
-        }).toEqual({ file, exists: true });
+          stage: stage.name,
+          node: stageHasNode(stage, stages),
+          npm: stage.instructions.filter((line) => {
+            return (
+              NPM_INSTALLS.test(line) || /\bnode\b|node_modules/.test(line)
+            );
+          }),
+        }).toEqual({ stage: stage.name, node: false, npm: [] });
       }
+      expect(nodeTemplates()).not.toContain("packages/Nginx/Dockerfile.tpl");
     });
 
-    test("the prune walks the TypeScript of the file the sidecar's start script runs, from the folder it is copied to", () => {
-      const nginxPackage = readJson("packages/Nginx/package.json");
-      expect(nginxPackage.scripts.start).toMatch(
-        /exec node --require Common\/Server\/Utils\/TsNode\/PrecompiledSourceMaps\.js Index\.js$/,
-      );
-      expect(nginxPackage.dependencies["ts-node"]).toBeUndefined();
+    test("the image copies the nginx configuration, run.sh and the sidecar, and nothing else", () => {
       expect(
-        fs.existsSync(path.join(REPO_ROOT, "packages/Nginx/Index.ts")),
-      ).toBe(true);
-      // ...and prunes the package it imports, where it is installed.
-      expect(nginxPackage.dependencies.Common).toBe("file:../Common");
+        final.instructions.filter((line) => {
+          return /^(COPY|ADD)\b/.test(line);
+        }),
+      ).toEqual([
+        "COPY ./packages/Nginx/envsubst-on-templates.sh /etc/nginx/envsubst-on-templates.sh",
+        "COPY ./packages/Nginx/default.conf.template /etc/nginx/templates/default.conf.template",
+        "COPY ./packages/Nginx/nginx.conf /etc/nginx/nginx.conf",
+        "COPY --from=rust-build /src/rust/target/release/oneuptime-ingress /usr/local/bin/oneuptime-ingress",
+        "COPY ./packages/Nginx/run.sh /usr/src/app/run.sh",
+      ]);
       expect(final.instructions).toContain("WORKDIR /usr/src/app");
       expect(final.instructions[final.instructions.length - 1]).toBe(
         'CMD ["./run.sh"]',
       );
     });
 
-    test("the build context lets the prune script and the runtime's slimmer in", () => {
-      for (const script of [
-        "Scripts/Docker/PruneUnreachablePackages.js",
-        "Scripts/Docker/FetchDataSecurityModel.js",
-      ]) {
-        expect({ script, ignored: dockerignored(script) }).toEqual({
-          script,
-          ignored: false,
-        });
-        expect(fs.existsSync(path.join(REPO_ROOT, script))).toBe(true);
-      }
+    test("the rust-build stage compiles oneuptime-ingress in release mode, and .dockerignore keeps rust/target out of the context", () => {
+      expect(rustBuild.instructions).toContain("COPY ./rust /src/rust");
+      expect(rustBuild.instructions).toContain(
+        "RUN cargo build --release --bin oneuptime-ingress",
+      );
+      expect(dockerignored("rust/Cargo.toml")).toBe(false);
+      expect(dockerignored("rust/bins/oneuptime-ingress/src/main.rs")).toBe(
+        false,
+      );
+      expect(dockerignored("rust/target/release/oneuptime-ingress")).toBe(true);
+    });
+
+    test("run.sh starts the sidecar the image holds, from the app and from the database, and checks your own certificate with it", () => {
+      const runScript = read("packages/Nginx/run.sh");
+
+      expect(runScript).toContain(
+        'SIDECAR_FROM_APP_START_CMD="exec oneuptime-ingress"',
+      );
+      expect(runScript).toContain(
+        'SIDECAR_FROM_DATABASE_START_CMD="exec oneuptime-ingress --from-database"',
+      );
+      expect(runScript).toContain(
+        "oneuptime-ingress host-certificate --install /etc/nginx/certs || true",
+      );
+      expect(runScript).not.toMatch(/^\s*[^#\s][^\n]*\b(node|npm)\s/m);
     });
   });
 });
 
-/*
- * Home's image installed Common and Home in the stage that shipped: the
- * toolchain's layer, npm's download cache, Common's development packages and
- * every package any part of OneUptime needs, for a site that loads a fraction
- * of them. Besides the blog, that was 558 MB to download in 33 layers, 2.9 GB
- * unpacked. The build stage now installs, type-checks, compiles, builds the
- * stylesheet and prunes, Common's packages and the modules of its source
- * Home never loads (--source); the image copies the blog out of the blog
- * stage, its history out of the history's, and /usr/src out of the build
- * stage, and installs nothing: 273 MB in 17 layers, 1.3 GB unpacked
- * (measured with a stand-in blog, #12142).
- */
 describe("Home", () => {
   const stages = stagesOf("packages/Home/Dockerfile.tpl", "production");
   const final = stages[stages.length - 1];
@@ -2854,9 +2761,10 @@ describe("Home", () => {
  * a layer below it holds: a pull still downloads it and a scan of the layers
  * still reads it. So tests either never enter the stages an image is made of
  * (COPY --exclude=Tests: the Probe, Home, the Test Server, and the Kubernetes AI
- * agent, cost agent and log tailer and the resource AI agent), or enter a stage
+ * agent, cost agent and log tailer and the resource AI agent; Nginx copies
+ * none of its package but its configuration and run.sh), or enter a stage
  * that does not ship and leave it before the image copies out of it (the App,
- * the Runner, Nginx). .dockerignore cannot do it for Common: the E2E image's
+ * the Runner). .dockerignore cannot do it for Common: the E2E image's
  * fixtures import Common's test helpers.
  */
 const TEST_FOLDER_NAME = "Tests";
@@ -3074,7 +2982,6 @@ describe("the images that ship carry no tests", () => {
 
   test.each([
     ["packages/Runner/Dockerfile.tpl", "build", [COMMON_TESTS, OWN_TESTS]],
-    ["packages/Nginx/Dockerfile.tpl", "build", [COMMON_TESTS, OWN_TESTS]],
     [
       "packages/App/Dockerfile.tpl",
       "community-pruned",

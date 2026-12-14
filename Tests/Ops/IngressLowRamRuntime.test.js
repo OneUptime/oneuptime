@@ -21,10 +21,10 @@
  * Without swap: the container may use no more memory than its limit, so a
  * server without swap, as many are, runs it the same.
  *
- * In a stack the App applies the schema and the ingress waits for it
- * (SchemaMigrationWait). Here the image applies it first, in a run of its
- * own without the limit (RUN_DATABASE_MIGRATIONS_ON_BOOT=true), so the run
- * under the limit starts as it does in a stack.
+ * In a stack the App applies the schema. Until it has, the ingress's
+ * certificate sidecar cannot read the certificates, tries again every 15
+ * seconds, and is ready 5 minutes after its first try (oneuptime-ingress's
+ * FIRST_COPY_GRACE), as here, where no App applies it.
  *
  * Needs Docker, the image, and the PostgreSQL image docker-compose.yml
  * runs. The Build workflow's ingress job builds the image on every release
@@ -165,7 +165,6 @@ describeRuntime(
     const suffix = `${process.pid}-${crypto.randomBytes(3).toString("hex")}`;
     const network = `${NAME_PREFIX}-ingress-lowram-${suffix}`;
     const postgres = `${network}-postgres`;
-    const migrate = `${network}-migrate`;
     const ingress = `${network}-ingress`;
     let directory;
     let readyCommand;
@@ -242,13 +241,8 @@ describeRuntime(
 
       directory = fs.mkdtempSync(path.join(os.tmpdir(), "oneuptime-ingress-"));
       const envFile = path.join(directory, "ingress.env");
-      const migrateEnvFile = path.join(directory, "migrate.env");
 
       writeEnvFile(envFile, environment);
-      writeEnvFile(migrateEnvFile, {
-        ...environment,
-        RUN_DATABASE_MIGRATIONS_ON_BOOT: "true",
-      });
 
       run(["network", "create", network]);
       run([
@@ -284,22 +278,6 @@ describeRuntime(
           ]).status === 0
         );
       });
-
-      run([
-        "run",
-        "-d",
-        "--name",
-        migrate,
-        "--network",
-        network,
-        "--env-file",
-        migrateEnvFile,
-        IMAGE,
-      ]);
-      await waitFor(migrate, "ready", () => {
-        return isReady(migrate);
-      });
-      run(["rm", "-f", migrate]);
 
       run([
         "run",
@@ -362,7 +340,7 @@ describeRuntime(
     });
 
     afterAll(() => {
-      for (const name of [ingress, migrate, postgres]) {
+      for (const name of [ingress, postgres]) {
         docker(["rm", "-f", "-v", name]);
       }
       docker(["network", "rm", network]);

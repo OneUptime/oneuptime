@@ -722,10 +722,27 @@ test("run.sh and the certificate sidecar render through the script, which reads 
     path.join(NGINX_DIRECTORY, "run.sh"),
     "utf8",
   );
-  const sidecar = fs.readFileSync(
-    path.join(NGINX_DIRECTORY, "Utils", "NginxConfigurator.ts"),
-    "utf8",
+  // The certificate sidecar, oneuptime-ingress: each of its sources.
+  const sidecarDirectory = path.join(
+    NGINX_DIRECTORY,
+    "..",
+    "..",
+    "rust",
+    "crates",
+    "ou-ingress",
+    "src",
   );
+  const sidecar = fs
+    .readdirSync(sidecarDirectory)
+    .filter((name) => {
+      return name.endsWith(".rs");
+    })
+    .map((name) => {
+      return [
+        `rust/crates/ou-ingress/src/${name}`,
+        fs.readFileSync(path.join(sidecarDirectory, name), "utf8"),
+      ];
+    });
   const dockerfile = fs.readFileSync(
     path.join(NGINX_DIRECTORY, "Dockerfile.tpl"),
     "utf8",
@@ -739,15 +756,14 @@ test("run.sh and the certificate sidecar render through the script, which reads 
   );
   assert.match(runScriptSource, /^\/etc\/nginx\/envsubst-on-templates\.sh$/m);
   assert.ok(
-    sidecar.includes('"/etc/nginx/envsubst-on-templates.sh"'),
+    sidecar.some(([, source]) => {
+      return source.includes('"/etc/nginx/envsubst-on-templates.sh"');
+    }),
     "the sidecar no longer re-renders through the script",
   );
 
   // Neither sets the setting or drops it from the environment.
-  for (const [file, source] of [
-    ["run.sh", runScriptSource],
-    ["Utils/NginxConfigurator.ts", sidecar],
-  ]) {
+  for (const [file, source] of [["run.sh", runScriptSource], ...sidecar]) {
     assert.ok(!source.includes(SETTING), `${file} names ${SETTING}`);
   }
 });

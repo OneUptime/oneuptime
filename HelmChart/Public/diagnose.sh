@@ -6141,24 +6141,30 @@ check_external_address() {
 # SSL_CERTIFICATE_KEY_FILE. The chart's notes say when the Secret is not
 # there, or holds no certificate or key; whether the key is the
 # certificate's, and whether the certificate covers host and is valid now,
-# no template can read. The gateway checks that every minute
-# (packages/Nginx/HostCertificate.js), and serves a pair only when it
+# no template can read. The gateway checks that every minute (its
+# certificate sidecar, oneuptime-ingress), and serves a pair only when it
 # passes: otherwise host keeps the certificate it had, or the gateway's
 # temporary one, which browsers refuse. This runs the same check in a
-# gateway pod, node HostCertificate.js --check, which prints a line for each
-# finding: LEVEL|ID|WHAT IT FOUND|FIX, LEVEL stop, warn or ok. Nothing it
-# prints holds what either file holds. Without the setting, nothing is
-# checked or said. Tests/Ops/DiagnoseOwnCertificate.test.js runs it with a
-# fake kubectl.
+# gateway pod, oneuptime-ingress host-certificate --check (node
+# HostCertificate.js --check in a gateway image from before the sidecar was
+# written in Rust), which prints a line for each finding:
+# LEVEL|ID|WHAT IT FOUND|FIX, LEVEL stop, warn or ok. Nothing it prints holds
+# what either file holds. Without the setting, nothing is checked or said.
+# Tests/Ops/DiagnoseOwnCertificate.test.js runs it with a fake kubectl.
 # ---------------------------------------------------------------------------
 
 # Seconds the gateway pod's check may take: it reads two files.
 OWN_CERTIFICATE_TIMEOUT=20
 
+# The gateway pod's check, in the gateway's own image: its certificate
+# sidecar's, or the Node.js one a gateway image from before the sidecar was
+# written in Rust has.
+OWN_CERTIFICATE_CHECK='if command -v oneuptime-ingress >/dev/null 2>&1; then exec oneuptime-ingress host-certificate --check; fi; exec node /usr/src/app/HostCertificate.js --check'
+
 # What to do when the gateway's check gives no fix of its own.
 OWN_CERTIFICATE_FIX="Put a certificate for host, followed by its chain, and its private key in the Secret ssl.certificate.existingSecret names: the gateway serves them within a minute or two."
 
-# Turns the lines of node HostCertificate.js --check into findings: stop is
+# Turns the lines of the gateway pod's check into findings: stop is
 # CRIT, warn is WARN, ok is OK. An id that is not kebab-case is read as
 # own-certificate, so --json never carries another.
 report_own_certificate() {
@@ -6230,12 +6236,12 @@ check_own_certificate() {
   fi
 
   local output status=0 why
-  output=$(run_within "$OWN_CERTIFICATE_TIMEOUT" kc_exec "$pod" node /usr/src/app/HostCertificate.js --check) || status=$?
+  output=$(run_within "$OWN_CERTIFICATE_TIMEOUT" kc_exec "$pod" sh -c "$OWN_CERTIFICATE_CHECK") || status=$?
   if [ -z "$output" ]; then
     if [ "$status" -eq 124 ]; then
       why="the gateway pod did not answer within $OWN_CERTIFICATE_TIMEOUT seconds"
     elif grep -q "Cannot find module" "$KUBE_ERR_FILE" 2>/dev/null; then
-      why="its image has no HostCertificate.js: it is older than the chart"
+      why="its image has no check of your own certificate: it is older than the chart"
     else
       why=$(kube_error)
       why="${why:-kubectl exec gave no output}"
@@ -6249,7 +6255,7 @@ check_own_certificate() {
     fi
     skipped "Could not check your own certificate for host in $pod: $why"
     add_finding "SKIP" "own-certificate-unchecked" "nginx" \
-      "Could not run node HostCertificate.js --check in the gateway pod $pod ($why), so whether it can serve your own certificate for host (ssl.certificate.existingSecret) was not checked" \
+      "Could not run oneuptime-ingress host-certificate --check in the gateway pod $pod ($why), so whether it can serve your own certificate for host (ssl.certificate.existingSecret) was not checked" \
       "Read the gateway's log (kubectl -n $NAMESPACE logs $pod): it says why it cannot serve your certificate, when it cannot. A gateway image older than the chart serves no certificate of yours at all: run the image of the chart's own version (image.tag)."
     return
   fi

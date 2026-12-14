@@ -11,10 +11,8 @@
 #            Iron Bank's nginx image does not install). nginx.conf includes
 #            conf.d/default.conf, which run.sh renders from a template and the
 #            deployment's settings at start, so an empty one stands in for it.
-#            And the certificate sidecar's compiled JavaScript is there and
-#            its stack-trace support loads (the start script requires it
-#            first), and Node.js, npm, bash, envsubst and openssl run: run.sh
-#            needs them.
+#            And the certificate sidecar, oneuptime-ingress, runs, and bash,
+#            envsubst and openssl run: run.sh needs them.
 #   Runner   the runner's compiled JavaScript is there and its stack-trace
 #            support loads, kubectl, git, ssh and tini run, and it is the
 #            node user.
@@ -71,9 +69,7 @@ App)
 	;;
 Ingress)
 	run sh -c 'touch /etc/nginx/conf.d/default.conf && nginx -t'
-	run node -e "$COMPILED_START_CHECK"
-	run node --version
-	run npm --version
+	run oneuptime-ingress host-certificate --check
 	run bash -c 'command -v envsubst && openssl version'
 	run sh -c 'test -x /etc/nginx/envsubst-on-templates.sh && test -x /usr/src/app/run.sh'
 	;;

@@ -43,6 +43,8 @@ const SERVER_IMAGE_PACKAGES: Array<string> = [
 
 const RUST_SERVER_IMAGE_BINARIES: Record<string, string> = {
   Home: "oneuptime-home",
+  // The ingress's certificate sidecar (packages/Nginx/run.sh starts it).
+  Nginx: "oneuptime-ingress",
 };
 
 function compileScriptOf(packageName: string): string {

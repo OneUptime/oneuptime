@@ -112,8 +112,9 @@ Test" workflow provides both:
   workflow sets the variable on the jest step, and the suite checks that it
   does. It removes the three containers and the network it creates.
 - **packages/Common's and packages/Nginx's packages.**
-  `PruneUnreachablePackages.test.js` walks the real certificate sidecar's
-  imports, as the ingress image's build does, only where both are installed
+  `PruneUnreachablePackages.test.js` walks the real Node.js certificate
+  sidecar's imports, as the ingress image's build did before the sidecar was
+  written in Rust, only where both are installed
   (`npm ci` in each). The workflow's `ingress-prune` job installs them and
   sets `RUN_REAL_SIDECAR_PRUNE_TESTS=1`, under which those tests fail rather
   than skip when the packages are missing; the suite checks the job does.
@@ -2014,15 +2015,16 @@ the script inside `node:26-alpine3.24` through the real `.dockerignore`.
 
 ### `ImagesRunJavaScript.test.js`
 
-Every server image (the App in both editions, Home, the ingress sidecar, the
-Probe, the Runner and the test server) runs the JavaScript its build compiled
+Every Node.js server image (the App in both editions, the Probe, the Runner
+and the test server; Home and the ingress run Rust) runs the JavaScript its
+build compiled
 (`packages/Common/Server/Utils/TsNode/Precompile.js`), and no process of it
 loads TypeScript or ts-node. From the files that make each image: its start
 script (and the App's migrate script) execs node on the entry's `.js`, with
 `PrecompiledSourceMaps.js` first; nothing its production build runs or sets
 starts ts-node or sets a `TS_NODE_` variable; its build compiles the package
 and Common after the type-check, where its `/usr/src` comes from; the images
-that prune (App, Runner, ingress) prune ts-node and TypeScript and fail when
+that prune (App, Runner) prune ts-node and TypeScript and fail when
 either is still there (the check runs here on trees with and without them);
 ts-node is a development package of every server; the Enterprise image
 compiles `ee/` with the App's tsconfig; the Iron Bank images, the Helm chart,
@@ -2067,10 +2069,15 @@ What keeps the images free of the rest of what scanners reported, for every
   Playwright projects launch;
 - the App drops aedes' `examples/` (a `package.json` named like a malware
   package) in the layer that installs it;
-- the Nginx base and its node donor are pinned to the same Alpine release, and
-  only the nginx modules `nginx.conf` never loads are removed;
-- the Nginx and Runner images install, type-check and prune in a build stage
-  that does not ship, and the image copies only `/usr/src` out of it: the
+- the Nginx base and its test stage's node donor are pinned to the same
+  Alpine release, and only the nginx modules `nginx.conf` never loads are
+  removed;
+- the Nginx image ships nginx, its configuration, `run.sh` and its
+  certificate sidecar, `oneuptime-ingress`, compiled in a `rust-build` stage,
+  and no Node.js: Node.js 26 is in its test stage alone, which the Nginx
+  tests run in;
+- the Runner image installs, type-checks and prunes in a build stage that
+  does not ship, and the image copies only `/usr/src` out of it: the
   Runner's build toolchain is installed in that stage alone; each App edition
   starts from a runtime stage that installs nothing and copies `/usr/src` out
   of a build pruned from the App's entry, `Migrate.ts`, the external
@@ -2081,7 +2088,8 @@ What keeps the images free of the rest of what scanners reported, for every
   (`COPY --exclude=Tests`: the Probe, Home, the Test Server, and the Kubernetes
   AI agent, cost agent and log tailer and the resource AI agent) or leave a
   stage that does not ship before the image copies out of it (the App, the
-  Runner, Nginx). Only the two images that exist to run tests keep them: the
+  Runner); Nginx copies none of its package but its configuration and
+  `run.sh`. Only the two images that exist to run tests keep them: the
   suite's own and the E2E image, whose fixtures import Common's test helpers,
   which is also why `.dockerignore` cannot leave them out. Where docker answers,
   BuildKit builds the Probe's copies through the real `.dockerignore`, Common's
@@ -2091,14 +2099,14 @@ What keeps the images free of the rest of what scanners reported, for every
 
 ### `PruneUnreachablePackages.test.js`
 
-`Scripts/Docker/PruneUnreachablePackages.js`, which the Nginx, Runner, Probe
-and App images' build stages run: it walks a program's imports with esbuild,
+`Scripts/Docker/PruneUnreachablePackages.js`, which the Runner, Probe and App
+images' build stages run: it walks a program's imports with esbuild,
 from every `--entry`, refuses what it cannot follow in the program's own files
 (a `require()` of a computed name, a worker thread's `new Worker()`, a
 `fork()`) unless the file doing it is an `--entry-loader` whose code is
 another entry, and prunes the package to what the walk reached with `npm prune
---omit=dev --offline`. With `--source` (the Nginx, Runner and Probe images
-give Common), it also walks the program's compiled JavaScript as `require()`
+--omit=dev --offline`. With `--source` (the Runner and Probe images give
+Common), it also walks the program's compiled JavaScript as `require()`
 loads it, and removes from the folder every module Precompile.js compiled that
 neither walk read: its TypeScript, JavaScript and source map. The suite
 compiles a fixture with Precompile.js's own `compileFiles()` and runs it before

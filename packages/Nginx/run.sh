@@ -178,9 +178,9 @@ export INGEST_PORT
 # reads it before nginx starts, so it is served from the first connection
 # rather than a temporary one. A pair that cannot be served is said, and
 # nginx starts all the same; the certificate sidecar reads the files again
-# every minute after this (HostCertificate.js).
+# every minute after this (oneuptime-ingress host-certificate).
 if [ -n "${SSL_CERTIFICATE_FILE:-}${SSL_CERTIFICATE_KEY_FILE:-}" ]; then
-  node HostCertificate.js --install /etc/nginx/certs || true
+  oneuptime-ingress host-certificate --install /etc/nginx/certs || true
 fi
 
 # Run envsubst on template
@@ -211,19 +211,18 @@ else
   unset PROVISION_SSL
 fi
 
-# nginx, and the certificate sidecar beside it, which copies the certificates
-# to disk for nginx and answers the status checks on PORT. It copies them in
-# one of two ways (#12140):
-#   - from the app (CertificateFetch.js): plain Node.js, which asks the app
-#     for them with ONEUPTIME_SECRET;
-#   - from the database (Index.ts, through package.json's start script):
-#     Common's data layer, which reads them from PostgreSQL itself, and holds
-#     400 MB and more.
-# It starts from the app. When CertificateFetch.js exits with
-# SIDECAR_FALL_BACK_STATUS, because it cannot ask the app (ONEUPTIME_SECRET is
-# still a value this repository ships, or the app has no route for the
-# certificates or refuses the key), the sidecar copies them from the database
-# instead, at once, and for as long as the container runs.
+# nginx, and the certificate sidecar beside it (oneuptime-ingress), which
+# copies the certificates to disk for nginx and answers the status checks on
+# PORT. It copies them in one of two ways (#12140):
+#   - from the app (oneuptime-ingress), which asks the app for them with
+#     ONEUPTIME_SECRET;
+#   - from the database (oneuptime-ingress --from-database), which reads them
+#     from PostgreSQL itself.
+# It starts from the app. When it exits with SIDECAR_FALL_BACK_STATUS, because
+# it cannot ask the app (ONEUPTIME_SECRET is still a value this repository
+# ships, or the app has no route for the certificates or refuses the key),
+# the sidecar copies them from the database instead, at once, and for as long
+# as the container runs.
 #
 # The container lives as long as nginx does: when nginx exits, the container
 # exits with nginx's status, and Docker or Kubernetes starts it again. When
@@ -235,9 +234,8 @@ fi
 # container, and nginx and all traffic with it: with PostgreSQL down, every
 # 50 seconds (#12140).
 
-# Start the certificate sidecar directly, avoiding an intermediate npm process
-# so SIGTERM reaches node directly. (The database's start script sizes V8's
-# heap to the container's cgroup memory limit, and execs node.)
+# Start the certificate sidecar directly (its command execs it), so SIGTERM
+# reaches it rather than a shell in between.
 start_sidecar() {
   sh -c "$SIDECAR_START_CMD" &
   SIDECAR_PID=$!
@@ -246,9 +244,9 @@ start_sidecar() {
 
 # Forward container termination to both children. Without this trap, SIGTERM
 # stops at this wrapper (it is PID 1) and neither child is ever notified: nginx
-# drops in-flight requests and the Node sidecar is SIGKILLed at the end of the
-# grace period with its Postgres pool still open. A sidecar waiting to start
-# again does not start.
+# drops in-flight requests and the sidecar is SIGKILLed at the end of the
+# grace period with its PostgreSQL connections still open. A sidecar waiting
+# to start again does not start.
 #
 # nginx needs SIGQUIT, not SIGTERM: SIGTERM is nginx's *fast* shutdown, which
 # closes connections immediately. SIGQUIT is the graceful one -- it finishes
@@ -326,9 +324,10 @@ run_nginx_and_sidecar() {
   done
 }
 
-SIDECAR_FROM_APP_START_CMD="exec node CertificateFetch.js"
-SIDECAR_FROM_DATABASE_START_CMD=$(node -e 'process.stdout.write(require("./package.json").scripts.start)')
-# CertificateFetch.js's FALL_BACK_EXIT_STATUS: it cannot ask the app.
+SIDECAR_FROM_APP_START_CMD="exec oneuptime-ingress"
+SIDECAR_FROM_DATABASE_START_CMD="exec oneuptime-ingress --from-database"
+# oneuptime-ingress's FALL_BACK_EXIT_STATUS (rust/crates/ou-ingress): it
+# cannot ask the app.
 SIDECAR_FALL_BACK_STATUS=78
 SIDECAR_START_CMD=$SIDECAR_FROM_APP_START_CMD
 
