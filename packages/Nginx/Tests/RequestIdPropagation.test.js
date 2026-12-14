@@ -41,10 +41,12 @@ const { reservePorts } = require("./ReservePorts");
 const REQUEST_ID_SOURCE = path.resolve(
   NGINX_DIRECTORY,
   "..",
-  "Common",
-  "Server",
-  "Middleware",
-  "RequestId.ts",
+  "..",
+  "rust",
+  "crates",
+  "ou-frontend-host",
+  "src",
+  "ingress.rs",
 );
 
 const ONEUPTIME_HOST = "oneuptime.example.com";
@@ -54,13 +56,33 @@ const HIDE_KEPT_REQUEST_ID = "proxy_hide_header X-Request-Id;";
 const ANSWER_REQUEST_ID =
   "add_header X-Request-Id $oneuptime_request_id always;";
 
-// The pattern the app keeps an id by, as RequestId.ts writes it.
+// The pattern the Rust app keeps an id by, as ou-frontend-host's ingress.rs validates it.
 function appPattern() {
-  const match = /WELL_FORMED_REQUEST_ID_PATTERN: string =\s*"([^"]+)";/.exec(
-    fs.readFileSync(REQUEST_ID_SOURCE, "utf8"),
-  );
+  const source = fs.readFileSync(REQUEST_ID_SOURCE, "utf8");
+  const match =
+    /\/\/\/\s*Validates an inbound `X-Request-Id` against `([^`]+)`\./.exec(
+      source,
+    );
 
-  assert.ok(match, "RequestId.ts names no WELL_FORMED_REQUEST_ID_PATTERN");
+  assert.ok(
+    match,
+    "ou-frontend-host/src/ingress.rs names no X-Request-Id validation pattern",
+  );
+  // Hold the implementation to the documented bounds and character classes.
+  assert.ok(
+    source.includes("if bytes.len() < 8 || bytes.len() > 128"),
+    "is_valid_request_id length bounds drifted",
+  );
+  assert.ok(
+    source.includes("bytes[..8].iter().all(u8::is_ascii_hexdigit)"),
+    "is_valid_request_id hex prefix check drifted",
+  );
+  assert.ok(
+    source.includes(
+      "b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-')",
+    ),
+    "is_valid_request_id tail character class drifted",
+  );
 
   return match[1];
 }

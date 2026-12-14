@@ -5,7 +5,7 @@
  * The App answers a request for a script or a stylesheet its build compressed
  * with the brotli or the gzip the build wrote beside it, whichever the
  * browser's Accept-Encoding takes, and says which in Content-Encoding
- * (Common/Server/Utils/PrecompressedFiles.ts). nginx's gzip filter leaves an
+ * (rust/crates/ou-frontend-host/src/spa.rs). nginx's gzip filter leaves an
  * answer that already has a Content-Encoding alone: the ingress, which
  * gzipped each of these files at level 5 for every visitor, now passes the
  * build's bytes on as they are, at their length. What the App sends as it is
@@ -38,7 +38,6 @@ const EsbuildPrecompress = require(
 const TAILWIND_RUNTIME = path.join(
   PACKAGES,
   "Common",
-  "Server",
   "Static",
   "Vendor",
   "tailwind",

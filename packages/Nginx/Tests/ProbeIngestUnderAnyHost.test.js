@@ -51,16 +51,19 @@ const SCRIPT_PATH = path.join(NGINX_DIRECTORY, "envsubst-on-templates.sh");
 
 const PROBE_CONFIG_SOURCE = path.join(
   REPOSITORY_ROOT,
-  "packages",
-  "Probe",
-  "Config.ts",
+  "rust",
+  "crates",
+  "ou-probe",
+  "src",
+  "config.rs",
 );
 const PROBE_INCOMING_REQUEST_SOURCE = path.join(
   REPOSITORY_ROOT,
-  "packages",
-  "Probe",
-  "API",
-  "IncomingRequestIngress.ts",
+  "rust",
+  "crates",
+  "ou-probe",
+  "src",
+  "ingress.rs",
 );
 
 // The three paths, as the locations name them.
@@ -216,11 +219,11 @@ function probePaths() {
   const incoming = fs.readFileSync(PROBE_INCOMING_REQUEST_SOURCE, "utf8");
 
   assert.ok(
-    config.includes('PROBE_INGEST_URL.addRoute("/probe-ingest")'),
+    config.includes('format!("{trimmed}/probe-ingest")'),
     "the Probe no longer sends its reports to /probe-ingest",
   );
   assert.ok(
-    /\.addRoute\("\/incoming-request-ingest"\)/.test(incoming),
+    incoming.includes('"{}/incoming-request-ingest/incoming-request/{}"'),
     "the Probe no longer forwards heartbeats to /incoming-request-ingest",
   );
 

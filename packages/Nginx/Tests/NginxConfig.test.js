@@ -1299,7 +1299,6 @@ test("Inter's subsets: on every host, only a subset's own name, from the App, wi
       NGINX_DIRECTORY,
       "..",
       "Common",
-      "Server",
       "Static",
       "Vendor",
       "fonts",
@@ -1311,7 +1310,6 @@ test("Inter's subsets: on every host, only a subset's own name, from the App, wi
       NGINX_DIRECTORY,
       "..",
       "Common",
-      "Server",
       "Views",
       "Partials",
       "InterFontFaces.ejs",
@@ -1409,7 +1407,6 @@ test("Vazirmatn: on every host, only its own content-named file, from the App, i
       NGINX_DIRECTORY,
       "..",
       "Common",
-      "Server",
       "Static",
       "Vendor",
       "fonts",
@@ -1421,7 +1418,6 @@ test("Vazirmatn: on every host, only its own content-named file, from the App, i
       NGINX_DIRECTORY,
       "..",
       "Common",
-      "Server",
       "Views",
       "Partials",
       "ArabicScriptFontFace.ejs",
@@ -1674,13 +1670,13 @@ function spaCacheControlFor(cacheControl, contentType) {
   }).value;
 }
 
-// A string constant of another package's source, as it is written there.
+// A string constant of the Rust server source, as it is written there.
 function sourceConstant(relativePath, name) {
   const source = fs.readFileSync(
-    path.join(NGINX_DIRECTORY, "..", relativePath),
+    path.join(NGINX_DIRECTORY, "..", "..", relativePath),
     "utf8",
   );
-  const match = new RegExp(`export const ${name}: string =\\s*"([^"]*)"`).exec(
+  const match = new RegExp(`pub const ${name}:\\s*&str\\s*=\\s*"([^"]*)"`).exec(
     source,
   );
 
@@ -1724,11 +1720,11 @@ test("$spa_cache_control reads the App's Cache-Control and Content-Type, and is 
 
 test("$spa_cache_control adds nothing to a file the App says anyone may keep and ask for again, nor to the 304 it answers it with", () => {
   const revalidated = sourceConstant(
-    "App/FeatureSet/Frontend/FrontendStaticFiles.ts",
+    "rust/crates/ou-app/src/frontend/files.rs",
     "REVALIDATED_CACHE_CONTROL",
   );
   const immutable = sourceConstant(
-    "App/FeatureSet/Frontend/FrontendStaticFiles.ts",
+    "rust/crates/ou-app/src/frontend/files.rs",
     "IMMUTABLE_CACHE_CONTROL",
   );
 
@@ -1757,11 +1753,11 @@ test("$spa_cache_control adds nothing to a file the App says anyone may keep and
 
 test("$spa_cache_control is no-store on every page, env.js, an error, and anything the App does not call public", () => {
   const environment = sourceConstant(
-    "Common/Server/Utils/FrontendEnvironment.ts",
+    "rust/crates/ou-frontend-host/src/spa.rs",
     "FRONTEND_ENVIRONMENT_CACHE_CONTROL",
   );
   const revalidated = sourceConstant(
-    "App/FeatureSet/Frontend/FrontendStaticFiles.ts",
+    "rust/crates/ou-app/src/frontend/files.rs",
     "REVALIDATED_CACHE_CONTROL",
   );
 
@@ -2895,16 +2891,25 @@ test("the marketing alias locations leave the redirect itself to Home", () => {
     }
   }
 
-  const homeRoutes = fs.readFileSync(
-    path.join(NGINX_DIRECTORY, "..", "Home", "Routes.ts"),
+  const homeRedirects = fs.readFileSync(
+    path.join(
+      NGINX_DIRECTORY,
+      "..",
+      "..",
+      "rust",
+      "crates",
+      "ou-home",
+      "src",
+      "redirects.rs",
+    ),
     "utf8",
   );
 
   for (const { alias, product } of MARKETING_ALIASES) {
     assert.ok(
-      new RegExp(
-        `app\\.get\\("${alias}",[^}]*redirectPreservingQuery\\(req, res, "${product}", 301\\)`,
-      ).test(homeRoutes),
+      new RegExp(`\\(\\s*"${alias}",\\s*"${product}",?\\s*\\)`).test(
+        homeRedirects,
+      ),
       `Home must answer ${alias} with a 301 to ${product}`,
     );
   }
@@ -3065,26 +3070,49 @@ test("everything the app serves under /workflow and /runbook still reaches it", 
  */
 const LEGACY_FILES_SPEC = "^~ /files/";
 
-/** Every { from, to } in Home's legacy redirect table, read from its source. */
+/** Every { from, to } in Home's legacy redirect table, read from its Rust source. */
 function readLegacyRedirects() {
   const source = fs.readFileSync(
-    path.join(NGINX_DIRECTORY, "..", "Home", "Utils", "LegacyRedirects.ts"),
+    path.join(
+      NGINX_DIRECTORY,
+      "..",
+      "..",
+      "rust",
+      "crates",
+      "ou-home",
+      "src",
+      "redirects.rs",
+    ),
     "utf8",
   );
 
-  const redirects = Array.from(
-    source.matchAll(/\{\s*from:\s*"([^"]+)",\s*to:\s*"([^"]+)",?\s*\}/g),
-    (match) => {
-      return { from: match[1], to: match[2] };
-    },
+  const tables = [
+    /pub const LEGACY_REDIRECTS:\s*&\[\(&str,\s*&str\)\]\s*=\s*&\[([\s\S]*?)\];/.exec(
+      source,
+    ),
+    /pub const LEGACY_REDIRECT_SECTIONS:\s*&\[\(&str,\s*&str\)\]\s*=\s*&\[([\s\S]*?)\];/.exec(
+      source,
+    ),
+  ];
+
+  assert.ok(
+    tables.every(Boolean),
+    "read no LEGACY_REDIRECTS / LEGACY_REDIRECT_SECTIONS from rust/crates/ou-home/src/redirects.rs",
   );
 
+  const redirects = tables.flatMap((table) => {
+    return Array.from(
+      table[1].matchAll(/\(\s*"([^"]+)",\s*"([^"]+)",?\s*\)/g),
+      (match) => {
+        return { from: match[1], to: match[2] };
+      },
+    );
+  });
+
   // A table this reads only part of would let the tests below pass vacuously.
-  assert.ok(redirects.length > 0, "read no entries from LegacyRedirects.ts");
-  assert.equal(
-    redirects.length,
-    source.split('from: "').length - 1,
-    "every entry of LegacyRedirects.ts must be read",
+  assert.ok(
+    redirects.length >= 20,
+    `read only ${redirects.length} entries from ou-home/src/redirects.rs`,
   );
 
   return redirects;

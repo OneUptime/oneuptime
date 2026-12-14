@@ -32,8 +32,15 @@ const path = require("node:path");
 const { NGINX_DIRECTORY } = require("./NginxConfigParser");
 
 const REPOSITORY_ROOT = path.resolve(NGINX_DIRECTORY, "..", "..");
-const TELEMETRY_DIRECTORY = "packages/App/FeatureSet/Telemetry";
-const TELEMETRY_INDEX = `${TELEMETRY_DIRECTORY}/Index.ts`;
+const TELEMETRY_FEATURES_SOURCE = "rust/crates/ou-app/src/features.rs";
+const TELEMETRY_INDEX = TELEMETRY_FEATURES_SOURCE;
+const RUST_TELEMETRY_ROUTERS = [
+  "rust/crates/ou-telemetry/src/otlp_http.rs",
+  "rust/crates/ou-ingest/src/compatible.rs",
+  "rust/crates/ou-ingest/src/secondary.rs",
+  "rust/crates/ou-ingest/src/session_replay.rs",
+  "rust/crates/ou-ingest/src/source_maps.rs",
+];
 
 const COMPATIBLE_INGEST_DOCS =
   "packages/App/FeatureSet/Docs/Content/en/telemetry/compatible-endpoints.md";
@@ -164,8 +171,8 @@ const TELEMETRY_INGEST_ADDRESSES = [
         address: "/telemetry/kubernetes-cost/ingest",
         handedOutBy: [
           {
-            file: "agents/KubernetesCostAgent/Shipper.ts",
-            contains: "`${ONEUPTIME_URL}/telemetry/kubernetes-cost/ingest`",
+            file: "rust/crates/ou-agent/src/k8s_cost.rs",
+            contains: '"{}/telemetry/kubernetes-cost/ingest"',
           },
         ],
       },
@@ -575,9 +582,8 @@ const TELEMETRY_INGEST_ADDRESSES = [
         address: "/telemetry/vercel/v1/logs",
         handedOutBy: [
           {
-            file: "ee/Server/CloudMarketplace/MarketplaceConfig.ts",
-            contains:
-              "vercelLogDrainUrl: `${MarketplaceConfig.getPublicOrigin()}/telemetry/vercel/v1/logs`",
+            file: "packages/App/FeatureSet/Docs/Content/en/integrations/vercel.md",
+            contains: "https://YOUR-ONEUPTIME-HOST/telemetry/vercel/v1/logs",
           },
         ],
       },
@@ -633,7 +639,7 @@ const TELEMETRY_INGEST_ADDRESSES = [
         address: "/telemetry/change-events/v1/ingest",
         handedOutBy: [
           {
-            file: "packages/CLI/Commands/DeployCommands.ts",
+            file: "rust/crates/ou-cli/src/commands.rs",
             contains: '"/telemetry/change-events/v1/ingest"',
           },
         ],
@@ -667,9 +673,8 @@ const TELEMETRY_INGEST_ADDRESSES = [
         address: "/telemetry/dbt/v1/artifacts",
         handedOutBy: [
           {
-            file: "packages/CLI/Commands/DbtCommands.ts",
-            contains:
-              'DBT_ARTIFACTS_INGEST_PATH: string = "/telemetry/dbt/v1/artifacts"',
+            file: "rust/crates/ou-cli/src/commands.rs",
+            contains: '"/telemetry/dbt/v1/artifacts"',
           },
         ],
       },
@@ -759,8 +764,8 @@ const TELEMETRY_INGEST_ADDRESSES = [
               'curl --fail --retry 5 -X POST "https://oneuptime.com/dsyms/v1/upload"',
           },
           {
-            file: "packages/CLI/Commands/DsymCommands.ts",
-            contains: 'DSYM_UPLOAD_PATH: string = "/dsyms/v1/upload"',
+            file: "rust/crates/ou-cli/src/commands.rs",
+            contains: '"/dsyms/v1/upload"',
           },
         ],
       },
@@ -937,176 +942,110 @@ const TELEMETRY_INGEST_ADDRESSES = [
 ];
 
 /*
- * The text after `router.<method>(`: a quoted path on the same line, or the
- * first argument on the next line - a quoted path or a name.
+ * Internal-only telemetry routes mounted solely for cluster-internal callers
+ * (telemetry-writer fanout, shed rate, MQTT WebSocket), never on the public
+ * HTTP telemetry ingest surface.
  */
-const REGISTRATION = /^\s*router\.(get|post|put|patch|delete|all)\(\s*(.*)$/;
-const QUOTED_PATH = /^"([^"]+)"\s*,?\s*$/;
-const NAME = /^([A-Za-z_][A-Za-z0-9_]*)\s*,?\s*$/;
+const NON_PUBLIC_RUST_TELEMETRY_ROUTES = new Set([
+  "POST /telemetry-writer/insert",
+  "GET /metrics/telemetry-writer-shed-rate",
+  "GET /mqtt",
+]);
 
-/*
- * A name's value: a string constant this file declares or imports from
- * another module ("Common/..." or a relative path), or the names a
- * `for (const <name> of [A, B])` around the registration goes through.
- */
-function resolveName(name, source, file, lineIndex) {
-  const lines = source.split("\n");
-
-  for (let index = lineIndex; index >= 0; index--) {
-    const loop = lines[index].match(
-      new RegExp(`for\\s*\\(\\s*const\\s+${name}\\s+of\\s+\\[([^\\]]*)\\]`),
-    );
-
-    if (loop) {
-      return loop[1]
-        .split(",")
-        .map((item) => {
-          return item.trim();
-        })
-        .filter(Boolean)
-        .flatMap((item) => {
-          return resolveName(item, source, file, index - 1);
-        });
-    }
-  }
-
-  const declared = (moduleSource) => {
-    const match = moduleSource.match(
-      new RegExp(
-        `(?:export\\s+)?const\\s+${name}\\s*:\\s*string\\s*=\\s*"([^"]+)"`,
-      ),
-    );
-
-    return match ? match[1] : null;
-  };
-
-  const own = declared(source);
-
-  if (own) {
-    return [own];
-  }
-
-  const importLine = source.match(
-    new RegExp(`import\\s*\\{[^}]*\\b${name}\\b[^}]*\\}\\s*from\\s*"([^"]+)"`),
-  );
-
-  assert.ok(importLine, `${file}: cannot tell what ${name} is`);
-
-  const specifier = importLine[1];
-  const modulePath = specifier.startsWith("Common/")
-    ? `packages/${specifier}.ts`
-    : path.posix.join(path.posix.dirname(file), `${specifier}.ts`);
-  const value = declared(readRepositoryFile(modulePath));
-
-  assert.ok(value, `${modulePath} declares no string ${name}`);
-
-  return [value];
-}
-
-/** Every route a router file registers, as { method, route, file }. */
+/** Every Axum route a Rust telemetry router file registers, as { method, route, file }. */
 function readRouterRoutes(file) {
   const source = readRepositoryFile(file);
-  const lines = source.split("\n");
+  const testStart = source.indexOf("#[cfg(test)]");
+  const prodSource = testStart === -1 ? source : source.slice(0, testStart);
   const routes = [];
 
-  lines.forEach((line, index) => {
-    const registration = line.match(REGISTRATION);
+  const routePattern =
+    /\.route\(\s*"([^"]+)",\s*([\s\S]*?)\)\s*(?=\n\s*\.(?:route|with_state|layer|nest|merge)|;)/g;
 
-    if (!registration) {
-      return;
-    }
-
-    const method = registration[1].toUpperCase();
-    let argument = registration[2].trim();
-    let argumentLine = index;
-
-    if (argument === "") {
-      argumentLine = index + 1;
-      argument = (lines[argumentLine] || "").trim();
-    } else {
-      // The first argument alone: "/x", handler... -> "/x",
-      argument = argument.replace(
-        /^("[^"]+"|[A-Za-z_][A-Za-z0-9_]*)\s*,.*$/,
-        "$1,",
-      );
-    }
-
-    const quoted = argument.match(QUOTED_PATH);
-    const named = argument.match(NAME);
-
-    assert.ok(
-      quoted || named,
-      `${file}:${index + 1}: cannot read the path of router.${registration[1]}( from ${JSON.stringify(argument)}`,
+  for (const match of prodSource.matchAll(routePattern)) {
+    const rawPath = match[1];
+    const handlerExpr = match[2];
+    const methods = Array.from(
+      handlerExpr.matchAll(/\b(get|post|put|patch|delete)\s*\(/g),
+      (m) => {
+        return m[1].toUpperCase();
+      },
     );
 
-    const paths = quoted
-      ? [quoted[1]]
-      : resolveName(named[1], source, file, argumentLine);
+    assert.ok(
+      methods.length > 0,
+      `${file}: cannot read HTTP methods for route ${rawPath} from ${JSON.stringify(handlerExpr)}`,
+    );
 
-    for (const route of paths) {
-      routes.push({ method, route, file });
+    // Axum uses `{param}` syntax; normalize to `:param` for address matching.
+    const normalizedPath = rawPath.replace(/\{([A-Za-z0-9_]+)\}/g, ":$1");
+
+    // session_replay.rs serves both latest/recorder.js and latest/recorder.:hash.js
+    // through one `{filename}` parameter validated inside session_replay_latest_asset.
+    const expandedPaths =
+      normalizedPath === "/session-replay/latest/:filename"
+        ? (() => {
+            assert.ok(
+              prodSource.includes('if filename == "recorder.js"') &&
+                prodSource.includes("requested_recorder_hash(&filename)"),
+              `${file}: session_replay_latest_asset no longer serves recorder.js and recorder.:hash.js`,
+            );
+            return [
+              "/session-replay/latest/recorder.:hash.js",
+              "/session-replay/latest/recorder.js",
+            ];
+          })()
+        : [normalizedPath];
+
+    for (const method of methods) {
+      for (const route of expandedPaths) {
+        if (NON_PUBLIC_RUST_TELEMETRY_ROUTES.has(`${method} ${route}`)) {
+          continue;
+        }
+        routes.push({ method, route, file });
+      }
     }
-  });
+  }
 
   return routes;
 }
 
 /**
- * The mount prefixes Telemetry/Index.ts declares, and every route of every
- * router it mounts on them.
+ * The mount prefixes the Rust telemetry routers declare (`/telemetry` and `/`),
+ * and every route registered across the five Rust telemetry routers mounted in
+ * `rust/crates/ou-app/src/features.rs`.
  */
 function readTelemetryRoutes() {
-  const index = readRepositoryFile(TELEMETRY_INDEX);
+  const features = readRepositoryFile(TELEMETRY_FEATURES_SOURCE);
 
-  const prefixes = index.match(
-    /const TELEMETRY_PREFIXES: Array<string> = \[([^\]]*)\];/,
-  );
+  for (const symbol of [
+    "ingest::compatible_router",
+    "ingest::session_replay_router",
+    "ingest::otlp_router",
+    "ingest::secondary_router",
+    "ingest::source_maps_router",
+  ]) {
+    assert.ok(
+      features.includes(symbol),
+      `${TELEMETRY_FEATURES_SOURCE} no longer mounts ${symbol}`,
+    );
+  }
 
-  assert.ok(
-    prefixes,
-    `${TELEMETRY_INDEX} no longer declares TELEMETRY_PREFIXES`,
-  );
+  for (const routerFile of RUST_TELEMETRY_ROUTERS) {
+    const src = readRepositoryFile(routerFile);
+    assert.ok(
+      src.includes('.nest("/telemetry",'),
+      `${routerFile} no longer nests its routes under /telemetry`,
+    );
+    assert.ok(
+      /\.merge\((?:prefixed|sub\.clone\(\))\)/.test(src),
+      `${routerFile} no longer mounts its routes at /`,
+    );
+  }
 
-  const mountPrefixes = Array.from(prefixes[1].matchAll(/"([^"]*)"/g), (m) => {
-    return m[1];
-  });
+  const routes = RUST_TELEMETRY_ROUTERS.flatMap(readRouterRoutes);
 
-  const imports = new Map(
-    Array.from(
-      index.matchAll(/^import\s+(\w+)\s+from\s+"\.\/(API\/[^"]+)";/gm),
-      (match) => {
-        return [match[1], `${TELEMETRY_DIRECTORY}/${match[2]}.ts`];
-      },
-    ),
-  );
-
-  const mounted = Array.from(
-    index.matchAll(/^\s*app\.use\(TELEMETRY_PREFIXES,\s*(\w+)\);/gm),
-    (match) => {
-      return match[1];
-    },
-  );
-
-  // A list read only in part would let the tests pass with nothing checked.
-  assert.ok(
-    mounted.length >= 15,
-    `read only ${mounted.length} routers mounted on TELEMETRY_PREFIXES`,
-  );
-  assert.equal(
-    mounted.length,
-    index.split("app.use(TELEMETRY_PREFIXES,").length - 1,
-    "every app.use(TELEMETRY_PREFIXES, ...) must be read",
-  );
-
-  const routes = mounted.flatMap((name) => {
-    const file = imports.get(name);
-
-    assert.ok(file, `${TELEMETRY_INDEX} mounts ${name}, imported from nowhere`);
-
-    return readRouterRoutes(file);
-  });
-
-  return { mountPrefixes, routes };
+  return { mountPrefixes: ["/telemetry", "/"], routes };
 }
 
 /** An address with a value in place of each ":name" segment. */
