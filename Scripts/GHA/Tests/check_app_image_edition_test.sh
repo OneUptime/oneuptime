@@ -333,11 +333,37 @@ SH
 	chmod +x "${root}/usr/local/bin/oneuptime-healthcheck"
 }
 
+# The pages rust/Dockerfile.app renders as it builds the image: each frontend's
+# views/index.html and index.gtm.html, loading the entry script $2 (Index.js
+# unless given) and the Tailwind stylesheet from the frontend's bundle.
+write_rust_pages() {
+	local root="${IMAGES_DIR}/$1/root" entry="${2:-Index.js}" folder route page
+	for folder in Dashboard:dashboard AdminDashboard:admin; do
+		route="${folder#*:}"
+		folder="${folder%%:*}"
+		mkdir -p "${root}/usr/src/app/FeatureSet/${folder}/views"
+		echo '<%# the template the pages are rendered from %>' > "${root}/usr/src/app/FeatureSet/${folder}/views/index.ejs"
+		echo 'body{margin:0}' > "${root}/usr/src/app/FeatureSet/${folder}/public/dist/tailwind.css"
+		for page in index.html index.gtm.html; do
+			cat > "${root}/usr/src/app/FeatureSet/${folder}/views/${page}" <<HTML
+<!DOCTYPE html>
+<html><head>
+<script id="oneuptime-tailwind-config">window.tailwindStylesheet = {"href":"/${route}/dist/tailwind.css"};</script>
+</head><body><div id="root"></div>
+<script type="module" src="/${route}/dist/${entry}"></script>
+</body></html>
+HTML
+		done
+	done
+}
+
 # A correct Community Rust App image tree: the Node image's files the Rust
-# image keeps (the bundles, /usr/src/LICENSE and NOTICE) and the binaries.
+# image keeps (the bundles, /usr/src/LICENSE and NOTICE), the binaries and
+# the rendered pages.
 make_rust_community_tree() {
 	make_community_tree "$1"
 	write_rust_binary "$1"
+	write_rust_pages "$1"
 }
 
 # A correct Enterprise Rust App image tree: the Enterprise binary, the
@@ -346,6 +372,7 @@ make_rust_enterprise_tree() {
 	local root="${IMAGES_DIR}/$1/root"
 	make_community_tree "$1"
 	write_rust_binary "$1" "ONEUPTIME_EE_SERVER_MODULE_v1"
+	write_rust_pages "$1"
 	echo 'var p={buildMarker:"ONEUPTIME_EE_DASHBOARD_PLUGIN_v1"}' > "${root}/usr/src/app/FeatureSet/Dashboard/public/dist/Index.js"
 	echo 'var p={buildMarker:"ONEUPTIME_EE_ADMIN_DASHBOARD_PLUGIN_v1"}' > "${root}/usr/src/app/FeatureSet/AdminDashboard/public/dist/Index.js"
 	mkdir -p "${root}/usr/src/ee"
@@ -825,6 +852,8 @@ assert_contains "$output" "✅ no Enterprise Edition file anywhere in the image"
 assert_contains "$output" "✅ the binary does not contain the Enterprise module (ONEUPTIME_EE_SERVER_MODULE_v1)" "checks the binary has no Enterprise module"
 assert_contains "$output" "✅ the bundles do not contain the Enterprise UI" "checks the bundles"
 assert_contains "$output" "✅ /usr/src/LICENSE is the Apache License 2.0" "checks the LICENSE"
+assert_contains "$output" "✅ the Dashboard's pages load only scripts and stylesheets its bundle has" "checks the Dashboard's pages"
+assert_contains "$output" "✅ the Admin Dashboard's pages load only scripts and stylesheets its bundle has" "checks the Admin Dashboard's pages"
 assert_contains "$output" "✅ oneuptime --check-config ran inside the image (exit status 0)" "runs the binary in the image"
 assert_contains "$output" "its role is all" "reads the configuration it printed, after its log lines"
 assert_not_contains "$output" "CMD execs node itself" "does not hold the Rust image to the Node image's CMD"
@@ -852,6 +881,8 @@ assert_contains "$output" "✅ no Enterprise Edition file outside /usr/src/ee" "
 assert_contains "$output" "✅ the binary contains the Enterprise module (ONEUPTIME_EE_SERVER_MODULE_v1)" "checks the binary has the Enterprise module"
 assert_contains "$output" "✅ the Dashboard bundle contains the Enterprise UI" "checks the Dashboard bundle"
 assert_contains "$output" "✅ the Admin Dashboard bundle contains the Enterprise UI" "checks the Admin Dashboard bundle"
+assert_contains "$output" "✅ the Dashboard's pages load only scripts and stylesheets its bundle has" "checks the Enterprise Dashboard's pages"
+assert_contains "$output" "✅ the Admin Dashboard's pages load only scripts and stylesheets its bundle has" "checks the Enterprise Admin Dashboard's pages"
 assert_contains "$(cat "$RUNS_FILE")" "rm container=container-of-rust-ee" "removes the container it created"
 assert_eq "" "$(ls -A "$EXPORT_TMP")" "leaves no exported files behind"
 
@@ -1033,6 +1064,51 @@ status=0
 output="$(run_rust_check --image rust-ee-flag-false --edition enterprise)" || status=$?
 assert_eq 1 "$status" "fails an Enterprise Rust image with IS_ENTERPRISE_EDITION=false"
 assert_contains "$output" "❌ IS_ENTERPRISE_EDITION is true" "names it"
+
+# --- The Rust image's pages load what their bundles have. ---
+# rust/Dockerfile.app renders each page once, with the names the build gave
+# the bundle's files: the Enterprise rebuild names them anew, so its pages are
+# rendered again and copied with the bundle they load.
+good_rust_enterprise rust-ee-stale-pages
+write_rust_pages rust-ee-stale-pages Index-C0MMUN1TY.js
+status=0
+output="$(run_rust_check --image rust-ee-stale-pages --edition enterprise)" || status=$?
+assert_eq 1 "$status" "fails an Enterprise Rust image whose pages load the Community bundle's entry script"
+assert_contains "$output" "❌ the Dashboard's pages load only scripts and stylesheets its bundle has" "names the Dashboard's pages"
+assert_contains "$output" "❌ the Admin Dashboard's pages load only scripts and stylesheets its bundle has" "names the Admin Dashboard's pages"
+assert_contains "$output" "/usr/src/app/FeatureSet/Dashboard/views/index.html loads /dashboard/dist/Index-C0MMUN1TY.js, which is not in /usr/src/app/FeatureSet/Dashboard/public/dist" "names the page and the script it cannot load"
+
+good_rust_community rust-ce-hashed-entry
+write_rust_pages rust-ce-hashed-entry Index-7K3M2Q9X.js
+for folder in Dashboard AdminDashboard; do
+	echo 'var p={}' > "${IMAGES_DIR}/rust-ce-hashed-entry/root/usr/src/app/FeatureSet/${folder}/public/dist/Index-7K3M2Q9X.js"
+done
+status=0
+output="$(run_rust_check --image rust-ce-hashed-entry --edition community)" || status=$?
+assert_eq 0 "$status" "passes pages that load the hashed entry script the build named"
+
+good_rust_community rust-ce-no-stylesheet
+rm "${IMAGES_DIR}/rust-ce-no-stylesheet/root/usr/src/app/FeatureSet/AdminDashboard/public/dist/tailwind.css"
+status=0
+output="$(run_rust_check --image rust-ce-no-stylesheet --edition community)" || status=$?
+assert_eq 1 "$status" "fails a Rust image whose page loads a stylesheet its bundle lacks"
+assert_contains "$output" "❌ the Admin Dashboard's pages load only scripts and stylesheets its bundle has" "names the Admin Dashboard's pages"
+assert_contains "$output" "loads /admin/dist/tailwind.css, which is not in /usr/src/app/FeatureSet/AdminDashboard/public/dist" "names the stylesheet"
+assert_contains "$output" "✅ the Dashboard's pages load only scripts and stylesheets its bundle has" "passes the Dashboard's pages"
+
+good_rust_community rust-ce-no-pages
+rm "${IMAGES_DIR}/rust-ce-no-pages/root/usr/src/app/FeatureSet/Dashboard/views/"*.html
+status=0
+output="$(run_rust_check --image rust-ce-no-pages --edition community)" || status=$?
+assert_eq 1 "$status" "fails a Rust image whose Dashboard has no rendered page (a vacuous check)"
+assert_contains "$output" "/usr/src/app/FeatureSet/Dashboard/views holds no rendered page" "says so"
+
+good_rust_community rust-ce-no-script
+printf '%s\n' '<!DOCTYPE html>' '<html><body><div id="root"></div></body></html>' > "${IMAGES_DIR}/rust-ce-no-script/root/usr/src/app/FeatureSet/AdminDashboard/views/index.gtm.html"
+status=0
+output="$(run_rust_check --image rust-ce-no-script --edition community)" || status=$?
+assert_eq 1 "$status" "fails a Rust image whose page loads no script from its bundle"
+assert_contains "$output" "/usr/src/app/FeatureSet/AdminDashboard/views/index.gtm.html loads no script from /admin/dist/" "names the page"
 
 # --- Each way the Rust binary's run can fail. ---
 good_rust_enterprise rust-ee-exits

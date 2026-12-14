@@ -68,7 +68,8 @@ impl AppDatabase {
     /// `DatabaseService` is: `ENCRYPTION_SECRET` for the encrypted and hashed
     /// columns, with `ENCRYPTION_SECRET_PREVIOUS` read too during a rotation,
     /// model changes published on the realtime bus when there is a Valkey,
-    /// and every crate's model hooks.
+    /// every crate's model hooks, and the permission checks of an install
+    /// that bills its projects or not, as Node reads `BILLING_ENABLED`.
     pub fn new(env: &EnvSource, datastores: &Datastores) -> Result<Self, HookRegistryError> {
         Self::with_enterprise(env, datastores, None)
     }
@@ -81,12 +82,9 @@ impl AppDatabase {
         datastores: &Datastores,
         module: Option<&Arc<dyn EnterpriseModule>>,
     ) -> Result<Self, HookRegistryError> {
+        let billing_enabled = crate::billing_enabled(env);
         let mut hooks = PgHookRegistry::new();
-        register_model_hooks(
-            &mut hooks,
-            crate::billing_enabled(env),
-            Some(&datastores.postgres),
-        )?;
+        register_model_hooks(&mut hooks, billing_enabled, Some(&datastores.postgres))?;
         enterprise::register_model_hooks(module, &mut hooks)?;
         let realtime_bus = datastores
             .cache
@@ -99,7 +97,7 @@ impl AppDatabase {
         let config = PgServiceConfig {
             encryption_secret: keys::encryption_secret(env),
             previous_encryption_secret: env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS"),
-            rbac: RbacEngine::new(),
+            rbac: RbacEngine::new().with_billing_enabled(billing_enabled),
             replica_router: Arc::new(ReadReplicaRouter::new(false)),
             audit_emitter: enterprise::audit_log_recorder(module, datastores),
             workflow_emitter: None,

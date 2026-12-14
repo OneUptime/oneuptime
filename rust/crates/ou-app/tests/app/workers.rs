@@ -1,16 +1,25 @@
 //! The background jobs: started on Node's queues and schedules, stopped as
 //! the server begins to shut down, and not started on a database that does
-//! not answer.
+//! not answer; and the queue size KEDA scales them on.
 
 use std::sync::Arc;
 use std::time::Duration;
 
+use ou_app::datastores::Datastores;
 use ou_app::workers;
+use ou_cache::CacheBackend;
 use ou_config::EnvSource;
+use ou_jobs::EnqueueJob;
 use ou_runtime::StartupGate;
-use ou_workers::{DriverSettings, WorkerConfig, WorkerError, WorkerRuntime};
+use ou_workers::{
+    DriverSettings, PgQueueBackend, WorkerConfig, WorkerError, WorkerQueueBackend, WorkerRuntime,
+    TELEMETRY_INSERT_BACKPRESSURE_KEY,
+};
+use serde_json::json;
 
-use crate::support::{composition, logged, Services, TestResult, LIMIT};
+use crate::support::{
+    compose, composition, get, image, logged, mounted, Services, TestResult, LIMIT,
+};
 
 #[tokio::test]
 async fn the_background_jobs_work_node_s_queues_until_the_server_shuts_down() -> TestResult {
@@ -114,5 +123,48 @@ async fn the_jobs_see_the_server_begin_to_shut_down() -> TestResult {
     assert!(!watching.is_finished());
     gate.begin_shutdown();
     tokio::time::timeout(LIMIT, watching).await??;
+    Ok(())
+}
+
+/// Where the background jobs do not run, the root queue size is still theirs:
+/// it leaves out the queues that insert into ClickHouse while ClickHouse
+/// pushes back, which Node's key in Valkey says, so KEDA adds no workers to
+/// store telemetry a refusing ClickHouse would not take.
+#[tokio::test]
+async fn the_queue_size_leaves_out_the_clickhouse_inserts_while_clickhouse_pushes_back(
+) -> TestResult {
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let env = services.env(&[("APP_ROLE", "ingest"), ("WORKER_QUEUES", "Telemetry")]);
+    let files = image()?;
+    let server = compose(&env, files.path(), Vec::new()).await?;
+    let datastores = Datastores::connect(&env, LIMIT).await?;
+    let Some(valkey) = datastores.cache.clone() else {
+        return Err("the test Valkey did not answer".into());
+    };
+    // The boot mounts the routes once Node's job queue table is there.
+    mounted(&server).await?;
+    let empty = get(&server.router, "/metrics/queue-size", &[]).await?;
+    assert_eq!(empty.json()?, json!({"queueSize": 0}));
+    PgQueueBackend::new(datastores.postgres.clone())
+        .enqueue(&EnqueueJob::new("Telemetry", json!({"batch": 1})))
+        .await?;
+    let size = get(&server.router, "/metrics/queue-size", &[]).await?;
+    assert_eq!(size.json()?, json!({"queueSize": 1}));
+
+    // A writer whose insert ClickHouse refused marks it for two minutes.
+    valkey
+        .set(
+            TELEMETRY_INSERT_BACKPRESSURE_KEY,
+            "1765584000000".to_string(),
+            Duration::from_secs(30),
+        )
+        .await?;
+    let pushing_back = get(&server.router, "/metrics/queue-size", &[]).await;
+    valkey.delete(TELEMETRY_INSERT_BACKPRESSURE_KEY).await?;
+    assert_eq!(pushing_back?.json()?, json!({"queueSize": 0}));
+    let size = get(&server.router, "/metrics/queue-size", &[]).await?;
+    assert_eq!(size.json()?, json!({"queueSize": 1}));
     Ok(())
 }

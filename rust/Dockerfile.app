@@ -5,12 +5,26 @@
 # where the Node image keeps them, so the binary serves them at the same
 # addresses (rust/crates/ou-app).
 #
+# Both editions come out of this one file, as they come out of
+# packages/App/Dockerfile.tpl:
+#
+#   --target community    the Community Edition: the server built from rust/,
+#                         and nothing from ee/. It is the LAST stage, so it is
+#                         also what a plain `docker build` produces.
+#   --target enterprise   the Enterprise Edition: the server built from
+#                         ee/Rust's workspace (licensed under ee/LICENSE),
+#                         which links the Enterprise crates in, with the
+#                         Dashboard and Admin Dashboard bundles rebuilt to
+#                         include the Enterprise UI.
+#
+# Scripts/GHA/build_docker_images.sh builds both, as it does any Dockerfile
+# with a stage named exactly "enterprise".
+#
 #   docker build -f rust/Dockerfile.app -t oneuptime/app-rust \
 #     --build-arg APP_VERSION=18.8.0 --build-arg GIT_SHA=$(git rev-parse HEAD) .
 #
 # Build from the repository root.
 
-ARG NODE_IMAGE=public.ecr.aws/docker/library/node:26-alpine3.24
 ARG RUST_IMAGE=mirror.gcr.io/library/rust:1.100-bookworm
 ARG DISTROLESS_IMAGE=gcr.io/distroless/cc-debian12:nonroot
 ARG POSTGRES_TOOLS_IMAGE=mirror.gcr.io/library/postgres:18-bookworm
@@ -20,8 +34,10 @@ ARG POSTGRES_TOOLS_IMAGE=mirror.gcr.io/library/postgres:18-bookworm
 # stages, up to the bundles, the docs' stylesheets and the vendored assets.
 # Left out: the data-security model (FetchDataSecurityModel.js), which only
 # the Node server reads, and compile-server, the Node server itself.
+# The base image is named here rather than through an ARG, so
+# build_docker_images.sh can pull it from Docker Hub in its place.
 # ---------------------------------------------------------------------------
-FROM ${NODE_IMAGE} AS frontends
+FROM public.ecr.aws/docker/library/node:26-alpine3.24 AS frontends
 
 RUN mkdir /tmp/npm && chmod 2777 /tmp/npm && chown 1000:1000 /tmp/npm \
     && npm config set cache /tmp/npm --global
@@ -97,6 +113,11 @@ RUN node /usr/src/Common/UI/esbuild-precompress.js --check \
     FeatureSet/AdminDashboard/public/dist \
     FeatureSet/StatusPage/public/dist \
     FeatureSet/PublicDashboard/public/dist
+# The Community bundles must not contain the Enterprise UI.
+RUN if grep -rlF -e ONEUPTIME_EE_DASHBOARD_PLUGIN_v1 -e ONEUPTIME_EE_ADMIN_DASHBOARD_PLUGIN_v1 FeatureSet/Dashboard/public/dist FeatureSet/AdminDashboard/public/dist; then \
+        echo "The Community Edition bundles listed above contain the Enterprise UI." >&2; \
+        exit 1; \
+    fi
 RUN node /usr/src/Common/UI/esbuild-precompress.js --write \
     FeatureSet/BrowserRecorder/public/dist
 RUN npm run build-docs-css
@@ -112,7 +133,48 @@ COPY ./rust/crates/ou-app/frontend/render-pages.js /usr/src/app/render-pages.js
 RUN node -r ts-node/register/transpile-only render-pages.js /usr/src/app
 
 # ---------------------------------------------------------------------------
-# The binary, as rust/Dockerfile.oneuptime builds it.
+# The frontends with the Enterprise UI: the Dashboard and the Admin Dashboard
+# rebuilt with ee/'s plugins, as packages/App/Dockerfile.tpl's
+# enterprise-build stage rebuilds them, and their pages rendered again for
+# the rebuilt bundles.
+# ---------------------------------------------------------------------------
+FROM frontends AS enterprise-frontends
+# ee/package.json links Common and App as file:../packages/{Common,App} (the
+# repository layout). Recreate that layout, so ee's node_modules/{Common,App}
+# resolve to /usr/src/Common and /usr/src/app.
+RUN mkdir -p /usr/src/packages \
+    && ln -s ../Common /usr/src/packages/Common \
+    && ln -s ../app /usr/src/packages/App
+WORKDIR /usr/src/ee
+COPY ./ee/package*.json /usr/src/ee/
+# --ignore-scripts: without it npm also runs the lifecycle scripts of the
+# linked Common and App packages, as root. ee's own dependencies need none.
+RUN --mount=type=cache,target=/tmp/npm npm ci --ignore-scripts --prefer-offline
+# .dockerignore keeps ee's tests, build output and any key material out.
+COPY ./ee /usr/src/ee
+WORKDIR /usr/src/app
+# ONEUPTIME_EDITION=enterprise turns a missing ee plugin into a build error
+# instead of a quiet Community bundle, and puts the edition into the service
+# worker's cache version, so browsers drop Community assets after a switch.
+RUN ONEUPTIME_EDITION=enterprise bash scripts/frontend-run.sh FeatureSet/Dashboard build \
+    && ONEUPTIME_EDITION=enterprise bash scripts/frontend-run.sh FeatureSet/AdminDashboard build
+# A broken alias would fall back to the Community UI without any error. Each
+# ee plugin exports a sentinel string: refuse an Enterprise image whose
+# bundles do not contain it.
+RUN grep -rqF ONEUPTIME_EE_DASHBOARD_PLUGIN_v1 FeatureSet/Dashboard/public/dist \
+    || { echo "The Dashboard bundle does not contain the Enterprise UI: ONEUPTIME_EE_DASHBOARD_PLUGIN_v1 is not in FeatureSet/Dashboard/public/dist." >&2; exit 1; }
+RUN grep -rqF ONEUPTIME_EE_ADMIN_DASHBOARD_PLUGIN_v1 FeatureSet/AdminDashboard/public/dist \
+    || { echo "The Admin Dashboard bundle does not contain the Enterprise UI: ONEUPTIME_EE_ADMIN_DASHBOARD_PLUGIN_v1 is not in FeatureSet/AdminDashboard/public/dist." >&2; exit 1; }
+RUN node /usr/src/Common/UI/esbuild-precompress.js --check \
+    FeatureSet/Dashboard/public/dist \
+    FeatureSet/AdminDashboard/public/dist
+# The rebuild emptied both dists and named their entry scripts and
+# stylesheets anew, so the pages rendered for the Community bundles would
+# load files that are gone, and draw blank pages: render them again.
+RUN node -r ts-node/register/transpile-only render-pages.js /usr/src/app
+
+# ---------------------------------------------------------------------------
+# The Community server, as rust/Dockerfile.oneuptime builds it.
 # ---------------------------------------------------------------------------
 FROM ${RUST_IMAGE} AS binary
 
@@ -166,7 +228,27 @@ RUN set -eu; \
     done
 
 # ---------------------------------------------------------------------------
-# The image: the binary, and what it serves where the Node image keeps it.
+# The Enterprise server: ee/Rust's workspace, which depends on rust/'s crates
+# by path, so it builds beside the sources the Community server built from,
+# into the same target directory, where it finds the crates the two share
+# already compiled. Its binary takes the Community one's place, so both
+# images start the same command.
+# ---------------------------------------------------------------------------
+FROM binary AS enterprise-binary
+
+COPY ee/Rust/ /src/ee/Rust/
+WORKDIR /src/ee/Rust
+ARG ENTERPRISE_BIN=oneuptime-enterprise
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/src/rust/target \
+    CARGO_TARGET_DIR=/src/rust/target cargo build --release --bin "${ENTERPRISE_BIN}" \
+    && cp "/src/rust/target/release/${ENTERPRISE_BIN}" /usr/local/bin/oneuptime
+
+# ---------------------------------------------------------------------------
+# What both editions' images share: the health check, and what the server
+# serves where the Node image keeps it. Each edition adds its server, and its
+# Dashboard and Admin Dashboard: their bundles and the pages that load them,
+# from the one stage that built both.
 # ---------------------------------------------------------------------------
 FROM ${DISTROLESS_IMAGE} AS runtime
 
@@ -182,19 +264,15 @@ LABEL org.opencontainers.image.licenses="Apache-2.0"
 LABEL org.opencontainers.image.revision="${GIT_SHA}"
 LABEL org.opencontainers.image.version="${APP_VERSION}"
 
-COPY --from=binary /usr/local/bin/oneuptime /usr/local/bin/oneuptime
 COPY --from=binary /usr/local/bin/oneuptime-healthcheck /usr/local/bin/oneuptime-healthcheck
 
 # pg_dump and pg_restore 16, 17 and 18, with their libraries.
 COPY --from=postgres-tools /out/ /
 
-# The frontends: their built files and rendered pages.
+# The frontends: their built files and rendered pages (the Dashboard and the
+# Admin Dashboard come with each edition).
 COPY --from=frontends /usr/src/app/FeatureSet/Accounts/public /usr/src/app/FeatureSet/Accounts/public
 COPY --from=frontends /usr/src/app/FeatureSet/Accounts/views /usr/src/app/FeatureSet/Accounts/views
-COPY --from=frontends /usr/src/app/FeatureSet/Dashboard/public /usr/src/app/FeatureSet/Dashboard/public
-COPY --from=frontends /usr/src/app/FeatureSet/Dashboard/views /usr/src/app/FeatureSet/Dashboard/views
-COPY --from=frontends /usr/src/app/FeatureSet/AdminDashboard/public /usr/src/app/FeatureSet/AdminDashboard/public
-COPY --from=frontends /usr/src/app/FeatureSet/AdminDashboard/views /usr/src/app/FeatureSet/AdminDashboard/views
 COPY --from=frontends /usr/src/app/FeatureSet/StatusPage/public /usr/src/app/FeatureSet/StatusPage/public
 COPY --from=frontends /usr/src/app/FeatureSet/StatusPage/views /usr/src/app/FeatureSet/StatusPage/views
 COPY --from=frontends /usr/src/app/FeatureSet/PublicDashboard/public /usr/src/app/FeatureSet/PublicDashboard/public
@@ -247,3 +325,37 @@ USER nonroot:nonroot
 HEALTHCHECK --interval=15s --timeout=10s --start-period=20m --retries=10 \
     CMD ["/usr/local/bin/oneuptime-healthcheck"]
 ENTRYPOINT ["/usr/local/bin/oneuptime"]
+
+# ---------------------------------------------------------------------------
+# enterprise: the Enterprise Edition image (--target enterprise).
+# ---------------------------------------------------------------------------
+FROM runtime AS enterprise
+COPY --from=enterprise-binary /usr/local/bin/oneuptime /usr/local/bin/oneuptime
+COPY --from=enterprise-frontends /usr/src/app/FeatureSet/Dashboard/public /usr/src/app/FeatureSet/Dashboard/public
+COPY --from=enterprise-frontends /usr/src/app/FeatureSet/Dashboard/views /usr/src/app/FeatureSet/Dashboard/views
+COPY --from=enterprise-frontends /usr/src/app/FeatureSet/AdminDashboard/public /usr/src/app/FeatureSet/AdminDashboard/public
+COPY --from=enterprise-frontends /usr/src/app/FeatureSet/AdminDashboard/views /usr/src/app/FeatureSet/AdminDashboard/views
+COPY ./ee/LICENSE /usr/src/ee/LICENSE
+LABEL org.opencontainers.image.licenses="Apache-2.0 AND LicenseRef-OneUptime-Enterprise"
+LABEL com.oneuptime.edition="enterprise"
+# As in the Node image: with ONEUPTIME_EDITION=enterprise the server refuses
+# to start without its Enterprise module, instead of silently running as the
+# Community Edition. IS_ENTERPRISE_EDITION is deprecated and agrees with it.
+ENV ONEUPTIME_EDITION=enterprise \
+    IS_ENTERPRISE_EDITION=true
+
+# ---------------------------------------------------------------------------
+# community: the Community Edition image (--target community, and the
+# default target). Keep this stage LAST, and never copy ee/ into it.
+# ---------------------------------------------------------------------------
+FROM runtime AS community
+COPY --from=binary /usr/local/bin/oneuptime /usr/local/bin/oneuptime
+COPY --from=frontends /usr/src/app/FeatureSet/Dashboard/public /usr/src/app/FeatureSet/Dashboard/public
+COPY --from=frontends /usr/src/app/FeatureSet/Dashboard/views /usr/src/app/FeatureSet/Dashboard/views
+COPY --from=frontends /usr/src/app/FeatureSet/AdminDashboard/public /usr/src/app/FeatureSet/AdminDashboard/public
+COPY --from=frontends /usr/src/app/FeatureSet/AdminDashboard/views /usr/src/app/FeatureSet/AdminDashboard/views
+LABEL com.oneuptime.edition="community"
+# ONEUPTIME_EDITION is deliberately NOT set: it stays "auto", which finds no
+# Enterprise module in this server, and an operator can still set it to
+# "community". IS_ENTERPRISE_EDITION=true would make the server refuse to start.
+ENV IS_ENTERPRISE_EDITION=false

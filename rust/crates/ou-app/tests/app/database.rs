@@ -79,6 +79,8 @@ async fn every_service_is_built_from_one_config_on_the_apps_pool() -> TestResult
     assert!(config.realtime_emitter.is_some());
     assert!(config.audit_emitter.is_none());
     assert!(config.workflow_emitter.is_none());
+    // An install that does not bill its projects, as BILLING_ENABLED says.
+    assert!(!config.rbac.is_billing_enabled);
     let mut hooks = PgHookRegistry::new();
     register_model_hooks(&mut hooks, false, None)?;
     assert_eq!(config.hooks.table_names(), hooks.table_names());
@@ -106,6 +108,12 @@ async fn every_service_is_built_from_one_config_on_the_apps_pool() -> TestResult
     assert!(config.realtime_emitter.is_none());
     assert_eq!(config.encryption_secret, "secret");
     assert!(config.previous_encryption_secret.is_none());
+
+    // The hosted install bills its projects, as Node reads BILLING_ENABLED.
+    let billed = services.env(&[("BILLING_ENABLED", "true")]);
+    let datastores = Datastores::connect(&billed, LIMIT).await?;
+    let config = AppDatabase::new(&billed, &datastores)?.config();
+    assert!(config.rbac.is_billing_enabled);
     Ok(())
 }
 

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ou_app::edition::{decide, EditionRefusal, EditionSetting, EnterpriseModule};
-use ou_app::{AppError, AppFiles, BootPolicy, ServerInputs};
+use ou_app::{billing_enabled, AppError, AppFiles, BootPolicy, ServerInputs};
 use ou_config::EnvSource;
 use ou_runtime::RuntimeState;
 
@@ -131,6 +131,22 @@ fn the_server_refuses_to_start_where_node_s_does() -> TestResult {
     assert!(decide(&env(&[("IS_ENTERPRISE_EDITION", "True")]), None).is_ok());
     assert!(decide(&env(&[("IS_ENTERPRISE_EDITION", "true")]), module())?.is_enterprise());
     assert_eq!(EditionRefusal("why".into()).to_string(), "why");
+    Ok(())
+}
+
+#[test]
+fn billing_is_on_only_where_billing_enabled_is_exactly_true() -> TestResult {
+    // As Node's BillingConfig reads it (#12876), and the frontends: any other
+    // spelling keeps billing off, the edition's check included, with Node's
+    // warning as the edition is decided.
+    logged();
+    assert!(billing_enabled(&env(&[("BILLING_ENABLED", "true")])));
+    assert!(!billing_enabled(&EnvSource::new()));
+    for spelling in ["TRUE", "True", " true", "true ", "1", "yes", "false"] {
+        let env = env(&[("BILLING_ENABLED", spelling)]);
+        assert!(!billing_enabled(&env), "{spelling:?}");
+        assert!(!decide(&env, None)?.is_enterprise(), "{spelling:?}");
+    }
     Ok(())
 }
 

@@ -69,7 +69,10 @@ The Rust App image (rust/Dockerfile.app):
   contents    read from the image's exported filesystem (docker create and
               docker export: the image has no shell to run them in). Both:
               /usr/local/bin/oneuptime and oneuptime-healthcheck, the two
-              bundles, /usr/src/LICENSE and /usr/src/NOTICE as above.
+              bundles, /usr/src/LICENSE and /usr/src/NOTICE as above; the
+              Dashboard's and the Admin Dashboard's pages (views/*.html,
+              rendered as the image is built) each load their entry script,
+              and every script and stylesheet they load is in their bundle.
               community   no /usr/src/ee and no ee/ links; no Enterprise
                           Edition file anywhere in the image; the binary does
                           not contain the Enterprise module's marker
@@ -243,6 +246,8 @@ BINARY="$ROOT/usr/local/bin/oneuptime"
 HEALTHCHECK="$ROOT/usr/local/bin/oneuptime-healthcheck"
 DASHBOARD_DIST="$ROOT/usr/src/app/FeatureSet/Dashboard/public/dist"
 ADMIN_DIST="$ROOT/usr/src/app/FeatureSet/AdminDashboard/public/dist"
+DASHBOARD_VIEWS="$ROOT/usr/src/app/FeatureSet/Dashboard/views"
+ADMIN_VIEWS="$ROOT/usr/src/app/FeatureSet/AdminDashboard/views"
 DASHBOARD_SENTINEL="ONEUPTIME_EE_DASHBOARD_PLUGIN_v1"
 ADMIN_SENTINEL="ONEUPTIME_EE_ADMIN_DASHBOARD_PLUGIN_v1"
 MODULE_SENTINEL="ONEUPTIME_EE_SERVER_MODULE_v1"
@@ -281,6 +286,47 @@ states_the_license_split() {
 lacks_sentinels() {
 	! grep -rqF -e "$DASHBOARD_SENTINEL" -e "$ADMIN_SENTINEL" "$DASHBOARD_DIST" "$ADMIN_DIST"
 }
+# pages_load_their_bundle <views> <dist> <route>: every page rendered into
+# <views> loads its entry script from <route>/dist/, and every script and
+# stylesheet it loads from there is in <dist>. The pages are rendered once, as
+# the image is built, with the names the build gave the bundle's files: a
+# bundle built again after its pages were rendered, or pages copied from
+# another stage than their bundle, leave a page loading a script that is not
+# there, and the browser draws a blank page.
+pages_load_their_bundle() {
+	views="$1"
+	dist="$2"
+	prefix="$3/dist/"
+	pages=0
+	broken=0
+	for page in "$views"/*.html; do
+		if [ ! -f "$page" ]; then
+			continue
+		fi
+		pages=$((pages + 1))
+		loaded="$(grep -oE "${prefix}[^\"'[:space:]?#)]+" "$page" | sort -u)"
+		if ! printf '%s\n' "$loaded" | grep -qE '\.js$'; then
+			echo "   ${page#"$ROOT"} loads no script from ${prefix}"
+			broken=1
+		fi
+		missing="$(printf '%s\n' "$loaded" | while IFS= read -r src; do
+			if [ -n "$src" ] && [ ! -f "${dist}/${src#"$prefix"}" ]; then
+				echo "$src"
+			fi
+		done)"
+		if [ -n "$missing" ]; then
+			printf '%s\n' "$missing" | while IFS= read -r src; do
+				echo "   ${page#"$ROOT"} loads ${src}, which is not in ${dist#"$ROOT"}"
+			done
+			broken=1
+		fi
+	done
+	if [ "$pages" -eq 0 ]; then
+		echo "   ${views#"$ROOT"} holds no rendered page"
+		return 1
+	fi
+	return "$broken"
+}
 has_the_module() {
 	grep -qF "$MODULE_SENTINEL" "$BINARY" 2>/dev/null
 }
@@ -311,6 +357,8 @@ check "the Dashboard bundle exists" test -d "$DASHBOARD_DIST"
 check "the Admin Dashboard bundle exists" test -d "$ADMIN_DIST"
 check "/usr/src/LICENSE is the Apache License 2.0" is_apache_license "$ROOT/usr/src/LICENSE"
 check "/usr/src/NOTICE says ee/ is under the OneUptime Enterprise License" states_the_license_split "$ROOT/usr/src/NOTICE"
+check "the Dashboard's pages load only scripts and stylesheets its bundle has" pages_load_their_bundle "$DASHBOARD_VIEWS" "$DASHBOARD_DIST" /dashboard
+check "the Admin Dashboard's pages load only scripts and stylesheets its bundle has" pages_load_their_bundle "$ADMIN_VIEWS" "$ADMIN_DIST" /admin
 if [ "$EDITION" = "enterprise" ]; then
 	OUTSIDE_EE="$(printf '%s\n' "$ENTERPRISE_FILES" | grep -v -e '^/usr/src/ee/' -e '^$')"
 	EE_EXTRAS="$(ee_extras)"

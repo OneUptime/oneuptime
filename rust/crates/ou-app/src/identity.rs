@@ -57,7 +57,7 @@ pub fn auth_config(
     auth.token_signing_key = signing_key.clone();
     auth.previous_encryption_secret = env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS");
     let mut warnings = Vec::new();
-    auth.is_billing_enabled = env.parse_switch("BILLING_ENABLED", false, false, &mut warnings);
+    auth.is_billing_enabled = crate::billing_enabled(env);
     auth.exposes_verification_code_for_e2e = exposes_verification_code_for_e2e(env, &mut warnings);
     let server_address = auth.server_address();
     let callback = |provider: &str| format!("{server_address}/identity/{provider}/callback");

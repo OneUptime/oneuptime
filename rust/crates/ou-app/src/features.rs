@@ -48,7 +48,8 @@ use ou_security::{
     WrongClusterKeyLimit,
 };
 use ou_workers::{
-    build_metrics_router, PgQueueBackend, QueueBacklogProvider, WorkerConfig, WorkerRuntime,
+    build_metrics_router, PgQueueBackend, QueueBacklogProvider, WorkerConfig, WorkerQueueBacklog,
+    WorkerRuntime,
 };
 use serde_json::{json, Value};
 use tokio::sync::{watch, OnceCell};
@@ -547,14 +548,21 @@ fn every_role(context: &Context<'_>, builder: &mut Builder) {
 const QUEUE_SIZE_ROUTER: &str = "ou_workers::build_metrics_router (/metrics/queue-size: the backlog of the queues this process takes jobs from, WORKER_QUEUES or its role's, as Node's AppMetricsAPI counts it for KEDA) on the PostgreSQL job queue";
 
 /// The backlog of the queues this process takes jobs from: the background
-/// jobs' own count where they run (it leaves out the ClickHouse insert
-/// queues while ClickHouse pushes back), and else the queue's.
+/// jobs' own count where they run, and else the same count read from the
+/// queue. Both leave out the queues that insert into ClickHouse while
+/// ClickHouse pushes back, which a key in Valkey says, as Node's
+/// `AppQueueService.getQueueBacklogSize` does.
 fn queue_backlog(context: &Context<'_>) -> Arc<dyn QueueBacklogProvider> {
     match context.workers {
         Some(runtime) => Arc::clone(runtime) as Arc<dyn QueueBacklogProvider>,
-        None => Arc::new(QueueBacklog::new(
-            PgQueueBackend::new(context.datastores.postgres.clone()),
-            WorkerConfig::from_env(context.env),
+        None => Arc::new(WorkerQueueBacklog::new(
+            Arc::new(PgQueueBackend::new(context.datastores.postgres.clone())),
+            WorkerConfig::from_env(context.env).worker_queues.queues,
+            context
+                .datastores
+                .cache
+                .clone()
+                .map(|valkey| valkey as Arc<dyn ou_cache::CacheBackend>),
         )),
     }
 }
@@ -870,9 +878,8 @@ fn mcp(_: &Context<'_>, builder: &mut Builder) {
 /// Whether the pages load Google Tag Manager (Node's `GoogleTagManagerEnabled`): only
 /// where billing is on, and `GOOGLE_TAG_MANAGER_ENABLED` does not turn it off.
 fn google_tag_manager(env: &EnvSource) -> bool {
-    let mut warnings = Vec::new();
-    env.parse_switch("BILLING_ENABLED", false, false, &mut warnings)
-        && env.parse_switch("GOOGLE_TAG_MANAGER_ENABLED", true, false, &mut warnings)
+    crate::billing_enabled(env)
+        && env.parse_switch("GOOGLE_TAG_MANAGER_ENABLED", true, false, &mut Vec::new())
 }
 
 /// What the log says of a frontend whose page the image lacks.
@@ -881,8 +888,7 @@ const PAGE_NOT_IN_IMAGE: &str =
 
 fn frontend(context: &Context<'_>, builder: &mut Builder) {
     let env = context.env;
-    let mut warnings = Vec::new();
-    let billing_enabled = env.parse_switch("BILLING_ENABLED", false, false, &mut warnings);
+    let billing_enabled = crate::billing_enabled(env);
     let settings = FrontendSettings {
         app_root: context.files.app(),
         host: context.config.host.clone(),
@@ -985,12 +991,9 @@ fn install(context: &Context<'_>, builder: &mut Builder) {
 }
 
 fn api_reference(context: &Context<'_>, builder: &mut Builder) {
-    let mut warnings = Vec::new();
     let engine = ApiReferenceEngine::new(
         context.config.base_url(),
-        context
-            .env
-            .parse_switch("BILLING_ENABLED", false, false, &mut warnings),
+        crate::billing_enabled(context.env),
         Some(
             context
                 .files
@@ -1005,33 +1008,6 @@ fn api_reference(context: &Context<'_>, builder: &mut Builder) {
         "ou_frontend_host::api_reference::ApiReferenceEngine (/reference)",
         Arc::new(engine).into_router(),
     );
-}
-
-/// The worker queues' backlog in the PostgreSQL job queue, for KEDA.
-#[derive(Debug)]
-pub struct QueueBacklog {
-    queue: PgQueueBackend,
-    config: WorkerConfig,
-}
-
-impl QueueBacklog {
-    /// The backlog of `config`'s queues in `queue`.
-    pub fn new(queue: PgQueueBackend, config: WorkerConfig) -> Self {
-        Self { queue, config }
-    }
-}
-
-#[async_trait::async_trait]
-impl QueueBacklogProvider for QueueBacklog {
-    async fn backlog_size(&self) -> Result<u64, ou_workers::WorkerError> {
-        let mut total = 0_u64;
-        for &queue in &self.config.worker_queues.queues {
-            total = total.saturating_add(
-                ou_workers::WorkerQueueBackend::backlog_size(&self.queue, queue).await?,
-            );
-        }
-        Ok(total)
-    }
 }
 
 /// The background jobs' name in the report.
@@ -1092,7 +1068,7 @@ const COMPATIBLE_ROUTER: &str = "ou_ingest::compatible::router (/telemetry and t
 const TELEMETRY_LACKS: [(&str, &str); 5] = [
     (
         "ou_telemetry::otlp_http::build_otlp_http_router and the OTLP gRPC service (/otlp)",
-        "PostgreSQL scrub rules, pipelines and ingestion budgets, and a rate limiter and shedder scoped as Node scopes them: only in-memory ones exist, and users' scrub rules would not be applied",
+        "ingestion budgets from PostgreSQL, and a rate limiter and queue shedder scoped as Node scopes them: only in-memory ones exist (InMemoryBudgetGate, InMemoryRpmLimiter, InMemoryQueueShedder); and an insert path that sets the ClickHouse backpressure key (ou_workers::TELEMETRY_INSERT_BACKPRESSURE_KEY) while ClickHouse pushes back, as Node's TelemetryInsertBackpressure.record() does, so the queue size leaves the insert queues out; PgIngestionKeys, PgScrubRuleStore and PgPipelineConfigProvider are ready",
     ),
     (
         "ou_ingest::secondary::router (Fluentd, syslog, Firehose, Pub/Sub, Vercel, Pyroscope, change and security events, OpenLineage, dbt, Kubernetes cost, product analytics, Fivetran, Airbyte, OpAMP, dSYMs, Android log sessions, MQTT)",
@@ -1116,7 +1092,7 @@ fn workflow(_: &Context<'_>, builder: &mut Builder) {
     builder.lacks(
         Some(FeatureSet::Workflow),
         "ou_workflow::api::build_router (/workflow)",
-        "a PostgreSQL WorkflowStore and BaseModelStore: only in-memory ones exist",
+        "integration steps that deliver (only RecordingIntegrationBackend exists) and member sessions read through ou-base-api (WorkflowState knows only tokens registered in memory); PgWorkflowStore, PgWorkflowQueue, PgBaseModelStore and ValkeyApprovalStorage are ready",
     );
 }
 
