@@ -59,6 +59,7 @@ fn with_source(app: &App, source: Arc<dyn SessionLengthSource>) -> App {
         state,
         store: app.store.clone(),
         mailer: app.mailer.clone(),
+        refreshed: app.refreshed.clone(),
     }
 }
 

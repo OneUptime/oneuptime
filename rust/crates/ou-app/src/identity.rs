@@ -108,7 +108,7 @@ pub fn first_account_setup_token(env: &EnvSource, auth: &AuthConfig) -> Option<S
 /// The identity routers, on `postgres` and `valkey`, signing with
 /// `signing_key` and holding sign-ins to `session_lengths` (the Enterprise
 /// module's, where it holds some). `resolver` is told of the sessions they
-/// end, for every server.
+/// end and builds the permissions of whoever signs in, for every server.
 pub fn router(
     config: &AppConfig,
     env: &EnvSource,
@@ -122,7 +122,7 @@ pub fn router(
     let store = PgIdentityStore::new(postgres, &auth)
         .with_first_account_setup_token(first_account_setup_token(env, &auth))
         .with_free_custom_domain_certificates(issues_free_custom_domain_certificates(env))
-        .with_access_changes(resolver);
+        .with_access_changes(resolver.clone());
     let attempt_limits = AttemptLimits::new(
         Arc::new(IdentityRateLimit::new(
             Arc::new(CacheRateLimitStore::new(Arc::clone(&valkey))),
@@ -143,7 +143,8 @@ pub fn router(
     )
     .map_err(|error| error.to_string())?
     .with_attempt_limits(attempt_limits)
-    .with_message_limits(message_limits);
+    .with_message_limits(message_limits)
+    .with_permission_refresher(resolver);
     if let Some(source) = session_lengths {
         state = state.with_session_lengths(source);
     }

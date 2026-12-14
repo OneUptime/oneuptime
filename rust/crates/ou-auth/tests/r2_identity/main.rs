@@ -18,6 +18,7 @@ mod saml_issuer;
 mod sign_in_again;
 mod sign_in_answers;
 mod sign_in_methods;
+mod sign_in_permissions;
 mod sign_in_redirects;
 mod sign_up;
 mod sign_up_resend;

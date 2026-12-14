@@ -367,16 +367,25 @@ async fn second_steps_are_refused_in_nodes_words() -> TestResult {
             "twoFactorAuthId": authenticator,
         } })
     };
+    let (status, _, answer) = app
+        .post("/api/identity/login", credentials("ada@example.com"))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
     let totp = "/api/identity/verify-totp-auth";
     let (status, _, answer) = app.post(totp, step("000000", AUTHENTICATOR)).await?;
     assert_eq!((status, answer), refused(WRONG_CODE));
     let gone = Uuid::new_v4().to_string();
     let (status, _, answer) = app.post(totp, step(&code_now(&secret)?, &gone)).await?;
     assert_eq!((status, answer), refused(AUTHENTICATOR_GONE));
+    // Neither the prompt for a second step nor a step refused builds
+    // anyone's permissions (`refreshUserAllPermissions`); the step that
+    // signs Ada in does.
+    assert_eq!(app.refreshed.users(), Vec::<String>::new());
     let (status, _, answer) = app
         .post(totp, step(&code_now(&secret)?, AUTHENTICATOR))
         .await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(app.refreshed.users(), [ADA]);
     let (account, misc) = split(answer);
     assert_eq!(account, node_full_account());
     assert_eq!(
@@ -391,6 +400,7 @@ async fn second_steps_are_refused_in_nodes_words() -> TestResult {
     let first = backup_codes.first().ok_or("no backup code")?;
     let (status, _, answer) = app.post(recovery, backup(first)).await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(app.refreshed.users(), [ADA, ADA]);
     let (_, misc) = split(answer);
     assert_eq!(
         keys(&misc),
@@ -530,6 +540,8 @@ async fn a_new_account_that_needs_a_second_step_is_sent_to_sign_in() -> TestResu
     assert_eq!(account["isMasterAdmin"], json!(true), "{account}");
     assert_eq!(misc, json!({ "twoFactorAuthRequired": true }));
     assert!(set_cookies(&headers).is_empty());
+    // Not signed in, so its permissions are not built either.
+    assert_eq!(app.refreshed.users(), Vec::<String>::new());
     Ok(())
 }
 

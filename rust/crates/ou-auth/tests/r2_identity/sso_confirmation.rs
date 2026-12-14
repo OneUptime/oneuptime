@@ -259,6 +259,8 @@ async fn a_cloud_sign_in_mails_the_link_and_never_answers_it() -> TestResult {
     let ada = app.account("ada@example.com").await?;
     assert!(app.store.has_project_sso_consent(PROJECT, &ada.id).await?);
     assert!(app.store.user_projects(&ada.id).await?.contains(PROJECT));
+    assert_eq!(app.refreshed.users(), vec![ada.id.clone()]);
+    assert_eq!(app.refreshed.projects(), [[PROJECT]]);
 
     // Once: the same link again is one already used.
     let page = confirm_page(&app, "saml", PROVIDER, body).await?;
@@ -267,6 +269,7 @@ async fn a_cloud_sign_in_mails_the_link_and_never_answers_it() -> TestResult {
     // And the provider now signs Ada in.
     let (status, _, _) = app.saml_sign_in(&idp, "ada@example.com").await?;
     assert_eq!(status, StatusCode::FOUND);
+    assert_eq!(app.refreshed.users(), [ada.id.clone(), ada.id]);
     Ok(())
 }
 

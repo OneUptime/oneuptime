@@ -13,9 +13,12 @@ use ou_auth::crypto_tokens::PasswordHash;
 use ou_auth::oidc::{OidcHttpFetcher, OidcHttpResponse};
 use ou_auth::passkeys::InMemoryChallengeStore;
 use ou_auth::router::{
-    build_identity_router, IdentityAppState, PrivateResourceKind, PrivateUserRecord, UserRecord,
+    build_identity_router, IdentityAppState, IdentityStore, PrivateResourceKind, PrivateUserRecord,
+    UserRecord,
 };
 use ou_auth::{AuthConfig, AuthError, HttpProtocol};
+use ou_db_pg::{DbError, PermissionRefresher};
+use parking_lot::Mutex;
 use serde_json::Value;
 use std::sync::Arc;
 use tower::ServiceExt;
@@ -45,11 +48,59 @@ impl OidcHttpFetcher for NoFetcher {
     }
 }
 
+/// The people whose permissions sign-ins built, in order, with the projects
+/// each was in then.
+#[derive(Debug)]
+pub struct Refreshed {
+    store: Arc<ou_auth::testing::TwinStore>,
+    built: Mutex<Vec<(String, Vec<String>)>>,
+}
+
+impl Refreshed {
+    /// Whose permissions were built so far.
+    pub fn users(&self) -> Vec<String> {
+        self.built
+            .lock()
+            .iter()
+            .map(|(user, _)| user.clone())
+            .collect()
+    }
+
+    /// The projects each was in when their permissions were built, sorted.
+    pub fn projects(&self) -> Vec<Vec<String>> {
+        let built = self.built.lock();
+        built.iter().map(|(_, projects)| projects.clone()).collect()
+    }
+}
+
+#[async_trait]
+impl PermissionRefresher for Refreshed {
+    async fn refresh_all_permissions(&self, user_id: &str) -> Result<(), DbError> {
+        let projects = self.store.user_projects(user_id).await;
+        let mut projects: Vec<String> = projects
+            .map_err(|error| DbError::Database(error.to_string()))?
+            .into_iter()
+            .collect();
+        projects.sort();
+        self.built.lock().push((user_id.to_string(), projects));
+        Ok(())
+    }
+
+    async fn refresh_permissions_in_project(&self, _: &str, _: &str) -> Result<(), DbError> {
+        Err(DbError::Database(
+            "no sign-in builds one project".to_string(),
+        ))
+    }
+
+    async fn forget_permissions_in_projects(&self, _: &[(&str, &str)]) {}
+}
+
 pub struct App {
     pub router: axum::Router,
     pub state: Arc<IdentityAppState>,
     pub store: Arc<ou_auth::testing::TwinStore>,
     pub challenges: Arc<InMemoryChallengeStore>,
+    pub refreshed: Arc<Refreshed>,
 }
 
 impl App {
@@ -60,17 +111,20 @@ impl App {
     pub fn with_config(cfg: AuthConfig) -> Result<Self, Box<dyn std::error::Error>> {
         let store = ou_auth::testing::store(&cfg);
         let challenges = Arc::new(InMemoryChallengeStore::new());
-        let state = Arc::new(IdentityAppState::new(
-            cfg,
-            store.clone(),
-            challenges.clone(),
-            Arc::new(NoFetcher),
-        )?);
+        let refreshed = Arc::new(Refreshed {
+            store: store.clone(),
+            built: Mutex::new(Vec::new()),
+        });
+        let state =
+            IdentityAppState::new(cfg, store.clone(), challenges.clone(), Arc::new(NoFetcher))?
+                .with_permission_refresher(refreshed.clone());
+        let state = Arc::new(state);
         Ok(Self {
             router: build_identity_router(state.clone()),
             state,
             store,
             challenges,
+            refreshed,
         })
     }
 

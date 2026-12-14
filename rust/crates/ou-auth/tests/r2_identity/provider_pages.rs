@@ -458,6 +458,8 @@ async fn a_sign_up_through_a_provider_is_marked_for_the_dashboard() -> TestResul
     assert_eq!(status, StatusCode::FOUND);
     let location = headers.get(header::LOCATION).and_then(|v| v.to_str().ok());
     assert_eq!(location, Some("/dashboard?signed_up_with=microsoft"));
+    // Node's provider sign-ins (`ProviderSignIn`) build no one's permissions.
+    assert_eq!(app.refreshed.users(), Vec::<String>::new());
     Ok(())
 }
 

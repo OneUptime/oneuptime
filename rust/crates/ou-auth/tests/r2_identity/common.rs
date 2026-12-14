@@ -27,7 +27,10 @@ use ou_auth::saml::{
 use ou_auth::testing::TwinStore;
 use ou_auth::xml_dsig::{build_enveloped_rsa_sha256_signature_xml, build_self_signed_rsa_x509_pem};
 use ou_auth::{AuthConfig, AuthError, HttpProtocol};
+use ou_db_pg::{DbError, PermissionRefresher};
+use parking_lot::Mutex;
 use serde_json::Value;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -58,11 +61,71 @@ impl OidcHttpFetcher for NoFetcher {
     }
 }
 
+/// The people whose permissions sign-ins built, in order, with the projects
+/// each was in then; failing to build them while told to.
+#[derive(Debug)]
+pub struct Refreshed {
+    store: Arc<TwinStore>,
+    built: Mutex<Vec<(String, Vec<String>)>>,
+    pub fails: AtomicBool,
+}
+
+impl Refreshed {
+    pub fn new(store: Arc<TwinStore>) -> Self {
+        Self {
+            store,
+            built: Mutex::new(Vec::new()),
+            fails: AtomicBool::new(false),
+        }
+    }
+
+    /// Whose permissions were built so far.
+    pub fn users(&self) -> Vec<String> {
+        self.built
+            .lock()
+            .iter()
+            .map(|(user, _)| user.clone())
+            .collect()
+    }
+
+    /// The projects each was in when their permissions were built, sorted.
+    pub fn projects(&self) -> Vec<Vec<String>> {
+        let built = self.built.lock();
+        built.iter().map(|(_, projects)| projects.clone()).collect()
+    }
+}
+
+#[async_trait]
+impl PermissionRefresher for Refreshed {
+    async fn refresh_all_permissions(&self, user_id: &str) -> Result<(), DbError> {
+        if self.fails.load(Ordering::SeqCst) {
+            return Err(DbError::Database("Valkey did not answer".to_string()));
+        }
+        let projects = self.store.user_projects(user_id).await;
+        let mut projects: Vec<String> = projects
+            .map_err(|error| DbError::Database(error.to_string()))?
+            .into_iter()
+            .collect();
+        projects.sort();
+        self.built.lock().push((user_id.to_string(), projects));
+        Ok(())
+    }
+
+    async fn refresh_permissions_in_project(&self, _: &str, _: &str) -> Result<(), DbError> {
+        Err(DbError::Database(
+            "no sign-in builds one project".to_string(),
+        ))
+    }
+
+    async fn forget_permissions_in_projects(&self, _: &[(&str, &str)]) {}
+}
+
 pub struct App {
     pub router: axum::Router,
     pub state: Arc<IdentityAppState>,
     pub store: Arc<TwinStore>,
     pub mailer: Arc<InMemoryAccountMailer>,
+    pub refreshed: Arc<Refreshed>,
 }
 
 impl App {
@@ -122,15 +185,18 @@ impl App {
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let store = ou_auth::testing::store(&config);
         let mailer = Arc::new(InMemoryAccountMailer::new());
+        let refreshed = Arc::new(Refreshed::new(store.clone()));
         let state = IdentityAppState::new(config, store.clone(), challenges, fetcher)?
             .with_mailer(mailer.clone())
-            .with_message_limits(limits);
+            .with_message_limits(limits)
+            .with_permission_refresher(refreshed.clone());
         let state = Arc::new(state);
         Ok(Self {
             router: build_identity_router(state.clone()),
             state,
             store,
             mailer,
+            refreshed,
         })
     }
 

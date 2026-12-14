@@ -110,6 +110,7 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use ou_config::js;
+use ou_db_pg::{PermissionRefreshRelay, PermissionRefresher};
 use ou_security::{IdentityRateLimitBucket, SameOriginRequest};
 use ou_wire::pagination::{DEFAULT_LIMIT, LIMIT_PER_PROJECT};
 use serde::{Deserialize, Serialize};
@@ -159,6 +160,10 @@ pub struct IdentityAppState {
     /// counted by (Node's `PublicMessageRateLimit`): by default Node's
     /// limits, counted in this process ([`MessageLimits::default`]).
     pub message_limits: Arc<MessageLimits>,
+    /// What builds the permissions of whoever signs in, for every server
+    /// (`AccessTokenService.refreshUserAllPermissions`): nothing is built
+    /// until [`IdentityAppState::with_permission_refresher`] fills it.
+    pub permissions: PermissionRefreshRelay,
 }
 
 impl IdentityAppState {
@@ -181,7 +186,15 @@ impl IdentityAppState {
             attempt_limits: Arc::new(AttemptLimits::default()),
             session_length_source: Arc::new(NoSessionLengths),
             message_limits: Arc::new(MessageLimits::default()),
+            permissions: PermissionRefreshRelay::new(),
         })
+    }
+
+    /// The same state, building the permissions of whoever signs in with
+    /// `refresher`.
+    pub fn with_permission_refresher(self, refresher: Arc<dyn PermissionRefresher>) -> Self {
+        self.permissions.relay_to(refresher);
+        self
     }
 
     /// The same state, delivering account email with `mailer`.
@@ -826,6 +839,21 @@ async fn authenticate_session(
     Ok((user, session))
 }
 
+/// `AccessTokenService.refreshUserAllPermissions`, which Node's sign-ins
+/// call before they make the session: `user`'s permissions built again in
+/// every project they are in, for every server. A failure fails the
+/// sign-in, as Node's does, and no session is made.
+pub(crate) async fn refresh_all_permissions(
+    state: &IdentityAppState,
+    user: &UserRecord,
+) -> Result<(), AuthError> {
+    let refreshed = state.permissions.refresh_all_permissions(&user.id).await;
+    refreshed.map_err(|error| {
+        tracing::error!(%error, "A person's permissions could not be built at sign-in: the sign-in fails.");
+        AuthError::Internal(String::new())
+    })
+}
+
 async fn issue_user_session(
     state: &IdentityAppState,
     user: &UserRecord,
@@ -1262,6 +1290,7 @@ async fn sign_in_answer(
     headers: &HeaderMap,
     enrolment_codes: Option<Vec<String>>,
 ) -> Result<Response, AuthError> {
+    refresh_all_permissions(state, user).await?;
     let (session, access_token, cookies) = issue_user_session(state, user, true, headers).await?;
     let mut misc = session_tokens(&session, &access_token);
     match enrolment_codes {
@@ -1309,6 +1338,7 @@ async fn sign_up_answer(
         let misc = json!({ "twoFactorAuthRequired": true });
         return Ok((StatusCode::OK, Json(user_answer(user, Some(misc)))).into_response());
     }
+    refresh_all_permissions(state, user).await?;
     let (_, _, cookies) = issue_user_session(state, user, true, headers).await?;
     Ok(json_with_cookies(
         StatusCode::OK,
@@ -2885,6 +2915,7 @@ async fn handle_passkey_login(
         let answer = json!({ "mobileAuth": { "callbackUrl": callback_url } });
         return Ok((StatusCode::OK, Json(answer)).into_response());
     }
+    refresh_all_permissions(&state, &user).await?;
     let (session, access_token, cookies) =
         issue_user_session(&state, &user, true, &headers).await?;
     let answer = passkey_answer(&user, &session, &access_token);
@@ -2921,6 +2952,7 @@ async fn handle_mobile_passkey_exchange(
         .ok_or_else(|| AuthError::BadData(crate::passkeys::PASSKEY_LOGIN_ERROR.to_string()))?;
     // Or the server may have come to require SSO since.
     assert_non_sso_sign_in_allowed(&state, &user).await?;
+    refresh_all_permissions(&state, &user).await?;
     // The app keeps the tokens: no cookies are set (`setCookie: false`).
     let (session, access_token, _) = issue_user_session(&state, &user, true, &headers).await?;
     let answer = passkey_answer(&user, &session, &access_token);
@@ -5762,6 +5794,7 @@ async fn complete_project_sso_login(
     }
 
     user = state.store.find_user_by_id(&user.id).await?.unwrap_or(user);
+    refresh_all_permissions(state, &user).await?;
     let (session, access_token, mut cookies) =
         issue_user_session(state, &user, false, headers).await?;
     // As long as the server's lengths let an SSO sign-in last.
@@ -5908,6 +5941,7 @@ async fn complete_global_sso_login(
             .add_user_to_project_teams(&att.project_id, &user.id, &att.valid_team_ids)
             .await?;
     }
+    refresh_all_permissions(state, &user).await?;
 
     let projects = state.store.user_projects(&user.id).await?;
     if GlobalSsoProvisioning::is_restricted_from_every_project(attachments, &projects) {
