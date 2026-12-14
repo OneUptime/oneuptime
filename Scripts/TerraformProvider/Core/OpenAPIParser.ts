@@ -1700,7 +1700,10 @@ export class OpenAPIParser {
      * data source with nothing but an id.
      */
     const resolved: any = this.resolveSchema(dataSchema);
-    if (resolved?.type === "array" && resolved.items) {
+    if (
+      OpenAPIParser.resolveSchemaType(resolved) === "array" &&
+      resolved.items
+    ) {
       dataSchema = resolved.items;
     }
 
@@ -1896,7 +1899,7 @@ export class OpenAPIParser {
       };
     }
 
-    const propType: string = prop.type || "string";
+    const propType: string = OpenAPIParser.resolveSchemaType(prop) || "string";
 
     switch (propType) {
       case "integer":
@@ -1912,15 +1915,17 @@ export class OpenAPIParser {
         };
       case "array": {
         const items: any = this.resolveSchema(prop.items) || {};
+        const itemsType: string | undefined =
+          OpenAPIParser.resolveSchemaType(items);
         const isEntityArray: boolean =
-          items.type === "object" &&
+          itemsType === "object" &&
           Boolean(items.properties?.["_id"] || items.properties?.["id"]);
         return {
           attribute: {
             ...base,
             type: ordered ? "list" : "set",
             elementKind: isEntityArray ? "entity" : "scalar",
-            elementType: isEntityArray ? "string" : items.type || "string",
+            elementType: isEntityArray ? "string" : itemsType || "string",
           },
           requiredInCreate: required,
         };
@@ -2017,6 +2022,22 @@ export class OpenAPIParser {
       }
     }
     return false;
+  }
+
+  /*
+   * Resolves OpenAPI 3.0 string types (`"integer"`) and OpenAPI 3.1 nullable
+   * type arrays (`["integer", "null"]`) to the underlying non-null JSON type.
+   */
+  private static resolveSchemaType(schema: any): string | undefined {
+    if (!schema) {
+      return undefined;
+    }
+    if (Array.isArray(schema.type)) {
+      return schema.type.find((entry: unknown): entry is string => {
+        return typeof entry === "string" && entry !== "null";
+      });
+    }
+    return typeof schema.type === "string" ? schema.type : undefined;
   }
 
   /*

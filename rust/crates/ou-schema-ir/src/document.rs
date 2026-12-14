@@ -220,6 +220,35 @@ pub enum SchemaIrUniqueByEntry {
     String(String),
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+/// Drag-ordered list metadata for a `@ListOrderColumn` table (`x-oneuptime-list-order`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SchemaIrListOrder {
+    /// The number column (`order`, `sortOrder`, or `priority`).
+    pub column: String,
+    /// Whether the top of the list is its highest number.
+    pub descending: bool,
+    /// Singular record name as prose (e.g. `"incident severity"`).
+    pub singular: String,
+    /// Plural record name as prose (e.g. `"incident severities"`).
+    pub plural: String,
+    /// Parent record holding the list (e.g. `"project"`, `"status page"`).
+    pub parent: String,
+    /// Optional sibling scope column name as prose.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub same_as: Option<String>,
+    /// Optional built-in row role above which new unnumbered rows insert.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inserts_above: Option<String>,
+    /// Optional built-in row roles kept in order, top first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keeps_in_order: Vec<String>,
+}
+
 /// Editable PostgreSQL column definition in the canonical Schema IR.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -266,6 +295,18 @@ pub struct SchemaIrPgColumn {
     pub access_control: Option<SchemaIrColumnAccessControl>,
     /// Declared column-level billing access control, if any.
     pub billing_access_control: Option<SchemaIrColumnBillingAccessControl>,
+    /// Human-readable column description (`@TableColumn({ description })`), if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Whether OneUptime rewrites this column as the record runs (`@TableColumn({ volatile: true })`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub volatile: bool,
+    /// Enumerated allowed string values (`@TableColumn({ allowedValues })`), if any.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_values: Vec<String>,
+    /// Companion column required when changing this column (`@TableColumn({ changesOnlyWith })`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changes_only_with: Option<String>,
 }
 
 /// Editable PostgreSQL relation definition in the canonical Schema IR.
@@ -286,6 +327,15 @@ pub struct SchemaIrPgRelation {
     pub nullable: bool,
     /// Foreign key `ON DELETE` behavior, if declared.
     pub on_delete: Option<String>,
+    /// Human-readable relation description (`@TableColumn({ description })`), if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Optional `ServerOwned` policy on a `many-to-many` relation (e.g. `"shared"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_owned: Option<String>,
+    /// Whether a `many-to-many` relation is read-only (no create or update permissions).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub read_only: bool,
 }
 
 /// Editable PostgreSQL index definition in the canonical Schema IR.
@@ -372,6 +422,15 @@ pub struct SchemaIrPgModel {
     pub relations: Vec<SchemaIrPgRelation>,
     /// All table indexes.
     pub indexes: Vec<SchemaIrPgIndex>,
+    /// Human-readable table description (`@TableMetadata({ tableDescription })`), if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table_description: Option<String>,
+    /// Former singular name before a rename (`@TableMetadata({ formerSingularName })`), if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub former_singular_name: Option<String>,
+    /// Drag-ordered list metadata (`@ListOrderColumn`), if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list_order: Option<SchemaIrListOrder>,
 }
 
 /// Editable ClickHouse column definition in the canonical Schema IR.

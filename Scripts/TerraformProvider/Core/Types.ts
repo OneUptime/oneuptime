@@ -44,7 +44,7 @@ export interface OpenAPIMediaType {
 }
 
 export interface OpenAPISchema {
-  type?: string;
+  type?: string | string[];
   format?: string;
   properties?: Record<string, OpenAPISchema>;
   items?: OpenAPISchema;

@@ -40,6 +40,22 @@ struct WorkflowFlags {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct ListOrder {
+    column: String,
+    descending: bool,
+    singular: String,
+    plural: String,
+    parent: String,
+    #[serde(default)]
+    same_as: Option<String>,
+    #[serde(default)]
+    inserts_above: Option<String>,
+    #[serde(default)]
+    keeps_in_order: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct PgColumn {
     name: String,
     sql_type: String,
@@ -48,6 +64,7 @@ struct PgColumn {
     primary: bool,
     unique: bool,
     length: Option<String>,
+    default_value: Option<String>,
     required: bool,
     computed: bool,
     encrypted: bool,
@@ -59,6 +76,14 @@ struct PgColumn {
     server_owned: Option<String>,
     many_to_one_relation_column: Option<String>,
     access_control: Option<AccessControl>,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    volatile: bool,
+    #[serde(default)]
+    allowed_values: Vec<String>,
+    #[serde(default)]
+    changes_only_with: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -71,6 +96,12 @@ struct PgRelation {
     join_table: Option<String>,
     nullable: bool,
     on_delete: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    server_owned: Option<String>,
+    #[serde(default)]
+    read_only: bool,
 }
 
 #[derive(Deserialize)]
@@ -110,6 +141,12 @@ struct PgModel {
     columns: Vec<PgColumn>,
     relations: Vec<PgRelation>,
     indexes: Vec<PgIndex>,
+    #[serde(default)]
+    table_description: Option<String>,
+    #[serde(default)]
+    former_singular_name: Option<String>,
+    #[serde(default)]
+    list_order: Option<ListOrder>,
 }
 
 #[derive(Deserialize)]
@@ -229,9 +266,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ),
                 None => (0, 0, 0),
             };
+            let allowed_values_id = str_lists.intern(&col.allowed_values);
             writeln!(
                 pg_columns_out,
-                "    PgColumnDescriptor {{ name: {:?}, sql_type: {:?}, column_type: {}, nullable: {}, primary: {}, unique: {}, length: {}, required: {}, computed: {}, encrypted: {}, hashed: {}, secret: {}, shown_once: {}, can_read_on_relation_query: {}, relation_readers: {}, server_owned: {}, many_to_one_relation_column: {}, create_perms_id: {}, read_perms_id: {}, update_perms_id: {} }},",
+                "    PgColumnDescriptor {{ name: {:?}, sql_type: {:?}, column_type: {}, nullable: {}, primary: {}, unique: {}, length: {}, default_value: {}, required: {}, computed: {}, encrypted: {}, hashed: {}, secret: {}, shown_once: {}, can_read_on_relation_query: {}, relation_readers: {}, server_owned: {}, many_to_one_relation_column: {}, description: {}, volatile: {}, changes_only_with: {}, allowed_values_id: {}, create_perms_id: {}, read_perms_id: {}, update_perms_id: {} }},",
                 col.name,
                 col.sql_type,
                 opt_str_lit(&col.column_type),
@@ -239,6 +277,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 col.primary,
                 col.unique,
                 opt_str_lit(&col.length),
+                opt_str_lit(&col.default_value),
                 col.required,
                 col.computed,
                 col.encrypted,
@@ -249,6 +288,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 opt_str_lit(&col.relation_readers),
                 opt_str_lit(&col.server_owned),
                 opt_str_lit(&col.many_to_one_relation_column),
+                opt_str_lit(&col.description),
+                col.volatile,
+                opt_str_lit(&col.changes_only_with),
+                allowed_values_id,
                 create_id,
                 read_id,
                 update_id,
@@ -261,7 +304,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         for rel in &model.relations {
             writeln!(
                 pg_relations_out,
-                "    PgRelationDescriptor {{ property_name: {:?}, relation_type: {:?}, target_table: {:?}, join_column: {}, join_table: {}, nullable: {}, on_delete: {} }},",
+                "    PgRelationDescriptor {{ property_name: {:?}, relation_type: {:?}, target_table: {:?}, join_column: {}, join_table: {}, nullable: {}, on_delete: {}, description: {}, server_owned: {}, read_only: {} }},",
                 rel.property_name,
                 rel.relation_type,
                 rel.target_table,
@@ -269,6 +312,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 opt_str_lit(&rel.join_table),
                 rel.nullable,
                 opt_str_lit(&rel.on_delete),
+                opt_str_lit(&rel.description),
+                opt_str_lit(&rel.server_owned),
+                rel.read_only,
             )?;
             rel_offset += 1;
         }
@@ -299,9 +345,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             pg_crud_index.push((crud.clone(), table_idx));
         }
 
+        let list_order_lit = match &model.list_order {
+            Some(lo) => {
+                let keeps_id = str_lists.intern(&lo.keeps_in_order);
+                format!(
+                    "Some(PgListOrderDescriptor {{ column: {:?}, descending: {}, singular: {:?}, plural: {:?}, parent: {:?}, same_as: {}, inserts_above: {}, keeps_in_order_id: {} }})",
+                    lo.column,
+                    lo.descending,
+                    lo.singular,
+                    lo.plural,
+                    lo.parent,
+                    opt_str_lit(&lo.same_as),
+                    opt_str_lit(&lo.inserts_above),
+                    keeps_id,
+                )
+            }
+            None => "None".to_string(),
+        };
+
         writeln!(
             pg_tables_out,
-            "    PgTableDescriptor {{ class_name: {:?}, table_name: {:?}, singular_name: {:?}, plural_name: {:?}, crud_api_path: {}, tenant_column: {}, access_control_column: {}, is_multi_tenant_query_allowed: {}, allow_user_query_without_tenant: {}, allow_access_if_subscription_is_unpaid: {}, has_time_ordered_ids: {}, is_operational_resource: {}, requires_enterprise: {}, enable_documentation: {}, enable_mcp: {}, enable_audit_log: {}, workflow_create: {}, workflow_read: {}, workflow_update: {}, workflow_delete: {}, slugify_column: {}, save_slug_to_column: {}, display_name_column: {}, create_perms_id: {}, read_perms_id: {}, update_perms_id: {}, delete_perms_id: {}, columns_start: {}, columns_len: {}, relations_start: {}, relations_len: {}, indexes_start: {}, indexes_len: {} }},",
+            "    PgTableDescriptor {{ class_name: {:?}, table_name: {:?}, singular_name: {:?}, plural_name: {:?}, crud_api_path: {}, tenant_column: {}, access_control_column: {}, is_multi_tenant_query_allowed: {}, allow_user_query_without_tenant: {}, allow_access_if_subscription_is_unpaid: {}, has_time_ordered_ids: {}, is_operational_resource: {}, requires_enterprise: {}, enable_documentation: {}, enable_mcp: {}, enable_audit_log: {}, workflow_create: {}, workflow_read: {}, workflow_update: {}, workflow_delete: {}, slugify_column: {}, save_slug_to_column: {}, display_name_column: {}, table_description: {}, former_singular_name: {}, list_order: {}, create_perms_id: {}, read_perms_id: {}, update_perms_id: {}, delete_perms_id: {}, columns_start: {}, columns_len: {}, relations_start: {}, relations_len: {}, indexes_start: {}, indexes_len: {} }},",
             model.class_name,
             model.table_name,
             model.singular_name,
@@ -325,6 +389,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             opt_str_lit(&model.slugify_column),
             opt_str_lit(&model.save_slug_to_column),
             opt_str_lit(&model.display_name_column),
+            opt_str_lit(&model.table_description),
+            opt_str_lit(&model.former_singular_name),
+            list_order_lit,
             ac_create,
             ac_read,
             ac_update,

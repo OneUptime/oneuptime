@@ -6,11 +6,11 @@ pub mod validate;
 
 pub use document::{
     OrderedJsonObject, SchemaIrChColumn, SchemaIrChModel, SchemaIrColumnAccessControl,
-    SchemaIrColumnBillingAccessControl, SchemaIrDocument, SchemaIrError, SchemaIrPgColumn,
-    SchemaIrPgIndex, SchemaIrPgModel, SchemaIrPgRelation, SchemaIrTableAccessControl,
-    SchemaIrTableBillingAccessControl, SchemaIrUniqueByEntry, SchemaIrWorkflowFlags, UnpackSummary,
-    UnpackedSchemaManifest, CANONICAL_SCHEMA_VERSION, DEFAULT_SCHEMA_IR_REL_PATH,
-    DEFAULT_UNPACKED_SCHEMA_IR_REL_DIR,
+    SchemaIrColumnBillingAccessControl, SchemaIrDocument, SchemaIrError, SchemaIrListOrder,
+    SchemaIrPgColumn, SchemaIrPgIndex, SchemaIrPgModel, SchemaIrPgRelation,
+    SchemaIrTableAccessControl, SchemaIrTableBillingAccessControl, SchemaIrUniqueByEntry,
+    SchemaIrWorkflowFlags, UnpackSummary, UnpackedSchemaManifest, CANONICAL_SCHEMA_VERSION,
+    DEFAULT_SCHEMA_IR_REL_PATH, DEFAULT_UNPACKED_SCHEMA_IR_REL_DIR,
 };
 pub use validate::{
     validate_compiled_schema, validate_document, validate_document_or_err, SchemaValidationIssue,
@@ -36,6 +36,8 @@ pub struct PgColumnDescriptor {
     pub unique: bool,
     /// Declared varchar/character length, if any.
     pub length: Option<&'static str>,
+    /// Default SQL/JS expression representation, if any.
+    pub default_value: Option<&'static str>,
     /// Whether `@TableColumn({ required: true })`.
     pub required: bool,
     /// Whether `@TableColumn({ computed: true })`.
@@ -59,12 +61,24 @@ pub struct PgColumnDescriptor {
     pub server_owned: Option<&'static str>,
     /// Backing FK column name when this is a relation column.
     pub many_to_one_relation_column: Option<&'static str>,
+    /// Human-readable column description (`@TableColumn({ description })`), if any.
+    pub description: Option<&'static str>,
+    /// Whether OneUptime rewrites this column as the record runs (`@TableColumn({ volatile: true })`).
+    pub volatile: bool,
+    /// Companion column required when changing this column (`@TableColumn({ changesOnlyWith })`).
+    pub changes_only_with: Option<&'static str>,
+    allowed_values_id: u32,
     create_perms_id: u32,
     read_perms_id: u32,
     update_perms_id: u32,
 }
 
 impl PgColumnDescriptor {
+    /// Enumerated allowed string values (`@TableColumn({ allowedValues })`), if any.
+    pub fn allowed_values(&self) -> &'static [&'static str] {
+        STRING_LISTS[self.allowed_values_id as usize]
+    }
+
     /// Permissions allowed to set this column on create.
     pub fn create_permissions(&self) -> &'static [&'static str] {
         STRING_LISTS[self.create_perms_id as usize]
@@ -98,6 +112,39 @@ pub struct PgRelationDescriptor {
     pub nullable: bool,
     /// Foreign-key `ON DELETE` action, if declared.
     pub on_delete: Option<&'static str>,
+    /// Human-readable relation description (`@TableColumn({ description })`), if any.
+    pub description: Option<&'static str>,
+    /// Optional `ServerOwned` policy on a `many-to-many` relation (e.g. `"shared"`).
+    pub server_owned: Option<&'static str>,
+    /// Whether a `many-to-many` relation is read-only (no create or update permissions).
+    pub read_only: bool,
+}
+
+/// Static drag-ordered list metadata for a `@ListOrderColumn` table (`x-oneuptime-list-order`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PgListOrderDescriptor {
+    /// The number column (`order`, `sortOrder`, or `priority`).
+    pub column: &'static str,
+    /// Whether the top of the list is its highest number.
+    pub descending: bool,
+    /// Singular record name as prose (e.g. `"incident severity"`).
+    pub singular: &'static str,
+    /// Plural record name as prose (e.g. `"incident severities"`).
+    pub plural: &'static str,
+    /// Parent record holding the list (e.g. `"project"`, `"status page"`).
+    pub parent: &'static str,
+    /// Optional sibling scope column name as prose.
+    pub same_as: Option<&'static str>,
+    /// Optional built-in row role above which new unnumbered rows insert.
+    pub inserts_above: Option<&'static str>,
+    keeps_in_order_id: u32,
+}
+
+impl PgListOrderDescriptor {
+    /// Built-in row roles kept in order, top first.
+    pub fn keeps_in_order(&self) -> &'static [&'static str] {
+        STRING_LISTS[self.keeps_in_order_id as usize]
+    }
 }
 
 /// Static metadata descriptor for a PostgreSQL index.
@@ -171,6 +218,12 @@ pub struct PgTableDescriptor {
     /// The column a record is known by (`@TableMetadata`'s `displayNameColumn`), when the
     /// model names one.
     pub display_name_column: Option<&'static str>,
+    /// Human-readable table description (`@TableMetadata({ tableDescription })`), if any.
+    pub table_description: Option<&'static str>,
+    /// Former singular name before a rename (`@TableMetadata({ formerSingularName })`), if any.
+    pub former_singular_name: Option<&'static str>,
+    /// Drag-ordered list metadata (`@ListOrderColumn`), if any.
+    pub list_order: Option<PgListOrderDescriptor>,
     create_perms_id: u32,
     read_perms_id: u32,
     update_perms_id: u32,
@@ -488,7 +541,57 @@ mod tests {
         assert!(!title_col.create_permissions().is_empty());
         assert!(!title_col.read_permissions().is_empty());
         assert!(!title_col.update_permissions().is_empty());
+        assert_eq!(title_col.default_value, None);
         assert!(incident.find_column("nonexistentColumn").is_none());
+
+        let severity = find_pg_table("AlertSeverity").ok_or("missing AlertSeverity")?;
+        let is_archived = severity
+            .find_column("isArchived")
+            .ok_or("missing AlertSeverity.isArchived")?;
+        assert_eq!(is_archived.default_value, Some("false"));
+        assert!(incident.table_description.is_some());
+
+        let inc_state = find_pg_table("IncidentState").ok_or("missing IncidentState")?;
+        let list_order = inc_state
+            .list_order
+            .ok_or("missing IncidentState.list_order")?;
+        assert_eq!(list_order.column, "order");
+        assert!(!list_order.descending);
+        assert_eq!(list_order.inserts_above, Some("resolved state"));
+        assert!(list_order.keeps_in_order().contains(&"created state"));
+
+        let ai_rule = find_pg_table("AutoRemediationRule").ok_or("missing AutoRemediationRule")?;
+        assert_eq!(ai_rule.former_singular_name, Some("Auto Remediation Rule"));
+
+        let monitor = find_pg_table("Monitor").ok_or("missing Monitor")?;
+        let last_mon = monitor
+            .find_column("telemetryMonitorLastMonitorAt")
+            .ok_or("missing telemetryMonitorLastMonitorAt")?;
+        assert!(last_mon.volatile);
+        let labels_rel = monitor
+            .relations()
+            .iter()
+            .find(|r| r.property_name == "labels")
+            .ok_or("missing Monitor.labels")?;
+        assert_eq!(labels_rel.server_owned, Some("shared"));
+
+        let drop_filter = find_pg_table("LogDropFilter").ok_or("missing LogDropFilter")?;
+        let action_col = drop_filter
+            .find_column("action")
+            .ok_or("missing LogDropFilter.action")?;
+        assert!(action_col.allowed_values().contains(&"drop"));
+
+        let secret = find_pg_table("MonitorSecret").ok_or("missing MonitorSecret")?;
+        let secret_type = secret
+            .find_column("secretType")
+            .ok_or("missing MonitorSecret.secretType")?;
+        assert_eq!(secret_type.changes_only_with, Some("secretValue"));
+
+        let probe = find_pg_table("Probe").ok_or("missing Probe")?;
+        let probe_key = probe.find_column("key").ok_or("missing Probe.key")?;
+        assert!(probe_key
+            .description
+            .is_some_and(|d| d.contains("Leave it out and")));
         Ok(())
     }
 
