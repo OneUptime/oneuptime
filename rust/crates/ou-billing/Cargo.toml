@@ -3,13 +3,14 @@ name = "ou-billing"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "The billing provider Community code asks the Enterprise Edition for (Node's Common/Server/Types/Billing/BillingProvider), in Community types"
+description = "The billing provider Community code asks the Enterprise Edition for (Node's Common/Server/Types/Billing/BillingProvider), in Community types, and core's BillingService facade"
 
 [lints]
 workspace = true
 
 [dependencies]
 async-trait.workspace = true
+chrono.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 

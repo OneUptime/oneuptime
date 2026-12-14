@@ -1,0 +1,381 @@
+//! The plans a server sells (Node's `Common/Types/Billing/SubscriptionPlan.ts`),
+//! read from its `SUBSCRIPTION_PLAN_*` environment variables as Node reads
+//! them.
+
+use crate::BillingError;
+
+/// A plan one `SUBSCRIPTION_PLAN_*` variable defines (Node's
+/// `SubscriptionPlan`):
+/// `name,monthlyPlanId,yearlyPlanId,monthlyUSD,yearlyUSD,order,trialDays`.
+///
+/// Its numbers are read as JavaScript's `parseInt` reads them: `None` where
+/// Node has `NaN`. A part the value leaves out is `None` too, as Node's is
+/// `undefined`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubscriptionPlan {
+    name: String,
+    monthly_plan_id: Option<String>,
+    yearly_plan_id: Option<String>,
+    monthly_subscription_amount_in_usd: Option<i64>,
+    yearly_subscription_amount_in_usd: Option<i64>,
+    order: Option<i64>,
+    trial_period_in_days: Option<i64>,
+}
+
+impl SubscriptionPlan {
+    /// The plan one variable's value defines.
+    pub fn from_env_value(value: &str) -> Self {
+        let parts: Vec<&str> = value.split(',').collect();
+        let part = |at: usize| parts.get(at).copied();
+        Self {
+            name: part(0).unwrap_or_default().to_string(),
+            monthly_plan_id: part(1).map(str::to_string),
+            yearly_plan_id: part(2).map(str::to_string),
+            monthly_subscription_amount_in_usd: parse_int(part(3)),
+            yearly_subscription_amount_in_usd: parse_int(part(4)),
+            order: parse_int(part(5)),
+            trial_period_in_days: parse_int(part(6)),
+        }
+    }
+
+    /// Its name, which is the project's `PlanType` (`getName`).
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The payment provider's id of its monthly price (`getMonthlyPlanId`).
+    pub fn monthly_plan_id(&self) -> Option<&str> {
+        self.monthly_plan_id.as_deref()
+    }
+
+    /// The payment provider's id of its yearly price (`getYearlyPlanId`).
+    pub fn yearly_plan_id(&self) -> Option<&str> {
+        self.yearly_plan_id.as_deref()
+    }
+
+    /// What it costs a month, in dollars (`getMonthlySubscriptionAmountInUSD`).
+    pub fn monthly_subscription_amount_in_usd(&self) -> Option<i64> {
+        self.monthly_subscription_amount_in_usd
+    }
+
+    /// What it costs a year, in dollars (`getYearlySubscriptionAmountInUSD`).
+    pub fn yearly_subscription_amount_in_usd(&self) -> Option<i64> {
+        self.yearly_subscription_amount_in_usd
+    }
+
+    /// Where it ranks among the plans (`getPlanOrder`).
+    pub fn plan_order(&self) -> Option<i64> {
+        self.order
+    }
+
+    /// The days a new subscription to it is a trial (`getTrialPeriod`).
+    pub fn trial_period(&self) -> Option<i64> {
+        self.trial_period_in_days
+    }
+
+    /// Whether its price is agreed with each customer: a monthly price of
+    /// -1 (`isCustomPricing`).
+    pub fn is_custom_pricing(&self) -> bool {
+        self.monthly_subscription_amount_in_usd == Some(-1)
+    }
+
+    /// Whether `plan_id` is its monthly or its yearly price.
+    fn has_plan_id(&self, plan_id: &str) -> bool {
+        self.monthly_plan_id() == Some(plan_id) || self.yearly_plan_id() == Some(plan_id)
+    }
+
+    /// Whether a subscription in `subscription_status` owes its payment
+    /// (`SubscriptionPlan.isUnpaid`).
+    pub fn is_unpaid(subscription_status: &str) -> bool {
+        matches!(
+            subscription_status,
+            "incomplete" | "incomplete_expired" | "past_due" | "canceled" | "unpaid"
+        )
+    }
+}
+
+/// The plans the server's environment defines, in their order (Node's
+/// `SubscriptionPlan.getSubscriptionPlans` and the lookups it serves).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SubscriptionPlans {
+    plans: Vec<SubscriptionPlan>,
+}
+
+impl SubscriptionPlans {
+    /// The plans the `SUBSCRIPTION_PLAN_*` variables among `vars` define,
+    /// by their order. A plan whose order is not a number sorts as 0: Node
+    /// compares its `NaN` as equal to every order, and leaves it wherever
+    /// its sort meets it.
+    pub fn from_env<I, K, V>(vars: I) -> Self
+    where
+        I: IntoIterator<Item = (K, V)>,
+        K: AsRef<str>,
+        V: AsRef<str>,
+    {
+        let mut plans: Vec<SubscriptionPlan> = vars
+            .into_iter()
+            .filter(|(name, _)| name.as_ref().starts_with("SUBSCRIPTION_PLAN_"))
+            .map(|(_, value)| SubscriptionPlan::from_env_value(value.as_ref()))
+            .collect();
+        plans.sort_by_key(|plan| plan.order.unwrap_or_default());
+        Self { plans }
+    }
+
+    /// Every plan, by its order (`getSubscriptionPlans`).
+    pub fn plans(&self) -> &[SubscriptionPlan] {
+        &self.plans
+    }
+
+    /// The plan whose monthly or yearly price is `plan_id`
+    /// (`getSubscriptionPlanById`).
+    pub fn by_id(&self, plan_id: &str) -> Option<&SubscriptionPlan> {
+        self.plans.iter().find(|plan| plan.has_plan_id(plan_id))
+    }
+
+    /// Whether `plan_id` is one of the plans' prices (`isValidPlanId`).
+    pub fn is_valid_plan_id(&self, plan_id: &str) -> bool {
+        self.by_id(plan_id).is_some()
+    }
+
+    /// The name of the plan `plan_id` is a price of (`getPlanType`), or
+    /// Node's 400 "Plan ID is invalid".
+    pub fn plan_type(&self, plan_id: &str) -> Result<&str, BillingError> {
+        self.by_id(plan_id)
+            .map(SubscriptionPlan::name)
+            .ok_or_else(|| BillingError::BadData("Plan ID is invalid".to_string()))
+    }
+
+    /// The plan named `plan_type` (`getSubscriptionPlanFromPlanSelect`), or
+    /// Node's 400 "Invalid Plan".
+    pub fn by_plan_type(&self, plan_type: &str) -> Result<&SubscriptionPlan, BillingError> {
+        self.plans
+            .iter()
+            .find(|plan| plan.name == plan_type)
+            .ok_or_else(|| BillingError::BadData("Invalid Plan".to_string()))
+    }
+
+    /// Whether a feature sold from `feature_plan` up is part of
+    /// `current_plan` (`isFeatureAccessibleOnCurrentPlan`). An order that is
+    /// not a number never ranks above another, as Node's `NaN` does not.
+    pub fn is_feature_accessible_on_current_plan(
+        &self,
+        feature_plan: &str,
+        current_plan: &str,
+    ) -> Result<bool, BillingError> {
+        let feature = self.by_plan_type(feature_plan)?.order;
+        let current = self.by_plan_type(current_plan)?.order;
+        Ok(!matches!((feature, current), (Some(feature), Some(current)) if feature > current))
+    }
+
+    /// Whether `plan_id` is a plan's yearly price (`isYearlyPlan`).
+    pub fn is_yearly_plan(&self, plan_id: &str) -> bool {
+        self.by_id(plan_id)
+            .is_some_and(|plan| plan.yearly_plan_id() == Some(plan_id))
+    }
+
+    /// Whether `plan_id` is a price of nothing (`isFreePlan`): the monthly
+    /// price of a plan costing 0 a month, or the yearly price of one costing
+    /// 0 a year.
+    pub fn is_free_plan(&self, plan_id: &str) -> bool {
+        self.by_id(plan_id).is_some_and(|plan| {
+            (plan.monthly_plan_id() == Some(plan_id)
+                && plan.monthly_subscription_amount_in_usd == Some(0))
+                || (plan.yearly_plan_id() == Some(plan_id)
+                    && plan.yearly_subscription_amount_in_usd == Some(0))
+        })
+    }
+
+    /// Whether `plan_id` is the monthly price of a plan priced with each
+    /// customer (`isCustomPricingPlan`).
+    pub fn is_custom_pricing_plan(&self, plan_id: &str) -> bool {
+        self.by_id(plan_id)
+            .is_some_and(|plan| plan.monthly_plan_id() == Some(plan_id) && plan.is_custom_pricing())
+    }
+}
+
+/// JavaScript's `parseInt(text)` without a radix: past leading white space
+/// and a sign, the longest run of digits, hexadecimal after `0x`. `None`
+/// where it gives `NaN`: no text, no digits, or more than an `i64` holds.
+fn parse_int(text: Option<&str>) -> Option<i64> {
+    let text = text?.trim_start();
+    let (negative, unsigned) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text.strip_prefix('+').unwrap_or(text)),
+    };
+    let (radix, digits) = match unsigned
+        .strip_prefix("0x")
+        .or_else(|| unsigned.strip_prefix("0X"))
+    {
+        Some(hex) => (16, hex),
+        None => (10, unsigned),
+    };
+    let end = digits
+        .find(|c: char| !c.is_digit(radix))
+        .unwrap_or(digits.len());
+    let value = i64::from_str_radix(&digits[..end], radix).ok()?;
+    Some(if negative { -value } else { value })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn plans() -> SubscriptionPlans {
+        SubscriptionPlans::from_env([
+            (
+                "SUBSCRIPTION_PLAN_ENTERPRISE",
+                "Enterprise,price_em,price_ey,-1,-1,4,14",
+            ),
+            ("PATH", "/usr/bin"),
+            (
+                "SUBSCRIPTION_PLAN_GROWTH",
+                "Growth,price_gm,price_gy,22,220,2,14",
+            ),
+            ("SUBSCRIPTION_PLAN_FREE", "Free,price_fm,price_fy,0,0,1,0"),
+            (
+                "SUBSCRIPTION_PLAN_SCALE",
+                "Scale,price_sm,price_sy,99,0,3,30",
+            ),
+        ])
+    }
+
+    #[test]
+    fn plans_are_read_from_the_environment_by_their_order() {
+        let plans = plans();
+        let names: Vec<&str> = plans.plans().iter().map(SubscriptionPlan::name).collect();
+        assert_eq!(names, ["Free", "Growth", "Scale", "Enterprise"]);
+        let growth = &plans.plans()[1];
+        assert_eq!(growth.monthly_plan_id(), Some("price_gm"));
+        assert_eq!(growth.yearly_plan_id(), Some("price_gy"));
+        assert_eq!(growth.monthly_subscription_amount_in_usd(), Some(22));
+        assert_eq!(growth.yearly_subscription_amount_in_usd(), Some(220));
+        assert_eq!(growth.plan_order(), Some(2));
+        assert_eq!(growth.trial_period(), Some(14));
+        assert!(!growth.is_custom_pricing());
+        assert!(plans.plans()[3].is_custom_pricing());
+        assert!(SubscriptionPlans::default().plans().is_empty());
+    }
+
+    #[test]
+    fn a_plan_is_found_by_either_of_its_prices() -> TestResult {
+        let plans = plans();
+        assert_eq!(
+            plans.by_id("price_gy").map(SubscriptionPlan::name),
+            Some("Growth")
+        );
+        assert_eq!(
+            plans.by_id("price_gm").map(SubscriptionPlan::name),
+            Some("Growth")
+        );
+        assert!(plans.is_valid_plan_id("price_sm"));
+        assert!(!plans.is_valid_plan_id("price_unknown"));
+        assert_eq!(plans.plan_type("price_ey")?, "Enterprise");
+        assert_eq!(
+            plans.plan_type("price_unknown"),
+            Err(BillingError::BadData("Plan ID is invalid".into()))
+        );
+        assert_eq!(
+            plans.by_plan_type("Scale")?.monthly_plan_id(),
+            Some("price_sm")
+        );
+        assert_eq!(
+            plans.by_plan_type("Platinum"),
+            Err(BillingError::BadData("Invalid Plan".into()))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_feature_is_part_of_its_plan_and_every_plan_above() -> TestResult {
+        let plans = plans();
+        assert!(plans.is_feature_accessible_on_current_plan("Growth", "Scale")?);
+        assert!(plans.is_feature_accessible_on_current_plan("Growth", "Growth")?);
+        assert!(!plans.is_feature_accessible_on_current_plan("Scale", "Growth")?);
+        assert_eq!(
+            plans.is_feature_accessible_on_current_plan("Platinum", "Growth"),
+            Err(BillingError::BadData("Invalid Plan".into()))
+        );
+        assert_eq!(
+            plans.is_feature_accessible_on_current_plan("Growth", "Platinum"),
+            Err(BillingError::BadData("Invalid Plan".into()))
+        );
+        // An order that is not a number ranks neither above nor below.
+        let unordered = SubscriptionPlans::from_env([
+            ("SUBSCRIPTION_PLAN_A", "A,a_m,a_y,1,1,high,0"),
+            ("SUBSCRIPTION_PLAN_B", "B,b_m,b_y,1,1,1,0"),
+        ]);
+        assert!(unordered.is_feature_accessible_on_current_plan("A", "B")?);
+        assert!(unordered.is_feature_accessible_on_current_plan("B", "A")?);
+        Ok(())
+    }
+
+    #[test]
+    fn prices_say_whether_they_are_yearly_free_or_agreed() {
+        let plans = plans();
+        assert!(plans.is_yearly_plan("price_gy"));
+        assert!(!plans.is_yearly_plan("price_gm"));
+        assert!(!plans.is_yearly_plan("price_unknown"));
+        assert!(plans.is_free_plan("price_fm"));
+        assert!(plans.is_free_plan("price_fy"));
+        // Scale costs nothing a year, but 99 a month.
+        assert!(plans.is_free_plan("price_sy"));
+        assert!(!plans.is_free_plan("price_sm"));
+        assert!(!plans.is_free_plan("price_gm"));
+        assert!(!plans.is_free_plan("price_unknown"));
+        assert!(plans.is_custom_pricing_plan("price_em"));
+        assert!(!plans.is_custom_pricing_plan("price_ey"));
+        assert!(!plans.is_custom_pricing_plan("price_gm"));
+        assert!(!plans.is_custom_pricing_plan("price_unknown"));
+    }
+
+    #[test]
+    fn a_short_variable_leaves_its_missing_parts_undefined() {
+        let plans = SubscriptionPlans::from_env([("SUBSCRIPTION_PLAN_X", "Custom")]);
+        let plan = &plans.plans()[0];
+        assert_eq!(plan.name(), "Custom");
+        assert_eq!(plan.monthly_plan_id(), None);
+        assert_eq!(plan.yearly_plan_id(), None);
+        assert_eq!(plan.monthly_subscription_amount_in_usd(), None);
+        assert_eq!(plan.trial_period(), None);
+        // A missing price is never asked for, not even as "".
+        assert!(!plans.is_valid_plan_id(""));
+        assert_eq!(SubscriptionPlan::from_env_value("").name(), "");
+    }
+
+    #[test]
+    fn numbers_are_read_as_javascripts_parse_int_reads_them() {
+        let read = |text: &str| parse_int(Some(text));
+        assert_eq!(read("14"), Some(14));
+        assert_eq!(read("  7 days"), Some(7));
+        assert_eq!(read("-1"), Some(-1));
+        assert_eq!(read("+5"), Some(5));
+        assert_eq!(read("12.9"), Some(12));
+        assert_eq!(read("0x1F"), Some(31));
+        assert_eq!(read("0Xa"), Some(10));
+        assert_eq!(read("-0x10"), Some(-16));
+        assert_eq!(read(""), None);
+        assert_eq!(read("days"), None);
+        assert_eq!(read("-"), None);
+        assert_eq!(read("0x"), None);
+        assert_eq!(read("99999999999999999999"), None);
+        assert_eq!(parse_int(None), None);
+    }
+
+    #[test]
+    fn unpaid_statuses_are_nodes() {
+        for status in [
+            "incomplete",
+            "incomplete_expired",
+            "past_due",
+            "canceled",
+            "unpaid",
+        ] {
+            assert!(SubscriptionPlan::is_unpaid(status), "{status}");
+        }
+        for status in ["active", "trialing", "paused", ""] {
+            assert!(!SubscriptionPlan::is_unpaid(status), "{status}");
+        }
+    }
+}

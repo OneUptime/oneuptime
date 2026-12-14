@@ -80,12 +80,20 @@ pub const PROJECT_CUSTOMER_BALANCE_READ_PERMISSIONS: &[&str] = &[
     "BillingViewer",
 ];
 
+use crate::stripe_api::StripeApi;
+pub use crate::stripe_api::{
+    PAYMENT_READ_MAX_RETRIES, PAYMENT_READ_MAX_RETRY_DELAY_MS, STRIPE_NETWORK_RETRY_DELAY_MS,
+};
+pub use crate::stripe_calls::PAYMENT_METHOD_TYPES;
 /// The billing provider's contract and its types are the Community
 /// Edition's (`ou-billing`, Node's `Common/Server/Types/Billing`), which core
 /// code calls; [`StripeBillingProvider`] is the Enterprise Edition's
 /// implementation of it.
 pub use ou_billing::{
-    BillingError, BillingProvider, BillingSubscription, InvoicePaymentResult, SubscriptionItemSpec,
+    BillingError, BillingProvider, BillingSubscription, Invoice, InvoicePaymentResult,
+    MeteredPlanPrice, MeteredSubscription, MeteredUsageWriteOptions, NewCustomer, PaymentMethod,
+    PlanSubscription, SubscribeToMeteredPlan, SubscribeToPlan, SubscriptionItemSpec,
+    SubscriptionStatus, SubscriptionStatusEntry, SubscriptionStatusPage,
 };
 
 // ============================================================================
@@ -235,6 +243,16 @@ impl StripeBillingProvider {
         self
     }
 
+    /// Stripe, asked as Node's provider asks it ([`StripeApi`]).
+    fn api(&self) -> StripeApi<'_> {
+        StripeApi {
+            client: &self.client,
+            base: &self.api_base,
+            key: &self.secret_key,
+            retry_scale_ms: self.retry_scale_ms,
+        }
+    }
+
     async fn get_with_429_retry(&self, path: &str) -> Result<serde_json::Value, BillingError> {
         let url = format!("{}{path}", self.api_base);
         let mut attempt = 0;
@@ -276,21 +294,16 @@ impl StripeBillingProvider {
         &self,
         path: &str,
         form: &[(&str, String)],
-        idempotency_key: Option<&str>,
-        max_retries: usize,
     ) -> Result<serde_json::Value, BillingError> {
         let url = format!("{}{path}", self.api_base);
         let mut attempt = 0;
         loop {
-            let mut req = self
+            let req = self
                 .client
                 .post(&url)
                 .bearer_auth(&self.secret_key)
                 .header("Stripe-Version", PINNED_STRIPE_VERSION)
                 .form(form);
-            if let Some(idem) = idempotency_key {
-                req = req.header("Idempotency-Key", idem);
-            }
             // A 5xx or a transport failure is retried; any other refusal is final.
             let (err, retryable) = match req.send().await {
                 Ok(resp) => {
@@ -311,7 +324,7 @@ impl StripeBillingProvider {
                 }
                 Err(e) => (stripe_transport_error(e), true),
             };
-            if !retryable || attempt >= max_retries {
+            if !retryable || attempt >= STRIPE_MAX_NETWORK_RETRIES {
                 return Err(err);
             }
             attempt += 1;
@@ -372,64 +385,26 @@ fn stripe_requires_action(body_text: &str) -> Option<BillingError> {
 
 #[async_trait]
 impl BillingProvider for StripeBillingProvider {
-    async fn create_customer(&self, email: &str, name: &str) -> Result<String, BillingError> {
-        let form = [
-            ("email", email.to_string()),
-            ("name", name.to_string()),
-            (
-                "invoice_settings[footer]",
-                DEFAULT_STRIPE_INVOICE_FOOTER.to_string(),
-            ),
-        ];
-        let val = self
-            .post_form_with_retries("/customers", &form, None, STRIPE_MAX_NETWORK_RETRIES)
-            .await?;
-        val["id"]
-            .as_str()
-            .map(ToString::to_string)
-            .ok_or_else(|| BillingError::StripeApi {
-                status: 200,
-                message: "Stripe createCustomer missing id".to_string(),
-            })
+    async fn create_customer(&self, customer: NewCustomer<'_>) -> Result<String, BillingError> {
+        self.api().create_customer(customer).await
     }
 
     async fn subscribe_to_plan(
         &self,
-        customer_id: &str,
-        plan_price_id: &str,
-        quantity: u64,
-        trial_days: Option<u32>,
-    ) -> Result<BillingSubscription, BillingError> {
-        let mut form = vec![
-            ("customer", customer_id.to_string()),
-            ("items[0][price]", plan_price_id.to_string()),
-            ("items[0][quantity]", quantity.max(1).to_string()),
-        ];
-        if let Some(days) = trial_days {
-            form.push((
-                "trial_period_days",
-                days.min(MAX_TRIAL_LENGTH_IN_DAYS).to_string(),
-            ));
-        }
-        let val = self
-            .post_form_with_retries("/subscriptions", &form, None, STRIPE_MAX_NETWORK_RETRIES)
-            .await?;
-        Ok(parse_subscription_json(val, customer_id))
+        request: SubscribeToPlan<'_>,
+    ) -> Result<PlanSubscription, BillingError> {
+        self.api().subscribe_to_plan(request).await
     }
 
     async fn subscribe_to_metered_plan(
         &self,
-        customer_id: &str,
-        metered_price_id: &str,
-    ) -> Result<BillingSubscription, BillingError> {
-        let form = [
-            ("customer", customer_id.to_string()),
-            ("items[0][price]", metered_price_id.to_string()),
-        ];
-        let val = self
-            .post_form_with_retries("/subscriptions", &form, None, STRIPE_MAX_NETWORK_RETRIES)
-            .await?;
-        Ok(parse_subscription_json(val, customer_id))
+        request: SubscribeToMeteredPlan<'_>,
+    ) -> Result<MeteredSubscription, BillingError> {
+        self.api().subscribe_to_metered_plan(request).await
+    }
+
+    async fn is_promo_code_valid(&self, promo_code: &str) -> Result<bool, BillingError> {
+        self.api().is_promo_code_valid(promo_code).await
     }
 
     async fn change_plan(
@@ -478,66 +453,36 @@ impl BillingProvider for StripeBillingProvider {
             .map(|(key, value)| (key.as_str(), value.clone()))
             .collect();
         let path = format!("/subscriptions/{subscription_id}");
-        let val = self
-            .post_form_with_retries(&path, &form, None, STRIPE_MAX_NETWORK_RETRIES)
-            .await?;
-        Ok(parse_subscription_json(val, ""))
+        let val = self.post_form_with_retries(&path, &form).await?;
+        Ok(parse_subscription_json(val))
     }
 
     async fn change_quantity(
         &self,
         subscription_id: &str,
-        current_items: &[SubscriptionItemSpec],
-        plan_price_id: &str,
         quantity: u64,
-    ) -> Result<bool, BillingError> {
-        // Protect negotiated deals: ONLY update item whose price matches `plan_price_id`.
-        let Some(target) = current_items.iter().find(|i| i.price_id == plan_price_id) else {
-            return Ok(false);
-        };
-        let path = format!("/subscriptions/{subscription_id}");
-        let form = [
-            ("items[0][id]", target.item_id.clone()),
-            ("items[0][quantity]", quantity.max(1).to_string()),
-        ];
-        let _ = self
-            .post_form_with_retries(&path, &form, None, STRIPE_MAX_NETWORK_RETRIES)
-            .await?;
-        Ok(true)
+        plan_price_id: &str,
+    ) -> Result<(), BillingError> {
+        self.api()
+            .change_quantity(subscription_id, quantity, plan_price_id)
+            .await
     }
 
     async fn add_or_update_metered_pricing(
         &self,
-        subscription_item_id: &str,
+        subscription_id: &str,
+        plan: &MeteredPlanPrice,
         quantity: u64,
-        billing_report_id: &str,
+        options: MeteredUsageWriteOptions<'_>,
     ) -> Result<(), BillingError> {
-        if billing_report_id.trim().is_empty() {
-            return Err(BillingError::InvalidInput(
-                "billing_report_id is required as idempotency key".to_string(),
-            ));
-        }
-        let path = format!("/subscription_items/{subscription_item_id}/usage_records");
-        let form = [
-            ("quantity", quantity.to_string()),
-            ("action", "set".to_string()),
-        ];
-        let _ = self
-            .post_form_with_retries(
-                &path,
-                &form,
-                Some(billing_report_id),
-                STRIPE_MAX_NETWORK_RETRIES,
-            )
-            .await?;
-        Ok(())
+        self.api()
+            .add_or_update_metered_pricing(subscription_id, plan, quantity, options)
+            .await
     }
 
     async fn pay_invoice(&self, invoice_id: &str) -> Result<InvoicePaymentResult, BillingError> {
         let path = format!("/invoices/{invoice_id}/pay");
-        let val = self
-            .post_form_with_retries(&path, &[], None, STRIPE_MAX_NETWORK_RETRIES)
-            .await?;
+        let val = self.post_form_with_retries(&path, &[]).await?;
         Ok(InvoicePaymentResult {
             invoice_id: val["id"].as_str().unwrap_or(invoice_id).to_string(),
             status: val["status"].as_str().unwrap_or("paid").to_string(),
@@ -554,9 +499,7 @@ impl BillingProvider for StripeBillingProvider {
         let trial_end = now_unix_secs.saturating_add(clamped.saturating_mul(86_400));
         let path = format!("/subscriptions/{subscription_id}");
         let form = [("trial_end", trial_end.to_string())];
-        let _ = self
-            .post_form_with_retries(&path, &form, None, STRIPE_MAX_NETWORK_RETRIES)
-            .await?;
+        let _ = self.post_form_with_retries(&path, &form).await?;
         Ok(trial_end)
     }
 
@@ -611,9 +554,110 @@ impl BillingProvider for StripeBillingProvider {
         }
         Ok(val["balance"].as_i64().unwrap_or(0))
     }
+
+    async fn get_subscription_items(
+        &self,
+        subscription_id: &str,
+    ) -> Result<Vec<SubscriptionItemSpec>, BillingError> {
+        self.api().get_subscription_items(subscription_id).await
+    }
+
+    async fn get_subscription(
+        &self,
+        subscription_id: &str,
+    ) -> Result<BillingSubscription, BillingError> {
+        self.api().get_subscription(subscription_id).await
+    }
+
+    async fn get_subscription_status(
+        &self,
+        subscription_id: &str,
+    ) -> Result<SubscriptionStatus, BillingError> {
+        self.api().get_subscription_status(subscription_id).await
+    }
+
+    async fn list_subscription_statuses(
+        &self,
+        starting_after: Option<&str>,
+        limit: u32,
+    ) -> Result<SubscriptionStatusPage, BillingError> {
+        self.api()
+            .list_subscription_statuses(starting_after, limit)
+            .await
+    }
+
+    async fn get_payment_methods(
+        &self,
+        customer_id: &str,
+    ) -> Result<Vec<PaymentMethod>, BillingError> {
+        self.api().get_payment_methods(customer_id).await
+    }
+
+    async fn has_payment_methods(&self, customer_id: &str) -> Result<bool, BillingError> {
+        self.api().has_payment_methods(customer_id).await
+    }
+
+    async fn set_default_payment_method(
+        &self,
+        customer_id: &str,
+        payment_method_id: &str,
+    ) -> Result<(), BillingError> {
+        self.api()
+            .set_default_payment_method(customer_id, payment_method_id)
+            .await
+    }
+
+    async fn make_payment_method_default(
+        &self,
+        customer_id: &str,
+        payment_method_id: &str,
+    ) -> Result<(), BillingError> {
+        self.api()
+            .make_payment_method_default(customer_id, payment_method_id)
+            .await
+    }
+
+    async fn sync_subscription_payment_methods_with_customer_default(
+        &self,
+        customer_id: &str,
+    ) -> Result<Vec<String>, BillingError> {
+        self.api()
+            .sync_subscription_payment_methods_with_customer_default(customer_id)
+            .await
+    }
+
+    async fn delete_payment_method(
+        &self,
+        customer_id: &str,
+        payment_method_id: &str,
+    ) -> Result<(), BillingError> {
+        self.api()
+            .delete_payment_method(customer_id, payment_method_id)
+            .await
+    }
+
+    async fn get_setup_intent_secret(&self, customer_id: &str) -> Result<String, BillingError> {
+        self.api().get_setup_intent_secret(customer_id).await
+    }
+
+    async fn get_invoices(&self, customer_id: &str) -> Result<Vec<Invoice>, BillingError> {
+        self.api().get_invoices(customer_id).await
+    }
+
+    async fn get_invoice(
+        &self,
+        _customer_id: &str,
+        invoice_id: &str,
+    ) -> Result<Invoice, BillingError> {
+        self.api().get_invoice(invoice_id).await
+    }
+
+    async fn void_invoice(&self, invoice_id: &str) -> Result<(), BillingError> {
+        self.api().void_invoice(invoice_id).await
+    }
 }
 
-fn parse_subscription_json(val: serde_json::Value, fallback_customer: &str) -> BillingSubscription {
+fn parse_subscription_json(val: serde_json::Value) -> BillingSubscription {
     let items = val["items"]["data"]
         .as_array()
         .map(|arr| {
@@ -628,13 +672,11 @@ fn parse_subscription_json(val: serde_json::Value, fallback_customer: &str) -> B
         .unwrap_or_default();
     BillingSubscription {
         id: val["id"].as_str().unwrap_or_default().to_string(),
-        customer_id: val["customer"]
-            .as_str()
-            .unwrap_or(fallback_customer)
-            .to_string(),
+        customer_id: val["customer"].as_str().unwrap_or_default().to_string(),
         status: val["status"].as_str().unwrap_or("active").to_string(),
         items,
         trial_end: val["trial_end"].as_i64(),
+        collection_method: val["collection_method"].as_str().map(str::to_string),
     }
 }
 

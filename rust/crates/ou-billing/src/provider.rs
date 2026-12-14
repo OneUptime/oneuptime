@@ -1,0 +1,339 @@
+//! The payment provider core's `BillingService` calls (Node's
+//! `Common/Server/Types/Billing/BillingProvider.ts`).
+
+use async_trait::async_trait;
+use std::fmt;
+
+use crate::{
+    BillingError, BillingSubscription, Invoice, InvoicePaymentResult, MeteredPlanPrice,
+    MeteredSubscription, MeteredUsageWriteOptions, NewCustomer, PaymentMethod, PlanSubscription,
+    SubscribeToMeteredPlan, SubscribeToPlan, SubscriptionItemSpec, SubscriptionStatus,
+    SubscriptionStatusPage,
+};
+
+/// The payment provider core's `BillingService` calls (Node's `BillingProvider`),
+/// which the Enterprise Edition implements on Stripe (`ee/Server/Billing/`).
+#[async_trait]
+pub trait BillingProvider: Send + Sync + fmt::Debug {
+    /// Creates a project's customer, its id in the customer's metadata, with
+    /// the installation's invoice footer; the customer's id (Node's
+    /// `createCustomer`).
+    async fn create_customer(&self, customer: NewCustomer<'_>) -> Result<String, BillingError>;
+
+    /// Subscribes a customer to a plan: a flat-fee subscription on the plan's
+    /// price, and a metered one on the metered plans' prices, both with the
+    /// same trial, after which each metered plan reports the project's usage
+    /// to the metered one (Node's `subscribeToPlan`).
+    async fn subscribe_to_plan(
+        &self,
+        request: SubscribeToPlan<'_>,
+    ) -> Result<PlanSubscription, BillingError>;
+
+    /// Subscribes a customer to the metered plans that have a price, and has
+    /// each metered plan report the project's usage to the new subscription
+    /// (Node's `subscribeToMeteredPlan`).
+    async fn subscribe_to_metered_plan(
+        &self,
+        request: SubscribeToMeteredPlan<'_>,
+    ) -> Result<MeteredSubscription, BillingError>;
+
+    /// Whether the provider's coupon `promo_code` can still be redeemed
+    /// (Node's `isPromoCodeValid`). Any refusal is Node's 400, in the
+    /// provider's words or else [`crate::PROMO_CODE_INVALID`].
+    async fn is_promo_code_valid(&self, promo_code: &str) -> Result<bool, BillingError>;
+
+    /// Changes plan on `subscription_id`, stripping the retired licensed metered prices
+    /// without proration.
+    async fn change_plan(
+        &self,
+        subscription_id: &str,
+        current_items: &[SubscriptionItemSpec],
+        new_plan_price_id: &str,
+    ) -> Result<BillingSubscription, BillingError>;
+
+    /// Puts the project's seat count on its flat-fee subscription (Node's
+    /// `changeQuantity`). Only the item on `plan_price_id`, the plan price
+    /// OneUptime put there (`Project.paymentProviderPlanId`), is billed per
+    /// seat: a subscription whose price was replaced by hand (a negotiated
+    /// deal) has no such item, and is left as it is.
+    async fn change_quantity(
+        &self,
+        subscription_id: &str,
+        quantity: u64,
+        plan_price_id: &str,
+    ) -> Result<(), BillingError>;
+
+    /// Charges `quantity` of `plan`'s usage on `subscription_id`, adding the
+    /// plan's price to it first when it is not there (Node's
+    /// `addOrUpdateMeteredPricingOnSubscription`). A plan without a price
+    /// charges nothing; a quantity above zero is charged only after
+    /// `options.payment_check` passes.
+    async fn add_or_update_metered_pricing(
+        &self,
+        subscription_id: &str,
+        plan: &MeteredPlanPrice,
+        quantity: u64,
+        options: MeteredUsageWriteOptions<'_>,
+    ) -> Result<(), BillingError>;
+
+    /// Pays an invoice, mapping `invoice_payment_intent_requires_action` /
+    /// `authentication_required` into `BillingError::RequiresAction`.
+    async fn pay_invoice(&self, invoice_id: &str) -> Result<InvoicePaymentResult, BillingError>;
+
+    /// Extends a trial, to at most the longest trial a subscription may have.
+    async fn extend_trial(
+        &self,
+        subscription_id: &str,
+        trial_days: u32,
+        now_unix_secs: i64,
+    ) -> Result<i64, BillingError>;
+
+    /// Cancels a subscription, trying again as the provider allows.
+    async fn cancel_subscription(&self, subscription_id: &str) -> Result<(), BillingError>;
+
+    /// Returns a customer's account balance in minor currency units.
+    async fn get_customer_balance(&self, customer_id: &str) -> Result<i64, BillingError>;
+
+    /// A subscription's items (Node's `getSubscriptionItems`).
+    async fn get_subscription_items(
+        &self,
+        subscription_id: &str,
+    ) -> Result<Vec<SubscriptionItemSpec>, BillingError>;
+
+    /// A subscription (Node's `getSubscription`).
+    async fn get_subscription(
+        &self,
+        subscription_id: &str,
+    ) -> Result<BillingSubscription, BillingError>;
+
+    /// A subscription's status (Node's `getSubscriptionStatus`).
+    async fn get_subscription_status(
+        &self,
+        subscription_id: &str,
+    ) -> Result<SubscriptionStatus, BillingError>;
+
+    /// A page of `limit` of the provider's subscriptions, of every status,
+    /// newest first, after `starting_after` when given (Node's
+    /// `listSubscriptionStatuses`). A `starting_after` the provider no longer
+    /// has is [`BillingError::SubscriptionStatusCursorMissing`].
+    async fn list_subscription_statuses(
+        &self,
+        starting_after: Option<&str>,
+        limit: u32,
+    ) -> Result<SubscriptionStatusPage, BillingError>;
+
+    /// The customer's payment methods, its default first (Node's
+    /// `getPaymentMethods`). A customer with methods and no default has its
+    /// first made the default.
+    async fn get_payment_methods(
+        &self,
+        customer_id: &str,
+    ) -> Result<Vec<PaymentMethod>, BillingError>;
+
+    /// Whether the customer holds a payment method (Node's `hasPaymentMethods`).
+    async fn has_payment_methods(&self, customer_id: &str) -> Result<bool, BillingError>;
+
+    /// Makes `payment_method_id` the method the customer's invoices are
+    /// charged to (Node's `setDefaultPaymentMethod`).
+    async fn set_default_payment_method(
+        &self,
+        customer_id: &str,
+        payment_method_id: &str,
+    ) -> Result<(), BillingError>;
+
+    /// [`Self::set_default_payment_method`] of a method the customer holds,
+    /// with its subscriptions moved to it (Node's `makePaymentMethodDefault`).
+    async fn make_payment_method_default(
+        &self,
+        customer_id: &str,
+        payment_method_id: &str,
+    ) -> Result<(), BillingError>;
+
+    /// Unpins the payment method of each of the customer's subscriptions that
+    /// pins another than the customer's default, so the default pays them;
+    /// the ids of the subscriptions changed (Node's
+    /// `syncSubscriptionPaymentMethodsWithCustomerDefault`).
+    async fn sync_subscription_payment_methods_with_customer_default(
+        &self,
+        customer_id: &str,
+    ) -> Result<Vec<String>, BillingError>;
+
+    /// Detaches a method the customer holds, unless it is the customer's
+    /// only one (Node's `deletePaymentMethod`).
+    async fn delete_payment_method(
+        &self,
+        customer_id: &str,
+        payment_method_id: &str,
+    ) -> Result<(), BillingError>;
+
+    /// The client secret of a new setup intent for the customer, with which
+    /// the browser adds a payment method (Node's `getSetupIntentSecret`).
+    async fn get_setup_intent_secret(&self, customer_id: &str) -> Result<String, BillingError>;
+
+    /// The customer's invoices, one page of 100, oldest first (Node's `getInvoices`).
+    async fn get_invoices(&self, customer_id: &str) -> Result<Vec<Invoice>, BillingError>;
+
+    /// An invoice (Node's `getInvoice`).
+    async fn get_invoice(
+        &self,
+        customer_id: &str,
+        invoice_id: &str,
+    ) -> Result<Invoice, BillingError>;
+
+    /// Voids an invoice (Node's `voidInvoice`).
+    async fn void_invoice(&self, invoice_id: &str) -> Result<(), BillingError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fake::Refusing;
+    use crate::{MeteredPaymentCheck, ProductType, SubscriptionPlan, Trial};
+    use std::sync::Arc;
+
+    #[derive(Debug)]
+    struct Refused;
+
+    #[async_trait]
+    impl MeteredPaymentCheck for Refused {
+        async fn require_metered_subscription_payment(
+            &self,
+            customer_id: &str,
+            _: Option<&crate::LiveUsageAuthorization>,
+        ) -> Result<(), BillingError> {
+            Err(BillingError::PaymentRequired(customer_id.to_string()))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_provider_is_called_through_the_contract() {
+        let provider: Arc<dyn BillingProvider> = Arc::new(Refusing);
+        let refused: Result<(), BillingError> = Err(BillingError::NotEnabled);
+        let customer = NewCustomer {
+            name: "A",
+            id: "project-1",
+            email: "a@b.c",
+        };
+        assert_eq!(
+            provider.create_customer(customer).await,
+            Err(BillingError::NotEnabled)
+        );
+        let plan = SubscriptionPlan::from_env_value("Growth,price_gm,price_gy,22,220,2,14");
+        let subscribe = SubscribeToPlan {
+            project_id: "project-1",
+            customer_id: "cus",
+            server_metered_plans: &[],
+            plan: &plan,
+            quantity: 1,
+            is_yearly: false,
+            trial: Trial::None,
+            default_payment_method_id: None,
+            promo_code: None,
+        };
+        assert_eq!(
+            provider.subscribe_to_plan(subscribe).await,
+            Err(BillingError::NotEnabled)
+        );
+        let metered = SubscribeToMeteredPlan {
+            project_id: "project-1",
+            customer_id: "cus",
+            server_metered_plans: &[],
+            trial_date: None,
+            default_payment_method_id: None,
+            promo_code: None,
+            metadata: &[],
+        };
+        assert_eq!(
+            provider.subscribe_to_metered_plan(metered).await,
+            Err(BillingError::NotEnabled)
+        );
+        assert_eq!(
+            provider.is_promo_code_valid("WELCOME").await,
+            Err(BillingError::NotEnabled)
+        );
+        assert_eq!(
+            provider.change_plan("sub", &[], "price").await,
+            Err(BillingError::NotEnabled)
+        );
+        assert_eq!(provider.change_quantity("sub", 2, "price").await, refused);
+        let plan = MeteredPlanPrice {
+            product_type: ProductType::Logs,
+            price_id: Some("price_logs".into()),
+        };
+        assert_eq!(
+            provider
+                .add_or_update_metered_pricing(
+                    "sub",
+                    &plan,
+                    1,
+                    MeteredUsageWriteOptions::new(&Refused)
+                )
+                .await,
+            Err(BillingError::PaymentRequired("cus".into()))
+        );
+        assert_eq!(
+            provider.pay_invoice("in").await,
+            Err(BillingError::NotEnabled)
+        );
+        assert_eq!(
+            provider.extend_trial("sub", 1, 0).await,
+            Err(BillingError::NotEnabled)
+        );
+        assert_eq!(provider.cancel_subscription("sub").await, refused);
+        // The one call it answers: how long the customer's id is.
+        assert_eq!(provider.get_customer_balance("cus").await, Ok(3));
+        assert_eq!(
+            provider.get_subscription_items("sub").await,
+            Err(BillingError::NotEnabled)
+        );
+        assert_eq!(
+            provider.get_subscription("sub").await,
+            Err(BillingError::NotEnabled)
+        );
+        assert_eq!(
+            provider.get_subscription_status("sub").await,
+            Err(BillingError::NotEnabled)
+        );
+        assert_eq!(
+            provider.list_subscription_statuses(None, 100).await,
+            Err(BillingError::NotEnabled)
+        );
+        assert_eq!(
+            provider.get_payment_methods("cus").await,
+            Err(BillingError::NotEnabled)
+        );
+        assert_eq!(
+            provider.has_payment_methods("cus").await,
+            Err(BillingError::NotEnabled)
+        );
+        assert_eq!(
+            provider.set_default_payment_method("cus", "pm").await,
+            refused
+        );
+        assert_eq!(
+            provider.make_payment_method_default("cus", "pm").await,
+            refused
+        );
+        assert_eq!(
+            provider
+                .sync_subscription_payment_methods_with_customer_default("cus")
+                .await,
+            Err(BillingError::NotEnabled)
+        );
+        assert_eq!(provider.delete_payment_method("cus", "pm").await, refused);
+        assert_eq!(
+            provider.get_setup_intent_secret("cus").await,
+            Err(BillingError::NotEnabled)
+        );
+        assert_eq!(
+            provider.get_invoices("cus").await,
+            Err(BillingError::NotEnabled)
+        );
+        assert_eq!(
+            provider.get_invoice("cus", "in").await,
+            Err(BillingError::NotEnabled)
+        );
+        assert_eq!(provider.void_invoice("in").await, refused);
+        assert_eq!(format!("{provider:?}"), "Refusing");
+    }
+}

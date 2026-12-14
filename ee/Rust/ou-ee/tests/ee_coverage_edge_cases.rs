@@ -73,36 +73,33 @@ struct StubBillingProvider;
 
 #[async_trait]
 impl BillingProvider for StubBillingProvider {
-    async fn create_customer(&self, _email: &str, _name: &str) -> Result<String, BillingError> {
+    async fn create_customer(
+        &self,
+        _customer: ou_billing::NewCustomer<'_>,
+    ) -> Result<String, BillingError> {
         Ok("cus_stub".to_string())
     }
     async fn subscribe_to_plan(
         &self,
-        customer_id: &str,
-        _plan_price_id: &str,
-        _quantity: u64,
-        _trial_days: Option<u32>,
-    ) -> Result<BillingSubscription, BillingError> {
-        Ok(BillingSubscription {
-            id: "sub_stub".to_string(),
-            customer_id: customer_id.to_string(),
-            status: "active".to_string(),
-            items: Vec::new(),
-            trial_end: None,
+        _request: ou_billing::SubscribeToPlan<'_>,
+    ) -> Result<ou_billing::PlanSubscription, BillingError> {
+        Ok(ou_billing::PlanSubscription {
+            subscription_id: "sub_stub".to_string(),
+            metered_subscription_id: "sub_m".to_string(),
+            trial_ends_at: None,
         })
     }
     async fn subscribe_to_metered_plan(
         &self,
-        customer_id: &str,
-        _metered_price_id: &str,
-    ) -> Result<BillingSubscription, BillingError> {
-        Ok(BillingSubscription {
-            id: "sub_m".to_string(),
-            customer_id: customer_id.to_string(),
-            status: "active".to_string(),
-            items: Vec::new(),
-            trial_end: None,
+        _request: ou_billing::SubscribeToMeteredPlan<'_>,
+    ) -> Result<ou_billing::MeteredSubscription, BillingError> {
+        Ok(ou_billing::MeteredSubscription {
+            metered_subscription_id: "sub_m".to_string(),
+            trial_ends_at: None,
         })
+    }
+    async fn is_promo_code_valid(&self, _promo_code: &str) -> Result<bool, BillingError> {
+        Ok(true)
     }
     async fn change_plan(
         &self,
@@ -116,22 +113,23 @@ impl BillingProvider for StubBillingProvider {
             status: "active".to_string(),
             items: Vec::new(),
             trial_end: None,
+            collection_method: None,
         })
     }
     async fn change_quantity(
         &self,
         _subscription_id: &str,
-        _current_items: &[SubscriptionItemSpec],
-        _plan_price_id: &str,
         _quantity: u64,
-    ) -> Result<bool, BillingError> {
-        Ok(true)
+        _plan_price_id: &str,
+    ) -> Result<(), BillingError> {
+        Ok(())
     }
     async fn add_or_update_metered_pricing(
         &self,
-        _subscription_item_id: &str,
+        _subscription_id: &str,
+        _plan: &ou_billing::MeteredPlanPrice,
         _quantity: u64,
-        _billing_report_id: &str,
+        _options: ou_billing::MeteredUsageWriteOptions<'_>,
     ) -> Result<(), BillingError> {
         Ok(())
     }
@@ -157,6 +155,64 @@ impl BillingProvider for StubBillingProvider {
             status: 500,
             message: "upstream boom".to_string(),
         })
+    }
+    async fn get_subscription_items(
+        &self,
+        _: &str,
+    ) -> Result<Vec<SubscriptionItemSpec>, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn get_subscription(&self, _: &str) -> Result<BillingSubscription, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn get_subscription_status(
+        &self,
+        _: &str,
+    ) -> Result<ou_billing::SubscriptionStatus, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn list_subscription_statuses(
+        &self,
+        _: Option<&str>,
+        _: u32,
+    ) -> Result<ou_billing::SubscriptionStatusPage, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn get_payment_methods(
+        &self,
+        _: &str,
+    ) -> Result<Vec<ou_billing::PaymentMethod>, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn has_payment_methods(&self, _: &str) -> Result<bool, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn set_default_payment_method(&self, _: &str, _: &str) -> Result<(), BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn make_payment_method_default(&self, _: &str, _: &str) -> Result<(), BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn sync_subscription_payment_methods_with_customer_default(
+        &self,
+        _: &str,
+    ) -> Result<Vec<String>, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn delete_payment_method(&self, _: &str, _: &str) -> Result<(), BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn get_setup_intent_secret(&self, _: &str) -> Result<String, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn get_invoices(&self, _: &str) -> Result<Vec<ou_billing::Invoice>, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn get_invoice(&self, _: &str, _: &str) -> Result<ou_billing::Invoice, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn void_invoice(&self, _: &str) -> Result<(), BillingError> {
+        Err(BillingError::NotEnabled)
     }
 }
 
