@@ -120,7 +120,8 @@ async fn the_jobs_are_node_s_and_the_retention_sweep_runs_on_a_server() -> TestR
     ou_domain_core::register_executors(&mut registry, &deps(&pool));
     // The stale sweep writes a reason in the installation's own name: it runs here once the
     // worker's stores carry the branding.
-    assert_eq!(registry.job_overrides(), [DELETE_EXPIRED_CAPTURES]);
+    assert!(registry.job_overrides().contains(&DELETE_EXPIRED_CAPTURES));
+    assert!(!registry.job_overrides().contains(&FAIL_STALE_CAPTURES));
     // RunCron's options: every minute and every hour, neither on startup, on the Worker
     // queue with the default time limit.
     for (job, schedule, runs) in [

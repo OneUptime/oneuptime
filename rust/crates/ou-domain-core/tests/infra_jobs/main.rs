@@ -3,5 +3,6 @@
 //! registry resolves for the job's catalog entry, against a database copied from Node's
 //! baseline; what it writes is what Node's job writes, as Node's tests pin it.
 
+mod connection_tests;
 mod packet_capture;
 mod support;
