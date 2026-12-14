@@ -2799,22 +2799,26 @@ async fn an_acme_challenge_is_answered_as_plain_text_to_anybody() -> TestResult 
         token: "challenge-token".to_string(),
         challenge: "challenge-token.key-authorization".to_string(),
     });
+    let reply = fx
+        .get("/api/acme-challenge/.well-known/challenge-token")
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(reply.bytes, b"challenge-token.key-authorization".to_vec());
+    assert_eq!(
+        reply.header("content-type"),
+        Some("text/plain; charset=utf-8")
+    );
+    // The token is looked up as it is sent, spaces and all, as Node's is.
     for path in [
-        "/api/acme-challenge/.well-known/challenge-token",
+        "/api/acme-challenge/.well-known/other-token",
         "/api/acme-challenge/.well-known/%20challenge-token%20",
     ] {
-        let reply = fx.get(path).send().await?;
-        reply.assert_ok();
-        assert_eq!(reply.bytes, b"challenge-token.key-authorization".to_vec());
-        assert_eq!(
-            reply.header("content-type"),
-            Some("text/plain; charset=utf-8")
-        );
+        fx.get(path)
+            .send()
+            .await?
+            .assert_error(StatusCode::NOT_FOUND, "Challenge not found");
     }
-    fx.get("/api/acme-challenge/.well-known/other-token")
-        .send()
-        .await?
-        .assert_error(StatusCode::NOT_FOUND, "Challenge not found");
     for path in [
         "/.well-known/acme-challenge/challenge-token",
         "/acme-challenge/.well-known/challenge-token",

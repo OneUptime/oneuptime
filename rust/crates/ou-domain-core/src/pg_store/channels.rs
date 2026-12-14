@@ -339,13 +339,15 @@ const fn testable(kind: &str) -> Option<(&'static str, &'static str)> {
 }
 
 impl PgCoreStore {
-    /// A value Node keeps encrypted at rest, read with this store's secret;
-    /// empty when there is none to read it with.
+    /// A value Node keeps encrypted at rest, read with this store's secret,
+    /// or with the previous one while it is rotated (Node's
+    /// `Encryption.decrypt`); empty when there is none to read it with.
     fn decrypted(&self, ciphertext: &str) -> String {
         let Some(secret) = self.encryption_secret.as_deref() else {
             return String::new();
         };
-        ou_crypto::decrypt(ciphertext, secret).unwrap_or_else(|_| {
+        let previous = self.previous_encryption_secret.as_deref();
+        ou_crypto::decrypt_with_rotation(ciphertext, secret, previous).unwrap_or_else(|_| {
             tracing::warn!("ou-domain-core could not decrypt a value Node encrypted at rest.");
             String::new()
         })

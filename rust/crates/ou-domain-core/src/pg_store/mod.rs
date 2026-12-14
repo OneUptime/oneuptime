@@ -69,6 +69,10 @@ pub struct PgCoreStore {
     /// The secret Node encrypts some columns at rest with (a webhook's
     /// address, say): none, and those read as empty.
     encryption_secret: Option<Arc<str>>,
+    /// The secret those columns were encrypted with before
+    /// `ENCRYPTION_SECRET` was rotated (`ENCRYPTION_SECRET_PREVIOUS`), read
+    /// too while the rotation is under way.
+    previous_encryption_secret: Option<Arc<str>>,
     /// The GitHub connections started on this server and not yet finished,
     /// by the hash of their state (Node keeps them in its cache).
     github_connect_states: Arc<Mutex<HashMap<String, GitHubConnectStateRecord>>>,
@@ -89,6 +93,7 @@ impl PgCoreStore {
             audit: None,
             audited: Arc::new(AtomicU64::new(0)),
             encryption_secret: None,
+            previous_encryption_secret: None,
             github_connect_states: Arc::default(),
         }
     }
@@ -98,6 +103,17 @@ impl PgCoreStore {
     #[must_use]
     pub fn with_encryption_secret(mut self, secret: &str) -> Self {
         self.encryption_secret = Some(Arc::from(secret));
+        self
+    }
+
+    /// This store, reading as well what was encrypted at rest with `secret`
+    /// before `ENCRYPTION_SECRET` was rotated (`ENCRYPTION_SECRET_PREVIOUS`),
+    /// as Node's `Encryption.decrypt` reads it while a rotation is under
+    /// way: a value either secret wrote is read with the one that wrote it.
+    /// None, an empty secret or the current one itself reads as before.
+    #[must_use]
+    pub fn with_previous_encryption_secret(mut self, secret: Option<&str>) -> Self {
+        self.previous_encryption_secret = secret.filter(|s| !s.is_empty()).map(Arc::from);
         self
     }
 

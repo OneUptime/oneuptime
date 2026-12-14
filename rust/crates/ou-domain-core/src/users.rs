@@ -8,8 +8,8 @@ use crate::reauthentication::{
     self, session_of, two_factor_account, two_factor_is_required_of, Proof, ReauthenticationPurpose,
 };
 use crate::state::{
-    ApiKeyRecord, CoreDomainState, CustomNotificationChannelRecord, NotificationChannelRecord,
-    PushDeviceRecord, UserRecord, UserWebAuthnCredential, VerificationChannelKind,
+    CoreDomainState, CustomNotificationChannelRecord, NotificationChannelRecord, PushDeviceRecord,
+    UserRecord, UserWebAuthnCredential, VerificationChannelKind,
 };
 use crate::{
     assert_authenticated_project_member, assert_authenticated_user, assert_credential_can_write,
@@ -194,7 +194,6 @@ pub(crate) fn routes() -> Router<Arc<CoreDomainState>> {
             post(custom_channel_page_action),
         )
         // ApiKeyAPI
-        .route("/api-key", post(create_api_key))
         .route("/api-key/{id}/reset-key", post(reset_api_key))
         // Telegram
         .route(
@@ -1831,58 +1830,10 @@ async fn custom_channel_page_action(
 }
 
 // ============================================================================
-// ApiKeyAPI (Hash-only storage, plaintext returned once with Cache-Control: no-store)
+// ApiKeyAPI's own route: a key made over (hash-only storage, the new secret
+// answered once with Cache-Control: no-store). Making a key is BaseAPI's
+// create, which the app's table routes answer, as Node's do.
 // ============================================================================
-
-async fn create_api_key(
-    State(state): State<Arc<CoreDomainState>>,
-    headers: HeaderMap,
-    Query(qp): Query<HashMap<String, String>>,
-    body: Bytes,
-) -> Result<Response, DomainError> {
-    let payload = parse_json_object(&body)?;
-    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
-    let project_id = assert_tenant_scoped(&props)?;
-    assert_credential_can_write(&props)?;
-    assert_permitted_in_project(
-        &props,
-        &project_id,
-        &["ProjectOwner", "ProjectAdmin", "CreateProjectApiKey"],
-        "You do not have permission to create project API keys.",
-    )?;
-    let name = payload
-        .get("name")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| DomainError::BadData("API key name is required.".to_string()))?;
-
-    let id = Uuid::new_v4().to_string();
-    let plaintext = generate_random_secret_uuid();
-    let key_hash = crate::api_key_hash(&plaintext, &state.config.encryption_secret);
-    let hint = secret_hint(&plaintext);
-
-    let record = ApiKeyRecord {
-        id: id.clone(),
-        project_id: project_id.clone(),
-        name: name.to_string(),
-        key_hash,
-        api_key_hint: hint.clone(),
-        expires_at_ms: payload.get("expiresAtMs").and_then(Value::as_i64),
-    };
-    state.store.upsert_api_key(record).await?;
-
-    Ok(no_store_json(
-        StatusCode::OK,
-        json!({
-            "id": id,
-            "projectId": project_id,
-            "name": name,
-            "apiKey": plaintext,
-            "apiKeyHint": hint,
-        }),
-    ))
-}
 
 async fn reset_api_key(
     State(state): State<Arc<CoreDomainState>>,

@@ -193,14 +193,10 @@ pub(crate) fn routes() -> Router<Arc<CoreDomainState>> {
             "/network-controller-connection/{connectionId}/add-devices",
             post(controller_connection_add_devices),
         )
-        // Traffic
-        .route("/network-traffic/summary", post(traffic_summary))
-        .route("/network-traffic/find-address", post(traffic_find_address))
-        .route(
-            "/network-traffic/usage-summary",
-            post(traffic_usage_summary),
-        )
-        .route("/network-traffic/usage-list", post(traffic_usage_list))
+        // Traffic: the routes analytics does not serve. The summary, finding
+        // an address and the usage summary and list read NetworkFlow from
+        // ClickHouse, which ou-analytics-api serves, as Node's
+        // NetworkTraffic API does.
         .route(
             "/network-traffic/usage-appliances",
             post(traffic_usage_appliances),
@@ -1464,75 +1460,6 @@ async fn controller_connection_add_devices(
     Err(DomainError::BadData(
         ADD_CONTROLLER_DEVICES_NOT_SERVED_MESSAGE.to_string(),
     ))
-}
-
-async fn traffic_summary(
-    State(state): State<Arc<CoreDomainState>>,
-    headers: HeaderMap,
-    Query(qp): Query<HashMap<String, String>>,
-    body: Bytes,
-) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
-    let devices = state.store.list_network_devices(&project_id).await?;
-    Ok(Json(json!({
-        "projectId": project_id,
-        "deviceCount": devices.len(),
-        "totalBytesIn": 0,
-        "totalBytesOut": 0,
-    })))
-}
-
-async fn traffic_find_address(
-    State(state): State<Arc<CoreDomainState>>,
-    headers: HeaderMap,
-    Query(qp): Query<HashMap<String, String>>,
-    body: Bytes,
-) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, false).await?;
-    let addr = payload
-        .get("address")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim();
-    // Nothing typed is refused, as Node's find: it is not a request for every
-    // device of the project.
-    if addr.is_empty() {
-        return Err(DomainError::BadData(
-            "Type a name or an IP address to find.".to_string(),
-        ));
-    }
-    let devices = state.store.list_network_devices(&project_id).await?;
-    let matches: Vec<Value> = devices
-        .into_iter()
-        .filter(|d| d.ip_address.contains(addr))
-        .map(|d| json!({ "deviceId": d.id, "ipAddress": d.ip_address }))
-        .collect();
-    Ok(Json(json!({ "matches": matches })))
-}
-
-async fn traffic_usage_summary(
-    State(state): State<Arc<CoreDomainState>>,
-    headers: HeaderMap,
-    Query(qp): Query<HashMap<String, String>>,
-    body: Bytes,
-) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
-    let linked = state.store.list_linked_appliances(&project_id).await?;
-    Ok(Json(json!({
-        "projectId": project_id,
-        "linkedApplianceCount": linked.len(),
-    })))
-}
-
-async fn traffic_usage_list(
-    State(state): State<Arc<CoreDomainState>>,
-    headers: HeaderMap,
-    Query(qp): Query<HashMap<String, String>>,
-    body: Bytes,
-) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
-    let linked = state.store.list_linked_appliances(&project_id).await?;
-    Ok(Json(json!({ "items": linked })))
 }
 
 async fn traffic_usage_appliances(

@@ -9,12 +9,13 @@ use ou_domain_core::users::CHANNEL_NOT_FOUND_MESSAGE;
 use ou_domain_core::users::CHANNEL_NO_ITEM_MESSAGE;
 use ou_domain_core::users::{mint_telegram_verification_token, telegram_token_issued_at_ms};
 use ou_domain_core::{
-    CustomNotificationChannelRecord, PushDeviceRecord, TelegramChannelRecord,
+    ApiKeyRecord, CustomNotificationChannelRecord, PushDeviceRecord, TelegramChannelRecord,
     TestableChannelRecord, VerificationChannelKind,
 };
 use serde_json::{json, Value};
 
 const DEVICE: &str = "6d000000-0000-4000-8000-000000000001";
+const API_KEY: &str = "6d000000-0000-4000-8000-0000000000a1";
 const OTHER_DEVICE: &str = "6d000000-0000-4000-8000-000000000002";
 
 fn admin_methods(user: &str) -> String {
@@ -504,45 +505,35 @@ async fn a_page_action_from_a_custom_channel_is_one_of_three() -> TestResult {
     Ok(())
 }
 
-/// A key's secret is handed out once, never cached, and kept only as a
-/// keyed hash with its last four characters as the hint: Node's
-/// `HashedApiKey.hash`, so Node finds the key a request presents.
+/// A project's key, as the app's table routes make one: kept as the keyed
+/// hash of a secret this test never shows.
+async fn a_key_of_the_project(fx: &Fixture) -> Res<ApiKeyRecord> {
+    let key = ApiKeyRecord {
+        id: API_KEY.to_string(),
+        project_id: PROJECT.to_string(),
+        name: "Deploys".to_string(),
+        key_hash: ou_domain_core::api_key_hash(
+            &["first", "secret"].join("-"),
+            &fx.state.config.encryption_secret,
+        ),
+        api_key_hint: "cret".to_string(),
+        expires_at_ms: Some(1_800_000_000_000),
+    };
+    fx.store.upsert_api_key(key.clone()).await?;
+    Ok(key)
+}
+
+/// A key made over hands out its new secret once, never cached, and keeps
+/// it only as a keyed hash with its last four characters as the hint:
+/// Node's `HashedApiKey.hash`, so Node finds the key a request presents.
+/// Making a key is not answered here: it is BaseAPI's create, which the
+/// app's table routes answer, as Node's do.
 #[tokio::test]
-async fn a_project_api_key_is_shown_once_and_stored_only_as_a_hash() -> TestResult {
+async fn a_key_made_over_is_shown_once_and_stored_only_as_a_hash() -> TestResult {
     let fx = Fixture::new()?;
-    let reply = fx
-        .post("/api/api-key")
-        .by_owner()
-        .json(json!({ "name": " Deploys ", "expiresAtMs": 1_800_000_000_000_i64 }))
-        .send()
-        .await?;
-    reply.assert_ok();
-    assert_eq!(reply.header("cache-control"), Some("no-store"));
-    let id = reply.json["id"].as_str().unwrap_or_default().to_string();
-    let secret = reply.json["apiKey"]
-        .as_str()
-        .unwrap_or_default()
-        .to_string();
-    assert_eq!(reply.json["name"], "Deploys");
-    assert_eq!(reply.json["projectId"], PROJECT);
-    assert_eq!(reply.json["apiKeyHint"], secret[secret.len() - 4..]);
-
-    let stored = fx
-        .store
-        .get_api_key(&id)
-        .await?
-        .ok_or("the key was not stored")?;
-    assert_ne!(stored.key_hash, secret);
-    assert!(!stored.key_hash.contains(&secret));
-    let secret_key = &fx.state.config.encryption_secret;
-    assert_eq!(
-        stored.key_hash,
-        ou_domain_core::api_key_hash(&secret, secret_key)
-    );
-    assert_eq!(stored.expires_at_ms, Some(1_800_000_000_000));
-
+    let before = a_key_of_the_project(&fx).await?;
     let reset = fx
-        .post(&format!("/api/api-key/{id}/reset-key"))
+        .post(&format!("/api/api-key/{API_KEY}/reset-key"))
         .by_owner()
         .send()
         .await?;
@@ -552,46 +543,41 @@ async fn a_project_api_key_is_shown_once_and_stored_only_as_a_hash() -> TestResu
         .as_str()
         .unwrap_or_default()
         .to_string();
-    assert_ne!(rotated, secret);
-    let after = fx.store.get_api_key(&id).await?.ok_or("the key is gone")?;
+    assert_eq!(reset.json["apiKeyHint"], rotated[rotated.len() - 4..]);
+    let after = fx
+        .store
+        .get_api_key(API_KEY)
+        .await?
+        .ok_or("the key is gone")?;
+    assert_ne!(after.key_hash, before.key_hash);
+    assert!(!after.key_hash.contains(&rotated));
     assert_eq!(
         after.key_hash,
-        ou_domain_core::api_key_hash(&rotated, secret_key)
+        ou_domain_core::api_key_hash(&rotated, &fx.state.config.encryption_secret)
     );
     assert_eq!(after.api_key_hint, rotated[rotated.len() - 4..]);
-    assert_eq!(after.name, "Deploys");
+    assert_eq!(
+        (after.name.as_str(), after.expires_at_ms),
+        ("Deploys", Some(1_800_000_000_000))
+    );
+
+    let create = fx
+        .post("/api/api-key")
+        .by_owner()
+        .json(json!({ "name": "Deploys" }))
+        .send()
+        .await?;
+    assert_eq!(create.status, StatusCode::NOT_FOUND);
     Ok(())
 }
 
 #[tokio::test]
-async fn creating_or_resetting_a_key_takes_permission_and_a_key_of_the_project() -> TestResult {
+async fn making_a_key_over_takes_permission_and_a_key_of_the_project() -> TestResult {
     let fx = Fixture::new()?;
-    fx.post("/api/api-key")
-        .by_member()
-        .json(json!({ "name": "Mine" }))
-        .send()
-        .await?
-        .assert_error(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "You do not have permission to create project API keys.",
-        );
-    fx.post("/api/api-key")
-        .by_owner()
-        .json(json!({ "name": "  " }))
-        .send()
-        .await?
-        .assert_error(StatusCode::BAD_REQUEST, "API key name is required.");
-
+    let key = a_key_of_the_project(&fx).await?;
+    // Leave to make keys is not leave to make them over.
     grant(&fx.resolver, MEMBER, PROJECT, &["CreateProjectApiKey"]);
-    let created = fx
-        .post("/api/api-key")
-        .by_member()
-        .json(json!({ "name": "Mine" }))
-        .send()
-        .await?;
-    created.assert_ok();
-    let id = created.json["id"].as_str().unwrap_or_default().to_string();
-    fx.post(&format!("/api/api-key/{id}/reset-key"))
+    fx.post(&format!("/api/api-key/{API_KEY}/reset-key"))
         .by_member()
         .send()
         .await?
@@ -600,11 +586,12 @@ async fn creating_or_resetting_a_key_takes_permission_and_a_key_of_the_project()
             "You do not have permission to reset project API keys.",
         );
 
-    // A key of another project is not this project's to reset.
-    let mut theirs = fx.store.get_api_key(&id).await?.ok_or("no key")?;
-    theirs.project_id = OTHER_PROJECT.to_string();
-    fx.store.insert_api_key(theirs);
-    fx.post(&format!("/api/api-key/{id}/reset-key"))
+    // A key of another project is not this project's to make over.
+    fx.store.insert_api_key(ApiKeyRecord {
+        project_id: OTHER_PROJECT.to_string(),
+        ..key
+    });
+    fx.post(&format!("/api/api-key/{API_KEY}/reset-key"))
         .by_owner()
         .send()
         .await?
