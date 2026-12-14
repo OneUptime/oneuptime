@@ -1,6 +1,22 @@
 //! Static zero-monomorphization schema descriptors generated from all OneUptime
 //! Postgres (`DatabaseModels`) and ClickHouse (`AnalyticsModels`) definitions.
 
+pub mod document;
+pub mod validate;
+
+pub use document::{
+    OrderedJsonObject, SchemaIrChColumn, SchemaIrChModel, SchemaIrColumnAccessControl,
+    SchemaIrColumnBillingAccessControl, SchemaIrDocument, SchemaIrError, SchemaIrPgColumn,
+    SchemaIrPgIndex, SchemaIrPgModel, SchemaIrPgRelation, SchemaIrTableAccessControl,
+    SchemaIrTableBillingAccessControl, SchemaIrUniqueByEntry, SchemaIrWorkflowFlags, UnpackSummary,
+    UnpackedSchemaManifest, CANONICAL_SCHEMA_VERSION, DEFAULT_SCHEMA_IR_REL_PATH,
+    DEFAULT_UNPACKED_SCHEMA_IR_REL_DIR,
+};
+pub use validate::{
+    validate_compiled_schema, validate_document, validate_document_or_err, SchemaValidationIssue,
+    SchemaValidationReport,
+};
+
 use serde::Serialize;
 
 /// Static metadata descriptor for a PostgreSQL column.
@@ -571,5 +587,329 @@ mod tests {
                 assert_eq!(table.find_column(col.key), Some(col));
             }
         }
+    }
+
+    #[test]
+    fn committed_schema_ir_validates_and_round_trips_through_unpacked_directory(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        validate_compiled_schema().map_err(|issues| format!("compiled issues: {issues:?}"))?;
+
+        let ir_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../schema-ir/schema-ir.json.gz");
+        let doc = SchemaIrDocument::from_path(&ir_path)?;
+        let report = validate_document_or_err(&doc)?;
+        assert_eq!(report.schema_version, CANONICAL_SCHEMA_VERSION);
+        assert_eq!(report.sha256, SCHEMA_IR_SHA256);
+        assert!(report.matches_compiled_schema);
+        assert_eq!(report.postgres_tables, PG_TABLES.len());
+        assert_eq!(report.clickhouse_tables, CH_TABLES.len());
+        assert_eq!(doc.compute_sha256()?, SCHEMA_IR_SHA256);
+
+        // Unpack to editable per-model JSON files and pack back to deterministic gzip.
+        let dir = tempfile::tempdir()?;
+        let unpacked_dir = dir.path().join("unpacked");
+        let summary = doc.unpack_to_directory(&unpacked_dir)?;
+        assert_eq!(summary.postgres_files, doc.postgres_models.len());
+        assert_eq!(summary.clickhouse_files, doc.clickhouse_models.len());
+        assert_eq!(summary.sha256, SCHEMA_IR_SHA256);
+        assert!(unpacked_dir.join("manifest.json").is_file());
+        assert!(unpacked_dir.join("postgres/Incident.json").is_file());
+        assert!(unpacked_dir.join("postgres/ResellerPlan.json").is_file());
+        assert!(unpacked_dir.join("clickhouse/Log.json").is_file());
+
+        // Stale files in postgres/ or clickhouse/ are removed on subsequent unpack.
+        let stale = unpacked_dir.join("postgres/ObsoleteModel.json");
+        std::fs::write(&stale, "{}\n")?;
+        doc.unpack_to_directory(&unpacked_dir)?;
+        assert!(!stale.exists());
+
+        // Pack back and verify byte-for-byte canonical equivalence and exact SHA-256 parity.
+        let repacked = SchemaIrDocument::pack_from_directory(&unpacked_dir)?;
+        assert_eq!(repacked.sha256, doc.sha256);
+        assert_eq!(repacked, doc);
+        validate_document_or_err(&repacked)?;
+
+        // Write both .json.gz and plain .json and reload via from_path.
+        let gz_out = dir.path().join("schema-ir.json.gz");
+        let gz_out2 = dir.path().join("schema-ir-2.json.gz");
+        repacked.write_to_path(&gz_out)?;
+        repacked.write_to_path(&gz_out2)?;
+        assert_eq!(std::fs::read(&gz_out)?, std::fs::read(&gz_out2)?);
+        assert_eq!(SchemaIrDocument::from_path(&gz_out)?, doc);
+
+        let json_out = dir.path().join("schema-ir.json");
+        repacked.write_to_path(&json_out)?;
+        assert_eq!(SchemaIrDocument::from_path(&json_out)?, doc);
+
+        // Packing without manifest.json defaults to CANONICAL_SCHEMA_VERSION.
+        std::fs::remove_file(unpacked_dir.join("manifest.json"))?;
+        let without_manifest = SchemaIrDocument::pack_from_directory(&unpacked_dir)?;
+        assert_eq!(without_manifest.schema_version, CANONICAL_SCHEMA_VERSION);
+        assert_eq!(without_manifest.sha256, SCHEMA_IR_SHA256);
+
+        Ok(())
+    }
+
+    fn minimal_valid_document() -> Result<SchemaIrDocument, Box<dyn std::error::Error>> {
+        let mut doc = SchemaIrDocument {
+            schema_version: CANONICAL_SCHEMA_VERSION,
+            sha256: String::new(),
+            postgres_count: 0,
+            clickhouse_count: 0,
+            clickhouse_exported_count: 0,
+            postgres_models: vec![SchemaIrPgModel {
+                class_name: "Widget".to_string(),
+                source_file: "packages/Common/Models/DatabaseModels/Widget.ts".to_string(),
+                table_name: "Widget".to_string(),
+                singular_name: "Widget".to_string(),
+                plural_name: "Widgets".to_string(),
+                crud_api_path: Some("/widget".to_string()),
+                tenant_column: Some("projectId".to_string()),
+                access_control_column: Some("labels".to_string()),
+                slugify_column: Some("name".to_string()),
+                save_slug_to_column: Some("slug".to_string()),
+                display_name_column: Some("name".to_string()),
+                primary_keys: vec!["_id".to_string()],
+                columns: vec![
+                    SchemaIrPgColumn {
+                        name: "_id".to_string(),
+                        sql_type: "uuid".to_string(),
+                        column_type: Some("Object ID".to_string()),
+                        primary: true,
+                        ..SchemaIrPgColumn::default()
+                    },
+                    SchemaIrPgColumn {
+                        name: "projectId".to_string(),
+                        sql_type: "uuid".to_string(),
+                        column_type: Some("Object ID".to_string()),
+                        ..SchemaIrPgColumn::default()
+                    },
+                    SchemaIrPgColumn {
+                        name: "name".to_string(),
+                        sql_type: "varchar".to_string(),
+                        column_type: Some("Name".to_string()),
+                        ..SchemaIrPgColumn::default()
+                    },
+                    SchemaIrPgColumn {
+                        name: "slug".to_string(),
+                        sql_type: "varchar".to_string(),
+                        column_type: Some("Slug".to_string()),
+                        ..SchemaIrPgColumn::default()
+                    },
+                ],
+                relations: vec![SchemaIrPgRelation {
+                    property_name: "labels".to_string(),
+                    relation_type: "many-to-many".to_string(),
+                    target_table: "Widget".to_string(),
+                    join_table: Some("WidgetLabel".to_string()),
+                    ..SchemaIrPgRelation::default()
+                }],
+                indexes: vec![SchemaIrPgIndex {
+                    name: Some("idx_widget_slug".to_string()),
+                    columns: vec!["slug".to_string()],
+                    unique: true,
+                    where_clause: None,
+                    synchronize: true,
+                }],
+                ..SchemaIrPgModel::default()
+            }],
+            clickhouse_models: vec![SchemaIrChModel {
+                class_name: "WidgetEvent".to_string(),
+                source_file: "packages/Common/Models/AnalyticsModels/WidgetEvent.ts".to_string(),
+                table_name: "WidgetEventV1".to_string(),
+                singular_name: "Widget Event".to_string(),
+                plural_name: "Widget Events".to_string(),
+                table_engine: "MergeTree".to_string(),
+                crud_api_path: Some("/widget-events".to_string()),
+                partition_key: "toYYYYMM(time)".to_string(),
+                primary_keys: vec!["projectId".to_string(), "time".to_string()],
+                sort_keys: vec!["projectId".to_string(), "time".to_string()],
+                default_sort_column: "time".to_string(),
+                is_exported: true,
+                columns: vec![
+                    SchemaIrChColumn {
+                        key: "projectId".to_string(),
+                        column_type: "Object ID".to_string(),
+                        clickhouse_type: "String".to_string(),
+                        required: true,
+                        is_tenant_id: true,
+                        ..SchemaIrChColumn::default()
+                    },
+                    SchemaIrChColumn {
+                        key: "time".to_string(),
+                        column_type: "DateTime64".to_string(),
+                        clickhouse_type: "DateTime64(9)".to_string(),
+                        required: true,
+                        ..SchemaIrChColumn::default()
+                    },
+                ],
+                ..SchemaIrChModel::default()
+            }],
+        };
+        doc.canonicalize()?;
+        Ok(doc)
+    }
+
+    #[test]
+    fn validator_catches_every_structural_and_referential_violation(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let valid = minimal_valid_document()?;
+        let ok = validate_document_or_err(&valid)?;
+        assert_eq!(ok.postgres_tables, 1);
+        assert_eq!(ok.clickhouse_tables, 1);
+        assert!(!ok.matches_compiled_schema);
+
+        // Header / metadata violations.
+        let mut bad_header = valid.clone();
+        bad_header.schema_version = 99;
+        bad_header.postgres_count = 0;
+        bad_header.clickhouse_count = 0;
+        bad_header.clickhouse_exported_count = 99;
+        bad_header.sha256 = "not-a-sha".to_string();
+        let issues = validate_document(&bad_header)
+            .err()
+            .ok_or("expected validation errors")?;
+        assert_eq!(issues.len(), 5);
+        assert!(validate_document_or_err(&bad_header)
+            .err()
+            .is_some_and(|e| e.to_string().contains("schema validation failed")));
+
+        // SHA-256 mismatch with valid hex length.
+        let mut bad_sha = valid.clone();
+        bad_sha.sha256 = "0".repeat(64);
+        let sha_issues = validate_document(&bad_sha)
+            .err()
+            .ok_or("expected sha mismatch")?;
+        assert!(sha_issues
+            .iter()
+            .any(|i| i.message.contains("sha256 mismatch")));
+
+        // Postgres model structural and referential errors.
+        let mut bad_pg = valid.clone();
+        let m = &mut bad_pg.postgres_models[0];
+        m.crud_api_path = Some("missing-slash".to_string());
+        m.tenant_column = Some("missingTenant".to_string());
+        m.slugify_column = Some("missingSlugify".to_string());
+        m.save_slug_to_column = Some("missingSaveSlug".to_string());
+        m.display_name_column = Some("missingDisplay".to_string());
+        m.access_control_column = Some("missingAcl".to_string());
+        m.primary_keys = vec!["missingPk".to_string()];
+        m.columns[0].sql_type = String::new();
+        m.columns[0].relation_readers = Some("invalid-readers".to_string());
+        m.columns[0].server_owned = Some("invalid-owned".to_string());
+        m.columns[0].many_to_one_relation_column = Some("missingFk".to_string());
+        m.relations.push(SchemaIrPgRelation {
+            property_name: "name".to_string(),
+            relation_type: "bogus".to_string(),
+            target_table: "DoesNotExist".to_string(),
+            join_column: Some("missingJoin".to_string()),
+            ..SchemaIrPgRelation::default()
+        });
+        m.indexes.push(SchemaIrPgIndex {
+            name: Some("idx_empty".to_string()),
+            columns: vec![],
+            unique: false,
+            where_clause: None,
+            synchronize: true,
+        });
+        m.indexes.push(SchemaIrPgIndex {
+            name: Some("idx_missing".to_string()),
+            columns: vec!["ghost".to_string()],
+            unique: false,
+            where_clause: None,
+            synchronize: true,
+        });
+        bad_pg.recompute_metadata()?;
+        let pg_issues = validate_document(&bad_pg)
+            .err()
+            .ok_or("expected pg validation issues")?;
+        for expected in [
+            "must start with '/'",
+            "tenantColumn",
+            "slugifyColumn",
+            "saveSlugToColumn",
+            "displayNameColumn",
+            "accessControlColumn",
+            "primaryKey",
+            "empty sqlType",
+            "invalid relationReaders",
+            "invalid serverOwned",
+            "missing manyToOneRelationColumn",
+            "both a column and a relation",
+            "invalid relationType",
+            "unknown targetTable",
+            "missing joinColumn",
+            "declares no columns",
+            "missing column or relation",
+        ] {
+            assert!(
+                pg_issues.iter().any(|i| i.message.contains(expected)),
+                "missing expected pg issue {expected:?} in {pg_issues:?}"
+            );
+        }
+
+        // ClickHouse model structural errors.
+        let mut bad_ch = valid.clone();
+        let ch = &mut bad_ch.clickhouse_models[0];
+        ch.table_engine = "Memory".to_string();
+        ch.crud_api_path = Some("no-slash".to_string());
+        ch.columns[0].required = false;
+        ch.primary_keys.push("missingPk".to_string());
+        ch.sort_keys.push("missingSort".to_string());
+        ch.default_sort_column = "missingDefault".to_string();
+        bad_ch.recompute_metadata()?;
+        let ch_issues = validate_document(&bad_ch)
+            .err()
+            .ok_or("expected ch validation issues")?;
+        for expected in [
+            "invalid ClickHouse tableEngine",
+            "must start with '/'",
+            "must have required=true",
+            "primaryKey \"missingPk\"",
+            "sortKey \"missingSort\"",
+            "defaultSortColumn",
+        ] {
+            assert!(
+                ch_issues.iter().any(|i| i.message.contains(expected)),
+                "missing expected ch issue {expected:?} in {ch_issues:?}"
+            );
+        }
+
+        // Duplicate table / class / CRUD paths across models.
+        let mut dup = valid.clone();
+        let mut pg2 = dup.postgres_models[0].clone();
+        pg2.class_name = "WIDGET".to_string();
+        dup.postgres_models.push(pg2);
+        let mut ch2 = dup.clickhouse_models[0].clone();
+        ch2.class_name = "WIDGETEVENT".to_string();
+        dup.clickhouse_models.push(ch2);
+        dup.recompute_metadata()?;
+        let dup_issues = validate_document(&dup)
+            .err()
+            .ok_or("expected duplicate issues")?;
+        assert!(dup_issues
+            .iter()
+            .any(|i| i.message.contains("duplicate Postgres tableName")));
+        assert!(dup_issues
+            .iter()
+            .any(|i| i.message.contains("collides case-insensitively")));
+        assert!(dup_issues
+            .iter()
+            .any(|i| i.message.contains("duplicate Postgres crudApiPath")));
+        assert!(dup_issues
+            .iter()
+            .any(|i| i.message.contains("duplicate ClickHouse tableName")));
+        assert!(dup_issues
+            .iter()
+            .any(|i| i.message.contains("duplicate ClickHouse crudApiPath")));
+
+        // Invalid layout when packing a directory missing postgres/ and clickhouse/.
+        let empty = tempfile::tempdir()?;
+        assert!(matches!(
+            SchemaIrDocument::pack_from_directory(empty.path()),
+            Err(SchemaIrError::InvalidLayout { .. })
+        ));
+
+        Ok(())
     }
 }

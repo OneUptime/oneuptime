@@ -8,6 +8,16 @@
   },
   "main": "./build/dist/index.js",
   "types": "./build/dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./build/dist/index.d.ts",
+      "default": "./build/dist/index.js"
+    },
+    "./internal": {
+      "types": "./build/dist/internal.d.ts",
+      "default": "./build/dist/internal.js"
+    }
+  },
   "files": [
     "build/dist"
   ],

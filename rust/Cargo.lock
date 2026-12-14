@@ -3182,8 +3182,12 @@ name = "ou-schema-ir"
 version = "18.7.0"
 dependencies = [
  "flate2",
+ "hex",
  "serde",
  "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
 ]
 
 [[package]]

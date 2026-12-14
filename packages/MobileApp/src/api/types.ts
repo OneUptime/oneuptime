@@ -1,62 +1,28 @@
-import type AlertModel from "Common/Models/DatabaseModels/Alert.js";
-import type AlertEpisodeModel from "Common/Models/DatabaseModels/AlertEpisode.js";
-import type AlertFeedModel from "Common/Models/DatabaseModels/AlertFeed.js";
-import type AlertSeverityModel from "Common/Models/DatabaseModels/AlertSeverity.js";
-import type AlertStateModelClass from "Common/Models/DatabaseModels/AlertState.js";
-import type AlertStateTimelineModel from "Common/Models/DatabaseModels/AlertStateTimeline.js";
-import type IncidentModel from "Common/Models/DatabaseModels/Incident.js";
-import type IncidentEpisodeModel from "Common/Models/DatabaseModels/IncidentEpisode.js";
-import type IncidentEpisodeInternalNoteModel from "Common/Models/DatabaseModels/IncidentEpisodeInternalNote.js";
-import type IncidentFeedModel from "Common/Models/DatabaseModels/IncidentFeed.js";
-import type IncidentSeverityModel from "Common/Models/DatabaseModels/IncidentSeverity.js";
-import type IncidentStateModelClass from "Common/Models/DatabaseModels/IncidentState.js";
-import type IncidentStateTimelineModel from "Common/Models/DatabaseModels/IncidentStateTimeline.js";
-import type MonitorModel from "Common/Models/DatabaseModels/Monitor.js";
-import type OnCallDutyPolicyModel from "Common/Models/DatabaseModels/OnCallDutyPolicy.js";
-import type OnCallDutyPolicyEscalationRuleModel from "Common/Models/DatabaseModels/OnCallDutyPolicyEscalationRule.js";
-import type OnCallDutyPolicyScheduleModel from "Common/Models/DatabaseModels/OnCallDutyPolicySchedule.js";
-import type ProjectModel from "Common/Models/DatabaseModels/Project.js";
-import type TeamModel from "Common/Models/DatabaseModels/Team.js";
-import type SecurityCaseModelClass from "Common/Models/DatabaseModels/SecurityCase.js";
-import type SecurityCasePriorityModelClass from "Common/Models/DatabaseModels/SecurityCasePriority.js";
-import type SecurityCaseStatusModelClass from "Common/Models/DatabaseModels/SecurityCaseStatus.js";
-import type SecurityPlaybookRunModelClass from "Common/Models/DatabaseModels/SecurityPlaybookRun.js";
-
-type Alert = InstanceType<typeof AlertModel>;
-type AlertEpisode = InstanceType<typeof AlertEpisodeModel>;
-type AlertFeed = InstanceType<typeof AlertFeedModel>;
-type AlertSeverity = InstanceType<typeof AlertSeverityModel>;
-type AlertStateModel = InstanceType<typeof AlertStateModelClass>;
-type AlertStateTimeline = InstanceType<typeof AlertStateTimelineModel>;
-type Incident = InstanceType<typeof IncidentModel>;
-type IncidentEpisode = InstanceType<typeof IncidentEpisodeModel>;
-type IncidentEpisodeInternalNote = InstanceType<
-  typeof IncidentEpisodeInternalNoteModel
->;
-type IncidentFeed = InstanceType<typeof IncidentFeedModel>;
-type IncidentSeverity = InstanceType<typeof IncidentSeverityModel>;
-type IncidentStateModel = InstanceType<typeof IncidentStateModelClass>;
-type IncidentStateTimeline = InstanceType<typeof IncidentStateTimelineModel>;
-type Monitor = InstanceType<typeof MonitorModel>;
-type OnCallDutyPolicy = InstanceType<typeof OnCallDutyPolicyModel>;
-type OnCallDutyPolicyEscalationRule = InstanceType<
-  typeof OnCallDutyPolicyEscalationRuleModel
->;
-type OnCallDutyPolicySchedule = InstanceType<
-  typeof OnCallDutyPolicyScheduleModel
->;
-type Project = InstanceType<typeof ProjectModel>;
-type Team = InstanceType<typeof TeamModel>;
-type SecurityCaseModel = InstanceType<typeof SecurityCaseModelClass>;
-type SecurityCasePriorityModel = InstanceType<
-  typeof SecurityCasePriorityModelClass
->;
-type SecurityCaseStatusModel = InstanceType<
-  typeof SecurityCaseStatusModelClass
->;
-type SecurityPlaybookRunModel = InstanceType<
-  typeof SecurityPlaybookRunModelClass
->;
+import type {
+  Alert,
+  AlertEpisode,
+  AlertFeed,
+  AlertSeverity,
+  AlertState as AlertStateModel,
+  AlertStateTimeline,
+  Incident,
+  IncidentEpisode,
+  IncidentEpisodeInternalNote,
+  IncidentFeed,
+  IncidentSeverity,
+  IncidentState as IncidentStateModel,
+  IncidentStateTimeline,
+  Monitor,
+  OnCallDutyPolicy,
+  OnCallDutyPolicyEscalationRule,
+  OnCallDutyPolicySchedule,
+  Project,
+  SecurityCase as SecurityCaseModel,
+  SecurityCasePriority as SecurityCasePriorityModel,
+  SecurityCaseStatus as SecurityCaseStatusModel,
+  SecurityPlaybookRun as SecurityPlaybookRunModel,
+  Team,
+} from "@oneuptime/sdk";
 
 type RequiredModelFields<T, K extends keyof T> = {
   [P in K]-?: NonNullable<T[P]>;
