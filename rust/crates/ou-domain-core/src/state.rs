@@ -32,6 +32,11 @@ use std::sync::Arc;
 pub struct CoreDomainConfig {
     /// Encryption secret used to derive keyed HMAC digests (verification codes, API keys, etc.).
     pub encryption_secret: String,
+    /// The secret `ENCRYPTION_SECRET` was before it was rotated, while it is
+    /// (`ENCRYPTION_SECRET_PREVIOUS`, as Node's `PreviousEncryptionSecret`
+    /// reads it): a credential hashed with it before the rotation is checked
+    /// with it too.
+    pub previous_encryption_secret: Option<String>,
     /// The GitHub App's webhook secret (`GITHUB_APP_WEBHOOK_SECRET`).
     pub github_webhook_secret: Option<String>,
     /// Comma-separated IP whitelist from `IP_WHITELIST`.
@@ -68,6 +73,10 @@ impl std::fmt::Debug for CoreDomainConfig {
         f.debug_struct("CoreDomainConfig")
             .field("encryption_secret", &REDACTED)
             .field(
+                "previous_encryption_secret",
+                &self.previous_encryption_secret.as_ref().map(|_| REDACTED),
+            )
+            .field(
                 "github_webhook_secret",
                 &self.github_webhook_secret.as_ref().map(|_| REDACTED),
             )
@@ -100,6 +109,7 @@ impl Default for CoreDomainConfig {
     fn default() -> Self {
         Self {
             encryption_secret: "test-domain-core-encryption-secret-32-bytes".to_string(),
+            previous_encryption_secret: None,
             github_webhook_secret: Some("test-github-webhook-secret".to_string()),
             ip_whitelist_csv: String::new(),
             status_page_cname_record: "statuspage.oneuptime.test".to_string(),

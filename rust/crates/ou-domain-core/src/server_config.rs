@@ -39,6 +39,8 @@ impl CoreDomainConfig {
     /// rest from `env` as Node reads them, with a warning in `warnings` for
     /// each value Node would warn of:
     ///
+    /// - `ENCRYPTION_SECRET_PREVIOUS`, while it is set and is another secret
+    ///   than the server's (Node's `PreviousEncryptionSecret`);
     /// - `HOST` as it is set, and `HTTP_PROTOCOL`, `https` or `http` exactly;
     /// - `STATUS_PAGE_CNAME_RECORD` and `DASHBOARD_CNAME_RECORD`, with
     ///   `HOST`'s name in place of the placeholder the examples ship
@@ -67,8 +69,12 @@ impl CoreDomainConfig {
         let at_least_one = |name: &str, default: u64, warnings: &mut Vec<ConfigWarning>| {
             parse_int_env_var(env, name, default, 1, warnings)
         };
+        let previous_encryption_secret = set(env.get("ENCRYPTION_SECRET_PREVIOUS"))
+            .filter(|previous| *previous != server.encryption_secret)
+            .map(ToString::to_string);
         Self {
             encryption_secret: server.encryption_secret,
+            previous_encryption_secret,
             github_webhook_secret: set(env.get("GITHUB_APP_WEBHOOK_SECRET"))
                 .map(ToString::to_string),
             ip_whitelist_csv: env.get("IP_WHITELIST").unwrap_or_default().to_string(),

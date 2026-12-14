@@ -1687,6 +1687,67 @@ async fn the_master_api_key_is_shown_once_and_the_one_before_stops_working() -> 
     Ok(())
 }
 
+/// The master API key is the server's in each form Node keeps it in: its
+/// hash under the secret now; the key itself, where it is still stored as it
+/// was written (in either case, with spaces around it); and, while
+/// `ENCRYPTION_SECRET` is rotated, its hash under the secret before. Not its
+/// hash under any other secret, nor under the secret before once the
+/// rotation is over; and the key presented in capitals is the key.
+#[tokio::test]
+async fn the_master_api_key_is_read_in_each_form_node_keeps_it_in() -> TestResult {
+    let before = ["the", "secret", "before"].join("-");
+    let rotating = Fixture::build(
+        CoreDomainConfig {
+            previous_encryption_secret: Some(before.clone()),
+            ..CoreDomainConfig::default()
+        },
+        |_| {},
+    )?;
+    let secret = rotating.state.config.encryption_secret.clone();
+    let members = format!("/api/user/{OWNER}/projects");
+    let capitals = MASTER_API_KEY.to_ascii_uppercase();
+    let forms = [
+        (master_api_key_hash(MASTER_API_KEY, &secret), true),
+        (MASTER_API_KEY.to_string(), true),
+        (format!("  {capitals} "), true),
+        (master_api_key_hash(MASTER_API_KEY, &before), true),
+        (master_api_key_hash(MASTER_API_KEY, "another-secret"), false),
+        ("0a000000-0000-4000-8000-0000000000ff".to_string(), false),
+        (" ".to_string(), false),
+    ];
+    for (stored, is_the_key) in forms {
+        let mut cfg = rotating.store.get_global_config().await?;
+        cfg.master_api_key_hash = Some(stored.clone());
+        rotating.store.set_global_config(cfg).await?;
+        let reply = rotating.post(&members).with_master_api_key().send().await?;
+        if is_the_key {
+            reply.assert_ok();
+        } else {
+            reply.assert_error(StatusCode::BAD_REQUEST, "Invalid API Key");
+        }
+    }
+    let mut cfg = rotating.store.get_global_config().await?;
+    cfg.master_api_key_hash = Some(master_api_key_hash(MASTER_API_KEY, &secret));
+    rotating.store.set_global_config(cfg).await?;
+    rotating
+        .post(&members)
+        .header("apikey", &capitals)
+        .send()
+        .await?
+        .assert_ok();
+
+    let over = Fixture::new()?;
+    let mut cfg = over.store.get_global_config().await?;
+    cfg.master_api_key_hash = Some(master_api_key_hash(MASTER_API_KEY, &before));
+    over.store.set_global_config(cfg).await?;
+    over.post(&members)
+        .with_master_api_key()
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, "Invalid API Key");
+    Ok(())
+}
+
 /// The addresses a firewall lets OneUptime's probes and webhooks in from,
 /// for anybody to read, at the root and under `/api` (Node's
 /// `IPWhitelistAPI`): the configured list, without blanks.
