@@ -176,6 +176,15 @@ ou-telemetry = { version = "18.7.0", path = "crates/ou-telemetry" }
 ou-testkit = { version = "18.7.0", path = "crates/ou-testkit" }
 ou-wire = { version = "18.7.0", path = "crates/ou-wire" }
 
+[profile.dev]
+# Keep file and line tables for panics and backtraces without full DWARF
+# variable info on every test binary: across 400+ integration test binaries,
+# full debuginfo pushed target/ past 100 GB and filled CI runners.
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = 0
+
 [profile.release]
 lto = "thin"
 codegen-units = 1
