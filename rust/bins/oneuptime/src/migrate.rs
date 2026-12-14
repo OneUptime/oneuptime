@@ -5,8 +5,10 @@
 //! 1. refuse an upgrade that skips a major version;
 //! 2. the PostgreSQL schema: the Node release's baseline on a new database,
 //!    its settings row written with what `UpdateGlobalConfigFromEnv` writes
-//!    from this server's configuration; then this release's job tables, and
-//!    the schema migrations that ran in the instance's change log;
+//!    from this server's configuration; with the Enterprise Edition's
+//!    backups set up, a backup before this release's own schema migrations
+//!    apply (`ou_setup::pre_upgrade_backup`); then this release's job tables,
+//!    and the schema migrations that ran in the instance's change log;
 //! 3. the ENCRYPTION_SECRET check, which refuses a key that cannot read the
 //!    database;
 //! 4. the ClickHouse tables and views, and the record of the sync;
@@ -18,7 +20,8 @@
 //! The run is written to `MigrationRun` as it goes, for OneUptime Health.
 //! It reads the settings the Node release reads (`DATABASE_*`,
 //! `CLICKHOUSE_*`, `REDIS_*`, `ENCRYPTION_SECRET`, the settings each step
-//! reads, `ONEUPTIME_ALLOW_MAJOR_SKIP`, `APP_VERSION`) and prints what each
+//! reads, `ONEUPTIME_ALLOW_MAJOR_SKIP`, `SKIP_PRE_UPGRADE_BACKUP`,
+//! `DATABASE_MIGRATION_BACKUP_TIMEOUT_MINUTES`, `APP_VERSION`) and prints what each
 //! step did as JSON. `--dry-run` prints what each would do, and changes
 //! nothing. A step that fails stops the run, which exits 1, as the Node
 //! release's does; a startup migration that fails is recorded, and the run
@@ -32,8 +35,8 @@ use ou_db_ch::{
     ClickHouseConfig, ClusterTarget,
 };
 use ou_db_pg::{
-    plan_schema_migrations, run_schema_migrations_with, Baseline, BaselineStep, MigrationOptions,
-    SchemaMigrationReport,
+    plan_schema_migrations, run_schema_migrations_then, Baseline, BaselineStep, MigrationOptions,
+    SchemaMigrationReport, SqlMigration,
 };
 use ou_http_kit::process_extra_certificates_pem;
 use ou_jobs::PgJobQueue;
@@ -46,6 +49,9 @@ use ou_setup::data_migrations::{
 use ou_setup::global_config::{baseline_for, messaging_values, read_capacity_seed, CapacitySeed};
 use ou_setup::key_check::check_at_boot;
 use ou_setup::migrated_version::{parse_version_parts, read_migrated_version};
+use ou_setup::pre_upgrade_backup::{
+    before_applying, BackupOptions, PreUpgradeBackupSettings, SystemEffects,
+};
 use ou_setup::run_record::{RunPhase, RunRecorder};
 use ou_setup::startup::{
     plan_startup_migrations, run_startup_migrations, StartupStep, STARTUP_MIGRATION_LOCK_WAIT,
@@ -82,18 +88,43 @@ struct Run<'a> {
     version: &'a str,
     allow_major_skip: bool,
     recorder: &'a RunRecorder,
+    /// The backup an upgrade takes before this release's own schema
+    /// migrations (#12908).
+    backup: &'a BackupOptions,
+    /// This release's own schema migrations, which apply after the Node
+    /// baseline.
+    schema_migrations: &'a [SqlMigration],
 }
 
 /// Runs `oneuptime migrate` with the settings in `env`; the report, as JSON.
 pub async fn run_migrate(env: &EnvSource, options: MigrateOptions) -> Result<String, String> {
+    // This release has no schema migration of its own yet: the Node
+    // baseline is the schema.
+    run_migrate_with(env, options, &[]).await
+}
+
+/// [`run_migrate`], with `schema_migrations` as this release's own.
+async fn run_migrate_with(
+    env: &EnvSource,
+    options: MigrateOptions,
+    schema_migrations: &[SqlMigration],
+) -> Result<String, String> {
     let config = DatastoreConfig::from_env(env);
     let setup = SetupConfig::from_env(env);
-    for warning in config.warnings.iter().chain(&setup.warnings) {
+    let mut backup_warnings = Vec::new();
+    let backup = PreUpgradeBackupSettings::from_env(env, &mut backup_warnings);
+    for warning in config
+        .warnings
+        .iter()
+        .chain(&setup.warnings)
+        .chain(&backup_warnings)
+    {
         tracing::warn!(key = warning.key.as_str(), "{}", warning.message);
     }
     let version = env
         .get_non_empty("APP_VERSION")
         .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
+    let backup = BackupOptions::new(&backup, &version);
     let allow_major_skip =
         options.allow_major_skip || is_major_skip_allowed(env.get("ONEUPTIME_ALLOW_MAJOR_SKIP"));
 
@@ -117,6 +148,8 @@ pub async fn run_migrate(env: &EnvSource, options: MigrateOptions) -> Result<Str
         version: &version,
         allow_major_skip,
         recorder: &recorder,
+        backup: &backup,
+        schema_migrations,
     };
     let report = if options.dry_run {
         plan(&run).await
@@ -282,13 +315,22 @@ async fn migrate(run: &Run<'_>) -> Result<Value, String> {
     let recorder = run.recorder;
     let pool = run.pool;
 
-    // The PostgreSQL schema.
+    // The PostgreSQL schema. With the Enterprise Edition's backups set up, a
+    // backup is taken first, in the run's turn, as the Node release takes it
+    // (PreUpgradeBackup, #12908).
     recorder.use_pool(pool).await;
     recorder.enter_phase(RunPhase::PostgresSchema).await;
-    let postgres =
-        run_schema_migrations_with(pool, &prepared.baseline, &[], MigrationOptions::default())
-            .await
-            .map_err(say)?;
+    let effects = SystemEffects::default();
+    let take_backup = before_applying(pool, run.backup, &effects, Some(recorder));
+    let postgres = run_schema_migrations_then(
+        pool,
+        &prepared.baseline,
+        run.schema_migrations,
+        MigrationOptions::default(),
+        &take_backup,
+    )
+    .await
+    .map_err(say)?;
     PgJobQueue::new(pool.clone())
         .ensure_schema()
         .await
@@ -376,7 +418,7 @@ async fn plan(run: &Run<'_>) -> Result<Value, String> {
     let prepared = Prepared::read(run)?;
     let pool = run.pool;
     let setup = run.setup;
-    let postgres = plan_schema_migrations(pool, &prepared.baseline, &[])
+    let postgres = plan_schema_migrations(pool, &prepared.baseline, run.schema_migrations)
         .await
         .map_err(say)?;
     // A new database holds nothing the steps after the schema read yet.
@@ -1375,6 +1417,76 @@ mod tests {
                 .await
                 .is_err_and(|e| e.contains("not a OneUptime database")));
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_backup_an_upgrade_takes_first_stops_this_releases_migrations_when_it_fails(
+    ) -> TestResult {
+        ou_testkit::trace_everything();
+        let (pg, ch) = ou_testkit::or_skip!(services(true).await?);
+        let pool = pg.connect().await?;
+        // Backups set up, with a worker whose every backup fails as it is queued.
+        for statement in [
+            r#"INSERT INTO "BackupSetting" (version, "destinationType") VALUES (1, 'local')"#,
+            "CREATE FUNCTION ou_test_fail() RETURNS trigger LANGUAGE plpgsql AS \
+             $$ BEGIN NEW.status := 'failed'; NEW.error := 'Disk full.'; RETURN NEW; END $$",
+            r#"CREATE TRIGGER ou_test_fail BEFORE INSERT ON "BackupRun" FOR EACH ROW EXECUTE FUNCTION ou_test_fail()"#,
+        ] {
+            sqlx::query(statement).execute(&pool).await?;
+        }
+        let own = SqlMigration {
+            timestamp: 1_900_000_000_001,
+            name: "AddOuTestOwn1900000000001".to_string(),
+            sql: "CREATE TABLE public.ou_test_own (id integer)".to_string(),
+            non_transactional: false,
+        };
+        let applied = || {
+            sqlx::query_scalar::<_, String>("SELECT name::text FROM public.ou_schema_migrations")
+                .fetch_all(&pool)
+        };
+        let env = test_env(&pg, &ch, &[("APP_VERSION", "11.2.0")])?;
+
+        let refused = run_migrate_with(&env, WET, std::slice::from_ref(&own)).await;
+
+        let refusal = "No migration ran: the backup an upgrade takes before its migrations did not succeed, as it failed: Disk full. The Admin Dashboard's Settings > Backups shows the run. Fix what stopped it and upgrade again, or set SKIP_PRE_UPGRADE_BACKUP=true for this one upgrade to migrate without that backup.";
+        assert_eq!(refused, Err(refusal.to_string()));
+        assert_eq!(applied().await?, Vec::<String>::new());
+        let backups = rows(&pool, "BackupRun").await?;
+        assert_eq!(
+            backups
+                .iter()
+                .map(|run| run["runnerState"].clone())
+                .collect::<Vec<_>>(),
+            [json!({"beforeUpgrade": {
+                "toVersion": "11.2.0",
+                "pendingMigrationCount": 1,
+                "firstPendingMigration": own.name,
+                "requestedBy": ou_setup::host_name(),
+            }})]
+        );
+        let runs = rows(&pool, "MigrationRun").await?;
+        assert_eq!(
+            runs.last().map(|run| [
+                run["status"].clone(),
+                run["phase"].clone(),
+                run["errorMessage"].clone()
+            ]),
+            Some([json!("Failed"), json!("PreUpgradeBackup"), json!(refusal)])
+        );
+
+        // SKIP_PRE_UPGRADE_BACKUP=true migrates without it.
+        let skipping = test_env(
+            &pg,
+            &ch,
+            &[
+                ("APP_VERSION", "11.2.0"),
+                ("SKIP_PRE_UPGRADE_BACKUP", "true"),
+            ],
+        )?;
+        run_migrate_with(&skipping, WET, std::slice::from_ref(&own)).await?;
+        assert_eq!(applied().await?, std::slice::from_ref(&own.name));
+        assert_eq!(rows(&pool, "BackupRun").await?.len(), 1);
         Ok(())
     }
 
