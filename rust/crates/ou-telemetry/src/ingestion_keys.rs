@@ -836,3 +836,34 @@ impl KeyLookup for PgIngestionKeys {
         PgIngestionKeys::mark_used(self, ingestion_key_id).await;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::SingleFlight;
+    use tokio::sync::Notify;
+
+    /// Two reads of one key that overlap share the first one's read. Whichever
+    /// ends second finds the read already gone and leaves the map as it is, so
+    /// a later read of the key that keeps its own entry is not ended by it.
+    /// Driven on one task, so the overlap does not depend on timing.
+    #[tokio::test]
+    async fn reads_of_one_key_that_overlap_share_one_and_end_it_once() -> Result<(), String> {
+        let flight = SingleFlight::<u32>::new();
+        let release = Notify::new();
+        let (first, second, ()) = tokio::join!(
+            flight.run("key", || async {
+                release.notified().await;
+                1
+            }),
+            flight.run("key", || async { 2 }),
+            async { release.notify_one() },
+        );
+        if (first, second) != (1, 1) {
+            return Err(format!("the reads answered {first} and {second}"));
+        }
+        if !flight.reads.lock().is_empty() {
+            return Err("a finished read is still kept".to_string());
+        }
+        Ok(())
+    }
+}

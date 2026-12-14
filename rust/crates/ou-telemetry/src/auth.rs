@@ -2,6 +2,7 @@
 //! key-policy, origin-allowlist, per-key RPM, queue shedding, ingestion budget
 //! hierarchy, `/otlp/v1/validate`, and `TelemetryIngestionDisabled` gate.
 
+use crate::key_rate_limit::check_key_rate;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, TimeZone, Utc};
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
@@ -372,25 +373,31 @@ pub struct TelemetryIngestionKeyPolicy {
     pub requests_per_minute_limit: Option<u64>,
 }
 
+/// The ceiling a key of `key_type` whose own is `explicit` is held to on
+/// `surface`, `None` for none (`getEffectiveRequestsPerMinuteLimit`): its
+/// own when it has one; a browser or mobile key's default, as such a key is
+/// published; and on an identity registration surface, that surface's.
+pub fn effective_requests_per_minute_limit(
+    explicit: Option<u64>,
+    key_type: TelemetryIngestionKeyType,
+    surface: Option<TelemetryIngestSurface>,
+) -> Option<u64> {
+    if let Some(explicit) = explicit.filter(|limit| *limit > 0) {
+        return Some(explicit);
+    }
+    match key_type {
+        TelemetryIngestionKeyType::Browser => Some(DEFAULT_BROWSER_KEY_RPM),
+        TelemetryIngestionKeyType::Mobile => Some(DEFAULT_MOBILE_KEY_RPM),
+        TelemetryIngestionKeyType::Server => surface
+            .filter(|surface| surface.is_identity_registration())
+            .map(|_| DEFAULT_IDENTITY_REGISTRATION_RPM),
+    }
+}
+
 impl TelemetryIngestionKeyPolicy {
     /// Computes the effective per-minute request ceiling, or `None` for unlimited.
     pub fn effective_rpm_limit(&self, surface: Option<TelemetryIngestSurface>) -> Option<u64> {
-        if let Some(explicit) = self.requests_per_minute_limit {
-            if explicit > 0 {
-                return Some(explicit);
-            }
-        }
-        match self.key_type {
-            TelemetryIngestionKeyType::Browser => Some(DEFAULT_BROWSER_KEY_RPM),
-            TelemetryIngestionKeyType::Mobile => Some(DEFAULT_MOBILE_KEY_RPM),
-            TelemetryIngestionKeyType::Server => {
-                if surface.is_some_and(TelemetryIngestSurface::is_identity_registration) {
-                    Some(DEFAULT_IDENTITY_REGISTRATION_RPM)
-                } else {
-                    None
-                }
-            }
-        }
+        effective_requests_per_minute_limit(self.requests_per_minute_limit, self.key_type, surface)
     }
 
     /// Whether the key is expired at `now`.
@@ -767,6 +774,9 @@ pub enum RpmDecision {
     RateLimited {
         /// Seconds until the current minute window resets.
         retry_after_seconds: u64,
+        /// Whether this request is the one that crossed the ceiling in its
+        /// window (`isFirstRejectionInWindow`): the one the gate says.
+        first_in_window: bool,
     },
     /// Rate-limit backing store is down -> MUST fail open (admit request).
     CounterUnavailable,
@@ -774,7 +784,7 @@ pub enum RpmDecision {
 
 /// Async per-key RPM rate limiter.
 #[async_trait]
-pub trait RpmRateLimiter: Send + Sync {
+pub trait RpmRateLimiter: Send + Sync + std::fmt::Debug {
     /// Attempts to consume 1 request against `limit_per_minute` for `ingestion_key_id`.
     async fn consume(&self, ingestion_key_id: &str, limit_per_minute: u64) -> RpmDecision;
 }
@@ -821,6 +831,7 @@ impl RpmRateLimiter for InMemoryRpmLimiter {
         if entry.1 > limit_per_minute {
             RpmDecision::RateLimited {
                 retry_after_seconds: retry_after,
+                first_in_window: entry.1 == limit_per_minute.saturating_add(1),
             }
         } else {
             RpmDecision::Allowed
@@ -1522,22 +1533,16 @@ pub async fn authorize_before_body(
 
     // Step 9: Per-key RPM limit (fails open if counter unavailable) -> 429 + Retry-After
     if let Some(rpm_limit) = policy.effective_rpm_limit(Some(surface)) {
-        match rpm_limiter
-            .consume(&policy.ingestion_key_id, rpm_limit)
-            .await
+        if let Some(retry_after_seconds) =
+            check_key_rate(rpm_limiter, &policy.ingestion_key_id, rpm_limit).await
         {
-            RpmDecision::Allowed | RpmDecision::CounterUnavailable => {}
-            RpmDecision::RateLimited {
-                retry_after_seconds,
-            } => {
-                return Err(AuthRefusal {
-                    retry_after_seconds: Some(retry_after_seconds),
-                    ..AuthRefusal::simple(
-                        StatusCode::TOO_MANY_REQUESTS,
-                        RATE_LIMITED_INGESTION_KEY_MESSAGE,
-                    )
-                });
-            }
+            return Err(AuthRefusal {
+                retry_after_seconds: Some(retry_after_seconds),
+                ..AuthRefusal::simple(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    RATE_LIMITED_INGESTION_KEY_MESSAGE,
+                )
+            });
         }
     }
 

@@ -23,7 +23,9 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_cache::{CacheBackend, PubSubBackend};
 use ou_security::ClusterKeyAuthorization;
-use ou_telemetry::auth::{TelemetryIngestionKeyPolicy, TelemetryIngestionKeyType};
+use ou_telemetry::auth::{
+    InMemoryRpmLimiter, RpmRateLimiter, TelemetryIngestionKeyPolicy, TelemetryIngestionKeyType,
+};
 use ou_telemetry::cache_generations::CacheGenerations;
 use ou_telemetry::ingestion_keys::{is_uuid, secret_digest, PgIngestionKeys, KEY_GENERATION_TTL};
 use ou_telemetry::ttl_cache::TtlCache;
@@ -221,6 +223,7 @@ pub struct PgTelemetryKeyStore {
     devices: Mutex<TtlCache<Option<IoTDeviceCredential>>>,
     streams: Mutex<TtlCache<Option<StreamConnection>>>,
     cluster_key: Arc<ClusterKeyAuthorization>,
+    rate_limiter: Arc<dyn RpmRateLimiter>,
 }
 
 /// Nothing the store holds is printed.
@@ -256,6 +259,20 @@ impl PgTelemetryKeyStore {
             devices: Mutex::new(TtlCache::new(MAX_CACHED_CREDENTIALS)),
             streams: Mutex::new(TtlCache::new(MAX_CACHED_CONNECTIONS)),
             cluster_key,
+            rate_limiter: Arc::new(InMemoryRpmLimiter::new()),
+        }
+    }
+
+    /// The store, counting its keys' requests against their per-minute
+    /// ceilings with `limiter`: Valkey's ([`ValkeyRpmLimiter`]), where every
+    /// Node and Rust process counts them together. Without one, each
+    /// process counts its own.
+    ///
+    /// [`ValkeyRpmLimiter`]: ou_telemetry::key_rate_limit::ValkeyRpmLimiter
+    pub fn with_rate_limiter(self, limiter: Arc<dyn RpmRateLimiter>) -> Self {
+        Self {
+            rate_limiter: limiter,
+            ..self
         }
     }
 
@@ -374,6 +391,7 @@ fn key_policy(policy: TelemetryIngestionKeyPolicy, secret: String) -> TelemetryK
         pinned_service_name: policy.pinned_service_name,
         allowed_origins: policy.allowed_origins,
         vercel_webhook_secret: None,
+        requests_per_minute_limit: policy.requests_per_minute_limit,
     }
 }
 
@@ -499,5 +517,9 @@ impl TelemetryKeyStore for PgTelemetryKeyStore {
 
     fn verify_cluster_key(&self, presented: &str) -> bool {
         self.cluster_key.is_accepted_key(presented)
+    }
+
+    fn rate_limiter(&self) -> Arc<dyn RpmRateLimiter> {
+        Arc::clone(&self.rate_limiter)
     }
 }
