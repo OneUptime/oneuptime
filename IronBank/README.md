@@ -199,6 +199,7 @@ What differs from a stock install:
 | Valkey | `valkey/valkey:9.1-alpine` | `opensource/valkey-io/valkey:9.1.3`, as user 1001 |
 | kubectl, for the chart's kubectl Jobs: the hook that grows a volume, the cleanup CronJobs (off by default) and others | the Runner image, `oneuptime/runner:<version>` | `opensource/kubernetes/kubectl:v1.36.6` |
 | `helm test` | runs `oneuptime/test` | off: that image is not on Iron Bank |
+| Probe's browser runner (`probes.one.browserRunner`) | runs `oneuptime/browser-runner` sidecar for synthetic browser checks | off: `oneuptime/browser-runner` has no Iron Bank project yet (HTTP, TCP, ping, SSL, SNMP and agentless monitors run on the probe without it) |
 | TLS key exchange the ingress offers (`nginx.sslEcdhCurve`) | post-quantum hybrid ML-KEM groups first, then X25519, P-256, P-384 and P-521 | X25519, P-256, P-384 and P-521: Iron Bank's nginx links an OpenSSL without ML-KEM |
 
 - **For new installs.** An existing install's data cannot move onto these

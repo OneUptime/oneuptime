@@ -283,6 +283,22 @@ fn escape_sitemap_text(text: &str) -> String {
     escaped
 }
 
+/// Text as a double-quoted HTML attribute value holds it: `&`, `<`, `>`, `"` and `'` escaped.
+fn escape_html_attribute(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            '\'' => escaped.push_str("&#39;"),
+            _ => escaped.push(ch),
+        }
+    }
+    escaped
+}
+
 /// A table's name as its page's path, as `Text.pascalCaseToDashes` gives it: a dash before
 /// every capital (A to Z) and a dash for every space, then the first dash at either end turned
 /// into a space, lower case, and JavaScript's trim ("StatusPageDomain" is
@@ -1131,6 +1147,7 @@ const REFERENCE_PAGE_TEMPLATE: &str = r#"<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <title>{{ title }} | OneUptime API Reference</title>
+<meta name="description" content="{{ meta_description }}">
 <link rel="canonical" href="{{ canonical_url }}">
 {% for alt in hreflang_alternates %}<link rel="alternate" hreflang="{{ alt.code }}" href="{{ alt.href }}">
 {% endfor %}{% if hreflang_alternates %}<link rel="alternate" hreflang="x-default" href="{{ x_default_url }}">
@@ -1350,12 +1367,14 @@ impl ApiReferenceEngine {
             .map(|r| serde_json::json!({ "name": r.name, "path": r.path }))
             .collect();
 
+        let meta_description = escape_html_attribute(&description);
         let page_context = context! {
             lang => lang,
             dir => dir,
             page => page,
             title => title,
             description => description,
+            meta_description => meta_description,
             canonical_url => canonical_url,
             x_default_url => x_default_url,
             hreflang_alternates => hreflang_alternates,
@@ -1613,4 +1632,21 @@ async fn reference_lang_page(
 
 async fn reference_fallback_not_found() -> Response {
     reference_not_found_html(DEFAULT_DOCS_LANGUAGE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::escape_html_attribute;
+
+    #[test]
+    fn escape_html_attribute_escapes_all_attribute_special_chars() {
+        assert_eq!(
+            escape_html_attribute(r#"A & B <tag> "quoted" 'single'"#),
+            "A &amp; B &lt;tag&gt; &quot;quoted&quot; &#39;single&#39;"
+        );
+        assert_eq!(
+            escape_html_attribute("Database resource `Monitor` served at `/api/monitor`."),
+            "Database resource `Monitor` served at `/api/monitor`."
+        );
+    }
 }

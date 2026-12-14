@@ -55,6 +55,8 @@ else
     fail "a stock install already pulls every image from ${REGISTRY} -- the image check below proves nothing"
 fi
 assert_present "a stock install renders the helm test pod" "$(ls "${WORK_DIR}/stock.d")" "$TEST_HOOK"
+assert_present "a stock install runs the browser-runner sidecar on probe-one" \
+    "$(images_of "${WORK_DIR}/stock.d/Deployment@oneuptime-probe-one")" "browser-runner"
 assert_eq "a stock install runs PostgreSQL as its image's default user" "" \
     "$(field_of "${WORK_DIR}/stock.d/StatefulSet@oneuptime-postgresql" runAsUser)"
 assert_eq "a stock install says the App is the Community Edition" "false" \
@@ -87,6 +89,8 @@ for file in "${WORK_DIR}"/stock.d/*; do
 done
 assert_eq "the values run every workload a stock install runs, but the helm test pod" "" "$missing_workloads"
 assert_absent "the values leave out the helm test pod" "$(ls "${WORK_DIR}/iron-bank.d")" "$TEST_HOOK"
+assert_absent "the values leave out the browser-runner sidecar on probe-one" \
+    "$(images_of "${WORK_DIR}/iron-bank.d/Deployment@oneuptime-probe-one")" "browser-runner"
 
 outside=""
 no_image=""
