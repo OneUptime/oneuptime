@@ -2083,6 +2083,35 @@ fn eval_scope_pred(state: &InMemoryState, row: &PgRow, pred: &ScopePredicate) ->
                         || owned_in(&kind.team_table, &kind.fk_column, "teamId", grant_team_ids)
                 })
         }
+        ScopePredicate::ParentListReadable {
+            join_table,
+            parent_table,
+            parent_predicates,
+            on_one,
+            ..
+        } => {
+            let parent_ids: Vec<Uuid> = state
+                .m2m
+                .get(join_table)
+                .into_iter()
+                .flatten()
+                .filter(|(child, _)| Some(*child) == row_id)
+                .map(|(_, parent)| *parent)
+                .collect();
+            let meets = state.tables.get(parent_table).is_some_and(|rows| {
+                rows.iter().any(|pr| {
+                    pr.get("deletedAt").is_none_or(Value::is_null)
+                        && pr
+                            .get("_id")
+                            .and_then(|v| extract_uuid(v).ok())
+                            .is_some_and(|id| parent_ids.contains(&id))
+                        && parent_predicates
+                            .iter()
+                            .all(|pp| eval_scope_pred(state, pr, pp))
+                })
+            });
+            meets == *on_one
+        }
         ScopePredicate::ParentReadable {
             child_fk_column,
             parent_table,
@@ -8806,5 +8835,75 @@ mod tests {
         told.emit_realtime_delete(event.clone(), decision).await;
         assert_eq!(*told.0.lock(), vec![event]);
         Ok(())
+    }
+
+    /// A row read through a list of parents, in memory as in SQL: on one live parent the join
+    /// table lists that meets the condition - or on none that does.
+    #[test]
+    fn rows_on_a_list_of_parents_are_kept_in_memory_as_in_sql() {
+        let (announcement, alone) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let (page, deleted_page) = (Uuid::from_u128(3), Uuid::from_u128(4));
+        let (label, deleted_label) = (Uuid::from_u128(5), Uuid::from_u128(6));
+        let mut state = InMemoryState::default();
+        state.m2m.insert(
+            "AnnouncementStatusPage".into(),
+            vec![(announcement, page), (announcement, deleted_page)],
+        );
+        state.m2m.insert(
+            "StatusPageLabel".into(),
+            vec![(page, label), (deleted_page, deleted_label)],
+        );
+        let page_row = |id: Uuid, deleted_at: Value| {
+            let mut row = Map::new();
+            row.insert("_id".into(), json!(id.to_string()));
+            row.insert("deletedAt".into(), deleted_at);
+            row
+        };
+        state.tables.insert(
+            "StatusPage".into(),
+            vec![
+                page_row(page, Value::Null),
+                page_row(deleted_page, json!("2026-01-01T00:00:00Z")),
+            ],
+        );
+        let carrying = |label_id: Uuid, on_one: bool| ScopePredicate::ParentListReadable {
+            join_table: "AnnouncementStatusPage".into(),
+            child_fk: "announcementId".into(),
+            parent_fk: "statusPageId".into(),
+            parent_table: "StatusPage".into(),
+            parent_predicates: vec![ScopePredicate::HasAnyLabel {
+                join_table: "StatusPageLabel".into(),
+                source_fk: "statusPageId".into(),
+                target_fk: "labelId".into(),
+                label_ids: vec![label_id],
+            }],
+            on_one,
+        };
+        let row_of = |id: Uuid| {
+            let mut row = Map::new();
+            row.insert("_id".into(), json!(id.to_string()));
+            row
+        };
+        let on = row_of(announcement);
+        assert!(eval_scope_pred(&state, &on, &carrying(label, true)));
+        assert!(!eval_scope_pred(&state, &on, &carrying(label, false)));
+        // A deleted parent carries nothing.
+        assert!(!eval_scope_pred(
+            &state,
+            &on,
+            &carrying(deleted_label, true)
+        ));
+        assert!(eval_scope_pred(
+            &state,
+            &on,
+            &carrying(deleted_label, false)
+        ));
+        // On no parent, or none known.
+        for row in [row_of(alone), Map::new()] {
+            assert!(!eval_scope_pred(&state, &row, &carrying(label, true)));
+            assert!(eval_scope_pred(&state, &row, &carrying(label, false)));
+        }
+        let no_pages = InMemoryState::default();
+        assert!(!eval_scope_pred(&no_pages, &on, &carrying(label, true)));
     }
 }

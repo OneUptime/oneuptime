@@ -1092,9 +1092,8 @@ const CAN_ACCESS_IF_CAN_READ_ON: &[(&str, &str)] = &[
     ("StatusPageSubscriber", "statusPage"),
     ("StatusPageHeaderLink", "statusPage"),
     ("StatusPageFooterLink", "statusPage"),
-    // A many-to-many parent: `parent_access_rule` follows only many-to-one
-    // relations, so this gives no rule yet (Node reads the announcement's
-    // status pages).
+    // A list of parents: `parent_list_rule` follows it (`parent_access_rule` follows a single
+    // parent).
     ("StatusPageAnnouncement", "statusPages"),
     ("ScheduledMaintenanceFeed", "scheduledMaintenance"),
     ("ScheduledMaintenanceStateTimeline", "scheduledMaintenance"),
@@ -1193,7 +1192,7 @@ const CAN_ACCESS_IF_CAN_READ_ON: &[(&str, &str)] = &[
         "serviceLevelObjective",
     ),
     ("ServiceLevelObjectiveMonitorRule", "serviceLevelObjective"),
-    // A list of parents as well, as the announcement's: no rule yet.
+    // A list of parents as well, as the announcement's.
     ("StatusPageAnnouncementTemplate", "statusPages"),
     ("StatusPageHistoryChartBarColorRule", "statusPage"),
     ("StatusPageMonitorGroupRule", "statusPage"),
@@ -1274,6 +1273,41 @@ pub fn parent_access_rule(table: &PgTableDescriptor) -> Option<ParentAccessRule>
     }
 
     None
+}
+
+/// A model read through a list of parents (`@CanAccessIfCanReadOn` naming a many-to-many
+/// relation: an announcement's status pages): the relation, its join table and that table's
+/// columns naming the row and the parent, and the parents' table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParentListRule {
+    /// The relation naming the parents (`"statusPages"`).
+    pub parent_relation: String,
+    /// The join table listing each row's parents (`"AnnouncementStatusPage"`).
+    pub join_table: String,
+    /// Its column naming the row (`"announcementId"`).
+    pub child_fk: String,
+    /// Its column naming the parent (`"statusPageId"`).
+    pub parent_fk: String,
+    /// The parents' table (`"StatusPage"`).
+    pub parent_table: String,
+}
+
+/// The list of parents `table`'s rows are read through, for a model whose registry relation is
+/// many-to-many (`parent_access_rule` follows a single parent).
+pub fn parent_list_rule(table: &PgTableDescriptor) -> Option<ParentListRule> {
+    let (_, relation) = CAN_ACCESS_IF_CAN_READ_ON
+        .iter()
+        .find(|&&(t, _)| t == table.table_name)?;
+    let rel = find_relation(table, relation).filter(|rel| rel.relation_type == "many-to-many")?;
+    let join_table = rel.join_table?;
+    let (child_fk, parent_fk) = join_table_columns(table, rel);
+    Some(ParentListRule {
+        parent_relation: rel.property_name.to_string(),
+        join_table: join_table.to_string(),
+        child_fk,
+        parent_fk,
+        parent_table: rel.target_table.to_string(),
+    })
 }
 
 /// Node's `@CurrentUserCanAccessRecordBy`: the column naming the user a row belongs to, on the

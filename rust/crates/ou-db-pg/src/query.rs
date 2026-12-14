@@ -645,6 +645,23 @@ pub enum ScopePredicate {
         /// Whether a row naming no record is reached.
         or_null: bool,
     },
+    /// `@CanAccessIfCanReadOn` naming a list of parents (an announcement's status pages): a row
+    /// on one of the parents its join table lists that meets `parent_predicates` - or, unless
+    /// `on_one`, on none that does.
+    ParentListReadable {
+        /// The join table listing each row's parents.
+        join_table: String,
+        /// Its column naming the row.
+        child_fk: String,
+        /// Its column naming the parent.
+        parent_fk: String,
+        /// The parents' table.
+        parent_table: String,
+        /// What a parent meets, against the parent table's alias.
+        parent_predicates: Vec<ScopePredicate>,
+        /// Whether the row is on one parent that meets them (or on none that does).
+        on_one: bool,
+    },
     /// `@CanAccessIfCanReadOn` parent inheritance subquery.
     ParentReadable {
         /// FK column on child table.
@@ -800,6 +817,30 @@ impl ScopePredicate {
                 } else {
                     Ok(format!("({})", branches.join(" OR ")))
                 }
+            }
+            Self::ParentListReadable {
+                join_table,
+                child_fk,
+                parent_fk,
+                parent_table,
+                parent_predicates,
+                on_one,
+            } => {
+                let (jt, pt) = (quote_ident(join_table)?, quote_ident(parent_table)?);
+                let (child, parent) = (quote_ident(child_fk)?, quote_ident(parent_fk)?);
+                let (link, sub) = (binder.next_alias("pl"), binder.next_alias("pr"));
+                let mut conds = vec![
+                    format!("{link}.{child} = {alias}.\"_id\""),
+                    format!("{sub}.\"deletedAt\" IS NULL"),
+                ];
+                for pred in parent_predicates {
+                    conds.push(pred.compile(&sub, binder)?);
+                }
+                let negation = if *on_one { "" } else { "NOT " };
+                Ok(format!(
+                    "{negation}EXISTS (SELECT 1 FROM {jt} {link} JOIN {pt} {sub} ON {sub}.\"_id\" = {link}.{parent} WHERE {})",
+                    conds.join(" AND ")
+                ))
             }
             Self::ParentReadable {
                 child_fk_column,
@@ -4114,6 +4155,45 @@ mod tests {
         let bad = owned("monitor id", vec![monitor], Some(user), None);
         assert!(matches!(
             bad.compile("t0", &mut binder),
+            Err(DbError::BadData(_))
+        ));
+        Ok(())
+    }
+
+    /// A row read through a list of parents: on one live parent the join table lists that
+    /// meets the condition - or on none that does.
+    #[test]
+    fn rows_read_through_a_list_of_parents_keep_to_the_parents_that_meet_the_condition(
+    ) -> Result<(), DbError> {
+        let label = Uuid::from_u128(7);
+        let on_pages = |join_table: &str, on_one| ScopePredicate::ParentListReadable {
+            join_table: join_table.into(),
+            child_fk: "announcementId".into(),
+            parent_fk: "statusPageId".into(),
+            parent_table: "StatusPage".into(),
+            parent_predicates: vec![ScopePredicate::HasAnyLabel {
+                join_table: "StatusPageLabel".into(),
+                source_fk: "statusPageId".into(),
+                target_fk: "labelId".into(),
+                label_ids: vec![label],
+            }],
+            on_one,
+        };
+        let through_pages = "EXISTS (SELECT 1 FROM \"AnnouncementStatusPage\" pl1 JOIN \"StatusPage\" pr2 ON pr2.\"_id\" = pl1.\"statusPageId\" WHERE pl1.\"announcementId\" = t0.\"_id\" AND pr2.\"deletedAt\" IS NULL AND EXISTS (SELECT 1 FROM \"StatusPageLabel\" lg3 WHERE lg3.\"statusPageId\" = pr2.\"_id\" AND lg3.\"labelId\" = ANY($1::uuid[])))";
+        let mut binder = ParamBinder::new();
+        let pages = "AnnouncementStatusPage";
+        assert_eq!(
+            on_pages(pages, true).compile("t0", &mut binder)?,
+            through_pages
+        );
+        assert_eq!(binder.into_params(), vec![SqlParam::UuidArray(vec![label])]);
+        let mut binder = ParamBinder::new();
+        assert_eq!(
+            on_pages(pages, false).compile("t0", &mut binder)?,
+            format!("NOT {through_pages}")
+        );
+        assert!(matches!(
+            on_pages("Bad\"Table", true).compile("t0", &mut ParamBinder::new()),
             Err(DbError::BadData(_))
         ));
         Ok(())

@@ -1,16 +1,16 @@
 //! Every model Node reads through another record (`@CanAccessIfCanReadOn`), as its model file
 //! declares it: the parent registry (`parent_access_rule`) names the same relation for each and
 //! for no other model, and holds the parent read optional (`isParentReadOptional`) for the same
-//! ones. A list of parents (an announcement's status pages) gives no rule yet.
+//! ones. A list of parents (an announcement's status pages) is followed by `parent_list_rule`.
 
-use ou_db_pg::{is_parent_read_optional, parent_access_rule};
+use ou_db_pg::{is_parent_read_optional, parent_access_rule, parent_list_rule};
 use ou_schema_ir::pg_tables;
 use std::collections::BTreeMap;
 use std::path::Path;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-/// The models read through a list of parents, which the registry gives no rule for yet.
+/// The models read through a list of parents.
 const READ_THROUGH_A_LIST: &[&str] = &["StatusPageAnnouncement", "StatusPageAnnouncementTemplate"];
 
 /// What follows `marker` in `source`, up to the next double quote.
@@ -72,11 +72,13 @@ fn every_model_node_reads_through_another_has_its_parent_rule() -> TestResult {
         let name = table.table_name;
         let declared = node.get(name);
         let rule = parent_access_rule(table).map(|rule| rule.parent_relation);
+        let list = parent_list_rule(table).map(|rule| rule.parent_relation);
         if READ_THROUGH_A_LIST.contains(&name) {
             assert_eq!(rule, None, "{name}");
             assert_eq!(
-                declared.map(|(relation, _)| relation.as_str()),
-                Some("statusPages")
+                list.as_ref(),
+                declared.map(|(relation, _)| relation),
+                "{name}"
             );
         } else {
             assert_eq!(
@@ -84,6 +86,7 @@ fn every_model_node_reads_through_another_has_its_parent_rule() -> TestResult {
                 declared.map(|(relation, _)| relation),
                 "{name}"
             );
+            assert_eq!(list, None, "{name}");
         }
         let optional = declared.is_some_and(|&(_, optional)| optional);
         assert_eq!(is_parent_read_optional(name), optional, "{name}");
