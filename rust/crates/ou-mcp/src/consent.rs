@@ -521,9 +521,11 @@ async fn approve(
     if let Some(refusal) = project_refusal(state, session, headers, &project_id).await? {
         return Err(refusal.to_error());
     }
-    Ok(state
+    state
         .oauth
-        .grant_consent(request, &session.user_id, &project_id, scopes, Utc::now()))
+        .grant_consent(request, &session.user_id, &project_id, scopes, Utc::now())
+        .await
+        .map_err(|_| ConsentError::Fault)
 }
 
 /// `ObjectID.isValidUUID`: 8-4-4-4-12 hexadecimal digits, in either case.

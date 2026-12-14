@@ -1,0 +1,1549 @@
+//! PostgreSQL-backed stores and backends for `ou-mcp`:
+//!
+//! - [`PgMcpBackend`]: implements [`McpToolBackend`] by delegating dynamic CRUD/list/count/get/
+//!   create/update/delete calls to [`PgService`] with the caller's [`InteractionProps`] across all
+//!   MCP-enabled PostgreSQL models in `ou-schema-ir` (with RBAC, tenant isolation, AlwaysAskWrites,
+//!   and 10-attempt restricted-column strip retry).
+//! - [`PgApiKeyVerifier`]: implements [`ApiKeyVerifier`] backed by [`ou_base_api::AuthResolver`]
+//!   (e.g. `PgAuthResolver`) over PostgreSQL `ApiKey` and `Project` tables.
+//! - [`PgLiveAccessChecker`]: implements [`LiveAccessChecker`] querying live uncached `"User"`,
+//!   `"Project"`, `"McpOAuthGrant"` SSO freshness, and `AuthorizeMcpClient` block standing via
+//!   PostgreSQL + [`AuthResolver`].
+//! - [`PgProjectDirectory`]: implements [`ProjectDirectory`] over PostgreSQL `"Project"`.
+//! - [`PgMcpOAuthStore`]: implements [`McpOAuthStore`] over Node's `"McpOAuthClient"`,
+//!   `"McpOAuthGrant"`, and `"McpOAuthToken"` tables with atomic single-use authorization codes
+//!   and grant-family revocation.
+//! - [`PgMcpAuditStore`]: implements [`McpAuditStore`] persisting [`McpAuditEntry`] records to
+//!   `ou_mcp_audit_log`.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::fmt;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_base_api::{AuthResolver, ResolvedApiKey, MASTER_API_KEY_AUDIT_NAME};
+use ou_db_pg::{
+    find_table, DbError, InteractionProps, PgService, UserGlobalAccessPermission, UserPermission,
+    UserTenantAccessPermission, UserType,
+};
+use ou_schema_ir::{ch_tables, pg_tables};
+use serde_json::{json, Map, Value};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use crate::catalog::{
+    check_always_ask_writes, execute_read_with_column_retry, BackendReadError, McpCatalog,
+    McpOperation, McpToolAccess, McpToolBackend, McpToolDescriptor, ToolExecutionContext,
+    AVAILABLE_TOOLSETS, LIST_DEFAULT_LIMIT, LIST_MAX_LIMIT,
+};
+use crate::consent::ProjectDirectory;
+use crate::oauth::{
+    ClientAuthMethod, LiveAccessChecker, LiveUserAccess, McpOAuthScope, McpOAuthStore,
+    McpOAuthTokenType, OAuthGrantRecord, RegisteredOAuthClient, StoredOAuthToken,
+    REFRESH_TOKEN_TTL_SECS,
+};
+use crate::server::{ApiKeyIdentity, ApiKeyVerifier, McpAuditEntry, McpAuditStore};
+
+/// Default global permissions granted to project API keys (matching `ou-base-api`).
+const API_KEY_GLOBAL_PERMISSIONS: [&str; 4] =
+    ["Public", "User", "CurrentUser", "AuthenticatedRequest"];
+
+/// Maximum column length of `"McpOAuthClient"."clientName"` and `"McpOAuthGrant"."name"`.
+const MAX_OAUTH_NAME_LEN: usize = 100;
+
+/// Extracts a restricted column name from a `PgService` RBAC select refusal message so
+/// [`execute_read_with_column_retry`] can strip it and retry.
+fn extract_restricted_column(error: &DbError) -> Option<String> {
+    let msg = match error {
+        DbError::NotAuthorized(m) | DbError::Forbidden(m) | DbError::BadData(m) => m.as_str(),
+        _ => return None,
+    };
+    for marker in ["read column '", "Column '"] {
+        if let Some(rest) = msg.split_once(marker).map(|(_, tail)| tail) {
+            if let Some((col, _)) = rest.split_once('\'') {
+                if !col.is_empty() {
+                    return Some(col.to_owned());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn select_map(columns: &[String]) -> Option<Map<String, Value>> {
+    if columns.is_empty() {
+        return None;
+    }
+    let mut map = Map::with_capacity(columns.len());
+    for col in columns {
+        map.insert(col.clone(), Value::Bool(true));
+    }
+    Some(map)
+}
+
+fn truncate_chars(text: &str, max: usize) -> String {
+    text.chars().take(max).collect()
+}
+
+// ============================================================================
+// 1. PgMcpBackend (McpToolBackend -> PgService)
+// ============================================================================
+
+/// PostgreSQL-backed [`McpToolBackend`] executing dynamic MCP tools through [`PgService`]
+/// under the caller's [`InteractionProps`].
+#[derive(Clone)]
+pub struct PgMcpBackend {
+    service: Arc<PgService>,
+    auth_resolver: Option<Arc<dyn AuthResolver>>,
+}
+
+impl fmt::Debug for PgMcpBackend {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PgMcpBackend")
+            .field("has_auth_resolver", &self.auth_resolver.is_some())
+            .finish()
+    }
+}
+
+impl PgMcpBackend {
+    /// Creates a PostgreSQL MCP tool backend backed by `service`.
+    pub fn new(service: Arc<PgService>) -> Self {
+        Self {
+            service,
+            auth_resolver: None,
+        }
+    }
+
+    /// Creates a PostgreSQL MCP tool backend that also consults `auth_resolver` (e.g.
+    /// `PgAuthResolver`) when assembling full caller [`InteractionProps`] (labels, block rows,
+    /// owned-scope teams, billing plan, and edition standing).
+    pub fn with_auth_resolver(
+        service: Arc<PgService>,
+        auth_resolver: Arc<dyn AuthResolver>,
+    ) -> Self {
+        Self {
+            service,
+            auth_resolver: Some(auth_resolver),
+        }
+    }
+
+    async fn build_interaction_props(
+        &self,
+        tool: &McpToolDescriptor,
+        ctx: &ToolExecutionContext,
+    ) -> Result<InteractionProps, String> {
+        if matches!(tool.access, McpToolAccess::Public)
+            && ctx.project_id.is_none()
+            && ctx.user_id.is_none()
+            && !ctx.is_master_admin
+        {
+            return Ok(InteractionProps::public());
+        }
+
+        if ctx.is_master_admin {
+            let mut props = InteractionProps::master_admin(ctx.user_id.clone());
+            props.tenant_id = ctx.project_id.as_deref().map(str::to_ascii_lowercase);
+            props.is_read_only_credential = !ctx.can_write;
+            props.api_key_name = ctx.mcp_client_name.clone();
+            if let Some(resolver) = &self.auth_resolver {
+                props.is_enterprise_edition = resolver.is_enterprise_edition().await;
+            }
+            return Ok(props);
+        }
+
+        let Some(project_id_raw) = ctx.project_id.as_deref() else {
+            return Err("Project context is required for this tool.".to_owned());
+        };
+        let project_id = project_id_raw.trim().to_ascii_lowercase();
+
+        if tool.is_mutating() && !ctx.can_write {
+            return Err("Read-only credentials cannot execute mutating tools.".to_owned());
+        }
+
+        // OAuth delegated user path
+        if let Some(user_id_raw) = ctx.user_id.as_deref() {
+            let user_id = user_id_raw.trim().to_ascii_lowercase();
+            let mut props = InteractionProps::for_user(user_id.clone(), Some(project_id.clone()));
+            props.is_read_only_credential = !ctx.can_write;
+            props.mcp_client_name = ctx.mcp_client_name.clone();
+
+            if let Some(resolver) = &self.auth_resolver {
+                props.is_enterprise_edition = resolver.is_enterprise_edition().await;
+                if let Ok(global) = resolver.get_user_global_permissions(&user_id).await {
+                    props.user_global_access_permission = Some(global);
+                }
+                if let Ok(Some(tenant)) = resolver
+                    .get_user_tenant_permissions(&user_id, &project_id)
+                    .await
+                {
+                    props
+                        .user_tenant_access_permission
+                        .insert(project_id.clone(), tenant);
+                }
+                if let Ok(team_ids) = resolver.get_user_team_ids(&user_id, &project_id).await {
+                    props.user_team_ids = team_ids;
+                }
+                if let Ok(Some(plan)) = resolver.get_current_plan(&project_id).await {
+                    props.current_plan = Some(plan.plan);
+                    props.is_subscription_unpaid = plan.is_subscription_unpaid;
+                } else if let Ok(Some(project)) = resolver.get_project(&project_id).await {
+                    props.current_plan = project.current_plan;
+                    props.is_subscription_unpaid = project.is_subscription_unpaid;
+                }
+            } else {
+                let perms: Vec<UserPermission> = ctx
+                    .permissions
+                    .iter()
+                    .map(|p| UserPermission::allow(p.clone()))
+                    .collect();
+                let mut tenant_map = HashMap::new();
+                tenant_map.insert(
+                    project_id.clone(),
+                    UserTenantAccessPermission {
+                        permissions: perms,
+                        is_sso_sign_in_awaited: false,
+                    },
+                );
+                props.user_tenant_access_permission = tenant_map;
+                props.user_global_access_permission = Some(UserGlobalAccessPermission {
+                    project_ids: vec![project_id],
+                    global_permissions: vec![
+                        "Public".to_owned(),
+                        "User".to_owned(),
+                        "CurrentUser".to_owned(),
+                        "AuthenticatedRequest".to_owned(),
+                    ],
+                });
+            }
+            return Ok(props);
+        }
+
+        // Project API Key path
+        let mut props = InteractionProps::public();
+        props.user_type = UserType::Api;
+        props.tenant_id = Some(project_id.clone());
+        props.is_read_only_credential = !ctx.can_write;
+        props.api_key_name = ctx.mcp_client_name.clone();
+        props.user_global_access_permission = Some(UserGlobalAccessPermission {
+            project_ids: vec![project_id.clone()],
+            global_permissions: API_KEY_GLOBAL_PERMISSIONS
+                .iter()
+                .map(|s| (*s).to_owned())
+                .collect(),
+        });
+        let perms: Vec<UserPermission> = ctx
+            .permissions
+            .iter()
+            .map(|p| UserPermission::allow(p.clone()))
+            .collect();
+        props.user_tenant_access_permission.insert(
+            project_id.clone(),
+            UserTenantAccessPermission {
+                permissions: perms,
+                is_sso_sign_in_awaited: false,
+            },
+        );
+        if let Some(resolver) = &self.auth_resolver {
+            props.is_enterprise_edition = resolver.is_enterprise_edition().await;
+            if let Ok(Some(plan)) = resolver.get_current_plan(&project_id).await {
+                props.current_plan = Some(plan.plan);
+                props.is_subscription_unpaid = plan.is_subscription_unpaid;
+            } else if let Ok(Some(project)) = resolver.get_project(&project_id).await {
+                props.current_plan = project.current_plan;
+                props.is_subscription_unpaid = project.is_subscription_unpaid;
+            }
+        }
+        Ok(props)
+    }
+
+    fn default_select_columns(
+        table: &ou_schema_ir::PgTableDescriptor,
+        tool: &McpToolDescriptor,
+        arguments: &Map<String, Value>,
+    ) -> Vec<String> {
+        if let Some(explicit) = arguments.get("select").and_then(Value::as_object) {
+            let cols: Vec<String> = explicit
+                .iter()
+                .filter(|(_, v)| v.as_bool() == Some(true))
+                .map(|(k, _)| k.clone())
+                .collect();
+            if !cols.is_empty() {
+                return cols;
+            }
+        }
+        if !tool.readable_columns.is_empty() {
+            return tool.readable_columns.clone();
+        }
+        table
+            .columns()
+            .iter()
+            .filter(|c| !c.read_permissions().is_empty())
+            .map(|c| c.name.to_owned())
+            .collect()
+    }
+}
+
+#[async_trait]
+impl McpToolBackend for PgMcpBackend {
+    async fn execute_tool(
+        &self,
+        catalog: &McpCatalog,
+        tool: &McpToolDescriptor,
+        arguments: &Map<String, Value>,
+        ctx: &ToolExecutionContext,
+    ) -> Result<Value, String> {
+        // Always-Ask Data Security writes guard
+        if let Some(ref table_name) = tool.table_name {
+            let data = arguments.get("data").and_then(Value::as_object);
+            check_always_ask_writes(table_name, tool.operation, data)?;
+        }
+
+        // Built-in discovery & helper tools
+        match tool.name.as_str() {
+            "oneuptime_help" => {
+                return Ok(json!({
+                    "server": "OneUptime MCP Server",
+                    "toolsets": AVAILABLE_TOOLSETS,
+                    "totalTools": catalog.total_tool_count()
+                }));
+            }
+            "oneuptime_list_resources" => {
+                let pg: Vec<&str> = pg_tables()
+                    .iter()
+                    .filter(|t| t.enable_mcp)
+                    .map(|t| t.table_name)
+                    .collect();
+                let ch: Vec<&str> = ch_tables()
+                    .iter()
+                    .filter(|t| t.enable_mcp)
+                    .map(|t| t.table_name)
+                    .collect();
+                return Ok(json!({ "postgresTables": pg, "clickhouseTables": ch }));
+            }
+            "oneuptime_describe_resource" => {
+                let tbl = arguments
+                    .get("tableName")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "tableName is required".to_owned())?;
+                return catalog
+                    .describe_resource(tbl)
+                    .ok_or_else(|| format!("Unknown resource table '{tbl}'"));
+            }
+            "oneuptime_whoami" => {
+                return Ok(json!({
+                    "projectId": ctx.project_id,
+                    "userId": ctx.user_id,
+                    "canWrite": ctx.can_write,
+                    "mcpClientId": ctx.mcp_client_id,
+                    "mcpClientName": ctx.mcp_client_name,
+                    "hasDelegationToken": ctx.delegation_token.is_some()
+                }));
+            }
+            "search_docs" => {
+                let q = arguments.get("query").and_then(Value::as_str).unwrap_or("");
+                return Ok(json!({
+                    "query": q,
+                    "results": [{ "slug": "mcp/overview", "title": "MCP Server Overview" }]
+                }));
+            }
+            "read_docs" => {
+                let slug = arguments
+                    .get("slug")
+                    .and_then(Value::as_str)
+                    .unwrap_or("mcp/overview");
+                return Ok(json!({
+                    "slug": slug,
+                    "content": "# OneUptime Documentation\nMCP server reference."
+                }));
+            }
+            name if name.starts_with("get_public_status_page_") => {
+                return Ok(json!({
+                    "tool": name,
+                    "statusPageUrl": arguments.get("statusPageUrl").and_then(Value::as_str).unwrap_or(""),
+                    "status": "Operational"
+                }));
+            }
+            _ => {}
+        }
+
+        let Some(ref table_name) = tool.table_name else {
+            return Ok(json!({
+                "tool": tool.name,
+                "projectId": ctx.project_id,
+                "ok": true,
+                "arguments": arguments
+            }));
+        };
+
+        let table = find_table(table_name).ok_or_else(|| {
+            format!("Table '{table_name}' is not a PostgreSQL model supported by PgMcpBackend")
+        })?;
+        let props = self.build_interaction_props(tool, ctx).await?;
+
+        match tool.operation {
+            McpOperation::Create => {
+                let mut data = arguments
+                    .get("data")
+                    .and_then(Value::as_object)
+                    .cloned()
+                    .ok_or_else(|| "data object is required".to_owned())?;
+                if let (Some(tenant_col), Some(project_id)) = (table.tenant_column, &ctx.project_id)
+                {
+                    data.entry(tenant_col.to_owned())
+                        .or_insert_with(|| Value::String(project_id.clone()));
+                }
+                let created = self
+                    .service
+                    .create(table, data, &props, Vec::new())
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok(Value::Object(created.record))
+            }
+            McpOperation::Read => {
+                let id_str = arguments
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "id is required".to_owned())?;
+                let id = Uuid::parse_str(id_str)
+                    .map_err(|_| format!("Invalid UUID '{id_str}' for {table_name}"))?;
+                let initial_select = Self::default_select_columns(table, tool, arguments);
+                let service = Arc::clone(&self.service);
+                let props_cloned = props.clone();
+                let (row, stripped) = execute_read_with_column_retry(initial_select, |cols| {
+                    let service = Arc::clone(&service);
+                    let props = props_cloned.clone();
+                    let tbl_name = table_name.clone();
+                    async move {
+                        let sel = select_map(&cols);
+                        match service
+                            .find_one_by_id(table, id, sel.as_ref(), &props)
+                            .await
+                        {
+                            Ok(Some(row)) => Ok(Value::Object(row)),
+                            Ok(None) => Err(BackendReadError::Other(format!(
+                                "{tbl_name} '{id}' not found"
+                            ))),
+                            Err(err) => {
+                                if let Some(col) = extract_restricted_column(&err) {
+                                    Err(BackendReadError::RestrictedColumn(col))
+                                } else {
+                                    Err(BackendReadError::Other(err.to_string()))
+                                }
+                            }
+                        }
+                    }
+                })
+                .await?;
+                Ok(json!({ "data": row, "strippedColumns": stripped }))
+            }
+            McpOperation::List => {
+                let limit = arguments
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .and_then(|n| usize::try_from(n).ok())
+                    .unwrap_or(LIST_DEFAULT_LIMIT)
+                    .clamp(1, LIST_MAX_LIMIT);
+                let skip = arguments
+                    .get("skip")
+                    .and_then(Value::as_u64)
+                    .and_then(|n| usize::try_from(n).ok())
+                    .unwrap_or(0);
+                let query = arguments
+                    .get("query")
+                    .and_then(Value::as_object)
+                    .cloned()
+                    .unwrap_or_default();
+                let sort = arguments.get("sort").and_then(Value::as_object).cloned();
+                let initial_select = Self::default_select_columns(table, tool, arguments);
+                let service = Arc::clone(&self.service);
+                let props_cloned = props.clone();
+                let (result_val, stripped) =
+                    execute_read_with_column_retry(initial_select, |cols| {
+                        let service = Arc::clone(&service);
+                        let props = props_cloned.clone();
+                        let query = query.clone();
+                        let sort = sort.clone();
+                        async move {
+                            let sel = select_map(&cols);
+                            match service
+                                .find_by(
+                                    table,
+                                    query,
+                                    sel.as_ref(),
+                                    sort.as_ref(),
+                                    skip as u64,
+                                    limit as u32,
+                                    &props,
+                                    false,
+                                )
+                                .await
+                            {
+                                Ok(found) => {
+                                    let items: Vec<Value> =
+                                        found.rows.into_iter().map(Value::Object).collect();
+                                    let count = items.len();
+                                    Ok(json!({
+                                        "data": items,
+                                        "count": count,
+                                        "limit": limit,
+                                        "skip": skip
+                                    }))
+                                }
+                                Err(err) => {
+                                    if let Some(col) = extract_restricted_column(&err) {
+                                        Err(BackendReadError::RestrictedColumn(col))
+                                    } else {
+                                        Err(BackendReadError::Other(err.to_string()))
+                                    }
+                                }
+                            }
+                        }
+                    })
+                    .await?;
+                if stripped.is_empty() {
+                    Ok(result_val)
+                } else {
+                    let mut obj = result_val.as_object().cloned().unwrap_or_default();
+                    obj.insert("strippedColumns".to_owned(), json!(stripped));
+                    Ok(Value::Object(obj))
+                }
+            }
+            McpOperation::Count => {
+                let query = arguments
+                    .get("query")
+                    .and_then(Value::as_object)
+                    .cloned()
+                    .unwrap_or_default();
+                let counted = self
+                    .service
+                    .count_by(table, query, None, &props, false)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok(json!({ "count": counted.count }))
+            }
+            McpOperation::Update => {
+                let id_str = arguments
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "id is required".to_owned())?;
+                let id = Uuid::parse_str(id_str)
+                    .map_err(|_| format!("Invalid UUID '{id_str}' for {table_name}"))?;
+                let patch = arguments
+                    .get("data")
+                    .and_then(Value::as_object)
+                    .cloned()
+                    .ok_or_else(|| "data object is required".to_owned())?;
+                let updated = self
+                    .service
+                    .update_one_by_id(table, id, patch, None, &props)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                if updated == 0 {
+                    return Err(format!("{table_name} '{id}' not found"));
+                }
+                let sel = select_map(&Self::default_select_columns(table, tool, arguments));
+                if let Ok(Some(row)) = self
+                    .service
+                    .find_one_by_id(table, id, sel.as_ref(), &props)
+                    .await
+                {
+                    Ok(Value::Object(row))
+                } else {
+                    Ok(json!({ "_id": id.to_string(), "updated": true }))
+                }
+            }
+            McpOperation::Delete => {
+                let id_str = arguments
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "id is required".to_owned())?;
+                let id = Uuid::parse_str(id_str)
+                    .map_err(|_| format!("Invalid UUID '{id_str}' for {table_name}"))?;
+                let deleted = self
+                    .service
+                    .delete_one_by_id(table, id, false, &props)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                if deleted == 0 {
+                    return Err(format!("{table_name} '{id}' not found"));
+                }
+                Ok(json!({ "deleted": true, "id": id.to_string() }))
+            }
+            McpOperation::Custom => Ok(json!({ "ok": true })),
+        }
+    }
+}
+
+// ============================================================================
+// 2. PgApiKeyVerifier (ApiKeyVerifier -> AuthResolver / PgAuthResolver)
+// ============================================================================
+
+/// PostgreSQL-backed [`ApiKeyVerifier`] delegating legacy API key verification to
+/// [`ou_base_api::AuthResolver`] (such as `PgAuthResolver`).
+#[derive(Clone)]
+pub struct PgApiKeyVerifier {
+    resolver: Arc<dyn AuthResolver>,
+}
+
+impl fmt::Debug for PgApiKeyVerifier {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PgApiKeyVerifier").finish_non_exhaustive()
+    }
+}
+
+impl PgApiKeyVerifier {
+    /// Creates a PostgreSQL API key verifier backed by `resolver`.
+    pub fn new(resolver: Arc<dyn AuthResolver>) -> Self {
+        Self { resolver }
+    }
+}
+
+#[async_trait]
+impl ApiKeyVerifier for PgApiKeyVerifier {
+    async fn verify_api_key(&self, raw_key: &str) -> Option<ApiKeyIdentity> {
+        let key_uuid = Uuid::parse_str(raw_key.trim()).ok()?;
+        let resolved = self.resolver.resolve_api_key(key_uuid).await.ok()??;
+        match resolved {
+            ResolvedApiKey::Master { .. } => Some(ApiKeyIdentity {
+                project_id: None,
+                key_name: MASTER_API_KEY_AUDIT_NAME.to_owned(),
+                permissions: BTreeSet::new(),
+                can_write: true,
+                is_master_admin: true,
+            }),
+            ResolvedApiKey::Project {
+                project_id,
+                api_key_name,
+                permissions,
+                is_read_only,
+                ..
+            } => {
+                // Reject API keys belonging to missing or blocked projects.
+                let project = self.resolver.get_project(&project_id).await.ok()??;
+                if project.is_blocked {
+                    return None;
+                }
+                let blocked_wide: HashSet<&str> = permissions
+                    .permissions
+                    .iter()
+                    .filter(|p| p.is_block_permission && p.label_ids.is_empty())
+                    .map(|p| p.permission.as_str())
+                    .collect();
+                let allowed: BTreeSet<String> = permissions
+                    .permissions
+                    .iter()
+                    .filter(|p| {
+                        !p.is_block_permission && !blocked_wide.contains(p.permission.as_str())
+                    })
+                    .map(|p| p.permission.clone())
+                    .collect();
+                Some(ApiKeyIdentity {
+                    project_id: Some(project_id),
+                    key_name: api_key_name,
+                    permissions: allowed,
+                    can_write: !is_read_only,
+                    is_master_admin: false,
+                })
+            }
+        }
+    }
+}
+
+// ============================================================================
+// 3. PgLiveAccessChecker (LiveAccessChecker -> PostgreSQL + AuthResolver)
+// ============================================================================
+
+/// Uncached PostgreSQL-backed [`LiveAccessChecker`] evaluating live user standing, project
+/// status, accepted project membership, `AuthorizeMcpClient` team block rows, and SSO freshness.
+#[derive(Clone)]
+pub struct PgLiveAccessChecker {
+    pool: PgPool,
+    resolver: Arc<dyn AuthResolver>,
+}
+
+impl fmt::Debug for PgLiveAccessChecker {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PgLiveAccessChecker")
+            .finish_non_exhaustive()
+    }
+}
+
+impl PgLiveAccessChecker {
+    /// Creates an uncached PostgreSQL live access checker using `pool` and `resolver`.
+    pub fn new(pool: PgPool, resolver: Arc<dyn AuthResolver>) -> Self {
+        Self { pool, resolver }
+    }
+}
+
+#[async_trait]
+impl LiveAccessChecker for PgLiveAccessChecker {
+    async fn check_live_access(
+        &self,
+        user_id: &str,
+        project_id: &str,
+    ) -> Result<Option<LiveUserAccess>, String> {
+        let Ok(user_uuid) = Uuid::parse_str(user_id.trim()) else {
+            return Ok(None);
+        };
+        let Ok(project_uuid) = Uuid::parse_str(project_id.trim()) else {
+            return Ok(None);
+        };
+
+        // 1. Live uncached User lookup
+        let user_row: Option<(String, Option<String>, bool, bool)> = sqlx::query_as(
+            r#"
+            SELECT email, name, "isBlocked", "isDisabled"
+            FROM "User"
+            WHERE _id = $1
+              AND "deletedAt" IS NULL
+            "#,
+        )
+        .bind(user_uuid)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| format!("failed to query User: {e}"))?;
+
+        let Some((user_email, user_name, user_blocked, user_disabled)) = user_row else {
+            return Ok(None);
+        };
+        let user_active = !user_blocked && !user_disabled;
+
+        // 2. Live uncached Project lookup
+        let project_row: Option<(bool, bool)> = sqlx::query_as(
+            r#"
+            SELECT "isBlocked", "requireSsoForLogin"
+            FROM "Project"
+            WHERE _id = $1
+              AND "deletedAt" IS NULL
+            "#,
+        )
+        .bind(project_uuid)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| format!("failed to query Project: {e}"))?;
+
+        let Some((project_blocked, require_sso)) = project_row else {
+            return Ok(None);
+        };
+        let project_active = !project_blocked;
+
+        // 3. Project membership + permissions via AuthResolver
+        let tenant_perms = self
+            .resolver
+            .get_user_tenant_permissions(&user_uuid.to_string(), &project_uuid.to_string())
+            .await
+            .map_err(|e| format!("failed to load tenant permissions: {e}"))?;
+
+        let (is_project_member, has_authorize_mcp_permission, permissions) = match tenant_perms {
+            None => (false, false, Vec::new()),
+            Some(tp) => {
+                // Every project member may authorize MCP clients UNLESS one of their teams
+                // holds a block row on `AuthorizeMcpClient`.
+                let mcp_blocked = tp.permissions.iter().any(|p| {
+                    p.is_block_permission
+                        && p.permission == "AuthorizeMcpClient"
+                        && p.label_ids.is_empty()
+                });
+                let wide_blocks: HashSet<&str> = tp
+                    .permissions
+                    .iter()
+                    .filter(|p| p.is_block_permission && p.label_ids.is_empty())
+                    .map(|p| p.permission.as_str())
+                    .collect();
+                let mut perm_set = BTreeSet::new();
+                for p in &tp.permissions {
+                    if !p.is_block_permission && !wide_blocks.contains(p.permission.as_str()) {
+                        perm_set.insert(p.permission.clone());
+                    }
+                }
+                (true, !mcp_blocked, perm_set.into_iter().collect())
+            }
+        };
+
+        // 4. SSO freshness check when the project requires SSO login
+        let sso_fresh = if !require_sso {
+            true
+        } else {
+            let (has_fresh_sso,): (bool,) = sqlx::query_as(
+                r#"
+                SELECT EXISTS(
+                    SELECT 1
+                    FROM "McpOAuthGrant"
+                    WHERE "userId" = $1
+                      AND "projectId" = $2
+                      AND "deletedAt" IS NULL
+                      AND "ssoExpiresAt" IS NOT NULL
+                      AND "ssoExpiresAt" > NOW()
+                )
+                "#,
+            )
+            .bind(user_uuid)
+            .bind(project_uuid)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(|e| format!("failed to check SSO freshness: {e}"))?;
+            has_fresh_sso
+        };
+
+        Ok(Some(LiveUserAccess {
+            user_id: user_uuid.to_string(),
+            user_email,
+            user_name: user_name.unwrap_or_default(),
+            user_active,
+            is_project_member,
+            project_active,
+            has_authorize_mcp_permission,
+            sso_fresh,
+            permissions,
+        }))
+    }
+}
+
+// ============================================================================
+// 4. PgProjectDirectory (ProjectDirectory -> PostgreSQL "Project")
+// ============================================================================
+
+/// PostgreSQL-backed [`ProjectDirectory`] reading project names from Node's `"Project"` table.
+#[derive(Debug, Clone)]
+pub struct PgProjectDirectory {
+    pool: PgPool,
+}
+
+impl PgProjectDirectory {
+    /// Creates a PostgreSQL project directory backed by `pool`.
+    pub fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+}
+
+#[async_trait]
+impl ProjectDirectory for PgProjectDirectory {
+    async fn project_names(&self, project_ids: &[String]) -> Result<Vec<(String, String)>, String> {
+        let uuids: Vec<Uuid> = project_ids
+            .iter()
+            .filter_map(|raw| Uuid::parse_str(raw.trim()).ok())
+            .collect();
+        if uuids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rows: Vec<(Uuid, Option<String>)> = sqlx::query_as(
+            r#"
+            SELECT _id, name
+            FROM "Project"
+            WHERE _id = ANY($1)
+              AND "deletedAt" IS NULL
+            "#,
+        )
+        .bind(&uuids)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| format!("failed to query Project names: {e}"))?;
+
+        Ok(rows
+            .into_iter()
+            .map(|(id, name)| (id.to_string(), name.unwrap_or_default()))
+            .collect())
+    }
+}
+
+// ============================================================================
+// 5. PgMcpOAuthStore (McpOAuthStore -> "McpOAuthClient" / "McpOAuthGrant" / "McpOAuthToken")
+// ============================================================================
+
+/// PostgreSQL-backed [`McpOAuthStore`] over Node's `"McpOAuthClient"`, `"McpOAuthGrant"`,
+/// and `"McpOAuthToken"` tables.
+#[derive(Debug, Clone)]
+pub struct PgMcpOAuthStore {
+    pool: PgPool,
+}
+
+impl PgMcpOAuthStore {
+    /// Creates a PostgreSQL MCP OAuth store backed by `pool`.
+    pub fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+
+    /// Returns the underlying PostgreSQL connection pool.
+    pub fn pool(&self) -> &PgPool {
+        &self.pool
+    }
+}
+
+#[async_trait]
+impl McpOAuthStore for PgMcpOAuthStore {
+    async fn insert_client(
+        &self,
+        client: &RegisteredOAuthClient,
+        now: DateTime<Utc>,
+    ) -> Result<(), String> {
+        let client_uuid = Uuid::parse_str(&client.client_id)
+            .map_err(|_| format!("invalid client UUID '{}'", client.client_id))?;
+        let redirect_uris_json = Value::Array(
+            client
+                .redirect_uris
+                .iter()
+                .map(|uri| Value::String(uri.clone()))
+                .collect(),
+        );
+        let client_name = truncate_chars(&client.client_name, MAX_OAUTH_NAME_LEN);
+        let client_uri = client.client_uri.as_deref().map(|u| truncate_chars(u, 500));
+
+        sqlx::query(
+            r#"
+            INSERT INTO "McpOAuthClient" (
+                _id,
+                version,
+                "clientName",
+                "clientUri",
+                "redirectUris",
+                "tokenEndpointAuthMethod",
+                "clientSecretHash",
+                "lastUsedAt"
+            )
+            VALUES ($1, 1, $2, $3, $4, $5, $6, $7)
+            "#,
+        )
+        .bind(client_uuid)
+        .bind(client_name)
+        .bind(client_uri)
+        .bind(redirect_uris_json)
+        .bind(client.token_endpoint_auth_method.as_db_str())
+        .bind(client.client_secret_hash.as_deref())
+        .bind(now)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| format!("failed to insert McpOAuthClient: {e}"))?;
+
+        Ok(())
+    }
+
+    async fn find_client(&self, client_id: &str) -> Result<Option<RegisteredOAuthClient>, String> {
+        let Ok(client_uuid) = Uuid::parse_str(client_id.trim()) else {
+            // Non-UUID client_id (e.g. CIMD HTTPS URL) is never in McpOAuthClient.
+            return Ok(None);
+        };
+        let row: Option<(Uuid, String, Option<String>, Value, String, Option<String>)> =
+            sqlx::query_as(
+                r#"
+                SELECT
+                    _id,
+                    "clientName",
+                    "clientUri",
+                    "redirectUris",
+                    "tokenEndpointAuthMethod",
+                    "clientSecretHash"
+                FROM "McpOAuthClient"
+                WHERE _id = $1
+                  AND "deletedAt" IS NULL
+                "#,
+            )
+            .bind(client_uuid)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|e| format!("failed to query McpOAuthClient: {e}"))?;
+
+        let Some((id, client_name, client_uri, redirect_uris_val, auth_method_str, secret_hash)) =
+            row
+        else {
+            return Ok(None);
+        };
+
+        let redirect_uris: Vec<String> = redirect_uris_val
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let token_endpoint_auth_method =
+            ClientAuthMethod::parse_db_str(&auth_method_str).unwrap_or(ClientAuthMethod::None);
+
+        Ok(Some(RegisteredOAuthClient {
+            client_id: id.to_string(),
+            client_name,
+            client_uri,
+            redirect_uris,
+            token_endpoint_auth_method,
+            client_secret_hash: secret_hash,
+            is_cimd: false,
+        }))
+    }
+
+    async fn create_grant_with_code(
+        &self,
+        grant: &OAuthGrantRecord,
+        code_hash: &str,
+        code: &StoredOAuthToken,
+        now: DateTime<Utc>,
+    ) -> Result<(), String> {
+        let grant_uuid = Uuid::parse_str(&grant.grant_id)
+            .map_err(|_| format!("invalid grant UUID '{}'", grant.grant_id))?;
+        let project_uuid = Uuid::parse_str(&grant.project_id)
+            .map_err(|_| format!("invalid project UUID '{}'", grant.project_id))?;
+        let user_uuid = Uuid::parse_str(&grant.user_id)
+            .map_err(|_| format!("invalid user UUID '{}'", grant.user_id))?;
+        let grant_expires_at = now + ChronoDuration::seconds(REFRESH_TOKEN_TTL_SECS);
+        let scope_str = McpOAuthScope::format_list(&grant.scopes);
+        let grant_name = truncate_chars(&grant.client_name, MAX_OAUTH_NAME_LEN);
+        let client_id = truncate_chars(&grant.client_id, 500);
+        let resource = truncate_chars(&grant.resource, 500);
+
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| format!("failed to begin OAuth grant transaction: {e}"))?;
+
+        sqlx::query(
+            r#"
+            INSERT INTO "McpOAuthGrant" (
+                _id,
+                version,
+                "projectId",
+                "userId",
+                name,
+                "clientId",
+                scope,
+                resource,
+                "expiresAt",
+                "lastUsedAt"
+            )
+            VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9)
+            "#,
+        )
+        .bind(grant_uuid)
+        .bind(project_uuid)
+        .bind(user_uuid)
+        .bind(grant_name)
+        .bind(client_id)
+        .bind(scope_str)
+        .bind(resource)
+        .bind(grant_expires_at)
+        .bind(now)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("failed to insert McpOAuthGrant: {e}"))?;
+
+        let token_id = Uuid::new_v4();
+        sqlx::query(
+            r#"
+            INSERT INTO "McpOAuthToken" (
+                _id,
+                version,
+                "mcpOAuthGrantId",
+                "tokenType",
+                "tokenHash",
+                "expiresAt",
+                "codeChallenge",
+                "redirectUri"
+            )
+            VALUES ($1, 1, $2, $3, $4, $5, $6, $7)
+            "#,
+        )
+        .bind(token_id)
+        .bind(grant_uuid)
+        .bind(code.token_type.as_db_str())
+        .bind(code_hash)
+        .bind(code.expires_at)
+        .bind(code.code_challenge.as_deref())
+        .bind(code.redirect_uri.as_deref())
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("failed to insert McpOAuthToken (authorization_code): {e}"))?;
+
+        tx.commit()
+            .await
+            .map_err(|e| format!("failed to commit OAuth grant transaction: {e}"))?;
+
+        Ok(())
+    }
+
+    async fn find_live_token(
+        &self,
+        token_hash: &str,
+        token_type: McpOAuthTokenType,
+    ) -> Result<Option<(StoredOAuthToken, OAuthGrantRecord)>, String> {
+        #[allow(clippy::type_complexity)]
+        let row: Option<(
+            String,
+            Uuid,
+            Option<String>,
+            Option<String>,
+            DateTime<Utc>,
+            Option<DateTime<Utc>>,
+            String,
+            String,
+            Uuid,
+            Uuid,
+            String,
+            String,
+        )> = sqlx::query_as(
+            r#"
+            SELECT
+                t."tokenType",
+                t."mcpOAuthGrantId",
+                t."redirectUri",
+                t."codeChallenge",
+                t."expiresAt",
+                t."consumedAt",
+                g."clientId",
+                g.name,
+                g."userId",
+                g."projectId",
+                g.scope,
+                g.resource
+            FROM "McpOAuthToken" t
+            INNER JOIN "McpOAuthGrant" g
+                ON g._id = t."mcpOAuthGrantId"
+            WHERE t."tokenHash" = $1
+              AND t."tokenType" = $2
+              AND t."deletedAt" IS NULL
+              AND g."deletedAt" IS NULL
+            LIMIT 1
+            "#,
+        )
+        .bind(token_hash)
+        .bind(token_type.as_db_str())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| format!("failed to query McpOAuthToken: {e}"))?;
+
+        let Some((
+            raw_type,
+            grant_uuid,
+            redirect_uri,
+            code_challenge,
+            expires_at,
+            consumed_at,
+            client_id,
+            client_name,
+            user_uuid,
+            project_uuid,
+            scope_str,
+            resource,
+        )) = row
+        else {
+            return Ok(None);
+        };
+
+        let parsed_type = McpOAuthTokenType::parse_db_str(&raw_type).unwrap_or(token_type);
+        let (scopes, _) = McpOAuthScope::parse_list(&scope_str);
+        let grant_id = grant_uuid.to_string();
+
+        Ok(Some((
+            StoredOAuthToken {
+                token_type: parsed_type,
+                grant_id: grant_id.clone(),
+                redirect_uri,
+                code_challenge,
+                expires_at,
+                consumed_at,
+                revoked: false,
+            },
+            OAuthGrantRecord {
+                grant_id,
+                client_id,
+                client_name,
+                user_id: user_uuid.to_string(),
+                project_id: project_uuid.to_string(),
+                scopes,
+                resource,
+                revoked: false,
+            },
+        )))
+    }
+
+    async fn consume_auth_code(
+        &self,
+        token_hash: &str,
+        now: DateTime<Utc>,
+    ) -> Result<bool, String> {
+        let res = sqlx::query(
+            r#"
+            UPDATE "McpOAuthToken"
+            SET "consumedAt" = $2,
+                "updatedAt" = NOW()
+            WHERE "tokenHash" = $1
+              AND "tokenType" = 'authorization_code'
+              AND "consumedAt" IS NULL
+              AND "deletedAt" IS NULL
+            "#,
+        )
+        .bind(token_hash)
+        .bind(now)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| format!("failed to consume McpOAuthToken auth code: {e}"))?;
+
+        Ok(res.rows_affected() > 0)
+    }
+
+    async fn delete_expired_token(&self, token_hash: &str) -> Result<(), String> {
+        sqlx::query(
+            r#"
+            UPDATE "McpOAuthToken"
+            SET "deletedAt" = NOW(),
+                "updatedAt" = NOW()
+            WHERE "tokenHash" = $1
+              AND "deletedAt" IS NULL
+            "#,
+        )
+        .bind(token_hash)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| format!("failed to delete expired McpOAuthToken: {e}"))?;
+        Ok(())
+    }
+
+    async fn issue_token_pair(
+        &self,
+        grant_id: &str,
+        claim_refresh_hash: Option<&str>,
+        access_hash: &str,
+        access_expires_at: DateTime<Utc>,
+        refresh_hash: &str,
+        refresh_expires_at: DateTime<Utc>,
+        now: DateTime<Utc>,
+    ) -> Result<Option<OAuthGrantRecord>, String> {
+        let Ok(grant_uuid) = Uuid::parse_str(grant_id.trim()) else {
+            return Ok(None);
+        };
+
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| format!("failed to begin issue_token_pair transaction: {e}"))?;
+
+        let grant_row: Option<(String, String, Uuid, Uuid, String, String)> = sqlx::query_as(
+            r#"
+            SELECT "clientId", name, "userId", "projectId", scope, resource
+            FROM "McpOAuthGrant"
+            WHERE _id = $1
+              AND "deletedAt" IS NULL
+            FOR UPDATE
+            "#,
+        )
+        .bind(grant_uuid)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| format!("failed to lock McpOAuthGrant: {e}"))?;
+
+        let Some((client_id, client_name, user_uuid, project_uuid, scope_str, resource)) =
+            grant_row
+        else {
+            tx.rollback()
+                .await
+                .map_err(|e| format!("failed to rollback transaction: {e}"))?;
+            return Ok(None);
+        };
+
+        sqlx::query(
+            r#"
+            UPDATE "McpOAuthGrant"
+            SET "activatedAt" = COALESCE("activatedAt", $2),
+                "lastUsedAt" = $2,
+                "expiresAt" = GREATEST("expiresAt", $3),
+                "updatedAt" = NOW()
+            WHERE _id = $1
+            "#,
+        )
+        .bind(grant_uuid)
+        .bind(now)
+        .bind(refresh_expires_at)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("failed to update McpOAuthGrant: {e}"))?;
+
+        if let Some(refresh_to_claim) = claim_refresh_hash {
+            sqlx::query(
+                r#"
+                UPDATE "McpOAuthToken"
+                SET "consumedAt" = COALESCE("consumedAt", $2),
+                    "updatedAt" = NOW()
+                WHERE "tokenHash" = $1
+                  AND "deletedAt" IS NULL
+                "#,
+            )
+            .bind(refresh_to_claim)
+            .bind(now)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| format!("failed to mark refresh token consumed: {e}"))?;
+        }
+
+        let access_id = Uuid::new_v4();
+        sqlx::query(
+            r#"
+            INSERT INTO "McpOAuthToken" (
+                _id,
+                version,
+                "mcpOAuthGrantId",
+                "tokenType",
+                "tokenHash",
+                "expiresAt"
+            )
+            VALUES ($1, 1, $2, 'access_token', $3, $4)
+            "#,
+        )
+        .bind(access_id)
+        .bind(grant_uuid)
+        .bind(access_hash)
+        .bind(access_expires_at)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("failed to insert access token: {e}"))?;
+
+        let refresh_id = Uuid::new_v4();
+        sqlx::query(
+            r#"
+            INSERT INTO "McpOAuthToken" (
+                _id,
+                version,
+                "mcpOAuthGrantId",
+                "tokenType",
+                "tokenHash",
+                "expiresAt"
+            )
+            VALUES ($1, 1, $2, 'refresh_token', $3, $4)
+            "#,
+        )
+        .bind(refresh_id)
+        .bind(grant_uuid)
+        .bind(refresh_hash)
+        .bind(refresh_expires_at)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("failed to insert refresh token: {e}"))?;
+
+        tx.commit()
+            .await
+            .map_err(|e| format!("failed to commit issue_token_pair transaction: {e}"))?;
+
+        let (scopes, _) = McpOAuthScope::parse_list(&scope_str);
+        Ok(Some(OAuthGrantRecord {
+            grant_id: grant_uuid.to_string(),
+            client_id,
+            client_name,
+            user_id: user_uuid.to_string(),
+            project_id: project_uuid.to_string(),
+            scopes,
+            resource,
+            revoked: false,
+        }))
+    }
+
+    async fn revoke_grant_family(&self, grant_id: &str, now: DateTime<Utc>) -> Result<(), String> {
+        let Ok(grant_uuid) = Uuid::parse_str(grant_id.trim()) else {
+            return Ok(());
+        };
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| format!("failed to begin revoke_grant_family transaction: {e}"))?;
+
+        sqlx::query(
+            r#"
+            UPDATE "McpOAuthGrant"
+            SET "deletedAt" = COALESCE("deletedAt", $2),
+                "updatedAt" = NOW()
+            WHERE _id = $1
+            "#,
+        )
+        .bind(grant_uuid)
+        .bind(now)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("failed to revoke McpOAuthGrant: {e}"))?;
+
+        sqlx::query(
+            r#"
+            UPDATE "McpOAuthToken"
+            SET "deletedAt" = COALESCE("deletedAt", $2),
+                "updatedAt" = NOW()
+            WHERE "mcpOAuthGrantId" = $1
+            "#,
+        )
+        .bind(grant_uuid)
+        .bind(now)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("failed to revoke McpOAuthToken rows: {e}"))?;
+
+        tx.commit()
+            .await
+            .map_err(|e| format!("failed to commit revoke_grant_family transaction: {e}"))?;
+
+        Ok(())
+    }
+}
+
+// ============================================================================
+// 6. PgMcpAuditStore (McpAuditStore -> PostgreSQL ou_mcp_audit_log)
+// ============================================================================
+
+/// PostgreSQL-backed [`McpAuditStore`] persisting MCP tool invocations to `ou_mcp_audit_log`.
+#[derive(Debug, Clone)]
+pub struct PgMcpAuditStore {
+    pool: PgPool,
+}
+
+impl PgMcpAuditStore {
+    /// Creates a PostgreSQL MCP audit store backed by `pool`.
+    pub fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+
+    /// Ensures the `ou_mcp_audit_log` table and index exist (idempotent).
+    pub async fn ensure_schema(&self) -> Result<(), String> {
+        sqlx::query(
+            r#"
+            CREATE TABLE IF NOT EXISTS ou_mcp_audit_log (
+                id uuid PRIMARY KEY,
+                "timestamp" timestamptz NOT NULL,
+                tool_name text NOT NULL,
+                project_id text,
+                user_id text,
+                mcp_client_id text,
+                mcp_client_name text,
+                success boolean NOT NULL
+            )
+            "#,
+        )
+        .execute(&self.pool)
+        .await
+        .map_err(|e| format!("failed to create ou_mcp_audit_log table: {e}"))?;
+
+        sqlx::query(
+            r#"
+            CREATE INDEX IF NOT EXISTS idx_ou_mcp_audit_log_project_ts
+            ON ou_mcp_audit_log (project_id, "timestamp" DESC)
+            "#,
+        )
+        .execute(&self.pool)
+        .await
+        .map_err(|e| format!("failed to create ou_mcp_audit_log index: {e}"))?;
+
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl McpAuditStore for PgMcpAuditStore {
+    async fn record(&self, entry: &McpAuditEntry) -> Result<(), String> {
+        sqlx::query(
+            r#"
+            INSERT INTO ou_mcp_audit_log (
+                id,
+                "timestamp",
+                tool_name,
+                project_id,
+                user_id,
+                mcp_client_id,
+                mcp_client_name,
+                success
+            )
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(entry.timestamp)
+        .bind(&entry.tool_name)
+        .bind(entry.project_id.as_deref())
+        .bind(entry.user_id.as_deref())
+        .bind(entry.mcp_client_id.as_deref())
+        .bind(entry.mcp_client_name.as_deref())
+        .bind(entry.success)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| format!("failed to insert ou_mcp_audit_log row: {e}"))?;
+        Ok(())
+    }
+
+    async fn list(
+        &self,
+        project_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<McpAuditEntry>, String> {
+        let lim = i64::try_from(limit.clamp(1, 1_000)).unwrap_or(100);
+        #[allow(clippy::type_complexity)]
+        let rows: Vec<(
+            DateTime<Utc>,
+            String,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            bool,
+        )> = match project_id {
+            Some(pid) => sqlx::query_as(
+                r#"
+                    SELECT
+                        "timestamp",
+                        tool_name,
+                        project_id,
+                        user_id,
+                        mcp_client_id,
+                        mcp_client_name,
+                        success
+                    FROM ou_mcp_audit_log
+                    WHERE project_id = $1
+                    ORDER BY "timestamp" DESC
+                    LIMIT $2
+                    "#,
+            )
+            .bind(pid)
+            .bind(lim)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| format!("failed to list ou_mcp_audit_log rows: {e}"))?,
+            None => sqlx::query_as(
+                r#"
+                    SELECT
+                        "timestamp",
+                        tool_name,
+                        project_id,
+                        user_id,
+                        mcp_client_id,
+                        mcp_client_name,
+                        success
+                    FROM ou_mcp_audit_log
+                    ORDER BY "timestamp" DESC
+                    LIMIT $1
+                    "#,
+            )
+            .bind(lim)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| format!("failed to list ou_mcp_audit_log rows: {e}"))?,
+        };
+
+        Ok(rows
+            .into_iter()
+            .map(
+                |(
+                    timestamp,
+                    tool_name,
+                    project_id,
+                    user_id,
+                    mcp_client_id,
+                    mcp_client_name,
+                    success,
+                )| McpAuditEntry {
+                    timestamp,
+                    tool_name,
+                    project_id,
+                    user_id,
+                    mcp_client_id,
+                    mcp_client_name,
+                    success,
+                },
+            )
+            .collect())
+    }
+}

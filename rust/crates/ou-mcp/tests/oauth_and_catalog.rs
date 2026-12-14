@@ -219,14 +219,16 @@ async fn oauth_pkce_dcr_cimd_refresh_replay_and_delegation_lifecycle(
         .ok_or("t0")?;
 
     // DCR confidential client (client_secret_basic)
-    let reg = oauth.register_client(
-        ClientMetadata::parse_registration_request(&json!({
-            "client_name": "Cursor IDE",
-            "redirect_uris": ["http://127.0.0.1:4567/callback"],
-            "token_endpoint_auth_method": "client_secret_basic",
-        }))?,
-        t0,
-    )?;
+    let reg = oauth
+        .register_client(
+            ClientMetadata::parse_registration_request(&json!({
+                "client_name": "Cursor IDE",
+                "redirect_uris": ["http://127.0.0.1:4567/callback"],
+                "token_endpoint_auth_method": "client_secret_basic",
+            }))?,
+            t0,
+        )
+        .await?;
     let client_secret = reg.client_secret.clone().ok_or("expected client_secret")?;
 
     let authorize = |method: &str, scope: &str, state: &str, resource: Option<&str>| {
@@ -288,7 +290,9 @@ async fn oauth_pkce_dcr_cimd_refresh_replay_and_delegation_lifecycle(
     )
     .await
     .map_err(|refusal| format!("{refusal:?}"))?;
-    let code = oauth.grant_consent(&auth_req, MEMBER, PROJECT, auth_req.scopes.clone(), t0);
+    let code = oauth
+        .grant_consent(&auth_req, MEMBER, PROJECT, auth_req.scopes.clone(), t0)
+        .await?;
     let redir = success_redirect(&oauth.config, &auth_req, &code).ok_or("redirect")?;
     assert!(redir.contains(&code) && redir.contains("iss="));
 
@@ -325,7 +329,9 @@ async fn oauth_pkce_dcr_cimd_refresh_replay_and_delegation_lifecycle(
     let auth_req = authorize("S256", "mcp:read mcp:write offline_access", "st-ok", None)
         .await
         .map_err(|refusal| format!("{refusal:?}"))?;
-    let code = oauth.grant_consent(&auth_req, MEMBER, PROJECT, auth_req.scopes.clone(), t0);
+    let code = oauth
+        .grant_consent(&auth_req, MEMBER, PROJECT, auth_req.scopes.clone(), t0)
+        .await?;
 
     // Valid exchange
     let tok1 = oauth

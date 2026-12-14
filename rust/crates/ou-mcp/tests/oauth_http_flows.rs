@@ -483,7 +483,8 @@ async fn issue_code(
     let code = h
         .state
         .oauth
-        .grant_consent(&request, MEMBER, PROJECT, scopes, Utc::now());
+        .grant_consent(&request, MEMBER, PROJECT, scopes, Utc::now())
+        .await?;
     Ok((code, verifier))
 }
 
@@ -3454,6 +3455,7 @@ async fn with_oauth_off_the_authorization_server_is_not_there() -> TestResult {
     let refusal = state
         .oauth
         .register_client(metadata, Utc::now())
+        .await
         .err()
         .ok_or("refused")?;
     assert_eq!(refusal.status, StatusCode::NOT_FOUND);

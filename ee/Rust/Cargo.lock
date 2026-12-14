@@ -2519,9 +2519,11 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "sqlx",
  "subtle",
  "thiserror",
  "tokio",
+ "tracing",
  "url",
  "uuid",
 ]
