@@ -996,6 +996,250 @@ pub fn build_pipelines_router(state: Arc<AiState>) -> Router {
         .with_state(state)
 }
 
+/// Constructs the Axum router mounting all AI pipeline routes at their Node
+/// `/api/...` paths without duplicating routes owned by [`crate::api::build_ai_api_router`]
+/// (`/api/ai-chat/providers`, `/api/ai/recharge`, `/api/ai/daily-usage`,
+/// `/api/llm-provider/global-llms`) or `ou-domain-incidents`
+/// (`/api/incident/generate-*-from-ai/*`, `/api/incident-episode/generate-postmortem-from-ai/*`,
+/// `/api/alert/generate-note-from-ai/*`, `/api/incident-video-call/*/call-summary`).
+pub fn build_app_pipelines_router(state: Arc<AiState>) -> Router {
+    let nested_api = Router::new()
+        // Ask AI Chat (except /ai-chat/providers, owned by api::build_ai_api_router)
+        .route("/ai-chat/send-message", post(chat_send_message))
+        .route(
+            "/ai-chat/respond-to-approval",
+            post(chat_respond_to_approval),
+        )
+        .route("/ai-chat/cancel-run", post(chat_cancel_run))
+        .route("/ai-chat/message-feedback", post(chat_message_feedback))
+        .route("/ai-chat/message-test-page", post(chat_message_test_page))
+        .route(
+            "/ai-chat/rename-conversation",
+            post(chat_rename_conversation),
+        )
+        // SRE Investigations
+        .route(
+            "/ai-investigation/incident",
+            post(investigation_for_incident),
+        )
+        .route("/ai-investigation/alert", post(investigation_for_alert))
+        .route(
+            "/ai-investigation/investigate-now",
+            post(investigation_start),
+        )
+        .route("/ai-investigation/try-again", post(investigation_start))
+        .route("/ai-investigation/evidence", post(investigation_evidence))
+        .route("/ai-investigation/verdict", post(investigation_verdict))
+        .route(
+            "/ai-investigation/create-fix-task",
+            post(investigation_create_task),
+        )
+        .route(
+            "/ai-investigation/code-fix-suggestion",
+            post(investigation_suggestion),
+        )
+        .route(
+            "/ai-investigation/performance-fix-suggestion",
+            post(investigation_suggestion),
+        )
+        .route(
+            "/ai-investigation/create-performance-fix-task",
+            post(investigation_create_task),
+        )
+        .route(
+            "/ai-investigation/profile-fix-suggestion",
+            post(investigation_suggestion),
+        )
+        .route(
+            "/ai-investigation/create-profile-fix-task",
+            post(investigation_create_task),
+        )
+        .route(
+            "/ai-investigation/telemetry-improvement-suggestion",
+            post(investigation_suggestion),
+        )
+        .route(
+            "/ai-investigation/create-telemetry-improvement-task",
+            post(investigation_create_task),
+        )
+        .route(
+            "/ai-investigation/conversation",
+            post(investigation_conversation_get),
+        )
+        .route(
+            "/ai-investigation/conversation/send-message",
+            post(chat_send_message),
+        )
+        .route(
+            "/ai-investigation/conversation/respond-to-approval",
+            post(chat_respond_to_approval),
+        )
+        .route(
+            "/ai-investigation/conversation/cancel-run",
+            post(chat_cancel_run),
+        )
+        .route(
+            "/ai-first-responder/page-now",
+            post(first_responder_page_now),
+        )
+        // Scheduled maintenance AI note generation (incidents/alerts owned by ou-domain-incidents)
+        .route(
+            "/scheduled-maintenance/generate-note-from-ai/{scheduledMaintenanceId}",
+            post(generate_maintenance_note),
+        )
+        // AI Insights & Exceptions
+        .route("/ai-insight/verdict", post(ai_insight_verdict))
+        .route("/ai-insight/resolve", post(ai_insight_resolve))
+        .route("/ai-insight/reopen", post(ai_insight_reopen))
+        .route("/ai-insight/triage-run", post(ai_insight_triage))
+        .route("/ai-insight/triage-try-again", post(ai_insight_triage))
+        .route(
+            "/ai-insight/deploy-regression-revert",
+            post(ai_insight_deploy_regression_revert),
+        )
+        .route(
+            "/telemetry-exception/create-ai-agent-task/{id}",
+            post(exception_create_task),
+        )
+        .route(
+            "/telemetry-exception/ai-explanation/{id}",
+            post(exception_ai_explanation),
+        )
+        .route(
+            "/telemetry-exception/similar-ai-check/{id}",
+            post(exception_ai_explanation),
+        )
+        .route(
+            "/telemetry-exception/get-ai-agent-task/{id}",
+            get(exception_get_task),
+        )
+        .route(
+            "/telemetry-exception/ai-fix-readiness/{id}",
+            get(exception_fix_readiness),
+        )
+        .route("/telemetry-exception/ai-digest", post(exception_summary))
+        .route(
+            "/telemetry-exception/dashboard-summary",
+            post(exception_summary),
+        )
+        // Auto-Remediation
+        .route("/auto-remediation/approve", post(auto_remediation_approve))
+        .route("/auto-remediation/dry-run", post(auto_remediation_dry_run))
+        .route("/auto-remediation/dismiss", post(auto_remediation_dismiss))
+        .route(
+            "/auto-remediation/save-as-runbook",
+            post(auto_remediation_save_as_runbook),
+        )
+        .route(
+            "/auto-remediation/try-again",
+            post(auto_remediation_try_again),
+        )
+        // Security AI (uses `{id}` to align with BaseApiRouter's `/api/security-case/{id}/*`)
+        .route("/security-case/{id}/ai-triage", post(security_case_triage))
+        .route(
+            "/security-case/{id}/ai-triage/start",
+            post(security_case_triage),
+        )
+        .route(
+            "/security-case/{id}/ai-triage/evidence",
+            post(security_case_evidence),
+        )
+        .route(
+            "/security-case/{id}/ai-response",
+            post(security_case_response),
+        )
+        .route(
+            "/security-case/{id}/ai-response/start",
+            post(security_case_response),
+        )
+        .route(
+            "/security-case/{id}/ai-response/take-over",
+            post(security_case_take_over),
+        )
+        .route(
+            "/security-case/{id}/ai-response/page-now",
+            post(security_case_page_now),
+        )
+        .route(
+            "/security-case/{id}/ai-response/actions/{actionId}/{decision}",
+            post(security_case_action_decision),
+        )
+        .route("/detection-rule/draft-with-ai", post(detection_rule_draft))
+        // Code-Fix readiness & provider / external MCP tests
+        .route("/ai-readiness/code-fix", post(code_fix_readiness))
+        .route("/llm-provider/test", post(llm_provider_test))
+        .route("/external-mcp-server/test", post(external_mcp_server_test))
+        .route(
+            "/external-mcp-server/discover",
+            post(external_mcp_server_discover),
+        );
+
+    // Code-Fix Server APIs already carry their `/api/` prefix.
+    let agent_api = Router::new()
+        .route("/api/ai-agent/alive", post(code_fix_alive))
+        .route(
+            "/api/ai-agent-task/get-pending-task",
+            post(code_fix_get_pending),
+        )
+        .route(
+            "/api/ai-agent-task/update-task-status",
+            post(code_fix_update_status),
+        )
+        .route(
+            "/api/ai-agent-data/get-exception-details",
+            post(code_fix_data_read),
+        )
+        .route(
+            "/api/ai-agent-data/get-code-repositories",
+            post(code_fix_data_read),
+        )
+        .route(
+            "/api/ai-agent-data/get-instrumentation-task-details",
+            post(code_fix_data_read),
+        )
+        .route(
+            "/api/ai-agent-data/get-github-task-details",
+            post(code_fix_data_read),
+        )
+        .route(
+            "/api/ai-agent-data/get-code-task-details",
+            post(code_fix_data_read),
+        )
+        .route(
+            "/api/ai-agent-data/get-repository-token",
+            post(code_fix_data_read),
+        )
+        .route(
+            "/api/ai-agent-data/open-pull-request",
+            post(code_fix_open_pr),
+        )
+        .route(
+            "/api/ai-agent-data/record-pull-request",
+            post(code_fix_record_pr),
+        )
+        .route(
+            "/api/ai-agent-data/post-github-review",
+            post(code_fix_data_read),
+        )
+        .route(
+            "/api/ai-agent-data/llm-completion",
+            post(code_fix_llm_completion),
+        )
+        .route(
+            "/api/ai-agent-data/get-telemetry-tools",
+            post(code_fix_telemetry_tools),
+        )
+        .route(
+            "/api/ai-agent-data/run-telemetry-tool",
+            post(code_fix_run_telemetry_tool),
+        );
+
+    Router::new()
+        .nest("/api", nested_api)
+        .merge(agent_api)
+        .with_state(state)
+}
+
 // --- Ask AI Chat handlers ---
 
 async fn chat_send_message(

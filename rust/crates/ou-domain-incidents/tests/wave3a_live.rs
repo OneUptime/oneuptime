@@ -1676,3 +1676,134 @@ async fn server_products_enforces_incidents_alerts_and_oncall_write_routes() -> 
 
     Ok(())
 }
+
+#[tokio::test]
+async fn pg_transcript_provider_fetches_zoom_and_handles_missing_credentials() -> TestResult {
+    use ou_domain_incidents::state::{
+        CallSummaryStatus, IncidentVideoCallRecord, ProviderTranscriptResult, TranscriptProvider,
+    };
+    use ou_domain_incidents::PgTranscriptProvider;
+
+    let (_db, pool) = ou_testkit::or_skip!(fresh_db().await?);
+    seed_base_project(&pool).await?;
+
+    let enc_secret = "transcript-provider-test-secret";
+    let call_id = Uuid::new_v4().to_string();
+    let conn_id = Uuid::new_v4().to_string();
+
+    // Start local mock Zoom API returning a VTT transcript file.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let base = format!("http://{addr}");
+    let vtt_url = format!("{base}/download/transcript.vtt");
+    let vtt_url_clone = vtt_url.clone();
+    let mock_app = Router::new()
+        .route(
+            "/meetings/zoom-mtg-42/recordings",
+            get(move || {
+                let dl = vtt_url_clone.clone();
+                async move {
+                    axum::Json(json!({
+                        "recording_files": [
+                            {
+                                "recording_type": "audio_transcript",
+                                "file_type": "TRANSCRIPT",
+                                "download_url": dl,
+                            }
+                        ]
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/download/transcript.vtt",
+            get(|| async {
+                "WEBVTT\n\n00:00:01.000 --> 00:00:04.000\nAda: DB failover complete.\n"
+            }),
+        );
+    let _server = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_app).await;
+    });
+
+    let encrypted_secrets = ou_crypto::encrypt(
+        &json!({
+            "accessToken": "zoom-token-123",
+            "grantedScope": "cloud_recording:read:list_recording_files"
+        })
+        .to_string(),
+        enc_secret,
+    );
+    sqlx::query(
+        r#"INSERT INTO "VideoCallConnection"
+           ("_id", "version", "projectId", "name", "provider", "secrets")
+           VALUES ($1::uuid, 1, $2::uuid, 'Zoom Prod', 'Zoom', $3)"#,
+    )
+    .bind(&conn_id)
+    .bind(PROJ)
+    .bind(&encrypted_secrets)
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "IncidentVideoCall"
+           ("_id", "version", "projectId", "incidentId", "provider", "videoCallConnectionId", "title", "joinUrl", "externalMeetingId")
+           VALUES ($1::uuid, 1, $2::uuid, $3::uuid, 'Zoom', $4::uuid, 'Bridge', 'https://zoom.us/j/42', 'zoom-mtg-42')"#,
+    )
+    .bind(&call_id)
+    .bind(PROJ)
+    .bind(INC_1)
+    .bind(&conn_id)
+    .execute(&pool)
+    .await?;
+
+    let policy = SsrfPolicy {
+        allow_private_networks: true,
+        allowlist: vec![AllowlistEntry::ExactHost("127.0.0.1".to_string())],
+        ..SsrfPolicy::default()
+    };
+    let provider = PgTranscriptProvider::new(pool.clone(), enc_secret, None)
+        .with_zoom_base_url(&base)
+        .with_ssrf_policy(policy);
+
+    let call = IncidentVideoCallRecord {
+        id: call_id.clone(),
+        project_id: PROJ.to_string(),
+        incident_id: INC_1.to_string(),
+        provider: "Zoom".to_string(),
+        title: "Bridge".to_string(),
+        transcript: None,
+        transcript_source: None,
+        call_summary_status: CallSummaryStatus::NotStarted,
+        call_summary_text: None,
+        suggested_root_cause: None,
+        root_cause_suggestion_status: None,
+        root_cause_suggestion_reviewed_at: None,
+        root_cause_suggestion_reviewed_by_user_id: None,
+        posted_channel_names: Vec::new(),
+        undeletable_channel_names: Vec::new(),
+    };
+
+    // 1. Live fetch returns Found VTT from Zoom mock server.
+    let result = provider.fetch_from_provider(PROJ, &call).await?;
+    assert_eq!(
+        result,
+        ProviderTranscriptResult::Found {
+            text: "WEBVTT\n\n00:00:01.000 --> 00:00:04.000\nAda: DB failover complete.\n"
+                .to_string(),
+            format: "vtt".to_string(),
+        }
+    );
+
+    // 2. Missing meeting row returns Unavailable (NotSupported).
+    let missing_call = IncidentVideoCallRecord {
+        id: Uuid::new_v4().to_string(),
+        ..call
+    };
+    let missing = provider.fetch_from_provider(PROJ, &missing_call).await?;
+    assert!(matches!(
+        missing,
+        ProviderTranscriptResult::Unavailable { ref reason, .. } if reason == "NotSupported"
+    ));
+
+    Ok(())
+}

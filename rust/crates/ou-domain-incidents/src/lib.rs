@@ -10,6 +10,7 @@ pub mod hooks;
 pub mod incidents_api;
 pub mod live_ai;
 pub mod live_notifications;
+pub mod live_transcripts;
 pub mod oncall_api;
 pub mod page_links;
 pub mod pg;
@@ -27,6 +28,7 @@ pub mod twilio;
 
 pub use live_ai::LiveAiDraftProvider;
 pub use live_notifications::LiveNotificationDispatcher;
+pub use live_transcripts::PgTranscriptProvider;
 
 use axum::Router;
 use ou_workers::catalog::DomainExecutorRegistry;

@@ -1207,6 +1207,110 @@ impl SpaHostState {
         response
     }
 
+    /// Handles status page RSS, maintenance calendar (`.ics`), and status page /
+    /// public dashboard `llms.txt` routes (`/rss`, `/maintenance.ics`, `/llms.txt`,
+    /// `/status-page/{id}/{rss,maintenance.ics,llms.txt}`,
+    /// `/public-dashboard/{id}/llms.txt`). Returns `None` for any non-feed path or
+    /// non-GET/HEAD method.
+    pub async fn handle_feed_request(
+        &self,
+        method: &Method,
+        headers: &HeaderMap,
+        uri: &Uri,
+        client_ip: IpAddr,
+    ) -> Option<Response> {
+        if method != Method::GET && method != Method::HEAD {
+            return None;
+        }
+        let raw_host = headers
+            .get(header::HOST)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        let is_primary = is_primary_host(Some(raw_host), &self.config.primary_host);
+        let response = self
+            .dispatch_feed_request(headers, uri, raw_host, is_primary, client_ip)
+            .await?;
+        if method == Method::HEAD {
+            let (parts, _body) = response.into_parts();
+            return Some(Response::from_parts(parts, Body::empty()));
+        }
+        Some(response)
+    }
+
+    async fn dispatch_feed_request(
+        &self,
+        headers: &HeaderMap,
+        uri: &Uri,
+        raw_host: &str,
+        is_primary: bool,
+        client_ip: IpAddr,
+    ) -> Option<Response> {
+        let path = uri.path();
+        match path {
+            // The page is the one the host names, as Node's page data reads it.
+            "/rss" => {
+                let hostname = crate::public_pages::request_hostname(raw_host);
+                return Some(
+                    self.handle_rss(headers, uri, raw_host, hostname, false, client_ip)
+                        .await,
+                );
+            }
+            "/maintenance.ics" => {
+                let hostname = crate::public_pages::request_hostname(raw_host);
+                return Some(
+                    self.handle_maintenance_ics(headers, uri, raw_host, hostname, false)
+                        .await,
+                );
+            }
+            "/llms.txt" => {
+                return Some(
+                    self.handle_root_llms_txt(headers, raw_host, is_primary)
+                        .await,
+                );
+            }
+            _ => {}
+        }
+
+        // Subpath status-page / public-dashboard feeds & llms.txt
+        if let Some(rest) = path.strip_prefix("/status-page/") {
+            if let Some(id) = rest.strip_suffix("/rss") {
+                if !id.is_empty() && !id.contains('/') {
+                    return Some(
+                        self.handle_rss(headers, uri, raw_host, id, true, client_ip)
+                            .await,
+                    );
+                }
+            }
+            if let Some(id) = rest.strip_suffix("/maintenance.ics") {
+                if !id.is_empty() && !id.contains('/') {
+                    return Some(
+                        self.handle_maintenance_ics(headers, uri, raw_host, id, true)
+                            .await,
+                    );
+                }
+            }
+            if let Some(id) = rest.strip_suffix("/llms.txt") {
+                if !id.is_empty() && !id.contains('/') {
+                    return Some(
+                        self.handle_status_page_llms_txt(headers, raw_host, id, true)
+                            .await,
+                    );
+                }
+            }
+        }
+        if let Some(rest) = path.strip_prefix("/public-dashboard/") {
+            if let Some(id) = rest.strip_suffix("/llms.txt") {
+                if !id.is_empty() && !id.contains('/') {
+                    return Some(
+                        self.handle_public_dashboard_llms_txt(headers, raw_host, id, true)
+                            .await,
+                    );
+                }
+            }
+        }
+        None
+    }
+
     async fn dispatch_request(
         &self,
         headers: &HeaderMap,
@@ -1229,59 +1333,14 @@ impl SpaHostState {
             "/manifest.json" => return self.handle_manifest().await,
             "/service-worker.js" | "/sw.js" => return self.handle_service_worker(),
             "/browserconfig.xml" => return self.handle_browserconfig(),
-            // The page is the one the host names, as Node's page data reads it.
-            "/rss" => {
-                let hostname = crate::public_pages::request_hostname(raw_host);
-                return self
-                    .handle_rss(headers, uri, raw_host, hostname, false, client_ip)
-                    .await;
-            }
-            "/maintenance.ics" => {
-                let hostname = crate::public_pages::request_hostname(raw_host);
-                return self
-                    .handle_maintenance_ics(headers, uri, raw_host, hostname, false)
-                    .await;
-            }
-            "/llms.txt" => {
-                return self
-                    .handle_root_llms_txt(headers, raw_host, is_primary)
-                    .await;
-            }
             _ => {}
         }
 
-        // Subpath status-page / public-dashboard feeds & llms.txt
-        if let Some(rest) = path.strip_prefix("/status-page/") {
-            if let Some(id) = rest.strip_suffix("/rss") {
-                if !id.is_empty() && !id.contains('/') {
-                    return self
-                        .handle_rss(headers, uri, raw_host, id, true, client_ip)
-                        .await;
-                }
-            }
-            if let Some(id) = rest.strip_suffix("/maintenance.ics") {
-                if !id.is_empty() && !id.contains('/') {
-                    return self
-                        .handle_maintenance_ics(headers, uri, raw_host, id, true)
-                        .await;
-                }
-            }
-            if let Some(id) = rest.strip_suffix("/llms.txt") {
-                if !id.is_empty() && !id.contains('/') {
-                    return self
-                        .handle_status_page_llms_txt(headers, raw_host, id, true)
-                        .await;
-                }
-            }
-        }
-        if let Some(rest) = path.strip_prefix("/public-dashboard/") {
-            if let Some(id) = rest.strip_suffix("/llms.txt") {
-                if !id.is_empty() && !id.contains('/') {
-                    return self
-                        .handle_public_dashboard_llms_txt(headers, raw_host, id, true)
-                        .await;
-                }
-            }
+        if let Some(feed_resp) = self
+            .dispatch_feed_request(headers, uri, raw_host, is_primary, client_ip)
+            .await
+        {
+            return feed_resp;
         }
 
         // Direct SPA prefix dispatch
