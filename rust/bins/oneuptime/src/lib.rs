@@ -111,6 +111,91 @@ pub fn otlp_grpc_bind_addr(
     Err(format!("invalid OTLP gRPC port '{raw}'"))
 }
 
+/// Whether `config` enables only static/file-backed documentation, API reference,
+/// and install-script routes (with boot migrations off) and therefore requires no
+/// PostgreSQL, ClickHouse, or Valkey connections to serve requests.
+fn is_stateless_docs_only(config: &AppConfig) -> bool {
+    !config.run_database_migrations_on_boot
+        && !config.enabled_features.is_empty()
+        && config.enabled_features.iter().all(|feature| {
+            matches!(
+                feature,
+                FeatureSet::Docs | FeatureSet::ApiReference | FeatureSet::Install
+            )
+        })
+}
+
+async fn build_stateless_docs_server(
+    config: &AppConfig,
+    env: &EnvSource,
+    state: RuntimeState,
+    enterprise: Enterprise,
+) -> Result<(Router, Option<ou_app::Routes>), String> {
+    let edition = ou_app::edition::decide(env, enterprise).map_err(|e| e.to_string())?;
+    let mut docs_env = env.clone();
+    if docs_env.get_non_empty("BLOB_STORE_BACKEND").is_none() {
+        docs_env.set("BLOB_STORE_BACKEND", "memory");
+    }
+    if ou_config::is_shipped_secret_value(docs_env.get("ENCRYPTION_SECRET")) {
+        docs_env.set("ENCRYPTION_SECRET", "stateless-docs-ephemeral-signing-key");
+    }
+    let datastores = ou_app::Datastores::connect(&docs_env, std::time::Duration::from_secs(1))
+        .await
+        .map_err(|e| e.to_string())?;
+    let env_names: Vec<String> = std::env::vars_os()
+        .map(|(name, _)| name.to_string_lossy().into_owned())
+        .collect();
+    let database = ou_app::database::AppDatabase::with_enterprise_env(
+        &docs_env,
+        &env_names,
+        &datastores,
+        edition.module(),
+    )
+    .map_err(|e| e.to_string())?;
+    let signing_key = ou_app::keys::token_signing_key(&datastores.postgres, &docs_env).await?;
+    let auth_settings = ou_app::auth::auth_settings(&docs_env, &env_names, &edition);
+    let auth = ou_app::auth::resolver::<ou_app::datastores::AppCache>(
+        auth_settings,
+        datastores.postgres.clone(),
+        None,
+        &signing_key,
+        None,
+    )
+    .await?;
+    let files = ou_app::AppFiles::from_env(&docs_env);
+    let (mounted, mounts) = ou_app::features::mount(&ou_app::features::Context {
+        config,
+        env: &docs_env,
+        env_names: &env_names,
+        files: &files,
+        datastores: &datastores,
+        signing_key: &signing_key,
+        database: &database,
+        edition: &edition,
+        auth: &auth,
+        workers: None,
+        realtime: None,
+        otlp: None,
+    });
+    for missing in &mounts.not_mounted {
+        if missing
+            .feature_set
+            .is_some_and(|fs| config.enabled_features.contains(&fs))
+        {
+            tracing::warn!(
+                router = missing.router,
+                lacks = missing.lacks,
+                "stateless docs feature router was not mounted"
+            );
+        }
+    }
+    let router = ou_app::http::wrap(
+        ou_runtime::build_runtime_router(state, mounted),
+        &ou_app::http::HttpSettings::new(config, &docs_env),
+    );
+    Ok((router, None))
+}
+
 async fn build_app_server(
     config: &AppConfig,
     env: &EnvSource,
@@ -125,6 +210,9 @@ async fn build_app_server(
         };
         let home_state = ou_home::HomeState::new(home_cfg)?;
         return Ok((ou_home::build_home_router(home_state, state), None));
+    }
+    if is_stateless_docs_only(config) {
+        return build_stateless_docs_server(config, env, state, enterprise).await;
     }
     let mut boot_steps = Vec::new();
     if config.run_database_migrations_on_boot {
@@ -872,6 +960,62 @@ mod tests {
         shutdown.trigger(&gate);
         let res = task.await??;
         assert!(res.starts_with("stopped 127.0.0.1:"), "{res}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn stateless_docs_and_reference_serve_without_datastores(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempdir()?;
+        let docs_dir = root.path().join("app/FeatureSet/Docs");
+        std::fs::create_dir_all(docs_dir.join("Content/en/introduction"))?;
+        std::fs::create_dir_all(docs_dir.join("Locales"))?;
+        std::fs::create_dir_all(docs_dir.join("Static"))?;
+        std::fs::write(
+            docs_dir.join("nav.json"),
+            r#"[{"section":"Get Started","title":"Introduction","links":[{"title":"Getting Started","url":"/docs/introduction/getting-started","isGuide":false}]}]"#,
+        )?;
+        std::fs::write(
+            docs_dir.join("Content/en/introduction/getting-started.md"),
+            "# Getting Started\n\nHello from stateless docs.\n",
+        )?;
+
+        let env = EnvSource::from_pairs([
+            ("HOST", "oneuptime.com"),
+            ("HTTP_PROTOCOL", "https"),
+            ("ENABLED_FEATURES", "docs,api-reference,install"),
+            ("RUN_DATABASE_MIGRATIONS_ON_BOOT", "false"),
+            ("DATABASE_HOST", "127.0.0.1"),
+            ("DATABASE_PORT", "1"),
+            (
+                "ONEUPTIME_FILES_ROOT",
+                root.path().to_str().ok_or("non-utf8 path")?,
+            ),
+        ]);
+        let cfg = AppConfig::from_env(&env, None, None)?;
+        assert!(is_stateless_docs_only(&cfg));
+        let state = RuntimeState::new("api", "OneUptime", "18.7.0", "dev");
+        state.gate().open();
+        let app = build_app_router(&cfg, &env, state, None).await?;
+
+        let ref_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/reference/en/introduction")
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(ref_resp.status(), StatusCode::OK);
+
+        let docs_resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/docs/en/introduction/getting-started")
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(docs_resp.status(), StatusCode::OK);
         Ok(())
     }
 }
