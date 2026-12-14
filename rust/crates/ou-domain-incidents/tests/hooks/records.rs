@@ -7,8 +7,8 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{
-    CreateBy, DbError, HookContext, InteractionProps, ModelHooks, OnCreate, PgHookRegistry, PgRow,
-    PgService, PgServiceConfig, PlanType, SqlxPgExecutor, UserPermission,
+    CreateBy, DbError, HookContext, InteractionProps, ModelHooks, OnCreate, PermissionScope,
+    PgHookRegistry, PgRow, PgService, PgServiceConfig, PlanType, SqlxPgExecutor, UserPermission,
     UserTenantAccessPermission,
 };
 use ou_domain_incidents::hooks::{
@@ -44,6 +44,7 @@ const ODD_TEMPLATE: &str = "c9c9c9c9-0002-4000-8000-000000000002";
 const MISSING_TEMPLATE: &str = "c9c9c9c9-0003-4000-8000-000000000003";
 const STATUS_PAGE: &str = "cacacaca-0001-4000-8000-000000000001";
 const EPISODE: &str = "cbcbcbcb-0001-4000-8000-000000000001";
+const KEY: &str = "cccccccc-0001-4000-8000-000000000001";
 
 /// The project's incident and alert states, severities, postmortem statuses, people, teams,
 /// roles, an on-call policy, a label, templates, a status page and an episode; and another
@@ -863,12 +864,11 @@ async fn a_monitor_hands_over_roles_and_owners_with_the_incident_it_opens() -> T
     Ok(())
 }
 
-/// `OwnerRuleAssignment.addOwners` for a person's create: the owners they pick are added as
-/// their own permission to add owners allows - told of the incident by its "Created"
-/// notification, not as owners added - each once, and a person may not hand over a monitor's
-/// roles.
+/// `OwnerRuleAssignment.addOwners` for a person's create: the owners they pick are added -
+/// told of the incident by its "Created" notification, not as owners added - each once, and a
+/// person may not hand over a monitor's roles.
 #[tokio::test]
-async fn the_owners_a_person_picks_are_added_as_their_permission_allows() -> TestResult {
+async fn the_owners_a_person_picks_are_added_once_the_incident_is_saved() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(crate::common::database().await?);
     seed(&pool).await?;
     let service = records(&pool)?;
@@ -880,8 +880,7 @@ async fn the_owners_a_person_picks_are_added_as_their_permission_allows() -> Tes
         "notifyOwners": true,
         "monitorCreateAdditions": {"memberRoles": [{"userId": USER_A, "roleId": ROLE}]},
     });
-    let created =
-        create_with_misc(&service, "Incident", data.clone(), misc, member(USER_A)).await?;
+    let created = create_with_misc(&service, "Incident", data, misc, member(USER_A)).await?;
     let incident = id(&created);
     for (owner_table, owner_column, owner) in [
         ("IncidentOwnerUser", "userId", USER_A),
@@ -903,18 +902,92 @@ async fn the_owners_a_person_picks_are_added_as_their_permission_allows() -> Tes
     .fetch_one(&pool)
     .await?;
     assert_eq!(roles, 0);
+    Ok(())
+}
 
-    // One who may declare incidents but not add owners declares it with none.
-    let declarer = allowed(USER_A, "CreateProjectIncident");
-    let misc = json!({"ownerUsers": [USER_A]});
-    let created = create_with_misc(&service, "Incident", data, misc, declarer).await?;
-    let owners: i64 = sqlx::query_scalar(
-        r#"SELECT count(*) FROM "IncidentOwnerUser" WHERE "incidentId" = $1::uuid"#,
-    )
-    .bind(id(&created))
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(owners, 0);
+/// `user` signed in to the project, or a key of it when `user` is `None`, holding `grants`.
+fn holding(user: Option<&str>, grants: Vec<UserPermission>) -> InteractionProps {
+    let mut props = match user {
+        Some(user) => InteractionProps::for_user(user, Some(PROJECT)),
+        None => InteractionProps::for_api_key(PROJECT, KEY, Some("Deploys")),
+    };
+    props.current_plan = Some(PlanType::Enterprise);
+    props.user_tenant_access_permission.insert(
+        PROJECT.to_string(),
+        UserTenantAccessPermission {
+            permissions: grants,
+            is_sso_sign_in_awaited: false,
+        },
+    );
+    props
+}
+
+/// How many incidents and alerts the project has, and the numbers it has handed out.
+async fn records_and_numbers(pool: &PgPool) -> Result<(i64, i64, i64, i64), sqlx::Error> {
+    sqlx::query_as(&format!(
+        r#"SELECT (SELECT count(*) FROM "Incident"), (SELECT count(*) FROM "Alert"),
+            COALESCE("incidentCounter", 0)::bigint, COALESCE("alertCounter", 0)::bigint
+            FROM "Project" WHERE "_id" = '{PROJECT}'"#
+    ))
+    .fetch_one(pool)
+    .await
+}
+
+/// `OwnerRuleAssignment.checkOwnersPickedOnCreate`, from `IncidentService.onBeforeCreate` and
+/// `AlertService.onBeforeCreate`: an owner picked that the caller may not add refuses the
+/// create before anything is saved or numbered - for want of the permission to add owners, or
+/// where that permission reaches only the records the caller owns and the record is not one
+/// its creator will own.
+#[tokio::test]
+async fn owners_a_caller_may_not_add_refuse_the_create() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(crate::common::database().await?);
+    seed(&pool).await?;
+    let service = records(&pool)?;
+    let incident = json!({"title": "Checkout is down", "incidentSeverityId": SEVERITY});
+    let alert = json!({"title": "Disk full", "alertSeverityId": ALERT_SEVERITY});
+    let picked = json!({"ownerUsers": [USER_A]});
+    let cases = [
+        ("Incident", &incident, "CreateProjectIncident", "Incident"),
+        ("Alert", &alert, "CreateAlert", "Alert"),
+    ];
+
+    for (table_name, data, create, owner) in cases {
+        let before = records_and_numbers(&pool).await?;
+        // One who may create the record but not add owners to it.
+        let declarer = allowed(USER_A, create);
+        assert_eq!(
+            create_with_misc(&service, table_name, data.clone(), picked.clone(), declarer)
+                .await
+                .map(|_| ()),
+            Err(DbError::NotAuthorized(format!(
+                "You do not have permission to create {owner} User Owner."
+            ))),
+            "{table_name}"
+        );
+
+        // A key whose permission to add owners reaches only what it owns: it owns nothing it
+        // creates.
+        let mut add_owners = UserPermission::allow(format!("Create{owner}OwnerUser"))
+            .with_scope(PermissionScope::Owned);
+        add_owners.team_id = Some(TEAM.to_string());
+        let grants = vec![UserPermission::allow(create), add_owners];
+        let key = holding(None, grants.clone());
+        assert_eq!(
+            create_with_misc(&service, table_name, data.clone(), picked.clone(), key)
+                .await
+                .map(|_| ()),
+            Err(DbError::NotAuthorized(format!(
+                "Your access lets you add owners only to the {owner}s you or your teams own."
+            ))),
+            "{table_name}"
+        );
+        assert_eq!(records_and_numbers(&pool).await?, before, "{table_name}");
+
+        // A person with the same grants is let through: what they create is one its creator
+        // will own.
+        let person = holding(Some(USER_A), grants);
+        create_with_misc(&service, table_name, data.clone(), picked.clone(), person).await?;
+    }
     Ok(())
 }
 

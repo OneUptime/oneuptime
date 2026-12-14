@@ -28,6 +28,7 @@ use ou_db_pg::{
     OnCreate, PgHookRegistry, PgRow, PostgresErrorTranslator,
 };
 use ou_model_hooks::js;
+use ou_model_hooks::owner_picks::{check_owners_picked_on_create, OwnerPicks};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use std::collections::HashSet;
@@ -167,6 +168,18 @@ const ALERT: Names = Names {
     starts_at_column: "alertNumbersStartAt",
     prefix_column: "alertNumberPrefix",
 };
+
+impl Names {
+    /// Its owners' tables, of which the owners its create picks are asked
+    /// (`OwnerRuleAssignment.checkOwnersPickedOnCreate`).
+    const fn owner_picks(&self) -> OwnerPicks<'static> {
+        OwnerPicks {
+            owner_user_table: self.owner_user_table,
+            owner_team_table: self.owner_team_table,
+            record_column: self.record_column,
+        }
+    }
+}
 
 /// An incident's other names of what a template fills in, the ID column first.
 const TEMPLATE_KEYS: [&str; 2] = ["createdIncidentTemplateId", "createdIncidentTemplate"];
@@ -710,6 +723,11 @@ impl RecordHooks {
                 StartingStage::Open,
             ),
         };
+        // The owners the declarer picked, on the incident as it will be saved - with its
+        // template's labels - before its number is taken: a pick they may not add refuses it.
+        let misc = &create_by.misc_data_props;
+        check_owners_picked_on_create(ctx, names.owner_picks(), data, misc, &create_by.props)
+            .await?;
         data.insert(
             "holdsMonitors".to_string(),
             json!(stage != StartingStage::Resolved),
@@ -740,6 +758,10 @@ impl RecordHooks {
         let names = &ALERT;
         leave_out_screenshots(&mut create_by.data, "createdStateLog");
         hold_created_notification(&mut create_by.data, names.owner_notified_column);
+        // The owners picked in the form are asked about now, before anything is saved.
+        let (data, misc) = (&create_by.data, &create_by.misc_data_props);
+        check_owners_picked_on_create(ctx, names.owner_picks(), data, misc, &create_by.props)
+            .await?;
         refuse_episode_written(names, create_by)?;
         let project_id = project_of_create(names, create_by)?;
         let state_id = match read_consistent(&create_by.data, &names.state_keys, names.state_title)?
