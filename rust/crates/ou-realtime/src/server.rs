@@ -736,6 +736,7 @@ impl RealtimeServer {
                 self.recheck_project_access(Some(&project_id)).await;
             }
             AccessChange::SessionLengthsChanged => {
+                self.provider.forget_session_lengths();
                 if let Ok(lengths) = self.provider.session_lengths().await {
                     let evicted = self.sessions.apply_session_lengths(lengths);
                     for sid in evicted {

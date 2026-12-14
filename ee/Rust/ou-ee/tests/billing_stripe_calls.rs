@@ -9,13 +9,14 @@ mod stripe;
 use async_trait::async_trait;
 use chrono::{DateTime, TimeDelta, Utc};
 use ou_billing::{
-    BeforeUsageWrite, BillingError, BillingProvider, BillingSubscription, LiveUsageAuthorization,
-    MeteredPaymentCheck, MeteredPlanPrice, MeteredPlanReportOptions, MeteredSubscription,
-    MeteredUsageWriteOptions, NewCustomer, PaymentMethod, ProductType, ServerMeteredPlan,
-    SubscribeToMeteredPlan, SubscribeToPlan, SubscriptionItemSpec, SubscriptionPlan,
-    SubscriptionStatus, SubscriptionStatusEntry, SubscriptionStatusPage, Trial,
-    CLIENT_SECRET_MISSING, MIN_REQUIRED_PAYMENT_METHOD_NOT_MET, PAYMENT_METHOD_NOT_OWNED,
-    PROMO_CODE_INVALID, SUBSCRIPTION_ITEM_NOT_FOUND,
+    BeforeUsageWrite, BillingError, BillingProvider, BillingSubscription, InvoiceCharge,
+    LiveUsageAuthorization, MeteredPaymentCheck, MeteredPlanPrice, MeteredPlanReportOptions,
+    MeteredSubscription, MeteredUsageWriteOptions, NewCustomer, PaymentMethod, ProductType,
+    ServerMeteredPlan, SubscribeToMeteredPlan, SubscribeToPlan, SubscriptionItemSpec,
+    SubscriptionPlan, SubscriptionStatus, SubscriptionStatusEntry, SubscriptionStatusPage, Trial,
+    CLIENT_SECRET_MISSING, INVOICE_NOT_GENERATED, MIN_REQUIRED_PAYMENT_METHOD_NOT_MET,
+    PAYMENT_METHOD_NOT_OWNED, PROMO_CODE_INVALID, SUBSCRIPTION_ITEM_NOT_FOUND,
+    UNEXPECTED_INVOICE_DISCOUNT,
 };
 use ou_ee::billing::{
     StripeBillingProvider, DEFAULT_STRIPE_INVOICE_FOOTER, PAYMENT_METHOD_TYPES,
@@ -1910,6 +1911,162 @@ async fn a_promo_code_is_valid_as_stripe_says_and_refused_in_its_words() -> Test
         Err(BillingError::BadData(
             "An error occurred with our connection to Stripe. Request was retried 2 times.".into()
         ))
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn prepaid_invoice_clears_discounts_and_voids_on_discount_or_payment_failure() -> TestResult {
+    let mock = MockStripe::default();
+    let stripe = provider(&mock).await?;
+
+    // 1. Happy path: clears customer discounts (`discounts=""`), marks line item
+    //    non-discountable (`discountable=false`), finalizes, and pays.
+    mock.on(
+        "POST /invoices",
+        vec![
+            reply(200, json!({"id": "in_ok"})),
+            reply(200, json!({})),
+            reply(200, json!({"id": "in_disc_open"})),
+            reply(200, json!({"id": "in_disc_paid"})),
+            reply(200, json!({"id": "in_pay_fail"})),
+        ],
+    );
+    mock.on(
+        "POST /invoiceitems",
+        vec![
+            reply(200, json!({"id": "ii_1"})),
+            reply(200, json!({"id": "ii_2"})),
+            reply(200, json!({"id": "ii_3"})),
+            reply(200, json!({"id": "ii_4"})),
+        ],
+    );
+    mock.on(
+        "POST /invoices/in_ok/finalize",
+        vec![reply(
+            200,
+            json!({"id": "in_ok", "status": "open", "total_discount_amounts": []}),
+        )],
+    );
+    mock.on(
+        "POST /invoices/in_ok/pay",
+        vec![reply(200, json!({"id": "in_ok", "status": "paid"}))],
+    );
+    mock.on(
+        "POST /invoices/in_disc_open/finalize",
+        vec![reply(
+            200,
+            json!({
+                "id": "in_disc_open",
+                "status": "open",
+                "total_discount_amounts": [{"amount": 2500}]
+            }),
+        )],
+    );
+    mock.on(
+        "POST /invoices/in_disc_open/void",
+        vec![reply(200, json!({"id": "in_disc_open", "status": "void"}))],
+    );
+    mock.on(
+        "POST /invoices/in_disc_paid/finalize",
+        vec![reply(
+            200,
+            json!({
+                "id": "in_disc_paid",
+                "status": "paid",
+                "total_discount_amounts": [{"amount": 2500}]
+            }),
+        )],
+    );
+    mock.on(
+        "POST /invoices/in_pay_fail/finalize",
+        vec![reply(200, json!({"id": "in_pay_fail", "status": "open"}))],
+    );
+    mock.on(
+        "POST /invoices/in_pay_fail/pay",
+        vec![refusal(
+            402,
+            "card_error",
+            Some("card_declined"),
+            "Your card was declined.",
+        )],
+    );
+    mock.on(
+        "POST /invoices/in_pay_fail/void",
+        vec![reply(200, json!({"id": "in_pay_fail", "status": "void"}))],
+    );
+
+    let charge = InvoiceCharge {
+        customer_id: "cus_ai",
+        item_text: "AI Balance Recharge",
+        amount_in_usd: 25.0,
+    };
+    stripe.generate_invoice_and_charge_customer(charge).await?;
+    let calls = mock.take_calls();
+    assert_eq!(calls.len(), 4);
+    assert_eq!(
+        calls[0].form(),
+        pairs(&[
+            ("customer", "cus_ai"),
+            ("auto_advance", "true"),
+            ("collection_method", "charge_automatically"),
+            ("discounts", ""),
+        ])
+    );
+    assert_eq!(
+        calls[1].form(),
+        pairs(&[
+            ("invoice", "in_ok"),
+            ("amount", "2500"),
+            ("description", "AI Balance Recharge"),
+            ("customer", "cus_ai"),
+            ("discountable", "false"),
+        ])
+    );
+    assert_eq!(calls[2].path, "/invoices/in_ok/finalize");
+    assert_eq!(calls[3].path, "/invoices/in_ok/pay");
+
+    // 2. Missing invoice id -> INVOICE_NOT_GENERATED.
+    assert_eq!(
+        stripe.generate_invoice_and_charge_customer(charge).await,
+        Err(BillingError::Api(INVOICE_NOT_GENERATED.to_string()))
+    );
+    mock.take_calls();
+
+    // 3. Unexpected discount on open invoice -> voided + UNEXPECTED_INVOICE_DISCOUNT.
+    assert_eq!(
+        stripe.generate_invoice_and_charge_customer(charge).await,
+        Err(BillingError::Api(UNEXPECTED_INVOICE_DISCOUNT.to_string()))
+    );
+    let routes = mock.take_calls();
+    assert_eq!(
+        routes.last().map(|c| c.path.as_str()),
+        Some("/invoices/in_disc_open/void")
+    );
+
+    // 4. Unexpected discount on already-paid invoice -> not voided + UNEXPECTED_INVOICE_DISCOUNT.
+    assert_eq!(
+        stripe.generate_invoice_and_charge_customer(charge).await,
+        Err(BillingError::Api(UNEXPECTED_INVOICE_DISCOUNT.to_string()))
+    );
+    let routes = mock.take_calls();
+    assert_eq!(
+        routes.last().map(|c| c.path.as_str()),
+        Some("/invoices/in_disc_paid/finalize")
+    );
+
+    // 5. Payment failure -> invoice voided and card error returned.
+    assert_eq!(
+        stripe.generate_invoice_and_charge_customer(charge).await,
+        Err(BillingError::StripeApi {
+            status: 402,
+            message: "Your card was declined.".to_string(),
+        })
+    );
+    let routes = mock.take_calls();
+    assert_eq!(
+        routes.last().map(|c| c.path.as_str()),
+        Some("/invoices/in_pay_fail/void")
     );
     Ok(())
 }

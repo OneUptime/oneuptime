@@ -16,9 +16,10 @@ use crate::billing::{
 };
 use crate::stripe_api::{encode_path_segment, id_of, list_data, CallError, StripeApi};
 use ou_billing::{
-    MeteredPlanReportOptions, MeteredSubscription, NewCustomer, PlanSubscription,
-    SubscribeToMeteredPlan, SubscribeToPlan, Trial, MIN_REQUIRED_PAYMENT_METHOD_NOT_MET,
-    PAYMENT_METHOD_NOT_OWNED, PROMO_CODE_INVALID, SUBSCRIPTION_ITEM_NOT_FOUND,
+    InvoiceCharge, MeteredPlanReportOptions, MeteredSubscription, NewCustomer, PlanSubscription,
+    SubscribeToMeteredPlan, SubscribeToPlan, Trial, INVOICE_NOT_GENERATED,
+    MIN_REQUIRED_PAYMENT_METHOD_NOT_MET, PAYMENT_METHOD_NOT_OWNED, PROMO_CODE_INVALID,
+    SUBSCRIPTION_ITEM_NOT_FOUND, UNEXPECTED_INVOICE_DISCOUNT,
 };
 
 /// The payment method types a customer's methods are listed by, in Node's
@@ -797,6 +798,67 @@ impl StripeApi<'_> {
         self.post(&path, &[], None).await?;
         Ok(())
     }
+
+    /// Node's `generateInvoiceAndChargeCustomer`: creates an invoice with
+    /// inherited customer-level coupons cleared (`discounts=""`), adds a
+    /// non-discountable line item (`discountable="false"`), finalizes it, and
+    /// refuses (voiding if unpaid) if any discount was still applied (#11862).
+    pub(crate) async fn create_and_finalize_prepaid_invoice(
+        &self,
+        charge: InvoiceCharge<'_>,
+    ) -> Result<String, BillingError> {
+        let created = self
+            .post(
+                "/invoices",
+                &[
+                    ("customer", charge.customer_id),
+                    ("auto_advance", "true"),
+                    ("collection_method", "charge_automatically"),
+                    ("discounts", ""),
+                ],
+                None,
+            )
+            .await?;
+        let invoice_id = id_of(&created["id"])
+            .ok_or_else(|| BillingError::Api(INVOICE_NOT_GENERATED.to_string()))?;
+        let amount_in_cents = (charge.amount_in_usd * 100.0).round() as i64;
+        let amount_text = amount_in_cents.to_string();
+        self.post(
+            "/invoiceitems",
+            &[
+                ("invoice", invoice_id),
+                ("amount", amount_text.as_str()),
+                ("description", charge.item_text),
+                ("customer", charge.customer_id),
+                ("discountable", "false"),
+            ],
+            None,
+        )
+        .await?;
+        let finalize_path = format!("/invoices/{}/finalize", encode_path_segment(invoice_id));
+        let finalized = self.post(&finalize_path, &[], None).await?;
+        if invoice_total_discount_in_cents(&finalized) > 0 {
+            if !matches!(finalized["status"].as_str(), Some("paid" | "void")) {
+                let _ = self.void_invoice(invoice_id).await;
+            }
+            return Err(BillingError::Api(UNEXPECTED_INVOICE_DISCOUNT.to_string()));
+        }
+        Ok(invoice_id.to_string())
+    }
+}
+
+/// Sum of `total_discount_amounts[*].amount` on a finalized Stripe invoice
+/// (`StripeBillingProvider.getInvoiceTotalDiscountInCents`).
+fn invoice_total_discount_in_cents(invoice: &Value) -> i64 {
+    invoice["total_discount_amounts"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|entry| entry["amount"].as_i64())
+                .sum()
+        })
+        .unwrap_or(0)
 }
 
 /// Node's `getSomeDaysAfter(plan.getTrialPeriod())`: the plan's trial days

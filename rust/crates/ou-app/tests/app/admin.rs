@@ -2,6 +2,8 @@
 //! master admin (Node's `ensureMasterAdminPageAccess`), the session read as
 //! Node's `readRequestSession` reads it, from ou-auth's PostgreSQL store.
 
+use std::sync::Arc;
+
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::Response;
 use http_body_util::BodyExt;
@@ -217,5 +219,86 @@ async fn a_session_that_cannot_be_read_refuses_the_page_with_the_error() -> Test
     assert!(json_of(refusal).await?["message"].is_string());
     // Neither the store nor the key is printed.
     assert_eq!(format!("{access:?}"), "AdminPageAccess { .. }");
+    Ok(())
+}
+
+#[derive(Debug)]
+struct StaticLengths(Result<Option<ou_auth::session_length::SessionLengths>, String>);
+
+#[async_trait::async_trait]
+impl ou_auth::session_length::SessionLengthSource for StaticLengths {
+    async fn user_session_lengths(
+        &self,
+    ) -> Result<Option<ou_auth::session_length::SessionLengths>, ou_auth::AuthError> {
+        self.0.clone().map_err(ou_auth::AuthError::Internal)
+    }
+}
+
+#[tokio::test]
+async fn admin_page_access_enforces_enterprise_session_lengths() -> TestResult {
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let pool = services.db.connect().await?;
+    let store = identity_store(pool.clone());
+    store.upsert_user(user(ADMIN, true, false)).await?;
+    let session = store.create_session(ADMIN, true, None, None).await?.id;
+    let key = signing_key();
+    let now_ms = chrono::Utc::now().timestamp_millis();
+
+    let sign_at = |signed_in_at: i64, last_active_at: i64| -> TestResult<String> {
+        let claims = UserSessionClaims {
+            user_id: ADMIN.into(),
+            email: "admin@example.com".into(),
+            name: "Admin".into(),
+            timezone: None,
+            is_master_admin: true,
+            is_global_login: true,
+            session_id: session.clone(),
+            signed_in_at: Some(signed_in_at),
+            last_active_at: Some(last_active_at),
+        };
+        Ok(JsonWebToken::sign_user_login_token(
+            &key, &claims, 900, None,
+        )?)
+    };
+
+    let limits = ou_auth::session_length::SessionLengths {
+        standard: ou_auth::session_length::SessionLengthRule {
+            length_in_minutes: Some(60),
+            idle_timeout_in_minutes: Some(30),
+        },
+        sso: ou_auth::session_length::SessionLengthRule::default(),
+    };
+    let access = admin_access(pool.clone())
+        .with_session_lengths(Some(Arc::new(StaticLengths(Ok(Some(limits))))));
+
+    // Within both max length (60m) and idle timeout (30m): live master admin.
+    let fresh = sign_at(now_ms - 10 * 60_000, now_ms - 5 * 60_000)?;
+    assert_eq!(access.read_session(&cookie(&fresh)?).await?, signed(true));
+
+    // Past max length (60m) even though recently active: ended -> Invalid.
+    let too_old = sign_at(now_ms - 90 * 60_000, now_ms - 60_000)?;
+    assert_eq!(
+        access.read_session(&cookie(&too_old)?).await?,
+        RequestSession::Invalid
+    );
+
+    // Past idle timeout (30m): ended -> Invalid.
+    let too_idle = sign_at(now_ms - 45 * 60_000, now_ms - 40 * 60_000)?;
+    assert_eq!(
+        access.read_session(&cookie(&too_idle)?).await?,
+        RequestSession::Invalid
+    );
+
+    // Unreadable session lengths fail closed with an error rather than serving the page.
+    let broken = admin_access(pool).with_session_lengths(Some(Arc::new(StaticLengths(Err(
+        "lengths unavailable".into(),
+    )))));
+    let refusal = broken
+        .refusal(&cookie(&fresh)?)
+        .await
+        .ok_or("expected fail-closed refusal when session lengths fail")?;
+    assert!(refusal.status().is_server_error());
     Ok(())
 }

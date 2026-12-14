@@ -90,10 +90,10 @@ pub use crate::stripe_calls::PAYMENT_METHOD_TYPES;
 /// code calls; [`StripeBillingProvider`] is the Enterprise Edition's
 /// implementation of it.
 pub use ou_billing::{
-    BillingError, BillingProvider, BillingSubscription, Invoice, InvoicePaymentResult,
-    MeteredPlanPrice, MeteredSubscription, MeteredUsageWriteOptions, NewCustomer, PaymentMethod,
-    PlanSubscription, SubscribeToMeteredPlan, SubscribeToPlan, SubscriptionItemSpec,
-    SubscriptionStatus, SubscriptionStatusEntry, SubscriptionStatusPage,
+    BillingError, BillingProvider, BillingSubscription, Invoice, InvoiceCharge,
+    InvoicePaymentResult, MeteredPlanPrice, MeteredSubscription, MeteredUsageWriteOptions,
+    NewCustomer, PaymentMethod, PlanSubscription, SubscribeToMeteredPlan, SubscribeToPlan,
+    SubscriptionItemSpec, SubscriptionStatus, SubscriptionStatusEntry, SubscriptionStatusPage,
 };
 
 // ============================================================================
@@ -654,6 +654,21 @@ impl BillingProvider for StripeBillingProvider {
 
     async fn void_invoice(&self, invoice_id: &str) -> Result<(), BillingError> {
         self.api().void_invoice(invoice_id).await
+    }
+
+    async fn generate_invoice_and_charge_customer(
+        &self,
+        charge: InvoiceCharge<'_>,
+    ) -> Result<(), BillingError> {
+        let invoice_id = self
+            .api()
+            .create_and_finalize_prepaid_invoice(charge)
+            .await?;
+        if let Err(err) = self.pay_invoice(&invoice_id).await {
+            let _ = self.api().void_invoice(&invoice_id).await;
+            return Err(err);
+        }
+        Ok(())
     }
 }
 

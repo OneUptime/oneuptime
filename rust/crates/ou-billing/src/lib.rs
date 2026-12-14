@@ -23,8 +23,9 @@ mod subscribe;
 mod types;
 
 pub use error::{
-    BillingError, BILLING_NOT_ENABLED, CLIENT_SECRET_MISSING, MIN_REQUIRED_PAYMENT_METHOD_NOT_MET,
-    PAYMENT_METHOD_NOT_OWNED, PROMO_CODE_INVALID, SUBSCRIPTION_ITEM_NOT_FOUND,
+    BillingError, BILLING_NOT_ENABLED, CLIENT_SECRET_MISSING, INVOICE_NOT_GENERATED,
+    MIN_REQUIRED_PAYMENT_METHOD_NOT_MET, PAYMENT_METHOD_NOT_OWNED, PROMO_CODE_INVALID,
+    SUBSCRIPTION_ITEM_NOT_FOUND, UNEXPECTED_INVOICE_DISCOUNT,
 };
 pub use metered::{
     BeforeUsageWrite, LiveUsageAuthorization, MeteredPaymentCheck, MeteredPlanPrice,
@@ -39,6 +40,6 @@ pub use subscribe::{
     Trial,
 };
 pub use types::{
-    BillingSubscription, Invoice, InvoicePaymentResult, PaymentMethod, SubscriptionItemSpec,
-    SubscriptionStatus, SubscriptionStatusEntry, SubscriptionStatusPage,
+    BillingSubscription, Invoice, InvoiceCharge, InvoicePaymentResult, PaymentMethod,
+    SubscriptionItemSpec, SubscriptionStatus, SubscriptionStatusEntry, SubscriptionStatusPage,
 };

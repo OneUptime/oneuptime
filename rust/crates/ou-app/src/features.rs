@@ -166,9 +166,14 @@ impl Composition {
                     self.datastores.postgres.clone(),
                     self.datastores.cache.clone(),
                 );
-                let resolver =
-                    auth::resolver(settings, postgres, valkey, &signing_key, session_lengths)
-                        .await?;
+                let resolver = auth::resolver(
+                    settings,
+                    postgres,
+                    valkey,
+                    &signing_key,
+                    session_lengths.clone(),
+                )
+                .await?;
                 // The models' hooks announce the access changes they make
                 // through it, as Node's services announce theirs.
                 self.database.access_changes().relay_to(resolver.clone());
@@ -180,9 +185,15 @@ impl Composition {
             .realtime
             .get_or_try_init(|| async {
                 match self.database.realtime_bus() {
-                    Some(bus) => realtime::router(self, &signing_key, auth, bus)
-                        .await
-                        .map(Some),
+                    Some(bus) => realtime::router_with_session_lengths(
+                        self,
+                        &signing_key,
+                        auth,
+                        bus,
+                        session_lengths.clone(),
+                    )
+                    .await
+                    .map(Some),
                     None => Ok(None),
                 }
             })
@@ -826,13 +837,14 @@ fn not_served_yet(router: Router) -> Router {
 /// The AI routes' name in the report.
 const AI_ROUTER: &str = "ou_ai::build_router (AI daily usage, AI credits, the global and chat LLM providers, investigation rules' retired route; under /api) on PgAiStore, its day's counters and recharge lock in Valkey, telling callers apart with the shared PgAuthResolver";
 
-/// What charging for AI credits lacks, in the report.
-const AI_CHARGES_LACK: &str = "an ou_ai::billing::AiCreditCharger: ou_billing::BillingProvider has no hasPaymentMethods or invoice charge yet";
+/// What charging for AI credits lacks when no payment provider is configured.
+const AI_CHARGES_LACK: &str = "an ou_ai::billing::AiCreditCharger: this edition has no payment provider to charge (requires Enterprise Edition with BILLING_ENABLED=true)";
 
 /// The AI routes on PostgreSQL, as Node's `AIService` and `AIBillingService`
 /// keep them: today's AI usage counted in Valkey under Node's keys, and AI
-/// credits recharged under Node's lock. Without a Valkey, every check sums
-/// the AI Logs, and Auto Recharge does not run (there is no lock).
+/// credits recharged under Node's lock via the Enterprise module's
+/// `BillingProvider` when present. Without a Valkey, every check sums the AI
+/// Logs, and Auto Recharge does not run (there is no lock).
 fn ai(context: &Context<'_>, builder: &mut Builder, resolver: Arc<dyn AuthResolver>) {
     let feature_set = Some(FeatureSet::BaseApi);
     let store = Arc::new(ou_ai::store::pg::PgAiStore::new(
@@ -857,8 +869,18 @@ fn ai(context: &Context<'_>, builder: &mut Builder, resolver: Arc<dyn AuthResolv
         counter,
         billing_enabled,
     );
-    // No payment provider yet: a recharge answers as Node's does without one.
-    let billing = ou_ai::billing::AiBilling::new(store.clone(), guard, billing_enabled, None);
+    let enterprise = EnterpriseContext::of(context);
+    let charger: Option<Arc<dyn ou_ai::billing::AiCreditCharger>> = context
+        .edition
+        .module()
+        .and_then(|module| module.billing_provider(&enterprise))
+        .map(|provider| {
+            Arc::new(crate::ai_billing::BillingProviderAiCreditCharger::new(
+                provider,
+            )) as Arc<dyn ou_ai::billing::AiCreditCharger>
+        });
+    let has_charger = charger.is_some();
+    let billing = ou_ai::billing::AiBilling::new(store.clone(), guard, billing_enabled, charger);
     let state = ou_ai::api::AiApiState::new(resolver, store.clone(), store, usage, billing);
     builder.mount(
         feature_set,
@@ -866,11 +888,13 @@ fn ai(context: &Context<'_>, builder: &mut Builder, resolver: Arc<dyn AuthResolv
         // None of today's AI routes is under such a table's path.
         not_served_yet(Router::new().nest("/api", ou_ai::build_router(Arc::new(state)))),
     );
-    builder.lacks(
-        feature_set,
-        "AI credits charged to a payment method (POST /api/ai/recharge, Auto Recharge)",
-        AI_CHARGES_LACK,
-    );
+    if !has_charger {
+        builder.lacks(
+            feature_set,
+            "AI credits charged to a payment method (POST /api/ai/recharge, Auto Recharge)",
+            AI_CHARGES_LACK,
+        );
+    }
     builder.lacks(
         feature_set,
         "the rest of the AI pipeline routes (Ask AI chat, investigations, insights, auto remediation, code fixes, the external MCP and LLM provider tests)",
@@ -943,12 +967,17 @@ fn frontend(context: &Context<'_>, builder: &mut Builder) {
             host: context.config.host.clone(),
         },
     );
+    let session_lengths = crate::enterprise::session_lengths(
+        context.edition.module(),
+        &EnterpriseContext::of(context),
+    );
     let host = FrontendHost::new(
         settings,
         FrontendEnvironment::new(env, context.env_names, postgres.clone())
             .with_edition(env, context.edition),
         FirstAccount::new(postgres, billing_enabled),
-        AdminPageAccess::new(sessions, context.signing_key.clone()),
+        AdminPageAccess::new(sessions, context.signing_key.clone())
+            .with_session_lengths(session_lengths),
         PublicPages {
             resolver: Arc::new(resolver),
             client_ip: ClientIpResolver::from_env(env),

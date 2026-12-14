@@ -5,10 +5,10 @@ use async_trait::async_trait;
 use std::fmt;
 
 use crate::{
-    BillingError, BillingSubscription, Invoice, InvoicePaymentResult, MeteredPlanPrice,
-    MeteredSubscription, MeteredUsageWriteOptions, NewCustomer, PaymentMethod, PlanSubscription,
-    SubscribeToMeteredPlan, SubscribeToPlan, SubscriptionItemSpec, SubscriptionStatus,
-    SubscriptionStatusPage,
+    BillingError, BillingSubscription, Invoice, InvoiceCharge, InvoicePaymentResult,
+    MeteredPlanPrice, MeteredSubscription, MeteredUsageWriteOptions, NewCustomer, PaymentMethod,
+    PlanSubscription, SubscribeToMeteredPlan, SubscribeToPlan, SubscriptionItemSpec,
+    SubscriptionStatus, SubscriptionStatusPage,
 };
 
 /// The payment provider core's `BillingService` calls (Node's `BillingProvider`),
@@ -182,6 +182,15 @@ pub trait BillingProvider: Send + Sync + fmt::Debug {
 
     /// Voids an invoice (Node's `voidInvoice`).
     async fn void_invoice(&self, invoice_id: &str) -> Result<(), BillingError>;
+
+    /// Creates, finalizes (with customer-level discounts cleared and the item
+    /// marked non-discountable), and charges a standalone invoice for `charge`
+    /// (Node's `generateInvoiceAndChargeCustomer`), voiding it if an unexpected
+    /// discount was applied or if payment fails.
+    async fn generate_invoice_and_charge_customer(
+        &self,
+        charge: InvoiceCharge<'_>,
+    ) -> Result<(), BillingError>;
 }
 
 #[cfg(test)]
@@ -334,6 +343,16 @@ mod tests {
             Err(BillingError::NotEnabled)
         );
         assert_eq!(provider.void_invoice("in").await, refused);
+        assert_eq!(
+            provider
+                .generate_invoice_and_charge_customer(InvoiceCharge {
+                    customer_id: "cus",
+                    item_text: "AI Balance Recharge",
+                    amount_in_usd: 25.0,
+                })
+                .await,
+            refused
+        );
         assert_eq!(format!("{provider:?}"), "Refusing");
     }
 }
