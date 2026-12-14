@@ -699,12 +699,54 @@ async fn pg_investigations_locks_evidence_verdicts_and_remediation_cas() -> Test
         })
         .await?;
 
+    let other_project_id = seed_project(&pool).await?;
+    let project_id_str = project_id.to_string();
+    let other_project_id_str = other_project_id.to_string();
+
+    // Cross-tenant project CANNOT settle this decision!
+    assert!(
+        !store
+            .try_settle_remediation_decision(
+                &decision_id,
+                &other_project_id_str,
+                Some(json!([{"attacker": true}]))
+            )
+            .await?
+    );
+    assert_eq!(
+        store
+            .get_remediation_decision(&decision_id)
+            .await?
+            .map(|d| d.stage),
+        Some("WaitingForInvestigation".to_string())
+    );
+
     let (w1, w2, w3, w4, w5) = tokio::join!(
-        store.try_settle_remediation_decision(&decision_id, Some(json!([{"winner": 1}]))),
-        store.try_settle_remediation_decision(&decision_id, Some(json!([{"winner": 2}]))),
-        store.try_settle_remediation_decision(&decision_id, Some(json!([{"winner": 3}]))),
-        store.try_settle_remediation_decision(&decision_id, Some(json!([{"winner": 4}]))),
-        store.try_settle_remediation_decision(&decision_id, Some(json!([{"winner": 5}]))),
+        store.try_settle_remediation_decision(
+            &decision_id,
+            &project_id_str,
+            Some(json!([{"winner": 1}]))
+        ),
+        store.try_settle_remediation_decision(
+            &decision_id,
+            &project_id_str,
+            Some(json!([{"winner": 2}]))
+        ),
+        store.try_settle_remediation_decision(
+            &decision_id,
+            &project_id_str,
+            Some(json!([{"winner": 3}]))
+        ),
+        store.try_settle_remediation_decision(
+            &decision_id,
+            &project_id_str,
+            Some(json!([{"winner": 4}]))
+        ),
+        store.try_settle_remediation_decision(
+            &decision_id,
+            &project_id_str,
+            Some(json!([{"winner": 5}]))
+        ),
     );
     let wins = [w1?, w2?, w3?, w4?, w5?].into_iter().filter(|&b| b).count();
     assert_eq!(wins, 1, "exactly one caller must win CAS settle-once");
@@ -712,7 +754,7 @@ async fn pg_investigations_locks_evidence_verdicts_and_remediation_cas() -> Test
     // Subsequent attempt must lose.
     assert!(
         !store
-            .try_settle_remediation_decision(&decision_id, None)
+            .try_settle_remediation_decision(&decision_id, &project_id_str, None)
             .await?
     );
     let settled_dec = store
@@ -1225,10 +1267,37 @@ async fn pg_insights_security_cases_global_llms_and_external_mcp_servers() -> Te
         .await?;
     assert_eq!(mcp.discovered_tools, vec!["list_pods", "describe_node"]);
 
+    // Cross-tenant project CANNOT overwrite another project's ExternalMcpServer via serverId.
+    let other_project_id = seed_project(&pool).await?;
+    assert!(matches!(
+        store
+            .upsert_external_mcp_server(UpsertExternalMcpServerInput {
+                id: Some(mcp.id.clone()),
+                project_id: Some(other_project_id.to_string()),
+                name: "Hijacked MCP".to_string(),
+                url: "https://evil.example.com/mcp".to_string(),
+                discovered_tools: vec!["pwn".to_string()],
+            })
+            .await,
+        Err(DbError::Forbidden(_))
+    ));
+    assert!(matches!(
+        store
+            .upsert_external_mcp_server(UpsertExternalMcpServerInput {
+                id: Some(mcp.id.clone()),
+                project_id: None,
+                name: "Unscoped MCP".to_string(),
+                url: "https://evil.example.com/mcp".to_string(),
+                discovered_tools: vec!["pwn".to_string()],
+            })
+            .await,
+        Err(DbError::BadData(_))
+    ));
+
     let mcp_updated = store
         .upsert_external_mcp_server(UpsertExternalMcpServerInput {
             id: Some(mcp.id.clone()),
-            project_id: None,
+            project_id: Some(project_id.to_string()),
             name: "Cluster MCP v2".to_string(),
             url: "https://mcp.example.com/v2".to_string(),
             discovered_tools: vec!["list_pods".to_string(), "get_events".to_string()],
@@ -1891,7 +1960,7 @@ async fn pg_soft_deletes_error_paths_and_builder_wiring() -> TestResult {
                 discovered_tools: vec!["t".to_string()],
             })
             .await,
-        Err(DbError::NotFound(_))
+        Err(DbError::BadData(_))
     ));
 
     // Direct create_investigation + get_investigation + alert subject lookup + soft-delete.
@@ -2029,6 +2098,18 @@ async fn pg_soft_deletes_error_paths_and_builder_wiring() -> TestResult {
     .execute(&pool)
     .await?;
     assert!(store.get_external_mcp_server(&mcp.id).await?.is_none());
+    assert!(matches!(
+        store
+            .upsert_external_mcp_server(UpsertExternalMcpServerInput {
+                id: Some(mcp.id.clone()),
+                project_id: Some(project_id.to_string()),
+                name: "Soft Deleted MCP".to_string(),
+                url: "https://mcp.example.com/deleted".to_string(),
+                discovered_tools: vec!["tool_a".to_string()],
+            })
+            .await,
+        Err(DbError::NotFound(_))
+    ));
 
     Ok(())
 }

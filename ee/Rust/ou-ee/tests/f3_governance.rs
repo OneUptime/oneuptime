@@ -1304,8 +1304,10 @@ async fn admin_health_routes_need_an_admin_and_the_feature() -> TestResult {
         }
     }
 
-    // Defense-in-depth SQL validator covers comments, quotes, EXPLAIN ANALYZE, writable CTEs, stacked queries, and side-effecting PG functions.
+    // Defense-in-depth SQL validator covers comments, quotes, quoted identifiers, escape strings,
+    // EXPLAIN ANALYZE, writable CTEs, stacked queries, and side-effecting PG functions.
     assert!(validate_readonly_query("SELECT 'it''s fine' AS txt;").is_ok());
+    assert!(validate_readonly_query("SELECT \"id\", \"a\"\"b\" FROM \"User\"").is_ok());
     assert!(validate_readonly_query("-- ok\n/* safe */ EXPLAIN SELECT 1").is_ok());
     assert!(validate_readonly_query("SHOW server_version").is_ok());
     for bad in [
@@ -1313,6 +1315,7 @@ async fn admin_health_routes_need_an_admin_and_the_feature() -> TestResult {
         "   -- comment only",
         "/* unterminated",
         "SELECT 'unterminated",
+        "SELECT \"unterminated",
         "SELECT $$dollar$$",
         "SELECT 1; DROP TABLE \"User\"",
         "DELETE FROM \"User\"",
@@ -1321,7 +1324,14 @@ async fn admin_health_routes_need_an_admin_and_the_feature() -> TestResult {
         "EXPLAIN ANALYZE DELETE FROM \"User\"",
         "EXPLAIN WITH d AS (DELETE FROM \"User\" RETURNING *) SELECT * FROM d",
         "SELECT pg_terminate_backend(1)",
+        "SELECT \"pg_terminate_backend\"(1)",
+        "SELECT \"PG_READ_FILE\"('/etc/passwd')",
         "SELECT setval('seq', 1)",
+        "SELECT \"setval\"('seq', 1)",
+        "SELECT E'a\\'', pg_terminate_backend(1), E'\\''",
+        "SELECT e'escaped'",
+        "SELECT U&\"\\0070g_terminate_backend\"(1)",
+        "SELECT u&'unicode'",
     ] {
         assert!(
             validate_readonly_query(bad).is_err(),

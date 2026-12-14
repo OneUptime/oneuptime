@@ -134,7 +134,7 @@ pub async fn run(
             check_timeout: quickstart::CHECK_TIMEOUT,
             server_timeout: quickstart::SERVER_TIMEOUT,
         };
-        return quickstart::run(&argv, console, &qs_context).await;
+        return Box::pin(quickstart::run(&argv, console, &qs_context)).await;
     }
     let as_json = args.json;
     let quiet = !as_json && args.quiet;

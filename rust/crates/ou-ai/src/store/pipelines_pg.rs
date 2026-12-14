@@ -2060,9 +2060,11 @@ impl AiPipelineStore for PgAiPipelinesStore {
     async fn try_settle_remediation_decision(
         &self,
         decision_id: &str,
+        project_id: &str,
         entries: Option<Value>,
     ) -> Result<bool, DbError> {
         let id = parse_uuid("decisionId", decision_id)?;
+        let project_uuid = parse_uuid("projectId", project_id)?;
         let res = sqlx::query(
             r#"UPDATE "AutoRemediationDecision"
                SET "stage" = 'Evaluated',
@@ -2070,11 +2072,13 @@ impl AiPipelineStore for PgAiPipelinesStore {
                    "version" = "version" + 1,
                    "updatedAt" = CURRENT_TIMESTAMP
                WHERE "_id" = $2
+                 AND "projectId" = $3
                  AND "stage" = 'WaitingForInvestigation'
                  AND "deletedAt" IS NULL"#,
         )
         .bind(entries)
         .bind(id)
+        .bind(project_uuid)
         .execute(&self.pool)
         .await
         .map_err(failed("AutoRemediationDecision"))?;
@@ -3201,6 +3205,10 @@ impl AiPipelineStore for PgAiPipelinesStore {
         &self,
         input: UpsertExternalMcpServerInput,
     ) -> Result<ExternalMcpServerEntry, DbError> {
+        let pid_str = input.project_id.as_deref().ok_or_else(|| {
+            DbError::BadData("projectId is required to upsert an ExternalMcpServer".to_string())
+        })?;
+        let project_uuid = parse_uuid("projectId", pid_str)?;
         let tools_json = Value::Array(
             input
                 .discovered_tools
@@ -3228,6 +3236,7 @@ impl AiPipelineStore for PgAiPipelinesStore {
                        "version" = "version" + 1,
                        "updatedAt" = CURRENT_TIMESTAMP
                    WHERE "_id" = $4
+                     AND "projectId" = $5
                      AND "deletedAt" IS NULL
                    RETURNING "_id", "name", "url", "tools""#,
             )
@@ -3235,6 +3244,7 @@ impl AiPipelineStore for PgAiPipelinesStore {
             .bind(&input.url)
             .bind(&tools_json)
             .bind(server_uuid)
+            .bind(project_uuid)
             .fetch_optional(&self.pool)
             .await
             .map_err(failed("ExternalMcpServer"))?;
@@ -3243,12 +3253,27 @@ impl AiPipelineStore for PgAiPipelinesStore {
                 return map_external_mcp_row(&row).map_err(failed("ExternalMcpServer"));
             }
 
-            let Some(pid_str) = input.project_id.as_deref() else {
+            let existing =
+                sqlx::query(r#"SELECT "projectId" FROM "ExternalMcpServer" WHERE "_id" = $1"#)
+                    .bind(server_uuid)
+                    .fetch_optional(&self.pool)
+                    .await
+                    .map_err(failed("ExternalMcpServer"))?;
+
+            if let Some(existing_row) = existing {
+                let owner_pid: Uuid = existing_row
+                    .try_get("projectId")
+                    .map_err(failed("ExternalMcpServer"))?;
+                if owner_pid != project_uuid {
+                    return Err(DbError::Forbidden(
+                        "You are not authorized to modify this ExternalMcpServer.".to_string(),
+                    ));
+                }
                 return Err(DbError::NotFound(format!(
                     "ExternalMcpServer '{server_uuid}' not found."
                 )));
-            };
-            let project_uuid = parse_uuid("projectId", pid_str)?;
+            }
+
             let row = sqlx::query(
                 r#"INSERT INTO "ExternalMcpServer" (
                        "_id", "version", "projectId", "name", "url",
@@ -3269,10 +3294,6 @@ impl AiPipelineStore for PgAiPipelinesStore {
             return map_external_mcp_row(&row).map_err(failed("ExternalMcpServer"));
         }
 
-        let pid_str = input.project_id.as_deref().ok_or_else(|| {
-            DbError::BadData("projectId is required to create an ExternalMcpServer".to_string())
-        })?;
-        let project_uuid = parse_uuid("projectId", pid_str)?;
         let server_uuid = Uuid::new_v4();
         let row = sqlx::query(
             r#"INSERT INTO "ExternalMcpServer" (

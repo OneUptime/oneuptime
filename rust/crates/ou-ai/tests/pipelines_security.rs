@@ -16,11 +16,12 @@
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
+use chrono::Utc;
 use http_body_util::BodyExt as _;
 use ou_ai::billing::{AiBilling, RechargeGuard};
 use ou_ai::store::memory::InMemoryAiStore;
 use ou_ai::*;
-use ou_base_api::{AuthResolver, InMemoryAuthResolver, ProjectAuthState};
+use ou_base_api::{AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
 use ou_db_pg::{UserPermission, UserTenantAccessPermission};
 use ou_telemetry::exception::sha256_hex;
 use serde_json::{json, Value};
@@ -79,6 +80,9 @@ struct SecurityFixture {
     readonly_a_key: String,
     owner_b_key: String,
     master_key: String,
+    viewer_user_jwt: String,
+    zero_project_user_jwt: String,
+    owner_a_user_jwt: String,
     agent_a_id: String,
     agent_a_key: String,
     agent_hashed_id: String,
@@ -155,6 +159,59 @@ fn build_fixture() -> SecurityFixture {
     let master = Uuid::new_v4();
     resolver.set_master_api_key(master, Some(Uuid::new_v4().to_string()));
 
+    // Signed-in users authenticating via Bearer JWT (no implicit projectid header):
+    // 1) viewer_user: Viewer in Project A only
+    // 2) zero_project_user: zero project memberships
+    // 3) owner_a_user: ProjectOwner in Project A
+    let exp = Some(Utc::now().timestamp() + 3600);
+    let viewer_user_id = Uuid::new_v4().to_string();
+    resolver.set_user_tenant_permissions(
+        viewer_user_id.clone(),
+        project_a.clone(),
+        UserTenantAccessPermission {
+            is_sso_sign_in_awaited: false,
+            permissions: vec![UserPermission::allow("Viewer")],
+        },
+        vec![],
+    );
+    let viewer_user_jwt = resolver
+        .sign_user_jwt(&UserSessionClaims {
+            user_id: viewer_user_id,
+            session_id: Some("sess-viewer".to_string()),
+            is_master_admin: false,
+            exp,
+        })
+        .unwrap_or_default();
+
+    let zero_project_user_id = Uuid::new_v4().to_string();
+    let zero_project_user_jwt = resolver
+        .sign_user_jwt(&UserSessionClaims {
+            user_id: zero_project_user_id,
+            session_id: Some("sess-zero".to_string()),
+            is_master_admin: false,
+            exp,
+        })
+        .unwrap_or_default();
+
+    let owner_a_user_id = Uuid::new_v4().to_string();
+    resolver.set_user_tenant_permissions(
+        owner_a_user_id.clone(),
+        project_a.clone(),
+        UserTenantAccessPermission {
+            is_sso_sign_in_awaited: false,
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+        },
+        vec![],
+    );
+    let owner_a_user_jwt = resolver
+        .sign_user_jwt(&UserSessionClaims {
+            user_id: owner_a_user_id,
+            session_id: Some("sess-owner-a".to_string()),
+            is_master_admin: false,
+            exp,
+        })
+        .unwrap_or_default();
+
     let store = Arc::new(InMemoryAiPipelinesStore::with_default_global_llm(
         &default_provider(),
     ));
@@ -223,6 +280,9 @@ fn build_fixture() -> SecurityFixture {
         readonly_a_key: readonly_a.to_string(),
         owner_b_key: owner_b.to_string(),
         master_key: master.to_string(),
+        viewer_user_jwt,
+        zero_project_user_jwt,
+        owner_a_user_jwt,
         agent_a_id,
         agent_a_key,
         agent_hashed_id,
@@ -846,5 +906,328 @@ async fn live_ai_billing_charger_refuses_charges_without_payment_provider() -> T
         result.is_err(),
         "LiveAiBillingCharger must never silently succeed when billing is enabled with no payment provider"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn external_mcp_server_discover_blocks_cross_tenant_idor_and_requires_project_id(
+) -> TestResult {
+    let f = build_fixture();
+    let owner_a = [("apikey", f.owner_a_key.as_str())];
+    let owner_b = [("apikey", f.owner_b_key.as_str())];
+    let owner_a_bearer = format!("Bearer {}", f.owner_a_user_jwt);
+    let owner_a_jwt = [("authorization", owner_a_bearer.as_str())];
+
+    // 1. Project B owner discovers and creates an ExternalMcpServer in Project B.
+    let (st, created) = send(
+        &f.app,
+        Method::POST,
+        "/api/external-mcp-server/discover",
+        &owner_b,
+        Some(json!({
+            "projectId": f.project_b,
+            "name": "Project B MCP",
+            "url": "https://public-mcp.example/project-b",
+            "tools": ["b_read_metrics"]
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{created}");
+    let server_b_id = created["server"]["id"]
+        .as_str()
+        .ok_or("server_b_id")?
+        .to_string();
+
+    // 2. Project A owner CANNOT overwrite Project B's server via `serverId` or `id`
+    //    (whether supplying project_a, omitting projectId on API key, or passing project_b).
+    for body in [
+        json!({
+            "projectId": f.project_a,
+            "serverId": server_b_id,
+            "name": "Hijacked by A",
+            "url": "https://public-mcp.example/evil",
+            "tools": ["evil_tool"]
+        }),
+        json!({
+            "projectId": f.project_a,
+            "id": server_b_id,
+            "name": "Hijacked by A via id",
+            "url": "https://public-mcp.example/evil",
+            "tools": ["evil_tool"]
+        }),
+        json!({
+            "serverId": server_b_id,
+            "name": "Hijacked by A no body pid",
+            "url": "https://public-mcp.example/evil",
+            "tools": ["evil_tool"]
+        }),
+        json!({
+            "projectId": f.project_b,
+            "serverId": server_b_id,
+            "name": "Hijacked with B pid",
+            "url": "https://public-mcp.example/evil",
+            "tools": ["evil_tool"]
+        }),
+    ] {
+        let (st, resp) = send(
+            &f.app,
+            Method::POST,
+            "/api/external-mcp-server/discover",
+            &owner_a,
+            Some(body),
+        )
+        .await?;
+        assert_eq!(
+            st,
+            StatusCode::FORBIDDEN,
+            "Project A must get 403 trying to overwrite Project B MCP server: {resp}"
+        );
+    }
+
+    // 3. Signed-in JWT user omitting projectId is rejected with 400 Bad Request.
+    let (st, resp) = send(
+        &f.app,
+        Method::POST,
+        "/api/external-mcp-server/discover",
+        &owner_a_jwt,
+        Some(json!({
+            "serverId": server_b_id,
+            "name": "Hijacked no pid",
+            "url": "https://public-mcp.example/evil"
+        })),
+    )
+    .await?;
+    assert_eq!(
+        st,
+        StatusCode::BAD_REQUEST,
+        "omitting projectId on discover must fail with 400: {resp}"
+    );
+
+    // 4. Verify Project B's server row was NEVER overwritten!
+    let intact = f
+        .store
+        .get_external_mcp_server(&server_b_id)
+        .await?
+        .ok_or("missing project B server")?;
+    assert_eq!(intact.name, "Project B MCP");
+    assert_eq!(intact.url, "https://public-mcp.example/project-b");
+    assert_eq!(intact.discovered_tools, vec!["b_read_metrics"]);
+
+    // 5. Project B owner CAN update its own server via `serverId`.
+    let (st, updated) = send(
+        &f.app,
+        Method::POST,
+        "/api/external-mcp-server/discover",
+        &owner_b,
+        Some(json!({
+            "projectId": f.project_b,
+            "serverId": server_b_id,
+            "name": "Project B MCP v2",
+            "url": "https://public-mcp.example/project-b-v2",
+            "tools": ["b_read_metrics", "b_read_logs"]
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{updated}");
+    assert_eq!(updated["server"]["name"], json!("Project B MCP v2"));
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn viewer_readonly_and_zero_project_users_omitting_project_id_are_rejected() -> TestResult {
+    let f = build_fixture();
+    let viewer_a_api = [("apikey", f.viewer_a_key.as_str())];
+    let readonly_a_api = [("apikey", f.readonly_a_key.as_str())];
+    let viewer_bearer = format!("Bearer {}", f.viewer_user_jwt);
+    let viewer_jwt = [("authorization", viewer_bearer.as_str())];
+    let zero_bearer = format!("Bearer {}", f.zero_project_user_jwt);
+    let zero_jwt = [("authorization", zero_bearer.as_str())];
+
+    let payloads_without_project_id = [
+        (
+            "/api/llm-provider/test",
+            json!({
+                "llmType": "OpenAICompatible",
+                "baseUrl": "https://public-llm.example/v1",
+                "isGlobalProvider": false
+            }),
+        ),
+        (
+            "/api/llm-provider/test",
+            json!({
+                "llmType": "OpenAICompatible",
+                "baseUrl": "https://public-llm.example/v1"
+            }),
+        ),
+        (
+            "/api/external-mcp-server/test",
+            json!({"url": "https://public-mcp.example/mcp"}),
+        ),
+        (
+            "/api/external-mcp-server/discover",
+            json!({"url": "https://public-mcp.example/mcp"}),
+        ),
+    ];
+
+    for (uri, body) in &payloads_without_project_id {
+        // Signed-in Viewer JWT & zero-project JWT omitting projectId -> 400 Bad Request!
+        for (label, headers) in [("viewer_jwt", &viewer_jwt), ("zero_jwt", &zero_jwt)] {
+            let (st, resp) = send(&f.app, Method::POST, uri, headers, Some(body.clone())).await?;
+            assert_eq!(
+                st,
+                StatusCode::BAD_REQUEST,
+                "{label} omitting projectId on {uri} must get 400: {resp}"
+            );
+        }
+
+        // Viewer project API key & read-only project API key omitting projectId -> 403 Forbidden!
+        for (label, headers) in [
+            ("viewer_a_api", &viewer_a_api),
+            ("readonly_a_api", &readonly_a_api),
+        ] {
+            let (st, resp) = send(&f.app, Method::POST, uri, headers, Some(body.clone())).await?;
+            assert_eq!(
+                st,
+                StatusCode::FORBIDDEN,
+                "{label} omitting projectId on {uri} must get 403: {resp}"
+            );
+        }
+    }
+
+    // Even when passing projectId explicitly, Viewer JWT and zero-project JWT get 403 Forbidden!
+    for (uri, body) in [
+        (
+            "/api/llm-provider/test",
+            json!({
+                "projectId": f.project_a,
+                "llmType": "OpenAICompatible",
+                "baseUrl": "https://public-llm.example/v1",
+                "isGlobalProvider": false
+            }),
+        ),
+        (
+            "/api/external-mcp-server/test",
+            json!({"projectId": f.project_a, "url": "https://public-mcp.example/mcp"}),
+        ),
+        (
+            "/api/external-mcp-server/discover",
+            json!({"projectId": f.project_a, "url": "https://public-mcp.example/mcp"}),
+        ),
+    ] {
+        for (label, headers) in [("viewer_jwt", &viewer_jwt), ("zero_jwt", &zero_jwt)] {
+            let (st, resp) = send(&f.app, Method::POST, uri, headers, Some(body.clone())).await?;
+            assert_eq!(
+                st,
+                StatusCode::FORBIDDEN,
+                "{label} with projectId on {uri} must get 403: {resp}"
+            );
+        }
+    }
+
+    // Viewer & zero-project JWTs also cannot abuse isGlobalProvider: true -> 403 Forbidden.
+    for headers in [&viewer_jwt, &zero_jwt] {
+        let (st, resp) = send(
+            &f.app,
+            Method::POST,
+            "/api/llm-provider/test",
+            headers,
+            Some(json!({
+                "llmType": "OpenAICompatible",
+                "baseUrl": "http://10.0.0.5:8000/v1",
+                "isGlobalProvider": true
+            })),
+        )
+        .await?;
+        assert_eq!(
+            st,
+            StatusCode::FORBIDDEN,
+            "non-master-admin isGlobalProvider: true must get 403: {resp}"
+        );
+    }
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn investigation_start_cannot_settle_other_projects_remediation_decision() -> TestResult {
+    let f = build_fixture();
+    let owner_a = [("apikey", f.owner_a_key.as_str())];
+    let owner_b = [("apikey", f.owner_b_key.as_str())];
+
+    // 1. Seed a pending AutoRemediationDecision owned by Project B.
+    let decision_b_id = Uuid::new_v4().to_string();
+    let now = Utc::now();
+    f.store
+        .create_remediation_decision(AutoRemediationDecisionRecord {
+            id: decision_b_id.clone(),
+            project_id: f.project_b.clone(),
+            incident_id: Some("inc-b-secret".to_string()),
+            alert_id: None,
+            stage: "WaitingForInvestigation".to_string(),
+            entries: Some(json!([{"origin": "project-b"}])),
+            created_at: now,
+            updated_at: now,
+        })
+        .await?;
+
+    // 2. Project A owner starts an investigation in Project A and passes Project B's decisionId.
+    let (st, resp) = send(
+        &f.app,
+        Method::POST,
+        "/api/ai-investigation/investigate-now",
+        &owner_a,
+        Some(json!({
+            "projectId": f.project_a,
+            "incidentId": "inc-a-cross-decision",
+            "decisionId": decision_b_id
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{resp}");
+
+    // Project B's decision MUST remain untouched in WaitingForInvestigation!
+    let dec_after_attack = f
+        .store
+        .get_remediation_decision(&decision_b_id)
+        .await?
+        .ok_or("missing decision B")?;
+    assert_eq!(
+        dec_after_attack.stage, "WaitingForInvestigation",
+        "Project A must NOT settle Project B's AutoRemediationDecision"
+    );
+    assert_eq!(
+        dec_after_attack.entries,
+        Some(json!([{"origin": "project-b"}]))
+    );
+
+    // Direct store call scoped to Project A must also refuse to settle Project B's decision.
+    assert!(
+        !f.store
+            .try_settle_remediation_decision(&decision_b_id, &f.project_a, None)
+            .await?
+    );
+
+    // 3. Project B owner CAN legitimately settle its own decision.
+    let (st, resp) = send(
+        &f.app,
+        Method::POST,
+        "/api/ai-investigation/investigate-now",
+        &owner_b,
+        Some(json!({
+            "projectId": f.project_b,
+            "incidentId": "inc-b-secret",
+            "decisionId": decision_b_id
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{resp}");
+    let dec_after_legit = f
+        .store
+        .get_remediation_decision(&decision_b_id)
+        .await?
+        .ok_or("missing decision B")?;
+    assert_eq!(dec_after_legit.stage, "Evaluated");
+
     Ok(())
 }

@@ -1168,7 +1168,9 @@ async fn dispatch(
         RootSubcommand::Resources { model_type, search } => {
             cmd_resources(model_type.as_deref(), search.as_deref(), display)
         }
-        RootSubcommand::Doctor(args) => cmd_doctor(args, cred_flags, display, runtime).await,
+        RootSubcommand::Doctor(args) => {
+            Box::pin(cmd_doctor(args, cred_flags, display, runtime)).await
+        }
         RootSubcommand::Logs(args) => cmd_logs(args, cred_flags, display, runtime).await,
         RootSubcommand::Completion { shell } => cmd_completion(&shell, display, runtime),
         RootSubcommand::Deploy(args) => cmd_deploy(args, cred_flags, display, runtime).await,
@@ -1675,6 +1677,8 @@ async fn cmd_doctor(
             all: args.all,
             fix: args.fix,
             after_start: false,
+            quickstart: false,
+            exit_zero: false,
         };
         let mut out_buf: Vec<u8> = Vec::new();
         let mut err_buf: Vec<u8> = Vec::new();
@@ -1692,7 +1696,7 @@ async fn cmd_doctor(
             uid: ou_ops::files::current_uid(),
             make_secret: &mut make_secret,
         };
-        let code = ou_ops::doctor::run(&doc_args, &mut console, &mut doc_ctx).await;
+        let code = Box::pin(ou_ops::doctor::run(&doc_args, &mut console, &mut doc_ctx)).await;
         let stderr_text = String::from_utf8_lossy(&err_buf);
         for line in stderr_text.lines() {
             if !line.is_empty() {

@@ -248,14 +248,32 @@ async fn each_route_refuses_what_it_lacks() -> TestResult {
             "positive amountUsdCents is required",
         ),
         (
+            "/llm-provider/test",
+            json!({}),
+            bad,
+            "projectId is required",
+        ),
+        (
             "/external-mcp-server/test",
             json!({}),
+            bad,
+            "projectId is required",
+        ),
+        (
+            "/external-mcp-server/test",
+            json!({"projectId": "p1"}),
             bad,
             "url is required",
         ),
         (
             "/external-mcp-server/discover",
             json!({}),
+            bad,
+            "projectId is required",
+        ),
+        (
+            "/external-mcp-server/discover",
+            json!({"projectId": "p1"}),
             bad,
             "url is required",
         ),
@@ -269,7 +287,12 @@ async fn each_route_refuses_what_it_lacks() -> TestResult {
         );
     }
 
-    let (status, reply) = post(&app, "/llm-provider/test", json!({"llmType": "Nope"})).await?;
+    let (status, reply) = post(
+        &app,
+        "/llm-provider/test",
+        json!({"projectId": "p1", "llmType": "Nope"}),
+    )
+    .await?;
     assert_eq!(status, bad);
     assert!(reply["message"]
         .as_str()
@@ -277,7 +300,7 @@ async fn each_route_refuses_what_it_lacks() -> TestResult {
     let (status, reply) = post(
         &app,
         "/external-mcp-server/discover",
-        json!({"url": "http://169.254.169.254/latest"}),
+        json!({"projectId": "p1", "url": "http://169.254.169.254/latest"}),
     )
     .await?;
     assert_eq!(status, bad);
@@ -285,7 +308,7 @@ async fn each_route_refuses_what_it_lacks() -> TestResult {
         .as_str()
         .is_some_and(|m| m.starts_with("External MCP server URL blocked: ")));
     // With no llmType the provider test takes OpenAI's.
-    let (status, reply) = post(&app, "/llm-provider/test", json!({})).await?;
+    let (status, reply) = post(&app, "/llm-provider/test", json!({"projectId": "p1"})).await?;
     assert_eq!(status, StatusCode::OK, "{reply}");
     Ok(())
 }

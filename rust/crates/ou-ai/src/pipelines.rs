@@ -1096,6 +1096,10 @@ fn authorize_optional_project(
     };
     if let Some(ref pid) = project_id {
         authorize_project(props, pid, access)?;
+    } else if access != PipelineAccess::Read && props.is_read_only_credential {
+        return Err(AiError::Forbidden(
+            "Read-only credentials cannot perform write operations.".to_string(),
+        ));
     }
     Ok(project_id)
 }
@@ -2175,18 +2179,25 @@ async fn investigation_start(
     if let Some(decision_id) = opt_str(&body, "decisionId") {
         settled = state
             .pipeline_store
-            .try_settle_remediation_decision(decision_id, Some(json!([{ "investigationId": id }])))
+            .try_settle_remediation_decision(
+                decision_id,
+                &project_id,
+                Some(json!([{ "investigationId": id }])),
+            )
             .await?;
     } else if let Some(decision) = state
         .pipeline_store
         .find_latest_remediation_decision_for_subject(subject_kind, &subject_id)
         .await?
     {
-        if decision.stage == "WaitingForInvestigation" {
+        if decision.stage == "WaitingForInvestigation"
+            && decision.project_id.eq_ignore_ascii_case(&project_id)
+        {
             settled = state
                 .pipeline_store
                 .try_settle_remediation_decision(
                     &decision.id,
+                    &project_id,
                     Some(json!([{ "investigationId": id }])),
                 )
                 .await?;
@@ -3428,7 +3439,7 @@ async fn llm_provider_test(
             ));
         }
     } else {
-        authorize_optional_project(Some(&body), caller.as_ref(), PipelineAccess::Admin)?;
+        require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Admin)?;
     }
 
     let llm_type: LlmType = serde_json::from_value(
@@ -3483,7 +3494,7 @@ async fn external_mcp_server_test(
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
     let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    authorize_optional_project(Some(&body), caller.as_ref(), PipelineAccess::Admin)?;
+    require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Admin)?;
     let url =
         opt_str(&body, "url").ok_or_else(|| AiError::BadData("url is required".to_string()))?;
     // Strictly public-only real DNS + SSRF check for project external MCP servers.
@@ -3504,7 +3515,7 @@ async fn external_mcp_server_discover(
 ) -> Result<Json<Value>, AiError> {
     let caller = authenticate_user(&state, &headers, Some(&body)).await?;
     let authorized_pid =
-        authorize_optional_project(Some(&body), caller.as_ref(), PipelineAccess::Admin)?;
+        require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Admin)?;
     let url =
         opt_str(&body, "url").ok_or_else(|| AiError::BadData("url is required".to_string()))?;
     let name = opt_str(&body, "name").unwrap_or("External MCP");
@@ -3532,7 +3543,7 @@ async fn external_mcp_server_discover(
             id: opt_str(&body, "serverId")
                 .or_else(|| opt_str(&body, "id"))
                 .map(ToString::to_string),
-            project_id: authorized_pid,
+            project_id: Some(authorized_pid),
             name: name.to_string(),
             url: url.to_string(),
             discovered_tools,

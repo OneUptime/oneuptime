@@ -1113,10 +1113,12 @@ pub trait AiPipelineStore: Send + Sync + fmt::Debug {
     ) -> Result<Option<AutoRemediationDecisionRecord>, DbError>;
 
     /// Atomic settle-once CAS handoff: transitions `"AutoRemediationDecision"` from
-    /// `stage = 'WaitingForInvestigation'` to `'Evaluated'`, returning `true` only to the winner.
+    /// `stage = 'WaitingForInvestigation'` to `'Evaluated'` scoped to `project_id`,
+    /// returning `true` only to the winner.
     async fn try_settle_remediation_decision(
         &self,
         decision_id: &str,
+        project_id: &str,
         entries: Option<Value>,
     ) -> Result<bool, DbError>;
 

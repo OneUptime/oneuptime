@@ -44,7 +44,7 @@ jobs:
           workspaces: rust -> target
 
       - name: Generate OpenAPI specification via oneuptime generate
-        run: cd rust && cargo run --bin oneuptime -- generate openapi --out ../openapi.json
+        run: cd rust && cargo run --bin oneuptime -- generate openapi --out ..
 
       - name: Check if OpenAPI spec was generated
         run: |

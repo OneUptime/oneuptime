@@ -1024,7 +1024,7 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
             &app,
             Method::POST,
             "/llm-provider/test",
-            Some(json!({"llmType": "OpenAI", "apiKey": "k"}))
+            Some(json!({"projectId": "proj-1", "llmType": "OpenAI", "apiKey": "k"}))
         )
         .await?
         .0,
@@ -1035,7 +1035,7 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
             &app,
             Method::POST,
             "/external-mcp-server/test",
-            Some(json!({"url": "https://mcp.example.com/mcp"}))
+            Some(json!({"projectId": "proj-1", "url": "https://mcp.example.com/mcp"}))
         )
         .await?
         .0,
@@ -1046,7 +1046,7 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
             &app,
             Method::POST,
             "/external-mcp-server/test",
-            Some(json!({"url": "http://169.254.169.254/latest"}))
+            Some(json!({"projectId": "proj-1", "url": "http://169.254.169.254/latest"}))
         )
         .await?
         .0,
@@ -1057,7 +1057,9 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
             &app,
             Method::POST,
             "/external-mcp-server/discover",
-            Some(json!({"url": "https://mcp.example.com/mcp", "name": "Ext"}))
+            Some(
+                json!({"projectId": "proj-1", "url": "https://mcp.example.com/mcp", "name": "Ext"})
+            )
         )
         .await?
         .0,

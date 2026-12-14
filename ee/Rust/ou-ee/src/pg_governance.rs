@@ -67,7 +67,8 @@ pub const BACKUP_STORAGE_DIR_ENV: &str = "BACKUP_LOCAL_STORAGE_DIR";
 /// Confirmation word required by `POST /backup/restore`.
 pub const RESTORE_CONFIRMATION_WORD: &str = "restore";
 
-/// Resolves and creates the local backup storage directory safely, rejecting path traversal.
+/// Resolves and creates the local backup storage directory safely, rejecting path traversal
+/// and symlinks that escape the configured backup root.
 pub fn resolve_backup_storage_dir(
     configured_path: Option<&str>,
     env: &EnvSource,
@@ -77,6 +78,8 @@ pub fn resolve_backup_storage_dir(
         .as_ref()
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::temp_dir().join("oneuptime-backups"));
+    std::fs::create_dir_all(&default_root).map_err(gov_err_str)?;
+    let canonical_default_root = std::fs::canonicalize(&default_root).map_err(gov_err_str)?;
     let target = match configured_path.map(str::trim).filter(|p| !p.is_empty()) {
         None => default_root.clone(),
         Some(raw) => {
@@ -88,7 +91,7 @@ pub fn resolve_backup_storage_dir(
                 return Err("Backup destination path must not contain '..'".to_string());
             }
             if path.is_absolute() {
-                if env_root.is_some() && !path.starts_with(&default_root) {
+                if !path.starts_with(&default_root) && !path.starts_with(&canonical_default_root) {
                     return Err(
                         "Backup destination path must stay within the configured backup root"
                             .to_string(),
@@ -100,8 +103,20 @@ pub fn resolve_backup_storage_dir(
             }
         }
     };
+    let check_within_root = |p: &Path| -> Result<PathBuf, String> {
+        let canonical = std::fs::canonicalize(p).map_err(gov_err_str)?;
+        if !canonical.starts_with(&canonical_default_root) {
+            return Err(
+                "Backup destination path must stay within the configured backup root".to_string(),
+            );
+        }
+        Ok(canonical)
+    };
+    for existing in target.ancestors().filter(|p| p.exists()).take(1) {
+        check_within_root(existing)?;
+    }
     std::fs::create_dir_all(&target).map_err(gov_err_str)?;
-    std::fs::canonicalize(&target).map_err(gov_err_str)
+    check_within_root(&target)
 }
 
 /// Builds the deterministic, traversal-free artifact file path for a backup run UUID.
@@ -717,9 +732,13 @@ pub fn get_postgres_major(server_version_num: u32) -> u32 {
     server_version_num / 10_000
 }
 
-/// Candidate directories searched for `pg_dump` and `pg_restore` in Node's exact order:
-/// `BACKUP_POSTGRES_BIN_DIR`, `/usr/libexec/postgresql<N>`, `/usr/lib/postgresql/<N>/bin`, `PATH`.
+/// Candidate directories searched for `pg_dump` and `pg_restore`:
+/// when `BACKUP_POSTGRES_BIN_DIR` is explicitly set, honors it exclusively;
+/// otherwise scans `/usr/libexec/postgresql<N>`, `/usr/lib/postgresql/<N>/bin`, and `PATH`.
 pub fn candidate_postgres_bin_dirs(env: &EnvSource) -> Vec<PathBuf> {
+    if let Some(custom) = env.get_non_empty(BACKUP_POSTGRES_BIN_DIR_ENV) {
+        return vec![PathBuf::from(custom)];
+    }
     let mut dirs = Vec::new();
     let mut seen = BTreeSet::new();
     let mut push = |p: PathBuf| {
@@ -727,9 +746,6 @@ pub fn candidate_postgres_bin_dirs(env: &EnvSource) -> Vec<PathBuf> {
             dirs.push(p);
         }
     };
-    if let Some(custom) = env.get_non_empty(BACKUP_POSTGRES_BIN_DIR_ENV) {
-        push(PathBuf::from(custom));
-    }
     for &major in SEARCHED_PG_MAJORS {
         push(PathBuf::from(format!("/usr/libexec/postgresql{major}")));
         push(PathBuf::from(format!("/usr/lib/postgresql/{major}/bin")));

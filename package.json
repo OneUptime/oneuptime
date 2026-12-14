@@ -87,7 +87,7 @@
         "test-helm-chart": "bash ./HelmChart/Tests/run.sh unit",
         "test-helm-chart-all": "bash ./HelmChart/Tests/run.sh",
         "generate-rust-baseline": "node ./Scripts/RustCodegen/GenerateDatabaseBaseline.js",
-        "generate-openapi-spec": "cd rust && cargo run --bin oneuptime -- generate openapi --out ../openapi.json",
+        "generate-openapi-spec": "cd rust && cargo run --bin oneuptime -- generate openapi --out ..",
         "generate-terraform-provider": "sh ./Scripts/Install/WithConfig.sh node --require ts-node/register/transpile-only ./Scripts/TerraformProvider/GenerateProvider.ts",
         "test-terraform-provider-generator": "cd Scripts/TerraformProvider && npm test",
         "install-terraform-provider-locally": "bash ./Scripts/TerraformProvider/install-terraform-provider-locally.sh --force",
