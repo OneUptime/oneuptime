@@ -1160,8 +1160,9 @@ impl AuthResolver for InMemoryAuthResolver {
 mod tests {
     use super::*;
     use http::HeaderValue;
-    use ou_db_pg::UserType;
-    use serde_json::json;
+    use ou_db_pg::{find_table, InMemoryPgExecutor, PgService, PgServiceConfig, UserType};
+    use serde_json::{json, Map, Value};
+    use std::sync::Arc;
 
     const P1: &str = "11111111-1111-4111-8111-111111111111";
     const P2: &str = "22222222-2222-4222-8222-222222222222";
@@ -2554,6 +2555,195 @@ mod tests {
         opened.sort_unstable();
         assert_eq!(opened, vec![P1, P2]);
         assert!(!across.tenant_access(P2).ok_or("p2")?.is_sso_sign_in_awaited);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sso_sign_in_awaited_project_answers_only_its_marker_columns_across_projects(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let resolver = setup_resolver()?;
+        // Even though U1 is a ProjectOwner in P2, P2 requires SSO and U1 has not signed in to P2
+        // with SSO yet.
+        resolver.set_user_tenant_permissions(
+            U1,
+            P2,
+            UserTenantAccessPermission {
+                permissions: vec![
+                    UserPermission::allow("ProjectOwner"),
+                    UserPermission::allow("ProjectUser"),
+                ],
+                is_sso_sign_in_awaited: false,
+            },
+            vec![T1.into()],
+        );
+
+        let across = authenticate_request(
+            &resolver,
+            &request(&[
+                ("authorization", bearer(&resolver, U1, false)?),
+                (HEADER_MULTI_TENANT, HeaderValue::from_static("true")),
+            ]),
+        )
+        .await?;
+        assert!(across.is_multi_tenant_request);
+        let awaited = across.tenant_access(P2).ok_or("p2")?;
+        assert_eq!(awaited, &sso_sign_in_awaited_access());
+        assert!(awaited.is_sso_sign_in_awaited);
+        assert_eq!(awaited.permissions.len(), 1);
+        assert_eq!(awaited.permissions[0].permission, "UnAuthorizedSsoUser");
+        assert!(awaited.permissions[0].label_ids.is_empty());
+        assert!(!awaited.permissions[0].is_block_permission);
+        assert_eq!(awaited.permissions[0].scope, None);
+        assert_eq!(awaited.permissions[0].team_id, None);
+        assert_eq!(awaited.permissions[0].team_name, None);
+
+        let exec = Arc::new(InMemoryPgExecutor::new());
+        let row_of = |v: Value| -> Result<Map<String, Value>, Box<dyn std::error::Error>> {
+            Ok(v.as_object().ok_or("object")?.clone())
+        };
+        exec.seed_row(
+            "Project",
+            row_of(json!({
+                "_id": P1,
+                "name": "Active Project",
+                "slug": "active-project",
+                "requireSsoForLogin": false,
+                "workflowRunsInLast30Days": 12
+            }))?,
+        );
+        exec.seed_row(
+            "Project",
+            row_of(json!({
+                "_id": P2,
+                "name": "SSO Project",
+                "slug": "sso-project",
+                "requireSsoForLogin": true,
+                "workflowRunsInLast30Days": 99
+            }))?,
+        );
+        let inc1 = "77777777-7777-4777-8777-777777777771";
+        let inc2 = "77777777-7777-4777-8777-777777777772";
+        exec.seed_row(
+            "Incident",
+            row_of(json!({ "_id": inc1, "projectId": P1, "title": "Active incident" }))?,
+        );
+        exec.seed_row(
+            "Incident",
+            row_of(json!({ "_id": inc2, "projectId": P2, "title": "SSO incident" }))?,
+        );
+        let service = PgService::new(exec, PgServiceConfig::default());
+        let project_table = find_table("Project").ok_or("Project table")?;
+        let incident_table = find_table("Incident").ok_or("Incident table")?;
+
+        // Reading only the columns named by UnAuthorizedSsoUser lists both P1 and P2, so the UI
+        // can prompt the caller to sign in with P2's SSO.
+        let sso_list_select = row_of(json!({
+            "_id": true,
+            "name": true,
+            "slug": true,
+            "requireSsoForLogin": true
+        }))?;
+        let listed = service
+            .find_by(
+                project_table,
+                Map::new(),
+                Some(&sso_list_select),
+                None,
+                0,
+                10,
+                &across,
+                false,
+            )
+            .await?;
+        let mut listed_ids: Vec<&str> = listed
+            .rows
+            .iter()
+            .filter_map(|row| row.get("_id").and_then(Value::as_str))
+            .collect();
+        listed_ids.sort_unstable();
+        assert_eq!(listed_ids, vec![P1, P2]);
+
+        // Reading a column not granted to UnAuthorizedSsoUser (even one granted to ProjectUser)
+        // must not return the SSO-awaited project.
+        let restricted_select = row_of(json!({
+            "_id": true,
+            "workflowRunsInLast30Days": true
+        }))?;
+        let restricted = service
+            .find_by(
+                project_table,
+                Map::new(),
+                Some(&restricted_select),
+                None,
+                0,
+                10,
+                &across,
+                false,
+            )
+            .await?;
+        let restricted_ids: Vec<&str> = restricted
+            .rows
+            .iter()
+            .filter_map(|row| row.get("_id").and_then(Value::as_str))
+            .collect();
+        assert_eq!(restricted_ids, vec![P1]);
+
+        // Reading a non-Project table across projects skips the SSO-awaited project entirely.
+        let incident_select = row_of(json!({ "_id": true, "title": true }))?;
+        let incidents = service
+            .find_by(
+                incident_table,
+                Map::new(),
+                Some(&incident_select),
+                None,
+                0,
+                10,
+                &across,
+                false,
+            )
+            .await?;
+        let incident_ids: Vec<&str> = incidents
+            .rows
+            .iter()
+            .filter_map(|row| row.get("_id").and_then(Value::as_str))
+            .collect();
+        assert_eq!(incident_ids, vec![inc1]);
+
+        // Once SSO is satisfied for P2, the caller receives their full P2 permissions again.
+        resolver.mark_sso_satisfied(U1, P2);
+        let satisfied = authenticate_request(
+            &resolver,
+            &request(&[
+                ("authorization", bearer(&resolver, U1, false)?),
+                (HEADER_MULTI_TENANT, HeaderValue::from_static("true")),
+            ]),
+        )
+        .await?;
+        assert!(
+            !satisfied
+                .tenant_access(P2)
+                .ok_or("p2")?
+                .is_sso_sign_in_awaited
+        );
+        let after_sso = service
+            .find_by(
+                project_table,
+                Map::new(),
+                Some(&restricted_select),
+                None,
+                0,
+                10,
+                &satisfied,
+                false,
+            )
+            .await?;
+        let mut after_sso_ids: Vec<&str> = after_sso
+            .rows
+            .iter()
+            .filter_map(|row| row.get("_id").and_then(Value::as_str))
+            .collect();
+        after_sso_ids.sort_unstable();
+        assert_eq!(after_sso_ids, vec![P1, P2]);
         Ok(())
     }
 }
