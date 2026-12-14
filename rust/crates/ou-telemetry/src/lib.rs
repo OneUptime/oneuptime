@@ -4,11 +4,14 @@
 
 pub mod auth;
 pub mod cache_generations;
+pub mod container_stats_percent_unit;
 pub mod correlation;
 pub mod decompress;
 pub mod exception;
 pub mod ingestion_keys;
 pub mod key_rate_limit;
+pub mod metric_catalog;
+pub mod metric_rows;
 pub mod otlp_codec;
 pub mod otlp_grpc;
 pub mod otlp_http;
