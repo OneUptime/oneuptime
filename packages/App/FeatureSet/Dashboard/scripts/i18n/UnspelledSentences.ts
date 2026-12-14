@@ -57,7 +57,11 @@ import path from "path";
 export const NOT_SPELLED_WHOLE_FILE: string = "NotSpelledWhole.json";
 
 // Where the code that can hand a page a sentence lives, from the repository's root.
-export const CODE_DIRECTORIES: ReadonlyArray<string> = ["packages", "ee"];
+export const CODE_DIRECTORIES: ReadonlyArray<string> = [
+  "packages",
+  "ee",
+  "rust",
+];
 
 // Folders no code a reader is shown is in: dependencies, outputs, the locales themselves.
 const SKIPPED_DIRECTORIES: ReadonlySet<string> = new Set<string>([
@@ -66,17 +70,20 @@ const SKIPPED_DIRECTORIES: ReadonlySet<string> = new Set<string>([
   "dist",
   "public",
   "Locales",
+  "locales",
+  "target",
 ]);
 
 // Folders of tests and their mocks: what they spell keeps no sentence alive.
 const TEST_DIRECTORIES: ReadonlySet<string> = new Set<string>([
   "Tests",
+  "tests",
   "__tests__",
   "__mocks__",
   "E2E",
 ]);
 
-const CODE_FILE_NAME: RegExp = /\.(tsx?|jsx?|mjs|cjs)$/;
+const CODE_FILE_NAME: RegExp = /\.(tsx?|jsx?|mjs|cjs|rs)$/;
 
 const TEST_FILE_NAME: RegExp = /\.(test|spec)\.[cm]?[jt]sx?$/;
 
