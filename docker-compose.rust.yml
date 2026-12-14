@@ -69,7 +69,7 @@ services:
   migrate:
     build:
       context: .
-      dockerfile: rust/Dockerfile.oneuptime
+      dockerfile: rust/Dockerfile.app
     command: ["migrate"]
     restart: "no"
     depends_on:
@@ -83,7 +83,7 @@ services:
   oneuptime:
     build:
       context: .
-      dockerfile: rust/Dockerfile.oneuptime
+      dockerfile: rust/Dockerfile.app
     restart: unless-stopped
     depends_on:
       migrate:
@@ -126,10 +126,11 @@ services:
 
   browser-runner:
     profiles: ["browser"]
-    image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}oneuptime/probe:${APP_TAG:-release}
+    image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}oneuptime/browser-runner:${APP_TAG:-release}
     restart: unless-stopped
     environment:
-      ONEUPTIME_URL: http://oneuptime:3002
+      BIND_HOST: 127.0.0.1
+      PORT: "4100"
 
 volumes:
   rust_postgres_15_data:

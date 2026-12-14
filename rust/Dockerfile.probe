@@ -16,7 +16,7 @@ COPY rust/ ./rust/
 COPY packages/Common/Server/Locales/ ./packages/Common/Server/Locales/
 COPY packages/App/FeatureSet/Notification/Templates/ ./packages/App/FeatureSet/Notification/Templates/
 WORKDIR /src/rust
-RUN cargo build --release --bin oneuptime
+RUN cargo build --release --bin oneuptime --bin oneuptime-healthcheck
 
 FROM ${DEBIAN_IMAGE} AS runtime
 
@@ -49,6 +49,7 @@ RUN apt-get update -qq \
 
 WORKDIR /app
 COPY --from=builder /src/rust/target/release/oneuptime /usr/local/bin/oneuptime
+COPY --from=builder /src/rust/target/release/oneuptime-healthcheck /usr/local/bin/oneuptime-healthcheck
 
 ARG GIT_SHA=unknown
 ARG APP_VERSION=unknown
@@ -60,5 +61,7 @@ LABEL org.opencontainers.image.version="${APP_VERSION}"
 
 EXPOSE 3874
 USER 65532:65532
+HEALTHCHECK --interval=15s --timeout=5s --start-period=45s --retries=5 \
+    CMD ["/usr/local/bin/oneuptime-healthcheck"]
 ENTRYPOINT ["/usr/local/bin/oneuptime"]
 CMD ["--role", "probe"]

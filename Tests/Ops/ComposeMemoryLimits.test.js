@@ -255,154 +255,40 @@ describe("probe-1's container limit", () => {
   });
 });
 
-describe("compose.quickstart.yml's start commands take NODE_MAX_HEAP_MB as the images do", () => {
-  function scriptOf(service) {
-    const command = quickstart.services[service].command;
-
-    expect(command.slice(0, 2)).toEqual(["/bin/sh", "-c"]);
-
-    return command[2];
-  }
-
-  // The command as the container's shell gets it: Compose's $$ made $.
-  function asRun(script) {
-    return script.split("$$").join("$");
-  }
-
-  // ...with the node it execs swapped for one that reports.
-  function reporting(script) {
-    const lines = script.split("\n");
-    const at = lines.findIndex((line) => {
-      return line.trim().startsWith("exec node ");
-    });
-
-    if (at === -1) {
-      throw new Error(`The command does not exec node: ${script}`);
-    }
-    lines[at] = `exec node -e '${REPORT}'`;
-
-    return lines.join("\n");
-  }
-
-  function run(service, options) {
-    const given = options || {};
-    const directory = writeCgroups(given.cgroups);
-
-    try {
-      return parseReport(
-        spawnSync(
-          "sh",
-          ["-c", localized(reporting(asRun(scriptOf(service))), directory)],
-          {
-            encoding: "utf8",
-            env: environment(
-              given.nodeOptions,
-              given.nodeMaxHeapMb === undefined
-                ? {}
-                : { NODE_MAX_HEAP_MB: given.nodeMaxHeapMb },
-            ),
-            timeout: 60000,
-          },
-        ),
-        `${service}'s command in compose.quickstart.yml`,
-      );
-    } finally {
-      fs.rmSync(directory, { recursive: true, force: true });
-    }
-  }
-
-  const noLimit = { procSelfCgroup: null, files: {} };
-  const limitOf = (bytes) => {
-    return { procSelfCgroup: "0::/", files: { "memory.max": bytes } };
-  };
-
-  test.each(Object.entries(QUICKSTART_COMMANDS))(
-    "%s's command opens with the rule of the %s image's start script, word for word",
-    (service, image) => {
-      const rule = heapRuleOf(scriptsOf(image).start).trim();
-      const lines = asRun(scriptOf(service)).split("\n");
-
-      expect(lines).toContain(rule);
-      // Before set -eu: the rule reads cgroup files that may not be there.
-      expect(lines.indexOf(rule)).toBeLessThan(lines.indexOf("set -eu"));
-    },
-  );
-
+describe("compose.quickstart.yml's Rust services use their image entrypoints and *_FILE secrets", () => {
   test.each(Object.keys(QUICKSTART_COMMANDS))(
-    "Compose fills in nothing in %s's command: every $ is the shell's",
+    "%s has no shell wrapper command overriding its Rust image entrypoint",
     (service) => {
-      expect(scriptOf(service).split("$$").join("")).not.toContain("$");
+      expect(quickstart.services[service].command).toBeUndefined();
     },
   );
 
-  test("the app: three quarters of a container limit, at most NODE_MAX_HEAP_MB; without a limit, NODE_MAX_HEAP_MB or 8096 MB", () => {
-    const heapOf = (options) => {
-      return run("app", options).nodeOptions;
-    };
-
-    expect(heapOf({ cgroups: noLimit })).toBe("--max-old-space-size=8096");
-    // An empty setting, as Compose passes one config.env leaves empty.
-    expect(heapOf({ cgroups: noLimit, nodeMaxHeapMb: "" })).toBe(
-      "--max-old-space-size=8096",
-    );
-    expect(heapOf({ cgroups: noLimit, nodeMaxHeapMb: "1920" })).toBe(
-      "--max-old-space-size=1920",
-    );
-    expect(heapOf({ cgroups: limitOf(2 * GIB), nodeMaxHeapMb: "1920" })).toBe(
-      "--max-old-space-size=1536",
-    );
-    expect(heapOf({ cgroups: limitOf(4 * GIB), nodeMaxHeapMb: "1920" })).toBe(
-      "--max-old-space-size=1920",
-    );
-    expect(heapOf({ cgroups: limitOf(4 * GIB) })).toBe(
-      "--max-old-space-size=3072",
-    );
-    // An operator's own NODE_OPTIONS come after, so theirs wins.
-    expect(
-      heapOf({
-        cgroups: noLimit,
-        nodeMaxHeapMb: "1920",
-        nodeOptions: "--max-old-space-size=4096",
+  test("app, probe-1, and global-runner receive their secret file paths from the split secret volumes", () => {
+    expect(quickstart.services.app.environment).toEqual(
+      expect.objectContaining({
+        ONEUPTIME_SECRET_FILE: "/run/oneuptime-secrets/ONEUPTIME_SECRET",
+        ENCRYPTION_SECRET_FILE: "/run/oneuptime-secrets/ENCRYPTION_SECRET",
+        DATABASE_PASSWORD_FILE: "/run/oneuptime-secrets/DATABASE_PASSWORD",
+        CLICKHOUSE_PASSWORD_FILE: "/run/oneuptime-secrets/CLICKHOUSE_PASSWORD",
+        VALKEY_PASSWORD_FILE: "/run/oneuptime-secrets/VALKEY_PASSWORD",
+        REGISTER_PROBE_KEY_FILE: "/run/oneuptime-secrets/REGISTER_PROBE_KEY",
+        GLOBAL_RUNNER_KEY_FILE: "/run/oneuptime-secrets/GLOBAL_RUNNER_KEY",
       }),
-    ).toBe("--max-old-space-size=1920 --max-old-space-size=4096");
+    );
+    expect(quickstart.services["probe-1"].environment).toEqual(
+      expect.objectContaining({
+        REGISTER_PROBE_KEY_FILE:
+          "/run/oneuptime-agent-secrets/REGISTER_PROBE_KEY",
+        PROBE_KEY_FILE: "/run/oneuptime-agent-secrets/GLOBAL_PROBE_1_KEY",
+      }),
+    );
+    expect(quickstart.services["global-runner"].environment).toEqual(
+      expect.objectContaining({
+        ONEUPTIME_RUNNER_KEY_FILE:
+          "/run/oneuptime-agent-secrets/GLOBAL_RUNNER_KEY",
+      }),
+    );
   });
-
-  test("the heap node takes is the one the command gives it", () => {
-    expect(
-      run("app", { cgroups: noLimit, nodeMaxHeapMb: "1920" }).heapSizeLimitMb,
-    ).toBe(heapSizeLimitMbFor(1920));
-  });
-
-  test.each(["probe-1", "global-runner"])(
-    "%s: the same rule where there is a limit or NODE_MAX_HEAP_MB, and node's own heap where there is neither, as before the rule",
-    (service) => {
-      const optionsOf = (options) => {
-        return run(service, options).nodeOptions;
-      };
-
-      expect(optionsOf({ cgroups: noLimit })).toBe("");
-      expect(optionsOf({ cgroups: noLimit, nodeMaxHeapMb: "" })).toBe("");
-      expect(
-        optionsOf({ cgroups: noLimit, nodeOptions: "--enable-source-maps" }),
-      ).toBe("--enable-source-maps");
-      expect(optionsOf({ cgroups: noLimit, nodeMaxHeapMb: "448" })).toBe(
-        "--max-old-space-size=448",
-      );
-      expect(optionsOf({ cgroups: limitOf(1 * GIB) })).toBe(
-        "--max-old-space-size=768",
-      );
-      expect(
-        optionsOf({ cgroups: limitOf(1 * GIB), nodeMaxHeapMb: "448" }),
-      ).toBe("--max-old-space-size=448");
-      expect(
-        optionsOf({
-          cgroups: noLimit,
-          nodeMaxHeapMb: "448",
-          nodeOptions: "--enable-source-maps",
-        }),
-      ).toBe("--max-old-space-size=448 --enable-source-maps");
-    },
-  );
 
   test("its header's example is what npm start gives an 8 GB server", () => {
     const raw = fs.readFileSync(
@@ -452,7 +338,7 @@ describe("rendered by Docker Compose", () => {
 
   describeWithCompose("docker-compose.yml", () => {
     test("with config.env as npm start leaves it on an 8 GB server, each service gets its limit, and Compose warns of nothing", () => {
-      const { config, stderr } = render(["docker-compose.yml"], sized);
+      const { config, stderr } = render(["docker-compose.yml"], sized, ["ha"]);
 
       expect(stderr).toBe("");
       expect(config.services.app.environment.NODE_MAX_HEAP_MB).toBe("1920");
@@ -474,7 +360,9 @@ describe("rendered by Docker Compose", () => {
     });
 
     test("as config.example.env ships, on a server of 16 GB or more, every service keeps its own default", () => {
-      const { config, stderr } = render(["docker-compose.yml"], shipped);
+      const { config, stderr } = render(["docker-compose.yml"], shipped, [
+        "ha",
+      ]);
 
       expect(stderr).toBe("");
       for (const service of ["app", "probe-1", "global-runner", "ingress"]) {

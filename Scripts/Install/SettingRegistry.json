@@ -213,7 +213,7 @@
     {"name":"DATABASE_SSL_KEY","group":"datastores","type":"secret","secret":true,"restart":"process","readBy":["app"],"helm":"externalPostgres.ssl.key","owner":"oneuptime","template":"advanced","templateValue":""},
     {"name":"DATABASE_SSL_CERT","group":"datastores","type":"string","secret":true,"restart":"process","readBy":["app"],"helm":"externalPostgres.ssl.cert","owner":"oneuptime","template":"advanced","templateValue":""},
     {"name":"DATABASE_SSL_ENABLED","group":"datastores","type":"boolean","default":"false","secret":true,"restart":"process","readBy":["app"],"helm":"externalPostgres.ssl.enabled","owner":"oneuptime","template":"advanced","templateValue":""},
-    {"name":"VALKEY_HOST","group":"datastores","type":"string","restart":"process","readBy":["app"],"helm":"externalValkey.host","owner":"oneuptime","template":"advanced","templateValue":"valkey"},
+    {"name":"VALKEY_HOST","group":"datastores","type":"string","restart":"process","readBy":["app"],"helm":"externalValkey.host","owner":"oneuptime","template":"advanced","templateValue":""},
     {"name":"VALKEY_PORT","group":"datastores","type":"integer","restart":"process","readBy":["app"],"helm":"externalValkey.port","owner":"oneuptime","template":"advanced","templateValue":"6379"},
     {"name":"VALKEY_DB","group":"datastores","type":"integer","default":"0","min":0,"isAnyNumberForm":true,"restart":"process","readBy":["app"],"helm":"externalValkey.database","owner":"oneuptime","template":"advanced","templateValue":"0"},
     {"name":"VALKEY_USERNAME","group":"datastores","type":"string","secret":true,"restart":"process","readBy":["app"],"helm":"externalValkey.username","owner":"oneuptime","template":"advanced","templateValue":"default"},

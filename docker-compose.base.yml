@@ -1256,6 +1256,7 @@ services:
       # ends, or says what it gave up on, before Docker kills it, and its
       # queue workers use that time to finish their jobs (#12921).
       GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS: "55000"
+      APP_ROLE: ${APP_ROLE:-all}
       PORT: ${APP_PORT}
       # Its own LOG_LEVEL, or LOG_LEVEL (#12835). docker-compose.scale.yml's
       # worker and telemetry writer, which extend this, set theirs.
@@ -1387,8 +1388,10 @@ services:
         source: ${TRUSTED_CA_CERTIFICATES_FILE:-./certs/README.md}
         target: /etc/oneuptime/trusted-ca-certificates.pem
         read_only: true
+    # Distroless Rust app image has no shell or curl; oneuptime-healthcheck
+    # checks http://127.0.0.1:$PORT/status/ready directly.
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS \"http://127.0.0.1:$${PORT:-3002}/status/ready\" >/dev/null"]
+      test: ["CMD", "/usr/local/bin/oneuptime-healthcheck"]
       interval: 15s
       timeout: 10s
       retries: 10
@@ -1491,6 +1494,10 @@ services:
       # user namespace and the chroot inside it, so the Chromium sandbox can
       # be required instead of silently falling back to --no-sandbox.
       PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED: "true"
+      # The browser runner sidecar runs this probe's synthetic browser checks:
+      # the probe image is the Rust probe, which ships no browsers (#14006).
+      PROBE_BROWSER_RUNNER_URL: http://127.0.0.1:4100
+      PROBE_BROWSER_RUNNER_KEY_FILE: /run/oneuptime-browser-runner/key
       PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS: ${GLOBAL_PROBE_1_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS}
       # Honored here too (issue #3879). This one config.env value applies to
       # both bundled probes, which auto-register as global probes, so "true"
@@ -1544,18 +1551,64 @@ services:
       # this computer's network, so they listen on 127.0.0.1 only.
       OPENTELEMETRY_PROMETHEUS_PORT: ${GLOBAL_PROBE_1_PROMETHEUS_PORT:-}
       OTEL_EXPORTER_PROMETHEUS_HOST: 127.0.0.1
-    # TRUSTED_CA_CERTIFICATES_FILE, as the app mounts it (#12974).
+    # TRUSTED_CA_CERTIFICATES_FILE, as the app mounts it (#12974), plus the
+    # shared key directory for authenticating to the browser-runner sidecar.
     volumes:
       - type: bind
         source: ${TRUSTED_CA_CERTIFICATES_FILE:-./certs/README.md}
         target: /etc/oneuptime/trusted-ca-certificates.pem
         read_only: true
+      - browser-runner-key:/run/oneuptime-browser-runner
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS \"http://127.0.0.1:$${PORT:-3874}/status/ready\" >/dev/null"]
+      test: ["CMD", "/usr/local/bin/oneuptime-healthcheck"]
       interval: 15s
       timeout: 5s
       retries: 5
       start_period: 45s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "3"
+
+  # The browser runner (packages/BrowserRunner): where probe-1's synthetic
+  # monitors run their scripts in Chromium and Firefox. Opt-in via
+  # COMPOSE_PROFILES=browser-synthetics; shares the host network and binds
+  # 127.0.0.1 only, authenticating requests with a per-start 0600 key written
+  # to the shared browser-runner-key volume as numeric nonroot 65532:65532
+  # (matching rust/Dockerfile.probe).
+  browser-runner:
+    restart: always
+    stop_grace_period: 30s
+    network_mode: host
+    user: "65532:65532"
+    mem_limit: ${GLOBAL_PROBE_1_MEMORY_LIMIT:-0}
+    shm_size: ${GLOBAL_PROBE_1_SHM_SIZE:-512m}
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=./packages/Probe/seccomp_profile.json
+    environment:
+      BIND_HOST: 127.0.0.1
+      PORT: "4100"
+      PROBE_BROWSER_RUNNER_KEY_FILE: /run/oneuptime-browser-runner/key
+      PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES: ${GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES:-}
+      PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES: ${GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_DISK_BYTES:-268435456}
+      PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED: "true"
+      NODE_EXTRA_CA_CERTS: ${TRUSTED_CA_CERTIFICATES_FILE:+/etc/oneuptime/trusted-ca-certificates.pem}
+    volumes:
+      - type: bind
+        source: ${TRUSTED_CA_CERTIFICATES_FILE:-./certs/README.md}
+        target: /etc/oneuptime/trusted-ca-certificates.pem
+        read_only: true
+      - browser-runner-key:/run/oneuptime-browser-runner
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4100/healthz').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
     logging:
       driver: "json-file"
       options:
@@ -1653,7 +1706,7 @@ services:
         target: /etc/oneuptime/trusted-ca-certificates.pem
         read_only: true
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS \"http://127.0.0.1:$${PORT:-3875}/status/ready\" >/dev/null"]
+      test: ["CMD", "/usr/local/bin/oneuptime-healthcheck"]
       interval: 15s
       timeout: 5s
       retries: 5
@@ -1947,6 +2000,7 @@ volumes:
   clamav:
   sip-voice-gateway-voices:
   valkey:
+  browser-runner-key:
 
 networks:
   oneuptime:
