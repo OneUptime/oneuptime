@@ -1,6 +1,8 @@
 //! How a pinned request checks the certificate an HTTPS server presents, and
 //! the words Node (OpenSSL) gives a certificate it refuses.
 
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::client::WebPkiServerVerifier;
 use rustls::pki_types::pem::{self, PemObject};
@@ -12,7 +14,7 @@ use rustls::{
 use std::fmt::Display;
 use std::io;
 use std::net::IpAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use thiserror::Error;
 
@@ -85,10 +87,11 @@ impl CertificateProblem {
 }
 
 /// The TLS config of a client of its own that checks an HTTPS server's
-/// certificate as a pinned request does: against the web PKI roots, as
-/// `check` says, a refusal being one [`crate::certificate_problem`] finds.
+/// certificate as a pinned request does: against this process's roots (see
+/// [`TrustRoots::of_process`]), as `check` says, a refusal being one
+/// [`crate::certificate_problem`] finds.
 pub fn node_tls_config(check: CertificateCheck) -> Result<ClientConfig, String> {
-    client_config(check, web_pki_roots())
+    client_config(check, TrustRoots::of_process().store())
 }
 
 /// The TLS config of a client of its own that trusts only the certificates
@@ -137,50 +140,154 @@ impl TrustRoots {
     pub fn openssl_store(extra: Option<&Path>) -> (Self, Option<String>) {
         let mut roots = RootCertStore::empty();
         roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
-        let warning = extra.and_then(|path| {
-            add_extra_certificates(&mut roots, path).map(|reason| {
-                format!(
-                    "Warning: Ignoring extra certs from `{}`, load failed: {reason}",
-                    path.display()
-                )
-            })
-        });
+        let (extra, warning) = extra_certificates(extra);
+        roots.add_parsable_certificates(extra);
         if roots.is_empty() {
             roots.roots.push(NO_ANCHOR);
         }
         (Self(Arc::new(roots)), warning)
     }
 
-    pub(crate) fn store(&self) -> Arc<RootCertStore> {
+    /// What Node trusts when started without `--use-openssl-ca`, as
+    /// OneUptime's app image starts it: the roots it was built with, the web
+    /// PKI's, and, as `NODE_EXTRA_CA_CERTS` adds them, the certificates of
+    /// the PEM file `extra`, read up to the first that cannot be. With them,
+    /// the warning Node prints when `extra` could not be read through.
+    pub fn web_pki_and(extra: Option<&Path>) -> (Self, Option<String>) {
+        let (extra, warning) = extra_certificates(extra);
+        (Self(web_pki_roots_and(extra)), warning)
+    }
+
+    /// This process's: [`TrustRoots::web_pki_and`] the file
+    /// `NODE_EXTRA_CA_CERTS` names. The file is read once, the first time a
+    /// client asks, as Node reads it once, as it starts; its warning, if it
+    /// could not be read through, is logged then.
+    pub fn of_process() -> Self {
+        Self(Arc::clone(&process_trust().roots))
+    }
+
+    /// The certificates, for a TLS client of its own.
+    pub fn store(&self) -> Arc<RootCertStore> {
         Arc::clone(&self.0)
     }
 }
 
-/// Adds the certificates of the PEM file `path` to `roots` as Node adds
-/// `NODE_EXTRA_CA_CERTS`'s, up to the first that cannot be read, and says
-/// why that one could not, in OpenSSL's words. A directory reads as a file
-/// with none.
-fn add_extra_certificates(roots: &mut RootCertStore, path: &Path) -> Option<String> {
-    let pem = match std::fs::read(path) {
-        Ok(pem) => pem,
-        Err(error) if error.kind() == io::ErrorKind::IsADirectory => Vec::new(),
-        Err(error) => return Some(system_error(&error)),
+/// `builder`, trusting this process's roots (see [`TrustRoots::of_process`]),
+/// as every HTTPS client of Node's that names no `ca` trusts them: reqwest's
+/// own, the web PKI's, and the certificates of the file `NODE_EXTRA_CA_CERTS`
+/// names.
+pub fn trusting_process_roots(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+    process_trust()
+        .extra
+        .iter()
+        .filter_map(|certificate| reqwest::Certificate::from_der(certificate).ok())
+        .fold(builder, reqwest::ClientBuilder::add_root_certificate)
+}
+
+/// The certificates the file `NODE_EXTRA_CA_CERTS` names adds to this
+/// process's roots (see [`TrustRoots::of_process`]), as PEM, for a client that
+/// takes them so beside the web PKI's: sqlx's `ssl_root_cert_from_pem`. `None`
+/// when it adds none.
+pub fn process_extra_certificates_pem() -> Option<Vec<u8>> {
+    let extra = &process_trust().extra;
+    if extra.is_empty() {
+        return None;
+    }
+    let mut pem = String::new();
+    for certificate in extra {
+        pem.push_str("-----BEGIN CERTIFICATE-----\n");
+        let encoded = STANDARD.encode(certificate);
+        for line in encoded.as_bytes().chunks(64) {
+            pem.push_str(&String::from_utf8_lossy(line));
+            pem.push('\n');
+        }
+        pem.push_str("-----END CERTIFICATE-----\n");
+    }
+    Some(pem.into_bytes())
+}
+
+/// What this process trusts, as the environment says: read once.
+struct ProcessTrust {
+    /// The web PKI's roots and the extra certificates.
+    roots: Arc<RootCertStore>,
+    /// The extra certificates alone.
+    extra: Vec<CertificateDer<'static>>,
+}
+
+fn process_trust() -> &'static ProcessTrust {
+    static TRUST: OnceLock<ProcessTrust> = OnceLock::new();
+    TRUST.get_or_init(|| {
+        let file = std::env::var_os("NODE_EXTRA_CA_CERTS")
+            .filter(|file| !file.is_empty())
+            .map(PathBuf::from);
+        let (extra, warning) = extra_certificates(file.as_deref());
+        if let Some(warning) = warning {
+            tracing::warn!("{warning}");
+        }
+        ProcessTrust {
+            roots: web_pki_roots_and(extra.clone()),
+            extra,
+        }
+    })
+}
+
+/// The certificates of the PEM file `extra`, as Node reads
+/// `NODE_EXTRA_CA_CERTS`'s, and the warning Node prints when it could not be
+/// read through.
+fn extra_certificates(extra: Option<&Path>) -> (Vec<CertificateDer<'static>>, Option<String>) {
+    let Some(path) = extra else {
+        return (Vec::new(), None);
     };
-    for item in CertificateDer::pem_slice_iter(&pem) {
-        let reason = match item.map(|certificate| roots.add(certificate)) {
-            Ok(Ok(())) => continue,
-            Ok(Err(_)) => "error:0488000D:PEM routines::ASN1 lib",
+    let (certificates, failure) = read_extra_certificates(path);
+    let warning = failure.map(|reason| {
+        format!(
+            "Warning: Ignoring extra certs from `{}`, load failed: {reason}",
+            path.display()
+        )
+    });
+    (certificates, warning)
+}
+
+/// The certificates of the PEM file `path`, read as Node reads
+/// `NODE_EXTRA_CA_CERTS`'s, up to the first that cannot be, and why that one
+/// could not, in OpenSSL's words. A directory reads as a file with none.
+fn read_extra_certificates(path: &Path) -> (Vec<CertificateDer<'static>>, Option<String>) {
+    match std::fs::read(path) {
+        Ok(pem) => {
+            let (certificates, reason) = pem_certificates(&pem);
+            (certificates, reason.map(str::to_string))
+        }
+        Err(error) if error.kind() == io::ErrorKind::IsADirectory => (Vec::new(), None),
+        Err(error) => (Vec::new(), Some(system_error(&error))),
+    }
+}
+
+/// The certificates of `pem`, read as OpenSSL reads PEM, up to the first that
+/// cannot be, and why that one could not, in OpenSSL's words.
+fn pem_certificates(pem: &[u8]) -> (Vec<CertificateDer<'static>>, Option<&'static str>) {
+    let mut certificates = Vec::new();
+    // Each is taken only if a store would take it as a root.
+    let mut taken = RootCertStore::empty();
+    for item in CertificateDer::pem_slice_iter(pem) {
+        let reason = match item {
+            Ok(certificate) => match taken.add(certificate.clone()) {
+                Ok(()) => {
+                    certificates.push(certificate);
+                    continue;
+                }
+                Err(_) => "error:0488000D:PEM routines::ASN1 lib",
+            },
             Err(pem::Error::Base64Decode(_)) => "error:04800064:PEM routines::bad base64 decode",
             Err(pem::Error::MissingSectionEnd { .. }) => {
                 "error:04800066:PEM routines::bad end line"
             }
             // A line OpenSSL does not take for a certificate's start: what
             // follows is not read, and nothing is said.
-            Err(_) => return None,
+            Err(_) => return (certificates, None),
         };
-        return Some(reason.to_string());
+        return (certificates, Some(reason));
     }
-    None
+    (certificates, None)
 }
 
 /// OpenSSL's words for a file it could not open: its system error, with the
@@ -312,9 +419,15 @@ impl AltName {
 }
 
 /// The roots reqwest's own rustls check trusts.
-pub(crate) fn web_pki_roots() -> Arc<RootCertStore> {
+fn web_pki_roots() -> Arc<RootCertStore> {
+    web_pki_roots_and(Vec::new())
+}
+
+/// The web PKI's roots and `extra`, each of which a store takes.
+fn web_pki_roots_and(extra: Vec<CertificateDer<'static>>) -> Arc<RootCertStore> {
     let mut roots = RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    roots.add_parsable_certificates(extra);
     Arc::new(roots)
 }
 

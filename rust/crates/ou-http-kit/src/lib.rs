@@ -5,6 +5,8 @@ pub mod client;
 pub mod cluster_key;
 pub mod proxy;
 pub mod ssrf;
+#[cfg(feature = "testing")]
+pub mod testing;
 pub mod tls;
 pub mod webhook;
 
@@ -25,8 +27,9 @@ pub use ssrf::{
     PinnedDnsResolver, SsrfError, SsrfPolicy, WEBHOOK_PRIVATE_NETWORK_HINT,
 };
 pub use tls::{
-    node_tls_config, node_tls_config_trusting, node_tls_config_with, CertificateCheck,
-    CertificateProblem, NameMismatch, TrustRoots,
+    node_tls_config, node_tls_config_trusting, node_tls_config_with,
+    process_extra_certificates_pem, trusting_process_roots, CertificateCheck, CertificateProblem,
+    NameMismatch, TrustRoots,
 };
 pub use webhook::{
     sign_oneuptime_webhook, sign_timestamped_v1, verify_sha256_signature, verify_slack_signature,

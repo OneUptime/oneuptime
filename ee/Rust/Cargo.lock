@@ -2395,6 +2395,7 @@ dependencies = [
  "subtle",
  "thiserror",
  "tokio",
+ "tracing",
  "url",
  "webpki-roots 0.26.11",
 ]
