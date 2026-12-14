@@ -70,11 +70,14 @@ ou-base-api = { path = "../../rust/crates/ou-base-api" }
 ou-billing = { path = "../../rust/crates/ou-billing" }
 ou-cache = { path = "../../rust/crates/ou-cache" }
 ou-config = { path = "../../rust/crates/ou-config" }
+ou-db-ch = { path = "../../rust/crates/ou-db-ch" }
 ou-db-pg = { path = "../../rust/crates/ou-db-pg" }
+ou-frontend-host = { path = "../../rust/crates/ou-frontend-host" }
 ou-http-kit = { path = "../../rust/crates/ou-http-kit" }
 ou-security = { path = "../../rust/crates/ou-security" }
 ou-testkit = { path = "../../rust/crates/ou-testkit" }
 ou-wire = { path = "../../rust/crates/ou-wire" }
+ou-workers = { path = "../../rust/crates/ou-workers" }
 
 # rust/Cargo.toml's release profile, which must stay the same as it is
 # there. A profile is the building workspace's, not the built crate's, and

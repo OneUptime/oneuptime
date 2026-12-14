@@ -26,6 +26,8 @@ use subtle::ConstantTimeEq;
 use thiserror::Error;
 use uuid::Uuid;
 
+pub use crate::pg_governance::*;
+
 /// Maximum decoded byte size for branding logo / darkLogo (`512 KiB`).
 pub const BRANDING_LOGO_MAX_BYTES: usize = 512 * 1024;
 
@@ -870,7 +872,7 @@ async fn stealth_branding_allowed(state: &GovernanceApiState) -> bool {
         .await
 }
 
-fn stealth_not_found() -> Response {
+pub(crate) fn stealth_not_found() -> Response {
     (StatusCode::NOT_FOUND, "Not Found").into_response()
 }
 
@@ -1159,7 +1161,7 @@ async fn team_compliance_status_handler(
 
 /// As much of a refused value as Node's messages repeat (`refusedValue`): its first 80
 /// UTF-16 units and "…", never half a character; a shorter value whole.
-fn refused_value(value: &str) -> String {
+pub(crate) fn refused_value(value: &str) -> String {
     const MAX_REFUSED_VALUE_LENGTH: usize = 80;
     if value.encode_utf16().count() <= MAX_REFUSED_VALUE_LENGTH {
         return value.to_string();
@@ -1222,7 +1224,8 @@ async fn session_length_preview_handler(
 }
 
 /// `HelpAndSupportAPI`: the links route is a person's, never an API key's.
-const HELP_LINKS_NEED_A_PERSON: &str = "Sign in to OneUptime as yourself to see where to get help.";
+pub(crate) const HELP_LINKS_NEED_A_PERSON: &str =
+    "Sign in to OneUptime as yourself to see where to get help.";
 
 /// `GET /global-config/help-and-support/links`: for a signed-in person
 /// (`getUserMiddleware`, `assertAuthenticatedUser`).

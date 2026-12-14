@@ -27,6 +27,8 @@ use subtle::ConstantTimeEq;
 use thiserror::Error;
 use uuid::Uuid;
 
+pub use crate::pg_scim::*;
+
 /// Hard length limit for SCIM `filter` query parameters (bytes).
 pub const MAX_SCIM_FILTER_LENGTH: usize = 4096;
 
@@ -354,7 +356,7 @@ pub fn evaluate_below_plan_scim(
 ///   deprovisions); a `remove` never says anything, nor does a value sent for
 ///   another attribute;
 /// - a PATCH with no `Operations`, like a PUT, replaces its attributes.
-fn requested_user_active(body: &serde_json::Value, is_put: bool) -> Option<bool> {
+pub(crate) fn requested_user_active(body: &serde_json::Value, is_put: bool) -> Option<bool> {
     match body.get("Operations").and_then(|v| v.as_array()) {
         Some(operations) if !is_put => operations.iter().filter_map(operation_active).next_back(),
         _ => attributes_active(body),
@@ -883,7 +885,10 @@ impl ScimConnectionConfig {
     }
 
     /// The current client secret's hash and expiry, while it has not expired.
-    fn live_current_secret(&self, now: DateTime<Utc>) -> Option<(String, DateTime<Utc>)> {
+    pub(crate) fn live_current_secret(
+        &self,
+        now: DateTime<Utc>,
+    ) -> Option<(String, DateTime<Utc>)> {
         let hash = self.oauth_client_secret_hash.clone()?;
         let expires_at = self.oauth_client_secret_expires_at.filter(|at| *at > now)?;
         Some((hash, expires_at))
@@ -1055,7 +1060,7 @@ const HYPHENATED_UUID_LENGTH: usize = 36;
 /// The UUID `raw` is, written as `ObjectID.isValidUUID` takes one: hyphenated,
 /// in either case. The bare, braced and `urn:uuid:` forms `Uuid` also reads
 /// name no connection in Node.
-fn hyphenated_uuid(raw: &str) -> Option<Uuid> {
+pub(crate) fn hyphenated_uuid(raw: &str) -> Option<Uuid> {
     Uuid::try_parse(raw)
         .ok()
         .filter(|_| raw.len() == HYPHENATED_UUID_LENGTH)
@@ -1156,15 +1161,15 @@ fn scim_error_body(status: StatusCode, scim_type: Option<&str>, detail: &str) ->
 /// (`getScimErrorStatus`): a route answers it, and a Bulk operation carries
 /// it as its result.
 #[derive(Debug)]
-struct ScimFailure {
-    status: StatusCode,
-    scim_type: Option<&'static str>,
-    detail: String,
+pub(crate) struct ScimFailure {
+    pub(crate) status: StatusCode,
+    pub(crate) scim_type: Option<&'static str>,
+    pub(crate) detail: String,
 }
 
 impl ScimFailure {
     /// `BadRequestException`: `400`, `invalidValue`.
-    fn bad_request(detail: impl Into<String>) -> Self {
+    pub(crate) fn bad_request(detail: impl Into<String>) -> Self {
         Self {
             status: StatusCode::BAD_REQUEST,
             scim_type: Some("invalidValue"),
@@ -1173,7 +1178,7 @@ impl ScimFailure {
     }
 
     /// `NotFoundException`: `404`.
-    fn not_found(detail: &str) -> Self {
+    pub(crate) fn not_found(detail: &str) -> Self {
         Self {
             status: StatusCode::NOT_FOUND,
             scim_type: None,
@@ -1182,7 +1187,7 @@ impl ScimFailure {
     }
 
     /// A refusal below the plan SCIM needs: `402`.
-    fn below_plan(detail: &str) -> Self {
+    pub(crate) fn below_plan(detail: &str) -> Self {
         Self {
             status: StatusCode::PAYMENT_REQUIRED,
             scim_type: None,
@@ -1190,16 +1195,25 @@ impl ScimFailure {
         }
     }
 
-    fn body(&self) -> serde_json::Value {
+    /// Server error: `500`.
+    pub(crate) fn internal(detail: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            scim_type: None,
+            detail: detail.into(),
+        }
+    }
+
+    pub(crate) fn body(&self) -> serde_json::Value {
         scim_error_body(self.status, self.scim_type, &self.detail)
     }
 
-    fn into_response(self) -> Response {
+    pub(crate) fn into_response(self) -> Response {
         scim_error_response(self.status, self.scim_type, &self.detail)
     }
 }
 
-fn scim_json_response(status: StatusCode, body: serde_json::Value) -> Response {
+pub(crate) fn scim_json_response(status: StatusCode, body: serde_json::Value) -> Response {
     (
         status,
         [(header::CONTENT_TYPE, SCIM_CONTENT_TYPE)],
@@ -1357,17 +1371,18 @@ async fn gate_and_auth_scim(
 }
 
 /// Why a SCIM request without `Bearer ` credentials is refused.
-const BEARER_REQUIRED: &str = "Bearer token is required for SCIM authentication";
+pub(crate) const BEARER_REQUIRED: &str = "Bearer token is required for SCIM authentication";
 
 /// Why a SCIM request is refused whose credentials no connection at that id
 /// takes: a malformed id, a missing connection and wrong credentials alike.
-const NO_CONNECTION_TAKES_THEM: &str = "Invalid bearer token or SCIM configuration not found";
+pub(crate) const NO_CONNECTION_TAKES_THEM: &str =
+    "Invalid bearer token or SCIM configuration not found";
 
 /// Why an access token is refused once its client secret is gone.
-const ACCESS_TOKEN_SECRET_ENDED: &str = "The client secret this access token was issued with has expired, or is no longer one of the connection's secrets. Request a new access token with a current client secret.";
+pub(crate) const ACCESS_TOKEN_SECRET_ENDED: &str = "The client secret this access token was issued with has expired, or is no longer one of the connection's secrets. Request a new access token with a current client secret.";
 
 /// A SCIM `401` (`sendScimError`), naming the scheme to authenticate with.
-fn scim_unauthorized(detail: &str) -> Response {
+pub(crate) fn scim_unauthorized(detail: &str) -> Response {
     let mut response = scim_error_response(StatusCode::UNAUTHORIZED, None, detail);
     response.headers_mut().insert(
         header::WWW_AUTHENTICATE,
@@ -1394,14 +1409,17 @@ async fn scim_oauth_token_handler(
 /// and with which status: `401` for a client that is not one, `400` for a
 /// request that is not one.
 #[derive(Debug)]
-struct TokenRefusal {
+pub(crate) struct TokenRefusal {
     status: StatusCode,
     error: &'static str,
     description: &'static str,
 }
 
 /// A request that is not one (`400`).
-const fn bad_token_request(error: &'static str, description: &'static str) -> TokenRefusal {
+pub(crate) const fn bad_token_request(
+    error: &'static str,
+    description: &'static str,
+) -> TokenRefusal {
     TokenRefusal {
         status: StatusCode::BAD_REQUEST,
         error,
@@ -1410,14 +1428,14 @@ const fn bad_token_request(error: &'static str, description: &'static str) -> To
 }
 
 /// One description for every client that is not one: it tells a guesser nothing.
-const INVALID_CLIENT: TokenRefusal = TokenRefusal {
+pub(crate) const INVALID_CLIENT: TokenRefusal = TokenRefusal {
     status: StatusCode::UNAUTHORIZED,
     error: "invalid_client",
     description: "The client ID is not a SCIM connection's, or the client secret is not one of its secrets, or that secret has expired.",
 };
 
 /// What Node answers when issuing the token itself fails (`500`).
-const SERVER_ERROR: TokenRefusal = TokenRefusal {
+pub(crate) const SERVER_ERROR: TokenRefusal = TokenRefusal {
     status: StatusCode::INTERNAL_SERVER_ERROR,
     error: "server_error",
     description: "OneUptime could not issue an access token. Try again.",
@@ -1487,7 +1505,7 @@ fn grant_scim_access_token(
 /// each half form-decoded (RFC 6749 §2.3.1); the body may name the same
 /// `client_id` again but send no `client_secret`. Without one, the body carries
 /// both.
-fn token_client_credentials(
+pub(crate) fn token_client_credentials(
     headers: &HeaderMap,
     params: &HashMap<String, String>,
 ) -> Result<(String, String, bool), TokenRefusal> {
@@ -1580,7 +1598,7 @@ fn form_decode(value: &str) -> Option<String> {
 /// A token response (RFC 6749 §5.1, §5.2), never cached: the token, or the
 /// refusal's error and why, a `401` naming the Basic scheme to a client that
 /// authenticated with it.
-fn token_response(result: Result<String, (TokenRefusal, bool)>) -> Response {
+pub(crate) fn token_response(result: Result<String, (TokenRefusal, bool)>) -> Response {
     let (status, body, basic_challenge) = match result {
         Ok(token) => (
             StatusCode::OK,
@@ -1763,7 +1781,10 @@ async fn list_users_inner(
 /// (`getStatusPageUserNameFilter`). Any other filter is invalid, never "every
 /// user": an identity provider looking up a user it has not created yet must
 /// get none, or it goes on to update somebody else.
-fn unanswered_user_filter(terms: &[ScimFilterTerm], is_status_page: bool) -> Option<&'static str> {
+pub(crate) fn unanswered_user_filter(
+    terms: &[ScimFilterTerm],
+    is_status_page: bool,
+) -> Option<&'static str> {
     let plain = |term: &ScimFilterTerm, attribute: &str| {
         term.sub_attribute.is_none() && term.attribute == attribute
     };
@@ -1878,10 +1899,10 @@ fn create_user(
 }
 
 /// Node's 404 for a user the project's connection does not hold.
-const PROJECT_USER_NOT_FOUND: &str = "User not found or not part of this project";
+pub(crate) const PROJECT_USER_NOT_FOUND: &str = "User not found or not part of this project";
 
 /// Node's 404 for a group the project's connection does not hold.
-const PROJECT_GROUP_NOT_FOUND: &str = "Group not found or not part of this project";
+pub(crate) const PROJECT_GROUP_NOT_FOUND: &str = "Group not found or not part of this project";
 
 async fn project_scim_get_user(
     State(state): State<Arc<ScimApiState>>,
@@ -1950,7 +1971,7 @@ async fn project_scim_patch_user(
 }
 
 /// A resource, `200`, or the failure that kept it from being one.
-fn scim_answer(outcome: Result<serde_json::Value, ScimFailure>) -> Response {
+pub(crate) fn scim_answer(outcome: Result<serde_json::Value, ScimFailure>) -> Response {
     match outcome {
         Ok(resource) => scim_json_response(StatusCode::OK, resource),
         Err(failure) => failure.into_response(),
@@ -2016,7 +2037,7 @@ async fn status_page_scim_delete_user(
 }
 
 /// `204`, or the failure that kept a deletion from happening.
-fn scim_deleted(outcome: Result<(), ScimFailure>) -> Response {
+pub(crate) fn scim_deleted(outcome: Result<(), ScimFailure>) -> Response {
     match outcome {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(failure) => failure.into_response(),
@@ -2100,7 +2121,9 @@ const MEMBERS_NOT_A_LIST: &str =
 
 /// The user ids a group's POST or PUT lists (`data["members"] || []`): a
 /// list of members, or no members when it sends none.
-fn listed_member_ids(members: Option<&serde_json::Value>) -> Result<Vec<String>, ScimFailure> {
+pub(crate) fn listed_member_ids(
+    members: Option<&serde_json::Value>,
+) -> Result<Vec<String>, ScimFailure> {
     match members {
         Some(serde_json::Value::Array(members)) => Ok(member_ids_of(members)),
         Some(value) if js_truthy(value) => Err(ScimFailure::bad_request(MEMBERS_NOT_A_LIST)),
@@ -2277,14 +2300,15 @@ pub const SCIM_BULK_MAX_OPERATIONS: usize = 1000;
 const SCIM_BULK_REQUEST_SCHEMA: &str = "urn:ietf:params:scim:api:messages:2.0:BulkRequest";
 
 /// The schema a Bulk response names.
-const SCIM_BULK_RESPONSE_SCHEMA: &str = "urn:ietf:params:scim:api:messages:2.0:BulkResponse";
+pub(crate) const SCIM_BULK_RESPONSE_SCHEMA: &str =
+    "urn:ietf:params:scim:api:messages:2.0:BulkResponse";
 
 /// The methods a Bulk operation may have, as Node lists them.
 const SCIM_BULK_METHODS: [&str; 4] = ["POST", "PUT", "PATCH", "DELETE"];
 
 /// What one Bulk operation does, and to which resource.
 #[derive(Debug, Clone, Copy)]
-enum BulkAction<'a> {
+pub(crate) enum BulkAction<'a> {
     Create,
     Replace(&'a str),
     Patch(&'a str),
@@ -2294,21 +2318,21 @@ enum BulkAction<'a> {
 /// One operation of a Bulk request, as `validateBulkRequest` and
 /// `parseBulkOperationPath` read it.
 #[derive(Debug)]
-struct BulkOperation<'a> {
+pub(crate) struct BulkOperation<'a> {
     /// Its method, in upper case, as its result names it.
-    method: &'static str,
-    resource_type: &'a str,
-    action: BulkAction<'a>,
-    bulk_id: Option<&'a serde_json::Value>,
-    data: &'a serde_json::Value,
+    pub(crate) method: &'static str,
+    pub(crate) resource_type: &'a str,
+    pub(crate) action: BulkAction<'a>,
+    pub(crate) bulk_id: Option<&'a serde_json::Value>,
+    pub(crate) data: &'a serde_json::Value,
 }
 
 /// What a Bulk operation that succeeded answers.
 #[derive(Debug)]
-struct BulkDone {
-    status: &'static str,
-    location: String,
-    response: Option<serde_json::Value>,
+pub(crate) struct BulkDone {
+    pub(crate) status: &'static str,
+    pub(crate) location: String,
+    pub(crate) response: Option<serde_json::Value>,
 }
 
 async fn project_scim_bulk(
@@ -2384,7 +2408,9 @@ async fn project_scim_bulk(
 /// in Node's words. Node fails with a `500` on an operation that is not an
 /// object, or whose method or path is something other than text: those are
 /// refused here as having no method or path, or an invalid one.
-fn read_bulk_request(body: &serde_json::Value) -> Result<Vec<BulkOperation<'_>>, String> {
+pub(crate) fn read_bulk_request(
+    body: &serde_json::Value,
+) -> Result<Vec<BulkOperation<'_>>, String> {
     let names_bulk_request = match body.get("schemas") {
         Some(serde_json::Value::Array(schemas)) => schemas
             .iter()
@@ -2567,7 +2593,7 @@ async fn rotate_status_page_scim_secret(
 /// anything of the connection: `getUserMiddleware`, then
 /// `CommonAPI.assertAuthenticatedProjectPrincipal` (a member of the project the
 /// request names, or its API key).
-async fn callers_project(caller: &Caller) -> Result<(Session, String), Response> {
+pub(crate) async fn callers_project(caller: &Caller) -> Result<(Session, String), Response> {
     let session = caller.session().await?;
     let project = session
         .assert_authenticated_project_principal()?
@@ -2600,7 +2626,7 @@ fn callers_connection<'a>(
 /// master admin is spared. The connection is already known to be the caller's
 /// project's, and neither table scopes its rows by labels or owners, so a write the
 /// check allows is a write of that connection.
-fn may_update(
+pub(crate) fn may_update(
     session: &Session,
     is_status_page: bool,
     id: Uuid,
@@ -2636,7 +2662,7 @@ fn may_update(
 /// secret's hash, and the current one's as the previous while it still works. When
 /// each stops working is OneUptime's to write (`ServerSetColumns`), so not asked of
 /// the person.
-fn rotated_secret_columns(
+pub(crate) fn rotated_secret_columns(
     new_hash: &str,
     live_current_hash: Option<String>,
 ) -> serde_json::Map<String, serde_json::Value> {
@@ -2738,7 +2764,7 @@ async fn revoke_previous_inner(
     StatusCode::NO_CONTENT.into_response()
 }
 
-fn user_to_scim_json(u: &ScimUserRecord) -> serde_json::Value {
+pub(crate) fn user_to_scim_json(u: &ScimUserRecord) -> serde_json::Value {
     serde_json::json!({
         "schemas": [SCIM_USER_SCHEMA],
         "id": u.id,
@@ -2749,7 +2775,7 @@ fn user_to_scim_json(u: &ScimUserRecord) -> serde_json::Value {
     })
 }
 
-fn group_to_scim_json(g: &ScimGroupRecord) -> serde_json::Value {
+pub(crate) fn group_to_scim_json(g: &ScimGroupRecord) -> serde_json::Value {
     let members: Vec<serde_json::Value> = g
         .members
         .iter()

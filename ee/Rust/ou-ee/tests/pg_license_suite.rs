@@ -1,0 +1,1503 @@
+//! Comprehensive PostgreSQL & HTTP tests for `pg_license` (`GlobalConfig`,
+//! `EnterpriseLicense`, `EnterpriseLicenseInstance`, `EnterpriseLicenseActivity`,
+//! `EnterpriseLicenseAccessLink`, and `EnterpriseLicense:ReportUserCount`).
+
+#[path = "support/identity.rs"]
+mod identity;
+
+use std::sync::Arc;
+
+use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
+use axum::body::Body;
+use axum::http::{header, Request, StatusCode};
+use axum::routing::post;
+use axum::{Json, Router};
+use base64::engine::general_purpose::STANDARD as BASE64_STD;
+use base64::Engine as _;
+use chrono::{Duration as ChronoDuration, Utc};
+use http_body_util::BodyExt;
+use identity::{Header, Identities};
+use ou_cache::LocalCacheBackend;
+use ou_config::EnvSource;
+use ou_ee::license::{
+    build_pg_license_client_router, build_pg_license_server_router, compute_ed25519_jwk_thumbprint,
+    issue_license_token, parse_ed25519_signing_key_pem, run_report_user_count, LicenseInputsLoader,
+    LicenseProvider, LicenseServerRateLimiter, LicenseSyncUpdate, LicenseTokenClaims,
+    PgLicenseApiState, PgLicenseStore, TrustedLicenseKeyRing, UpsertLicenseInstance,
+    ACTIVITY_OFFLINE_TOKEN_ISSUED, LICENSE_TOKEN_AUDIENCE, LICENSE_TOKEN_ISSUER,
+    MAX_INSTANCES_PER_LICENSE, MAX_SELF_SERVED_OFFLINE_INSTALLATIONS,
+};
+use serde_json::{json, Value};
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use sqlx::PgPool;
+use tower::ServiceExt;
+use uuid::Uuid;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+fn make_keypair_and_ring(
+) -> Result<(Ed25519KeyPair, String, TrustedLicenseKeyRing), Box<dyn std::error::Error>> {
+    let pkcs8 = Ed25519KeyPair::generate_pkcs8(&aws_lc_rs::rand::SystemRandom::new())
+        .map_err(|_| "pkcs8 gen failed")?;
+    let pem = format!(
+        "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+        BASE64_STD.encode(pkcs8.as_ref())
+    );
+    let kp = parse_ed25519_signing_key_pem(&pem).ok_or("failed to parse generated PEM")?;
+    let mut spki = vec![
+        0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
+    ];
+    spki.extend_from_slice(kp.public_key().as_ref());
+    let pub_pem = format!(
+        "-----BEGIN PUBLIC KEY-----\n{}\n-----END PUBLIC KEY-----\n",
+        BASE64_STD.encode(&spki)
+    );
+    let raw_pub: [u8; 32] = kp.public_key().as_ref().try_into()?;
+    let kid = compute_ed25519_jwk_thumbprint(&raw_pub);
+    let mut ring = TrustedLicenseKeyRing::empty();
+    ring.insert_verified_pem(&kid, &pub_pem)?;
+    Ok((kp, pem, ring))
+}
+
+async fn send(
+    app: &Router,
+    method: &str,
+    uri: &str,
+    headers: &[Header],
+    body: Option<Value>,
+) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
+    let mut builder = Request::builder().method(method).uri(uri);
+    for (k, v) in headers {
+        builder = builder.header(*k, *v);
+    }
+    let req = match body {
+        Some(v) => builder
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(serde_json::to_vec(&v)?))?,
+        None => builder.body(Body::empty())?,
+    };
+    let resp = app.clone().oneshot(req).await?;
+    let status = resp.status();
+    let bytes = resp.into_body().collect().await?.to_bytes();
+    let val = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    Ok((status, val))
+}
+
+async fn closed_pool() -> PgPool {
+    let pool = PgPoolOptions::new().connect_lazy_with(PgConnectOptions::new());
+    pool.close().await;
+    pool
+}
+
+async fn insert_license(
+    pool: &PgPool,
+    key: &str,
+    company: &str,
+    expires_at: chrono::DateTime<Utc>,
+    user_limit: Option<i32>,
+) -> Result<Uuid, sqlx::Error> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "EnterpriseLicense"
+           (_id, version, "companyName", "licenseKey", "expiresAt", "userLimit",
+            "isEvaluationLicense", "canBeWhiteLabelled", "isLicenseEmailPending")
+           VALUES ($1, 1, $2, $3, $4, $5, false, true, false)"#,
+    )
+    .bind(id)
+    .bind(company)
+    .bind(key)
+    .bind(expires_at)
+    .bind(user_limit)
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+#[tokio::test]
+async fn pg_license_store_crud_reconciliation_and_reminders() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let (kp, pem, ring) = make_keypair_and_ring()?;
+    assert!(parse_ed25519_signing_key_pem("not-base64!!!").is_none());
+    assert!(parse_ed25519_signing_key_pem(&BASE64_STD.encode(b"short")).is_none());
+    assert!(parse_ed25519_signing_key_pem(&pem).is_some());
+
+    let env = EnvSource::from_pairs([
+        ("ENTERPRISE_LICENSE_TOKEN", "secret-env-token-999"),
+        ("ACCEPT_UNVERIFIED_LEGACY_LICENSES", "true"),
+        ("BILLING_ENABLED", "false"),
+    ]);
+    let store = PgLicenseStore::from_env(pool.clone(), &env);
+    let dbg = format!("{store:?}");
+    assert!(!dbg.contains("secret-env-token-999"));
+    assert!(dbg.contains("has_env_token: true"));
+
+    let now = Utc::now();
+    // First load stamps enterpriseEditionFirstSeenAt.
+    let inputs = store.load_license_inputs_at(now).await?;
+    assert!(inputs.enterprise_edition_first_seen_at.is_some());
+    assert!(inputs.env_token.is_some());
+    // Second load preserves stamped first_seen_at; also test LicenseInputsLoader impl.
+    let inputs2 = store.load_inputs().await?;
+    assert_eq!(
+        inputs2
+            .enterprise_edition_first_seen_at
+            .map(|t| t.timestamp_micros()),
+        inputs
+            .enterprise_edition_first_seen_at
+            .map(|t| t.timestamp_micros())
+    );
+
+    // Instance ID creation & idempotence.
+    let inst_id = store.ensure_instance_id().await?;
+    assert_eq!(store.ensure_instance_id().await?, inst_id);
+
+    // Client key, token, and sync update.
+    store.set_client_license_key("ent-key-1").await?;
+    let (id_opt, key_opt, tok_opt) = store.read_client_license().await?;
+    assert_eq!(id_opt, Some(inst_id));
+    assert_eq!(key_opt.as_deref(), Some("ent-key-1"));
+    assert!(tok_opt.is_none());
+
+    store
+        .apply_client_sync(&LicenseSyncUpdate {
+            license_token: None,
+            company_name: Some("Acme Corp".to_string()),
+            expires_at: Some(now + ChronoDuration::days(30)),
+            user_limit: Some(50),
+            current_user_count: Some(3),
+            is_evaluation: Some(false),
+            user_count_updated_at: Some(now),
+        })
+        .await?;
+
+    // Signed token stored in DB.
+    let (_, signed) = issue_license_token(
+        &kp,
+        LicenseTokenClaims {
+            iss: LICENSE_TOKEN_ISSUER.to_string(),
+            aud: LICENSE_TOKEN_AUDIENCE.to_string(),
+            sub: "lic-1".to_string(),
+            license_key: "ent-key-1".to_string(),
+            company_name: "Acme Corp".to_string(),
+            user_limit: Some(50),
+            is_evaluation: false,
+            features: vec!["*".to_string()],
+            exp: (now + ChronoDuration::days(30)).timestamp(),
+            iat: Some(now.timestamp()),
+            instance_id: None,
+            environment: None,
+            can_be_white_labelled: Some(true),
+        },
+    )?;
+    store.set_client_license_token(&signed).await?;
+
+    // Users for collect_user_report_data.
+    sqlx::query(
+        r#"INSERT INTO "User" (_id, version, email, slug, "isMasterAdmin", "isDisabled")
+           VALUES ($1, 1, 'admin@acme.test', 'admin', true, false),
+                  ($2, 1, 'member@acme.test', 'member', false, false)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(Uuid::new_v4())
+    .execute(&pool)
+    .await?;
+    let (hashes, admins) = store.collect_user_report_data().await?;
+    assert_eq!(hashes.len(), 2);
+    assert_eq!(admins, vec!["admin@acme.test".to_string()]);
+
+    // EnterpriseLicense + instances + reconciliation + MAX_INSTANCES_PER_LICENSE.
+    let lic_id = insert_license(
+        &pool,
+        "server-key-1",
+        "BigCo",
+        now + ChronoDuration::days(15),
+        Some(100),
+    )
+    .await?;
+    let found = store
+        .find_license_by_id(lic_id)
+        .await?
+        .ok_or("missing license")?;
+    assert!(!format!("{found:?}").contains("server-key-1"));
+    assert!(store.find_license_by_key("server-key-1").await?.is_some());
+    assert_eq!(store.list_license_ids().await?, vec![lic_id]);
+
+    let inst_uuid = Uuid::new_v4().to_string();
+    let hashes_vec = vec!["h1".to_string(), "h2".to_string()];
+    let admins_vec = vec!["a@bigco.test".to_string()];
+    let res = store
+        .upsert_instance(&UpsertLicenseInstance {
+            license_id: lic_id,
+            instance_id: &inst_uuid,
+            host: Some("app.bigco.test"),
+            version: Some("18.7.0"),
+            user_count: Some(2),
+            user_email_hashes: Some(&hashes_vec),
+            master_admin_emails: Some(&admins_vec),
+            now,
+        })
+        .await?;
+    assert!(res.is_ok());
+    // Update existing instance.
+    let res2 = store
+        .upsert_instance(&UpsertLicenseInstance {
+            license_id: lic_id,
+            instance_id: &inst_uuid,
+            host: Some("app2.bigco.test"),
+            version: Some("18.8.0"),
+            user_count: Some(3),
+            user_email_hashes: Some(&hashes_vec),
+            master_admin_emails: Some(&admins_vec),
+            now,
+        })
+        .await?;
+    assert!(res2.is_ok());
+
+    let instances = store.list_instances(lic_id).await?;
+    assert_eq!(instances.len(), 1);
+    assert_eq!(instances[0].host.as_deref(), Some("app2.bigco.test"));
+
+    // Reconcile deduplicated usage across instances (including legacy fallback case).
+    let agg = store.reconcile_license_usage(lic_id, now).await?;
+    assert_eq!(agg, 2);
+
+    // Fill up to MAX_INSTANCES_PER_LICENSE and verify cap refusal.
+    for _ in 1..MAX_INSTANCES_PER_LICENSE {
+        let extra_id = Uuid::new_v4().to_string();
+        assert!(store
+            .upsert_instance(&UpsertLicenseInstance {
+                license_id: lic_id,
+                instance_id: &extra_id,
+                host: None,
+                version: None,
+                user_count: Some(1),
+                user_email_hashes: None,
+                master_admin_emails: None,
+                now,
+            })
+            .await?
+            .is_ok());
+    }
+    let overflow_id = Uuid::new_v4().to_string();
+    assert!(store
+        .upsert_instance(&UpsertLicenseInstance {
+            license_id: lic_id,
+            instance_id: &overflow_id,
+            host: None,
+            version: None,
+            user_count: Some(1),
+            user_email_hashes: None,
+            master_admin_emails: None,
+            now,
+        })
+        .await?
+        .is_err());
+
+    // Customer email processing & expiry reminders.
+    assert!(store.mark_email_pending(lic_id).await?);
+    assert_eq!(store.process_pending_customer_emails(now).await?, 1);
+    assert_eq!(store.process_expiry_reminders(now).await?, 1);
+    // Already reminded within window -> 0 on immediate repeat.
+    assert_eq!(store.process_expiry_reminders(now).await?, 0);
+
+    // Access links & revocation.
+    let portal_tok = "portal-token-abc";
+    let tok_hash = LicenseServerRateLimiter::hash_key(portal_tok);
+    sqlx::query(
+        r#"INSERT INTO "EnterpriseLicenseAccessLink"
+           (_id, version, "enterpriseLicenseId", email, "tokenHash", "expiresAt")
+           VALUES ($1, 1, $2, 'buyer@bigco.test', $3, $4)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(lic_id)
+    .bind(&tok_hash)
+    .bind(now + ChronoDuration::days(2))
+    .execute(&pool)
+    .await?;
+    assert!(store
+        .find_license_by_access_link_hash(&tok_hash, now)
+        .await?
+        .is_some());
+    assert_eq!(store.revoke_access_links(lic_id, now).await?, 1);
+    assert!(store
+        .find_license_by_access_link_hash(&tok_hash, now)
+        .await?
+        .is_none());
+
+    // Blank email user skipped, NULL GlobalConfig.instanceId regenerated, and empty GlobalConfig falls back to default.
+    sqlx::query(
+        r#"INSERT INTO "User" (_id, version, email, slug, "isMasterAdmin")
+           VALUES ($1, 1, '   ', 'blank-email-user', false)"#,
+    )
+    .bind(Uuid::new_v4())
+    .execute(&pool)
+    .await?;
+    let (hashes, _) = store.collect_user_report_data().await?;
+    assert_eq!(hashes.len(), 2);
+
+    sqlx::query(
+        r#"UPDATE "GlobalConfig" SET "instanceId" = NULL WHERE _id = '00000000-0000-0000-0000-000000000000'"#,
+    )
+    .execute(&pool)
+    .await?;
+    let generated_id = store.ensure_instance_id().await?;
+    assert_ne!(generated_id, Uuid::nil());
+
+    sqlx::query(r#"DELETE FROM "GlobalConfig""#)
+        .execute(&pool)
+        .await?;
+    let empty_inputs = store.load_license_inputs_at(now).await?;
+    assert!(empty_inputs.db_token.is_none());
+
+    // LicenseInputsLoader error on closed pool.
+    let closed_store = PgLicenseStore::new(closed_pool().await);
+    assert!(closed_store.load_inputs().await.is_err());
+    let _ = ring;
+    Ok(())
+}
+
+#[tokio::test]
+async fn pg_license_http_routers_and_report_user_count_job() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let (kp, _, ring) = make_keypair_and_ring()?;
+    let kp = Arc::new(kp);
+    let ids = Identities::new();
+    let admin = ids.master_admin()?;
+    let user = ids.user()?;
+    let now = Utc::now();
+
+    // ---- 1. Self-hosted License Client Router ----
+    let client_store = Arc::new(PgLicenseStore::new(pool.clone()));
+    let client_provider = Arc::new(LicenseProvider::new(client_store.clone(), ring.clone()));
+    let limiter = Arc::new(LicenseServerRateLimiter::new(
+        Arc::new(LocalCacheBackend::new(256)),
+        60,
+    ));
+    let client_state = Arc::new(PgLicenseApiState {
+        is_billing_enabled: false,
+        store: client_store.clone(),
+        provider: client_provider.clone(),
+        signing_key: None,
+        rate_limiter: limiter.clone(),
+    });
+    assert!(format!("{client_state:?}").contains("PgLicenseApiState"));
+    let client_app = build_pg_license_client_router(client_state.clone(), ids.auth());
+
+    // Auth refusals.
+    assert_eq!(
+        send(
+            &client_app,
+            "POST",
+            "/global-config/license",
+            &[],
+            Some(json!({}))
+        )
+        .await?
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        send(
+            &client_app,
+            "POST",
+            "/global-config/license",
+            &[user],
+            Some(json!({}))
+        )
+        .await?
+        .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(
+        send(
+            &client_app,
+            "POST",
+            "/global-config/license/refresh",
+            &[user],
+            None
+        )
+        .await?
+        .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    // Missing both key & token -> 400; sending BOTH -> 400.
+    assert_eq!(
+        send(
+            &client_app,
+            "POST",
+            "/global-config/license",
+            &[admin],
+            Some(json!({}))
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(
+            &client_app,
+            "POST",
+            "/global-config/license",
+            &[admin],
+            Some(json!({"licenseKey": "k", "licenseToken": "t"}))
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    // Set key -> 200.
+    let (st, body) = send(
+        &client_app,
+        "POST",
+        "/global-config/license",
+        &[admin],
+        Some(json!({ "licenseKey": "my-key" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert!(body["license"]["status"].is_string());
+    // Set token -> 200.
+    let (_, tok) = issue_license_token(
+        &kp,
+        LicenseTokenClaims {
+            iss: LICENSE_TOKEN_ISSUER.to_string(),
+            aud: LICENSE_TOKEN_AUDIENCE.to_string(),
+            sub: "lic-client".to_string(),
+            license_key: "my-key".to_string(),
+            company_name: "ClientCo".to_string(),
+            user_limit: Some(10),
+            is_evaluation: false,
+            features: vec!["*".to_string()],
+            exp: (now + ChronoDuration::days(60)).timestamp(),
+            iat: Some(now.timestamp()),
+            instance_id: None,
+            environment: None,
+            can_be_white_labelled: Some(true),
+        },
+    )?;
+    let (st, body) = send(
+        &client_app,
+        "POST",
+        "/global-config/license",
+        &[admin],
+        Some(json!({ "licenseToken": tok })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(body["license"]["status"], "valid");
+    // Refresh -> 200.
+    assert_eq!(
+        send(
+            &client_app,
+            "POST",
+            "/global-config/license/refresh",
+            &[admin],
+            None
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    // Billing mode disables client routes (404).
+    let billing_client_app = build_pg_license_client_router(
+        Arc::new(PgLicenseApiState {
+            is_billing_enabled: true,
+            store: client_store.clone(),
+            provider: client_provider.clone(),
+            signing_key: None,
+            rate_limiter: limiter.clone(),
+        }),
+        ids.auth(),
+    );
+    assert_eq!(
+        send(
+            &billing_client_app,
+            "POST",
+            "/global-config/license",
+            &[admin],
+            Some(json!({}))
+        )
+        .await?
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        send(
+            &billing_client_app,
+            "POST",
+            "/global-config/license/refresh",
+            &[admin],
+            None
+        )
+        .await?
+        .0,
+        StatusCode::NOT_FOUND
+    );
+
+    // ---- 2. Cloud License Server Router ----
+    let lic_id = insert_license(
+        &pool,
+        "cloud-key-1",
+        "CloudCo",
+        now + ChronoDuration::days(90),
+        Some(25),
+    )
+    .await?;
+    let expired_lic_id = insert_license(
+        &pool,
+        "expired-key-1",
+        "OldCo",
+        now - ChronoDuration::days(1),
+        Some(5),
+    )
+    .await?;
+
+    let portal_token = "live-portal-token";
+    let expired_portal_token = "expired-lic-portal-token";
+    for (lid, ptok) in [
+        (lic_id, portal_token),
+        (expired_lic_id, expired_portal_token),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "EnterpriseLicenseAccessLink"
+               (_id, version, "enterpriseLicenseId", email, "tokenHash", "expiresAt")
+               VALUES ($1, 1, $2, 'buyer@cloud.test', $3, $4)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(lid)
+        .bind(LicenseServerRateLimiter::hash_key(ptok))
+        .bind(now + ChronoDuration::days(5))
+        .execute(&pool)
+        .await?;
+    }
+
+    let server_state = Arc::new(PgLicenseApiState {
+        is_billing_enabled: true,
+        store: Arc::new(PgLicenseStore::from_env(
+            pool.clone(),
+            &EnvSource::from_pairs([("BILLING_ENABLED", "true")]),
+        )),
+        provider: client_provider.clone(),
+        signing_key: Some(kp.clone()),
+        rate_limiter: limiter.clone(),
+    });
+    let server_app = build_pg_license_server_router(server_state.clone(), ids.auth());
+
+    // Self-hosted mode returns 404 for all server routes.
+    let disabled_server_app = build_pg_license_server_router(client_state.clone(), ids.auth());
+    let dummy_inst = Uuid::new_v4().to_string();
+    for (method, path, body) in [
+        (
+            "GET",
+            format!("/enterprise-license/{lic_id}/active-usage"),
+            None,
+        ),
+        (
+            "POST",
+            "/enterprise-license/validate".to_string(),
+            Some(json!({"licenseKey":"k","instanceId":dummy_inst})),
+        ),
+        (
+            "POST",
+            "/enterprise-license/report-user-count".to_string(),
+            Some(json!({"licenseKey":"k","instanceId":dummy_inst,"userCount":1})),
+        ),
+        (
+            "POST",
+            format!("/enterprise-license/{lic_id}/offline-token"),
+            Some(json!({"instanceId":dummy_inst})),
+        ),
+        (
+            "POST",
+            format!("/enterprise-license/{lic_id}/send-license-email"),
+            None,
+        ),
+        (
+            "POST",
+            format!("/enterprise-license/{lic_id}/revoke-page-links"),
+            None,
+        ),
+        (
+            "POST",
+            "/enterprise-license-page/details".to_string(),
+            Some(json!({"token":"t"})),
+        ),
+        (
+            "POST",
+            "/enterprise-license-page/license-key".to_string(),
+            Some(json!({"token":"t"})),
+        ),
+        (
+            "POST",
+            "/enterprise-license-page/offline-token".to_string(),
+            Some(json!({"token":"t"})),
+        ),
+        (
+            "POST",
+            "/enterprise-license-page/request-link".to_string(),
+            Some(json!({"email":"a@b.c"})),
+        ),
+    ] {
+        assert_eq!(
+            send(&disabled_server_app, method, &path, &[admin], body)
+                .await?
+                .0,
+            StatusCode::NOT_FOUND
+        );
+    }
+
+    // Validate: blank key, expired key, unknown key, valid key.
+    let inst_uuid = Uuid::new_v4().to_string();
+    assert_eq!(
+        send(
+            &server_app,
+            "POST",
+            "/enterprise-license/validate",
+            &[],
+            Some(json!({"licenseKey": "  ", "instanceId": inst_uuid}))
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(
+            &server_app,
+            "POST",
+            "/enterprise-license/validate",
+            &[],
+            Some(json!({"licenseKey": "expired-key-1", "instanceId": inst_uuid}))
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(
+            &server_app,
+            "POST",
+            "/enterprise-license/validate",
+            &[],
+            Some(json!({"licenseKey": "nope", "instanceId": inst_uuid}))
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    let (st, body) = send(
+        &server_app,
+        "POST",
+        "/enterprise-license/validate",
+        &[],
+        Some(json!({"licenseKey": "cloud-key-1", "instanceId": inst_uuid, "host": "h1.example", "version": "18.7.0"})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(body["companyName"], "CloudCo");
+
+    // Report user count: blank key, missing license, valid.
+    assert_eq!(
+        send(
+            &server_app,
+            "POST",
+            "/enterprise-license/report-user-count",
+            &[],
+            Some(json!({"licenseKey":"","instanceId":inst_uuid,"userCount":1}))
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(
+            &server_app,
+            "POST",
+            "/enterprise-license/report-user-count",
+            &[],
+            Some(json!({"licenseKey":"missing","instanceId":inst_uuid,"userCount":1}))
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    let (st, body) = send(
+        &server_app,
+        "POST",
+        "/enterprise-license/report-user-count",
+        &[],
+        Some(json!({
+            "licenseKey": "cloud-key-1",
+            "userCount": 2,
+            "instanceId": inst_uuid,
+            "host": "h1.example",
+            "version": "18.7.0",
+            "userEmailHashes": ["u1", "u2"],
+            "masterAdminEmails": ["boss@example.com"]
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(body["aggregatedUserCount"], 2);
+
+    // Active usage: auth checks, bad UUID, not found, valid.
+    assert_eq!(
+        send(
+            &server_app,
+            "GET",
+            &format!("/enterprise-license/{lic_id}/active-usage"),
+            &[user],
+            None
+        )
+        .await?
+        .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(
+        send(
+            &server_app,
+            "GET",
+            "/enterprise-license/not-a-uuid/active-usage",
+            &[admin],
+            None
+        )
+        .await?
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        send(
+            &server_app,
+            "GET",
+            &format!("/enterprise-license/{}/active-usage", Uuid::new_v4()),
+            &[admin],
+            None
+        )
+        .await?
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    let (st, body) = send(
+        &server_app,
+        "GET",
+        &format!("/enterprise-license/{lic_id}/active-usage"),
+        &[admin],
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(body["licenseId"], lic_id.to_string());
+
+    // Admin offline-token: auth, bad UUID, missing license, expired, invalid instanceId, success, missing signing key.
+    assert_eq!(
+        send(
+            &server_app,
+            "POST",
+            &format!("/enterprise-license/{lic_id}/offline-token"),
+            &[user],
+            Some(json!({"instanceId": inst_uuid}))
+        )
+        .await?
+        .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(
+        send(
+            &server_app,
+            "POST",
+            "/enterprise-license/bad/offline-token",
+            &[admin],
+            Some(json!({"instanceId": inst_uuid}))
+        )
+        .await?
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        send(
+            &server_app,
+            "POST",
+            &format!("/enterprise-license/{}/offline-token", Uuid::new_v4()),
+            &[admin],
+            Some(json!({"instanceId": inst_uuid}))
+        )
+        .await?
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        send(
+            &server_app,
+            "POST",
+            &format!("/enterprise-license/{expired_lic_id}/offline-token"),
+            &[admin],
+            Some(json!({"instanceId": inst_uuid}))
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(
+            &server_app,
+            "POST",
+            &format!("/enterprise-license/{lic_id}/offline-token"),
+            &[admin],
+            Some(json!({"instanceId":"bad-uuid"}))
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    let (st, body) = send(
+        &server_app,
+        "POST",
+        &format!("/enterprise-license/{lic_id}/offline-token"),
+        &[admin],
+        Some(json!({"instanceId": inst_uuid, "environment": "production"})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert!(body["licenseToken"].as_str().is_some());
+
+    // Missing signing key -> 400.
+    let no_key_app = build_pg_license_server_router(
+        Arc::new(PgLicenseApiState {
+            is_billing_enabled: true,
+            store: server_state.store.clone(),
+            provider: client_provider.clone(),
+            signing_key: None,
+            rate_limiter: limiter.clone(),
+        }),
+        ids.auth(),
+    );
+    assert_eq!(
+        send(
+            &no_key_app,
+            "POST",
+            &format!("/enterprise-license/{lic_id}/offline-token"),
+            &[admin],
+            Some(json!({"instanceId": inst_uuid}))
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(
+            &no_key_app,
+            "POST",
+            "/enterprise-license-page/offline-token",
+            &[],
+            Some(json!({"token": portal_token, "instanceId": inst_uuid}))
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+
+    // Send email & revoke links.
+    assert_eq!(
+        send(
+            &server_app,
+            "POST",
+            &format!("/enterprise-license/{lic_id}/send-license-email"),
+            &[user],
+            None
+        )
+        .await?
+        .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(
+        send(
+            &server_app,
+            "POST",
+            "/enterprise-license/bad/send-license-email",
+            &[admin],
+            None
+        )
+        .await?
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        send(
+            &server_app,
+            "POST",
+            &format!("/enterprise-license/{}/send-license-email", Uuid::new_v4()),
+            &[admin],
+            None
+        )
+        .await?
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        send(
+            &server_app,
+            "POST",
+            &format!("/enterprise-license/{lic_id}/send-license-email"),
+            &[admin],
+            None
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+
+    // Portal routes: details, key, offline-token, request-link.
+    assert_eq!(
+        send(
+            &server_app,
+            "POST",
+            "/enterprise-license-page/details",
+            &[],
+            Some(json!({"token": "unknown"}))
+        )
+        .await?
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        send(
+            &server_app,
+            "POST",
+            "/enterprise-license-page/details",
+            &[],
+            Some(json!({"token": portal_token}))
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(
+            &server_app,
+            "POST",
+            "/enterprise-license-page/license-key",
+            &[],
+            Some(json!({"token": "unknown"}))
+        )
+        .await?
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    let (st, body) = send(
+        &server_app,
+        "POST",
+        "/enterprise-license-page/license-key",
+        &[],
+        Some(json!({"token": portal_token})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(body["licenseKey"], "cloud-key-1");
+
+    // Portal offline-token validations: missing instanceId, bad instanceId, unknown token, expired license, success, 10-install limit!
+    assert_eq!(
+        send(
+            &server_app,
+            "POST",
+            "/enterprise-license-page/offline-token",
+            &[],
+            Some(json!({"token": portal_token}))
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(
+            &server_app,
+            "POST",
+            "/enterprise-license-page/offline-token",
+            &[],
+            Some(json!({"token": portal_token, "instanceId": "bad"}))
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(
+            &server_app,
+            "POST",
+            "/enterprise-license-page/offline-token",
+            &[],
+            Some(json!({"token": "unknown", "instanceId": inst_uuid}))
+        )
+        .await?
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        send(
+            &server_app,
+            "POST",
+            "/enterprise-license-page/offline-token",
+            &[],
+            Some(json!({"token": expired_portal_token, "instanceId": inst_uuid}))
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(
+            &server_app,
+            "POST",
+            "/enterprise-license-page/offline-token",
+            &[],
+            Some(json!({"token": portal_token, "instanceId": inst_uuid}))
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    for _ in 1..MAX_SELF_SERVED_OFFLINE_INSTALLATIONS {
+        server_state
+            .store
+            .record_activity(
+                lic_id,
+                ACTIVITY_OFFLINE_TOKEN_ISSUED,
+                Some(&Uuid::new_v4().to_string()),
+                None,
+                None,
+            )
+            .await?;
+    }
+    assert_eq!(
+        send(
+            &server_app,
+            "POST",
+            "/enterprise-license-page/offline-token",
+            &[],
+            Some(json!({"token": portal_token, "instanceId": Uuid::new_v4().to_string()}))
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+
+    assert_eq!(
+        send(
+            &server_app,
+            "POST",
+            "/enterprise-license-page/request-link",
+            &[],
+            Some(json!({"email": "buyer@cloud.test"}))
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+
+    // Revoke links (forbidden, bad id, missing license, ok).
+    assert_eq!(
+        send(
+            &server_app,
+            "POST",
+            &format!("/enterprise-license/{lic_id}/revoke-page-links"),
+            &[user],
+            None
+        )
+        .await?
+        .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(
+        send(
+            &server_app,
+            "POST",
+            "/enterprise-license/bad/revoke-page-links",
+            &[admin],
+            None
+        )
+        .await?
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        send(
+            &server_app,
+            "POST",
+            &format!("/enterprise-license/{}/revoke-page-links", Uuid::new_v4()),
+            &[admin],
+            None
+        )
+        .await?
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        send(
+            &server_app,
+            "POST",
+            &format!("/enterprise-license/{lic_id}/revoke-page-links"),
+            &[admin],
+            None
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+
+    // Instance cap refusal on both /validate and /report-user-count.
+    let cap_lic_id = insert_license(
+        &pool,
+        "cap-key-1",
+        "CapCo",
+        now + ChronoDuration::days(90),
+        Some(25),
+    )
+    .await?;
+    for _ in 0..MAX_INSTANCES_PER_LICENSE {
+        let extra = Uuid::new_v4().to_string();
+        assert!(server_state
+            .store
+            .upsert_instance(&UpsertLicenseInstance {
+                license_id: cap_lic_id,
+                instance_id: &extra,
+                host: None,
+                version: None,
+                user_count: Some(1),
+                user_email_hashes: None,
+                master_admin_emails: None,
+                now,
+            })
+            .await?
+            .is_ok());
+    }
+    let overflow_inst = Uuid::new_v4().to_string();
+    assert_eq!(
+        send(
+            &server_app,
+            "POST",
+            "/enterprise-license/validate",
+            &[],
+            Some(json!({"licenseKey": "cap-key-1", "instanceId": overflow_inst}))
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(
+            &server_app,
+            "POST",
+            "/enterprise-license/report-user-count",
+            &[],
+            Some(json!({"licenseKey": "cap-key-1", "instanceId": overflow_inst, "userCount": 1}))
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+
+    // ---- 3. run_report_user_count worker helper ----
+    // Billing mode -> no-op.
+    let billing_store = PgLicenseStore::from_env(
+        pool.clone(),
+        &EnvSource::from_pairs([("BILLING_ENABLED", "true")]),
+    );
+    let out =
+        run_report_user_count(&billing_store, &client_provider, &EnvSource::new(), now).await?;
+    assert!(!out.reported);
+
+    // Missing URL -> no-op (after setting key for online mode).
+    client_store.set_client_license_key("my-key").await?;
+    let out =
+        run_report_user_count(&client_store, &client_provider, &EnvSource::new(), now).await?;
+    assert!(!out.reported);
+
+    // Spin up a local mock HTTP server answering report-user-count (200 and 500).
+    let mock_router = Router::new()
+        .route(
+            "/ok",
+            post(|| async {
+                Json(json!({
+                    "companyName": "SyncedCo",
+                    "expiresAt": (Utc::now() + ChronoDuration::days(45)).to_rfc3339(),
+                    "userLimit": 40,
+                    "aggregatedUserCount": 7,
+                    "isEvaluation": false
+                }))
+            }),
+        )
+        .route(
+            "/fail",
+            post(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let srv_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_router).await;
+    });
+
+    let ok_env = EnvSource::from_pairs([
+        (
+            "ENTERPRISE_LICENSE_USER_COUNT_REPORT_URL",
+            format!("http://{addr}/ok").as_str(),
+        ),
+        ("HOST", "selfhosted.example"),
+        ("APP_VERSION", "18.7.0"),
+    ]);
+    let out = run_report_user_count(&client_store, &client_provider, &ok_env, now).await?;
+    assert!(out.reported);
+    assert_eq!(out.aggregated_user_count, Some(7));
+
+    let fail_env = EnvSource::from_pairs([(
+        "ENTERPRISE_LICENSE_USER_COUNT_REPORT_URL",
+        format!("http://{addr}/fail").as_str(),
+    )]);
+    assert!(
+        run_report_user_count(&client_store, &client_provider, &fail_env, now)
+            .await
+            .is_err()
+    );
+
+    // Offline-token-only installation (no license key) -> no-op.
+    sqlx::query(r#"UPDATE "GlobalConfig" SET "enterpriseLicenseKey" = NULL WHERE _id = '00000000-0000-0000-0000-000000000000'"#)
+        .execute(&pool)
+        .await?;
+    let out = run_report_user_count(&client_store, &client_provider, &ok_env, now).await?;
+    assert!(!out.reported);
+    srv_handle.abort();
+
+    // Closed-pool run_report_user_count error path (covers lic_err_str).
+    let closed_store = Arc::new(PgLicenseStore::new(closed_pool().await));
+    assert!(
+        run_report_user_count(&closed_store, &client_provider, &ok_env, now)
+            .await
+            .is_err()
+    );
+
+    // ---- 4. Closed-pool DB error paths & rate limiting ----
+    let closed_client = build_pg_license_client_router(
+        Arc::new(PgLicenseApiState {
+            is_billing_enabled: false,
+            store: closed_store.clone(),
+            provider: client_provider.clone(),
+            signing_key: None,
+            rate_limiter: limiter.clone(),
+        }),
+        ids.auth(),
+    );
+    assert_eq!(
+        send(
+            &closed_client,
+            "POST",
+            "/global-config/license",
+            &[admin],
+            Some(json!({"licenseKey":"k"}))
+        )
+        .await?
+        .0,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    assert_eq!(
+        send(
+            &closed_client,
+            "POST",
+            "/global-config/license",
+            &[admin],
+            Some(json!({"licenseToken":"t"}))
+        )
+        .await?
+        .0,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+
+    let closed_server = build_pg_license_server_router(
+        Arc::new(PgLicenseApiState {
+            is_billing_enabled: true,
+            store: closed_store.clone(),
+            provider: client_provider.clone(),
+            signing_key: Some(kp.clone()),
+            rate_limiter: limiter.clone(),
+        }),
+        ids.auth(),
+    );
+    for (method, path, body) in [
+        (
+            "GET",
+            format!("/enterprise-license/{lic_id}/active-usage"),
+            None,
+        ),
+        (
+            "POST",
+            "/enterprise-license/validate".to_string(),
+            Some(json!({"licenseKey":"k","instanceId": inst_uuid})),
+        ),
+        (
+            "POST",
+            "/enterprise-license/report-user-count".to_string(),
+            Some(json!({"licenseKey":"k","instanceId": inst_uuid,"userCount":1})),
+        ),
+        (
+            "POST",
+            format!("/enterprise-license/{lic_id}/offline-token"),
+            Some(json!({"instanceId": inst_uuid})),
+        ),
+        (
+            "POST",
+            format!("/enterprise-license/{lic_id}/send-license-email"),
+            None,
+        ),
+        (
+            "POST",
+            format!("/enterprise-license/{lic_id}/revoke-page-links"),
+            None,
+        ),
+        (
+            "POST",
+            "/enterprise-license-page/details".to_string(),
+            Some(json!({"token":"t"})),
+        ),
+        (
+            "POST",
+            "/enterprise-license-page/license-key".to_string(),
+            Some(json!({"token":"t"})),
+        ),
+        (
+            "POST",
+            "/enterprise-license-page/offline-token".to_string(),
+            Some(json!({"token":"t","instanceId": inst_uuid})),
+        ),
+    ] {
+        assert_eq!(
+            send(&closed_server, method, &path, &[admin], body).await?.0,
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+    }
+
+    // Trigger rate limit (429) on validate, report-user-count, and license-page routes!
+    let tight_env = EnvSource::from_pairs([
+        (
+            "ENTERPRISE_LICENSE_VALIDATE_RATE_LIMIT_PER_IP_PER_WINDOW",
+            "1",
+        ),
+        (
+            "ENTERPRISE_LICENSE_REPORT_USER_COUNT_RATE_LIMIT_PER_IP_PER_WINDOW",
+            "1",
+        ),
+        ("ENTERPRISE_LICENSE_PAGE_RATE_LIMIT_PER_IP_PER_WINDOW", "1"),
+    ]);
+    let tight_limiter = Arc::new(LicenseServerRateLimiter::from_env(
+        Arc::new(LocalCacheBackend::new(64)),
+        &tight_env,
+    ));
+    let tight_app = build_pg_license_server_router(
+        Arc::new(PgLicenseApiState {
+            is_billing_enabled: true,
+            store: server_state.store.clone(),
+            provider: client_provider.clone(),
+            signing_key: Some(kp),
+            rate_limiter: tight_limiter,
+        }),
+        ids.auth(),
+    );
+    let ip_hdr = [("x-forwarded-for", "198.51.100.7")];
+    let _ = send(
+        &tight_app,
+        "POST",
+        "/enterprise-license/validate",
+        &ip_hdr,
+        Some(json!({"licenseKey":"cloud-key-1","instanceId": inst_uuid})),
+    )
+    .await?;
+    assert_eq!(
+        send(
+            &tight_app,
+            "POST",
+            "/enterprise-license/validate",
+            &ip_hdr,
+            Some(json!({"licenseKey":"cloud-key-1","instanceId": inst_uuid}))
+        )
+        .await?
+        .0,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    let _ = send(
+        &tight_app,
+        "POST",
+        "/enterprise-license/report-user-count",
+        &ip_hdr,
+        Some(json!({"licenseKey":"cloud-key-1","instanceId": inst_uuid,"userCount":1})),
+    )
+    .await?;
+    assert_eq!(
+        send(
+            &tight_app,
+            "POST",
+            "/enterprise-license/report-user-count",
+            &ip_hdr,
+            Some(json!({"licenseKey":"cloud-key-1","instanceId": inst_uuid,"userCount":1}))
+        )
+        .await?
+        .0,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    let _ = send(
+        &tight_app,
+        "POST",
+        "/enterprise-license-page/details",
+        &ip_hdr,
+        Some(json!({"token":"tok1"})),
+    )
+    .await?;
+    assert_eq!(
+        send(
+            &tight_app,
+            "POST",
+            "/enterprise-license-page/details",
+            &ip_hdr,
+            Some(json!({"token":"tok1"}))
+        )
+        .await?
+        .0,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(
+        send(
+            &tight_app,
+            "POST",
+            "/enterprise-license-page/license-key",
+            &ip_hdr,
+            Some(json!({"token":"tok1"}))
+        )
+        .await?
+        .0,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(
+        send(
+            &tight_app,
+            "POST",
+            "/enterprise-license-page/offline-token",
+            &ip_hdr,
+            Some(json!({"token":"tok1","instanceId": inst_uuid}))
+        )
+        .await?
+        .0,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(
+        send(
+            &tight_app,
+            "POST",
+            "/enterprise-license-page/request-link",
+            &ip_hdr,
+            Some(json!({"email":"a@b.c"}))
+        )
+        .await?
+        .0,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+
+    Ok(())
+}

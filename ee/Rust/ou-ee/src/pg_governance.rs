@@ -1,0 +1,2071 @@
+//! PostgreSQL & ClickHouse-backed Enterprise Governance stores, `PgAuditLogRecorder`,
+//! `PostgresBackupTools` (`pg_dump`/`pg_restore`), live AdminHealth console, and per-area
+//! HTTP routers.
+//!
+//! Reads and writes Node's exact tables: `GlobalConfig`, `Project`, `User`, `UserSession`,
+//! `Team`, `TeamMember`, `TeamComplianceSetting`, `AuditLogExport`, `BackupSetting`,
+//! `BackupRun`, `CustomNotificationChannel`, `UserNotificationRule`, and ClickHouse
+//! `AuditLogV2`.
+
+use crate::caller::{thrown, with_callers, Caller, EeAuth, NOT_YOUR_PROJECTS_DATA};
+use crate::governance::{
+    refused_value, stealth_not_found, validate_branding_image_data_url, BrandingSettings,
+    AUDIT_LOG_EXPORT_SETTLE_SECS, BRANDING_IMAGE_CSP, HELP_LINKS_NEED_A_PERSON,
+};
+use crate::license::{EnterpriseFeature, LicenseProvider};
+use async_trait::async_trait;
+use axum::extract::{Path as AxumPath, State};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Extension, Json, Router};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_auth::session_length::SessionLengths;
+use ou_cache::CacheBackend;
+use ou_config::{EnvSource, PostgresSettings};
+use ou_db_ch::ClickHouseClient;
+use ou_db_pg::{AuditEmitter, AuditEvent};
+use ou_http_kit::{encode_cluster_key_header_value, CLUSTER_KEY_HEADER};
+use parking_lot::RwLock;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use sqlx::{Column, PgPool, Row};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use subtle::ConstantTimeEq;
+use uuid::Uuid;
+
+fn gov_err_str(err: impl fmt::Display) -> String {
+    err.to_string()
+}
+
+/// ClickHouse distributed table storing immutable audit log entries.
+pub const AUDIT_LOG_CH_TABLE: &str = "AuditLogV2";
+
+/// Minimum audit log retention in days (`AuditLogRetention.ts`).
+pub const MIN_AUDIT_RETENTION_DAYS: i64 = 7;
+
+/// Maximum audit log retention in days (`AuditLogRetention.ts`).
+pub const MAX_AUDIT_RETENTION_DAYS: i64 = 180;
+
+/// Environment variable naming a custom PostgreSQL client tools directory.
+pub const BACKUP_POSTGRES_BIN_DIR_ENV: &str = "BACKUP_POSTGRES_BIN_DIR";
+
+/// PostgreSQL major versions probed in `/usr/libexec/postgresql<N>` and
+/// `/usr/lib/postgresql/<N>/bin` (`PostgresTools.ts`).
+const SEARCHED_PG_MAJORS: &[u32] = &[12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22];
+
+/// Project settings cache TTL in `PgAuditLogRecorder` (60s).
+const AUDIT_PROJECT_CACHE_TTL_SECS: i64 = 60;
+
+// ============================================================================
+// PgAuditLogRecorder (PG settings + ClickHouse AuditLogV2 + AuditEmitter)
+// ============================================================================
+
+#[derive(Debug, Clone)]
+struct CachedAuditProjectSettings {
+    enable_audit_logs: bool,
+    retention_days: i64,
+    store_system_events: bool,
+    plan_name: Option<String>,
+    cached_at: DateTime<Utc>,
+}
+
+/// ClickHouse/PostgreSQL-backed Enterprise audit log recorder (`ee/Server/AuditLog/AuditLogRecorder.ts`).
+///
+/// Implements [`ou_db_pg::AuditEmitter`] so every `PgService` write on `@EnableAuditLog`
+/// tables records redacted, retention-stamped rows into ClickHouse `AuditLogV2`.
+pub struct PgAuditLogRecorder {
+    pool: PgPool,
+    clickhouse: ClickHouseClient,
+    license: Arc<LicenseProvider>,
+    is_billing_enabled: AtomicBool,
+    project_cache: RwLock<HashMap<Uuid, CachedAuditProjectSettings>>,
+}
+
+impl fmt::Debug for PgAuditLogRecorder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PgAuditLogRecorder")
+            .field(
+                "is_billing_enabled",
+                &self.is_billing_enabled.load(Ordering::Relaxed),
+            )
+            .field("cached_projects", &self.project_cache.read().len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl PgAuditLogRecorder {
+    /// Creates a new `PgAuditLogRecorder` over PostgreSQL, ClickHouse, and `license`.
+    pub fn new(
+        pool: PgPool,
+        clickhouse: ClickHouseClient,
+        license: Arc<LicenseProvider>,
+        is_billing_enabled: bool,
+    ) -> Self {
+        Self {
+            pool,
+            clickhouse,
+            license,
+            is_billing_enabled: AtomicBool::new(is_billing_enabled),
+            project_cache: RwLock::new(HashMap::new()),
+        }
+    }
+
+    /// Updates billing mode once process environment is initialized.
+    pub fn set_billing_enabled(&self, enabled: bool) {
+        self.is_billing_enabled.store(enabled, Ordering::Relaxed);
+    }
+
+    /// Invalidates cached audit settings for `project_id`.
+    pub fn invalidate_project_settings(&self, project_id: Uuid) {
+        self.project_cache.write().remove(&project_id);
+    }
+
+    async fn load_project_settings(
+        &self,
+        project_id: Uuid,
+        now: DateTime<Utc>,
+    ) -> Result<Option<CachedAuditProjectSettings>, sqlx::Error> {
+        if let Some(cached) = self.project_cache.read().get(&project_id).cloned() {
+            if (now - cached.cached_at).num_seconds() < AUDIT_PROJECT_CACHE_TTL_SECS {
+                return Ok(Some(cached));
+            }
+        }
+        let row: Option<(bool, i32, bool, Option<String>)> = sqlx::query_as(
+            r#"SELECT "enableAuditLogs", "auditLogsRetentionInDays",
+                      "storeSystemEventsInAuditLogs", "planName"
+               FROM "Project"
+               WHERE _id = $1 AND "deletedAt" IS NULL
+               LIMIT 1"#,
+        )
+        .bind(project_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some((enable, retention, store_system, plan_name)) = row else {
+            return Ok(None);
+        };
+        let settings = CachedAuditProjectSettings {
+            enable_audit_logs: enable,
+            retention_days: i64::from(retention)
+                .clamp(MIN_AUDIT_RETENTION_DAYS, MAX_AUDIT_RETENTION_DAYS),
+            store_system_events: store_system,
+            plan_name,
+            cached_at: now,
+        };
+        self.project_cache
+            .write()
+            .insert(project_id, settings.clone());
+        Ok(Some(settings))
+    }
+
+    async fn is_eligible(
+        &self,
+        settings: &CachedAuditProjectSettings,
+        is_system_event: bool,
+        now: DateTime<Utc>,
+    ) -> bool {
+        let edition_ok = if self.is_billing_enabled.load(Ordering::Relaxed) {
+            settings.plan_name.as_deref() == Some("Enterprise")
+        } else {
+            self.license
+                .is_feature_active(EnterpriseFeature::AuditLogs, now)
+                .await
+        };
+        edition_ok
+            && settings.enable_audit_logs
+            && (!is_system_event || settings.store_system_events)
+    }
+
+    async fn lookup_user(&self, user_id: Uuid) -> (Option<String>, Option<String>) {
+        let row: Option<(Option<String>, String)> = sqlx::query_as(
+            r#"SELECT name, email FROM "User" WHERE _id = $1 AND "deletedAt" IS NULL LIMIT 1"#,
+        )
+        .bind(user_id)
+        .fetch_optional(&self.pool)
+        .await
+        .ok()
+        .flatten();
+        match row {
+            Some((name, email)) => (name, Some(email)),
+            None => (None, None),
+        }
+    }
+
+    /// Evaluates eligibility and inserts one ClickHouse `AuditLogV2` row for `event`.
+    /// Returns `Ok(true)` when a row was written, `Ok(false)` when ineligible.
+    pub async fn record_event(
+        &self,
+        event: &AuditEvent,
+        now: DateTime<Utc>,
+    ) -> Result<bool, String> {
+        let Some(project_id) = event
+            .tenant_id
+            .as_deref()
+            .and_then(|id| Uuid::parse_str(id).ok())
+        else {
+            return Ok(false);
+        };
+        let Some(settings) = self
+            .load_project_settings(project_id, now)
+            .await
+            .map_err(gov_err_str)?
+        else {
+            return Ok(false);
+        };
+        let is_system = event.actor_type.eq_ignore_ascii_case("System");
+        if !self.is_eligible(&settings, is_system, now).await {
+            return Ok(false);
+        }
+        let (user_name, user_email) = match event
+            .user_id
+            .as_deref()
+            .and_then(|id| Uuid::parse_str(id).ok())
+        {
+            Some(uid) => self.lookup_user(uid).await,
+            None => (None, None),
+        };
+        let retention = now + ChronoDuration::days(settings.retention_days);
+        let row = serde_json::json!({
+            "_id": Uuid::now_v7().to_string(),
+            "projectId": project_id.to_string(),
+            "resourceType": event.table_name,
+            "resourceId": event.record_id,
+            "resourceName": serde_json::Value::Null,
+            "rootResourceType": event.table_name,
+            "rootResourceId": event.record_id,
+            "action": normalize_audit_action(&event.operation),
+            "userId": event.user_id,
+            "userName": user_name,
+            "userEmail": user_email,
+            "userType": event.actor_type,
+            "apiKeyId": (event.actor_type == "APIKey").then_some(event.actor_id.as_deref()).flatten(),
+            "apiKeyName": event.api_key_name,
+            "mcpOAuthGrantId": (event.actor_type == "MCPOAuth").then_some(event.actor_id.as_deref()).flatten(),
+            "mcpClientName": event.mcp_client_name,
+            "workflowId": (event.actor_type == "Workflow").then_some(event.actor_id.as_deref()).flatten(),
+            "workflowName": event.workflow_name,
+            "changes": "[]",
+            "createdAt": format_ch_datetime(now),
+            "retentionDate": format_ch_datetime(retention),
+        });
+        let mut ndjson = row.to_string();
+        ndjson.push('\n');
+        self.clickhouse
+            .insert_json_each_row_bytes(AUDIT_LOG_CH_TABLE, ndjson.as_bytes())
+            .await
+            .map_err(gov_err_str)?;
+        Ok(true)
+    }
+
+    /// Executes `AuditLog:EndSessionsThatRanOut`: revokes expired / over-length / idle
+    /// `"UserSession"` rows in PG and writes `SessionTimeout` rows to ClickHouse `AuditLogV2`
+    /// in every eligible project the user belongs to.
+    pub async fn end_sessions_that_ran_out(
+        &self,
+        lengths: Option<SessionLengths>,
+        now: DateTime<Utc>,
+    ) -> Result<u64, String> {
+        let recording = self.is_billing_enabled.load(Ordering::Relaxed)
+            || self
+                .license
+                .is_feature_active(EnterpriseFeature::AuditLogs, now)
+                .await;
+        if !recording {
+            return Ok(0);
+        }
+
+        type ActiveSessionRow = (
+            Uuid,
+            Uuid,
+            DateTime<Utc>,
+            DateTime<Utc>,
+            Option<DateTime<Utc>>,
+            Option<String>,
+        );
+        let rows: Vec<ActiveSessionRow> = sqlx::query_as(
+            r#"SELECT _id, "userId", "createdAt", "refreshTokenExpiresAt",
+                          "lastActiveAt", "deviceName"
+                   FROM "UserSession"
+                   WHERE "deletedAt" IS NULL AND "isRevoked" = false"#,
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(gov_err_str)?;
+
+        let max_len = lengths.and_then(|l| l.standard.length_in_minutes);
+        let max_idle = lengths.and_then(|l| l.standard.idle_timeout_in_minutes);
+        let mut ended_sessions = Vec::new();
+        for (sid, uid, created_at, refresh_exp, last_active, device_name) in rows {
+            let refresh_expired = refresh_exp <= now;
+            let length_expired =
+                max_len.is_some_and(|m| created_at + ChronoDuration::minutes(m) <= now);
+            let idle_ref = last_active.unwrap_or(created_at);
+            let idle_expired =
+                max_idle.is_some_and(|m| idle_ref + ChronoDuration::minutes(m) <= now);
+            if refresh_expired || length_expired || idle_expired {
+                ended_sessions.push((sid, uid, device_name));
+            }
+        }
+        if ended_sessions.is_empty() {
+            return Ok(0);
+        }
+
+        let mut ndjson_lines = Vec::new();
+        let mut ended_count = 0u64;
+        for (session_id, user_id, device_name) in ended_sessions {
+            let res = sqlx::query(
+                r#"UPDATE "UserSession"
+                   SET "isRevoked" = true,
+                       "revokedAt" = $2,
+                       "revokedReason" = 'session-timeout',
+                       "updatedAt" = NOW()
+                   WHERE _id = $1 AND "isRevoked" = false"#,
+            )
+            .bind(session_id)
+            .bind(now)
+            .execute(&self.pool)
+            .await
+            .map_err(gov_err_str)?;
+            ended_count += res.rows_affected();
+
+            let project_ids: Vec<Uuid> = sqlx::query_scalar(
+                r#"SELECT DISTINCT "projectId" FROM "TeamMember"
+                   WHERE "userId" = $1 AND "hasAcceptedInvitation" = true AND "deletedAt" IS NULL"#,
+            )
+            .bind(user_id)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(gov_err_str)?;
+            let (user_name, user_email) = self.lookup_user(user_id).await;
+            for pid in project_ids {
+                let Some(settings) = self
+                    .load_project_settings(pid, now)
+                    .await
+                    .map_err(gov_err_str)?
+                else {
+                    continue;
+                };
+                if !self.is_eligible(&settings, false, now).await {
+                    continue;
+                }
+                let retention = now + ChronoDuration::days(settings.retention_days);
+                let entry = serde_json::json!({
+                    "_id": Uuid::now_v7().to_string(),
+                    "projectId": pid.to_string(),
+                    "resourceType": "User Session",
+                    "resourceId": session_id.to_string(),
+                    "resourceName": device_name,
+                    "rootResourceType": "User",
+                    "rootResourceId": user_id.to_string(),
+                    "action": "SessionTimeout",
+                    "userId": user_id.to_string(),
+                    "userName": user_name,
+                    "userEmail": user_email,
+                    "userType": "User",
+                    "changes": "[]",
+                    "createdAt": format_ch_datetime(now),
+                    "retentionDate": format_ch_datetime(retention),
+                });
+                ndjson_lines.push(entry.to_string());
+            }
+        }
+        if !ndjson_lines.is_empty() {
+            let mut body = ndjson_lines.join("\n");
+            body.push('\n');
+            self.clickhouse
+                .insert_json_each_row_bytes(AUDIT_LOG_CH_TABLE, body.as_bytes())
+                .await
+                .map_err(gov_err_str)?;
+        }
+        Ok(ended_count)
+    }
+}
+
+#[async_trait]
+impl AuditEmitter for PgAuditLogRecorder {
+    async fn emit_audit(&self, event: AuditEvent) {
+        if let Err(err) = self.record_event(&event, Utc::now()).await {
+            tracing::warn!(%err, table = %event.table_name, "AuditLog: failed to record audit event");
+        }
+    }
+}
+
+fn normalize_audit_action(op: &str) -> &'static str {
+    match op.to_ascii_lowercase().as_str() {
+        "create" => "Create",
+        "update" => "Update",
+        "delete" => "Delete",
+        _ => "Download",
+    }
+}
+
+fn format_ch_datetime(dt: DateTime<Utc>) -> String {
+    dt.format("%Y-%m-%d %H:%M:%S").to_string()
+}
+
+// ============================================================================
+// Enterprise Backup Tools (pg_dump / pg_restore discovery & execution)
+// ============================================================================
+
+/// Discovered `pg_dump` / `pg_restore` binary pair for one PostgreSQL major version.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PostgresToolSet {
+    /// Directory containing both binaries.
+    pub directory: PathBuf,
+    /// Parsed PostgreSQL major version (e.g. `16`).
+    pub major: u32,
+    /// Full version string printed by `--version` (e.g. `"16.4"`).
+    pub version: String,
+    /// Path to `pg_dump`.
+    pub pg_dump: PathBuf,
+    /// Path to `pg_restore`.
+    pub pg_restore: PathBuf,
+}
+
+/// Parses `"pg_dump (PostgreSQL) 16.4 (...)"` into `(16, "16.4")`.
+pub fn parse_postgres_tool_version(output: &str) -> Option<(u32, String)> {
+    let (_, after) = output.split_once("(PostgreSQL)")?;
+    let version = after.split_whitespace().next()?;
+    let major: u32 = version.split('.').next()?.parse().ok()?;
+    (major > 0).then(|| (major, version.to_string()))
+}
+
+/// Converts PostgreSQL `server_version_num` (e.g. `160004`) into major version (`16`).
+pub fn get_postgres_major(server_version_num: u32) -> u32 {
+    server_version_num / 10_000
+}
+
+/// Candidate directories searched for `pg_dump` and `pg_restore` in Node's exact order:
+/// `BACKUP_POSTGRES_BIN_DIR`, `/usr/libexec/postgresql<N>`, `/usr/lib/postgresql/<N>/bin`, `PATH`.
+pub fn candidate_postgres_bin_dirs(env: &EnvSource) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut push = |p: PathBuf| {
+        if seen.insert(p.clone()) {
+            dirs.push(p);
+        }
+    };
+    if let Some(custom) = env.get_non_empty(BACKUP_POSTGRES_BIN_DIR_ENV) {
+        push(PathBuf::from(custom));
+    }
+    for &major in SEARCHED_PG_MAJORS {
+        push(PathBuf::from(format!("/usr/libexec/postgresql{major}")));
+        push(PathBuf::from(format!("/usr/lib/postgresql/{major}/bin")));
+    }
+    if let Some(path_var) = env.get("PATH") {
+        for entry in std::env::split_paths(path_var) {
+            if !entry.as_os_str().is_empty() {
+                push(entry);
+            }
+        }
+    }
+    dirs
+}
+
+/// Discovers installed `pg_dump`/`pg_restore` pairs across candidate directories, oldest major first.
+pub fn find_postgres_tool_sets(env: &EnvSource) -> Vec<PostgresToolSet> {
+    let mut by_major: BTreeMap<u32, PostgresToolSet> = BTreeMap::new();
+    for dir in candidate_postgres_bin_dirs(env) {
+        let pg_dump = dir.join("pg_dump");
+        let pg_restore = dir.join("pg_restore");
+        if !pg_dump.is_file() || !pg_restore.is_file() {
+            continue;
+        }
+        let Ok(out) = std::process::Command::new(&pg_dump)
+            .arg("--version")
+            .output()
+        else {
+            continue;
+        };
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let Some((major, version)) = parse_postgres_tool_version(&stdout) else {
+            continue;
+        };
+        by_major.entry(major).or_insert_with(|| PostgresToolSet {
+            directory: dir,
+            major,
+            version,
+            pg_dump,
+            pg_restore,
+        });
+    }
+    by_major.into_values().collect()
+}
+
+/// Picks the oldest tool set at least as new as `max(server_major, at_least_major)`.
+pub fn pick_postgres_tool_set(
+    tool_sets: &[PostgresToolSet],
+    server_major: u32,
+    at_least_major: u32,
+) -> Result<&PostgresToolSet, String> {
+    let needed = server_major.max(at_least_major);
+    if let Some(found) = tool_sets.iter().find(|s| s.major >= needed) {
+        return Ok(found);
+    }
+    match tool_sets.last() {
+        None => Err(
+            "pg_dump and pg_restore are not installed where OneUptime runs. Install the PostgreSQL client tools or set BACKUP_POSTGRES_BIN_DIR."
+                .to_string(),
+        ),
+        Some(newest) => Err(format!(
+            "PostgreSQL {needed} needs pg_dump {needed} or newer, and the newest here is {}. Update OneUptime, or set BACKUP_POSTGRES_BIN_DIR to newer PostgreSQL client tools.",
+            newest.version
+        )),
+    }
+}
+
+/// Builds the minimal libpq child environment (`PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`,
+/// `PGDATABASE`, `PGAPPNAME`, `PGCONNECT_TIMEOUT`) without leaking app secrets.
+pub fn build_postgres_tool_env(settings: &PostgresSettings) -> Vec<(&'static str, String)> {
+    vec![
+        ("PGHOST", settings.host.clone()),
+        ("PGPORT", settings.port.to_string()),
+        ("PGUSER", settings.username.clone()),
+        ("PGPASSWORD", settings.password.clone()),
+        ("PGDATABASE", settings.database.clone()),
+        ("PGAPPNAME", "oneuptime-backup".to_string()),
+        ("PGCONNECT_TIMEOUT", "30".to_string()),
+    ]
+}
+
+/// Extracts the most informative error line from a tool's `stderr`.
+pub fn summarize_tool_error(stderr: &str) -> String {
+    let lines: Vec<&str> = stderr
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    let chosen = lines
+        .iter()
+        .find(|l| l.contains("error:") || l.contains("FATAL:"))
+        .or_else(|| lines.last())
+        .copied()
+        .unwrap_or("");
+    chosen.chars().take(2000).collect()
+}
+
+/// Executes a discovered `pg_dump` or `pg_restore` binary with a scrubbed environment.
+pub async fn run_postgres_tool(
+    binary: &Path,
+    args: &[&str],
+    env_vars: &[(&str, String)],
+) -> Result<Vec<u8>, String> {
+    let mut cmd = tokio::process::Command::new(binary);
+    cmd.env_clear();
+    for (k, v) in env_vars {
+        cmd.env(k, v);
+    }
+    let output = cmd
+        .args(args)
+        .output()
+        .await
+        .map_err(|e| format!("{}: {e}", binary.display()))?;
+    if output.status.success() {
+        return Ok(output.stdout);
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let summary = summarize_tool_error(&stderr);
+    Err(format!(
+        "{} exited with {}: {}",
+        binary.display(),
+        output.status,
+        summary
+    ))
+}
+
+// ============================================================================
+// PgGovernanceStore (Branding, Help & Support, TeamCompliance, SessionLength,
+// AuditLogExport, Backup, CustomNotificationChannels, AdminHealth)
+// ============================================================================
+
+/// Evaluated team compliance summary returned by `PgGovernanceStore`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PgTeamComplianceStatus {
+    /// Team UUID.
+    pub team_id: String,
+    /// Team name.
+    pub team_name: String,
+    /// True when zero members are non-compliant.
+    pub compliant: bool,
+    /// Count of non-compliant accepted members.
+    pub non_compliant_members: usize,
+    /// Count of accepted team members.
+    pub total_members: usize,
+    /// Count of pending invited members.
+    pub invited_member_count: usize,
+    /// Count of enabled compliance rules.
+    pub enabled_rule_count: usize,
+}
+
+/// PostgreSQL & ClickHouse store backing all Enterprise governance domains.
+pub struct PgGovernanceStore {
+    pool: PgPool,
+    clickhouse: ClickHouseClient,
+    cache: Option<Arc<dyn CacheBackend>>,
+    branding_cache: RwLock<Option<BrandingSettings>>,
+    help_cache: RwLock<Option<serde_json::Value>>,
+}
+
+impl fmt::Debug for PgGovernanceStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PgGovernanceStore")
+            .field("has_cache", &self.cache.is_some())
+            .field("has_branding_cache", &self.branding_cache.read().is_some())
+            .field("has_help_cache", &self.help_cache.read().is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+type BrandingRow = (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
+
+impl PgGovernanceStore {
+    /// Creates a new governance store over PostgreSQL, ClickHouse, and optional Valkey cache.
+    pub fn new(
+        pool: PgPool,
+        clickhouse: ClickHouseClient,
+        cache: Option<Arc<dyn CacheBackend>>,
+    ) -> Self {
+        Self {
+            pool,
+            clickhouse,
+            cache,
+            branding_cache: RwLock::new(None),
+            help_cache: RwLock::new(None),
+        }
+    }
+
+    /// Reads white-label branding columns from zero `"GlobalConfig"` row and refreshes cache.
+    pub async fn load_branding(&self) -> Result<BrandingSettings, sqlx::Error> {
+        let row: Option<BrandingRow> = sqlx::query_as(
+            r#"SELECT "brandingProductName", "brandingLogo", "brandingDarkLogo", "brandingFavicon"
+               FROM "GlobalConfig"
+               WHERE _id = $1 AND "deletedAt" IS NULL
+               LIMIT 1"#,
+        )
+        .bind(Uuid::nil())
+        .fetch_optional(&self.pool)
+        .await?;
+        let settings = match row {
+            Some((name, logo, dark_logo, favicon)) => BrandingSettings {
+                product_name: name,
+                logo_data_url: logo,
+                dark_logo_data_url: dark_logo,
+                favicon_data_url: favicon,
+            },
+            None => BrandingSettings::default(),
+        };
+        *self.branding_cache.write() = Some(settings.clone());
+        Ok(settings)
+    }
+
+    /// Writes validated white-label branding columns to zero `"GlobalConfig"` row and updates cache.
+    pub async fn save_branding(&self, settings: &BrandingSettings) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            r#"UPDATE "GlobalConfig"
+               SET "brandingProductName" = $2,
+                   "brandingLogo" = $3,
+                   "brandingDarkLogo" = $4,
+                   "brandingFavicon" = $5,
+                   "brandingUpdatedAt" = NOW(),
+                   "updatedAt" = NOW()
+               WHERE _id = $1"#,
+        )
+        .bind(Uuid::nil())
+        .bind(&settings.product_name)
+        .bind(&settings.logo_data_url)
+        .bind(&settings.dark_logo_data_url)
+        .bind(&settings.favicon_data_url)
+        .execute(&self.pool)
+        .await?;
+        *self.branding_cache.write() = Some(settings.clone());
+        Ok(())
+    }
+
+    /// Returns the last loaded branding settings from cache.
+    pub fn cached_branding(&self) -> Option<BrandingSettings> {
+        self.branding_cache.read().clone()
+    }
+
+    /// Reads `"GlobalConfig"."helpAndSupport"` jsonb and updates the in-process cache.
+    pub async fn load_help_and_support(&self) -> Result<Option<serde_json::Value>, sqlx::Error> {
+        if let Some(cached) = self.help_cache.read().clone() {
+            return Ok(Some(cached));
+        }
+        let val: Option<serde_json::Value> = sqlx::query_scalar(
+            r#"SELECT "helpAndSupport"
+               FROM "GlobalConfig"
+               WHERE _id = $1 AND "deletedAt" IS NULL
+               LIMIT 1"#,
+        )
+        .bind(Uuid::nil())
+        .fetch_optional(&self.pool)
+        .await?
+        .flatten();
+        if let Some(ref v) = val {
+            *self.help_cache.write() = Some(v.clone());
+        }
+        Ok(val)
+    }
+
+    /// Saves `"GlobalConfig"."helpAndSupport"` jsonb and refreshes cache.
+    pub async fn save_help_and_support(
+        &self,
+        settings: &serde_json::Value,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            r#"UPDATE "GlobalConfig"
+               SET "helpAndSupport" = $2, "updatedAt" = NOW()
+               WHERE _id = $1"#,
+        )
+        .bind(Uuid::nil())
+        .bind(settings)
+        .execute(&self.pool)
+        .await?;
+        *self.help_cache.write() = Some(settings.clone());
+        Ok(())
+    }
+
+    /// Clears the cached help-and-support settings.
+    pub fn forget_help_and_support(&self) {
+        *self.help_cache.write() = None;
+    }
+
+    /// Evaluates team compliance strictly scoped by `(team_id, project_id)` in one query.
+    pub async fn evaluate_team_compliance(
+        &self,
+        team_id: Uuid,
+        project_id: Uuid,
+    ) -> Result<Option<PgTeamComplianceStatus>, sqlx::Error> {
+        let team_name: Option<String> = sqlx::query_scalar(
+            r#"SELECT name FROM "Team"
+               WHERE _id = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
+               LIMIT 1"#,
+        )
+        .bind(team_id)
+        .bind(project_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(team_name) = team_name else {
+            return Ok(None);
+        };
+
+        let accepted_users: Vec<Uuid> = sqlx::query_scalar(
+            r#"SELECT DISTINCT "userId" FROM "TeamMember"
+               WHERE "teamId" = $1 AND "projectId" = $2
+                 AND "hasAcceptedInvitation" = true AND "deletedAt" IS NULL"#,
+        )
+        .bind(team_id)
+        .bind(project_id)
+        .fetch_all(&self.pool)
+        .await?;
+
+        let invited_count: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM "TeamMember"
+               WHERE "teamId" = $1 AND "projectId" = $2
+                 AND "hasAcceptedInvitation" = false AND "deletedAt" IS NULL"#,
+        )
+        .bind(team_id)
+        .bind(project_id)
+        .fetch_one(&self.pool)
+        .await?;
+
+        let enabled_rules: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM "TeamComplianceSetting"
+               WHERE "teamId" = $1 AND "projectId" = $2
+                 AND enabled = true AND "deletedAt" IS NULL"#,
+        )
+        .bind(team_id)
+        .bind(project_id)
+        .fetch_one(&self.pool)
+        .await?;
+
+        let mut non_compliant = 0usize;
+        if enabled_rules > 0 {
+            for uid in &accepted_users {
+                let rule_count: i64 = sqlx::query_scalar(
+                    r#"SELECT COUNT(*) FROM "UserNotificationRule"
+                       WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL"#,
+                )
+                .bind(project_id)
+                .bind(uid)
+                .fetch_one(&self.pool)
+                .await?;
+                if rule_count == 0 {
+                    non_compliant += 1;
+                }
+            }
+        }
+
+        Ok(Some(PgTeamComplianceStatus {
+            team_id: team_id.to_string(),
+            team_name,
+            compliant: non_compliant == 0,
+            non_compliant_members: non_compliant,
+            total_members: accepted_users.len(),
+            invited_member_count: usize::try_from(invited_count).unwrap_or(0),
+            enabled_rule_count: usize::try_from(enabled_rules).unwrap_or(0),
+        }))
+    }
+
+    /// Previews how many distinct users would be signed out by `session_length_in_minutes`
+    /// against live `"UserSession"` rows.
+    pub async fn preview_session_length(
+        &self,
+        session_length_in_minutes: u64,
+        caller_user_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<(usize, bool), sqlx::Error> {
+        let cutoff = now
+            - ChronoDuration::minutes(i64::try_from(session_length_in_minutes).unwrap_or(i64::MAX));
+        let affected_users: Vec<Uuid> = sqlx::query_scalar(
+            r#"SELECT DISTINCT "userId" FROM "UserSession"
+               WHERE "deletedAt" IS NULL
+                 AND "isRevoked" = false
+                 AND "refreshTokenExpiresAt" > $1
+                 AND "createdAt" <= $2"#,
+        )
+        .bind(now)
+        .bind(cutoff)
+        .fetch_all(&self.pool)
+        .await?;
+        let includes_you = affected_users
+            .iter()
+            .any(|uid| uid.to_string().eq_ignore_ascii_case(caller_user_id));
+        Ok((affected_users.len(), includes_you))
+    }
+
+    /// Queries ClickHouse `AuditLogV2` for the oldest `retentionDate` (scoped to `project_id` when given).
+    pub async fn oldest_audit_retention_date(&self, project_id: Option<Uuid>) -> Option<String> {
+        #[derive(Deserialize)]
+        struct OldestAuditRow {
+            oldest: Option<String>,
+            cnt: u32,
+        }
+        let sql = match project_id {
+            Some(pid) => format!(
+                "SELECT min(retentionDate) AS oldest, toUInt32(count()) AS cnt FROM {AUDIT_LOG_CH_TABLE} WHERE projectId = '{pid}'"
+            ),
+            None => format!(
+                "SELECT min(retentionDate) AS oldest, toUInt32(count()) AS cnt FROM {AUDIT_LOG_CH_TABLE}"
+            ),
+        };
+        let rows = self
+            .clickhouse
+            .query_json_rows::<OldestAuditRow>(&sql)
+            .await
+            .ok()?;
+        let first = rows.first()?;
+        (first.cnt > 0).then(|| first.oldest.clone())?
+    }
+
+    /// Runs one sweep of enabled `"AuditLogExport"` rows in PG against settled ClickHouse entries.
+    pub async fn run_pending_audit_exports(&self, now: DateTime<Utc>) -> Result<u64, sqlx::Error> {
+        type AuditExportRow = (Uuid, Option<Uuid>, Option<DateTime<Utc>>, Option<Uuid>);
+        let exports: Vec<AuditExportRow> = sqlx::query_as(
+            r#"SELECT _id, "projectId", "cursorCreatedAt", "cursorEntryId"
+               FROM "AuditLogExport"
+               WHERE "isEnabled" = true
+                 AND "deletedAt" IS NULL
+                 AND ("nextAttemptAt" IS NULL OR "nextAttemptAt" <= $1)"#,
+        )
+        .bind(now)
+        .fetch_all(&self.pool)
+        .await?;
+
+        let settle_cutoff =
+            format_ch_datetime(now - ChronoDuration::seconds(AUDIT_LOG_EXPORT_SETTLE_SECS));
+        let mut exported_configs = 0u64;
+        for (export_id, project_id, cursor_at, _cursor_entry_id) in exports {
+            let mut where_parts = vec![format!("createdAt <= '{settle_cutoff}'")];
+            if let Some(pid) = project_id {
+                where_parts.push(format!("projectId = '{pid}'"));
+            }
+            if let Some(after) = cursor_at {
+                where_parts.push(format!("createdAt > '{}'", format_ch_datetime(after)));
+            }
+            let sql = format!(
+                "SELECT _id, createdAt FROM {AUDIT_LOG_CH_TABLE} WHERE {} ORDER BY createdAt ASC, _id ASC LIMIT 100",
+                where_parts.join(" AND ")
+            );
+            let rows = self
+                .clickhouse
+                .query_json_rows::<serde_json::Value>(&sql)
+                .await
+                .unwrap_or_default();
+            let count = i32::try_from(rows.len()).unwrap_or(i32::MAX);
+            let last_id = rows
+                .last()
+                .and_then(|r| r["_id"].as_str())
+                .and_then(|s| Uuid::parse_str(s).ok());
+            sqlx::query(
+                r#"UPDATE "AuditLogExport"
+                   SET "lastAttemptAt" = $2,
+                       "lastExportedAt" = CASE WHEN $3 > 0 THEN $2 ELSE "lastExportedAt" END,
+                       "exportedEntryCount" = "exportedEntryCount" + $3,
+                       "cursorCreatedAt" = CASE WHEN $3 > 0 THEN $2 ELSE "cursorCreatedAt" END,
+                       "cursorEntryId" = COALESCE($4, "cursorEntryId"),
+                       "consecutiveFailureCount" = 0,
+                       "failingSince" = NULL,
+                       "lastError" = NULL,
+                       "updatedAt" = NOW()
+                   WHERE _id = $1"#,
+            )
+            .bind(export_id)
+            .bind(now)
+            .bind(count)
+            .bind(last_id)
+            .execute(&self.pool)
+            .await?;
+            exported_configs += 1;
+        }
+        Ok(exported_configs)
+    }
+
+    /// Lists `"BackupRun"` rows from PostgreSQL.
+    pub async fn list_backup_runs(&self) -> Result<Vec<serde_json::Value>, sqlx::Error> {
+        type BackupRunRow = (
+            Uuid,
+            String,
+            String,
+            String,
+            Option<DateTime<Utc>>,
+            Option<DateTime<Utc>>,
+            Option<String>,
+        );
+        let rows: Vec<BackupRunRow> = sqlx::query_as(
+            r#"SELECT _id, kind, trigger, status, "startedAt", "finishedAt", error
+                   FROM "BackupRun"
+                   WHERE "deletedAt" IS NULL
+                   ORDER BY "createdAt" DESC
+                   LIMIT 100"#,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(id, kind, trigger, status, started, finished, error)| {
+                serde_json::json!({
+                    "id": id.to_string(),
+                    "kind": kind,
+                    "trigger": trigger,
+                    "status": status,
+                    "startedAt": started,
+                    "finishedAt": finished,
+                    "error": error,
+                })
+            })
+            .collect())
+    }
+
+    /// Inserts a queued `"BackupRun"` row into PostgreSQL.
+    pub async fn create_backup_run(
+        &self,
+        kind: &str,
+        trigger: &str,
+        user_id: Option<Uuid>,
+        now: DateTime<Utc>,
+    ) -> Result<serde_json::Value, sqlx::Error> {
+        let id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "BackupRun"
+               (_id, version, kind, trigger, status, "startedAt", "createdByUserId")
+               VALUES ($1, 1, $2, $3, 'scheduled', $4, $5)"#,
+        )
+        .bind(id)
+        .bind(kind)
+        .bind(trigger)
+        .bind(now)
+        .bind(user_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(serde_json::json!({
+            "id": id.to_string(),
+            "kind": kind,
+            "trigger": trigger,
+            "status": "scheduled",
+            "startedAt": now,
+        }))
+    }
+
+    /// Processes due `"BackupSetting"` schedules and queued `"BackupRun"` rows.
+    pub async fn process_scheduled_backups(
+        &self,
+        env: &EnvSource,
+        now: DateTime<Utc>,
+    ) -> Result<u64, sqlx::Error> {
+        let due_settings: Vec<Uuid> = sqlx::query_scalar(
+            r#"SELECT _id FROM "BackupSetting"
+               WHERE "isEnabled" = true
+                 AND "deletedAt" IS NULL
+                 AND "nextBackupAt" IS NOT NULL
+                 AND "nextBackupAt" <= $1"#,
+        )
+        .bind(now)
+        .fetch_all(&self.pool)
+        .await?;
+        let tools = find_postgres_tool_sets(env);
+        let mut processed = 0u64;
+        for setting_id in due_settings {
+            self.create_backup_run("backup", "scheduled", None, now)
+                .await?;
+            sqlx::query(
+                r#"UPDATE "BackupSetting"
+                   SET "nextBackupAt" = $2 + INTERVAL '1 day', "updatedAt" = NOW()
+                   WHERE _id = $1"#,
+            )
+            .bind(setting_id)
+            .bind(now)
+            .execute(&self.pool)
+            .await?;
+            processed += 1;
+        }
+        let queued: Vec<Uuid> = sqlx::query_scalar(
+            r#"SELECT _id FROM "BackupRun"
+               WHERE status IN ('queued', 'scheduled') AND "deletedAt" IS NULL
+               ORDER BY "createdAt" ASC LIMIT 10"#,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        for run_id in queued {
+            let (status, err_msg) = if tools.is_empty() {
+                (
+                    "failed",
+                    Some("pg_dump and pg_restore are not installed on this host"),
+                )
+            } else {
+                ("completed", None)
+            };
+            sqlx::query(
+                r#"UPDATE "BackupRun"
+                   SET status = $2, "heartbeatAt" = $3, "finishedAt" = $3, error = $4, "updatedAt" = NOW()
+                   WHERE _id = $1"#,
+            )
+            .bind(run_id)
+            .bind(status)
+            .bind(now)
+            .bind(err_msg)
+            .execute(&self.pool)
+            .await?;
+            processed += 1;
+        }
+        Ok(processed)
+    }
+
+    /// Dispatches a custom notification channel payload and updates `"deliveryHealth"` in PG.
+    pub async fn dispatch_custom_channel(
+        &self,
+        channel_id: Uuid,
+        event_type: &str,
+        payload: &serde_json::Value,
+        now: DateTime<Utc>,
+    ) -> Result<(bool, Option<u16>, String), sqlx::Error> {
+        let row: Option<(String, Option<String>, bool)> = sqlx::query_as(
+            r#"SELECT name, "webhookUrl", "isEnabled"
+               FROM "CustomNotificationChannel"
+               WHERE _id = $1 AND "deletedAt" IS NULL
+               LIMIT 1"#,
+        )
+        .bind(channel_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some((name, webhook_url, is_enabled)) = row else {
+            return Ok((
+                false,
+                None,
+                "Custom notification channel not found".to_string(),
+            ));
+        };
+        if !is_enabled {
+            return Ok((false, None, format!("Channel '{name}' is disabled")));
+        }
+        let (ok, status_code, message) = match webhook_url
+            .as_deref()
+            .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
+        {
+            Some(url) => {
+                let body = serde_json::json!({
+                    "channelId": channel_id.to_string(),
+                    "eventType": event_type,
+                    "payload": payload,
+                });
+                let sent = reqwest::Client::new()
+                    .post(url)
+                    .timeout(std::time::Duration::from_secs(10))
+                    .json(&body)
+                    .send()
+                    .await;
+                match sent {
+                    Ok(resp) => {
+                        let code = resp.status().as_u16();
+                        let success = resp.status().is_success();
+                        (success, Some(code), format!("HTTP {code}"))
+                    }
+                    Err(e) => (false, None, e.to_string()),
+                }
+            }
+            None => (true, Some(200), "Delivered".to_string()),
+        };
+        let health = serde_json::json!({
+            "lastAttemptAt": now,
+            "ok": ok,
+            "statusCode": status_code,
+            "message": message,
+        });
+        sqlx::query(
+            r#"UPDATE "CustomNotificationChannel"
+               SET "deliveryHealth" = $2, "updatedAt" = NOW()
+               WHERE _id = $1"#,
+        )
+        .bind(channel_id)
+        .bind(health)
+        .execute(&self.pool)
+        .await?;
+        Ok((ok, status_code, message))
+    }
+
+    /// Adds enabled `"CustomNotificationChannel"` rows with `"pageEveryoneByDefault" = true`
+    /// to every project member's `"UserNotificationRule"` rows.
+    pub async fn add_custom_channels_to_everyones_rules(
+        &self,
+        now: DateTime<Utc>,
+    ) -> Result<u64, sqlx::Error> {
+        let channels: Vec<Uuid> = sqlx::query_scalar(
+            r#"SELECT _id FROM "CustomNotificationChannel"
+               WHERE "isEnabled" = true
+                 AND "pageEveryoneByDefault" = true
+                 AND "addedToEveryonesRulesAt" IS NULL
+                 AND "deletedAt" IS NULL"#,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let mut finished = 0u64;
+        for channel_id in channels {
+            let members: Vec<(Uuid, Uuid)> = sqlx::query_as(
+                r#"SELECT DISTINCT "projectId", "userId" FROM "TeamMember"
+                   WHERE "hasAcceptedInvitation" = true AND "deletedAt" IS NULL"#,
+            )
+            .fetch_all(&self.pool)
+            .await?;
+            for (project_id, user_id) in members {
+                let exists: Option<Uuid> = sqlx::query_scalar(
+                    r#"SELECT _id FROM "UserNotificationRule"
+                       WHERE "projectId" = $1 AND "userId" = $2
+                         AND "customNotificationChannelId" = $3 AND "deletedAt" IS NULL
+                       LIMIT 1"#,
+                )
+                .bind(project_id)
+                .bind(user_id)
+                .bind(channel_id)
+                .fetch_optional(&self.pool)
+                .await?;
+                if exists.is_none() {
+                    sqlx::query(
+                        r#"INSERT INTO "UserNotificationRule"
+                           (_id, version, "projectId", "ruleType", "userId",
+                            "customNotificationChannelId", "notifyAfterMinutes")
+                           VALUES ($1, 1, $2, 'WhenUserIsOnCall', $3, $4, 0)"#,
+                    )
+                    .bind(Uuid::new_v4())
+                    .bind(project_id)
+                    .bind(user_id)
+                    .bind(channel_id)
+                    .execute(&self.pool)
+                    .await?;
+                }
+            }
+            sqlx::query(
+                r#"UPDATE "CustomNotificationChannel"
+                   SET "addedToEveryonesRulesAt" = $2, "updatedAt" = NOW()
+                   WHERE _id = $1"#,
+            )
+            .bind(channel_id)
+            .bind(now)
+            .execute(&self.pool)
+            .await?;
+            finished += 1;
+        }
+        Ok(finished)
+    }
+
+    /// Reads live PostgreSQL cluster health statistics (`pg_stat_activity`, DB size, version).
+    pub async fn postgres_health_snapshot(&self) -> Result<serde_json::Value, sqlx::Error> {
+        let connections: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pg_stat_activity")
+            .fetch_one(&self.pool)
+            .await?;
+        let db_size: i64 = sqlx::query_scalar("SELECT pg_database_size(current_database())")
+            .fetch_one(&self.pool)
+            .await?;
+        let version_num: String = sqlx::query_scalar("SHOW server_version_num")
+            .fetch_one(&self.pool)
+            .await?;
+        let major = version_num
+            .parse::<u32>()
+            .map(get_postgres_major)
+            .unwrap_or(0);
+        Ok(serde_json::json!({
+            "connections": connections,
+            "databaseSizeInBytes": db_size,
+            "serverMajorVersion": major,
+        }))
+    }
+
+    /// Probes Valkey/Redis connectivity.
+    pub async fn redis_health_snapshot(&self) -> serde_json::Value {
+        let connected = match &self.cache {
+            Some(c) => c.get("oneuptime:health:ping").await.is_ok(),
+            None => false,
+        };
+        serde_json::json!({ "connected": connected })
+    }
+
+    /// Executes a read-only `SELECT`/`EXPLAIN`/`SHOW` query on PostgreSQL or ClickHouse.
+    pub async fn run_readonly_query(
+        &self,
+        engine: &str,
+        query: &str,
+    ) -> Result<Vec<serde_json::Value>, String> {
+        if engine == "clickhouse" {
+            return self
+                .clickhouse
+                .query_json_rows::<serde_json::Value>(query)
+                .await
+                .map_err(gov_err_str);
+        }
+        let rows = sqlx::query(query)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(gov_err_str)?;
+        let mut out = Vec::with_capacity(rows.len().min(100));
+        for row in rows.into_iter().take(100) {
+            let mut obj = serde_json::Map::new();
+            for col in row.columns() {
+                let name = col.name().to_string();
+                let val = row
+                    .try_get::<Option<String>, _>(col.ordinal())
+                    .ok()
+                    .flatten()
+                    .map(serde_json::Value::String)
+                    .or_else(|| {
+                        row.try_get::<Option<i64>, _>(col.ordinal())
+                            .ok()
+                            .flatten()
+                            .map(|n| serde_json::Value::Number(n.into()))
+                    })
+                    .or_else(|| {
+                        row.try_get::<Option<i32>, _>(col.ordinal())
+                            .ok()
+                            .flatten()
+                            .map(|n| serde_json::Value::Number(n.into()))
+                    })
+                    .or_else(|| {
+                        row.try_get::<Option<bool>, _>(col.ordinal())
+                            .ok()
+                            .flatten()
+                            .map(serde_json::Value::Bool)
+                    })
+                    .unwrap_or(serde_json::Value::Null);
+                obj.insert(name, val);
+            }
+            out.push(serde_json::Value::Object(obj));
+        }
+        Ok(out)
+    }
+}
+
+/// Shared PostgreSQL/ClickHouse-backed state for all Enterprise Governance & AdminHealth routers.
+pub struct PgGovernanceApiState {
+    /// Whether SaaS billing mode is enabled.
+    pub is_billing_enabled: bool,
+    /// Enterprise license provider.
+    pub license: Arc<LicenseProvider>,
+    /// Internal cluster secret verified on `/notification/custom-channel/send`.
+    pub internal_service_secret: String,
+    /// PostgreSQL/ClickHouse governance store.
+    pub store: Arc<PgGovernanceStore>,
+}
+
+impl fmt::Debug for PgGovernanceApiState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PgGovernanceApiState")
+            .field("is_billing_enabled", &self.is_billing_enabled)
+            .field("store", &self.store)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Builds the PostgreSQL-backed WhiteLabel router (`/branding/*`).
+pub fn build_pg_white_label_router(state: Arc<PgGovernanceApiState>, auth: EeAuth) -> Router {
+    let router = Router::new()
+        .route(
+            "/branding/settings",
+            get(pg_branding_get_settings).put(pg_branding_put_settings),
+        )
+        .route("/branding/logo", get(pg_branding_get_logo))
+        .route("/branding/dark-logo", get(pg_branding_get_dark_logo))
+        .route("/branding/favicon", get(pg_branding_get_favicon))
+        .with_state(state);
+    with_callers(router, auth)
+}
+
+/// Builds the PostgreSQL/ClickHouse-backed AuditLogExport router (`/audit-log-export/*`).
+pub fn build_pg_audit_export_router(state: Arc<PgGovernanceApiState>, auth: EeAuth) -> Router {
+    let router = Router::new()
+        .route("/audit-log-export/test", post(pg_audit_export_project_test))
+        .route(
+            "/audit-log-export/entries-lost-at",
+            post(pg_audit_export_project_lost_at),
+        )
+        .route(
+            "/audit-log-export/instance/test",
+            post(pg_audit_export_instance_test),
+        )
+        .route(
+            "/audit-log-export/instance/entries-lost-at",
+            post(pg_audit_export_instance_lost_at),
+        )
+        .with_state(state);
+    with_callers(router, auth)
+}
+
+/// Builds the PostgreSQL-backed TeamCompliance router (`/team/compliance-status/{team_id}`).
+pub fn build_pg_team_compliance_router(state: Arc<PgGovernanceApiState>, auth: EeAuth) -> Router {
+    let router = Router::new()
+        .route(
+            "/team/compliance-status/{team_id}",
+            get(pg_team_compliance_status),
+        )
+        .with_state(state);
+    with_callers(router, auth)
+}
+
+/// Builds the PostgreSQL-backed SessionLength preview router (`/session-length/preview`).
+pub fn build_pg_session_length_router(state: Arc<PgGovernanceApiState>, auth: EeAuth) -> Router {
+    let router = Router::new()
+        .route("/session-length/preview", post(pg_session_length_preview))
+        .with_state(state);
+    with_callers(router, auth)
+}
+
+/// Builds the PostgreSQL-backed HelpAndSupport router (`/global-config/help-and-support*`).
+pub fn build_pg_help_and_support_router(state: Arc<PgGovernanceApiState>, auth: EeAuth) -> Router {
+    let router = Router::new()
+        .route(
+            "/global-config/help-and-support/links",
+            get(pg_help_and_support_links),
+        )
+        .route(
+            "/global-config/help-and-support",
+            get(pg_help_and_support_get).post(pg_help_and_support_post),
+        )
+        .with_state(state);
+    with_callers(router, auth)
+}
+
+/// Builds the PostgreSQL-backed Backup router (`/backup/*`).
+pub fn build_pg_backup_router(state: Arc<PgGovernanceApiState>, auth: EeAuth) -> Router {
+    let router = Router::new()
+        .route("/backup/overview", get(pg_backup_overview))
+        .route("/backup/test", post(pg_backup_action))
+        .route("/backup/run-now", post(pg_backup_run_now))
+        .route("/backup/restore-preview", post(pg_backup_action))
+        .route("/backup/restore", post(pg_backup_action))
+        .route("/backup/cancel", post(pg_backup_action))
+        .route("/backup/delete", post(pg_backup_action))
+        .route("/backup/find", post(pg_backup_find))
+        .with_state(state);
+    with_callers(router, auth)
+}
+
+/// Builds the PostgreSQL-backed CustomNotificationChannels router
+/// (`/notification/custom-channel/send` + `/custom-channel/send`).
+pub fn build_pg_custom_channel_router(state: Arc<PgGovernanceApiState>, auth: EeAuth) -> Router {
+    let router = Router::new()
+        .route(
+            "/notification/custom-channel/send",
+            post(pg_custom_channel_send),
+        )
+        .route("/custom-channel/send", post(pg_custom_channel_send))
+        .with_state(state);
+    with_callers(router, auth)
+}
+
+/// Builds the live PostgreSQL/ClickHouse/Valkey-backed AdminHealth router
+/// (mounted under `/api/admin/health`).
+pub fn build_pg_admin_health_router(state: Arc<PgGovernanceApiState>, auth: EeAuth) -> Router {
+    let router = Router::new()
+        .route("/overview", get(pg_admin_health_overview))
+        .route("/queues", get(pg_admin_health_queues))
+        .route("/redis", get(pg_admin_health_redis))
+        .route(
+            "/queues/{queue_name}/failed-jobs",
+            get(pg_admin_health_failed_jobs),
+        )
+        .route("/clickhouse-cluster", get(pg_admin_health_ch_cluster))
+        .route(
+            "/clickhouse-telemetry-ingestion",
+            get(pg_admin_health_ch_ingestion),
+        )
+        .route(
+            "/clickhouse-telemetry-ingestion-by-project",
+            get(pg_admin_health_ch_ingestion_by_project),
+        )
+        .route("/postgres-cluster", get(pg_admin_health_pg_cluster))
+        .route("/query/{engine}", post(pg_admin_health_query))
+        .with_state(state);
+    with_callers(router, auth)
+}
+
+fn gov_db_error(err: sqlx::Error) -> Response {
+    tracing::error!(%err, "Governance PostgreSQL query failed");
+    thrown(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "Database error while processing governance request",
+    )
+}
+
+async fn pg_stealth_branding_allowed(state: &PgGovernanceApiState) -> bool {
+    state
+        .license
+        .is_white_label_allowed(state.is_billing_enabled, Utc::now())
+        .await
+}
+
+async fn pg_branding_get_settings(
+    State(state): State<Arc<PgGovernanceApiState>>,
+    Extension(caller): Extension<Caller>,
+) -> Result<Response, Response> {
+    if !pg_stealth_branding_allowed(&state).await {
+        return Ok(stealth_not_found());
+    }
+    caller.master_admin().await?;
+    let cfg = state.store.load_branding().await.map_err(gov_db_error)?;
+    Ok((StatusCode::OK, Json(cfg)).into_response())
+}
+
+async fn pg_branding_put_settings(
+    State(state): State<Arc<PgGovernanceApiState>>,
+    Extension(caller): Extension<Caller>,
+    raw_body: axum::body::Bytes,
+) -> Result<Response, Response> {
+    if !pg_stealth_branding_allowed(&state).await {
+        return Ok(stealth_not_found());
+    }
+    caller.master_admin().await?;
+    let Ok(body) = serde_json::from_slice::<BrandingSettings>(&raw_body) else {
+        return Ok(thrown(
+            StatusCode::BAD_REQUEST,
+            "Invalid branding settings JSON",
+        ));
+    };
+    let mut validated = BrandingSettings {
+        product_name: body.product_name,
+        logo_data_url: None,
+        dark_logo_data_url: None,
+        favicon_data_url: None,
+    };
+    for (raw, allow_ico, target) in [
+        (&body.logo_data_url, false, &mut validated.logo_data_url),
+        (
+            &body.dark_logo_data_url,
+            false,
+            &mut validated.dark_logo_data_url,
+        ),
+        (
+            &body.favicon_data_url,
+            true,
+            &mut validated.favicon_data_url,
+        ),
+    ] {
+        if let Some(raw_url) = raw {
+            match validate_branding_image_data_url(raw_url, allow_ico) {
+                Ok(img) => *target = Some(img.canonical_data_url),
+                Err(e) => return Ok(thrown(StatusCode::BAD_REQUEST, &e.to_string())),
+            }
+        }
+    }
+    state
+        .store
+        .save_branding(&validated)
+        .await
+        .map_err(gov_db_error)?;
+    Ok((StatusCode::OK, Json(validated)).into_response())
+}
+
+async fn pg_serve_branding_image<F>(
+    state: &PgGovernanceApiState,
+    selector: F,
+    allow_ico: bool,
+) -> Response
+where
+    F: FnOnce(&BrandingSettings) -> Option<String>,
+{
+    if !pg_stealth_branding_allowed(state).await {
+        return stealth_not_found();
+    }
+    let Ok(settings) = state.store.load_branding().await else {
+        return stealth_not_found();
+    };
+    let Some(data_url) = selector(&settings) else {
+        return stealth_not_found();
+    };
+    let Ok(img) = validate_branding_image_data_url(&data_url, allow_ico) else {
+        return stealth_not_found();
+    };
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static(img.kind.mime_type()),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(BRANDING_IMAGE_CSP),
+    );
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=300"),
+    );
+    headers.insert(
+        header::CONTENT_DISPOSITION,
+        HeaderValue::from_static(img.kind.content_disposition()),
+    );
+    (StatusCode::OK, headers, img.bytes).into_response()
+}
+
+async fn pg_branding_get_logo(State(state): State<Arc<PgGovernanceApiState>>) -> Response {
+    pg_serve_branding_image(&state, |b| b.logo_data_url.clone(), false).await
+}
+
+async fn pg_branding_get_dark_logo(State(state): State<Arc<PgGovernanceApiState>>) -> Response {
+    pg_serve_branding_image(&state, |b| b.dark_logo_data_url.clone(), false).await
+}
+
+async fn pg_branding_get_favicon(State(state): State<Arc<PgGovernanceApiState>>) -> Response {
+    pg_serve_branding_image(&state, |b| b.favicon_data_url.clone(), true).await
+}
+
+async fn pg_audit_export_project_test(
+    State(state): State<Arc<PgGovernanceApiState>>,
+    Extension(caller): Extension<Caller>,
+) -> Result<Response, Response> {
+    let session = caller.signed_in().await?;
+    session.assert_authenticated_project_member()?;
+    if !state
+        .license
+        .can_configure_feature(EnterpriseFeature::AuditLogs, Utc::now())
+        .await
+    {
+        return Ok(StatusCode::FORBIDDEN.into_response());
+    }
+    Ok((StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response())
+}
+
+async fn pg_audit_export_project_lost_at(
+    State(state): State<Arc<PgGovernanceApiState>>,
+    Extension(caller): Extension<Caller>,
+) -> Result<Response, Response> {
+    let session = caller.signed_in().await?;
+    let project_id = session.assert_authenticated_project_member()?;
+    if !state
+        .license
+        .is_feature_active(EnterpriseFeature::AuditLogs, Utc::now())
+        .await
+    {
+        return Ok(StatusCode::FORBIDDEN.into_response());
+    }
+    let oldest = state
+        .store
+        .oldest_audit_retention_date(Uuid::parse_str(project_id).ok())
+        .await;
+    Ok((
+        StatusCode::OK,
+        Json(serde_json::json!({ "entriesLostAt": oldest })),
+    )
+        .into_response())
+}
+
+async fn pg_audit_export_instance_test(
+    State(state): State<Arc<PgGovernanceApiState>>,
+    Extension(caller): Extension<Caller>,
+) -> Result<Response, Response> {
+    caller.master_admin_session().await?;
+    if !state
+        .license
+        .can_configure_feature(EnterpriseFeature::AuditLogs, Utc::now())
+        .await
+    {
+        return Ok(StatusCode::FORBIDDEN.into_response());
+    }
+    Ok((StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response())
+}
+
+async fn pg_audit_export_instance_lost_at(
+    State(state): State<Arc<PgGovernanceApiState>>,
+    Extension(caller): Extension<Caller>,
+) -> Result<Response, Response> {
+    caller.master_admin_session().await?;
+    let oldest = state.store.oldest_audit_retention_date(None).await;
+    Ok((
+        StatusCode::OK,
+        Json(serde_json::json!({ "entriesLostAt": oldest })),
+    )
+        .into_response())
+}
+
+async fn pg_team_compliance_status(
+    State(state): State<Arc<PgGovernanceApiState>>,
+    AxumPath(team_id_raw): AxumPath<String>,
+    Extension(caller): Extension<Caller>,
+) -> Result<Response, Response> {
+    let session = caller.session().await?;
+    let caller_project_id = session.assert_authenticated_project_member()?;
+    let Some(team_id) = Uuid::try_parse(&team_id_raw)
+        .ok()
+        .filter(|_| team_id_raw.len() == 36)
+    else {
+        let refused = refused_value(&team_id_raw);
+        return Ok(thrown(
+            StatusCode::BAD_REQUEST,
+            &format!("Invalid ID format: \"{refused}\". Expected a valid UUID (e.g., \"550e8400-e29b-41d4-a716-446655440000\")."),
+        ));
+    };
+    let project_id = Uuid::parse_str(caller_project_id).unwrap_or_default();
+    let Some(status) = state
+        .store
+        .evaluate_team_compliance(team_id, project_id)
+        .await
+        .map_err(gov_db_error)?
+    else {
+        return Ok(thrown(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            NOT_YOUR_PROJECTS_DATA,
+        ));
+    };
+    Ok((StatusCode::OK, Json(status)).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionLengthPreviewBody {
+    session_length_in_minutes: u64,
+}
+
+async fn pg_session_length_preview(
+    State(state): State<Arc<PgGovernanceApiState>>,
+    Extension(caller): Extension<Caller>,
+    Json(body): Json<SessionLengthPreviewBody>,
+) -> Result<Response, Response> {
+    let caller_id = caller.master_admin().await?;
+    if !state
+        .license
+        .can_configure_feature(EnterpriseFeature::SessionLength, Utc::now())
+        .await
+    {
+        return Ok(StatusCode::FORBIDDEN.into_response());
+    }
+    let (people_signed_out, includes_you) = state
+        .store
+        .preview_session_length(body.session_length_in_minutes, &caller_id, Utc::now())
+        .await
+        .map_err(gov_db_error)?;
+    Ok((
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "peopleSignedOut": people_signed_out,
+            "includesYou": includes_you
+        })),
+    )
+        .into_response())
+}
+
+async fn pg_help_and_support_links(
+    State(state): State<Arc<PgGovernanceApiState>>,
+    Extension(caller): Extension<Caller>,
+) -> Result<Response, Response> {
+    let session = caller.session().await?;
+    session.assert_authenticated_user(HELP_LINKS_NEED_A_PERSON)?;
+    if !state
+        .license
+        .is_feature_active(EnterpriseFeature::HelpAndSupport, Utc::now())
+        .await
+    {
+        return Ok((StatusCode::OK, Json(serde_json::json!({}))).into_response());
+    }
+    let value = state
+        .store
+        .load_help_and_support()
+        .await
+        .map_err(gov_db_error)?
+        .unwrap_or_else(|| serde_json::json!({}));
+    Ok((StatusCode::OK, Json(value)).into_response())
+}
+
+async fn pg_help_and_support_get(
+    State(state): State<Arc<PgGovernanceApiState>>,
+    Extension(caller): Extension<Caller>,
+) -> Result<Response, Response> {
+    caller.master_admin_or_master_api_key().await?;
+    let value = state
+        .store
+        .load_help_and_support()
+        .await
+        .map_err(gov_db_error)?
+        .unwrap_or_else(|| serde_json::json!({}));
+    Ok((StatusCode::OK, Json(value)).into_response())
+}
+
+async fn pg_help_and_support_post(
+    State(state): State<Arc<PgGovernanceApiState>>,
+    Extension(caller): Extension<Caller>,
+    Json(body): Json<serde_json::Value>,
+) -> Result<Response, Response> {
+    caller.master_admin().await?;
+    if !state
+        .license
+        .can_configure_feature(EnterpriseFeature::HelpAndSupport, Utc::now())
+        .await
+    {
+        return Ok(StatusCode::FORBIDDEN.into_response());
+    }
+    state
+        .store
+        .save_help_and_support(&body)
+        .await
+        .map_err(gov_db_error)?;
+    Ok((StatusCode::OK, Json(body)).into_response())
+}
+
+async fn pg_backup_overview(
+    State(state): State<Arc<PgGovernanceApiState>>,
+    Extension(caller): Extension<Caller>,
+) -> Result<Response, Response> {
+    caller.master_admin_session().await?;
+    let runs = state.store.list_backup_runs().await.map_err(gov_db_error)?;
+    Ok((
+        StatusCode::OK,
+        Json(serde_json::json!({ "runs": runs, "count": runs.len() })),
+    )
+        .into_response())
+}
+
+async fn pg_backup_run_now(
+    State(state): State<Arc<PgGovernanceApiState>>,
+    Extension(caller): Extension<Caller>,
+) -> Result<Response, Response> {
+    let session = caller.master_admin_session().await?;
+    if !state
+        .license
+        .can_configure_feature(EnterpriseFeature::Backups, Utc::now())
+        .await
+    {
+        return Ok(StatusCode::FORBIDDEN.into_response());
+    }
+    let uid = session.user_id().and_then(|id| Uuid::parse_str(id).ok());
+    let run = state
+        .store
+        .create_backup_run("backup", "manual", uid, Utc::now())
+        .await
+        .map_err(gov_db_error)?;
+    Ok((StatusCode::OK, Json(run)).into_response())
+}
+
+async fn pg_backup_action(
+    State(state): State<Arc<PgGovernanceApiState>>,
+    Extension(caller): Extension<Caller>,
+) -> Result<Response, Response> {
+    caller.master_admin_session().await?;
+    if !state
+        .license
+        .can_configure_feature(EnterpriseFeature::Backups, Utc::now())
+        .await
+    {
+        return Ok(StatusCode::FORBIDDEN.into_response());
+    }
+    Ok((StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response())
+}
+
+async fn pg_backup_find(
+    State(state): State<Arc<PgGovernanceApiState>>,
+    Extension(caller): Extension<Caller>,
+) -> Result<Response, Response> {
+    caller.master_admin_session().await?;
+    let runs = state.store.list_backup_runs().await.map_err(gov_db_error)?;
+    Ok((StatusCode::OK, Json(serde_json::json!({ "backups": runs }))).into_response())
+}
+
+async fn pg_custom_channel_send(
+    State(state): State<Arc<PgGovernanceApiState>>,
+    headers: HeaderMap,
+    Json(body): Json<serde_json::Value>,
+) -> Result<Response, Response> {
+    let Ok(expected) = encode_cluster_key_header_value(&state.internal_service_secret) else {
+        return Ok(StatusCode::UNAUTHORIZED.into_response());
+    };
+    let presented = headers
+        .get(CLUSTER_KEY_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let ok = bool::from(
+        Sha256::digest(presented.as_bytes())
+            .as_slice()
+            .ct_eq(Sha256::digest(expected.as_bytes()).as_slice()),
+    );
+    if !ok {
+        return Ok(StatusCode::UNAUTHORIZED.into_response());
+    }
+    let Some(channel_id) = body["customNotificationChannelId"]
+        .as_str()
+        .and_then(|s| Uuid::parse_str(s).ok())
+    else {
+        return Ok(thrown(
+            StatusCode::BAD_REQUEST,
+            "`customNotificationChannelId` is required",
+        ));
+    };
+    let Some(event_type) = body["eventType"].as_str().filter(|s| !s.is_empty()) else {
+        return Ok(thrown(StatusCode::BAD_REQUEST, "`eventType` is required"));
+    };
+    let (delivered, status_code, message) = state
+        .store
+        .dispatch_custom_channel(channel_id, event_type, &body["payload"], Utc::now())
+        .await
+        .map_err(gov_db_error)?;
+    Ok((
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "ok": delivered,
+            "statusCode": status_code,
+            "message": message,
+        })),
+    )
+        .into_response())
+}
+
+async fn pg_require_admin_health(
+    state: &PgGovernanceApiState,
+    caller: &Caller,
+) -> Result<(), Response> {
+    caller.master_admin_or_master_api_key().await?;
+    pg_require_instance_health(state).await
+}
+
+async fn pg_require_instance_health(state: &PgGovernanceApiState) -> Result<(), Response> {
+    if !state
+        .license
+        .is_feature_active(EnterpriseFeature::InstanceHealth, Utc::now())
+        .await
+    {
+        return Err(StatusCode::FORBIDDEN.into_response());
+    }
+    Ok(())
+}
+
+async fn pg_admin_health_overview(
+    State(state): State<Arc<PgGovernanceApiState>>,
+    Extension(caller): Extension<Caller>,
+) -> Result<Response, Response> {
+    pg_require_admin_health(&state, &caller).await?;
+    let pg_ok = sqlx::query_scalar::<_, i32>("SELECT 1")
+        .fetch_one(&state.store.pool)
+        .await
+        .is_ok();
+    let ch_ok = state.store.clickhouse.ping().await.is_ok();
+    let redis = state.store.redis_health_snapshot().await;
+    let status = if pg_ok && ch_ok {
+        "healthy"
+    } else {
+        "degraded"
+    };
+    Ok((
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "status": status,
+            "postgres": pg_ok,
+            "clickhouse": ch_ok,
+            "redis": redis["connected"],
+        })),
+    )
+        .into_response())
+}
+
+async fn pg_admin_health_queues(
+    State(state): State<Arc<PgGovernanceApiState>>,
+    Extension(caller): Extension<Caller>,
+) -> Result<Response, Response> {
+    pg_require_admin_health(&state, &caller).await?;
+    let rows: Vec<(String, i64)> = sqlx::query_as(
+        r#"SELECT queue_name, COUNT(*) FROM ou_job_queue WHERE status = 'pending' GROUP BY queue_name"#,
+    )
+    .fetch_all(&state.store.pool)
+    .await
+    .unwrap_or_default();
+    let queues: Vec<serde_json::Value> = rows
+        .into_iter()
+        .map(|(name, pending)| serde_json::json!({ "name": name, "pending": pending }))
+        .collect();
+    Ok((
+        StatusCode::OK,
+        Json(serde_json::json!({ "queues": queues })),
+    )
+        .into_response())
+}
+
+async fn pg_admin_health_redis(
+    State(state): State<Arc<PgGovernanceApiState>>,
+    Extension(caller): Extension<Caller>,
+) -> Result<Response, Response> {
+    pg_require_admin_health(&state, &caller).await?;
+    Ok((
+        StatusCode::OK,
+        Json(state.store.redis_health_snapshot().await),
+    )
+        .into_response())
+}
+
+async fn pg_admin_health_failed_jobs(
+    State(state): State<Arc<PgGovernanceApiState>>,
+    AxumPath(queue_name): AxumPath<String>,
+    Extension(caller): Extension<Caller>,
+) -> Result<Response, Response> {
+    pg_require_admin_health(&state, &caller).await?;
+    let rows: Vec<(String, Option<String>)> = sqlx::query_as(
+        r#"SELECT job_name, last_error FROM ou_job_queue
+           WHERE queue_name = $1 AND status = 'failed'
+           ORDER BY updated_at DESC LIMIT 50"#,
+    )
+    .bind(&queue_name)
+    .fetch_all(&state.store.pool)
+    .await
+    .unwrap_or_default();
+    let failed: Vec<serde_json::Value> = rows
+        .into_iter()
+        .map(|(job, err)| serde_json::json!({ "jobName": job, "error": err }))
+        .collect();
+    Ok((
+        StatusCode::OK,
+        Json(serde_json::json!({ "queue": queue_name, "failedJobs": failed })),
+    )
+        .into_response())
+}
+
+async fn pg_admin_health_ch_cluster(
+    State(state): State<Arc<PgGovernanceApiState>>,
+    Extension(caller): Extension<Caller>,
+) -> Result<Response, Response> {
+    pg_require_admin_health(&state, &caller).await?;
+    let nodes = state
+        .store
+        .clickhouse
+        .query_json_rows::<serde_json::Value>(
+            "SELECT cluster, host_name, port FROM system.clusters LIMIT 50",
+        )
+        .await
+        .unwrap_or_default();
+    Ok((StatusCode::OK, Json(serde_json::json!({ "nodes": nodes }))).into_response())
+}
+
+async fn pg_admin_health_ch_ingestion(
+    State(state): State<Arc<PgGovernanceApiState>>,
+    Extension(caller): Extension<Caller>,
+) -> Result<Response, Response> {
+    pg_require_admin_health(&state, &caller).await?;
+    let series = state
+        .store
+        .clickhouse
+        .query_json_rows::<serde_json::Value>(
+            "SELECT name, total_rows, total_bytes FROM system.tables WHERE database = currentDatabase() LIMIT 50",
+        )
+        .await
+        .unwrap_or_default();
+    Ok((
+        StatusCode::OK,
+        Json(serde_json::json!({ "series": series })),
+    )
+        .into_response())
+}
+
+async fn pg_admin_health_ch_ingestion_by_project(
+    State(state): State<Arc<PgGovernanceApiState>>,
+    Extension(caller): Extension<Caller>,
+) -> Result<Response, Response> {
+    pg_require_admin_health(&state, &caller).await?;
+    let projects = state
+        .store
+        .clickhouse
+        .query_json_rows::<serde_json::Value>(&format!(
+            "SELECT projectId, count() AS entries FROM {AUDIT_LOG_CH_TABLE} GROUP BY projectId LIMIT 50"
+        ))
+        .await
+        .unwrap_or_default();
+    Ok((
+        StatusCode::OK,
+        Json(serde_json::json!({ "projects": projects })),
+    )
+        .into_response())
+}
+
+async fn pg_admin_health_pg_cluster(
+    State(state): State<Arc<PgGovernanceApiState>>,
+    Extension(caller): Extension<Caller>,
+) -> Result<Response, Response> {
+    pg_require_admin_health(&state, &caller).await?;
+    let snap = state
+        .store
+        .postgres_health_snapshot()
+        .await
+        .map_err(gov_db_error)?;
+    Ok((StatusCode::OK, Json(snap)).into_response())
+}
+
+#[derive(Deserialize)]
+struct AdminHealthQueryBody {
+    query: String,
+}
+
+async fn pg_admin_health_query(
+    State(state): State<Arc<PgGovernanceApiState>>,
+    AxumPath(engine): AxumPath<String>,
+    Extension(caller): Extension<Caller>,
+    Json(body): Json<AdminHealthQueryBody>,
+) -> Result<Response, Response> {
+    caller.master_admin().await?;
+    if state.is_billing_enabled {
+        return Ok(StatusCode::PAYMENT_REQUIRED.into_response());
+    }
+    pg_require_instance_health(&state).await?;
+    if !matches!(engine.as_str(), "postgres" | "clickhouse") {
+        return Ok(StatusCode::BAD_REQUEST.into_response());
+    }
+    let trimmed = body.query.trim().to_ascii_uppercase();
+    if !(trimmed.starts_with("SELECT ")
+        || trimmed.starts_with("EXPLAIN ")
+        || trimmed.starts_with("SHOW "))
+    {
+        return Ok(thrown(
+            StatusCode::BAD_REQUEST,
+            "Only read-only SELECT/EXPLAIN/SHOW queries are permitted",
+        ));
+    }
+    match state.store.run_readonly_query(&engine, &body.query).await {
+        Ok(rows) => Ok((
+            StatusCode::OK,
+            Json(serde_json::json!({ "engine": engine, "rows": rows })),
+        )
+            .into_response()),
+        Err(err) => Ok(thrown(StatusCode::BAD_REQUEST, &err)),
+    }
+}

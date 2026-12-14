@@ -28,6 +28,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::convert::Infallible;
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
+
+pub use crate::pg_license::*;
 use std::path::Path;
 use std::sync::Arc;
 use thiserror::Error;
@@ -76,7 +78,7 @@ pub const MAX_INSTANCES_PER_LICENSE: usize = 100;
 
 /// What the license server answers an instance past [`MAX_INSTANCES_PER_LICENSE`]
 /// (`upsertLicenseInstance`).
-const TOO_MANY_INSTANCES: &str =
+pub(crate) const TOO_MANY_INSTANCES: &str =
     "Too many instances are registered for this license. Please contact support@oneuptime.com.";
 
 /// Installations a license page link may issue offline tokens for on its own
@@ -373,7 +375,7 @@ fn jwk_thumbprint(raw_pub: &[u8]) -> String {
 }
 
 /// Verified ring of trusted Ed25519 public keys keyed by RFC 7638 `kid`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct TrustedLicenseKeyRing {
     keys: BTreeMap<String, [u8; 32]>,
 }
@@ -725,7 +727,7 @@ pub fn issue_license_token(
 /// `issue_license_token`, which cannot fail: an Ed25519 key pair's public key
 /// is its 32 raw bytes, and a header and claims of plain strings, numbers and
 /// booleans always serialise.
-fn sign_license_token(
+pub(crate) fn sign_license_token(
     key_pair: &Ed25519KeyPair,
     mut claims: LicenseTokenClaims,
 ) -> (String, String) {
@@ -1934,7 +1936,7 @@ impl fmt::Debug for LicenseApiState {
 /// the client `resolveTrustedClientIp` falls back to when `X-Forwarded-For` holds
 /// fewer entries than the trusted proxies write (all of it, with
 /// `TRUSTED_PROXY_HOPS` 0).
-struct ClientPeer(Option<IpAddr>);
+pub(crate) struct ClientPeer(pub(crate) Option<IpAddr>);
 
 impl<S: Send + Sync> FromRequestParts<S> for ClientPeer {
     type Rejection = Infallible;
@@ -1953,14 +1955,13 @@ pub const LICENSE_SERVER_RATE_LIMIT_MESSAGE: &str =
 /// Counts a license-server request as `LicenseServerRateLimit.getMiddleware` does:
 /// `Some` refusal when it is over a limit, Node's 429 with `Retry-After` (the
 /// seconds left in the window) and `{"message"}`; a store that fails lets it through.
-async fn license_server_refusal(
-    state: &LicenseApiState,
+pub(crate) async fn license_server_rate_refusal(
+    limiter: &LicenseServerRateLimiter,
     bucket: LicenseServerRateLimitBucket,
     credential: Option<&str>,
     headers: &HeaderMap,
     peer: Option<IpAddr>,
 ) -> Option<Response> {
-    let limiter = &state.rate_limiter;
     let client_ip = limiter.resolve_client_ip(headers, peer);
     match limiter
         .consume(bucket, credential, client_ip.as_deref())
@@ -1976,6 +1977,16 @@ async fn license_server_refusal(
         )),
         RateLimitDecision::Allowed | RateLimitDecision::CounterUnavailable => None,
     }
+}
+
+async fn license_server_refusal(
+    state: &LicenseApiState,
+    bucket: LicenseServerRateLimitBucket,
+    credential: Option<&str>,
+    headers: &HeaderMap,
+    peer: Option<IpAddr>,
+) -> Option<Response> {
+    license_server_rate_refusal(&state.rate_limiter, bucket, credential, headers, peer).await
 }
 
 /// Builds the self-hosted License Client router (mounted under `/api`).
@@ -2456,7 +2467,7 @@ struct PortalTokenBody {
     instance_id: Option<String>,
 }
 
-fn no_store_json(status: StatusCode, body: serde_json::Value) -> Response {
+pub(crate) fn no_store_json(status: StatusCode, body: serde_json::Value) -> Response {
     let mut headers = HeaderMap::new();
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     (status, headers, Json(body)).into_response()
@@ -2659,7 +2670,7 @@ async fn license_page_request_link(
 /// An installation's instance id as `parseInstanceId` reads it: trimmed and
 /// lower-cased, and only in the hyphenated form `GlobalConfig.instanceId`
 /// takes, so a token is bound to exactly the id the installation compares.
-fn parse_instance_id(raw: &str) -> Option<String> {
+pub(crate) fn parse_instance_id(raw: &str) -> Option<String> {
     let id = raw.trim_matches(is_js_whitespace).to_ascii_lowercase();
     let well_formed = id.len() == 36
         && id.bytes().enumerate().all(|(i, b)| match i {
@@ -2671,17 +2682,17 @@ fn parse_instance_id(raw: &str) -> Option<String> {
 
 /// Whether a license may still be handed a token: at least one whole second
 /// of it is left (`LicenseSigner.getLiveExpiry`).
-fn is_license_live(expires_at: DateTime<Utc>, now: DateTime<Utc>) -> bool {
+pub(crate) fn is_license_live(expires_at: DateTime<Utc>, now: DateTime<Utc>) -> bool {
     expires_at.signed_duration_since(now) >= ChronoDuration::seconds(1)
 }
 
 /// What `LicenseSigner.signOfflineToken` refuses a license that is not live with.
-const OFFLINE_TOKEN_EXPIRED_ERROR: &str =
+pub(crate) const OFFLINE_TOKEN_EXPIRED_ERROR: &str =
     "This license has expired or has no expiry date. Renew it before issuing an offline license token.";
 
 /// What `LicenseSigner.getOfflineUnavailableMessage` answers when this server
 /// has no signing key: the legacy token cannot be verified offline.
-const OFFLINE_TOKEN_UNAVAILABLE_ERROR: &str = "Offline license tokens need EdDSA license signing, which is not configured on this server: ENTERPRISE_LICENSE_SIGNING_PRIVATE_KEY is not set. Set ENTERPRISE_LICENSE_SIGNING_PRIVATE_KEY to an Ed25519 key that this release trusts.";
+pub(crate) const OFFLINE_TOKEN_UNAVAILABLE_ERROR: &str = "Offline license tokens need EdDSA license signing, which is not configured on this server: ENTERPRISE_LICENSE_SIGNING_PRIVATE_KEY is not set. Set ENTERPRISE_LICENSE_SIGNING_PRIVATE_KEY to an Ed25519 key that this release trusts.";
 
 /// A token for `rec`, or none without a signing key or once the license is not live.
 fn sign_record_token(

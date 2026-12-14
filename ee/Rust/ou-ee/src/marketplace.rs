@@ -30,6 +30,8 @@ use std::time::Duration;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
 
+pub use crate::pg_marketplace::*;
+
 /// Compiled-in allowlist of AWS EKS self-hosted Marketplace product codes
 /// (buyers cannot substitute an arbitrary product code via env vars).
 pub const AWS_SELF_HOSTED_PRODUCT_CODES: &[&str] = &["c8qvytt92i74r7bhzi6nxunsi"];
@@ -952,7 +954,7 @@ const SAME_ORIGIN_FETCH_SITES: [&str; 2] = ["same-origin", "none"];
 /// instance has no origin, never is). A request carrying neither header is not refused:
 /// over plain HTTP a browser sends no `Sec-Fetch-Site`, and every POST carries its
 /// `Origin`. The `Referer` is not read.
-fn is_foreign_page_request(headers: &HeaderMap, instance_origin: &str) -> bool {
+pub(crate) fn is_foreign_page_request(headers: &HeaderMap, instance_origin: &str) -> bool {
     let fetch_site = joined_header(headers, "sec-fetch-site").to_ascii_lowercase();
     if !fetch_site.is_empty() && !SAME_ORIGIN_FETCH_SITES.contains(&fetch_site.as_str()) {
         return true;
@@ -1009,7 +1011,7 @@ pub fn marketplace_claim_key(token: &str) -> Option<String> {
 }
 
 /// The key of the claim the request's cookie holds, if it holds a claim token.
-fn claim_key(headers: &HeaderMap) -> Option<String> {
+pub(crate) fn claim_key(headers: &HeaderMap) -> Option<String> {
     marketplace_claim_key(&extract_claim_cookie(headers)?)
 }
 
@@ -1052,7 +1054,7 @@ fn issue_claim(
 
 /// Node's message page (`MarketplaceAPI.renderMessage`) for a buyer whose token a
 /// marketplace did not resolve: `400`, with a way back to OneUptime.
-fn refused_arrival(title: &str, message: &str) -> Response {
+pub(crate) fn refused_arrival(title: &str, message: &str) -> Response {
     (
         StatusCode::BAD_REQUEST,
         [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
@@ -1064,7 +1066,7 @@ fn refused_arrival(title: &str, message: &str) -> Response {
 }
 
 /// Sends the buyer's browser on to `location`, holding the claim's cookie.
-fn redirect_with_claim_cookie(claim_id: &str, location: &str) -> Response {
+pub(crate) fn redirect_with_claim_cookie(claim_id: &str, location: &str) -> Response {
     (
         StatusCode::SEE_OTHER,
         [
@@ -1097,7 +1099,7 @@ async fn aws_register_get_instructions(
 /// The marketplace's token from what the buyer's browser posted: the HTML form AWS and
 /// Google send it with (urlencoded), or a JSON body, as Node's body parsers read either.
 /// `None` when the field is missing, blank, or the body is neither.
-fn posted_token(headers: &HeaderMap, body: &[u8], field: &str) -> Option<String> {
+pub(crate) fn posted_token(headers: &HeaderMap, body: &[u8], field: &str) -> Option<String> {
     let content_type = headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
@@ -1249,7 +1251,7 @@ async fn azure_webhook_handler(
 /// `AzureMarketplaceInbound.parseWebhookBody` reads one: an object whose operation
 /// `id`, `subscriptionId` and `action` are each a non-empty string. Nothing else in
 /// it changes the answer.
-fn is_azure_webhook_call(body: &serde_json::Value) -> bool {
+pub(crate) fn is_azure_webhook_call(body: &serde_json::Value) -> bool {
     ["id", "subscriptionId", "action"].iter().all(|key| {
         body.get(key)
             .and_then(serde_json::Value::as_str)
@@ -1325,15 +1327,15 @@ async fn gcp_events_handler(
 }
 
 /// `MarketplaceAPI.refuseForeignPages`'s refusal.
-const NOT_FROM_ONEUPTIME: &str = "This request did not come from OneUptime.";
+pub(crate) const NOT_FROM_ONEUPTIME: &str = "This request did not come from OneUptime.";
 /// `MarketplaceAPI.getClaimedPurchase`: this browser holds no live claim.
-const NO_PURCHASE_WAITING: &str = "There is no marketplace purchase waiting to be set up in this browser. Open OneUptime from the marketplace you bought it on again.";
+pub(crate) const NO_PURCHASE_WAITING: &str = "There is no marketplace purchase waiting to be set up in this browser. Open OneUptime from the marketplace you bought it on again.";
 /// `MarketplaceAPI.getUserId`: the request is no person's (a project API key's).
-const PLEASE_SIGN_IN: &str = "Please sign in.";
+pub(crate) const PLEASE_SIGN_IN: &str = "Please sign in.";
 /// The usage route's refusal of someone who may not read the project's usage.
-const USAGE_NOT_YOURS: &str = "You need Project Owner, Project Admin, Manage Billing or a billing role to view the project's marketplace usage.";
+pub(crate) const USAGE_NOT_YOURS: &str = "You need Project Owner, Project Admin, Manage Billing or a billing role to view the project's marketplace usage.";
 /// The usage route's refusal of a request that names no project.
-const CHOOSE_A_PROJECT: &str = "Choose a project first.";
+pub(crate) const CHOOSE_A_PROJECT: &str = "Choose a project first.";
 
 /// What the purchase routes ask before they act (`refuseForeignPages`,
 /// `getUserMiddleware`, `requireUserAuthentication`, `getClaimedPurchase` and
@@ -1463,7 +1465,7 @@ async fn project_usage_handler(
 // Vercel Provider API v1 & Vercel SSO (Honoring MasterAdminTwoFactorPolicy!)
 // ============================================================================
 
-fn vercel_error(status: StatusCode, code: &str, message: &str) -> Response {
+pub(crate) fn vercel_error(status: StatusCode, code: &str, message: &str) -> Response {
     (
         status,
         Json(serde_json::json!({
@@ -1881,6 +1883,6 @@ async fn vercel_sso_handler(
 }
 
 /// `VercelSignIn.ts`'s page for a sign-in whose Vercel token could not be checked.
-const VERCEL_SIGN_IN_EXPIRED: &str = "Your sign-in from Vercel expired.";
-const VERCEL_SIGN_IN_UNCHECKED: &str =
+pub(crate) const VERCEL_SIGN_IN_EXPIRED: &str = "Your sign-in from Vercel expired.";
+pub(crate) const VERCEL_SIGN_IN_UNCHECKED: &str =
     "Vercel's sign-in could not be checked. Open OneUptime from your Vercel dashboard again.";
