@@ -16,6 +16,7 @@ use crate::terraform::{
     generate_terraform_provider, TerraformCodegenError, TerraformGenerateOptions,
 };
 use crate::ts_sdk::{generate_ts_sdk_from_schema_ir, TsSdkError};
+use crate::ui_models::generate_ui_models_from_schema_ir;
 use clap::{Args, ValueEnum};
 use ou_schema_ir::{
     validate_compiled_schema, validate_document_or_err, SchemaIrDocument, SchemaIrError,
@@ -47,6 +48,8 @@ pub enum GenerateTarget {
     Mcp,
     /// The TypeScript SDK's generated sources (`packages/SDK/src/generated`).
     TsSdk,
+    /// Zero-TypeORM, zero-decorator descriptor-backed TypeScript UI models for all PG & CH tables.
+    UiModels,
     /// Validate the canonical Schema IR (`rust/schema-ir/schema-ir.json.gz`) and compiled registry.
     SchemaValidate,
     /// Unpack `rust/schema-ir/schema-ir.json.gz` into editable per-model JSON files.
@@ -75,6 +78,7 @@ impl GenerateTarget {
             Self::Crossplane => "crossplane",
             Self::Mcp => "mcp",
             Self::TsSdk => "ts-sdk",
+            Self::UiModels => "ui-models",
             Self::SchemaValidate => "schema-validate",
             Self::SchemaUnpack => "schema-unpack",
             Self::SchemaPack => "schema-pack",
@@ -88,6 +92,7 @@ impl GenerateTarget {
             Self::Terraform => "Terraform/terraform-provider-oneuptime",
             Self::Crossplane => "Crossplane/provider-oneuptime",
             Self::TsSdk => "packages/SDK",
+            Self::UiModels => "packages/Common/Models",
             Self::SchemaValidate | Self::SchemaPack => DEFAULT_SCHEMA_IR_REL_PATH,
             Self::SchemaUnpack => DEFAULT_UNPACKED_SCHEMA_IR_REL_DIR,
             Self::Openapi | Self::Mcp | Self::All => "",
@@ -103,6 +108,7 @@ impl GenerateTarget {
             Self::Crossplane => Some("Crossplane/provider-oneuptime is not committed (.gitignore lists it; the release builds it)"),
             Self::Mcp => Some("mcp-tools.json is not committed (.gitignore lists it; ou-mcp builds the same catalog when it starts)"),
             Self::TsSdk
+            | Self::UiModels
             | Self::SchemaValidate
             | Self::SchemaUnpack
             | Self::SchemaPack
@@ -295,6 +301,7 @@ pub fn generate_target(
         }
         GenerateTarget::Mcp => Ok(generate_mcp_tool_schemas()),
         GenerateTarget::TsSdk => Ok(generate_ts_sdk_from_schema_ir()?),
+        GenerateTarget::UiModels => Ok(generate_ui_models_from_schema_ir()?),
         GenerateTarget::SchemaValidate
         | GenerateTarget::SchemaUnpack
         | GenerateTarget::SchemaPack => Err(GenerateError::SchemaIr(format!(
@@ -597,6 +604,12 @@ mod tests {
             ),
             (GenerateTarget::Mcp, "mcp", "", true),
             (GenerateTarget::TsSdk, "ts-sdk", "packages/SDK", false),
+            (
+                GenerateTarget::UiModels,
+                "ui-models",
+                "packages/Common/Models",
+                false,
+            ),
             (
                 GenerateTarget::SchemaValidate,
                 "schema-validate",
@@ -1005,6 +1018,48 @@ mod tests {
             mismatch,
             Err(GenerateError::CompiledSchemaMismatch { .. })
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn ui_models_target_writes_and_checks_zero_typeorm_models() -> TestResult {
+        let repo = fake_repo()?;
+        let out = repo.path().join("ui-models");
+        let summary = run_generate_in(
+            &GenerateArgs {
+                target: GenerateTarget::UiModels,
+                input: None,
+                out: Some(out.clone()),
+                check: false,
+                repo_root: Some(repo.path().to_path_buf()),
+            },
+            repo.path(),
+        )?;
+        assert!(summary.starts_with("ui-models: wrote "), "{summary}");
+        assert!(out.join("Types.ts").is_file());
+        assert!(out
+            .join("DatabaseModels/DatabaseBaseModel/DatabaseBaseModel.ts")
+            .is_file());
+        assert!(out.join("DatabaseModels/Incident.ts").is_file());
+        assert!(out.join("DatabaseModels/Index.ts").is_file());
+        assert!(out
+            .join("AnalyticsModels/AnalyticsBaseModel/AnalyticsBaseModel.ts")
+            .is_file());
+        assert!(out.join("AnalyticsModels/Log.ts").is_file());
+        assert!(out.join("AnalyticsModels/Index.ts").is_file());
+        assert!(out.join("Index.ts").is_file());
+
+        let checked = run_generate_in(
+            &GenerateArgs {
+                target: GenerateTarget::UiModels,
+                input: None,
+                out: Some(out),
+                check: true,
+                repo_root: Some(repo.path().to_path_buf()),
+            },
+            repo.path(),
+        )?;
+        assert!(checked.contains("are up to date"), "{checked}");
         Ok(())
     }
 }
