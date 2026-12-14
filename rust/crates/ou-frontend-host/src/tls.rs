@@ -13,7 +13,7 @@ use chrono::{DateTime, Datelike, Duration as ChronoDuration, TimeZone, Timelike,
 use hmac::{Hmac, Mac};
 use moka::sync::Cache as SyncCache;
 use ou_cache::DistributedLock;
-use ou_http_kit::{encode_cluster_key_header_value, CLUSTER_KEY_HEADER};
+use ou_http_kit::{encode_cluster_key_header_value, trusting_process_roots, CLUSTER_KEY_HEADER};
 use parking_lot::RwLock;
 use rustls::crypto::aws_lc_rs::{self as rustls_aws_lc, kx_group as aws_kx};
 use rustls::crypto::{
@@ -1812,7 +1812,7 @@ pub async fn fetch_certificates_ndjson(
 ) -> Result<CertificateSyncResult, TlsError> {
     let encoded_secret = encode_cluster_key_header_value(cluster_secret)
         .map_err(|e| TlsError::Sync(e.to_string()))?;
-    let client = reqwest::Client::builder()
+    let client = trusting_process_roots(reqwest::Client::builder())
         .redirect(reqwest::redirect::Policy::none())
         .timeout(timeout)
         .build()
@@ -2277,7 +2277,7 @@ impl CloudflareDns01Provider {
         api_token: impl Into<String>,
         api_base: Option<String>,
     ) -> Result<Self, TlsError> {
-        let client = reqwest::Client::builder()
+        let client = trusting_process_roots(reqwest::Client::builder())
             .timeout(Duration::from_secs(15))
             .build()
             .map_err(failed("HTTP client setup failed", TlsError::Acme))?;
@@ -2391,7 +2391,7 @@ impl Route53Dns01Provider {
         secret_access_key: impl Into<String>,
         endpoint_base: Option<String>,
     ) -> Result<Self, TlsError> {
-        let client = reqwest::Client::builder()
+        let client = trusting_process_roots(reqwest::Client::builder())
             .timeout(Duration::from_secs(15))
             .build()
             .map_err(failed("HTTP client setup failed", TlsError::Acme))?;

@@ -183,7 +183,7 @@ async fn http(
         query.extend(INSERT_SETTINGS);
         query.push(("query", sql));
     }
-    let client = reqwest::Client::builder()
+    let client = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
         .connect_timeout(Duration::from_secs(10))
         .build()
         .map_err(said_http)?;

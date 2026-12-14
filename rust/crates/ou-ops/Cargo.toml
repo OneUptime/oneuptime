@@ -23,6 +23,8 @@ tokio.workspace = true
 
 [dev-dependencies]
 axum.workspace = true
+# A CA made at run time, and a test run again with NODE_EXTRA_CA_CERTS set.
+ou-http-kit = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
 rcgen.workspace = true
 regex-automata.workspace = true

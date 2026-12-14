@@ -69,11 +69,16 @@ pub async fn ask(request: &Request) -> Asked {
 
 /// Asks: the answer, or why there was none.
 pub async fn exchange(request: &Request) -> Result<Answer, NoAnswer> {
-    let mut client = reqwest::Client::builder()
-        .redirect(Policy::none())
-        .timeout(request.timeout);
+    // A CA of its own is trusted alone, as Node's `ca` is: neither the web
+    // PKI's roots nor NODE_EXTRA_CA_CERTS's certificates. Without one, this
+    // process's roots are.
+    let mut client = match &request.ca {
+        Some(_) => reqwest::Client::builder().tls_built_in_root_certs(false),
+        None => ou_http_kit::trusting_process_roots(reqwest::Client::builder()),
+    }
+    .redirect(Policy::none())
+    .timeout(request.timeout);
     if let Some(ca) = &request.ca {
-        client = client.tls_built_in_root_certs(false);
         for ca in reqwest::Certificate::from_pem_bundle(ca.as_bytes()).map_err(NoAnswer::Failed)? {
             client = client.add_root_certificate(ca);
         }

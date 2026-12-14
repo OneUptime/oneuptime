@@ -227,7 +227,7 @@ fn github_http_client() -> Result<reqwest::Client, String> {
         reqwest::header::USER_AGENT,
         reqwest::header::HeaderValue::from_static("OneUptime-Home"),
     );
-    reqwest::Client::builder()
+    ou_http_kit::trusting_process_roots(reqwest::Client::builder())
         .default_headers(headers)
         .timeout(Duration::from_secs(15))
         .build()

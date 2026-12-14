@@ -3,6 +3,7 @@
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
+use ou_http_kit::trusting_process_roots;
 use ou_markdown::{
     chunk_slack_section_text, convert_markdown_tables_for_slack, cut_to_length, fit_text_to_length,
     is_slack_inline_image_supported, split_slack_section_text, ChatInlineImages, ChatMarkdownPiece,
@@ -491,7 +492,7 @@ impl Default for SlackClient {
 impl SlackClient {
     /// Creates a Slack client (pass `enforce_slack_hosts = true` in production).
     pub fn new(api_base_url: impl Into<String>, enforce_slack_hosts: bool) -> Self {
-        let client = Client::builder()
+        let client = trusting_process_roots(Client::builder())
             .redirect(redirect::Policy::none())
             .timeout(Duration::from_secs(30))
             .build()

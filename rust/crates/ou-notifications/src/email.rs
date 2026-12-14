@@ -15,7 +15,10 @@ use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use ou_cache::CacheBackend;
-use ou_http_kit::{parse_retry_after, verify_standard_webhook, DEFAULT_TIMESTAMP_TOLERANCE_SECS};
+use ou_http_kit::{
+    parse_retry_after, trusting_process_roots, verify_standard_webhook,
+    DEFAULT_TIMESTAMP_TOLERANCE_SECS,
+};
 use ou_markdown::{
     EmailInlineImage, EmailInlineImages, EmailOwnImage, EmailPlainText, EmailSize, MAX_EMAIL_BYTES,
 };
@@ -536,7 +539,7 @@ impl Default for HttpMailApi {
 /// reqwest's builder fails only when its TLS backend cannot start; `Client::default()`
 /// (`Client::new()`) fails the same way, so it is the fallback without a second path.
 fn no_redirect_client(timeout: Duration) -> Client {
-    Client::builder()
+    trusting_process_roots(Client::builder())
         .redirect(redirect::Policy::none())
         .timeout(timeout)
         .build()
