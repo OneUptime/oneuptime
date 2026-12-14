@@ -3,10 +3,10 @@
 //! forms' private users, on Node's own PostgreSQL tables through ou-auth's
 //! `PgIdentityStore`.
 //!
-//! What has to be the same on every replica is kept in Valkey, as Node keeps
-//! it in Redis: the passkey challenges, the credential routes' attempt
-//! counts and the counts of the emails sent to an address a caller names.
-//! A server without Valkey does not mount it.
+//! What has to be the same on every replica is kept in Valkey in HA mode, or
+//! in-process via [`ou_cache::LocalCacheBackend`] in single-node mode: the
+//! passkey challenges, the credential routes' attempt counts and the counts of
+//! the emails sent to an address a caller names.
 
 use std::sync::Arc;
 
@@ -20,7 +20,7 @@ use ou_auth::passkeys::CacheChallengeStore;
 use ou_auth::pg_store::PgIdentityStore;
 use ou_auth::router::{build_identity_router, IdentityAppState};
 use ou_auth::{exposes_verification_code_for_e2e, AuthConfig, HttpProtocol};
-use ou_cache::ValkeyCacheBackend;
+use ou_cache::{AtomicCacheBackend, CacheBackend, DistributedLock};
 use ou_config::{AppConfig, EnvSource};
 use ou_security::{
     CacheRateLimitStore, ClientIpResolver, IdentityRateLimit, IdentityRateLimitConfig,
@@ -110,11 +110,14 @@ pub fn first_account_setup_token(env: &EnvSource, auth: &AuthConfig) -> Option<S
 /// holding sign-ins to the Enterprise module's session lengths where present.
 /// `context.auth` is told of the sessions they end and builds the permissions
 /// of whoever signs in, for every server.
-pub fn router(
+pub fn router<C>(
     context: &Context<'_>,
-    valkey: Arc<ValkeyCacheBackend>,
+    cache: Arc<C>,
     mailer: Arc<dyn AccountMailer>,
-) -> Result<Router, String> {
+) -> Result<Router, String>
+where
+    C: CacheBackend + AtomicCacheBackend + DistributedLock + std::fmt::Debug + 'static,
+{
     let env = context.env;
     let auth = auth_config(context.config, env, context.signing_key);
     let resolver = Arc::clone(context.auth);
@@ -126,20 +129,20 @@ pub fn router(
         .with_access_changes(resolver.clone());
     let attempt_limits = AttemptLimits::new(
         Arc::new(IdentityRateLimit::new(
-            Arc::new(CacheRateLimitStore::new(Arc::clone(&valkey))),
+            Arc::new(CacheRateLimitStore::new(Arc::clone(&cache))),
             IdentityRateLimitConfig::from_env(env),
         )),
         ClientIpResolver::from_env(env),
     );
     let message_limits = MessageLimits::new(
-        Arc::new(CacheRateLimitStore::new(Arc::clone(&valkey))),
+        Arc::new(CacheRateLimitStore::new(Arc::clone(&cache))),
         MessageLimitConfig::from_env(env),
         ClientIpResolver::from_env(env),
     );
     let mut state = IdentityAppState::new(
         auth,
         Arc::new(store),
-        Arc::new(CacheChallengeStore::new(valkey)),
+        Arc::new(CacheChallengeStore::new(cache)),
         Arc::new(SsrfGuardedOidcHttpFetcher::default()),
     )
     .map_err(|error| error.to_string())?

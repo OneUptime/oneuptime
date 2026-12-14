@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use ou_auth::account_mail::AccountMailer;
-use ou_cache::{CacheBackend, LocalCacheBackend, ValkeyCacheBackend};
+use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_config::{AppConfig, EnvSource};
 use ou_notifications::email_service::{MailService, ProviderMailTransports};
 use ou_notifications::email_settings::{
@@ -20,7 +20,7 @@ use ou_notifications::NotificationAccountMailer;
 
 use crate::database::AppDatabase;
 
-/// Maximum OAuth tokens kept in memory when no Valkey is configured.
+/// Maximum OAuth tokens kept in memory when no shared cache is passed.
 const LOCAL_OAUTH_CACHE_CAPACITY: u64 = 256;
 
 /// Reads Node's `GLOBAL_EMAIL_*` variables from `env`.
@@ -38,12 +38,12 @@ pub fn server_email_environment(env: &EnvSource) -> ServerEmailEnvironmentReadin
 
 /// Builds Node's `MailService` over PostgreSQL (`PgEmailStore`) and the live
 /// mail transports (`ProviderMailTransports`), caching SMTP/Graph OAuth tokens
-/// in `valkey` when available.
+/// in `cache` (Valkey in HA mode, or [`LocalCacheBackend`] in single-node mode).
 pub fn mail_service(
     config: &AppConfig,
     env: &EnvSource,
     database: &AppDatabase,
-    valkey: Option<Arc<ValkeyCacheBackend>>,
+    cache: Option<Arc<dyn CacheBackend>>,
 ) -> MailService {
     let billing_enabled = crate::billing_enabled(env);
     let mut warnings = Vec::new();
@@ -56,10 +56,8 @@ pub fn mail_service(
     for warning in &warnings {
         tracing::warn!(key = %warning.key, "{}", warning.message);
     }
-    let cache: Arc<dyn CacheBackend> = match valkey {
-        Some(valkey) => valkey,
-        None => Arc::new(LocalCacheBackend::new(LOCAL_OAUTH_CACHE_CAPACITY)),
-    };
+    let cache: Arc<dyn CacheBackend> =
+        cache.unwrap_or_else(|| Arc::new(LocalCacheBackend::new(LOCAL_OAUTH_CACHE_CAPACITY)));
     let store = Arc::new(PgEmailStore::new(database.service()));
     let transports = Arc::new(ProviderMailTransports::new(
         cache,
@@ -88,8 +86,8 @@ pub fn account_mailer(
     config: &AppConfig,
     env: &EnvSource,
     database: &AppDatabase,
-    valkey: Option<Arc<ValkeyCacheBackend>>,
+    cache: Option<Arc<dyn CacheBackend>>,
 ) -> Arc<dyn AccountMailer> {
-    let service = mail_service(config, env, database, valkey);
+    let service = mail_service(config, env, database, cache);
     Arc::new(NotificationAccountMailer::new(service, config.base_url()))
 }

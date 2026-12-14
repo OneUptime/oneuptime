@@ -1,8 +1,9 @@
 //! The core domain routes (`ou_domain_core`): projects, teams, users, global
 //! configuration, files, custom domains, monitors, probes, network inventory,
-//! and `/ip-whitelist`, backed by `PgCoreStore` on PostgreSQL, Valkey
-//! (`CacheReauthenticationStore`, `CacheChallengeStore`, `CacheRateLimitStore`,
-//! `DistributedLock`, and atomic GitHub connect states), and the real
+//! and `/ip-whitelist`, backed by `PgCoreStore` on PostgreSQL, `AppCache`
+//! (Valkey in HA mode, [`ou_cache::LocalCacheBackend`] in single-node mode) for
+//! `CacheReauthenticationStore`, `CacheChallengeStore`, `CacheRateLimitStore`,
+//! `DistributedLock`, and atomic GitHub connect states, and the real
 //! `NotificationAccountMailer`.
 
 use std::sync::Arc;
@@ -10,7 +11,7 @@ use std::sync::Arc;
 use axum::Router;
 use ou_auth::HttpProtocol;
 use ou_base_api::AuthResolver;
-use ou_cache::ValkeyCacheBackend;
+use ou_cache::{AtomicCacheBackend, CacheBackend, DistributedLock};
 use ou_config::{AppConfig, EnvSource};
 use ou_domain_core::state::{CoreDomainConfig, CoreDomainState};
 use ou_domain_core::{build_router_without_webauthn, PgCoreStore};
@@ -61,25 +62,28 @@ pub fn config(app: &AppConfig, env: &EnvSource) -> CoreDomainConfig {
 }
 
 /// Builds the shared [`CoreDomainState`] on PostgreSQL (`PgCoreStore`) and
-/// `valkey` (`CacheReauthenticationStore`, `CacheChallengeStore`,
+/// `cache` (`CacheReauthenticationStore`, `CacheChallengeStore`,
 /// `CacheRateLimitStore`, `DistributedLock`, and atomic GitHub connect states),
 /// wired with the real `NotificationAccountMailer`.
-pub fn state(
+pub fn state<C>(
     app: &AppConfig,
     env: &EnvSource,
     datastores: &Datastores,
     database: &AppDatabase,
     edition: &Edition,
     auth: Arc<dyn AuthResolver>,
-    valkey: Arc<ValkeyCacheBackend>,
-) -> Arc<CoreDomainState> {
+    cache: Arc<C>,
+) -> Arc<CoreDomainState>
+where
+    C: CacheBackend + AtomicCacheBackend + DistributedLock + std::fmt::Debug + 'static,
+{
     let encryption_secret = keys::encryption_secret(env);
     let previous = env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS");
     let mut store = PgCoreStore::new(datastores.postgres.clone())
         .with_encryption_secret(&encryption_secret)
         .with_previous_encryption_secret(previous.as_deref())
         .with_access_changes(Arc::new(database.access_changes()))
-        .with_atomic_cache(Arc::clone(&valkey));
+        .with_atomic_cache(Arc::clone(&cache));
     if let Some(audit) = enterprise::audit_log_recorder(edition.module(), datastores) {
         store = store.with_audit_emitter(audit);
     }
@@ -87,20 +91,20 @@ pub fn state(
         config(app, env),
         auth,
         Arc::new(store),
-        Arc::clone(&valkey),
+        Arc::clone(&cache),
         env,
     );
-    core.account_mailer = crate::mail::account_mailer(app, env, database, Some(valkey));
+    let cache_backend: Arc<dyn CacheBackend> = cache;
+    core.account_mailer = crate::mail::account_mailer(app, env, database, Some(cache_backend));
     Arc::new(core)
 }
 
 /// Builds `ou-domain-core`'s Axum router for the composed app, leaving
 /// `/api/user-webauthn/*` to `ou-auth`'s real passkey registration routes.
-pub fn router(
-    context: &Context<'_>,
-    auth: Arc<dyn AuthResolver>,
-    valkey: Arc<ValkeyCacheBackend>,
-) -> Router {
+pub fn router<C>(context: &Context<'_>, auth: Arc<dyn AuthResolver>, cache: Arc<C>) -> Router
+where
+    C: CacheBackend + AtomicCacheBackend + DistributedLock + std::fmt::Debug + 'static,
+{
     build_router_without_webauthn(state(
         context.config,
         context.env,
@@ -108,6 +112,6 @@ pub fn router(
         context.database,
         context.edition,
         auth,
-        valkey,
+        cache,
     ))
 }
