@@ -51,6 +51,7 @@ const OWN_NO_PROXY = [
 const NEVER_CALLED = [
   "probe-1",
   "probe-2",
+  "browser-runner",
   "global-runner",
   "fluentd",
   "fluent-bit",

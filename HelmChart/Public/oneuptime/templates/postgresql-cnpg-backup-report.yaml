@@ -7,12 +7,13 @@
 
   OneUptime cannot see the volume snapshots CloudNativePG takes. So every hour
   (postgresOperator.cnpg.backup.reportToOneUptime.schedule) this CronJob runs
-  the app image's scripts/backup-check-in.js (packages/App/scripts): it reads
+  the app image's oneuptime backup-check-in (ou-ops' backup_check_in.rs, the
+  port of packages/App/scripts/backup-check-in.js): it reads
   the newest Backup of the release's cluster and posts how it went to the
   app's Service (POST /api/admin/health/backup-run), with the cluster key from
   the Secret the app pods read it from, as `npm run backup` reports a backup
   on Docker Compose. Its service account may get and list Backups in this
-  namespace, and do nothing else. Any other backup tool runs the same script
+  namespace, and do nothing else. Any other backup tool runs the same command
   in the app's pod (docs: installation/kubernetes).
 
   Rendered with the ScheduledBackup, while the app runs, unless
@@ -138,7 +139,7 @@ spec:
           affinity:
             {{- toYaml . | nindent 12 }}
           {{- end }}
-          {{- include "oneuptime.securityContext.pod" (dict "Values" .Values "User" "node" "Indent" 10) }}
+          {{- include "oneuptime.securityContext.pod" (dict "Values" .Values "User" "nonroot" "Indent" 10) }}
           {{- if .Values.imagePullSecrets }}
           imagePullSecrets:
             {{- toYaml .Values.imagePullSecrets | nindent 12 }}
@@ -147,8 +148,7 @@ spec:
             - name: report
               image: {{ include "oneuptime.image" (dict "Values" .Values "ServiceName" "app") }}
               imagePullPolicy: {{ .Values.image.pullPolicy }}
-              workingDir: /usr/src/app
-              command: ["node", "scripts/backup-check-in.js", "cloudnativepg"]
+              command: ["/usr/local/bin/oneuptime", "backup-check-in", "cloudnativepg"]
               {{- include "oneuptime.securityContext.container" (dict "Values" .Values "Own" $containerSecurityContext "Indent" 14) }}
               resources:
                 requests:

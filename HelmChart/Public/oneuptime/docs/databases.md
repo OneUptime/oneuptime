@@ -640,8 +640,8 @@ rather than leave OneUptime looking for a host named `clickhouse`. Set
 With `externalPostgres.ssl.enabled`, `externalClickhouse.tls.enabled` or
 `externalValkey.tls.enabled` set to `true`, OneUptime connects to that
 database over TLS, and never in plaintext. Given a CA (`ca`), it checks the
-server's certificate against it; given none, against the public CAs Node.js
-trusts, which sign the certificates of many managed databases. TLS to
+server's certificate against it; given none, against the public CAs, which
+sign the certificates of many managed databases. TLS to
 ClickHouse is HTTPS, whatever `externalClickhouse.isHostHttps` says, so set
 `externalClickhouse.port` to its HTTPS port (8443 by default).
 

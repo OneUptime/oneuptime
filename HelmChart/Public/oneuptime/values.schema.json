@@ -3730,7 +3730,7 @@
                 },
                 "overrides": {
                     "type": "object",
-                    "description": "Image references that replace the ones the chart builds, by image (app, nginx, probe, runner, home, test, postgres, clickhouse, clickhouseKeeper, valkey, pgbouncer, vllm, clamav, sipVoiceGateway, kubectl): a full reference, or {registry, repository, tag | digest}.",
+                    "description": "Image references that replace the ones this chart builds, by image (app, nginx, probe, browser-runner, runner, home, test, postgres, clickhouse, clickhouseKeeper, valkey, pgbouncer, vllm, clamav, sipVoiceGateway, kubectl): a full reference, or {registry, repository, tag | digest}.",
                     "additionalProperties": {
                         "oneOf": [
                             {
@@ -5405,6 +5405,42 @@
                         },
                         "syntheticMonitorChromiumSandboxEnabled": {
                             "type": "boolean"
+                        },
+                        "browserRunner": {
+                            "type": [
+                                "object",
+                                "null"
+                            ],
+                            "properties": {
+                                "enabled": {
+                                    "type": "boolean"
+                                },
+                                "port": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 65535
+                                },
+                                "maxRunsBeforeRecycle": {
+                                    "type": [
+                                        "integer",
+                                        "null"
+                                    ],
+                                    "minimum": 1
+                                },
+                                "resources": {
+                                    "type": [
+                                        "object",
+                                        "null"
+                                    ]
+                                },
+                                "containerSecurityContext": {
+                                    "type": [
+                                        "object",
+                                        "null"
+                                    ]
+                                }
+                            },
+                            "additionalProperties": false
                         },
                         "customCodeMonitorScriptTimeoutInMs": {
                             "type": "integer"

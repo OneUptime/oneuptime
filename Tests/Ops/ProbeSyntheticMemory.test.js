@@ -432,10 +432,13 @@ function renderProbes({ set = {} }) {
         return document && document.kind === "Deployment";
       })
       .map((document) => {
-        const container = document.spec.template.spec.containers[0];
+        const containers = document.spec.template.spec.containers || [];
+        const container = containers[0];
         const env = Object.fromEntries(
-          (container.env || []).map((entry) => {
-            return [entry.name, entry.value];
+          containers.flatMap((entryContainer) => {
+            return (entryContainer.env || []).map((entry) => {
+              return [entry.name, entry.value];
+            });
           }),
         );
 

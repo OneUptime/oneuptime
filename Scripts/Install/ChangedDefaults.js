@@ -66,6 +66,34 @@ const BACKUP_PASSWORD_WHY =
 const BACKUP_DIRECTORY_WHY =
   "./Backups is the Backups folder beside config.env, which /Backups also means unless a folder /Backups exists at the server's root";
 
+// config.env runs a Compose profile or scale overlay that starts bundled Valkey.
+const usesValkeyComposeProfile = (settings) => {
+  const profiles = String(settings.get("COMPOSE_PROFILES") || "")
+    .split(/[\s,]+/)
+    .map((entry) => {
+      return entry.trim().toLowerCase();
+    });
+
+  if (
+    profiles.some((profile) => {
+      return (
+        profile === "ha" ||
+        profile === "worker" ||
+        profile === "critical-worker" ||
+        profile === "telemetry-writer"
+      );
+    })
+  ) {
+    return true;
+  }
+
+  return (
+    String(settings.get("COMPOSE_FILE") || "").indexOf(
+      "docker-compose.scale.yml",
+    ) !== -1
+  );
+};
+
 // config.env reaches PostgreSQL over TLS: DATABASE_SSL_ENABLED, or a CA, client certificate or key.
 const reachesPostgresOverTls = (settings) => {
   const value = (key) => {
@@ -243,6 +271,16 @@ const CHANGED_DEFAULTS = [
     tellWhy:
       "config.env reaches PostgreSQL over TLS, and OneUptime would not connect to a server whose certificate does not pass: check that yours does first",
     healthFinding: "database-tls-unverified",
+  },
+  {
+    key: "VALKEY_HOST",
+    oldShipped: ["valkey"],
+    newDefault: "",
+    lastShippedIn: "18.8.0",
+    why: "empty runs single-node in-process cache and pub/sub without a Valkey container; set COMPOSE_PROFILES=ha and VALKEY_HOST=valkey for multi-replica HA",
+    migrate: "auto",
+    tellWhen: usesValkeyComposeProfile,
+    tellWhy: "config.env runs a Compose HA or scale profile that starts Valkey",
   },
 ];
 

@@ -282,7 +282,7 @@ image:
   type: community-edition
 
   ## Image references that replace the ones this chart builds, by image:
-  ## app, nginx, probe, runner, home, test, postgres, clickhouse,
+  ## app, nginx, probe, browser-runner, runner, home, test, postgres, clickhouse,
   ## clickhouseKeeper, valkey, pgbouncer, vllm, clamav, sipVoiceGateway, kubectl. Each is either a full
   ## reference, or {registry, repository, tag | digest} (registry optional).
   ## The marketplace editions of this chart point them at the marketplace's own
@@ -2363,7 +2363,6 @@ autoscaling:
   enabled: false
   minReplicas: 1
   maxReplicas: 100
-  # Keep this at or under 100 / requests.cpu (in cores): one Node.js process uses at most one CPU, so a higher target is never reached. NOTES.txt warns.
   targetCPUUtilizationPercentage: 80
   targetMemoryUtilizationPercentage: 80
   # Scaling velocity and stabilization behavior for Kubernetes HPAs.
@@ -3316,6 +3315,25 @@ probes:
     # with the Localhost Playwright seccomp override documented above; startup
     # then fails closed if Chromium cannot activate its sandbox.
     syntheticMonitorChromiumSandboxEnabled: false
+    # The browser runner (oneuptime/browser-runner) runs this probe's
+    # synthetic monitors: a container beside the probe in each of its pods,
+    # on the pod's loopback address only, which the probe reaches at
+    # PROBE_BROWSER_RUNNER_URL with the key written to
+    # PROBE_BROWSER_RUNNER_KEY_FILE. The probe has no browsers of its own, so
+    # without it synthetic checks fail. The syntheticMonitor* limits above
+    # are passed to it. charts/oneuptime-partials/templates/_browser-runner.tpl
+    # says why it is a sidecar rather than a Deployment of its own.
+    browserRunner:
+      enabled: true
+      port: 4100
+      # Checks it runs before it restarts itself with fresh browsers. Unset
+      # uses the runner's own default (50).
+      maxRunsBeforeRecycle:
+      # Its requests and limits; its browsers use the memory a synthetic
+      # check takes (600 to 900 MiB each).
+      resources:
+      # Laid over containerSecurityContext (or platform.preset's).
+      containerSecurityContext:
     customCodeMonitorScriptTimeoutInMs: 60000
     # DNS settings for this probe. When unset, the probe inherits the chart-wide
     # `dnsConfig`/`dnsPolicy` defaults (ndots:1 + fallback nameservers — see the
@@ -3392,10 +3410,10 @@ probes:
         replicas: 1
     # Empty: requests 100m CPU and 256Mi memory, and a 4Gi memory limit, room
     # for two synthetic checks at once, or the scale profile's (see
-    # app.resources). The probe sizes libuv's threadpool (its checks' DNS
-    # lookups) to resources.limits.cpu: twice its CPUs, 4 to 64 threads, and
-    # twice the node's CPUs without a limit. A UV_THREADPOOL_SIZE in extraEnv
-    # wins: see docs/configuration.md, "Example: libuv's threadpool".
+    # app.resources). The probe runs Rust: a thread per whole CPU of
+    # resources.limits.cpu, at least one, or per CPU of the node without a
+    # limit. A TOKIO_WORKER_THREADS in extraEnv wins: see
+    # docs/configuration.md, "Example: libuv's threadpool".
     resources: {}
     # Graceful shutdown window (seconds) so in-flight synthetic/monitor checks
     # finish before SIGKILL.
@@ -4290,17 +4308,14 @@ app:
   # `requests: {}` renders nothing at all. See docs/configuration.md,
   # "Resources".
   #
-  # Every Node.js service (this one, worker, probes, home, telemetryWriter,
-  # nginx's sidecar, globalRunner, migrate) sizes its heap to
-  # resources.limits.memory: three quarters of it, 256 MB to 8096 MB, and
-  # 8096 MB without a limit. A --max-old-space-size in the service's
-  # NODE_OPTIONS (extraEnv) wins: see docs/configuration.md, "Example: the
-  # Node.js heap". This one, worker, ingest and telemetryWriter also size
-  # libuv's threadpool (gzip request bodies, sign-ins, file reads, DNS
-  # lookups) to resources.limits.cpu: twice its CPUs, 4 to 64 threads, and
-  # twice the node's CPUs without a limit. A UV_THREADPOOL_SIZE in the
-  # service's extraEnv wins: see docs/configuration.md, "Example: libuv's
-  # threadpool".
+  # This service runs Rust, as do worker, criticalWorker, ingest,
+  # telemetryWriter, migrate, home, the probes, globalRunner and nginx's
+  # certificate sidecar: resources.limits.memory caps what it uses, with no
+  # heap to size (the test server, which runs Node.js, sizes its heap to
+  # it: see docs/configuration.md, "Example: the Node.js heap"). It runs
+  # a thread per whole CPU of resources.limits.cpu, at least one, or per CPU
+  # of the node without a limit. A TOKIO_WORKER_THREADS in its extraEnv wins:
+  # see docs/configuration.md, "Example: libuv's threadpool".
   resources:
   # Graceful shutdown overrides (empty = inherit deployment defaults).
   terminationGracePeriodSeconds:
@@ -4308,7 +4323,8 @@ app:
   # Override the automatic Node.js heap ceiling (MB). When unset on pods whose
   # memory limit exceeds ~10.5 GiB, the chart automatically derives 75% of the
   # container memory limit as NODE_MAX_HEAP_MB so pods with 16-64 GiB RAM are
-  # not capped at 8096 MB.
+  # not capped at 8096 MB. The Rust services, this one among them, have no
+  # heap and do not read it.
   nodeMaxHeapMb:
   nodeSelector: {}
   podSecurityContext: {}
@@ -4336,7 +4352,6 @@ app:
     queueSizeThreshold: 10
     # Scale up when average CPU utilization exceeds this percentage (0 to disable).
     # If enabled, app.resources.requests.cpu must also be set.
-    # Keep this at or under 100 / requests.cpu (in cores): one Node.js process uses at most one CPU, so a higher target is never reached. NOTES.txt warns.
     targetCPUUtilizationPercentage: 0
     # Scale up when average memory utilization exceeds this percentage (0 to disable).
     # If enabled, app.resources.requests.memory must also be set.
@@ -4505,7 +4520,6 @@ worker:
     queueSizeThreshold: 25
     # Scale up when average CPU utilization exceeds this percentage (0 to disable).
     # If enabled, worker.resources.requests.cpu must also be set.
-    # Keep this at or under 100 / requests.cpu (in cores): one Node.js process uses at most one CPU, so a higher target is never reached. NOTES.txt warns.
     targetCPUUtilizationPercentage: 0
     # Scale up when average memory utilization exceeds this percentage (0 to disable).
     # If enabled, worker.resources.requests.memory must also be set.
@@ -4601,7 +4615,7 @@ criticalWorker:
     queueSizeThreshold: 10
     # Scale up when average CPU utilization exceeds this percentage (0 to
     # disable). If enabled, criticalWorker.resources.requests.cpu must also be
-    # set. Keep it at or under 100 / requests.cpu (in cores).
+    # set.
     targetCPUUtilizationPercentage: 0
     # Scale up when average memory utilization exceeds this percentage (0 to
     # disable). If enabled, criticalWorker.resources.requests.memory must also
@@ -4691,7 +4705,6 @@ telemetryWriter:
     enabled: false
     minReplicas: 2
     maxReplicas: 10
-    # Keep this at or under 100 / requests.cpu (in cores): one Node.js process uses at most one CPU, so a higher target is never reached. NOTES.txt warns.
     targetCPUUtilizationPercentage: 70
     targetMemoryUtilizationPercentage: 0
   # OPT-IN KEDA scaling on the fleet-wide shed rate — 429s rejected across
@@ -4711,7 +4724,6 @@ telemetryWriter:
     # value per replica (KEDA targets shedCount / replicas <= threshold).
     shedCountThreshold: 100
     # Scale on CPU/memory utilization too (0 to disable either).
-    # Keep this at or under 100 / requests.cpu (in cores): one Node.js process uses at most one CPU, so a higher target is never reached. NOTES.txt warns.
     targetCPUUtilizationPercentage: 0
     targetMemoryUtilizationPercentage: 0
     # No effect: KEDA reads these only to scale a tier to and from zero, and
@@ -4821,7 +4833,6 @@ ingest:
     enabled:
     minReplicas: 2
     maxReplicas: 50
-    # Keep this at or under 100 / requests.cpu (in cores): one Node.js process uses at most one CPU, so a higher target is never reached. NOTES.txt warns.
     targetCPUUtilizationPercentage: 70
     targetMemoryUtilizationPercentage: 0
     # No effect: KEDA reads these only to scale a tier to and from zero, and

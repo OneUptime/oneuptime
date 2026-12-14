@@ -485,16 +485,46 @@ describe("every image that compiles its agent is built on every pull request", (
     });
   };
 
+  const UNIFIED_AGENT_DOCKERFILE = "./rust/Dockerfile.oneuptime-agent";
+
   test("the walk finds the Node agents (the checks below are not vacuous)", () => {
     expect(imagesThatCompileTheirAgent).toEqual(
       expect.arrayContaining(NODE_AGENTS),
     );
   });
 
+  test("the unified Rust agent image (replacing legacy Node agents) is built in release.yml and on every pull request without cache", () => {
+    const jobs = pullRequestJobsBuilding(UNIFIED_AGENT_DOCKERFILE);
+
+    expect(releaseDockerfiles).toContain(UNIFIED_AGENT_DOCKERFILE);
+    expect({ dockerfile: UNIFIED_AGENT_DOCKERFILE, jobs: jobs.length }).toEqual(
+      {
+        dockerfile: UNIFIED_AGENT_DOCKERFILE,
+        jobs: 1,
+      },
+    );
+
+    const [[, job]] = jobs;
+    const commands = job.steps.map(stepCommand).join("\n");
+
+    expect(commands).toMatch(/\bdocker build --no-cache\b/);
+    expect(commands).not.toMatch(
+      /\bdocker (push|login)\b|build_docker_images\.sh/,
+    );
+    expect(JSON.stringify(job)).not.toContain("secrets.");
+  });
+
   test.each(imagesThatCompileTheirAgent)(
-    "%s: one job builds the Dockerfile the release builds, without the cache, and pushes nothing",
+    "%s: legacy Node agent image is superseded by the unified Rust agent image",
     (directory) => {
       const dockerfile = `./${directory}/Dockerfile`;
+
+      if (NODE_AGENTS.includes(directory)) {
+        expect(releaseDockerfiles).not.toContain(dockerfile);
+        expect(pullRequestJobsBuilding(dockerfile)).toEqual([]);
+        return;
+      }
+
       const jobs = pullRequestJobsBuilding(dockerfile);
 
       expect(releaseDockerfiles).toContain(dockerfile);

@@ -366,7 +366,7 @@ describe("replacePlaceholderSecrets", () => {
     const result = replacePlaceholderSecrets(TEMPLATE);
 
     expect(valueOf(TEMPLATE, "CLICKHOUSE_HOST")).toBe("clickhouse");
-    expect(valueOf(TEMPLATE, "VALKEY_HOST")).toBe("valkey");
+    expect(valueOf(TEMPLATE, "VALKEY_HOST")).toBe("");
 
     const clickhouse = valueOf(result.contents, "CLICKHOUSE_PASSWORD");
     const valkey = valueOf(result.contents, "VALKEY_PASSWORD");
@@ -1144,7 +1144,7 @@ describe("where it runs", () => {
     const exported = readSettings(run.contents);
     const rendered = renderCompose(
       ["docker-compose.yml"],
-      Object.fromEntries(exported),
+      Object.assign({ COMPOSE_PROFILES: "ha" }, Object.fromEntries(exported)),
     );
     const clickhousePassword = exported.get("CLICKHOUSE_PASSWORD");
     const valkeyPassword = exported.get("VALKEY_PASSWORD");

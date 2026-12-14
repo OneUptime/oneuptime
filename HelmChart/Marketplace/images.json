@@ -16,6 +16,11 @@
       "name": "probe",
       "oneuptime": true
     },
+    "browser-runner": {
+      "source": "docker.io/oneuptime/browser-runner:enterprise-{version}",
+      "name": "browser-runner",
+      "oneuptime": true
+    },
     "runner": {
       "source": "docker.io/oneuptime/runner:enterprise-{version}",
       "name": "runner",

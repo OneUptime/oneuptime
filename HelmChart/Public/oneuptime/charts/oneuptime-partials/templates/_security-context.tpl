@@ -28,7 +28,7 @@ Each pod spec takes its securityContext from one include of
 oneuptime.securityContext.pod, and each container from one of
 oneuptime.securityContext.container:
 
-  {{`{{- include "oneuptime.securityContext.pod" (dict "Values" $.Values "Own" $.Values.app.podSecurityContext "User" "node" "Indent" 6) }}`}}
+  {{`{{- include "oneuptime.securityContext.pod" (dict "Values" $.Values "Own" $.Values.app.podSecurityContext "User" "nonroot" "Indent" 6) }}`}}
   {{`{{- include "oneuptime.securityContext.container" (dict "Values" $.Values "Own" $.Values.app.containerSecurityContext "Indent" 10) }}`}}
 
   Own      the workload's own context, such as app.podSecurityContext. Set,
@@ -58,12 +58,14 @@ capabilities' add and drop are each kept apart.
 {{- /*
 The user and group each image's processes run as, from the image itself:
 
-  node        OneUptime's App, Home, Runner, test and test-server images
-              (USER node), and the Probe and E2E images, which start as root
-              and have the same node user.
-  probe       the Probe, as node, with ping's sysctl.
+  nonroot     OneUptime's Rust App (rust/Dockerfile.app) and Runner
+              (rust/Dockerfile.runner) images: numeric nonroot user, 65532.
+  node        OneUptime's Home, test, test-server and SIP Voice Gateway images
+              (USER node), and the E2E image, which starts as root and has the
+              same node user.
+  probe       the Rust Probe (rust/Dockerfile.probe), as 65532, with ping's sysctl.
   kubectl     the image the chart's kubectl Jobs run (_kubectl.tpl): the
-              Runner's, as node.
+              Rust Runner's, as 65532.
   nginx       OneUptime's ingress image: nginx, 101.
   postgres    postgres: 999 in the Debian image, 70 in the Alpine one.
   clickhouse  clickhouse/clickhouse-server and clickhouse-keeper: 101.
@@ -77,18 +79,22 @@ walk every file of its volume.
 */}}
 {{- define "oneuptime.securityContext.users" -}}
 {{- $alpine := contains "alpine" (toString .Image) -}}
+nonroot:
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
 node:
   runAsUser: 1000
   runAsGroup: 1000
   fsGroup: 1000
 probe:
-  runAsUser: 1000
-  runAsGroup: 1000
-  fsGroup: 1000
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
 kubectl:
-  runAsUser: 1000
-  runAsGroup: 1000
-  fsGroup: 1000
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
 nginx:
   runAsUser: 101
   runAsGroup: 101

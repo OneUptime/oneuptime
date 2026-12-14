@@ -1610,7 +1610,7 @@ describe("a crash's error line, and the services that wait for one that fails (#
       postgres: [],
       valkey: [],
       clickhouse: [],
-      app: ["postgres", "valkey", "clickhouse"],
+      app: ["postgres", "clickhouse"],
       "probe-1": ["app", "ingress"],
       "global-runner": ["app"],
       ingress: ["postgres", "app"],

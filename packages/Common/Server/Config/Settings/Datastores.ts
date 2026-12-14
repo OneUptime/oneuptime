@@ -473,12 +473,13 @@ const DatastoresSettings: SettingGroupDefinition = {
       type: SettingType.String,
       helm: "externalValkey.host",
       template: {
-        value: "valkey",
+        value: "",
         isNewBlock: true,
         comment: [
-          "Cache / queue settings. The bundled container is Valkey (the BSD-licensed",
-          "fork of Redis 7.2), and any Redis-protocol server works here -- point",
-          "VALKEY_HOST at a managed Redis if you prefer.",
+          "Cache / queue settings. Empty runs single-node in-process cache and",
+          "pub/sub (zero Valkey required). For multi-replica HA or scale worker",
+          "profiles, start bundled Valkey (`COMPOSE_PROFILES=ha`) and set",
+          "VALKEY_HOST=valkey, or point VALKEY_HOST at a managed Redis/Valkey.",
           "",
           "These were named REDIS_* until 13.0.0. The old names still work: the app",
           "falls back to them, the compose service still answers to the hostname `redis`,",

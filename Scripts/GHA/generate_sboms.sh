@@ -104,18 +104,15 @@ fi
 # adding it here is caught in CI rather than silently shipping an SBOM set that
 # is missing an image.
 IMAGES=(
+	agent
 	runner
 	app
 	browser-runner
 	docker-agent
 	e2e
-	kubernetes-ai-agent
-	kubernetes-cost-agent
-	kubernetes-log-tailer
 	nginx
 	podman-agent
 	probe
-	resource-ai-agent
 	sip-voice-gateway
 	test
 	test-server

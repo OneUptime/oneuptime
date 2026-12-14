@@ -35,7 +35,7 @@ templates:
 tests:
   # ---------------------------------------------------------------- restricted
 
-  - it: runs OneUptime's services as node, with no capability and no privilege escalation, and no init container
+  - it: runs OneUptime's services as the app image's nonroot user, with no capability and no privilege escalation, and no init container
     template: templates/app.yaml
     documentSelector:
       path: kind
@@ -47,9 +47,9 @@ tests:
           path: spec.template.spec.securityContext
           value:
             runAsNonRoot: true
-            runAsUser: 1000
-            runAsGroup: 1000
-            fsGroup: 1000
+            runAsUser: 65532
+            runAsGroup: 65532
+            fsGroup: 65532
             seccompProfile:
               type: RuntimeDefault
       - equal:
@@ -69,7 +69,7 @@ tests:
   # The critical workers (criticalWorker, on from scale: medium up) came in
   # beside the preset, and wrote their contexts themselves: under restricted
   # their pods had none, and a namespace enforcing it refused them.
-  - it: runs the critical workers as node too, as every service of OneUptime's
+  - it: runs the critical workers as the app image's nonroot user too, as every service of OneUptime's
     template: templates/critical-worker.yaml
     documentSelector:
       path: kind
@@ -82,9 +82,9 @@ tests:
           path: spec.template.spec.securityContext
           value:
             runAsNonRoot: true
-            runAsUser: 1000
-            runAsGroup: 1000
-            fsGroup: 1000
+            runAsUser: 65532
+            runAsGroup: 65532
+            fsGroup: 65532
             seccompProfile:
               type: RuntimeDefault
       - equal:
@@ -118,7 +118,7 @@ tests:
             capabilities:
               drop: ["ALL"]
 
-  - it: runs the probe as node, without the supervisor's capabilities, and opens unprivileged ICMP to it
+  - it: runs the probe as its nonroot user, without the supervisor's capabilities, and opens unprivileged ICMP to it
     template: templates/probe.yaml
     documentSelector:
       path: kind
@@ -130,9 +130,9 @@ tests:
           path: spec.template.spec.securityContext
           value:
             runAsNonRoot: true
-            runAsUser: 1000
-            runAsGroup: 1000
-            fsGroup: 1000
+            runAsUser: 65532
+            runAsGroup: 65532
+            fsGroup: 65532
             seccompProfile:
               type: RuntimeDefault
             sysctls:
@@ -261,7 +261,7 @@ tests:
           path: spec.template.spec.securityContext.fsGroup
           value: 999
 
-  - it: runs the migrate Job as node, its wait containers too
+  - it: runs the migrate Job as the app image's nonroot user, its wait containers too
     template: templates/migrate-job.yaml
     documentSelector:
       path: kind
@@ -273,9 +273,9 @@ tests:
           path: spec.template.spec.securityContext
           value:
             runAsNonRoot: true
-            runAsUser: 1000
-            runAsGroup: 1000
-            fsGroup: 1000
+            runAsUser: 65532
+            runAsGroup: 65532
+            fsGroup: 65532
             seccompProfile:
               type: RuntimeDefault
       - equal:
@@ -355,7 +355,7 @@ tests:
   # It came in beside the preset (#12904) and wrote its contexts itself: its
   # container was hardened, but its pod had no runAsNonRoot, and a namespace
   # enforcing restricted refused it.
-  - it: runs the CloudNativePG backup report as node, its own hardening kept
+  - it: runs the CloudNativePG backup report as the app image's nonroot user, its own hardening kept
     template: templates/postgresql-cnpg-backup-report.yaml
     documentSelector:
       path: kind
@@ -370,9 +370,9 @@ tests:
           path: spec.jobTemplate.spec.template.spec.securityContext
           value:
             runAsNonRoot: true
-            runAsUser: 1000
-            runAsGroup: 1000
-            fsGroup: 1000
+            runAsUser: 65532
+            runAsGroup: 65532
+            fsGroup: 65532
             seccompProfile:
               type: RuntimeDefault
       - equal:
@@ -431,9 +431,9 @@ tests:
           path: spec.jobTemplate.spec.template.spec.securityContext
           value:
             runAsNonRoot: true
-            runAsUser: 1000
-            runAsGroup: 1000
-            fsGroup: 1000
+            runAsUser: 65532
+            runAsGroup: 65532
+            fsGroup: 65532
             seccompProfile:
               type: RuntimeDefault
       - equal:
@@ -496,9 +496,9 @@ tests:
           path: spec.template.spec.securityContext
           value:
             runAsNonRoot: true
-            runAsUser: 1000
-            runAsGroup: 1000
-            fsGroup: 1000
+            runAsUser: 65532
+            runAsGroup: 65532
+            fsGroup: 65532
             seccompProfile:
               type: RuntimeDefault
       - equal:
@@ -535,9 +535,9 @@ tests:
           path: spec.template.spec.securityContext
           value:
             runAsNonRoot: true
-            runAsUser: 1000
-            runAsGroup: 1000
-            fsGroup: 1000
+            runAsUser: 65532
+            runAsGroup: 65532
+            fsGroup: 65532
             seccompProfile:
               type: RuntimeDefault
       - equal:
@@ -561,9 +561,9 @@ tests:
           path: spec.template.spec.securityContext
           value:
             runAsNonRoot: true
-            runAsUser: 1000
-            runAsGroup: 1000
-            fsGroup: 1000
+            runAsUser: 65532
+            runAsGroup: 65532
+            fsGroup: 65532
             seccompProfile:
               type: RuntimeDefault
             sysctls:
@@ -689,8 +689,8 @@ tests:
           value:
             runAsNonRoot: true
             runAsUser: 2000
-            runAsGroup: 1000
-            fsGroup: 1000
+            runAsGroup: 65532
+            fsGroup: 65532
             seccompProfile:
               type: Localhost
               localhostProfile: profiles/app.json
@@ -721,8 +721,8 @@ tests:
           value:
             runAsNonRoot: true
             runAsUser: 2000
-            runAsGroup: 1000
-            fsGroup: 1000
+            runAsGroup: 65532
+            fsGroup: 65532
             seccompProfile:
               type: RuntimeDefault
       - equal:
@@ -749,9 +749,9 @@ tests:
           path: spec.template.spec.securityContext
           value:
             runAsNonRoot: true
-            runAsUser: 1000
-            runAsGroup: 1000
-            fsGroup: 1000
+            runAsUser: 65532
+            runAsGroup: 65532
+            fsGroup: 65532
             fsGroupChangePolicy: OnRootMismatch
             seccompProfile:
               type: RuntimeDefault

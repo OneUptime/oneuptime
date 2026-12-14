@@ -6,13 +6,16 @@
 x-common-depends-on: &common-depends-on
   postgres:
     condition: service_healthy
-  valkey:
-    condition: service_healthy
   clickhouse:
     condition: service_healthy
 
 services:
+  # Optional HA cache/pubsub: single-node Rust `app` runs in-process cache
+  # without Valkey when VALKEY_HOST is unset. Enable with COMPOSE_PROFILES=ha
+  # (and VALKEY_HOST=valkey) or via docker-compose.scale.yml worker profiles.
   valkey:
+    profiles:
+      - ha
     extends:
       file: ./docker-compose.base.yml
       service: valkey
@@ -52,6 +55,16 @@ services:
         condition: service_healthy
       ingress:
         condition: service_healthy
+
+  # Optional isolated Chromium/Firefox browser runner for probe-1 synthetic
+  # monitors, off unless COMPOSE_PROFILES=browser-synthetics.
+  browser-runner:
+    image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}oneuptime/browser-runner:${APP_TAG}
+    profiles:
+      - browser-synthetics
+    extends:
+      file: ./docker-compose.base.yml
+      service: browser-runner
 
   global-runner:
     image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}oneuptime/runner:${APP_TAG}
@@ -97,6 +110,8 @@ volumes:
   sip-voice-gateway-voices:
   # Valkey's append-only file, when VALKEY_APPEND_ONLY=yes (config.example.env).
   valkey:
+  # Per-start auth key shared between probe-1 and browser-runner.
+  browser-runner-key:
 
 networks:
   oneuptime:

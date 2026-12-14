@@ -203,24 +203,14 @@ and cluster, so a GitOps tool sees no change.
   "fix" "Set the requests listed (a limit works too: Kubernetes copies it to the request) and run helm upgrade. If your cluster gives pods default requests itself, such as a LimitRange or GKE Autopilot, autoscaling already works and you can ignore this."
 ) -}}
 {{- end -}}
-{{- /* WARNING: some Node.js services run without a memory limit. */ -}}
-{{- with include "oneuptime.unlimitedNodeServiceWarnings" . -}}
+{{- /* WARNING: some services run without a memory limit. */ -}}
+{{- with include "oneuptime.unlimitedMemoryServiceWarnings" . -}}
 {{- $findings = append $findings (dict
   "id" "node-memory-unlimited"
   "severity" "warn"
   "setting" "resources.limits.memory"
-  "words" (printf "Some Node.js services run without a memory limit, so each sizes its heap to 8096 MB and can grow until its node runs short of memory, when the kubelet evicts pods to make room: %s." (include "oneuptime.chartFindings.lines" (dict "Lines" . "Separator" "; ")))
+  "words" (printf "Some services run without a memory limit, so each can grow until its node runs short of memory, when the kubelet evicts pods to make room: %s." (include "oneuptime.chartFindings.lines" (dict "Lines" . "Separator" "; ")))
   "fix" "Set the limits listed, at least twice what each service uses, and run helm upgrade."
-) -}}
-{{- end -}}
-{{- /* WARNING: some services autoscale on a CPU target their pods cannot reach. */ -}}
-{{- with include "oneuptime.singleProcessCpuWarnings" . -}}
-{{- $findings = append $findings (dict
-  "id" "cpu-target-unreachable"
-  "severity" "warn"
-  "setting" "autoscaling.targetCPUUtilizationPercentage"
-  "words" (printf "Some services autoscale on a CPU target their pods cannot reach: each pod runs one Node.js process, which uses at most one CPU, so the autoscaler does not scale the service while its pods are saturated. %s" (include "oneuptime.chartFindings.lines" (dict "Lines" . "Separator" " ")))
-  "fix" "Lower the target to the value shown, or request less CPU per pod and run more pods, then run helm upgrade."
 ) -}}
 {{- end -}}
 {{- /* WARNING: migrate.runtimeWaitTimeoutSeconds is not below the startup probe window. */ -}}

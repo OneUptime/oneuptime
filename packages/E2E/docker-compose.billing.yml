@@ -15,8 +15,6 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      valkey:
-        condition: service_healthy
       clickhouse:
         condition: service_healthy
 

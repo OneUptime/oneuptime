@@ -432,45 +432,21 @@ cluster gives pods default requests itself, such as a LimitRange or GKE
 Autopilot, autoscaling already works and you can ignore this.
 {{- end }}
 {{- /*
-  A Node.js service without a memory limit sizes its heap to 8096 MB, and
-  has no ceiling before its node runs short of memory. The stock defaults
-  give each one a limit (oneuptime.stockResources, #12133), so this lists
-  only services whose resources were set without one
-  (oneuptime.unlimitedNodeServiceWarnings, tests/stock-resources_test.yaml).
+  A service without a memory limit has no ceiling before its node runs short
+  of memory. The stock defaults give each one a limit
+  (oneuptime.stockResources, #12133), so this lists only services whose
+  resources were set without one (oneuptime.unlimitedMemoryServiceWarnings,
+  tests/stock-resources_test.yaml).
 */}}
-{{- $unlimitedNodeServices := include "oneuptime.unlimitedNodeServiceWarnings" . }}
-{{- if $unlimitedNodeServices }}
+{{- $unlimitedServices := include "oneuptime.unlimitedMemoryServiceWarnings" . }}
+{{- if $unlimitedServices }}
 
-WARNING: some Node.js services run without a memory limit:
-{{ $unlimitedNodeServices }}
+WARNING: some services run without a memory limit:
+{{ $unlimitedServices }}
 
-Each sizes its Node.js heap to three quarters of its memory limit, and to
-8096 MB without one, whatever its node has: it can grow until the node runs
-short of memory, and the kubelet then evicts pods to make room. Set the limits
-listed, at least twice what the service uses, and run helm upgrade.
-{{- end }}
-{{- /*
-  Utilization is measured against a pod's CPU request, and a Node.js process
-  uses at most one CPU, so a pod that requests 2 CPUs shows at most 50%: a
-  target above 100 / requests.cpu is never reached, the service never scales,
-  and its pods saturate until the liveness probe restarts them. Only a
-  warning, so installs with such a target keep upgrading
-  (oneuptime.singleProcessCpuWarnings,
-  tests/single-process-cpu-target-warning_test.yaml).
-*/}}
-{{- $unreachableCpuTargets := include "oneuptime.singleProcessCpuWarnings" . }}
-{{- if $unreachableCpuTargets }}
-
-WARNING: some services autoscale on a CPU target their pods cannot reach:
-{{ $unreachableCpuTargets }}
-
-Each pod of these services runs one Node.js process, which uses at most one
-CPU however many the pod requests. CPU utilization is measured against the
-request, so a pod saturates at 100 / requests.cpu (in cores) percent and never
-reaches a higher target. The autoscaler then does not scale the service while
-its pods are saturated, and the liveness probe restarts them. Lower the target
-to the value shown, or request less CPU per pod and run more pods, then run
-helm upgrade.
+Each can grow until its node runs short of memory, and the kubelet then evicts
+pods to make room. Set the limits listed, at least twice what the service uses,
+and run helm upgrade.
 {{- end }}
 {{- /*
   The two sums docs/production-checklist.md asked for by hand - Postgres

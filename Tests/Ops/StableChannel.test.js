@@ -633,20 +633,24 @@ describe("stable-channel.yml: every image an install runs by APP_TAG gets stable
   const always = listed("STABLE_IMAGES");
   const ifPublished = listed("STABLE_IMAGES_IF_PUBLISHED");
   const GATEWAY = "sip-voice-gateway";
+  const BROWSER_RUNNER = "browser-runner";
   const VERSION = "9.9.9";
 
   test("STABLE_IMAGES and STABLE_IMAGES_IF_PUBLISHED name every image the compose files run by APP_TAG, each once", () => {
     const run = imagesRunByAppTag();
 
-    expect(run).toEqual(expect.arrayContaining(["app", GATEWAY]));
+    expect(run).toEqual(
+      expect.arrayContaining(["app", GATEWAY, BROWSER_RUNNER]),
+    );
     expect([...always, ...ifPublished].sort()).toEqual(run);
     expect(
       always.filter((image) => {
         return ifPublished.includes(image);
       }),
     ).toEqual([]);
-    // The SIP Voice Gateway's first release is 18.5.0 (#13432).
-    expect(ifPublished).toEqual([GATEWAY]);
+    // The SIP Voice Gateway's first release is 18.5.0 (#13432); browser-runner
+    // is the probe's synthetic-monitor sidecar added later.
+    expect(ifPublished).toEqual([GATEWAY, BROWSER_RUNNER]);
   });
 
   test("each moves from the <version> and enterprise-<version> tags its release's merge publishes", () => {
@@ -682,9 +686,14 @@ describe("stable-channel.yml: every image an install runs by APP_TAG gets stable
       .slice(start, releasing.indexOf("\n## ", start))
       .replace(/\s+/g, " ");
 
+    const ifPublishedWords =
+      ifPublished.length === 1
+        ? `of the ${ifPublished[0]} image when the release published it`
+        : `of the ${ifPublished.slice(0, -1).join(", ")} and ${ifPublished[ifPublished.length - 1]} images when the release published them`;
+
     expect(start).toBeGreaterThan(-1);
     expect(section).toContain(
-      `tags of the ${always.slice(0, -1).join(", ")} and ${always[always.length - 1]} images, and of the ${ifPublished.join(", ")} image when the release published it`,
+      `tags of the ${always.slice(0, -1).join(", ")} and ${always[always.length - 1]} images, and ${ifPublishedWords}`,
     );
     expect(section).toContain("`STABLE_IMAGES_IF_PUBLISHED`");
   });
@@ -812,37 +821,44 @@ describe("stable-channel.yml: every image an install runs by APP_TAG gets stable
       );
     };
 
-    const lookup = `buildx imagetools inspect ghcr.io/oneuptime/${GATEWAY}:${VERSION}`;
+    const lookupOf = (image) => {
+      return `buildx imagetools inspect ghcr.io/oneuptime/${image}:${VERSION}`;
+    };
+    const allLookups = ifPublished.map(lookupOf);
     const notMoved = `::error title=Stable tags not moved::${GATEWAY}`;
 
-    test("moves the gateway's stable and enterprise-stable tags with the other images', by the same calls, once the release has published it", () => {
+    test("moves the optional images' stable and enterprise-stable tags with the other images', by the same calls, once the release has published them", () => {
       const run = runStep();
 
       expect(run.status).toBe(0);
-      expect(run.lookups).toEqual([lookup]);
+      expect(run.lookups).toEqual(allLookups);
       expect(run.moves).toEqual([...always, ...ifPublished].flatMap(moves));
-      expect(stableTagsOf(run, GATEWAY)).toEqual({
-        [`oneuptime/${GATEWAY}:stable`]: `${GATEWAY}:${VERSION}`,
-        [`ghcr.io/oneuptime/${GATEWAY}:stable`]: `${GATEWAY}:${VERSION}`,
-        [`oneuptime/${GATEWAY}:enterprise-stable`]: `${GATEWAY}:enterprise-${VERSION}`,
-        [`ghcr.io/oneuptime/${GATEWAY}:enterprise-stable`]: `${GATEWAY}:enterprise-${VERSION}`,
-      });
-      expect(run.output).toContain(
-        `Moved ${GATEWAY}'s stable and enterprise-stable tags to ${VERSION}`,
-      );
+      for (const image of ifPublished) {
+        expect(stableTagsOf(run, image)).toEqual({
+          [`oneuptime/${image}:stable`]: `${image}:${VERSION}`,
+          [`ghcr.io/oneuptime/${image}:stable`]: `${image}:${VERSION}`,
+          [`oneuptime/${image}:enterprise-stable`]: `${image}:enterprise-${VERSION}`,
+          [`ghcr.io/oneuptime/${image}:enterprise-stable`]: `${image}:enterprise-${VERSION}`,
+        });
+        expect(run.output).toContain(
+          `Moved ${image}'s stable and enterprise-stable tags to ${VERSION}`,
+        );
+      }
       expect(run.output).not.toContain("::notice");
     });
 
-    test("skips the gateway, saying so, and moves the others when GHCR has no tag of it at the release: a release older than the image", () => {
+    test("skips optional images, saying so, and moves the others when GHCR has no tag of them at the release: a release older than the images", () => {
       const run = runStep({ published: releaseOfImages(always) });
 
       expect(run.status).toBe(0);
-      expect(run.lookups).toEqual([lookup]);
+      expect(run.lookups).toEqual(allLookups);
       expect(run.moves).toEqual(always.flatMap(moves));
-      expect(stableTagsOf(run, GATEWAY)).toEqual({});
-      expect(run.output).toContain(
-        `::notice title=${GATEWAY} skipped::${VERSION} published no ${GATEWAY} image (GHCR: ghcr.io/oneuptime/${GATEWAY}:${VERSION}: not found). The release is older than the image, so ${GATEWAY}'s stable and enterprise-stable tags did not move.`,
-      );
+      for (const image of ifPublished) {
+        expect(stableTagsOf(run, image)).toEqual({});
+        expect(run.output).toContain(
+          `::notice title=${image} skipped::${VERSION} published no ${image} image (GHCR: ghcr.io/oneuptime/${image}:${VERSION}: not found). The release is older than the image, so ${image}'s stable and enterprise-stable tags did not move.`,
+        );
+      }
       expect(run.output).not.toContain("::error");
     });
 
@@ -877,20 +893,28 @@ describe("stable-channel.yml: every image an install runs by APP_TAG gets stable
           const run = runStep({ published, lookupFailsWith: answer });
 
           expect(run.status).not.toBe(0);
-          expect(run.lookups).toEqual(Array(attempts).fill(lookup));
+          expect(run.lookups).toEqual(
+            ifPublished.flatMap((image) => {
+              return Array(attempts).fill(lookupOf(image));
+            }),
+          );
           expect(run.moves).toEqual(always.flatMap(moves));
-          expect(stableTagsOf(run, GATEWAY)).toEqual({});
+          for (const image of ifPublished) {
+            expect(stableTagsOf(run, image)).toEqual({});
+            expect(run.output).toContain(
+              `::error title=${image} lookup failed::Could not tell whether ${VERSION} published ${image}`,
+            );
+          }
           expect(run.output).toContain(answer);
           expect(run.output).toContain(
-            `::error title=${GATEWAY} lookup failed::Could not tell whether ${VERSION} published ${GATEWAY}`,
+            `::error title=Stable tags not moved::${ifPublished.join(" ")}`,
           );
-          expect(run.output).toContain(notMoved);
           expect(run.output).not.toContain("::notice");
         }
       },
     );
 
-    test("asks again after an error a later attempt can clear, then moves or skips the gateway by GHCR's answer", () => {
+    test("asks again after an error a later attempt can clear, then moves or skips the optional images by GHCR's answer", () => {
       const busy = `ERROR: unexpected status from HEAD request to https://ghcr.io/v2/oneuptime/${GATEWAY}/manifests/${VERSION}: 429 Too Many Requests`;
       const published = runStep({ lookupFailsWith: busy, lookupFailures: 1 });
       const older = runStep({
@@ -900,19 +924,32 @@ describe("stable-channel.yml: every image an install runs by APP_TAG gets stable
       });
 
       expect(published.status).toBe(0);
-      expect(published.lookups).toEqual([lookup, lookup]);
+      expect(published.lookups).toEqual([
+        lookupOf(GATEWAY),
+        lookupOf(GATEWAY),
+        ...ifPublished.slice(1).map(lookupOf),
+      ]);
       expect(published.moves).toEqual(
         [...always, ...ifPublished].flatMap(moves),
       );
       expect(older.status).toBe(0);
-      expect(older.lookups).toEqual([lookup, lookup]);
+      expect(older.lookups).toEqual([
+        lookupOf(GATEWAY),
+        lookupOf(GATEWAY),
+        ...ifPublished.slice(1).map(lookupOf),
+      ]);
       expect(older.moves).toEqual(always.flatMap(moves));
-      expect(older.output).toContain(`::notice title=${GATEWAY} skipped::`);
+      for (const image of ifPublished) {
+        expect(older.output).toContain(`::notice title=${image} skipped::`);
+      }
     });
 
     test("fails the run when the release published the gateway's <version> tag but not its enterprise-<version> tag, as it does for any image", () => {
       const run = runStep({
-        published: [...releaseOfImages(always), `${GATEWAY}:${VERSION}`],
+        published: [
+          ...releaseOfImages([...always, BROWSER_RUNNER]),
+          `${GATEWAY}:${VERSION}`,
+        ],
       });
 
       expect(run.status).not.toBe(0);

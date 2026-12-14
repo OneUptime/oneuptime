@@ -126,6 +126,11 @@ services:
       CLICKHOUSE_INDEX_MARK_CACHE_SIZE: "${CLICKHOUSE_INDEX_MARK_CACHE_SIZE:-536870912}"
 
   valkey:
+    profiles:
+      - ha
+      - worker
+      - critical-worker
+      - telemetry-writer
     stop_grace_period: 60s
     environment:
       # Larger queue/cache headroom on high-RAM hosts; read inside the container
@@ -134,10 +139,13 @@ services:
 
   # Tells the app it runs with this overlay: OneUptime Health > Capacity >
   # Plan reads the medium profile from it and the tiers config.env hands
-  # their work (#12915).
+  # their work (#12915). Multi-container scale profiles default VALKEY_HOST
+  # to the bundled Valkey service so queue workers share state.
   app:
     environment:
       ONEUPTIME_COMPOSE_SCALE_OVERLAY: "true"
+      VALKEY_HOST: ${VALKEY_HOST:-${REDIS_HOST:-valkey}}
+      REDIS_HOST: ${VALKEY_HOST:-${REDIS_HOST:-valkey}}
 
   # Dedicated BullMQ worker tier (opt-in: --profile worker).
   # Runs the same oneuptime/app image with queue consumers enabled, no ingress
@@ -170,10 +178,12 @@ services:
       DISABLE_QUEUE_WORKERS: "false"
       RECEIVES_INGRESS_TRAFFIC: "false"
       RUN_DATABASE_MIGRATIONS_ON_BOOT: "false"
+      VALKEY_HOST: ${VALKEY_HOST:-${REDIS_HOST:-valkey}}
+      REDIS_HOST: ${VALKEY_HOST:-${REDIS_HOST:-valkey}}
     depends_on:
       <<: *scale-app-depends-on
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS \"http://127.0.0.1:$${PORT:-3002}/status/ready\" >/dev/null"]
+      test: ["CMD", "/usr/local/bin/oneuptime-healthcheck"]
       interval: 15s
       timeout: 10s
       retries: 10
@@ -212,10 +222,12 @@ services:
       DISABLE_QUEUE_WORKERS: "false"
       RECEIVES_INGRESS_TRAFFIC: "false"
       RUN_DATABASE_MIGRATIONS_ON_BOOT: "false"
+      VALKEY_HOST: ${VALKEY_HOST:-${REDIS_HOST:-valkey}}
+      REDIS_HOST: ${VALKEY_HOST:-${REDIS_HOST:-valkey}}
     depends_on:
       <<: *scale-app-depends-on
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS \"http://127.0.0.1:$${PORT:-3002}/status/ready\" >/dev/null"]
+      test: ["CMD", "/usr/local/bin/oneuptime-healthcheck"]
       interval: 15s
       timeout: 10s
       retries: 10
@@ -251,12 +263,14 @@ services:
       DISABLE_QUEUE_WORKERS: "true"
       RECEIVES_INGRESS_TRAFFIC: "false"
       RUN_DATABASE_MIGRATIONS_ON_BOOT: "false"
+      VALKEY_HOST: ${VALKEY_HOST:-${REDIS_HOST:-valkey}}
+      REDIS_HOST: ${VALKEY_HOST:-${REDIS_HOST:-valkey}}
       TELEMETRY_WRITER_URL: ""
       TELEMETRY_WRITER_MAX_INFLIGHT_REQUESTS: ${TELEMETRY_WRITER_MAX_INFLIGHT_REQUESTS:-100}
     depends_on:
       <<: *scale-app-depends-on
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS \"http://127.0.0.1:$${PORT:-3002}/status/ready\" >/dev/null"]
+      test: ["CMD", "/usr/local/bin/oneuptime-healthcheck"]
       interval: 15s
       timeout: 10s
       retries: 10

@@ -390,7 +390,9 @@ describeWithCompose("as Compose renders the files", () => {
   });
 
   test("docker-compose.yml publishes PostgreSQL on 127.0.0.1:5400 and no other datastore at all", () => {
-    const rendered = renderCompose(["docker-compose.yml"]);
+    const rendered = renderCompose(["docker-compose.yml"], {
+      COMPOSE_PROFILES: "ha",
+    });
 
     expect(portsOf(rendered, "postgres")).toEqual([
       { host_ip: LOOPBACK_ADDRESS, published: "5400", target: 5432 },

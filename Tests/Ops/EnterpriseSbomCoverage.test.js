@@ -139,6 +139,24 @@ function renderForRelease(template) {
 }
 
 /**
+ * Where a release build's Dockerfile comes from: its Dockerfile.tpl, or, for
+ * a Dockerfile no template renders (rust/Dockerfile.*), the Dockerfile as
+ * checked in.
+ * @param {string} dockerfile - A --dockerfile argument
+ * @returns {string} The template's or the Dockerfile's repo-relative path
+ */
+function sourceOf(dockerfile) {
+  const normalized = path.posix.normalize(dockerfile);
+  const template = `${normalized}.tpl`;
+
+  return fs.existsSync(path.join(REPO_ROOT, template)) ? template : normalized;
+}
+
+function readForRelease(source) {
+  return source.endsWith(".tpl") ? renderForRelease(source) : read(source);
+}
+
+/**
  * Whether a rendered Dockerfile has an enterprise target, by the build
  * script's line test and by the stage parser. The two must agree.
  * @param {string} dockerfile
@@ -161,13 +179,11 @@ function enterpriseTarget(dockerfile) {
  * @param {(template: string) => string} renderTemplate
  * @returns {Array<string>} Sorted, without duplicates
  */
-function enterpriseTargetImages(builds, renderTemplate) {
+function enterpriseTargetImages(builds, readDockerfile) {
   const images = new Set();
 
   for (const build of builds) {
-    if (
-      enterpriseTarget(renderTemplate(templateOf(build.dockerfile))).byStages
-    ) {
+    if (enterpriseTarget(readDockerfile(sourceOf(build.dockerfile))).byStages) {
       images.add(build.image);
     }
   }
@@ -305,7 +321,7 @@ describe("the SBOM drift check's own machinery", () => {
 });
 
 describe("generate_sboms.sh's ENTERPRISE_IMAGES", () => {
-  test("release.yml builds its images with build_docker_images.sh, each from a Dockerfile.tpl", () => {
+  test("release.yml builds its images with build_docker_images.sh, each from a Dockerfile.tpl or checked-in Dockerfile", () => {
     const templates = findTemplates(REPO_ROOT);
 
     expect(releaseBuilds.length).toBeGreaterThanOrEqual(12);
@@ -313,27 +329,40 @@ describe("generate_sboms.sh's ENTERPRISE_IMAGES", () => {
     for (const build of releaseBuilds) {
       expect(build.image).toMatch(/^[a-z0-9-]+$/);
       expect(build.dockerfile).toBeDefined();
-      expect({
-        image: build.image,
-        template: templateOf(build.dockerfile),
-      }).toEqual({
-        image: build.image,
-        template: expect.stringMatching(/Dockerfile\.tpl$/),
-      });
-      expect(templates).toContain(templateOf(build.dockerfile));
+
+      const source = sourceOf(build.dockerfile);
+
+      if (source.endsWith(".tpl")) {
+        expect(templates).toContain(source);
+      } else {
+        // No template renders it, so it is the Dockerfile as checked in.
+        expect({
+          image: build.image,
+          source,
+          checkedIn: fs.existsSync(path.join(REPO_ROOT, source)),
+        }).toEqual({ image: build.image, source, checkedIn: true });
+      }
     }
   });
 
-  test("the enterprise-target test mirrors build_docker_images.sh's, and agrees with the stage parser on every template", () => {
+  test("the enterprise-target test mirrors build_docker_images.sh's, and agrees with the stage parser on every template and checked-in Dockerfile", () => {
     expect(read(BUILD_DOCKER_IMAGES)).toContain(BUILD_SCRIPT_ENTERPRISE_GREP);
 
-    for (const template of findTemplates(REPO_ROOT)) {
-      const target = enterpriseTarget(renderForRelease(template));
+    const checkedIn = releaseBuilds
+      .map((build) => {
+        return sourceOf(build.dockerfile);
+      })
+      .filter((source) => {
+        return !source.endsWith(".tpl");
+      });
+
+    for (const source of [...findTemplates(REPO_ROOT), ...checkedIn]) {
+      const target = enterpriseTarget(readForRelease(source));
 
       expect({
-        template,
+        source,
         agree: target.byBuildScript === target.byStages,
-      }).toEqual({ template, agree: true });
+      }).toEqual({ source, agree: true });
     }
   });
 
@@ -348,7 +377,7 @@ describe("generate_sboms.sh's ENTERPRISE_IMAGES", () => {
   });
 
   test("equals the images release.yml builds from a Dockerfile with an enterprise target", () => {
-    const built = enterpriseTargetImages(releaseBuilds, renderForRelease);
+    const built = enterpriseTargetImages(releaseBuilds, readForRelease);
 
     expect(built).toContain("app");
     expect(sbomDrift(ENTERPRISE_IMAGES, built)).toEqual({

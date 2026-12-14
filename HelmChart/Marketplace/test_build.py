@@ -296,7 +296,7 @@ class PlanImagesTest(unittest.TestCase):
 
         self.assertEqual(
             keys,
-            sorted(["app", "nginx", "probe", "runner", "postgres", "clickhouse", "valkey"]),
+            sorted(["app", "nginx", "probe", "browser-runner", "runner", "postgres", "clickhouse", "valkey"]),
         )
 
     def test_pins_every_third_party_image(self) -> None:
@@ -412,7 +412,7 @@ class BuildTest(unittest.TestCase):
 
         self.assertEqual(plan["marketplace"], "aws")
         self.assertEqual(plan["version"], "1.2.3")
-        self.assertEqual(len(plan["images"]), 7)
+        self.assertEqual(len(plan["images"]), 8)
 
     def test_ships_no_subcharts_lock_tests_or_hook(self) -> None:
         build.build("aws", "1.2.3", self.out)
@@ -455,7 +455,7 @@ class BuildTest(unittest.TestCase):
         references = build.values_image_references(editor.text())
         refused = sorted(entry["key"] for entry in plan if entry["target"] not in references)
 
-        self.assertEqual(refused, ["app", "nginx", "probe", "runner"])
+        self.assertEqual(refused, ["app", "browser-runner", "nginx", "probe", "runner"])
 
     def test_ships_the_chart_s_partials_in_its_own_templates(self) -> None:
         # The public chart keeps them in a library subchart (#13471), and an edition has no
@@ -757,7 +757,7 @@ class GoogleCloudDeployerTest(unittest.TestCase):
         self.assertTrue(builds[0].endswith("/postgres"), builds[0])
 
         copies: List[str] = [line for line in lines if line.startswith("+ crane copy ")]
-        self.assertEqual(len(copies), 6, result.stdout)
+        self.assertEqual(len(copies), 7, result.stdout)
         self.assertFalse([line for line in copies if "/postgres:" in line])
 
 

@@ -286,7 +286,7 @@ x-common-env: &common-env
   PUSH_NOTIFICATION_RELAY_URL: "${PUSH_NOTIFICATION_RELAY_URL:-https://oneuptime.com/api/notification/push-relay/send}"
   QUEUE_DASHBOARD_SECRET: "${QUEUE_DASHBOARD_SECRET:-}"
   REDIS_DB: "${VALKEY_DB:-0}"
-  REDIS_HOST: "${VALKEY_HOST:-valkey}"
+  REDIS_HOST: "${VALKEY_HOST:-${REDIS_HOST:-}}"
   REDIS_IP_FAMILY: "${VALKEY_IP_FAMILY:-${REDIS_IP_FAMILY:-}}"
   REDIS_PORT: "${VALKEY_PORT:-6379}"
   REDIS_TLS_CA: "${VALKEY_TLS_CA:-${REDIS_TLS_CA:-}}"
@@ -321,7 +321,7 @@ x-common-env: &common-env
   TRUSTED_PROXY_HOPS: "${TRUSTED_PROXY_HOPS:-1}"
   UPDATE_CHANNEL: "${APP_TAG:-release}"
   VALKEY_DB: "${VALKEY_DB:-0}"
-  VALKEY_HOST: "${VALKEY_HOST:-valkey}"
+  VALKEY_HOST: "${VALKEY_HOST:-${REDIS_HOST:-}}"
   VALKEY_IP_FAMILY: "${VALKEY_IP_FAMILY:-${REDIS_IP_FAMILY:-}}"
   VALKEY_PORT: "${VALKEY_PORT:-6379}"
   VALKEY_TLS_CA: "${VALKEY_TLS_CA:-${REDIS_TLS_CA:-}}"
@@ -814,6 +814,8 @@ x-probe-1-env: &probe-1-env
   OTEL_EXPORTER_PROMETHEUS_HOST: "127.0.0.1"
   PORT: "${GLOBAL_PROBE_1_PORT:-3874}"
   PROBE_ALLOW_PRIVATE_NETWORK_MONITORS: "${PROBE_ALLOW_PRIVATE_NETWORK_MONITORS:-false}"
+  PROBE_BROWSER_RUNNER_KEY_FILE: "/run/oneuptime-browser-runner/key"
+  PROBE_BROWSER_RUNNER_URL: "http://127.0.0.1:4100"
   PROBE_CONFIG_ENV_PREFIX: "GLOBAL_PROBE_1"
   PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS: "${GLOBAL_PROBE_1_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS:-60000}"
   PROBE_DESCRIPTION: "${GLOBAL_PROBE_1_DESCRIPTION:-Global probe to monitor oneuptime resources}"
@@ -973,6 +975,8 @@ services:
   # a restart of Valkey, in an append-only file in the valkey volume.
   valkey:
     image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}valkey/valkey:9.1-alpine
+    profiles:
+      - ha
     restart: always
     stop_grace_period: 60s
     networks:
@@ -1191,8 +1195,6 @@ services:
         condition: service_completed_successfully
       postgres:
         condition: service_healthy
-      valkey:
-        condition: service_healthy
       clickhouse:
         condition: service_healthy
     environment:
@@ -1201,32 +1203,19 @@ services:
       # docker-compose: Server Setup sends its admin to the quickstart's own
       # backup steps, as it has no npm run backup.
       INSTALLED_WITH: docker-compose-quickstart
+      # Distroless Rust app reads secrets directly from *_FILE paths (ou-config).
+      ONEUPTIME_SECRET_FILE: /run/oneuptime-secrets/ONEUPTIME_SECRET
+      ENCRYPTION_SECRET_FILE: /run/oneuptime-secrets/ENCRYPTION_SECRET
+      DATABASE_PASSWORD_FILE: /run/oneuptime-secrets/DATABASE_PASSWORD
+      CLICKHOUSE_PASSWORD_FILE: /run/oneuptime-secrets/CLICKHOUSE_PASSWORD
+      VALKEY_PASSWORD_FILE: /run/oneuptime-secrets/VALKEY_PASSWORD
+      REGISTER_PROBE_KEY_FILE: /run/oneuptime-secrets/REGISTER_PROBE_KEY
+      GLOBAL_RUNNER_KEY_FILE: /run/oneuptime-secrets/GLOBAL_RUNNER_KEY
     volumes:
       - server-secrets:/run/oneuptime-secrets:ro
       - *trusted-ca-certificates-file
-    command:
-      - /bin/sh
-      - -c
-      - |
-        # The image's heap rule, word for word (from its start script, which
-        # this command replaces; Tests/Ops/ComposeMemoryLimits.test.js holds
-        # it to the image's), before set -eu, as it reads files that
-        # may not be there: three quarters of a container memory limit, at
-        # most NODE_MAX_HEAP_MB; without a limit, NODE_MAX_HEAP_MB or 8096 MB.
-        heap=8096; found=0; for file in "/sys/fs/cgroup$$(sed -n 's/^0:://p' /proc/self/cgroup 2>/dev/null)/memory.max" /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory/memory.limit_in_bytes; do limit=$$(cat "$$file" 2>/dev/null); case $$limit in ''|*[!0-9]*|????????????????*) ;; *) found=1; heap=$$((limit / 1048576 * 3 / 4)); [ $$heap -ge 256 ] || heap=256; case $${NODE_MAX_HEAP_MB:-} in ''|*[!0-9]*|????????*) [ $$heap -le 8096 ] || heap=8096 ;; *) max_heap=$$NODE_MAX_HEAP_MB; [ $$max_heap -ge 256 ] || max_heap=256; [ $$heap -le $$max_heap ] || heap=$$max_heap ;; esac; break ;; esac; done; if [ $$found -eq 0 ]; then case $${NODE_MAX_HEAP_MB:-} in ''|*[!0-9]*|????????*) ;; *) heap=$$NODE_MAX_HEAP_MB; [ $$heap -ge 256 ] || heap=256 ;; esac; fi;
-        set -eu
-        export ONEUPTIME_SECRET="$$(cat /run/oneuptime-secrets/ONEUPTIME_SECRET)"
-        export ENCRYPTION_SECRET="$$(cat /run/oneuptime-secrets/ENCRYPTION_SECRET)"
-        export DATABASE_PASSWORD="$$(cat /run/oneuptime-secrets/DATABASE_PASSWORD)"
-        export CLICKHOUSE_PASSWORD="$$(cat /run/oneuptime-secrets/CLICKHOUSE_PASSWORD)"
-        export VALKEY_PASSWORD="$$(cat /run/oneuptime-secrets/VALKEY_PASSWORD)"
-        export REDIS_PASSWORD="$$VALKEY_PASSWORD"
-        export REGISTER_PROBE_KEY="$$(cat /run/oneuptime-secrets/REGISTER_PROBE_KEY)"
-        export GLOBAL_RUNNER_KEY="$$(cat /run/oneuptime-secrets/GLOBAL_RUNNER_KEY)"
-        export NODE_OPTIONS="--max-old-space-size=$${heap}$${NODE_OPTIONS:+ $$NODE_OPTIONS}"
-        exec node --no-node-snapshot --require Common/Server/Utils/TsNode/PrecompiledSourceMaps.js Index.js
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS \"http://127.0.0.1:$${PORT:-3002}/status/ready\" >/dev/null"]
+      test: ["CMD", "/usr/local/bin/oneuptime-healthcheck"]
       interval: 15s
       timeout: 10s
       retries: 10
@@ -1333,34 +1322,61 @@ services:
       # the ingress, by its name. The full install's probe uses the server's
       # network, and localhost.
       ONEUPTIME_URL: ${GLOBAL_PROBE_1_ONEUPTIME_URL:-http://ingress:7849}
+      # Rust probe reads secrets directly from *_FILE paths.
+      REGISTER_PROBE_KEY_FILE: /run/oneuptime-agent-secrets/REGISTER_PROBE_KEY
+      PROBE_KEY_FILE: /run/oneuptime-agent-secrets/GLOBAL_PROBE_1_KEY
     volumes:
       - agent-secrets:/run/oneuptime-agent-secrets:ro
+      - browser-runner-key:/run/oneuptime-browser-runner
       - *trusted-ca-certificates-file
-    command:
-      - /bin/sh
-      - -c
-      - |
-        # The image's heap rule, word for word (from its start script, which
-        # this command replaces; Tests/Ops/ComposeMemoryLimits.test.js holds
-        # it to the image's), before set -eu, as it reads files that
-        # may not be there: three quarters of a container memory limit, at
-        # most NODE_MAX_HEAP_MB; without a limit, NODE_MAX_HEAP_MB or 8096 MB.
-        heap=8096; found=0; for file in "/sys/fs/cgroup$$(sed -n 's/^0:://p' /proc/self/cgroup 2>/dev/null)/memory.max" /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory/memory.limit_in_bytes; do limit=$$(cat "$$file" 2>/dev/null); case $$limit in ''|*[!0-9]*|????????????????*) ;; *) found=1; heap=$$((limit / 1048576 * 3 / 4)); [ $$heap -ge 256 ] || heap=256; case $${NODE_MAX_HEAP_MB:-} in ''|*[!0-9]*|????????*) [ $$heap -le 8096 ] || heap=8096 ;; *) max_heap=$$NODE_MAX_HEAP_MB; [ $$max_heap -ge 256 ] || max_heap=256; [ $$heap -le $$max_heap ] || heap=$$max_heap ;; esac; break ;; esac; done; if [ $$found -eq 0 ]; then case $${NODE_MAX_HEAP_MB:-} in ''|*[!0-9]*|????????*) ;; *) heap=$$NODE_MAX_HEAP_MB; [ $$heap -ge 256 ] || heap=256 ;; esac; fi;
-        set -eu
-        export REGISTER_PROBE_KEY="$$(cat /run/oneuptime-agent-secrets/REGISTER_PROBE_KEY)"
-        export PROBE_KEY="$$(cat /run/oneuptime-agent-secrets/GLOBAL_PROBE_1_KEY)"
-        # With neither a container memory limit nor NODE_MAX_HEAP_MB, node
-        # sizes its heap to the server itself, as it did here before the rule.
-        if [ "$$found" -eq 1 ] || [ -n "$${NODE_MAX_HEAP_MB:-}" ]; then
-          export NODE_OPTIONS="--max-old-space-size=$${heap}$${NODE_OPTIONS:+ $$NODE_OPTIONS}"
-        fi
-        exec node --no-node-snapshot --require Common/Server/Utils/TsNode/PrecompiledSourceMaps.js Index.js
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS \"http://127.0.0.1:$${PORT:-3874}/status/ready\" >/dev/null"]
+      test: ["CMD", "/usr/local/bin/oneuptime-healthcheck"]
       interval: 15s
       timeout: 5s
       retries: 5
       start_period: 45s
+    logging: *default-logging
+
+  # Optional isolated Chromium/Firefox browser runner for probe-1 synthetic
+  # monitors, off unless COMPOSE_PROFILES=browser-synthetics. Shares probe-1's
+  # network namespace so 127.0.0.1:4100 stays loopback-only.
+  browser-runner:
+    image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}oneuptime/browser-runner:${APP_TAG:-release}
+    profiles:
+      - browser-synthetics
+    restart: always
+    stop_grace_period: 30s
+    network_mode: "service:probe-1"
+    user: "65532:65532"
+    mem_limit: ${GLOBAL_PROBE_1_MEMORY_LIMIT:-0}
+    shm_size: ${GLOBAL_PROBE_1_SHM_SIZE:-512m}
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=./compose.quickstart.seccomp.json
+    depends_on:
+      init-secrets:
+        condition: service_completed_successfully
+      probe-1:
+        condition: service_started
+    environment:
+      BIND_HOST: 127.0.0.1
+      PORT: "4100"
+      PROBE_BROWSER_RUNNER_KEY_FILE: /run/oneuptime-browser-runner/key
+      PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES: "${GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES:-}"
+      PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES: "${GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_DISK_BYTES:-268435456}"
+      PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED: "true"
+      NODE_EXTRA_CA_CERTS: "${TRUSTED_CA_CERTIFICATES_FILE:+/etc/oneuptime/trusted-ca-certificates.pem}"
+    volumes:
+      - browser-runner-key:/run/oneuptime-browser-runner
+      - *trusted-ca-certificates-file
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4100/healthz').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
     logging: *default-logging
 
   global-runner:
@@ -1378,27 +1394,11 @@ services:
         condition: service_healthy
     environment:
       <<: *global-runner-env
+      # Rust runner reads ONEUPTIME_RUNNER_KEY directly from *_FILE (ou-config).
+      ONEUPTIME_RUNNER_KEY_FILE: /run/oneuptime-agent-secrets/GLOBAL_RUNNER_KEY
     volumes:
       - agent-secrets:/run/oneuptime-agent-secrets:ro
       - *trusted-ca-certificates-file
-    command:
-      - /bin/sh
-      - -c
-      - |
-        # The image's heap rule, word for word (from its start script, which
-        # this command replaces; Tests/Ops/ComposeMemoryLimits.test.js holds
-        # it to the image's), before set -eu, as it reads files that
-        # may not be there: three quarters of a container memory limit, at
-        # most NODE_MAX_HEAP_MB; without a limit, NODE_MAX_HEAP_MB or 8096 MB.
-        heap=8096; found=0; for file in "/sys/fs/cgroup$$(sed -n 's/^0:://p' /proc/self/cgroup 2>/dev/null)/memory.max" /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory/memory.limit_in_bytes; do limit=$$(cat "$$file" 2>/dev/null); case $$limit in ''|*[!0-9]*|????????????????*) ;; *) found=1; heap=$$((limit / 1048576 * 3 / 4)); [ $$heap -ge 256 ] || heap=256; case $${NODE_MAX_HEAP_MB:-} in ''|*[!0-9]*|????????*) [ $$heap -le 8096 ] || heap=8096 ;; *) max_heap=$$NODE_MAX_HEAP_MB; [ $$max_heap -ge 256 ] || max_heap=256; [ $$heap -le $$max_heap ] || heap=$$max_heap ;; esac; break ;; esac; done; if [ $$found -eq 0 ]; then case $${NODE_MAX_HEAP_MB:-} in ''|*[!0-9]*|????????*) ;; *) heap=$$NODE_MAX_HEAP_MB; [ $$heap -ge 256 ] || heap=256 ;; esac; fi;
-        set -eu
-        export ONEUPTIME_RUNNER_KEY="$$(cat /run/oneuptime-agent-secrets/GLOBAL_RUNNER_KEY)"
-        # With neither a container memory limit nor NODE_MAX_HEAP_MB, node
-        # sizes its heap to the server itself, as it did here before the rule.
-        if [ "$$found" -eq 1 ] || [ -n "$${NODE_MAX_HEAP_MB:-}" ]; then
-          export NODE_OPTIONS="--max-old-space-size=$${heap}$${NODE_OPTIONS:+ $$NODE_OPTIONS}"
-        fi
-        exec node --no-node-snapshot --require Common/Server/Utils/TsNode/PrecompiledSourceMaps.js Index.js
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS \"http://127.0.0.1:$${PORT:-3877}/status/live\" >/dev/null"]
       interval: 15s
@@ -1583,6 +1583,7 @@ volumes:
   agent-secrets:
   valkey:
   clamav:
+  browser-runner-key:
 
 networks:
   oneuptime:

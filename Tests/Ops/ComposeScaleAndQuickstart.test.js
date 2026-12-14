@@ -360,19 +360,22 @@ describe("3 & 4. stop_grace_period, healthchecks, and depends_on ordering", () =
   });
 
   test("app, ingress, probe-1, probe-2, and global-runner define healthchecks", () => {
-    expect(base.services.app.healthcheck.test.join(" ")).toContain(
-      "/status/ready",
-    );
+    expect(base.services.app.healthcheck.test).toEqual([
+      "CMD",
+      "/usr/local/bin/oneuptime-healthcheck",
+    ]);
     expect(base.services.ingress.environment.PORT).toBe("7851");
     expect(base.services.ingress.healthcheck.test.join(" ")).toContain(
       "/status/ready",
     );
-    expect(base.services["probe-1"].healthcheck.test.join(" ")).toContain(
-      "/status/ready",
-    );
-    expect(base.services["probe-2"].healthcheck.test.join(" ")).toContain(
-      "/status/ready",
-    );
+    expect(base.services["probe-1"].healthcheck.test).toEqual([
+      "CMD",
+      "/usr/local/bin/oneuptime-healthcheck",
+    ]);
+    expect(base.services["probe-2"].healthcheck.test).toEqual([
+      "CMD",
+      "/usr/local/bin/oneuptime-healthcheck",
+    ]);
     expect(base.services["global-runner"].healthcheck.test.join(" ")).toContain(
       "/status/live",
     );
@@ -434,9 +437,9 @@ describe("3 & 4. stop_grace_period, healthchecks, and depends_on ordering", () =
   test("docker-compose.yml waits for app healthy before starting ingress, probe-1, and global-runner, declaring direct dependencies only", () => {
     expect(prod.services.app.depends_on).toEqual({
       postgres: { condition: "service_healthy" },
-      valkey: { condition: "service_healthy" },
       clickhouse: { condition: "service_healthy" },
     });
+    expect(prod.services.valkey.profiles).toEqual(["ha"]);
     expect(prod.services.ingress.depends_on).toEqual({
       postgres: { condition: "service_healthy" },
       app: { condition: "service_healthy" },
@@ -505,7 +508,10 @@ describe("5 & 6. Scale profiles and standalone quickstart structure", () => {
         RUN_DATABASE_MIGRATIONS_ON_BOOT: "false",
       }),
     );
-    expect(critical.healthcheck.test.join(" ")).toContain("/status/ready");
+    expect(critical.healthcheck.test).toEqual([
+      "CMD",
+      "/usr/local/bin/oneuptime-healthcheck",
+    ]);
 
     expect(scale.services["telemetry-writer"].profiles).toEqual([
       "telemetry-writer",
@@ -580,12 +586,15 @@ describe("5 & 6. Scale profiles and standalone quickstart structure", () => {
       quickstart.services.postgres.environment.POSTGRES_PASSWORD_FILE,
     ).toBe("/run/oneuptime-secrets/DATABASE_PASSWORD");
     // The probe and the runner: their own keys, and the file of certificate authorities (#13117).
-    for (const agent of ["probe-1", "global-runner"]) {
-      expect(quickstart.services[agent].volumes).toEqual([
-        "agent-secrets:/run/oneuptime-agent-secrets:ro",
-        quickstart["x-trusted-ca-certificates-file"],
-      ]);
-    }
+    expect(quickstart.services["probe-1"].volumes).toEqual([
+      "agent-secrets:/run/oneuptime-agent-secrets:ro",
+      "browser-runner-key:/run/oneuptime-browser-runner",
+      quickstart["x-trusted-ca-certificates-file"],
+    ]);
+    expect(quickstart.services["global-runner"].volumes).toEqual([
+      "agent-secrets:/run/oneuptime-agent-secrets:ro",
+      quickstart["x-trusted-ca-certificates-file"],
+    ]);
 
     // No datastore ports published; all services define stop_grace_period and healthchecks.
     for (const ds of ["postgres", "clickhouse", "valkey"]) {
@@ -640,7 +649,7 @@ describeWithCompose(
     test("low-ram stack renders cleanly with low-RAM Postgres, ClickHouse, and Valkey 256mb even with config.example.env exported", () => {
       const { config, stderr } = renderWithProfiles(
         ["docker-compose.yml", "docker-compose.low-ram.yml"],
-        [],
+        ["ha"],
       );
 
       expect(stderr).toBe("");
@@ -743,7 +752,6 @@ describeWithCompose(
           "init-secrets",
           "postgres",
           "probe-1",
-          "valkey",
         ]);
         expect(Object.keys(rendered.configs).sort()).toEqual([
           "clickhouse_cluster",

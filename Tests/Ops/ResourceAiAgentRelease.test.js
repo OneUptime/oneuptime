@@ -76,15 +76,17 @@ const COMMON_ACCESS_TYPES =
   "packages/Common/Types/ResourceAiAgent/ResourceAiAccess.ts";
 
 const IMAGE = "resource-ai-agent";
+const UNIFIED_AGENT_IMAGE = "agent";
+const UNIFIED_AGENT_DOCKERFILE = "./rust/Dockerfile.oneuptime-agent";
 const REPOSITORY = `oneuptime/${IMAGE}`;
 const AGENT_DIR = "agents/ResourceAIAgent";
 const DOCKERFILE = `./${AGENT_DIR}/Dockerfile`;
 const TEMPLATE = `${AGENT_DIR}/Dockerfile.tpl`;
 const AGENT_ACCESS_TYPES = `${AGENT_DIR}/Common/Types/ResourceAiAgent/ResourceAiAccess.ts`;
-const BUILD_JOB = `${IMAGE}-docker-image-build`;
-const MERGE_JOB = `${IMAGE}-docker-image-merge`;
+const BUILD_JOB = `${UNIFIED_AGENT_IMAGE}-docker-image-build`;
+const MERGE_JOB = `${UNIFIED_AGENT_IMAGE}-docker-image-merge`;
 const RELEASE_MERGE_JOB = "merge-core-docker-images";
-const PR_BUILD_JOB = `docker-build-${IMAGE}`;
+const PR_BUILD_JOB = `docker-build-${UNIFIED_AGENT_IMAGE}`;
 const RELEASE_VERSION = "${{needs.read-version.outputs.major_minor}}";
 const PLATFORMS = ["linux/amd64", "linux/arm64"];
 const RELEASE_E2E_JOBS = [
@@ -403,13 +405,7 @@ describe("the image", () => {
   });
 
   test("has no enterprise target: both tags are the same build, so only the community tag gets an SBOM", () => {
-    const stages = parseStages(
-      render(read(TEMPLATE), "production", {
-        fileExists: (relativePath) => {
-          return fs.existsSync(path.join(REPO_ROOT, relativePath));
-        },
-      }),
-    );
+    const stages = parseStages(read(UNIFIED_AGENT_DOCKERFILE));
 
     expect(
       stages.map((stage) => {
@@ -417,57 +413,40 @@ describe("the image", () => {
       }),
     ).not.toContain("enterprise");
   });
-
-  test("CI builds it with the Node major the image runs", () => {
-    const from = /^FROM\s+\S*\/node:(\d+)-alpine/m.exec(read(TEMPLATE));
-    expect(from).not.toBeNull();
-
-    for (const [file, job] of [
-      [RELEASE_WORKFLOW, BUILD_JOB],
-      [TEST_RELEASE_WORKFLOW, BUILD_JOB],
-    ]) {
-      const setupNode = readYaml(file).jobs[job].steps.find((step) => {
-        return /^actions\/setup-node@/.test(step.uses || "");
-      });
-      expect({ file, node: String(setupNode.with["node-version"]) }).toEqual({
-        file,
-        node: from[1],
-      });
-    }
-  });
 });
 
-describe("release.yml: the resource AI agent image", () => {
+describe("release.yml: the unified Rust agent image (replaces resource-ai-agent)", () => {
   const jobs = readYaml(RELEASE_WORKFLOW).jobs;
-  const builds = callsFor(jobs, "build_docker_images.sh", IMAGE);
-  const merges = callsFor(jobs, "merge_docker_manifests.sh", IMAGE);
+  const builds = callsFor(jobs, "build_docker_images.sh", UNIFIED_AGENT_IMAGE);
+  const merges = callsFor(
+    jobs,
+    "merge_docker_manifests.sh",
+    UNIFIED_AGENT_IMAGE,
+  );
 
-  test("is built once, by its own job, from agents/ResourceAIAgent's Dockerfile, with the repository as context", () => {
+  test("is built once, by its own job, from rust/Dockerfile.oneuptime-agent, with the repository as context", () => {
     expect(
       builds.map((build) => {
         return build.job;
       }),
     ).toEqual([BUILD_JOB]);
-    expect(flagValue(builds[0].command, "--dockerfile")).toBe(DOCKERFILE);
+    expect(flagValue(builds[0].command, "--dockerfile")).toBe(
+      UNIFIED_AGENT_DOCKERFILE,
+    );
     expect(flagValue(builds[0].command, "--context")).toBe(".");
     expect(flagValue(builds[0].command, "--git-sha")).toBe("${{ github.sha }}");
   });
 
-  test("renders its Dockerfile from the template (npm run prerun, with the pinned gomplate) before building", () => {
+  test("uses the checked-in Rust Dockerfile directly without template rendering", () => {
+    expect(fs.existsSync(path.join(REPO_ROOT, UNIFIED_AGENT_DOCKERFILE))).toBe(
+      true,
+    );
     const steps = jobs[BUILD_JOB].steps;
-    const setup = steps.findIndex((step) => {
-      return step.uses === "./.github/actions/setup-gomplate";
-    });
-    const prerun = steps.findIndex((step) => {
-      return stepCommand(step).trim() === "npm run prerun";
-    });
     const build = steps.findIndex((step) => {
       return stepCommand(step).includes("build_docker_images.sh");
     });
 
-    expect(setup).toBeGreaterThan(-1);
-    expect(prerun).toBeGreaterThan(setup);
-    expect(build).toBeGreaterThan(prerun);
+    expect(build).toBeGreaterThan(-1);
   });
 
   test("for amd64 and arm64, each on its own native runner, at this release's version", () => {
@@ -522,7 +501,7 @@ describe("release.yml: the resource AI agent image", () => {
     // One job for every image (see ReleaseCriticalPath.test.js), not a matrix.
     expect(push.strategy).toBeUndefined();
     expect(releaseTagImages(push)).toEqual(
-      expect.arrayContaining([IMAGE, "app"]),
+      expect.arrayContaining([UNIFIED_AGENT_IMAGE, "app"]),
     );
     expect(needsOf(push)).toEqual(
       expect.arrayContaining([RELEASE_MERGE_JOB, ...RELEASE_E2E_JOBS]),
@@ -541,7 +520,7 @@ describe("release.yml: the resource AI agent image", () => {
     // place `release` could move from.
     const movers = Object.entries(jobs)
       .filter(([, job]) => {
-        return retagsImage(job, IMAGE);
+        return retagsImage(job, UNIFIED_AGENT_IMAGE);
       })
       .map(([name]) => {
         return name;
@@ -573,14 +552,17 @@ describe("release.yml: the resource AI agent image", () => {
   test("the jobs it adds need only jobs that exist", () => {
     const own = Object.fromEntries(
       Object.entries(jobs).filter(([name]) => {
-        return name.startsWith(`${IMAGE}-`);
+        return name.startsWith(`${UNIFIED_AGENT_IMAGE}-`);
       }),
     );
 
     expect(Object.keys(own).sort()).toEqual([BUILD_JOB]);
     expect(
       danglingNeeds({ ...jobs }).filter((entry) => {
-        return entry.startsWith(`${IMAGE}-`) || entry.includes(`-> ${IMAGE}`);
+        return (
+          entry.startsWith(`${UNIFIED_AGENT_IMAGE}-`) ||
+          entry.includes(`-> ${UNIFIED_AGENT_IMAGE}`)
+        );
       }),
     ).toEqual([]);
   });
@@ -593,9 +575,9 @@ describe("generate_sboms.sh: the image is scanned", () => {
   const enterprise = readBashArray(script, "ENTERPRISE_IMAGES");
 
   test("it is listed in IMAGES, not skipped, and its enterprise tag is not scanned twice", () => {
-    expect(scanned).toContain(IMAGE);
-    expect(skipped).not.toContain(IMAGE);
-    expect(enterprise).not.toContain(IMAGE);
+    expect(scanned).toContain(UNIFIED_AGENT_IMAGE);
+    expect(skipped).not.toContain(UNIFIED_AGENT_IMAGE);
+    expect(enterprise).not.toContain(UNIFIED_AGENT_IMAGE);
   });
 
   test("every image release.yml builds is either scanned or skipped on purpose (the script's own drift check)", () => {
@@ -611,12 +593,12 @@ describe("generate_sboms.sh: the image is scanned", () => {
   });
 });
 
-describe("build.yml: pull requests build the resource AI agent image", () => {
+describe("build.yml: pull requests build the unified Rust agent image", () => {
   const jobs = readYaml(BUILD_WORKFLOW).jobs;
   const releaseBuild = callsFor(
     readYaml(RELEASE_WORKFLOW).jobs,
     "build_docker_images.sh",
-    IMAGE,
+    UNIFIED_AGENT_IMAGE,
   )[0];
 
   test("from the Dockerfile the release builds", () => {
@@ -628,19 +610,7 @@ describe("build.yml: pull requests build the resource AI agent image", () => {
     ).toEqual([flagValue(releaseBuild.command, "--dockerfile")]);
   });
 
-  test("renders the Dockerfile with the pinned gomplate first, and warms its base image before building", () => {
-    const steps = jobs[PR_BUILD_JOB].steps;
-    const setup = steps.findIndex((step) => {
-      return step.uses === "./.github/actions/setup-gomplate";
-    });
-    const prerun = steps.findIndex((step) => {
-      return stepCommand(step).trim() === "npm run prerun";
-    });
-    const { built } = dockerfileSteps(jobs[PR_BUILD_JOB]);
-
-    expect(setup).toBeGreaterThan(-1);
-    expect(prerun).toBeGreaterThan(setup);
-    expect(built[0].index).toBeGreaterThan(prerun);
+  test("warms its base image before building", () => {
     expect(warmUpProblems(jobs[PR_BUILD_JOB])).toEqual([]);
   });
 
@@ -653,10 +623,14 @@ describe("build.yml: pull requests build the resource AI agent image", () => {
   });
 });
 
-describe("test-release.yaml: every push to main builds the resource AI agent for both architectures", () => {
+describe("test-release.yaml: every push to main builds the unified Rust agent for both architectures", () => {
   const jobs = readYaml(TEST_RELEASE_WORKFLOW).jobs;
-  const builds = callsFor(jobs, "build_docker_images.sh", IMAGE);
-  const merges = callsFor(jobs, "merge_docker_manifests.sh", IMAGE);
+  const builds = callsFor(jobs, "build_docker_images.sh", UNIFIED_AGENT_IMAGE);
+  const merges = callsFor(
+    jobs,
+    "merge_docker_manifests.sh",
+    UNIFIED_AGENT_IMAGE,
+  );
 
   test("from the Dockerfile the release builds, at the -test version, with the test tags", () => {
     expect(
@@ -668,7 +642,9 @@ describe("test-release.yaml: every push to main builds the resource AI agent for
     expect(needsOf(jobs[BUILD_JOB])).toEqual(
       expect.arrayContaining(["read-version"]),
     );
-    expect(flagValue(builds[0].command, "--dockerfile")).toBe(DOCKERFILE);
+    expect(flagValue(builds[0].command, "--dockerfile")).toBe(
+      UNIFIED_AGENT_DOCKERFILE,
+    );
     expect(flagValue(builds[0].command, "--version")).toBe(
       `${RELEASE_VERSION}-test`,
     );

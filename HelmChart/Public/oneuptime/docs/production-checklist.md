@@ -182,7 +182,7 @@ So that an upgrade happens only when you choose it:
   key:
 
   ```console
-  kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js succeeded
+  kubectl exec deploy/my-oneuptime-app -- oneuptime backup-check-in succeeded
   ```
 
   See

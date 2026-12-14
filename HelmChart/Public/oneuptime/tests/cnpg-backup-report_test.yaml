@@ -11,8 +11,8 @@
 #
 # What these hold: it is rendered with the ScheduledBackup and only then, and
 # postgresOperator.cnpg.backup.reportToOneUptime.enabled: false turns it off;
-# it runs the check-in script of the app's image (packages/App/scripts/
-# backup-check-in.js, which Tests/Ops/BackupCheckIn runs); its service
+# it runs the check-in of the app's image (oneuptime backup-check-in, the
+# port of packages/App/scripts/backup-check-in.js); its service
 # account may get and list Backups, in the release's namespace, and do
 # nothing else; and the cluster key reaches it by reference to the Secret the
 # app pods read it from, never inline.
@@ -229,12 +229,11 @@ tests:
       - matchRegex:
           path: spec.jobTemplate.spec.template.spec.containers[0].image
           pattern: '^registry\.example\.com/oneuptime/app:'
-      - equal:
+      - notExists:
           path: spec.jobTemplate.spec.template.spec.containers[0].workingDir
-          value: /usr/src/app
       - equal:
           path: spec.jobTemplate.spec.template.spec.containers[0].command
-          value: ["node", "scripts/backup-check-in.js", "cloudnativepg"]
+          value: ["/usr/local/bin/oneuptime", "backup-check-in", "cloudnativepg"]
       - notExists:
           path: spec.jobTemplate.spec.template.spec.containers[0].args
 

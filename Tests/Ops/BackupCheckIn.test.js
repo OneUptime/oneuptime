@@ -27,8 +27,8 @@
  *     is not followed; a key OneUptime ships is never sent;
  *   - anything that did not tell OneUptime fails the Job, or the hook.
  *
- * The chart renders the CronJob (tests/cnpg-backup-report_test.yaml), and
- * the image ships the script where the CronJob runs it (below); the server
+ * The chart renders the CronJob (tests/cnpg-backup-report_test.yaml), which
+ * runs the script's port in the app's image (below); the server
  * reads what it sends (Common's BackupScriptRun tests), and ClusterKeyGuard
  * and App's ClusterKeyToolsOverHttp hold how it presents the key.
  */
@@ -49,8 +49,7 @@ const CRON_JOB = path.join(
   REPO_ROOT,
   "HelmChart/Public/oneuptime/templates/postgresql-cnpg-backup-report.yaml",
 );
-const APP_DOCKERFILE = path.join(REPO_ROOT, "packages/App/Dockerfile.tpl");
-const DOCKER_IGNORE = path.join(REPO_ROOT, ".dockerignore");
+const APP_DOCKERFILE = path.join(REPO_ROOT, "rust/Dockerfile.app");
 
 const NAMESPACE = "oneuptime";
 const CLUSTER = "ou-postgresql-cnpg";
@@ -668,41 +667,25 @@ describe("what it sends is what the server reads (#12904)", () => {
 });
 
 /*
- * The chart's CronJob runs the script the app's image ships, where the image
- * puts it: packages/App is copied whole to /usr/src/app, and nothing the
- * build prunes or leaves out of its context takes the script away.
+ * The chart's CronJob runs the app image's oneuptime backup-check-in, the
+ * script's port (ou-ops' backup_check_in.rs): the image is distroless, with
+ * no Node.js to run the script, and puts the binary at /usr/local/bin.
  */
-describe("the app's image ships the script where the chart's CronJob runs it", () => {
-  test("the CronJob runs scripts/backup-check-in.js from /usr/src/app, for CloudNativePG's backups", () => {
+describe("the app's image ships the command the chart's CronJob runs", () => {
+  test("the CronJob runs oneuptime backup-check-in, for CloudNativePG's backups, with no working folder", () => {
     const cronJob = fs.readFileSync(CRON_JOB, "utf8");
 
-    expect(cronJob).toContain("workingDir: /usr/src/app\n");
+    expect(cronJob).not.toContain("workingDir:");
     expect(cronJob).toContain(
-      'command: ["node", "scripts/backup-check-in.js", "cloudnativepg"]\n',
+      'command: ["/usr/local/bin/oneuptime", "backup-check-in", "cloudnativepg"]\n',
     );
-    expect(fs.existsSync(SCRIPT)).toBe(true);
   });
 
-  test("the image copies packages/App to /usr/src/app, and neither the build nor .dockerignore drops scripts/", () => {
+  test("the image puts the oneuptime binary at /usr/local/bin", () => {
     const dockerfile = fs.readFileSync(APP_DOCKERFILE, "utf8");
-    const ignored = fs
-      .readFileSync(DOCKER_IGNORE, "utf8")
-      .split("\n")
-      .map((line) => {
-        return line.trim();
-      })
-      .filter((line) => {
-        return line && !line.startsWith("#");
-      });
 
     expect(dockerfile).toContain(
-      "COPY --chown=1000:1000 ./packages/App /usr/src/app\n",
+      "COPY --from=binary /usr/local/bin/oneuptime /usr/local/bin/oneuptime\n",
     );
-    expect(dockerfile).not.toMatch(/\/usr\/src\/app\/scripts/);
-    expect(
-      ignored.filter((line) => {
-        return /(^|\/)scripts(\/|$)|backup-check-in/.test(line);
-      }),
-    ).toEqual([]);
   });
 });

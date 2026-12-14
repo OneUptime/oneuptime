@@ -138,6 +138,20 @@ const ALLOWED_DIFFERENCES = {
    * it has no npm run backup (ServerInstallKind).
    */
   INSTALLED_WITH: ["app"],
+  /*
+   * The distroless Rust app, Rust probe, and Rust runner read secrets directly
+   * from *_FILE paths (ou-config) instead of running a shell wrapper around
+   * Node.js.
+   */
+  ONEUPTIME_SECRET_FILE: ["app"],
+  ENCRYPTION_SECRET_FILE: ["app"],
+  DATABASE_PASSWORD_FILE: ["app"],
+  CLICKHOUSE_PASSWORD_FILE: ["app"],
+  VALKEY_PASSWORD_FILE: ["app"],
+  REGISTER_PROBE_KEY_FILE: ["app", "probe-1"],
+  GLOBAL_RUNNER_KEY_FILE: ["app"],
+  PROBE_KEY_FILE: ["probe-1"],
+  ONEUPTIME_RUNNER_KEY_FILE: ["global-runner"],
 };
 
 function isAllowedDifference(service, name) {
@@ -1024,13 +1038,28 @@ describe("compose.quickstart.yml", () => {
         return !(name in anchor) || environment[name] !== anchor[name];
       });
 
-      expect({ service: entry.service, own }).toEqual({
+      expect({ service: entry.service, own: own.sort() }).toEqual({
         service: entry.service,
-        own:
+        own: (
           {
-            app: ["INSTALLED_WITH"],
-            "probe-1": ["ONEUPTIME_URL"],
-          }[entry.service] || [],
+            app: [
+              "CLICKHOUSE_PASSWORD_FILE",
+              "DATABASE_PASSWORD_FILE",
+              "ENCRYPTION_SECRET_FILE",
+              "GLOBAL_RUNNER_KEY_FILE",
+              "INSTALLED_WITH",
+              "ONEUPTIME_SECRET_FILE",
+              "REGISTER_PROBE_KEY_FILE",
+              "VALKEY_PASSWORD_FILE",
+            ],
+            "probe-1": [
+              "ONEUPTIME_URL",
+              "PROBE_KEY_FILE",
+              "REGISTER_PROBE_KEY_FILE",
+            ],
+            "global-runner": ["ONEUPTIME_RUNNER_KEY_FILE"],
+          }[entry.service] || []
+        ).sort(),
       });
     }
 
@@ -1315,10 +1344,13 @@ describeWithCompose("the quickstart against the full install", () => {
   });
 
   test("its Valkey runs as the full install's, with its password from the server-secrets volume, and VALKEY_APPEND_ONLY in .env turns its append-only file on (#13060)", () => {
-    const theirs = renderFullInstall().config.services.valkey;
-    const ours = renderQuickstart().config.services.valkey;
-    const kept = renderQuickstart("VALKEY_APPEND_ONLY=yes\n").config.services
+    const theirs = renderFullInstall({ COMPOSE_PROFILES: "ha" }).config.services
       .valkey;
+    const ours = renderQuickstart("COMPOSE_PROFILES=ha\n").config.services
+      .valkey;
+    const kept = renderQuickstart(
+      "COMPOSE_PROFILES=ha\nVALKEY_APPEND_ONLY=yes\n",
+    ).config.services.valkey;
 
     expect(ours.image).toBe(theirs.image);
     expect(ours.command.slice(0, 2)).toEqual(theirs.command.slice(0, 2));
@@ -1408,6 +1440,8 @@ describeWithCompose("the quickstart against the full install", () => {
     expect(ours.services.clamav.environment.CLAMAV_NO_FRESHCLAMD).toBe("true");
     expect(ours.services.app.environment.CLAMAV_HOST).toBe("clamav");
     expect(ours.volumes.clamav).toBeDefined();
-    expect(ours.volumes.valkey).toBeDefined();
+    expect(
+      renderQuickstart("COMPOSE_PROFILES=ha\n").config.volumes.valkey,
+    ).toBeDefined();
   });
 });

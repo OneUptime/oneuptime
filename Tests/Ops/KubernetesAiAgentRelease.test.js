@@ -45,8 +45,8 @@ const CHART_VALUES = "HelmChart/Public/kubernetes-agent/values.yaml";
 const COMMON_AI_ACCESS_TYPES =
   "packages/Common/Types/Kubernetes/KubernetesClusterAiAccess.ts";
 
-const IMAGE = "kubernetes-ai-agent";
-const DOCKERFILE = "./agents/KubernetesAIAgent/Dockerfile";
+const IMAGE = "agent";
+const DOCKERFILE = "./rust/Dockerfile.oneuptime-agent";
 const BUILD_JOB = `${IMAGE}-docker-image-build`;
 const MERGE_JOB = `${IMAGE}-docker-image-merge`;
 const RELEASE_MERGE_JOB = "merge-core-docker-images";
@@ -630,7 +630,9 @@ describe("the release-order checks' own machinery", () => {
     );
 
     expect(flagValue(build.command, "--version")).toBe(RELEASE_VERSION);
-    expect(flagValue(build.command, "--dockerfile")).toBe(DOCKERFILE);
+    expect(flagValue(build.command, "--dockerfile")).toBe(
+      "./agents/KubernetesAIAgent/Dockerfile",
+    );
     expect(hasFlag(build.command, "--extra-tags")).toBe(true);
     expect(hasFlag(build.command, "--extra-enterprise-tags")).toBe(false);
     expect(mergedTags(merge.command)).toEqual([
@@ -928,16 +930,14 @@ describe("release.yml: the Kubernetes AI agent image", () => {
   const builds = callsFor(jobs, "build_docker_images.sh", IMAGE);
   const merges = callsFor(jobs, "merge_docker_manifests.sh", IMAGE);
 
-  test("is built once, by its own job, from agents/KubernetesAIAgent's Dockerfile", () => {
+  test("is built once, by its own job, from rust/Dockerfile.oneuptime-agent", () => {
     expect(
       builds.map((build) => {
         return build.job;
       }),
     ).toEqual([BUILD_JOB]);
     expect(flagValue(builds[0].command, "--dockerfile")).toBe(DOCKERFILE);
-    expect(findTemplates(REPO_ROOT)).toContain(
-      `${path.posix.normalize(DOCKERFILE)}.tpl`,
-    );
+    expect(fs.existsSync(path.join(REPO_ROOT, DOCKERFILE))).toBe(true);
     expect(flagValue(builds[0].command, "--context")).toBe(".");
   });
 

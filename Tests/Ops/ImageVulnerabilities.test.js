@@ -543,9 +543,9 @@ describe("the lines that pin it", () => {
   });
 
   test("an install command that names the package, and go.mod's module and go lines", () => {
-    const resource = group(
+    const alpineImage = group(
       V.actionableFindings([
-        report("resource-ai-agent.grype.json", [
+        report("docker-agent.grype.json", [
           match({ name: "openssl", version: "3.5.9-r0", type: "apk" }),
         ]),
       ]),
@@ -554,7 +554,7 @@ describe("the lines that pin it", () => {
     expect(
       V.hintLines(
         "RUN apk add --no-cache bash openssl \\\n  && echo opensslish",
-        resource,
+        alpineImage,
       ).named,
     ).toEqual([{ line: 1, text: "RUN apk add --no-cache bash openssl \\" }]);
 
