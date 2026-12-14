@@ -186,12 +186,10 @@ describe("Common's own lock, read with it", () => {
     path.resolve(__dirname, "..", ".."),
   );
 
-  test("has packages to read, and tedious loads the @azure/identity it installs", () => {
+  test("has packages to read, and jest loads the @jest/core it installs", () => {
     expect(Object.keys(lock.packages).length).toBeGreaterThan(100);
-    expect(
-      resolvedCopy(lock, "node_modules/tedious", "@azure/identity"),
-    ).toEqual({
-      path: expect.stringContaining("@azure/identity"),
+    expect(resolvedCopy(lock, "node_modules/jest", "@jest/core")).toEqual({
+      path: expect.stringContaining("@jest/core"),
       version: expect.any(String),
     });
   });
