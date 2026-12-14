@@ -20,6 +20,7 @@ ou-analytics-api = { version = "18.7.0", path = "../ou-analytics-api" }
 ou-auth.workspace = true
 ou-base-api.workspace = true
 ou-billing.workspace = true
+ou-blob.workspace = true
 ou-cache.workspace = true
 ou-codegen.workspace = true
 ou-config.workspace = true
@@ -54,6 +55,7 @@ thiserror.workspace = true
 tokio.workspace = true
 tower.workspace = true
 tracing.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 http-body-util.workspace = true

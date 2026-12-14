@@ -525,6 +525,9 @@ pub trait RealtimeAuthProvider: Send + Sync + std::fmt::Debug {
     async fn session_lengths(&self) -> Result<Option<SessionLengths>, AuthProviderError> {
         Ok(None)
     }
+
+    /// Drops cached server-wide session length rules when `AccessChange::SessionLengthsChanged` arrives.
+    fn forget_session_lengths(&self) {}
 }
 
 // ============================================================================

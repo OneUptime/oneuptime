@@ -1041,6 +1041,9 @@ async fn handle_markdown_files(
 
     let mut md_select = Map::new();
     md_select.insert("_id".to_string(), Value::Bool(true));
+    if let Some(tenant_col) = table.tenant_column {
+        md_select.insert(tenant_col.to_string(), Value::Bool(true));
+    }
     for col in table.columns() {
         if col.column_type == Some("Markdown") {
             md_select.insert(col.name.to_string(), Value::Bool(true));
@@ -1066,6 +1069,22 @@ async fn handle_markdown_files(
         Err(e) => return error_response(&e, req_id.as_deref()),
     };
 
+    let mut resolve_props = props;
+    if resolve_props.tenant_id.is_none() {
+        if let Some(tenant_col) = table.tenant_column {
+            let record_tenant = record
+                .get(tenant_col)
+                .and_then(|v| {
+                    v.as_str()
+                        .or_else(|| v.get("_id").and_then(Value::as_str))
+                        .or_else(|| v.get("value").and_then(Value::as_str))
+                })
+                .and_then(|s| Uuid::parse_str(s).ok())
+                .map(|u| u.to_string());
+            resolve_props.tenant_id = record_tenant;
+        }
+    }
+
     let mut tokens = Vec::new();
     for col in table.columns() {
         if col.column_type != Some("Markdown") {
@@ -1082,7 +1101,7 @@ async fn handle_markdown_files(
 
     match state
         .markdown_resolver
-        .resolve_tokens(&tokens, &props)
+        .resolve_tokens(&tokens, &resolve_props)
         .await
     {
         Ok((files, left_out)) => json_response(

@@ -17,9 +17,11 @@
 //! process or stands in for (the scheduled runs' history, the incidents
 //! routes' notification dispatcher and AI provider), with what replaces it.
 
+pub mod ai_billing;
 pub mod assets;
 pub mod auth;
 pub mod boot;
+pub mod core_domain;
 pub mod database;
 pub mod datastores;
 pub mod edition;
@@ -34,6 +36,7 @@ pub mod incidents;
 pub mod ingest;
 pub mod keys;
 pub mod licensing;
+pub mod mail;
 pub mod not_served;
 pub mod platform;
 pub mod probes;
@@ -181,8 +184,12 @@ pub struct AppServer {
 pub async fn compose(inputs: ServerInputs<'_>) -> Result<AppServer, AppError> {
     let edition = edition::decide(inputs.env, inputs.enterprise)?;
     let datastores = Datastores::connect(inputs.env, inputs.datastore_wait).await?;
-    let database =
-        database::AppDatabase::with_enterprise(inputs.env, &datastores, edition.module())?;
+    let database = database::AppDatabase::with_enterprise_env(
+        inputs.env,
+        &inputs.env_names,
+        &datastores,
+        edition.module(),
+    )?;
     let health = health::Health::new(&datastores);
     let routes = Routes::default();
     let mut steps = inputs.boot_steps;

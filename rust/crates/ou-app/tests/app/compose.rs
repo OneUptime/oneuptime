@@ -123,6 +123,12 @@ async fn the_all_role_mounts_what_has_real_stores() -> TestResult {
     assert!(mounted_names
         .iter()
         .any(|name| name.starts_with("ou_ingest::compatible::router")));
+    assert!(mounted_names
+        .iter()
+        .any(|name| name.starts_with("ou_ingest::session_replay::router")));
+    assert!(mounted_names
+        .iter()
+        .any(|name| name.starts_with("ou_ingest::monitor_ingest::router")));
     // The background jobs say which queues they work, and which of the
     // catalog's jobs they cannot run yet.
     assert!(
@@ -150,6 +156,12 @@ async fn the_all_role_mounts_what_has_real_stores() -> TestResult {
     assert!(mounted_names
         .iter()
         .any(|name| name.starts_with("ou_domain_platform")));
+    assert!(mounted_names
+        .iter()
+        .any(|name| name.starts_with("ou_domain_core::build_router")));
+    assert!(!names(&info, "notMounted")
+        .iter()
+        .any(|name| name.contains("markdown-files")));
 
     let own = [("host", "oneuptime.example.com")];
     let accounts = get(router, "/accounts/register", &own).await?;
@@ -271,6 +283,15 @@ async fn the_all_role_mounts_what_has_real_stores() -> TestResult {
         json!({"message": "Blocklist Feed is not served by this OneUptime server yet."})
     );
 
+    // The core domain's routes are mounted under /api and /ip-whitelist on
+    // PgCoreStore and Valkey: unauthenticated project listing is refused (401),
+    // while public /ip-whitelist answers 200.
+    let ip_whitelist = get(router, "/ip-whitelist", &own).await?;
+    assert_eq!(ip_whitelist.status, 200, "{}", ip_whitelist.body);
+    let user_projects =
+        post_json(router, "/api/project/list-user-projects", &json!({}), &own).await?;
+    assert_eq!(user_projects.status, 401, "{}", user_projects.body);
+
     // The analytics routes are under /api, where Node's BaseAPI mounts
     // TelemetryAPI: one who says who they are not reads no log attributes.
     let attributes = post_json(
@@ -298,6 +319,30 @@ async fn the_all_role_mounts_what_has_real_stores() -> TestResult {
     let unknown = [("x-oneuptime-service-token", "no-such-key")];
     let loki = post_json(router, "/telemetry/loki/api/v1/push", &json!({}), &unknown).await?;
     assert_eq!(loki.status, 401, "{}", loki.body);
+
+    // Session replay routes are mounted on PostgreSQL policies, Valkey,
+    // ou-blob, ClickHouse and the image's BrowserRecorder bundle.
+    let replay_config = get(router, "/session-replay/v1/config", &unknown).await?;
+    assert_eq!(replay_config.status, 401, "{}", replay_config.body);
+    let replay_loader = get(router, "/session-replay/v1/recorder.js", &own).await?;
+    assert_eq!(replay_loader.status, 404, "{}", replay_loader.body);
+
+    // ServerMonitorIngest and IncomingRequestIngest are mounted on PostgreSQL
+    // Monitor rows: unknown secret keys are refused with Node's response.
+    let server_verify = get(
+        router,
+        "/server-monitor/secret-key/verify/no-such-monitor-key",
+        &own,
+    )
+    .await?;
+    assert_eq!(server_verify.status, 400, "{}", server_verify.body);
+    assert_eq!(
+        server_verify.json()?,
+        json!({"error": "Monitor not found."})
+    );
+    let incoming_req = get(router, "/incoming-request/no-such-monitor-key", &own).await?;
+    assert_eq!(incoming_req.status, 200, "{}", incoming_req.body);
+    assert_eq!(incoming_req.json()?, json!({}));
 
     // The Admin Dashboard's page is refused to a member who is signed in,
     // their session read from the database with the installation's key.
@@ -347,6 +392,76 @@ async fn the_all_role_mounts_what_has_real_stores() -> TestResult {
         json!({ "message": NOT_A_MASTER_ADMIN_MESSAGE })
     );
     assert_eq!(get(router, "/admin/users", &own).await?.status, 200);
+
+    // Inline Markdown images resolve from PostgreSQL's `File` table via
+    // `PgMarkdownFilesResolver` on `/api/<model>/:id/markdown-files`.
+    let admin_id = "1d3c1e2f-4a5b-4c6d-8e7f-9a0b1c2d3e4f";
+    store
+        .upsert_user(UserRecord {
+            id: admin_id.into(),
+            email: "admin-md@example.com".into(),
+            name: "Admin".into(),
+            timezone: None,
+            clock_format: None,
+            profile_pic_id: None,
+            password_hash: String::new(),
+            password_salt: None,
+            is_password_generated: false,
+            is_email_verified: true,
+            is_blocked: false,
+            is_master_admin: true,
+            enable_two_factor_auth: false,
+            reset_password_token: None,
+            reset_password_expires_at: None,
+            magic_link_token: None,
+            magic_link_expires_at: None,
+        })
+        .await?;
+    let admin_session = store.create_session(admin_id, true, None, None).await?.id;
+    let admin_claims = UserSessionClaims {
+        user_id: admin_id.into(),
+        email: "admin-md@example.com".into(),
+        name: "Admin".into(),
+        timezone: None,
+        is_master_admin: true,
+        is_global_login: true,
+        session_id: admin_session,
+        signed_in_at: None,
+        last_active_at: None,
+    };
+    let admin_token = JsonWebToken::sign_user_login_token(&key, &admin_claims, 900, None)?;
+    let admin_cookie = format!("user-token={admin_token}");
+    let png_bytes: &[u8] = &[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01, 0x02];
+    let file_id = "2d3c1e2f-4a5b-4c6d-8e7f-9a0b1c2d3e4f";
+    let template_id = "3d3c1e2f-4a5b-4c6d-8e7f-9a0b1c2d3e4f";
+    sqlx::query(
+        r#"INSERT INTO "File" ("_id", "version", "file", "name", "fileType", "slug", "isPublic", "imageAccessToken", "projectId") VALUES ($1::uuid, 1, $2, 'shot.png', 'image/png', 'shot-png', false, 'ab12cd34', $3::uuid)"#,
+    )
+    .bind(file_id)
+    .bind(png_bytes)
+    .bind(&project)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentNoteTemplate" ("_id", "version", "projectId", "note", "templateName", "templateDescription") VALUES ($1::uuid, 1, $2::uuid, 'See ![shot](/file/image/access-token/ab12cd34)', 'Inline Note', 'Desc')"#,
+    )
+    .bind(template_id)
+    .bind(&project)
+    .execute(&pool)
+    .await?;
+    let md_files = get(
+        router,
+        &format!("/api/incident-note-template/{template_id}/markdown-files"),
+        &[own[0], ("cookie", admin_cookie.as_str())],
+    )
+    .await?;
+    assert_eq!(md_files.status, 200, "{}", md_files.body);
+    let md_json = md_files.json()?;
+    assert_eq!(md_json["files"][0]["token"], "ab12cd34");
+    assert_eq!(md_json["files"][0]["name"], "shot.png");
+    assert_eq!(md_json["files"][0]["contentType"], "image/png");
+    assert_eq!(md_json["leftOut"], json!([]));
+
     assert_eq!(accounts.header("x-content-type-options"), "nosniff");
     let unknown = get(router, "/api/nothing-here", &own).await?;
     assert_eq!(unknown.status, 404);
@@ -485,11 +600,19 @@ async fn what_lacks_a_store_or_a_file_is_not_mounted() -> TestResult {
         .any(|lacks| lacks.starts_with("a Valkey (VALKEY_HOST): the aggregates' cache")));
     assert!(lacking
         .iter()
+        .any(|lacks| lacks.starts_with("a Valkey (VALKEY_HOST): the reauthentication prompts")));
+    assert!(lacking
+        .iter()
         .any(|lacks| lacks.starts_with("a Valkey (VALKEY_HOST): which runs of the jobs")));
     assert!(lacking
         .iter()
         .any(|lacks| lacks.starts_with("a Valkey (VALKEY_HOST): the live updates")));
     assert!(lacking.contains(&ou_app::ingest::COMPATIBLE_LACKS));
+    assert!(lacking.contains(&ou_app::ingest::SESSION_REPLAY_LACKS));
+    // Monitor ingest mounts on PostgreSQL alone, even without Valkey.
+    assert!(mounts.mounted.iter().any(|mount| mount
+        .router
+        .starts_with("ou_ingest::monitor_ingest::router")));
     // The AI routes need no Valkey: each check sums the AI Logs. Charging
     // for AI credits waits for a payment provider.
     assert!(mounts

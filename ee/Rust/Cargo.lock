@@ -1914,6 +1914,7 @@ dependencies = [
  "ou-auth",
  "ou-base-api",
  "ou-billing",
+ "ou-blob",
  "ou-cache",
  "ou-codegen",
  "ou-config",
@@ -1947,6 +1948,7 @@ dependencies = [
  "tokio",
  "tower",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -2597,6 +2599,7 @@ dependencies = [
  "http",
  "hyper",
  "md-5",
+ "ou-auth",
  "ou-base-api",
  "ou-cache",
  "ou-db-pg",

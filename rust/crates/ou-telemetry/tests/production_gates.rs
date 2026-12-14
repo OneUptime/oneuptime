@@ -234,6 +234,12 @@ impl BillingProvider for MockBillingProvider {
     async fn void_invoice(&self, _: &str) -> Result<(), BillingError> {
         Err(BillingError::NotEnabled)
     }
+    async fn generate_invoice_and_charge_customer(
+        &self,
+        _: ou_billing::InvoiceCharge<'_>,
+    ) -> Result<(), BillingError> {
+        Err(BillingError::NotEnabled)
+    }
 }
 
 #[tokio::test]

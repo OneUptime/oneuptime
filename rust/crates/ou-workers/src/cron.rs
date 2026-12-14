@@ -5,7 +5,10 @@
 
 use crate::queues::{QueueName, WorkerQueuesSetting, DEFAULT_JOB_TIMEOUT_MS};
 use async_trait::async_trait;
-use chrono::{DateTime, Datelike, Duration as ChronoDuration, TimeZone, Timelike, Utc};
+use chrono::{
+    DateTime, Datelike, Duration as ChronoDuration, SecondsFormat, TimeZone, Timelike, Utc,
+};
+use ou_cache::CacheBackend;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -1311,6 +1314,70 @@ impl ServerAlertsCheckStore for InMemoryServerAlertsCheckStore {
     async fn record_run(&self, at: DateTime<Utc>) -> Result<(), String> {
         *self.last.write() = Some(at);
         Ok(())
+    }
+}
+
+/// Valkey key where Node's `OwnCheckRuns` keeps when `ServerAlerts:TellMasterAdmins`
+/// last succeeded (`GlobalCache.formatKey("own-check-last-run", "server-alerts")`).
+pub const OWN_CHECK_SERVER_ALERTS_KEY: &str = "own-check-last-run-server-alerts";
+
+/// How long an `OwnCheckRuns` record is kept (7 days, `OWN_CHECK_RUN_TTL_IN_SECONDS`).
+pub const OWN_CHECK_RUN_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+/// [`ServerAlertsCheckStore`] backed by a shared [`CacheBackend`] (Valkey),
+/// reading and writing Node's `OwnCheckRuns` key so every replica shares one
+/// dead-man's switch timestamp.
+#[derive(Clone)]
+pub struct CacheServerAlertsCheckStore {
+    cache: Arc<dyn CacheBackend>,
+    key: String,
+}
+
+impl fmt::Debug for CacheServerAlertsCheckStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CacheServerAlertsCheckStore")
+            .field("key", &self.key)
+            .finish_non_exhaustive()
+    }
+}
+
+impl CacheServerAlertsCheckStore {
+    /// Reads and writes [`OWN_CHECK_SERVER_ALERTS_KEY`] in `cache`.
+    pub fn new(cache: Arc<dyn CacheBackend>) -> Self {
+        Self {
+            cache,
+            key: OWN_CHECK_SERVER_ALERTS_KEY.to_string(),
+        }
+    }
+
+    /// Overrides the cache key (for parallel Valkey tests).
+    #[must_use]
+    pub fn with_key(mut self, key: impl Into<String>) -> Self {
+        self.key = key.into();
+        self
+    }
+}
+
+#[async_trait]
+impl ServerAlertsCheckStore for CacheServerAlertsCheckStore {
+    async fn last_run(&self) -> Result<Option<DateTime<Utc>>, String> {
+        let raw = self
+            .cache
+            .get(&self.key)
+            .await
+            .map_err(|err| err.to_string())?;
+        Ok(raw
+            .as_deref()
+            .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
+            .map(|dt| dt.with_timezone(&Utc)))
+    }
+
+    async fn record_run(&self, at: DateTime<Utc>) -> Result<(), String> {
+        let iso = at.to_rfc3339_opts(SecondsFormat::Millis, true);
+        self.cache
+            .set(&self.key, iso, OWN_CHECK_RUN_TTL)
+            .await
+            .map_err(|err| err.to_string())
     }
 }
 

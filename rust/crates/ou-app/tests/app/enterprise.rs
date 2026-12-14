@@ -239,6 +239,7 @@ fn datastores() -> TestResult<Datastores> {
             tls: None,
         })?,
         cache: None,
+        blob: ou_blob::BlobStore::from_config(&ou_blob::BlobBackendConfig::Memory)?,
     })
 }
 
@@ -638,9 +639,10 @@ async fn the_composed_server_runs_the_modules_init_and_serves_its_routers() -> T
         .await
         .ok_or("the routes were not mounted")?;
     // Its init ran once, before the routes; its session lengths went to the
-    // session checks and to the identity routes.
+    // session checks (shared with realtime), the identity routes, and the
+    // Admin Dashboard's page access.
     assert_eq!(module.inits.load(Ordering::SeqCst), 1);
-    assert_eq!(module.lengths_asked.load(Ordering::SeqCst), 2);
+    assert_eq!(module.lengths_asked.load(Ordering::SeqCst), 3);
     let (on, off) = names(&mounts);
     assert!(on.contains(&"test api (/api/ee-test-api)"));
     assert!(off.contains(&("test api not ported (/api/ee-later)", "a PostgreSQL store")));
@@ -664,5 +666,276 @@ async fn the_composed_server_runs_the_modules_init_and_serves_its_routers() -> T
         .ok_or("no notMounted")?
         .iter()
         .any(|entry| entry["router"] == "test api not ported (/api/ee-later)"));
+    Ok(())
+}
+
+#[derive(Debug, Default)]
+struct RecordingBillingProvider {
+    has_methods: bool,
+    charge_error: Option<ou_billing::BillingError>,
+    charged: std::sync::Mutex<Vec<(String, String, i64)>>,
+}
+
+#[async_trait]
+impl ou_billing::BillingProvider for RecordingBillingProvider {
+    async fn create_customer(
+        &self,
+        _: ou_billing::NewCustomer<'_>,
+    ) -> Result<String, ou_billing::BillingError> {
+        Err(ou_billing::BillingError::NotEnabled)
+    }
+    async fn subscribe_to_plan(
+        &self,
+        _: ou_billing::SubscribeToPlan<'_>,
+    ) -> Result<ou_billing::PlanSubscription, ou_billing::BillingError> {
+        Err(ou_billing::BillingError::NotEnabled)
+    }
+    async fn subscribe_to_metered_plan(
+        &self,
+        _: ou_billing::SubscribeToMeteredPlan<'_>,
+    ) -> Result<ou_billing::MeteredSubscription, ou_billing::BillingError> {
+        Err(ou_billing::BillingError::NotEnabled)
+    }
+    async fn is_promo_code_valid(&self, _: &str) -> Result<bool, ou_billing::BillingError> {
+        Err(ou_billing::BillingError::NotEnabled)
+    }
+    async fn change_plan(
+        &self,
+        _: &str,
+        _: &[ou_billing::SubscriptionItemSpec],
+        _: &str,
+    ) -> Result<ou_billing::BillingSubscription, ou_billing::BillingError> {
+        Err(ou_billing::BillingError::NotEnabled)
+    }
+    async fn change_quantity(
+        &self,
+        _: &str,
+        _: u64,
+        _: &str,
+    ) -> Result<(), ou_billing::BillingError> {
+        Err(ou_billing::BillingError::NotEnabled)
+    }
+    async fn add_or_update_metered_pricing(
+        &self,
+        _: &str,
+        _: &ou_billing::MeteredPlanPrice,
+        _: u64,
+        _: ou_billing::MeteredUsageWriteOptions<'_>,
+    ) -> Result<(), ou_billing::BillingError> {
+        Err(ou_billing::BillingError::NotEnabled)
+    }
+    async fn pay_invoice(
+        &self,
+        _: &str,
+    ) -> Result<ou_billing::InvoicePaymentResult, ou_billing::BillingError> {
+        Err(ou_billing::BillingError::NotEnabled)
+    }
+    async fn extend_trial(&self, _: &str, _: u32, _: i64) -> Result<i64, ou_billing::BillingError> {
+        Err(ou_billing::BillingError::NotEnabled)
+    }
+    async fn cancel_subscription(&self, _: &str) -> Result<(), ou_billing::BillingError> {
+        Err(ou_billing::BillingError::NotEnabled)
+    }
+    async fn get_customer_balance(&self, _: &str) -> Result<i64, ou_billing::BillingError> {
+        Err(ou_billing::BillingError::NotEnabled)
+    }
+    async fn get_subscription_items(
+        &self,
+        _: &str,
+    ) -> Result<Vec<ou_billing::SubscriptionItemSpec>, ou_billing::BillingError> {
+        Err(ou_billing::BillingError::NotEnabled)
+    }
+    async fn get_subscription(
+        &self,
+        _: &str,
+    ) -> Result<ou_billing::BillingSubscription, ou_billing::BillingError> {
+        Err(ou_billing::BillingError::NotEnabled)
+    }
+    async fn get_subscription_status(
+        &self,
+        _: &str,
+    ) -> Result<ou_billing::SubscriptionStatus, ou_billing::BillingError> {
+        Err(ou_billing::BillingError::NotEnabled)
+    }
+    async fn list_subscription_statuses(
+        &self,
+        _: Option<&str>,
+        _: u32,
+    ) -> Result<ou_billing::SubscriptionStatusPage, ou_billing::BillingError> {
+        Err(ou_billing::BillingError::NotEnabled)
+    }
+    async fn get_payment_methods(
+        &self,
+        _: &str,
+    ) -> Result<Vec<ou_billing::PaymentMethod>, ou_billing::BillingError> {
+        Err(ou_billing::BillingError::NotEnabled)
+    }
+    async fn has_payment_methods(&self, _: &str) -> Result<bool, ou_billing::BillingError> {
+        Ok(self.has_methods)
+    }
+    async fn set_default_payment_method(
+        &self,
+        _: &str,
+        _: &str,
+    ) -> Result<(), ou_billing::BillingError> {
+        Err(ou_billing::BillingError::NotEnabled)
+    }
+    async fn make_payment_method_default(
+        &self,
+        _: &str,
+        _: &str,
+    ) -> Result<(), ou_billing::BillingError> {
+        Err(ou_billing::BillingError::NotEnabled)
+    }
+    async fn sync_subscription_payment_methods_with_customer_default(
+        &self,
+        _: &str,
+    ) -> Result<Vec<String>, ou_billing::BillingError> {
+        Err(ou_billing::BillingError::NotEnabled)
+    }
+    async fn delete_payment_method(
+        &self,
+        _: &str,
+        _: &str,
+    ) -> Result<(), ou_billing::BillingError> {
+        Err(ou_billing::BillingError::NotEnabled)
+    }
+    async fn get_setup_intent_secret(&self, _: &str) -> Result<String, ou_billing::BillingError> {
+        Err(ou_billing::BillingError::NotEnabled)
+    }
+    async fn get_invoices(
+        &self,
+        _: &str,
+    ) -> Result<Vec<ou_billing::Invoice>, ou_billing::BillingError> {
+        Err(ou_billing::BillingError::NotEnabled)
+    }
+    async fn get_invoice(
+        &self,
+        _: &str,
+        _: &str,
+    ) -> Result<ou_billing::Invoice, ou_billing::BillingError> {
+        Err(ou_billing::BillingError::NotEnabled)
+    }
+    async fn void_invoice(&self, _: &str) -> Result<(), ou_billing::BillingError> {
+        Err(ou_billing::BillingError::NotEnabled)
+    }
+    async fn generate_invoice_and_charge_customer(
+        &self,
+        charge: ou_billing::InvoiceCharge<'_>,
+    ) -> Result<(), ou_billing::BillingError> {
+        if let Some(err) = &self.charge_error {
+            return Err(err.clone());
+        }
+        if let Ok(mut list) = self.charged.lock() {
+            list.push((
+                charge.customer_id.to_string(),
+                charge.item_text.to_string(),
+                (charge.amount_in_usd * 100.0).round() as i64,
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug)]
+struct BillingModule(Arc<dyn ou_billing::BillingProvider>);
+
+#[async_trait]
+impl EnterpriseModule for BillingModule {
+    fn name(&self) -> &str {
+        "billing-test"
+    }
+    fn version(&self) -> &str {
+        "0.0.1"
+    }
+    fn billing_provider(
+        &self,
+        _: &EnterpriseContext<'_>,
+    ) -> Option<Arc<dyn ou_billing::BillingProvider>> {
+        Some(Arc::clone(&self.0))
+    }
+}
+
+#[tokio::test]
+async fn ai_credit_charger_bridges_billing_provider_and_clears_lack() -> TestResult {
+    use ou_ai::billing::{AiCreditCharger, ChargeError, CustomerCharge, AI_BALANCE_RECHARGE_ITEM};
+    use ou_app::ai_billing::{
+        map_billing_error, BillingProviderAiCreditCharger, MARKETPLACE_AI_RECHARGE_UNAVAILABLE,
+    };
+
+    let provider = Arc::new(RecordingBillingProvider {
+        has_methods: true,
+        charge_error: None,
+        charged: std::sync::Mutex::new(Vec::new()),
+    });
+    let charger = BillingProviderAiCreditCharger::new(
+        Arc::clone(&provider) as Arc<dyn ou_billing::BillingProvider>
+    );
+
+    assert!(!charger.has_payment_methods(None).await?);
+    assert!(!charger.has_payment_methods(Some("   ")).await?);
+    assert!(charger.has_payment_methods(Some("cus_123")).await?);
+
+    let project_id = uuid::Uuid::new_v4();
+    let charge = CustomerCharge {
+        customer_id: Some("cus_123".to_string()),
+        item: AI_BALANCE_RECHARGE_ITEM,
+        amount_in_usd: 50.0,
+        send_invoice_by_email: false,
+        recipient_emails: Vec::new(),
+        project_id,
+    };
+    charger.charge_customer(&charge).await?;
+    let recorded = provider.charged.lock().map_err(|e| e.to_string())?.clone();
+    assert_eq!(
+        recorded,
+        vec![(
+            "cus_123".to_string(),
+            AI_BALANCE_RECHARGE_ITEM.to_string(),
+            5000
+        )]
+    );
+
+    let missing_customer = CustomerCharge {
+        customer_id: None,
+        ..charge.clone()
+    };
+    assert!(matches!(
+        charger.charge_customer(&missing_customer).await,
+        Err(ChargeError::Failed(ou_db_pg::DbError::BadData(_)))
+    ));
+    assert!(matches!(
+        charger.record_marketplace_recharge(project_id, 50.0, false).await,
+        Err(ChargeError::Failed(ou_db_pg::DbError::ServiceUnavailable(msg)))
+            if msg == MARKETPLACE_AI_RECHARGE_UNAVAILABLE
+    ));
+    assert!(matches!(
+        map_billing_error(ou_billing::BillingError::StripeApi {
+            status: 402,
+            message: "Card declined".into(),
+        }),
+        ChargeError::Refused(msg) if msg == "Card declined"
+    ));
+    assert!(matches!(
+        map_billing_error(ou_billing::BillingError::RequiresAction {
+            payment_intent_client_secret: None,
+        }),
+        ChargeError::Refused(_)
+    ));
+
+    // When the Enterprise module supplies a BillingProvider, BaseApi mounts
+    // ou_ai::build_router without listing an AiCreditCharger lack.
+    let module: Arc<dyn EnterpriseModule> = Arc::new(BillingModule(provider));
+    let parts = parts(AppRole::Api, Some(module))?;
+    let key = signing_key();
+    let (_, mounts) = mount(&parts.context(&key));
+    assert!(
+        mounts
+            .not_mounted
+            .iter()
+            .all(|n| !n.lacks.starts_with("an ou_ai::billing::AiCreditCharger")),
+        "{:?}",
+        mounts.not_mounted
+    );
     Ok(())
 }

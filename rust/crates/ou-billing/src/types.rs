@@ -49,6 +49,18 @@ pub struct InvoicePaymentResult {
     pub status: String,
 }
 
+/// A standalone prepaid/top-up invoice charge against a customer's default
+/// payment method (Node's `BillingProvider.generateInvoiceAndChargeCustomer`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct InvoiceCharge<'a> {
+    /// Payment provider customer ID (`cus_...`).
+    pub customer_id: &'a str,
+    /// Line item description (e.g. `"AI Balance Recharge"`).
+    pub item_text: &'a str,
+    /// Amount to charge in US dollars.
+    pub amount_in_usd: f64,
+}
+
 /// A payment method a customer holds (Node's `PaymentMethod`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PaymentMethod {

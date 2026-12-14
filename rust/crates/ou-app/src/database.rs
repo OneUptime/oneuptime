@@ -12,21 +12,26 @@
 //! The audit log emitter is the Enterprise module's audit log recorder
 //! ([`crate::enterprise`]), as only Node's Enterprise Edition records the
 //! audit log of its `@EnableAuditLog` models: the Community Edition has none.
+//! The workflow trigger emitter ([`PgWorkflowTriggerEmitter`]) starts enabled
+//! workflows of `@EnableWorkflow` models, writing their `WorkflowLog` rows and
+//! queueing their runs on PostgreSQL's `Workflow` job queue.
 //!
-//! Not there yet, each for want of a Rust port: a workflow trigger emitter
-//! (the triggers of Node's `@EnableWorkflow` models), and the read replica
+//! Not there yet, for want of a Rust port: the read replica
 //! (`DATABASE_READ_REPLICA_*`): every read goes to the primary.
 
 use std::sync::Arc;
 
+use ou_base_api::{AuthResolver, PgAuthResolver, PgAuthSettings, SubscriptionPlan};
 use ou_config::EnvSource;
 use ou_db_pg::{
-    AccessChangeRelay, HookRegistryError, PgHookRegistry, PgService, PgServiceConfig, RbacEngine,
-    ReadReplicaRouter, RealtimeEventEmitter, SqlxPgExecutor,
+    AccessChangeRelay, HookRegistryError, PgExecutor, PgHookRegistry, PgService, PgServiceConfig,
+    RbacEngine, ReadReplicaRouter, RealtimeEventEmitter, SqlxPgExecutor, WorkflowTriggerEmitter,
 };
 use ou_model_hooks::{DashboardUrl, ModelHookDeps};
 use ou_realtime::{RealtimeBus, RealtimeModelEventEmitter};
+use ou_workers::{PgQueueBackend, WorkerQueueBackend};
 use ou_workflow::hooks::{ClusterKeySource, WorkflowHookDeps, WorkflowServiceNotice};
+use ou_workflow::{PgRunQueue, PgWorkflowTriggerEmitter};
 use sqlx::PgPool;
 
 use crate::datastores::Datastores;
@@ -145,6 +150,18 @@ impl AppDatabase {
         datastores: &Datastores,
         module: Option<&Arc<dyn EnterpriseModule>>,
     ) -> Result<Self, HookRegistryError> {
+        Self::with_enterprise_env(env, &[], datastores, module)
+    }
+
+    /// The same, with the environment variable names `env_names` so
+    /// `SUBSCRIPTION_PLAN_*` plan limits are enforced when workflow triggers
+    /// evaluate a project's plan on a server with billing enabled.
+    pub fn with_enterprise_env(
+        env: &EnvSource,
+        env_names: &[String],
+        datastores: &Datastores,
+        module: Option<&Arc<dyn EnterpriseModule>>,
+    ) -> Result<Self, HookRegistryError> {
         let deps = model_hook_deps(env, datastores);
         let billing_enabled = deps.billing_enabled;
         let mut hooks = PgHookRegistry::new();
@@ -159,9 +176,11 @@ impl AppDatabase {
             Some(bus) => Some(Arc::new(RealtimeModelEventEmitter::new(bus))),
             None => None,
         };
-        let config = PgServiceConfig {
-            encryption_secret: keys::encryption_secret(env),
-            previous_encryption_secret: env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS"),
+        let encryption_secret = keys::encryption_secret(env);
+        let previous_encryption_secret = env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS");
+        let base_config = PgServiceConfig {
+            encryption_secret: encryption_secret.clone(),
+            previous_encryption_secret: previous_encryption_secret.clone(),
             rbac: RbacEngine::new().with_billing_enabled(billing_enabled),
             replica_router: Arc::new(ReadReplicaRouter::new(false)),
             audit_emitter: enterprise::audit_log_recorder(module, datastores),
@@ -169,7 +188,44 @@ impl AppDatabase {
             realtime_emitter,
             hooks,
         };
-        let executor = Arc::new(SqlxPgExecutor::new(datastores.postgres.clone(), None));
+        let executor: Arc<dyn PgExecutor> =
+            Arc::new(SqlxPgExecutor::new(datastores.postgres.clone(), None));
+        // WorkflowLog rows are written through a service whose writes start no
+        // workflow (preventing any circular reference while keeping hooks and
+        // emitters consistent).
+        let runs_service = Arc::new(PgService::new(Arc::clone(&executor), base_config.clone()));
+        let standing_settings = PgAuthSettings {
+            encryption_secret: Some(encryption_secret),
+            previous_encryption_secret,
+            billing_enabled,
+            subscription_plans: SubscriptionPlan::from_env(crate::env_vars(env, env_names)),
+            mcp_oauth_enabled: false,
+            enterprise_edition: module.is_some(),
+        };
+        let mut standing_resolver = PgAuthResolver::with_signing_key(
+            datastores.postgres.clone(),
+            standing_settings,
+            String::new(),
+        );
+        if let Some(valkey) = datastores.cache.clone() {
+            standing_resolver = standing_resolver.with_shared_cache(valkey);
+        }
+        let standing: Arc<dyn AuthResolver> = Arc::new(standing_resolver);
+        let jobs: Arc<dyn WorkerQueueBackend> =
+            Arc::new(PgQueueBackend::new(datastores.postgres.clone()));
+        let runs = Arc::new(PgRunQueue::new(
+            datastores.postgres.clone(),
+            runs_service,
+            standing,
+            jobs,
+        ));
+        let workflow_emitter: Option<Arc<dyn WorkflowTriggerEmitter>> = Some(Arc::new(
+            PgWorkflowTriggerEmitter::new(datastores.postgres.clone(), runs),
+        ));
+        let config = PgServiceConfig {
+            workflow_emitter,
+            ..base_config
+        };
         let service = Arc::new(PgService::new(executor, config.clone()));
         Ok(Self {
             config,

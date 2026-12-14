@@ -6,6 +6,7 @@
 
 pub mod auth;
 mod js;
+pub mod markdown_files;
 pub mod pg_auth;
 pub mod record_ownership;
 pub mod router;
@@ -19,6 +20,10 @@ pub use auth::{
     InMemoryAuthResolver, McpDelegationClaims, ProjectAuthState, ProjectPlan, RefusedBy,
     ResolvedApiKey, SsoCheckStatus, UserSessionClaims, COOKIE_USER_TOKEN, HEADER_MCP_DELEGATION,
     HEADER_PROJECT_ID, MASTER_API_KEY_AUDIT_NAME,
+};
+pub use markdown_files::{
+    PgMarkdownFilesResolver, MARKDOWN_FILES_MAX_COUNT, MARKDOWN_FILES_MAX_REFERENCES,
+    MARKDOWN_FILES_MAX_TOTAL_SIZE_IN_BYTES, MARKDOWN_FILE_MAX_SIZE_IN_BYTES,
 };
 pub use pg_auth::{
     AccessChange, AccessChangeAnnouncer, AuthClock, PgAuthResolver, PgAuthSettings,

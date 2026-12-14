@@ -19,6 +19,11 @@ pub const PROMO_CODE_INVALID: &str = "Invalid promo code";
 /// What the Stripe provider says of a payment method another customer holds,
 /// or one Stripe does not have (`assertPaymentMethodBelongsToCustomer`).
 pub const PAYMENT_METHOD_NOT_OWNED: &str = "Payment method does not belong to this project";
+/// Node's `Errors.BillingService.INVOICE_NOT_GENERATED`.
+pub const INVOICE_NOT_GENERATED: &str = "Invoice not generated.";
+/// Refusal when a prepaid top-up invoice still had a discount applied after
+/// clearing customer discounts and marking the line item non-discountable (#11862).
+pub const UNEXPECTED_INVOICE_DISCOUNT: &str = "A discount was unexpectedly applied to this prepaid balance invoice. The balance was not credited.";
 
 /// Why a billing call failed.
 #[derive(Error, Clone, PartialEq, Eq)]

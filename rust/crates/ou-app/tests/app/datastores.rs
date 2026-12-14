@@ -4,10 +4,12 @@ use std::ffi::OsString;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ou_app::datastores::{clickhouse_client, connect_valkey, postgres_options, Datastores};
+use ou_app::datastores::{
+    blob_store, clickhouse_client, connect_valkey, postgres_options, Datastores,
+};
 use ou_app::AppError;
 use ou_cache::ValkeyTls;
-use ou_config::{ClickHouseSettings, ClickHouseTls, PostgresSettings, PostgresTls};
+use ou_config::{ClickHouseSettings, ClickHouseTls, EnvSource, PostgresSettings, PostgresTls};
 use ou_http_kit::testing::{run_again, TestCa};
 use sqlx::postgres::PgSslMode;
 use sqlx::{Connection, PgConnection};
@@ -241,6 +243,36 @@ async fn the_datastores_are_connected_as_node_names_them() -> TestResult {
     .await;
     assert!(
         matches!(bad_clickhouse, Err(AppError::Datastore(message)) if message.starts_with("ClickHouse"))
+    );
+
+    let bad_blob = Datastores::connect(
+        &services.env(&[("BLOB_STORE_BACKEND", "not-a-backend")]),
+        Duration::from_secs(1),
+    )
+    .await;
+    assert!(
+        matches!(bad_blob, Err(AppError::Datastore(message)) if message.starts_with("BlobStore"))
+    );
+    Ok(())
+}
+
+#[test]
+fn blob_store_is_built_from_blob_store_env_settings() -> TestResult {
+    let mem = blob_store(&EnvSource::from_pairs([("BLOB_STORE_BACKEND", "memory")]))?;
+    assert_eq!(mem.backend_name(), "memory");
+
+    let dir = tempfile::tempdir()?;
+    let local_dir = dir.path().join("blobs");
+    let local = blob_store(&EnvSource::from_pairs([
+        ("BLOB_STORE_BACKEND", "local"),
+        ("BLOB_STORE_LOCAL_DIR", &local_dir.to_string_lossy()),
+    ]))?;
+    assert_eq!(local.backend_name(), "local-fs");
+    assert!(local_dir.is_dir());
+
+    let missing_bucket = blob_store(&EnvSource::from_pairs([("BLOB_STORE_BACKEND", "s3")]));
+    assert!(
+        matches!(missing_bucket, Err(AppError::Datastore(message)) if message.contains("BLOB_STORE_S3_BUCKET"))
     );
     Ok(())
 }

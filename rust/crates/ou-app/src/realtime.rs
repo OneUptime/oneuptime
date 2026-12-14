@@ -3,47 +3,112 @@
 //! dashboard's pages hear the model events the database layer publishes on
 //! the same bus ([`crate::database::AppDatabase::realtime_bus`]), and edit
 //! the postmortems' shared documents, kept in Node's tables. Every replica
-//! hears every other through Valkey.
-//!
-//! Not there yet: the Enterprise Edition's session lengths, which need an
-//! adapter from ou-auth's `SessionLengthSource` once an Enterprise build
-//! hands one over.
+//! hears every other through Valkey, and Enterprise session lengths (when
+//! provided by the Enterprise module) bound socket lifetimes and evict sockets
+//! on `AccessChange::SessionLengthsChanged`.
 
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use axum::Router;
 use ou_auth::crypto_tokens::TokenSigningKey;
 use ou_auth::pg_store::PgIdentityStore;
+use ou_auth::session_length::{
+    SessionLengthRule as AuthSessionLengthRule, SessionLengthSource as AuthSessionLengthSource,
+    SessionLengths as AuthSessionLengths,
+};
 use ou_base_api::PgAuthResolver;
 use ou_cache::CacheError;
 use ou_db_pg::SqlxPgExecutor;
 use ou_realtime::{
-    PgPostmortemDocumentStore, PgRealtimeAuthProvider, RealtimeAuthSources, RealtimeBus,
-    RealtimeServerBuilder,
+    AuthProviderError, PgPostmortemDocumentStore, PgRealtimeAuthProvider, RealtimeAuthSources,
+    RealtimeBus, RealtimeServerBuilder, SessionLengthRule, SessionLengths, SessionLengthsSource,
 };
 
 use crate::features::Composition;
 use crate::identity;
 
-/// The socket's routes for `composition`'s server, on `bus`: who a socket
-/// is, as the API tells callers apart (its sessions, `auth`, the shared
-/// database layer), and the postmortems' documents in PostgreSQL. The
-/// server listens to the bus before the routes are handed back.
+/// Adapts `ou-auth`'s [`AuthSessionLengthSource`] (in minutes, from the
+/// Enterprise module) into `ou-realtime`'s [`SessionLengthsSource`] (in
+/// milliseconds), forwarding cache invalidations on
+/// `AccessChange::SessionLengthsChanged`.
+#[derive(Debug, Clone)]
+pub struct AuthSessionLengthsAdapter(pub Arc<dyn AuthSessionLengthSource>);
+
+fn minutes_to_ms(minutes: Option<i64>) -> Option<u64> {
+    minutes
+        .and_then(|m| u64::try_from(m).ok())
+        .map(|m| m.saturating_mul(60_000))
+}
+
+fn to_realtime_rule(rule: AuthSessionLengthRule) -> SessionLengthRule {
+    SessionLengthRule {
+        length_ms: minutes_to_ms(rule.length_in_minutes),
+        idle_timeout_ms: minutes_to_ms(rule.idle_timeout_in_minutes),
+    }
+}
+
+/// Sanitizes `ou-auth` session lengths and converts minute limits to milliseconds
+/// for `ou-realtime`, returning `None` when no valid limit is active.
+pub fn to_realtime_session_lengths(lengths: AuthSessionLengths) -> Option<SessionLengths> {
+    let sanitized = lengths.limits()?;
+    Some(SessionLengths {
+        standard: to_realtime_rule(sanitized.standard),
+        sso: to_realtime_rule(sanitized.sso),
+    })
+}
+
+#[async_trait]
+impl SessionLengthsSource for AuthSessionLengthsAdapter {
+    async fn session_lengths(&self) -> Result<Option<SessionLengths>, AuthProviderError> {
+        let lengths = self
+            .0
+            .user_session_lengths()
+            .await
+            .map_err(|err| AuthProviderError(err.to_string()))?;
+        Ok(lengths.and_then(to_realtime_session_lengths))
+    }
+
+    fn forget_session_lengths(&self) {
+        self.0.forget_user_session_lengths();
+    }
+}
+
+/// The socket's routes for `composition`'s server, on `bus`, with no Enterprise
+/// session length limits.
 pub async fn router(
     composition: &Composition,
     signing_key: &TokenSigningKey,
     auth: &Arc<PgAuthResolver>,
     bus: RealtimeBus,
 ) -> Result<Router, String> {
+    router_with_session_lengths(composition, signing_key, auth, bus, None).await
+}
+
+/// The socket's routes for `composition`'s server, on `bus`: who a socket
+/// is, as the API tells callers apart (its sessions, `auth`, the shared
+/// database layer, and Enterprise `session_lengths` when present), and the
+/// postmortems' documents in PostgreSQL. The server listens to the bus before
+/// the routes are handed back.
+pub async fn router_with_session_lengths(
+    composition: &Composition,
+    signing_key: &TokenSigningKey,
+    auth: &Arc<PgAuthResolver>,
+    bus: RealtimeBus,
+    session_lengths: Option<Arc<dyn AuthSessionLengthSource>>,
+) -> Result<Router, String> {
     let pool = composition.datastores.postgres.clone();
     let identity = identity::auth_config(&composition.config, &composition.env, signing_key);
-    let provider = PgRealtimeAuthProvider::new(RealtimeAuthSources {
+    let mut provider = PgRealtimeAuthProvider::new(RealtimeAuthSources {
         signing_key: signing_key.clone(),
         identities: Arc::new(PgIdentityStore::new(pool.clone(), &identity)),
         resolver: auth.clone(),
         service: composition.database.service(),
         executor: Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
     });
+    if let Some(lengths) = session_lengths {
+        provider = provider.with_session_lengths(Arc::new(AuthSessionLengthsAdapter(lengths)));
+    }
     let server = RealtimeServerBuilder::new(
         Arc::new(provider),
         Arc::new(PgPostmortemDocumentStore::new(pool)),

@@ -2139,6 +2139,7 @@ dependencies = [
  "ou-auth",
  "ou-base-api",
  "ou-billing",
+ "ou-blob",
  "ou-cache",
  "ou-codegen",
  "ou-config",
@@ -2178,6 +2179,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "url",
+ "uuid",
 ]
 
 [[package]]
@@ -2969,6 +2971,7 @@ dependencies = [
  "hyper",
  "log",
  "md-5",
+ "ou-auth",
  "ou-base-api",
  "ou-cache",
  "ou-db-pg",

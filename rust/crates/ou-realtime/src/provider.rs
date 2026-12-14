@@ -47,6 +47,10 @@ pub const INCIDENT_TABLE: &str = "Incident";
 pub trait SessionLengthsSource: Send + Sync + std::fmt::Debug {
     /// The session lengths in force now; an error when they cannot be read, never "none".
     async fn session_lengths(&self) -> Result<Option<SessionLengths>, AuthProviderError>;
+
+    /// Drops any cached session lengths after an admin saves new rules
+    /// (`AccessChange::SessionLengthsChanged`).
+    fn forget_session_lengths(&self) {}
 }
 
 /// What [`PgRealtimeAuthProvider`] reads with: the same parts the API's requests are
@@ -504,6 +508,12 @@ impl RealtimeAuthProvider for PgRealtimeAuthProvider {
         match &self.session_lengths {
             Some(source) => source.session_lengths().await,
             None => Ok(None),
+        }
+    }
+
+    fn forget_session_lengths(&self) {
+        if let Some(source) = &self.session_lengths {
+            source.forget_session_lengths();
         }
     }
 }

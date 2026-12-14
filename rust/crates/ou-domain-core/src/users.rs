@@ -96,6 +96,20 @@ pub const CLEAR_LOCAL_SIGN_IN_CONFIRMATION_NOT_BOOLEAN_MESSAGE: &str = "Say whet
 
 /// Mounts all User, 2FA, Notification, ApiKey, and ChannelVerification routes.
 pub(crate) fn routes() -> Router<Arc<CoreDomainState>> {
+    routes_without_webauthn()
+        .route(
+            "/user-webauthn/generate-registration-options",
+            post(webauthn_generate_registration_options),
+        )
+        .route(
+            "/user-webauthn/verify-registration",
+            post(webauthn_verify_registration),
+        )
+}
+
+/// All user/2FA/notification routes except `/user-webauthn/*`, which `ou-auth`
+/// owns with full attestation verification in the composed server.
+pub(crate) fn routes_without_webauthn() -> Router<Arc<CoreDomainState>> {
     let mut router = Router::new()
         // UserAPI — self
         .route("/user/sign-in-management", get(sign_in_management))
@@ -150,14 +164,6 @@ pub(crate) fn routes() -> Router<Arc<CoreDomainState>> {
         .route(
             "/user-two-factor-backup-code/status",
             get(backup_codes_status),
-        )
-        .route(
-            "/user-webauthn/generate-registration-options",
-            post(webauthn_generate_registration_options),
-        )
-        .route(
-            "/user-webauthn/verify-registration",
-            post(webauthn_verify_registration),
         )
         // User notification settings, admin methods, custom channels
         .route(

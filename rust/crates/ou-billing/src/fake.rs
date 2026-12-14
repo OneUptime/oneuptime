@@ -4,10 +4,10 @@
 use async_trait::async_trait;
 
 use crate::{
-    BillingError, BillingProvider, BillingSubscription, Invoice, InvoicePaymentResult,
-    MeteredPlanPrice, MeteredSubscription, MeteredUsageWriteOptions, NewCustomer, PaymentMethod,
-    PlanSubscription, SubscribeToMeteredPlan, SubscribeToPlan, SubscriptionItemSpec,
-    SubscriptionStatus, SubscriptionStatusPage,
+    BillingError, BillingProvider, BillingSubscription, Invoice, InvoiceCharge,
+    InvoicePaymentResult, MeteredPlanPrice, MeteredSubscription, MeteredUsageWriteOptions,
+    NewCustomer, PaymentMethod, PlanSubscription, SubscribeToMeteredPlan, SubscribeToPlan,
+    SubscriptionItemSpec, SubscriptionStatus, SubscriptionStatusPage,
 };
 
 /// A provider in the contract's shape, as the Enterprise Edition's is.
@@ -119,6 +119,12 @@ impl BillingProvider for Refusing {
         Err(BillingError::NotEnabled)
     }
     async fn void_invoice(&self, _: &str) -> Result<(), BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn generate_invoice_and_charge_customer(
+        &self,
+        _: InvoiceCharge<'_>,
+    ) -> Result<(), BillingError> {
         Err(BillingError::NotEnabled)
     }
 }

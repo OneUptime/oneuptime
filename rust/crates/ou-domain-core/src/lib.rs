@@ -239,6 +239,22 @@ pub fn build_router(state: Arc<CoreDomainState>) -> Router {
         .with_state(state)
 }
 
+/// Builds the Axum `Router` for the composed app (`ou-app`): every route of
+/// [`build_router`] except `/api/user-webauthn/*`, which `ou-auth` owns with
+/// full CBOR attestation verification.
+pub fn build_router_without_webauthn(state: Arc<CoreDomainState>) -> Router {
+    let api = Router::new()
+        .merge(projects::routes())
+        .merge(users::routes_without_webauthn())
+        .merge(files_settings::routes())
+        .merge(monitors_probes::routes())
+        .merge(network_inventory::routes());
+    Router::new()
+        .nest("/api", api)
+        .merge(files_settings::root_routes())
+        .with_state(state)
+}
+
 fn build_api_subrouter() -> Router<Arc<CoreDomainState>> {
     Router::new()
         .merge(projects::routes())

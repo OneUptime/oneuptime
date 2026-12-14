@@ -3,44 +3,66 @@
 //! Workers feature set runs them on BullMQ.
 //!
 //! They start once the boot's steps are done, with the executors of the
-//! jobs ported to Rust: the others are neither scheduled nor taken, and
-//! `/api/runtime-info` names them (`unportedJobs`). They are worked until
+//! jobs ported to Rust (including `ou-monitor`'s `MonitorIngest` queue
+//! consumers and `IncomingRequestMonitor:CheckHeartbeat` sweep, plus the local
+//! `ServerAlerts:Standby` 1-minute failover timer): the others are neither
+//! scheduled nor taken, and `/api/runtime-info` names them (`unportedJobs`).
+//! Scheduled run history is recorded in Valkey (`ValkeyRunRecorder`) so
+//! OneUptime Health reads one history across replicas. They are worked until
 //! the server begins to shut down (the binary turns the runtime's gate to
 //! `ShuttingDown`); then no job is taken, and the running ones are drained
 //! for as long as the process lives: a job still running when it ends goes
 //! back to its queue at the next stalled-job check, as a Node worker's does.
-//!
-//! Not there yet: the scheduled runs' history, which OneUptime Health reads,
-//! is kept in this process (`InMemoryRunRecorder`) until `ValkeyRunRecorder`
-//! can share Valkey's client.
 
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use ou_cache::{CacheBackend, ValkeyCacheBackend};
+use chrono::Utc;
+use ou_base_api::{AuthResolver, PgAuthResolver};
+use ou_cache::{CacheBackend, DistributedLock, ValkeyCacheBackend};
 use ou_db_pg::server_products::ServerProducts;
 use ou_frontend_host::spa::ProductBrandingProvider;
+use ou_monitor::edge::KnownKeys;
+use ou_monitor::evaluator::{CoreStatusWriter, PgMonitorEvaluator};
+use ou_monitor::incoming_jobs::{CheckHeartbeat, IncomingRequestJob};
+use ou_monitor::incoming_secrets::SecretGate;
+use ou_monitor::ingest_jobs::{IngestJob, ProbeCheckJob};
+use ou_monitor::monitor_keys::{KeySecrets, MonitorKeys};
+use ou_monitor::records::MonitorRecords;
 use ou_runtime::{GateState, StartupGate};
 use ou_workers::catalog::DomainExecutorRegistry;
-use ou_workers::execution::{InMemoryRunRecorder, NoopBootMigrationHooks, PgCronLeaseStore};
+use ou_workers::cron::{JobDictionary, WorkerJobContext};
+use ou_workers::execution::{JobDeadline, NoopBootMigrationHooks, PgCronLeaseStore};
 use ou_workers::owner_dispatch::{
     all_owner_notification_jobs, OwnerNotificationDispatcher, OwnerProductGate, PgOwnerProbeRunner,
 };
+use ou_workers::queues::QueueName;
 use ou_workers::{
-    register_executors, BrandingSource, DriverSettings, ExecutorDeps, OneUptimeBranding,
-    PgProcessRegistry, PgQueueBackend, WorkerConfig, WorkerError, WorkerRunReport, WorkerRuntime,
+    register_executors, BrandingSource, CacheServerAlertsCheckStore, DriverSettings, ExecutorDeps,
+    OneUptimeBranding, PgProcessRegistry, PgQueueBackend, ValkeyRunRecorder, WorkerConfig,
+    WorkerError, WorkerRunReport, WorkerRuntime,
 };
+use serde_json::json;
 use sqlx::PgPool;
 use tokio::task::JoinHandle;
 
 use crate::enterprise::EnterpriseBranding;
 use crate::features::Composition;
-use crate::health;
+use crate::{auth, core_domain, health};
 
 /// How often the workers look whether the server has begun to shut down.
 const SHUTDOWN_LOOK_EVERY: Duration = Duration::from_millis(250);
+
+/// Valkey lease key for `ServerAlerts:Standby` (`InstanceHealthLock`).
+const SERVER_ALERTS_LEASE_KEY: &str = "mutex:instance-health-server-alerts";
+
+/// Lease TTL for `ServerAlerts:Standby` (15 minutes, matching Node's `INSTANCE_HEALTH_LEASE_TTL_IN_SECONDS`).
+const SERVER_ALERTS_LEASE_TTL: Duration = Duration::from_secs(15 * 60);
+
+/// Name of the queue-driven master-admin alert job that standby backs up.
+const SERVER_ALERTS_TELL_MASTER_ADMINS: &str = "ServerAlerts:TellMasterAdmins";
 
 /// The background jobs, running.
 #[derive(Debug)]
@@ -85,15 +107,40 @@ fn queue_not_made(error: WorkerError) -> String {
     format!("the job queue's tables cannot be made: {error}")
 }
 
-/// Starts the background jobs of `composition`'s server, on its PostgreSQL
-/// job queue (its tables made: [`ensure_queue`]) and sharing `valkey` with
-/// every replica: the catalog with the ported jobs' executors (their
-/// schedules claimed, and the jobs that run as the server starts queued
-/// once however many replicas start), the boot, and the driver, which works
-/// them until the server begins to shut down.
+/// Starts the background jobs of `composition`'s server on its PostgreSQL job
+/// queue and `valkey`, building a standalone `PgAuthResolver` for internal
+/// monitor-status writes when the caller does not hold the shared resolver yet.
 pub async fn start(
     composition: &Composition,
     valkey: Arc<ValkeyCacheBackend>,
+) -> Result<BackgroundJobs, String> {
+    let settings = auth::auth_settings(
+        &composition.env,
+        &composition.env_names,
+        &composition.edition,
+    );
+    let resolver = Arc::new(
+        PgAuthResolver::with_signing_key(
+            composition.datastores.postgres.clone(),
+            settings,
+            String::new(),
+        )
+        .with_shared_cache(valkey.clone()),
+    );
+    start_with_auth(composition, valkey, resolver).await
+}
+
+/// Starts the background jobs of `composition`'s server, on its PostgreSQL
+/// job queue (its tables made: [`ensure_queue`]) and sharing `valkey` with
+/// every replica: the catalog with the ported jobs' executors (including
+/// `ou-monitor`'s `MonitorIngest` queue consumers and
+/// `IncomingRequestMonitor:CheckHeartbeat`), `ValkeyRunRecorder`, the local
+/// `ServerAlerts:Standby` timer, the boot, and the driver, which works them
+/// until the server begins to shut down.
+pub async fn start_with_auth(
+    composition: &Composition,
+    valkey: Arc<ValkeyCacheBackend>,
+    auth_resolver: Arc<dyn AuthResolver>,
 ) -> Result<BackgroundJobs, String> {
     let env = &composition.env;
     let pool = composition.datastores.postgres.clone();
@@ -117,28 +164,87 @@ pub async fn start(
         tracing::warn!(key = %warning.key, "{}", warning.message);
     }
     let cache: Arc<dyn CacheBackend> = valkey.clone();
+    let lock: Arc<dyn DistributedLock> = valkey.clone();
+    let run_recorder = Arc::new(ValkeyRunRecorder::new(valkey.client().clone()));
     let runtime = Arc::new(WorkerRuntime::new(
         config,
         Arc::new(queue),
         Arc::new(PgCronLeaseStore::new(pool.clone())),
         Arc::clone(&cache),
         Arc::new(PgProcessRegistry::new(pool.clone())),
-        // Until ValkeyRunRecorder can share Valkey's client
-        // (ValkeyCacheBackend::client(), the workers agent's next wave).
-        Arc::new(InMemoryRunRecorder::new()),
+        run_recorder,
         Arc::new(OwnerNotificationDispatcher::new(
             all_owner_notification_jobs(),
             Arc::new(PgOwnerProbeRunner::new(pool.clone())),
             Arc::new(ServerProductsGate(server_products)),
         )),
     ));
+
+    // Monitor evaluation stack (`ou-monitor`): status timeline writes go
+    // through `CoreStatusWriter` on `PgCoreStore` + Valkey locks.
+    let core_state = core_domain::state(
+        &composition.config,
+        env,
+        &composition.datastores,
+        &composition.database,
+        &composition.edition,
+        auth_resolver,
+        Arc::clone(&valkey),
+    );
+    let evaluator = PgMonitorEvaluator::new(
+        pool.clone(),
+        Arc::new(CoreStatusWriter::new(core_state)),
+        MonitorRecords::new(pool.clone(), composition.database.service(), env),
+        Arc::clone(&lock),
+    );
+    let db_config = composition.database.config();
+    let key_secrets = KeySecrets::new(
+        db_config.encryption_secret,
+        db_config.previous_encryption_secret,
+    );
+    let known_keys = KnownKeys::new(Arc::clone(&cache));
+    let probe_check_job: Arc<dyn IngestJob> = Arc::new(ProbeCheckJob::new(evaluator.clone()));
+    let incoming_request_job: Arc<dyn IngestJob> = Arc::new(
+        IncomingRequestJob::new(
+            evaluator.clone(),
+            MonitorKeys::new(pool.clone(), key_secrets.clone()),
+            SecretGate::new(pool.clone(), key_secrets.clone(), Some(Arc::clone(&lock))),
+        )
+        .with_known_keys(known_keys.clone()),
+    );
+    let check_heartbeat = CheckHeartbeat::new(
+        pool.clone(),
+        evaluator,
+        Arc::clone(&cache),
+        Arc::clone(&lock),
+    )
+    .with_known_keys(known_keys, key_secrets);
+
     let deps = executor_deps(composition, valkey, announces);
     let mut executors = DomainExecutorRegistry::ported_only();
     register_executors(&mut executors, &deps);
     ou_domain_incidents::register_executors(&mut executors, &deps);
     ou_domain_core::register_executors(&mut executors, &deps);
     ou_telemetry_jobs::register_executors(&mut executors, &deps);
+    ou_monitor::incoming_jobs::register_executors(&mut executors, check_heartbeat);
     runtime.init_catalog(executors).await.map_err(not_started)?;
+    ou_monitor::ingest_jobs::register(&runtime, &[probe_check_job, incoming_request_job]);
+
+    // Start the local 1-minute `ServerAlerts:Standby` failover timer outside
+    // the queue subsystem (Node's `startServerAlertsStandby`). Hold only the
+    // dictionary (not `Arc<WorkerRuntime>`) so the timer task never creates a
+    // reference cycle with `WorkerRuntime::basic_cron`.
+    let standby_store = Arc::new(CacheServerAlertsCheckStore::new(Arc::clone(&cache)));
+    let dictionary_for_standby = Arc::clone(runtime.dictionary());
+    let lock_for_standby = Arc::clone(&lock);
+    runtime
+        .start_server_alerts_standby(standby_store, Utc::now(), move || {
+            let dictionary = Arc::clone(&dictionary_for_standby);
+            let lock = Arc::clone(&lock_for_standby);
+            async move { run_standby_server_alerts(&dictionary, lock.as_ref()).await }
+        })
+        .map_err(not_started)?;
+
     // PostgreSQL answered: the catalog's jobs are on its queue.
     let clickhouse = health::check_clickhouse(&composition.datastores.clickhouse)
         .await
@@ -197,6 +303,38 @@ impl BrandingSource for EnterpriseBranding {
     async fn product_name(&self) -> Option<String> {
         self.current_branding().await?.product_name
     }
+}
+
+/// Runs `ServerAlerts:TellMasterAdmins` in-process under the Valkey lease when
+/// the queue tier has stalled; returns an error if the job handler is not yet
+/// ported so the dead-man's-switch timestamp is not falsely stamped.
+async fn run_standby_server_alerts(
+    dictionary: &JobDictionary,
+    lock: &dyn DistributedLock,
+) -> Result<(), String> {
+    let Some(handler) = dictionary.get_handler(SERVER_ALERTS_TELL_MASTER_ADMINS) else {
+        return Err(format!(
+            "{SERVER_ALERTS_TELL_MASTER_ADMINS} is not ported to Rust yet"
+        ));
+    };
+    let lease = lock
+        .acquire(SERVER_ALERTS_LEASE_KEY, SERVER_ALERTS_LEASE_TTL)
+        .await
+        .map_err(|err| format!("could not acquire standby lease: {err}"))?;
+    let Some(lease) = lease else {
+        return Ok(());
+    };
+    let ctx = WorkerJobContext::new(
+        SERVER_ALERTS_TELL_MASTER_ADMINS,
+        QueueName::Worker,
+        json!({}),
+        JobDeadline::with_timeout(SERVER_ALERTS_LEASE_TTL),
+    );
+    let outcome = handler.run(ctx).await.map_err(|err| err.to_string());
+    if let Err(err) = lock.release(&lease).await {
+        tracing::warn!(%err, "Could not release ServerAlerts:Standby lease");
+    }
+    outcome
 }
 
 /// Why the background jobs did not start, for the boot step, which is
