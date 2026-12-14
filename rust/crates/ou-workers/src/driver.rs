@@ -175,9 +175,9 @@ struct Running {
 }
 
 impl Running {
-    fn start(jobs: &RunningJobs, key: (i64, u64), claimed: &ClaimedJob) -> Self {
+    fn start(jobs: &RunningJobs, key: (i64, u64), queue: QueueName, claimed: &ClaimedJob) -> Self {
         let job = RunningJob {
-            job_name: job_name_of(&claimed.payload),
+            job_name: job_name_of_on(queue, &claimed.payload),
             started: Instant::now(),
         };
         jobs.lock().insert(key, job);
@@ -413,7 +413,7 @@ impl WorkerRuntime {
                 Ok(Some(claimed)) => {
                     counts.jobs_taken.fetch_add(1, Ordering::SeqCst);
                     taken += 1;
-                    let place = Running::start(&jobs, (claimed.id, taken), &claimed);
+                    let place = Running::start(&jobs, (claimed.id, taken), queue, &claimed);
                     running.spawn(Arc::clone(&self).run_job(queue, claimed, lease, place));
                 }
                 Ok(None) => {
@@ -713,8 +713,28 @@ pub(crate) fn job_name_of(payload: &Value) -> String {
     payload
         .get("jobName")
         .and_then(Value::as_str)
+        .filter(|name| !name.is_empty())
         .unwrap_or("unknown")
         .to_string()
+}
+
+/// The name of the job `payload` runs on `queue`: explicit `jobName` when set,
+/// else the queue name on non-schedule-claimed consumer queues (`MarketingEvent`,
+/// `AuditLogWrite`, `Telemetry`, `SessionReplay`, `AIInvestigation`,
+/// `RecordCreatedFollowUp`), else `"unknown"`.
+pub(crate) fn job_name_of_on(queue: QueueName, payload: &Value) -> String {
+    payload
+        .get("jobName")
+        .and_then(Value::as_str)
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            if queue.is_schedule_claimed() {
+                "unknown".to_string()
+            } else {
+                queue.as_str().to_string()
+            }
+        })
 }
 
 /// How often the job `payload` runs stalled.

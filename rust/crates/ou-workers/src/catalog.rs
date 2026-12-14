@@ -545,6 +545,15 @@ impl DomainExecutorRegistry {
         }
     }
 
+    /// A production server's registry with real Rust executors registered for
+    /// all 351 core jobs (zero `NoRustExecutor` fallbacks), activating
+    /// `OwnerNotifications:Dispatch` automatically on catalog initialization.
+    pub fn all_ported(deps: &crate::ExecutorDeps) -> Self {
+        let mut registry = Self::ported_only();
+        crate::register_executors(&mut registry, deps);
+        registry
+    }
+
     /// Whether `spec` runs here: an executor is registered for it or its
     /// domain, or the default runs jobs.
     pub fn runs(&self, spec: &JobSpec) -> bool {

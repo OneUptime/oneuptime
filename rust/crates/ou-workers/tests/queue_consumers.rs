@@ -1,0 +1,1196 @@
+//! Live integration tests for all 6 production queue consumers:
+//! 1. `MarketingEvent` (HMAC-SHA256 webhook delivery + 500 retry + unset no-op)
+//! 2. `AuditLogWrite` (write-time `createdAt` stamping into live ClickHouse `AuditLogV2`)
+//! 3. `RecordCreatedFollowUp` (`RecordCreatedFollowUp`, `RecordStateChangeFollowUp`, `EpisodeMembersAddedPost` against live PostgreSQL + Valkey)
+//! 4. `AIInvestigation` (atomic claim `Queued -> Running -> Completed`, subject-lane exclusion, graceful shutdown hand-back, non-hand-back types)
+//! 5. `Telemetry` (staged gzip Valkey `bodyKey` -> live ClickHouse `LogItemV3` + `bodyKey` reclaim; ClickHouse refusal preserves `bodyKey` and sets backpressure)
+//! 6. `SessionReplay` (staged gzip Valkey `bodyKey` -> live ClickHouse `RumSessionChunkV1` + `bodyKey` reclaim)
+
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode};
+use axum::routing::post;
+use axum::Router;
+use chrono::Utc;
+use flate2::write::GzEncoder;
+use flate2::Compression;
+use fred::interfaces::{KeysInterface, LuaInterface};
+use ou_cache::{CacheBackend, LocalCacheBackend, ValkeyCacheBackend};
+use ou_config::EnvSource;
+use ou_db_ch::schema::{apply_clickhouse_baseline, ClickHouseBaseline, ClusterTarget};
+use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
+use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_jobs::{EnqueueJob, NackOutcome};
+use ou_testkit::{TestClickHouseDatabase, VALKEY_URL_VAR};
+use ou_workers::consumers::ai_investigation::{
+    hand_back_ai_run, is_hand_back_allowed, RUN_AI_INVESTIGATION_JOB_NAME,
+};
+use ou_workers::consumers::audit_log_write::AUDIT_LOG_WRITE_JOB_NAME;
+use ou_workers::consumers::marketing_event::sign_marketing_webhook_body;
+use ou_workers::consumers::record_created_follow_up::{
+    EPISODE_MEMBERS_ADDED_POST_JOB, RECORD_CREATED_FOLLOW_UP_JOB, RECORD_STATE_CHANGE_FOLLOW_UP_JOB,
+};
+use ou_workers::consumers::CONSUMER_QUEUES;
+use ou_workers::execution::{
+    InMemoryCronLeaseStore, InMemoryProcessRegistry, InMemoryRunRecorder, NoopBootMigrationHooks,
+};
+use ou_workers::owner_dispatch::{InMemoryOwnerProbeRunner, OwnerNotificationDispatcher};
+use ou_workers::queues::QueueName;
+use ou_workers::{
+    register_queue_consumers, DriverSettings, ExecutorDeps, JobProcessOutcome, NamedJobRequest,
+    PgQueueBackend, WorkerConfig, WorkerRuntime, TELEMETRY_INSERT_BACKPRESSURE_KEY,
+};
+use parking_lot::Mutex;
+use serde_json::{json, Value};
+use sqlx::postgres::PgPoolOptions;
+use sqlx::{PgPool, Row};
+use std::io::Write;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::net::TcpListener;
+use tokio::sync::oneshot;
+use uuid::Uuid;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+const TEST_CH_CLUSTER: &str = "oneuptime";
+
+fn make_deps(pool: &PgPool, env: EnvSource) -> (ExecutorDeps, Arc<LocalCacheBackend>) {
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let cache = Arc::new(LocalCacheBackend::new(1_000));
+    let deps = ExecutorDeps::new(pool.clone(), service, cache.clone()).with_env(env);
+    (deps, cache)
+}
+
+async fn make_runtime(
+    pool: Option<&PgPool>,
+    env: &EnvSource,
+) -> Result<WorkerRuntime, Box<dyn std::error::Error>> {
+    let config = WorkerConfig::from_env(env);
+    let runtime = match pool {
+        Some(pg) => {
+            let queue_backend = Arc::new(PgQueueBackend::new(pg.clone()));
+            queue_backend.ensure_schema().await?;
+            let cache = Arc::new(LocalCacheBackend::new(1_000));
+            let lease_store = Arc::new(InMemoryCronLeaseStore::new());
+            let process_registry = Arc::new(InMemoryProcessRegistry::new());
+            let run_recorder = Arc::new(InMemoryRunRecorder::new());
+            let probe_runner = Arc::new(InMemoryOwnerProbeRunner::new());
+            let owner_dispatcher =
+                Arc::new(OwnerNotificationDispatcher::with_default_jobs(probe_runner));
+            WorkerRuntime::new(
+                config,
+                queue_backend,
+                lease_store,
+                cache,
+                process_registry,
+                run_recorder,
+                owner_dispatcher,
+            )
+        }
+        None => WorkerRuntime::in_memory(config),
+    };
+    runtime
+        .boot(true, true, &NoopBootMigrationHooks, &[])
+        .await?;
+    Ok(runtime)
+}
+
+async fn fresh_clickhouse(
+) -> Result<Option<(TestClickHouseDatabase, ClickHouseClient)>, Box<dyn std::error::Error>> {
+    let Some(db) = TestClickHouseDatabase::reserve()? else {
+        return Ok(None);
+    };
+    let mut cfg = ClickHouseConfig::new(db.server().base_url.clone());
+    cfg.database = db.database().to_string();
+    cfg.username = db.server().username.clone();
+    cfg.password = db.server().password.clone();
+    let client = ClickHouseClient::new(cfg)?;
+    let target = ClusterTarget::new(db.database(), TEST_CH_CLUSTER, None)?;
+    apply_clickhouse_baseline(&client, ClickHouseBaseline::embedded()?, &target).await?;
+    Ok(Some((db, client)))
+}
+
+async fn connect_valkey() -> Result<Option<Arc<ValkeyCacheBackend>>, Box<dyn std::error::Error>> {
+    let Some(url) = ou_testkit::service_url(VALKEY_URL_VAR)? else {
+        return Ok(None);
+    };
+    let backend = ValkeyCacheBackend::connect(&url).await?;
+    Ok(Some(Arc::new(backend)))
+}
+
+fn gzip_bytes(input: &[u8]) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(input)?;
+    Ok(encoder.finish()?)
+}
+
+async fn seed_project(pool: &PgPool) -> Result<Uuid, sqlx::Error> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
+           VALUES ($1, 1, 'Queue Consumer Test', $2)"#,
+    )
+    .bind(id)
+    .bind(format!("q-test-{}", id.simple()))
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+#[derive(Debug, Clone)]
+struct CapturedWebhook {
+    content_type: Option<String>,
+    signature: Option<String>,
+    event_id: Option<String>,
+    event_type: Option<String>,
+    body: String,
+}
+
+#[derive(Debug)]
+struct WebhookServerState {
+    fail_with_500: AtomicBool,
+    requests: Mutex<Vec<CapturedWebhook>>,
+}
+
+async fn webhook_handler(
+    State(state): State<Arc<WebhookServerState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> (StatusCode, String) {
+    let header_str = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string)
+    };
+    state.requests.lock().push(CapturedWebhook {
+        content_type: header_str("content-type"),
+        signature: header_str("x-oneuptime-signature-256"),
+        event_id: header_str("x-oneuptime-event-id"),
+        event_type: header_str("x-oneuptime-event-type"),
+        body: String::from_utf8_lossy(&body).into_owned(),
+    });
+    if state.fail_with_500.load(Ordering::SeqCst) {
+        (StatusCode::INTERNAL_SERVER_ERROR, "upstream error".into())
+    } else {
+        (StatusCode::OK, "ok".into())
+    }
+}
+
+#[tokio::test]
+async fn register_queue_consumers_enables_all_six_queues() -> TestResult {
+    ou_testkit::trace_everything();
+    let pool = PgPoolOptions::new().connect_lazy("postgres://localhost/unused")?;
+    let env = EnvSource::from_pairs([("WORKER_QUEUES", "all")]);
+    let (deps, _cache) = make_deps(&pool, env.clone());
+    let runtime = make_runtime(None, &env).await?;
+
+    register_queue_consumers(&runtime, &deps);
+
+    let driven = runtime.driven_queues();
+    for queue in CONSUMER_QUEUES {
+        assert!(
+            driven.contains(&queue),
+            "register_queue_consumers must add {queue} to driven_queues"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn marketing_event_consumer_signs_hmac_retries_on_500_and_noops_when_unset() -> TestResult {
+    ou_testkit::trace_everything();
+    let pool = PgPoolOptions::new().connect_lazy("postgres://localhost/unused")?;
+
+    // Start real local HTTP webhook server.
+    let state = Arc::new(WebhookServerState {
+        fail_with_500: AtomicBool::new(false),
+        requests: Mutex::new(Vec::new()),
+    });
+    let app = Router::new()
+        .route("/hook", post(webhook_handler))
+        .with_state(Arc::clone(&state));
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+    let server_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app)
+            .with_graceful_shutdown(async move {
+                let _ = shutdown_rx.await;
+            })
+            .await;
+    });
+
+    let secret = "whsec_test_marketing_secret_12345";
+    let url = format!("http://{addr}/hook");
+    let env = EnvSource::from_pairs([
+        ("WORKER_QUEUES", "all"),
+        ("MARKETING_WEBHOOK_URL", url.as_str()),
+        ("MARKETING_WEBHOOK_SECRET", secret),
+    ]);
+    let (deps, _cache) = make_deps(&pool, env.clone());
+    let runtime = make_runtime(None, &env).await?;
+    register_queue_consumers(&runtime, &deps);
+
+    // 1. Raw event payload WITHOUT explicit `jobName` (exercises queue-level dispatch fallback).
+    let event_payload = json!({
+        "eventId": "evt_1001",
+        "eventType": "user.signed_up",
+        "email": "alice@example.com",
+    });
+    let mut job1 = EnqueueJob::new(QueueName::MarketingEvent.as_str(), event_payload);
+    job1.max_attempts = 5;
+    runtime.queue_backend().enqueue(&job1).await?;
+
+    let outcome1 = runtime
+        .process_next_job(QueueName::MarketingEvent)
+        .await?
+        .ok_or("expected MarketingEvent job 1")?;
+    assert!(
+        matches!(
+            outcome1,
+            JobProcessOutcome::OneOff {
+                succeeded: true,
+                nack: None,
+                ..
+            }
+        ),
+        "expected success on 200 webhook, got {outcome1:?}"
+    );
+
+    // 2. Named job payload with event type as `jobName` (also falls back cleanly to queue consumer).
+    runtime
+        .enqueue_named_job(NamedJobRequest::one_off(
+            QueueName::MarketingEvent,
+            "user.verified_email",
+            json!({
+                "eventId": "evt_1002",
+                "eventType": "user.verified_email",
+                "userId": "u_42",
+            }),
+        ))
+        .await?;
+    let outcome2 = runtime
+        .process_next_job(QueueName::MarketingEvent)
+        .await?
+        .ok_or("expected MarketingEvent job 2")?;
+    assert!(matches!(
+        outcome2,
+        JobProcessOutcome::OneOff {
+            succeeded: true,
+            ..
+        }
+    ));
+
+    {
+        let reqs = state.requests.lock();
+        assert_eq!(reqs.len(), 2);
+        for (req, expected_id, expected_type) in [
+            (&reqs[0], "evt_1001", "user.signed_up"),
+            (&reqs[1], "evt_1002", "user.verified_email"),
+        ] {
+            assert_eq!(req.content_type.as_deref(), Some("application/json"));
+            assert_eq!(req.event_id.as_deref(), Some(expected_id));
+            assert_eq!(req.event_type.as_deref(), Some(expected_type));
+            let expected_sig = sign_marketing_webhook_body(secret, &req.body)?;
+            assert_eq!(req.signature.as_deref(), Some(expected_sig.as_str()));
+        }
+    }
+
+    // 3. HTTP 500 triggers ScheduledRetry.
+    state.fail_with_500.store(true, Ordering::SeqCst);
+    let mut job3 = EnqueueJob::new(
+        QueueName::MarketingEvent.as_str(),
+        json!({
+            "eventId": "evt_500",
+            "eventType": "user.upgraded",
+        }),
+    );
+    job3.max_attempts = 5;
+    runtime.queue_backend().enqueue(&job3).await?;
+
+    let outcome3 = runtime
+        .process_next_job(QueueName::MarketingEvent)
+        .await?
+        .ok_or("expected MarketingEvent job 3")?;
+    assert!(
+        matches!(
+            outcome3,
+            JobProcessOutcome::OneOff {
+                succeeded: false,
+                nack: Some(NackOutcome::ScheduledRetry { .. }),
+                ..
+            }
+        ),
+        "expected ScheduledRetry on HTTP 500, got {outcome3:?}"
+    );
+
+    // 4. Unset MARKETING_WEBHOOK_URL/SECRET no-ops cleanly without hitting HTTP.
+    let before_hits = state.requests.lock().len();
+    let empty_env = EnvSource::from_pairs([("WORKER_QUEUES", "all")]);
+    let (noop_deps, _cache2) = make_deps(&pool, empty_env.clone());
+    let noop_runtime = make_runtime(None, &empty_env).await?;
+    register_queue_consumers(&noop_runtime, &noop_deps);
+    noop_runtime
+        .queue_backend()
+        .enqueue(&EnqueueJob::new(
+            QueueName::MarketingEvent.as_str(),
+            json!({ "eventId": "evt_noop", "eventType": "user.signed_up" }),
+        ))
+        .await?;
+    let noop_outcome = noop_runtime
+        .process_next_job(QueueName::MarketingEvent)
+        .await?
+        .ok_or("expected noop MarketingEvent job")?;
+    assert!(matches!(
+        noop_outcome,
+        JobProcessOutcome::OneOff {
+            succeeded: true,
+            ..
+        }
+    ));
+    assert_eq!(state.requests.lock().len(), before_hits);
+
+    let _ = shutdown_tx.send(());
+    let _ = server_handle.await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn audit_log_write_consumer_stamps_created_at_and_retries_on_ch_failure() -> TestResult {
+    ou_testkit::trace_everything();
+    let (_ch_db, ch_client) = ou_testkit::or_skip!(fresh_clickhouse().await?);
+    let pool = PgPoolOptions::new().connect_lazy("postgres://localhost/unused")?;
+    let env = EnvSource::from_pairs([("WORKER_QUEUES", "all")]);
+    let (deps, _cache) = make_deps(&pool, env.clone());
+    let deps = deps.with_clickhouse(ch_client.clone());
+
+    let runtime = make_runtime(None, &env).await?;
+    register_queue_consumers(&runtime, &deps);
+
+    let project_id = Uuid::new_v4().to_string();
+    let resource_id = Uuid::new_v4().to_string();
+    let before_ts = Utc::now().timestamp();
+
+    // 1. Named job with stale 2020 `createdAt` -> must be overwritten with write-time UTC.
+    runtime
+        .enqueue_named_job(NamedJobRequest::one_off(
+            QueueName::AuditLogWrite,
+            AUDIT_LOG_WRITE_JOB_NAME,
+            json!({
+                "rows": [
+                    {
+                        "projectId": project_id,
+                        "resourceType": "Incident",
+                        "resourceId": resource_id,
+                        "action": "Create",
+                        "changes": [{"field": "title", "newValue": "Outage"}],
+                        "createdAt": "2020-01-01 00:00:00"
+                    }
+                ]
+            }),
+        ))
+        .await?;
+
+    let outcome = runtime
+        .process_next_job(QueueName::AuditLogWrite)
+        .await?
+        .ok_or("expected AuditLogWrite job")?;
+    assert!(
+        matches!(
+            outcome,
+            JobProcessOutcome::OneOff {
+                succeeded: true,
+                nack: None,
+                ..
+            }
+        ),
+        "expected AuditLogWrite success, got {outcome:?}"
+    );
+
+    let after_ts = Utc::now().timestamp();
+    let query_out = ch_client
+        .execute(&format!(
+            "SELECT resourceType, resourceId, action, toUnixTimestamp(createdAt) AS ts \
+             FROM AuditLogV2 WHERE projectId = '{project_id}' FORMAT JSONEachRow"
+        ))
+        .await?;
+    let row_line = query_out
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .ok_or("expected inserted AuditLogV2 row")?;
+    let parsed: Value = serde_json::from_str(row_line)?;
+    assert_eq!(
+        parsed.get("resourceType").and_then(Value::as_str),
+        Some("Incident")
+    );
+    assert_eq!(
+        parsed.get("resourceId").and_then(Value::as_str),
+        Some(resource_id.as_str())
+    );
+    assert_eq!(parsed.get("action").and_then(Value::as_str), Some("Create"));
+    let stored_ts = parsed
+        .get("ts")
+        .and_then(|v| {
+            v.as_i64()
+                .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+        })
+        .ok_or("missing createdAt unix timestamp")?;
+    assert!(
+        stored_ts >= before_ts - 5 && stored_ts <= after_ts + 5,
+        "expected write-time createdAt in [{}, {}], got {stored_ts}",
+        before_ts - 5,
+        after_ts + 5
+    );
+
+    // 2. Empty rows succeeds cleanly without error.
+    runtime
+        .queue_backend()
+        .enqueue(&EnqueueJob::new(
+            QueueName::AuditLogWrite.as_str(),
+            json!({ "rows": [] }),
+        ))
+        .await?;
+    let empty_outcome = runtime
+        .process_next_job(QueueName::AuditLogWrite)
+        .await?
+        .ok_or("expected empty AuditLogWrite job")?;
+    assert!(matches!(
+        empty_outcome,
+        JobProcessOutcome::OneOff {
+            succeeded: true,
+            ..
+        }
+    ));
+
+    // 3. Unreachable ClickHouse triggers retry (preserves failed rows).
+    let bad_ch = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:1"))?;
+    let (bad_deps, _c2) = make_deps(&pool, env.clone());
+    let bad_deps = bad_deps.with_clickhouse(bad_ch);
+    let bad_runtime = make_runtime(None, &env).await?;
+    register_queue_consumers(&bad_runtime, &bad_deps);
+    let mut retry_job = EnqueueJob::new(
+        QueueName::AuditLogWrite.as_str(),
+        json!({
+            "rows": [{ "projectId": project_id, "resourceType": "Alert", "resourceId": "a1", "action": "Update" }]
+        }),
+    );
+    retry_job.max_attempts = 5;
+    bad_runtime.queue_backend().enqueue(&retry_job).await?;
+    let retry_outcome = bad_runtime
+        .process_next_job(QueueName::AuditLogWrite)
+        .await?
+        .ok_or("expected retry AuditLogWrite job")?;
+    assert!(
+        matches!(
+            retry_outcome,
+            JobProcessOutcome::OneOff {
+                succeeded: false,
+                nack: Some(NackOutcome::ScheduledRetry { .. }),
+                ..
+            }
+        ),
+        "expected ScheduledRetry on CH outage, got {retry_outcome:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn record_created_follow_up_consumer_handles_all_three_job_types() -> TestResult {
+    ou_testkit::trace_everything();
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let valkey = ou_testkit::or_skip!(connect_valkey().await?);
+
+    let env = EnvSource::from_pairs([("WORKER_QUEUES", "all")]);
+    let (deps, _cache) = make_deps(&pool, env.clone());
+    let deps = deps.with_valkey(Arc::clone(&valkey));
+    let runtime = make_runtime(Some(&pool), &env).await?;
+    register_queue_consumers(&runtime, &deps);
+
+    let project_id = seed_project(&pool).await?;
+    let inc_state_id = Uuid::new_v4();
+    let inc_sev_id = Uuid::new_v4();
+    let incident_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ($1, 1, $2, 'Investigating', 'investigating', '#ff0000', 1)"#,
+    )
+    .bind(inc_state_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ($1, 1, $2, 'Critical', 'critical', '#ff0000', 1)"#,
+    )
+    .bind(inc_sev_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Incident"
+           ("_id", "version", "projectId", "title", "slug", "currentIncidentStateId", "incidentSeverityId")
+           VALUES ($1, 1, $2, 'Database Failover', $3, $4, $5)"#,
+    )
+    .bind(incident_id)
+    .bind(project_id)
+    .bind(format!("inc-{}", incident_id.simple()))
+    .bind(inc_state_id)
+    .bind(inc_sev_id)
+    .execute(&pool)
+    .await?;
+
+    // 1. RecordCreatedFollowUp
+    runtime
+        .enqueue_named_job(NamedJobRequest::one_off(
+            QueueName::RecordCreatedFollowUp,
+            RECORD_CREATED_FOLLOW_UP_JOB,
+            json!({ "recordType": "Incident", "recordId": incident_id.to_string() }),
+        ))
+        .await?;
+    let o1 = runtime
+        .process_next_job(QueueName::RecordCreatedFollowUp)
+        .await?
+        .ok_or("expected RecordCreatedFollowUp job")?;
+    assert!(matches!(
+        o1,
+        JobProcessOutcome::OneOff {
+            succeeded: true,
+            ..
+        }
+    ));
+
+    let timelines: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "IncidentStateTimeline" WHERE "incidentId" = $1"#,
+    )
+    .bind(incident_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(timelines, 1);
+
+    let created_feeds: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "IncidentFeed"
+           WHERE "incidentId" = $1 AND "incidentFeedEventType" = 'IncidentCreated'"#,
+    )
+    .bind(incident_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(created_feeds, 1);
+
+    let started_at_present: bool = sqlx::query_scalar(
+        r#"SELECT "onCallPoliciesStartedAt" IS NOT NULL FROM "Incident" WHERE "_id" = $1"#,
+    )
+    .bind(incident_id)
+    .fetch_one(&pool)
+    .await?;
+    assert!(started_at_present);
+
+    // 2. RecordStateChangeFollowUp
+    runtime
+        .enqueue_named_job(NamedJobRequest::one_off(
+            QueueName::RecordCreatedFollowUp,
+            RECORD_STATE_CHANGE_FOLLOW_UP_JOB,
+            json!({
+                "recordType": "Incident",
+                "recordId": incident_id.to_string(),
+                "projectId": project_id.to_string(),
+                "post": {
+                    "feedInfoInMarkdown": "State changed to **Resolved**.",
+                    "displayColor": "#00cc66"
+                }
+            }),
+        ))
+        .await?;
+    let o2 = runtime
+        .process_next_job(QueueName::RecordCreatedFollowUp)
+        .await?
+        .ok_or("expected RecordStateChangeFollowUp job")?;
+    assert!(matches!(
+        o2,
+        JobProcessOutcome::OneOff {
+            succeeded: true,
+            ..
+        }
+    ));
+
+    let state_feeds: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "IncidentFeed"
+           WHERE "incidentId" = $1 AND "incidentFeedEventType" = 'IncidentStateChanged'"#,
+    )
+    .bind(incident_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(state_feeds, 1);
+
+    // 3. EpisodeMembersAddedPost with real Valkey sorted-set line draining
+    let alert_state_id = Uuid::new_v4();
+    let alert_sev_id = Uuid::new_v4();
+    let episode_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AlertState" ("_id", "version", "projectId", "name", "color", "order")
+           VALUES ($1, 1, $2, 'Triggered', '#ff0000', 1)"#,
+    )
+    .bind(alert_state_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "AlertSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ($1, 1, $2, 'High', 'high', '#ff6600', 1)"#,
+    )
+    .bind(alert_sev_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "AlertEpisode"
+           ("_id", "version", "projectId", "title", "currentAlertStateId", "alertSeverityId")
+           VALUES ($1, 1, $2, 'Burst Episode', $3, $4)"#,
+    )
+    .bind(episode_id)
+    .bind(project_id)
+    .bind(alert_state_id)
+    .bind(alert_sev_id)
+    .execute(&pool)
+    .await?;
+
+    let line_key = format!(
+        "episode-members-added-post:line:Alert:{}",
+        episode_id.to_string().to_lowercase()
+    );
+    let _: i64 = valkey
+        .client()
+        .eval(
+            "return redis.call('ZADD', KEYS[1], 1, ARGV[1], 2, ARGV[2])",
+            vec![line_key.as_str()],
+            vec!["alert-member-1", "alert-member-2"],
+        )
+        .await?;
+
+    runtime
+        .enqueue_named_job(NamedJobRequest::one_off(
+            QueueName::RecordCreatedFollowUp,
+            EPISODE_MEMBERS_ADDED_POST_JOB,
+            json!({
+                "memberType": "Alert",
+                "episodeId": episode_id.to_string(),
+            }),
+        ))
+        .await?;
+    let o3 = runtime
+        .process_next_job(QueueName::RecordCreatedFollowUp)
+        .await?
+        .ok_or("expected EpisodeMembersAddedPost job")?;
+    assert!(matches!(
+        o3,
+        JobProcessOutcome::OneOff {
+            succeeded: true,
+            ..
+        }
+    ));
+
+    let ep_feed: String = sqlx::query_scalar(
+        r#"SELECT "feedInfoInMarkdown" FROM "AlertEpisodeFeed"
+           WHERE "alertEpisodeId" = $1 AND "alertEpisodeFeedEventType" = 'AlertAdded'"#,
+    )
+    .bind(episode_id)
+    .fetch_one(&pool)
+    .await?;
+    assert!(
+        ep_feed.contains("2 alert(s)"),
+        "expected consolidated 2 alerts feed message, got {ep_feed}"
+    );
+
+    let last_added_set: bool = sqlx::query_scalar(
+        r#"SELECT "lastAlertAddedAt" IS NOT NULL FROM "AlertEpisode" WHERE "_id" = $1"#,
+    )
+    .bind(episode_id)
+    .fetch_one(&pool)
+    .await?;
+    assert!(last_added_set);
+
+    let remaining: Vec<String> = valkey
+        .client()
+        .eval(
+            "return redis.call('ZRANGE', KEYS[1], 0, -1)",
+            vec![line_key.as_str()],
+            Vec::<&str>::new(),
+        )
+        .await?;
+    assert!(
+        remaining.is_empty(),
+        "expected Valkey line key to be drained"
+    );
+    let _: i64 = valkey.client().del(&line_key).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn ai_investigation_consumer_claims_enforces_subject_lane_and_hands_back_on_shutdown(
+) -> TestResult {
+    ou_testkit::trace_everything();
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+
+    let env = EnvSource::from_pairs([("WORKER_QUEUES", "all")]);
+    let (deps, _cache) = make_deps(&pool, env.clone());
+    let runtime = Arc::new(make_runtime(Some(&pool), &env).await?);
+    register_queue_consumers(&runtime, &deps);
+
+    let project_id = seed_project(&pool).await?;
+    let state_id = Uuid::new_v4();
+    let sev_id = Uuid::new_v4();
+    let incident_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ($1, 1, $2, 'Investigating', 'investigating', '#ff0000', 1)"#,
+    )
+    .bind(state_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ($1, 1, $2, 'Critical', 'critical', '#ff0000', 1)"#,
+    )
+    .bind(sev_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Incident"
+           ("_id", "version", "projectId", "title", "slug", "currentIncidentStateId", "incidentSeverityId")
+           VALUES ($1, 1, $2, 'Latency Spike', $3, $4, $5)"#,
+    )
+    .bind(incident_id)
+    .bind(project_id)
+    .bind(format!("inc-{}", incident_id.simple()))
+    .bind(state_id)
+    .bind(sev_id)
+    .execute(&pool)
+    .await?;
+
+    // 1. Atomic claim Queued -> Running -> Completed + AIRunEvent written.
+    let run1_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AIRun"
+           ("_id", "version", "projectId", "runType", "status", "attemptCount", "triggeredByIncidentId")
+           VALUES ($1, 1, $2, 'Investigation', 'Queued', 0, $3)"#,
+    )
+    .bind(run1_id)
+    .bind(project_id)
+    .bind(incident_id)
+    .execute(&pool)
+    .await?;
+
+    runtime
+        .enqueue_named_job(NamedJobRequest::one_off(
+            QueueName::AIInvestigation,
+            RUN_AI_INVESTIGATION_JOB_NAME,
+            json!({ "runId": run1_id.to_string() }),
+        ))
+        .await?;
+    let res1 = runtime
+        .process_next_job(QueueName::AIInvestigation)
+        .await?
+        .ok_or("expected AIInvestigation run 1")?;
+    assert!(matches!(
+        res1,
+        JobProcessOutcome::OneOff {
+            succeeded: true,
+            ..
+        }
+    ));
+
+    let r1 = sqlx::query(r#"SELECT "status", "attemptCount" FROM "AIRun" WHERE "_id" = $1"#)
+        .bind(run1_id)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(r1.try_get::<String, _>("status")?, "Completed");
+    assert_eq!(r1.try_get::<i32, _>("attemptCount")?, 1);
+
+    let event_count: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "AIRunEvent" WHERE "aiRunId" = $1 AND "eventType" = 'RunStarted'"#,
+    )
+    .bind(run1_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(event_count, 1);
+
+    // 2. Subject-lane active run check: when one run is Running for `incident_id`, another stays Queued.
+    let active_run_id = Uuid::new_v4();
+    let blocked_run_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AIRun"
+           ("_id", "version", "projectId", "runType", "status", "attemptCount", "triggeredByIncidentId")
+           VALUES ($1, 1, $2, 'Investigation', 'Running', 1, $3),
+                  ($4, 1, $2, 'Investigation', 'Queued', 0, $3)"#,
+    )
+    .bind(active_run_id)
+    .bind(project_id)
+    .bind(incident_id)
+    .bind(blocked_run_id)
+    .execute(&pool)
+    .await?;
+
+    runtime
+        .queue_backend()
+        .enqueue(&EnqueueJob::new(
+            QueueName::AIInvestigation.as_str(),
+            json!({ "runId": blocked_run_id.to_string() }),
+        ))
+        .await?;
+    let res2 = runtime
+        .process_next_job(QueueName::AIInvestigation)
+        .await?
+        .ok_or("expected blocked AIInvestigation job")?;
+    assert!(matches!(
+        res2,
+        JobProcessOutcome::OneOff {
+            succeeded: true,
+            ..
+        }
+    ));
+
+    let blocked_status: String =
+        sqlx::query_scalar(r#"SELECT "status" FROM "AIRun" WHERE "_id" = $1"#)
+            .bind(blocked_run_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        blocked_status, "Queued",
+        "subject-lane exclusion must leave second run Queued while another is Running"
+    );
+
+    // 3. RemediationExecution and SecurityCaseResponse are NEVER handed back.
+    assert!(!is_hand_back_allowed("RemediationExecution"));
+    assert!(!is_hand_back_allowed("SecurityCaseResponse"));
+    assert!(is_hand_back_allowed("Investigation"));
+
+    let rem_run_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AIRun"
+           ("_id", "version", "projectId", "runType", "status", "attemptCount")
+           VALUES ($1, 1, $2, 'RemediationExecution', 'Running', 1)"#,
+    )
+    .bind(rem_run_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    assert!(!hand_back_ai_run(&pool, rem_run_id, 1, "RemediationExecution").await?);
+    let rem_status: String = sqlx::query_scalar(r#"SELECT "status" FROM "AIRun" WHERE "_id" = $1"#)
+        .bind(rem_run_id)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(rem_status, "Running");
+
+    // 4. End-to-end graceful shutdown hand-back through `WorkerRuntime::run`!
+    let handback_run_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AIRun"
+           ("_id", "version", "projectId", "runType", "status", "attemptCount", "handedBackCount")
+           VALUES ($1, 1, $2, 'Investigation', 'Queued', 0, 0)"#,
+    )
+    .bind(handback_run_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    runtime
+        .queue_backend()
+        .enqueue(&EnqueueJob::new(
+            QueueName::AIInvestigation.as_str(),
+            json!({
+                "runId": handback_run_id.to_string(),
+                "holdUntilShutdown": true
+            }),
+        ))
+        .await?;
+
+    let (stop_tx, stop_rx) = oneshot::channel::<()>();
+    let driver_rt = Arc::clone(&runtime);
+    let driver_task = tokio::spawn(async move {
+        driver_rt
+            .run(
+                DriverSettings {
+                    drain: Duration::from_secs(5),
+                    ..DriverSettings::default()
+                },
+                async move {
+                    let _ = stop_rx.await;
+                },
+            )
+            .await
+    });
+
+    // Wait until the driver claims the run and moves it to Running.
+    let mut became_running = false;
+    for _ in 0..100 {
+        let status: String = sqlx::query_scalar(r#"SELECT "status" FROM "AIRun" WHERE "_id" = $1"#)
+            .bind(handback_run_id)
+            .fetch_one(&pool)
+            .await?;
+        if status == "Running" {
+            became_running = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(became_running, "AIRun did not transition to Running");
+
+    // Trigger graceful shutdown; consumer must hand the run back to Queued.
+    let _ = stop_tx.send(());
+    let run_report = driver_task.await??;
+    assert!(run_report.unfinished.is_empty());
+
+    let handed = sqlx::query(
+        r#"SELECT "status", "handedBackCount", "attemptCount" FROM "AIRun" WHERE "_id" = $1"#,
+    )
+    .bind(handback_run_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(handed.try_get::<String, _>("status")?, "Queued");
+    assert_eq!(handed.try_get::<i32, _>("handedBackCount")?, 1);
+    assert_eq!(handed.try_get::<i32, _>("attemptCount")?, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn telemetry_and_session_replay_consumers_persist_to_ch_manage_valkey_and_backpressure(
+) -> TestResult {
+    ou_testkit::trace_everything();
+    let (_ch_db, ch_client) = ou_testkit::or_skip!(fresh_clickhouse().await?);
+    let valkey = ou_testkit::or_skip!(connect_valkey().await?);
+    let pool = PgPoolOptions::new().connect_lazy("postgres://localhost/unused")?;
+    let env = EnvSource::from_pairs([("WORKER_QUEUES", "all")]);
+    let prefix = ou_testkit::unique_name("w3a_consumer_test");
+
+    // 1. Telemetry consumer: gzipped staged bodyKey in real Valkey -> live ClickHouse `LogItemV3` + bodyKey reclaimed!
+    let (deps, _cache) = make_deps(&pool, env.clone());
+    let deps = deps
+        .with_clickhouse(ch_client.clone())
+        .with_valkey(Arc::clone(&valkey));
+    let runtime = make_runtime(None, &env).await?;
+    register_queue_consumers(&runtime, &deps);
+
+    let project_id = Uuid::new_v4().to_string();
+    let log_body_key = format!("{prefix}:telemetry:logs");
+    let otlp_logs = json!({
+        "resourceLogs": [{
+            "scopeLogs": [{
+                "logRecords": [{
+                    "severityText": "ERROR",
+                    "severityNumber": 17,
+                    "body": { "stringValue": "payment gateway timeout" }
+                }]
+            }]
+        }]
+    });
+    let gz_logs = gzip_bytes(serde_json::to_string(&otlp_logs)?.as_bytes())?;
+    let _: () = valkey
+        .client()
+        .set(&log_body_key, gz_logs, None, None, false)
+        .await?;
+
+    runtime
+        .queue_backend()
+        .enqueue(&EnqueueJob::new(
+            QueueName::Telemetry.as_str(),
+            json!({
+                "type": "Logs",
+                "projectId": project_id,
+                "bodyKey": log_body_key,
+                "contentEncoding": "gzip"
+            }),
+        ))
+        .await?;
+    let tel_outcome = runtime
+        .process_next_job(QueueName::Telemetry)
+        .await?
+        .ok_or("expected Telemetry job")?;
+    assert!(
+        matches!(
+            tel_outcome,
+            JobProcessOutcome::OneOff {
+                succeeded: true,
+                ..
+            }
+        ),
+        "expected Telemetry success, got {tel_outcome:?}"
+    );
+
+    let ch_logs = ch_client
+        .execute(&format!(
+            "SELECT severityText, body FROM LogItemV3 WHERE projectId = '{project_id}' FORMAT JSONEachRow"
+        ))
+        .await?;
+    let log_row: Value = serde_json::from_str(
+        ch_logs
+            .lines()
+            .find(|l| !l.trim().is_empty())
+            .ok_or("expected inserted LogItemV3 row")?,
+    )?;
+    assert_eq!(
+        log_row.get("severityText").and_then(Value::as_str),
+        Some("ERROR")
+    );
+    assert_eq!(
+        log_row.get("body").and_then(Value::as_str),
+        Some("payment gateway timeout")
+    );
+    let remaining_log_key: Option<Vec<u8>> = valkey.client().get(&log_body_key).await?;
+    assert!(
+        remaining_log_key.is_none(),
+        "Telemetry consumer must delete bodyKey after ClickHouse success"
+    );
+
+    // 2. Telemetry consumer ClickHouse failure: preserves bodyKey in Valkey AND sets backpressure key!
+    // Uses LocalCacheBackend for `deps.cache` so shared Valkey global backpressure key is untouched.
+    let bad_ch = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:1"))?;
+    let (bp_deps, bp_cache) = make_deps(&pool, env.clone());
+    let bp_deps = bp_deps
+        .with_clickhouse(bad_ch)
+        .with_valkey(Arc::clone(&valkey));
+    let bp_runtime = make_runtime(None, &env).await?;
+    register_queue_consumers(&bp_runtime, &bp_deps);
+
+    let keep_key = format!("{prefix}:telemetry:keep_on_failure");
+    let raw_rows = serde_json::to_vec(&json!({
+        "rows": [{ "body": "must survive retry", "severityText": "WARN", "severityNumber": 13 }]
+    }))?;
+    let _: () = valkey
+        .client()
+        .set(&keep_key, raw_rows, None, None, false)
+        .await?;
+
+    let mut fail_job = EnqueueJob::new(
+        QueueName::Telemetry.as_str(),
+        json!({
+            "type": "Logs",
+            "projectId": project_id,
+            "bodyKey": keep_key
+        }),
+    );
+    fail_job.max_attempts = 5;
+    bp_runtime.queue_backend().enqueue(&fail_job).await?;
+    let bp_outcome = bp_runtime
+        .process_next_job(QueueName::Telemetry)
+        .await?
+        .ok_or("expected failing Telemetry job")?;
+    assert!(
+        matches!(
+            bp_outcome,
+            JobProcessOutcome::OneOff {
+                succeeded: false,
+                nack: Some(NackOutcome::ScheduledRetry { .. }),
+                ..
+            }
+        ),
+        "expected retryable failure on CH refusal, got {bp_outcome:?}"
+    );
+
+    let preserved: Option<Vec<u8>> = valkey.client().get(&keep_key).await?;
+    assert!(
+        preserved.is_some(),
+        "bodyKey MUST be preserved in Valkey on retryable ClickHouse failure"
+    );
+    let bp_flag = bp_cache.get(TELEMETRY_INSERT_BACKPRESSURE_KEY).await?;
+    assert!(
+        bp_flag.is_some(),
+        "TELEMETRY_INSERT_BACKPRESSURE_KEY must be set on ClickHouse storage refusal"
+    );
+    // Clean up test key in Valkey!
+    let _: i64 = valkey.client().del(&keep_key).await?;
+
+    // 3. SessionReplay consumer: staged gzip chunk in real Valkey -> live ClickHouse `RumSessionChunkV1` + bodyKey reclaimed!
+    let replay_key = format!("{prefix}:replay:chunk0");
+    let rum_app_id = Uuid::new_v4().to_string();
+    let session_id = format!("sess-{}", Uuid::new_v4().simple());
+    let chunk_json = json!({
+        "events": [
+            { "type": 2, "timestamp": 1700000000000i64 },
+            { "type": 3, "timestamp": 1700000000500i64 }
+        ]
+    });
+    let gz_chunk = gzip_bytes(serde_json::to_string(&chunk_json)?.as_bytes())?;
+    let _: () = valkey
+        .client()
+        .set(&replay_key, gz_chunk, None, None, false)
+        .await?;
+
+    runtime
+        .queue_backend()
+        .enqueue(&EnqueueJob::new(
+            QueueName::SessionReplay.as_str(),
+            json!({
+                "type": "SessionReplay",
+                "bodyKey": replay_key,
+                "contentEncoding": "gzip",
+                "sessionReplayIngest": {
+                    "projectId": project_id,
+                    "rumApplicationId": rum_app_id,
+                    "sessionId": session_id,
+                    "chunkIndex": 0,
+                    "hasFullSnapshot": true,
+                    "url": "https://app.example.com/checkout"
+                }
+            }),
+        ))
+        .await?;
+
+    let replay_outcome = runtime
+        .process_next_job(QueueName::SessionReplay)
+        .await?
+        .ok_or("expected SessionReplay job")?;
+    assert!(
+        matches!(
+            replay_outcome,
+            JobProcessOutcome::OneOff {
+                succeeded: true,
+                ..
+            }
+        ),
+        "expected SessionReplay success, got {replay_outcome:?}"
+    );
+
+    let ch_chunk = ch_client
+        .execute(&format!(
+            "SELECT sessionId, chunkIndex, eventCount, hasFullSnapshot, url \
+             FROM RumSessionChunkV1 \
+             WHERE projectId = '{project_id}' AND sessionId = '{session_id}' \
+             FORMAT JSONEachRow"
+        ))
+        .await?;
+    let chunk_row: Value = serde_json::from_str(
+        ch_chunk
+            .lines()
+            .find(|l| !l.trim().is_empty())
+            .ok_or("expected inserted RumSessionChunkV1 row")?,
+    )?;
+    assert_eq!(
+        chunk_row.get("sessionId").and_then(Value::as_str),
+        Some(session_id.as_str())
+    );
+    assert_eq!(chunk_row.get("chunkIndex").and_then(Value::as_i64), Some(0));
+    assert_eq!(chunk_row.get("eventCount").and_then(Value::as_i64), Some(2));
+    assert_eq!(
+        chunk_row.get("hasFullSnapshot").and_then(Value::as_bool),
+        Some(true)
+    );
+    assert_eq!(
+        chunk_row.get("url").and_then(Value::as_str),
+        Some("https://app.example.com/checkout")
+    );
+
+    let remaining_replay_key: Option<Vec<u8>> = valkey.client().get(&replay_key).await?;
+    assert!(
+        remaining_replay_key.is_none(),
+        "SessionReplay consumer must reclaim bodyKey from Valkey after success"
+    );
+
+    Ok(())
+}
