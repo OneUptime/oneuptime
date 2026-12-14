@@ -131,7 +131,8 @@ impl Page {
         };
         let mut from = 0;
         for (at, slot) in found {
-            // No marker holds another, so none starts inside the one before.
+            // The markers end as they begin, with `__`, so one can start
+            // inside the one before: that one is the slot, the rest text.
             if at < from {
                 continue;
             }

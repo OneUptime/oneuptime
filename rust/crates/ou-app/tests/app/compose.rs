@@ -1,10 +1,13 @@
 //! The composed server role: its datastores, its boot, and the routers of its
 //! feature sets, at Node's paths, behind Node's middleware.
 
+use std::net::SocketAddr;
 use std::time::Duration;
 
+use axum::extract::ConnectInfo;
 use axum::http::Method;
 use ou_app::features::{runtime_info, Routes};
+use ou_app::frontend::page::{Slot, FORM_DOMAIN_PAGE_FILE};
 use ou_app::keys::token_signing_key;
 use ou_app::{AppError, AppFiles, BootPolicy, BootStep, ServerInputs};
 use ou_auth::crypto_tokens::{JsonWebToken, UserSessionClaims};
@@ -13,6 +16,7 @@ use ou_auth::store::{IdentityStore, UserRecord};
 use ou_config::EnvSource;
 use ou_domain_platform::security_data::DATA_PRODUCT_BADGE_NOT_SERVED;
 use ou_frontend_host::spa::NOT_A_MASTER_ADMIN_MESSAGE;
+use ou_frontend_host::testing::rows;
 use ou_http_kit::cluster_key::{encode_cluster_key_header_value, CLUSTER_KEY_HEADER};
 use ou_ingest::probe_ingest::MISSING_PROBE_ID_OR_KEY_MESSAGE;
 use ou_runtime::RuntimeState;
@@ -21,7 +25,7 @@ use serde_json::{json, Value};
 
 use crate::support::{
     compose, config, get, identity_store, image, mounted, post_json, request, send, write,
-    Services, TestResult, LIMIT,
+    Services, TestResult, LIMIT, PLACEHOLDER,
 };
 
 const CLUSTER: &str = concat!("compose-test-", "cluster-key");
@@ -66,6 +70,14 @@ async fn the_all_role_mounts_what_has_real_stores() -> TestResult {
         .ensure_schema()
         .await?;
     let files = image()?;
+    write(
+        files.path(),
+        &format!("app/FeatureSet/Accounts/views/{FORM_DOMAIN_PAGE_FILE}"),
+        format!(
+            "<html><head><script>{PLACEHOLDER}</script><title>{}</title></head></html>",
+            Slot::FormDomainPageTitle.marker()
+        ),
+    )?;
     let env = services.env(&[
         ("HOST", "oneuptime.example.com"),
         ("ONEUPTIME_SECRET", CLUSTER),
@@ -142,6 +154,32 @@ async fn the_all_role_mounts_what_has_real_stores() -> TestResult {
     let own = [("host", "oneuptime.example.com")];
     let accounts = get(router, "/accounts/register", &own).await?;
     assert_eq!(accounts.status, 200);
+    // The address a request came from is the frontends' too: a form
+    // shown only to one address shows its name to that address alone.
+    let guarded = "guarded.acme-six.test";
+    let rows_error = |error: Box<dyn std::error::Error>| error.to_string();
+    let project = rows::project(&pool, "Guarded").await.map_err(rows_error)?;
+    let form = rows::form(&pool, &project, "Guarded", true, Some("203.0.113.7"))
+        .await
+        .map_err(rows_error)?;
+    let domain = rows::domain(&pool, &project, rows::apex_of(guarded), true)
+        .await
+        .map_err(rows_error)?;
+    rows::form_domain(&pool, &project, &domain, &form.id, guarded)
+        .await
+        .map_err(rows_error)?;
+    for (peer, title) in [([203, 0, 113, 7], "Guarded"), ([198, 51, 100, 9], guarded)] {
+        let mut asked = request(Method::GET, "/", &[("host", guarded)])?;
+        asked
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from((peer, 51234))));
+        let answer = send(router, asked).await?;
+        assert!(
+            answer.body.contains(&format!("<title>{title}</title>")),
+            "{title}: {}",
+            answer.body
+        );
+    }
 
     // The CRUD API tells callers apart from Node's tables: one with no
     // credentials reads nothing.

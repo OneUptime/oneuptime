@@ -15,7 +15,8 @@ use ou_app::frontend::page::{
 use ou_app::frontend::public_pages::{
     form_domain_page_answer, form_domain_page_location, form_domain_page_title, is_feed_path,
     named_in_path, status_page_rss_feed_path, FormDomainPageAnswer, PublicDashboardHead,
-    StatusPageHead, PUBLIC_DASHBOARD_PREVIEW_SEGMENT, STATUS_PAGE_PREVIEW_SEGMENT,
+    StatusPageHead, FORM_DOMAIN_PAGE_CACHE_CONTROL, PUBLIC_DASHBOARD_PREVIEW_SEGMENT,
+    STATUS_PAGE_PREVIEW_SEGMENT,
 };
 use ou_app::frontend::{
     FirstAccount, FrontendHost, FrontendSettings, PublicPages, NOINDEX_ROBOTS_DIRECTIVE,
@@ -89,6 +90,14 @@ fn a_page_is_written_in_one_pass_over_its_markers() {
     let whole = Page::new(Slot::Lang.marker().to_string());
     assert_eq!(whole.render(|_, html| html.push_str("en")), "en");
     assert_eq!(Page::read(Path::new("/nonexistent/index.html")), None);
+    // The markers end as they begin, with `__`: one that starts inside
+    // the one before is text.
+    let overlapping = Page::new("__OU_PAGE_TITLE__OU_PAGE_DESCRIPTION__".to_string());
+    assert!(overlapping.has(Slot::Title) && !overlapping.has(Slot::Description));
+    assert_eq!(
+        overlapping.render(|slot, html| html.push_str(&format!("[{slot:?}]"))),
+        "[Title]OU_PAGE_DESCRIPTION__"
+    );
 }
 
 #[test]
@@ -752,6 +761,22 @@ async fn status_pages_dashboards_and_forms_are_served_with_their_own_pages() -> 
         ] {
             assert!(hidden.body.contains(part), "{store}: {part}");
         }
+        // A link that names no dashboard: Node's defaults, indexed, the
+        // app reading the dashboard itself.
+        let unnamed = host.get("/public-dashboard/", PRIMARY_HOST).await?;
+        assert_eq!(
+            (unnamed.status, unnamed.header("x-robots-tag")),
+            (200, ""),
+            "{store}"
+        );
+        for part in [
+            r#"<html lang="en" data-public-dashboard-theme="system">"#,
+            r#"<meta name="description" content="View dashboard metrics and insights.">"#,
+            "<title>Dashboard</title>",
+        ] {
+            assert!(unnamed.body.contains(part), "{store}: {part}");
+        }
+        assert!(!unnamed.body.contains("noindex"), "{store}");
 
         // A form's own domain: its page at the root, titled with its name.
         let expected = format!(
@@ -783,6 +808,14 @@ async fn status_pages_dashboards_and_forms_are_served_with_their_own_pages() -> 
         );
         assert_eq!(sent_on.body, "Found. Redirecting to /?x=1&y=%25zz");
         assert!(host.unanswered(Method::GET, "/api/form", FORM_HOST).await?);
+        // On a port no host has, the form's domain names no host its form
+        // is found by (`normalizeRequestHost`): the status page answers.
+        let out_of_range = host.get("/", &format!("{FORM_HOST}:99999")).await?;
+        assert_eq!(out_of_range.status, 404, "{store}");
+        assert!(
+            !out_of_range.body.contains("oneuptime-form-domain"),
+            "{store}"
+        );
         if store == "Postgres" {
             let let_in = [("x-forwarded-for", "203.0.113.7")];
             let shown = host
@@ -861,5 +894,54 @@ async fn an_image_without_a_pages_variant_sends_the_nearest_it_has() -> TestResu
     assert_eq!(own.header("x-robots-tag"), NOINDEX_ROBOTS_DIRECTIVE);
     assert!(own.body.contains("StatusPage noindex"));
     assert!(host.unanswered(Method::GET, "/", FORM_HOST).await?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_form_page_without_the_environment_goes_out_as_nodes_does() -> TestResult {
+    let files = image()?;
+    let root = files.path();
+    let Some(mut pages) = plain(Pages::new(STORES[0]).await)? else {
+        return Ok(());
+    };
+    plain(pages.form_domain(FORM_HOST, "Feedback").await)?;
+    // A form page that carries no environment, and holds a marker of
+    // another page's.
+    write(
+        root,
+        &format!("app/FeatureSet/Accounts/views/{FORM_DOMAIN_PAGE_FILE}"),
+        format!(
+            "<html><head><title>{}</title></head><body>{}</body></html>",
+            Slot::FormDomainPageTitle.marker(),
+            Slot::Lang.marker()
+        ),
+    )?;
+    let resolver = plain(pages.resolver().await)?;
+    let host = Host::new(
+        root,
+        unreachable_pool()?,
+        PublicPages {
+            resolver,
+            client_ip: ClientIpResolver::default(),
+        },
+    )
+    .await;
+    let form = host.get("/", FORM_HOST).await?;
+    // Sent with the form page's own headers (`FORM_DOMAIN_PAGE_HEADERS`),
+    // env.js's cache policy being for a page that carries the environment;
+    // the marker it has no value for is written as nothing.
+    assert_eq!(
+        (
+            form.status,
+            form.header("cache-control"),
+            form.header("x-content-type-options"),
+            form.header("x-frame-options")
+        ),
+        (200, FORM_DOMAIN_PAGE_CACHE_CONTROL, "nosniff", "DENY")
+    );
+    assert_eq!(
+        form.body,
+        "<html><head><title>Feedback</title></head><body></body></html>"
+    );
     Ok(())
 }
