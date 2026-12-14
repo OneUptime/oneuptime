@@ -133,8 +133,10 @@ let launch;
 let args;
 let env;
 
+const defaultPort = mode === "home" ? "4801" : "4802";
+const port = process.env.PORT || defaultPort;
+
 if (mode === "home") {
-  const port = process.env.PORT || process.env.LIGHTHOUSE_HOME_PORT || "4801";
   const blogDir = process.env.BLOG_ROOT || path.join(__dirname, "Blog");
   launch = resolveBinary("oneuptime-home", "LIGHTHOUSE_HOME_BIN");
   args = [
@@ -190,7 +192,6 @@ if (mode === "home") {
     ),
   };
 } else {
-  const port = process.env.PORT || process.env.LIGHTHOUSE_DOCS_PORT || "4802";
   tempFilesRoot = stageDocsFilesRoot();
   launch = resolveBinary("oneuptime", "LIGHTHOUSE_APP_BIN");
   args = [...launch.prefixArgs, "--port", port];

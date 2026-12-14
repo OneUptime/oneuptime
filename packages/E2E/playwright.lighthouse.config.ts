@@ -77,8 +77,8 @@ export default defineConfig({
       url: `http://127.0.0.1:${port}/robots.txt`,
       env: {
         LIGHTHOUSE_PORT: port,
-        LIGHTHOUSE_HOME_PORT: homePort,
-        LIGHTHOUSE_DOCS_PORT: docsPort,
+        LIGHTHOUSE_HOME_URL: `http://127.0.0.1:${homePort}`,
+        LIGHTHOUSE_DOCS_URL: `http://127.0.0.1:${docsPort}`,
       },
       timeout: 300000,
       reuseExistingServer: false,
