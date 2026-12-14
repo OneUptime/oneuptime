@@ -953,6 +953,8 @@ pub struct ScheduledExecutionParams {
     pub payload: Value,
     /// Attempt number (1-indexed).
     pub attempt: i32,
+    /// How many attempts the job has in all.
+    pub max_attempts: i32,
     /// Job timeout duration (triggers cooperative `deadline.end(Timeout)`).
     pub timeout: Duration,
     /// Whether overlapping runs are allowed (default `false`).
@@ -1043,6 +1045,7 @@ pub async fn execute_scheduled_job(
         deadline: deadline.clone(),
         report: report.clone(),
         attempt: params.attempt,
+        max_attempts: params.max_attempts,
     };
 
     let raw_result: Result<(), HandlerError> =

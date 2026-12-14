@@ -33,8 +33,8 @@ use ou_monitor::records::MonitorRecords;
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::execution::{
-    CronRunReport, DeadlineReason, InMemoryCronLeaseStore, InMemoryProcessRegistry,
-    InMemoryRunRecorder, JobDeadline, NoopBootMigrationHooks,
+    DeadlineReason, InMemoryCronLeaseStore, InMemoryProcessRegistry, InMemoryRunRecorder,
+    JobDeadline, NoopBootMigrationHooks,
 };
 use ou_workers::owner_dispatch::{InMemoryOwnerProbeRunner, OwnerNotificationDispatcher};
 use ou_workers::queues::QueueName;
@@ -667,14 +667,12 @@ fn presented<'a>(key: &'a str, secrets: &'a KeySecrets) -> PresentedKey<'a> {
 
 /// A context for one run of the sweep, ending when `deadline` does.
 fn sweep_context(deadline: JobDeadline) -> WorkerJobContext {
-    WorkerJobContext {
-        job_name: CHECK_HEARTBEAT.to_string(),
-        queue: QueueName::WorkerCritical,
-        payload: json!({}),
+    WorkerJobContext::new(
+        CHECK_HEARTBEAT,
+        QueueName::WorkerCritical,
+        json!({}),
         deadline,
-        report: CronRunReport::new(),
-        attempt: 1,
-    }
+    )
 }
 
 /// The sweep's lock, as a test needs it: granted, held by another sweep,

@@ -8,10 +8,16 @@ use crate::support::{
 };
 use ou_jobs::EnqueueJob;
 use ou_workers::catalog::DomainExecutorRegistry;
+use ou_workers::cron::{
+    CronOptions, FnJobHandler, HandlerError, WorkerJobContext, WorkerJobHandler,
+};
 use ou_workers::driver::STALLED_TOO_OFTEN;
 use ou_workers::owner_dispatch::InMemoryOwnerProbeRunner;
 use ou_workers::queues::{QueueName, QueueRetention};
-use ou_workers::{DriverSettings, InMemoryQueueBackend, PgQueueBackend, WorkerQueueBackend};
+use ou_workers::{
+    DriverSettings, InMemoryQueueBackend, NamedJobRequest, PgQueueBackend, WorkerQueueBackend,
+};
+use parking_lot::Mutex;
 use serde_json::json;
 use sqlx::{PgPool, Row};
 use std::sync::Arc;
@@ -103,6 +109,79 @@ async fn a_job_is_retried_as_node_retries_it_then_fails() -> TestResult {
     assert_eq!(probe.runs(), 3);
     let report = driving.stop(Duration::from_secs(10)).await?;
     assert_eq!(report.jobs_taken, 3);
+    Ok(())
+}
+
+/// What each run of a job was told: its attempt, of how many, and whether
+/// it is the last.
+type Attempts = Arc<Mutex<Vec<(i32, i32, bool)>>>;
+
+/// A handler that notes what it is told and fails until its last attempt.
+fn noting(name: &str, seen: &Attempts) -> Arc<dyn WorkerJobHandler> {
+    let seen = Arc::clone(seen);
+    FnJobHandler::new(name, move |ctx: WorkerJobContext| {
+        seen.lock()
+            .push((ctx.attempt, ctx.max_attempts, ctx.is_last_attempt()));
+        std::future::ready(if ctx.is_last_attempt() {
+            Ok(())
+        } else {
+            Err(HandlerError::Failed("not yet".to_string()))
+        })
+    })
+}
+
+/// A run is told its attempt and how many the job has (Node's
+/// `attemptsMade` and `opts.attempts`): a job queued with three attempts
+/// fails twice and hears on its third that it is its last; a scheduled run
+/// has one, its last.
+#[tokio::test]
+async fn a_run_knows_its_attempt_and_how_many_it_has() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(queue_db().await?);
+    let runtime = runtime_on(&pool, config("worker-a", &[]));
+    let seen: Attempts = Arc::default();
+    runtime
+        .dictionary()
+        .register_handler("Test:Retried", Some(30_000), noting("retried", &seen));
+    let mut options = CronOptions::new("* * * * *");
+    options.queue_name = Some(QueueName::Worker);
+    let _ = runtime.dictionary().register_cron(
+        "Test:Scheduled",
+        options,
+        noting("scheduled", &seen),
+        false,
+        &runtime.config().worker_queues,
+        false,
+    );
+    booted(&runtime, DomainExecutorRegistry::ported_only()).await?;
+
+    let id = queue_job(&pool, "Test:Retried", 3).await?;
+    for attempt in 1..=3 {
+        // A failed attempt waits Node's backoff before the next: not here.
+        if attempt > 1 {
+            hurry(&pool, id).await?;
+        }
+        runtime
+            .process_next_job(QueueName::Worker)
+            .await?
+            .ok_or("an attempt")?;
+    }
+    assert_eq!(
+        *seen.lock(),
+        vec![(1, 3, false), (2, 3, false), (3, 3, true)]
+    );
+    assert_eq!(job_row(&pool, id).await?, ("completed".to_string(), 3));
+
+    runtime
+        .enqueue_named_job(NamedJobRequest::scheduled(
+            QueueName::Worker,
+            "Test:Scheduled",
+        ))
+        .await?;
+    runtime
+        .process_next_job(QueueName::Worker)
+        .await?
+        .ok_or("the run")?;
+    assert_eq!(seen.lock().last(), Some(&(1, 1, true)));
     Ok(())
 }
 

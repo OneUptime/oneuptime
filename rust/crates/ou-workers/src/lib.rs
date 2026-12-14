@@ -1646,6 +1646,7 @@ impl WorkerRuntime {
                     queue,
                     payload: claimed.payload.clone(),
                     attempt: claimed.attempts,
+                    max_attempts: claimed.max_attempts,
                     timeout,
                     allow_overlap: meta.allow_overlap,
                     owner_id: format!("{}:job-{}", self.config.worker_id, claimed.id),
@@ -1719,6 +1720,7 @@ impl WorkerRuntime {
             deadline,
             report: report.clone(),
             attempt: claimed.attempts,
+            max_attempts: claimed.max_attempts,
         };
         let hard_cutoff = timeout.saturating_add(self.config.cron_lock.grace_duration);
         let res = match tokio::time::timeout(hard_cutoff, handler.run(ctx)).await {

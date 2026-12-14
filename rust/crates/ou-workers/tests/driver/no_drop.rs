@@ -12,7 +12,7 @@ use ou_workers::catalog::{
     CORE_JOB_COUNT,
 };
 use ou_workers::cron::WorkerJobContext;
-use ou_workers::execution::{CronRunReport, JobDeadline, ProcessRegistry, UnknownJobAction};
+use ou_workers::execution::{JobDeadline, ProcessRegistry, UnknownJobAction};
 use ou_workers::owner_dispatch::{InMemoryOwnerProbeRunner, OWNER_NOTIFICATIONS_DISPATCH_JOB_NAME};
 use ou_workers::queues::QueueName;
 use ou_workers::{
@@ -298,14 +298,7 @@ async fn owner_dispatch_queues_only_the_owner_jobs_that_run_here() -> TestResult
 }
 
 fn context(job_name: &str) -> WorkerJobContext {
-    WorkerJobContext {
-        job_name: job_name.to_string(),
-        queue: QueueName::Worker,
-        payload: json!({}),
-        deadline: JobDeadline::none(),
-        report: CronRunReport::new(),
-        attempt: 1,
-    }
+    WorkerJobContext::new(job_name, QueueName::Worker, json!({}), JobDeadline::none())
 }
 
 /// A server's registry runs a job only with an executor for it or its

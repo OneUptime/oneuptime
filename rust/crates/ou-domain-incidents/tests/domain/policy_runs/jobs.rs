@@ -8,7 +8,7 @@ use ou_domain_incidents::policy_runs::register_executors;
 use ou_domain_incidents::policy_runs::stuck::TIMEOUT_STUCK_EXECUTIONS;
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry, JobExecutionResult};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
-use ou_workers::execution::{CronRunReport, DeadlineReason, JobDeadline};
+use ou_workers::execution::{DeadlineReason, JobDeadline};
 use ou_workers::ExecutorDeps;
 use serde_json::json;
 use sqlx::PgPool;
@@ -34,14 +34,7 @@ async fn run_job(
     let mut registry = DomainExecutorRegistry::ported_only();
     register_executors(&mut registry, deps);
     let spec = find_job_spec(TIMEOUT_STUCK_EXECUTIONS, false).ok_or("the catalog has the job")?;
-    let ctx = WorkerJobContext {
-        job_name: TIMEOUT_STUCK_EXECUTIONS.to_string(),
-        queue: spec.queue,
-        payload: json!({}),
-        deadline,
-        report: CronRunReport::new(),
-        attempt: 1,
-    };
+    let ctx = WorkerJobContext::new(TIMEOUT_STUCK_EXECUTIONS, spec.queue, json!({}), deadline);
     Ok(registry.resolve(spec).execute(spec, &ctx).await)
 }
 

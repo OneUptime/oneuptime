@@ -705,7 +705,11 @@ pub enum CronRegistrationOutcome {
 }
 
 /// Context passed into a registered `WorkerJobHandler`.
+///
+/// Built by the runtime for each run, or with [`WorkerJobContext::new`]
+/// elsewhere: a field added later breaks no caller.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct WorkerJobContext {
     /// Job name being executed.
     pub job_name: String,
@@ -719,6 +723,44 @@ pub struct WorkerJobContext {
     pub report: crate::execution::CronRunReport,
     /// Attempt number (1-indexed).
     pub attempt: i32,
+    /// How many attempts the job has in all: the `max_attempts` it was
+    /// queued with (Node's `job.opts.attempts`).
+    pub max_attempts: i32,
+}
+
+impl WorkerJobContext {
+    /// A first and only attempt at `job_name` on `queue`, with `payload`,
+    /// until `deadline`, and an empty report.
+    pub fn new(
+        job_name: impl Into<String>,
+        queue: QueueName,
+        payload: Value,
+        deadline: crate::execution::JobDeadline,
+    ) -> Self {
+        Self {
+            job_name: job_name.into(),
+            queue,
+            payload,
+            deadline,
+            report: crate::execution::CronRunReport::new(),
+            attempt: 1,
+            max_attempts: 1,
+        }
+    }
+
+    /// The same run as attempt `attempt` of `max_attempts`.
+    #[must_use]
+    pub fn with_attempt(mut self, attempt: i32, max_attempts: i32) -> Self {
+        self.attempt = attempt;
+        self.max_attempts = max_attempts;
+        self
+    }
+
+    /// Whether no attempt is left after this one, so a failure now is final:
+    /// Node's `job.attemptsMade + 1 >= job.opts.attempts`.
+    pub fn is_last_attempt(&self) -> bool {
+        self.attempt >= self.max_attempts
+    }
 }
 
 /// Error returned by a `WorkerJobHandler`.
