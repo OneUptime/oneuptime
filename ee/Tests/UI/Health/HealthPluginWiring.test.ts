@@ -212,13 +212,6 @@ describe("every health API path a screen calls is served", () => {
         return;
       }
 
-      if (called.apiPath === "/postgres-activity") {
-        // Companion endpoint for the PostgreSQL cluster page (served alongside /postgres-cluster).
-        expect(governanceApi).toContain('"/postgres-cluster"');
-        expect(pgGovernanceApi).toContain('"/postgres-cluster"');
-        return;
-      }
-
       // `/admin/health/queues/${queueName}/failed-jobs`.
       const routePath: string =
         called.apiPath === "/queues/"

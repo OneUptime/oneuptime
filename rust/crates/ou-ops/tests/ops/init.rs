@@ -281,11 +281,12 @@ fn docker_compose_up_reads_the_settings_init_wrote() -> TestResult {
         .contains("\nLETS_ENCRYPT_NOTIFICATION_EMAIL='ops$team #1@example.com'\n"));
     let written = Settings::parse(&ran.config);
     // docker compose config renders the files as docker compose up -d
-    // starts them, starting nothing: each setting they read is config.env's.
+    // starts them, starting nothing: each setting they read is config.env's
+    // (--profile ha includes Valkey, which is optional in lean single-node mode).
     let rendered = run_clean(
         folder.path(),
         "docker",
-        &["compose", "config", "--format", "json"],
+        &["compose", "--profile", "ha", "config", "--format", "json"],
     )?;
     let warned = String::from_utf8_lossy(&rendered.stderr);
     assert!(

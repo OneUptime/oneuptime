@@ -7,6 +7,7 @@
 pub mod config_checks;
 pub mod finding;
 pub mod kubernetes;
+pub mod quickstart;
 pub mod server;
 
 use std::path::{Path, PathBuf};
@@ -63,6 +64,12 @@ pub struct DoctorArgs {
     /// As npm start runs it, after starting OneUptime: never exits 1.
     #[arg(long = "after-start")]
     pub after_start: bool,
+    /// Check a standalone compose.quickstart.yml install from inside the app container.
+    #[arg(long)]
+    pub quickstart: bool,
+    /// Exit 0 whatever the doctor finds (used with --quickstart).
+    #[arg(long = "exit-zero")]
+    pub exit_zero: bool,
 }
 
 /// What the doctor runs with: the commands it may run, the time, who it runs as.
@@ -99,6 +106,36 @@ pub async fn run(
     console: &mut Console<'_>,
     context: &mut DoctorContext<'_>,
 ) -> i32 {
+    if args.quickstart {
+        let mut argv = Vec::new();
+        if args.json {
+            argv.push("--json".to_string());
+        }
+        if args.quiet {
+            argv.push("--quiet".to_string());
+        }
+        if args.exit_zero {
+            argv.push("--exit-zero".to_string());
+        }
+        if args.all {
+            argv.push("--all".to_string());
+        }
+        if args.fix {
+            argv.push("--fix".to_string());
+        }
+        if args.after_start {
+            argv.push("--after-start".to_string());
+        }
+        let env = |key: &str| std::env::var(key).ok();
+        let qs_context = quickstart::QuickstartContext {
+            env: &env,
+            now: context.now,
+            hostname: quickstart::system_hostname(),
+            check_timeout: quickstart::CHECK_TIMEOUT,
+            server_timeout: quickstart::SERVER_TIMEOUT,
+        };
+        return quickstart::run(&argv, console, &qs_context).await;
+    }
     let as_json = args.json;
     let quiet = !as_json && args.quiet;
     let mut said: Vec<String> = Vec::new();

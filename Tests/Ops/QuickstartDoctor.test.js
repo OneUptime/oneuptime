@@ -1400,10 +1400,11 @@ describe("compose.quickstart.yml", () => {
     expect(doctor.depends_on).toBeUndefined();
     expect(doctor.ports).toBeUndefined();
     expect(doctor.entrypoint).toEqual([
-      "node",
-      "/usr/src/Scripts/Install/QuickstartDoctor.js",
+      "/usr/local/bin/oneuptime",
+      "doctor",
+      "--quickstart",
     ]);
-    // Docker's init runs it, so Ctrl+C stops it: node as PID 1 ignores the interrupt.
+    // Docker's init runs it, so Ctrl+C stops it cleanly when run as PID 1.
     expect(doctor.init).toBe(true);
   });
 
@@ -1516,22 +1517,22 @@ describe("the quickstart doctor's standalone modules and App image", () => {
     ).toContain('ENTRYPOINT ["/usr/local/bin/oneuptime"]');
   });
 
-  test("where compose.quickstart.yml runs it", () => {
+  test("where compose.quickstart.yml runs it (native Rust binary, zero node)", () => {
     const compose = yaml.load(fs.readFileSync(COMPOSE_FILE, "utf8"));
 
-    expect(compose.services.doctor.entrypoint[1]).toBe(
-      copies.find((copy) => {
-        return copy.source === "./Scripts/Install/QuickstartDoctor.js";
-      }).target,
-    );
+    expect(compose.services.doctor.entrypoint).toEqual([
+      "/usr/local/bin/oneuptime",
+      "doctor",
+      "--quickstart",
+    ]);
+    expect(compose.services.doctor.entrypoint[0]).not.toBe("node");
   });
 
   /*
-   * As the doctor service runs it there, with only the files the image
-   * copies: a module it requires that the image lacks stops it before it
-   * says anything ("Cannot find module").
+   * Reference JS script stays self-contained with only its six sibling modules
+   * when run standalone under Node.js.
    */
-  test("runs from only what the image copies, as the doctor service runs it", () => {
+  test("QuickstartDoctor.js runs standalone from its seven Install modules", () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "quickstart-image-"));
 
     try {
@@ -1542,12 +1543,13 @@ describe("the quickstart doctor's standalone modules and App image", () => {
         fs.copyFileSync(path.join(REPO_ROOT, copy.source), target);
       }
 
-      const entrypoint = yaml.load(fs.readFileSync(COMPOSE_FILE, "utf8"))
-        .services.doctor.entrypoint;
       // Nothing answers on port 1: the app is down, and it says so.
       const ran = spawnSync(
         process.execPath,
-        [path.join(root, entrypoint[1]), "--json"],
+        [
+          path.join(root, "/usr/src/Scripts/Install/QuickstartDoctor.js"),
+          "--json",
+        ],
         {
           encoding: "utf8",
           // Each of its checks gives up within 5 seconds.
@@ -1568,7 +1570,6 @@ describe("the quickstart doctor's standalone modules and App image", () => {
         },
       );
 
-      expect(entrypoint[0]).toBe("node");
       expect(ran.stderr).toBe("");
       expect(ran.status).toBe(1);
 

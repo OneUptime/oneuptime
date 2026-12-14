@@ -1143,6 +1143,54 @@ const withMountsBlock = (contents, block) => {
   return `${contents.slice(0, end + END_LINE.length)}\n\n${block}${contents.slice(end + END_LINE.length)}`;
 };
 
+// The quickstart doctor runs the distroless Rust binary directly (no Node.js in the app image).
+const DOCTOR_ENTRYPOINT =
+  '["/usr/local/bin/oneuptime", "doctor", "--quickstart"]';
+
+/*
+ * Pure: `contents` with the doctor service's entrypoint set to
+ * DOCTOR_ENTRYPOINT so compose.quickstart.yml never invokes `node` inside
+ * the distroless Rust app image.
+ */
+const withDoctorEntrypoint = (contents) => {
+  const lines = contents.split("\n");
+  const range = serviceLinesOf(lines, "doctor");
+
+  if (!range) {
+    throw new Error(
+      "compose.quickstart.yml has no doctor service to write the entrypoint of.",
+    );
+  }
+
+  let entrypointLine = -1;
+
+  for (let index = range.start + 1; index < range.end; index += 1) {
+    if (/^ {4}entrypoint:/.test(lines[index])) {
+      entrypointLine = index;
+      break;
+    }
+  }
+
+  if (entrypointLine === -1) {
+    lines.splice(range.end, 0, `    entrypoint: ${DOCTOR_ENTRYPOINT}`);
+    return lines.join("\n");
+  }
+
+  let end = entrypointLine + 1;
+
+  while (end < range.end && /^ {6}/.test(lines[end])) {
+    end += 1;
+  }
+
+  lines.splice(
+    entrypointLine,
+    end - entrypointLine,
+    `    entrypoint: ${DOCTOR_ENTRYPOINT}`,
+  );
+
+  return lines.join("\n");
+};
+
 /*
  * Pure: compose.quickstart.yml as this writes it, from its text as it is
  * (`contents`), the full install's rendered config (`config`, without
@@ -1158,9 +1206,11 @@ const writtenQuickstart = (contents, config, template, root) => {
     services.block,
   );
 
-  return withNamedVolumes(
-    withMountAliases(written, quickstartMounts(config, root).services),
-    services.volumes,
+  return withDoctorEntrypoint(
+    withNamedVolumes(
+      withMountAliases(written, quickstartMounts(config, root).services),
+      services.volumes,
+    ),
   );
 };
 
@@ -1273,6 +1323,8 @@ module.exports = {
   writtenServiceLines,
   writtenServices,
   withWrittenServices,
+  DOCTOR_ENTRYPOINT,
+  withDoctorEntrypoint,
   writtenQuickstart,
   fullInstallConfig,
   generatedQuickstart,

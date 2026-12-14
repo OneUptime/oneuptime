@@ -1407,17 +1407,17 @@ services:
       start_period: 30s
     logging: *default-logging
 
-  # The doctor (#12818), on the app's image, which has Node.js; its own
-  # profile keeps `up` from starting it. It reaches each service by name on
-  # this network, reads the key init-secrets wrote (read-only), and gets the
-  # Docker socket only when the command hands it over. See the header, and
-  # Scripts/Install/QuickstartDoctor.js in the repository.
+  # The doctor (#12818), built into the app image's Rust binary
+  # (`oneuptime doctor --quickstart`); its own profile keeps `up` from
+  # starting it. It reaches each service by name on this network, reads the
+  # key init-secrets wrote (read-only), and gets the Docker socket only when
+  # the command hands it over. See the header.
   doctor:
     image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}oneuptime/app:${APP_TAG:-release}
     profiles:
       - doctor
     restart: "no"
-    # Ctrl+C stops it: node as PID 1 would ignore the interrupt.
+    # Ctrl+C stops it cleanly when run as PID 1.
     init: true
     networks:
       - oneuptime
@@ -1426,7 +1426,7 @@ services:
     volumes:
       - server-secrets:/run/oneuptime-secrets:ro
       - *trusted-ca-certificates-file
-    entrypoint: ["node", "/usr/src/Scripts/Install/QuickstartDoctor.js"]
+    entrypoint: ["/usr/local/bin/oneuptime", "doctor", "--quickstart"]
     logging: *default-logging
 
 configs:

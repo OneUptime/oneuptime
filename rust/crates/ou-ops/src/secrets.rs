@@ -45,6 +45,9 @@ pub struct BundledDatastore {
     pub host_settings: &'static [&'static str],
     /// The hosts that are Compose's own.
     pub bundled_hosts: &'static [&'static str],
+    /// Whether an empty host (single-node in-process cache without Valkey)
+    /// still replaces the placeholder password in case `--profile ha` is enabled later.
+    pub allow_empty_host: bool,
 }
 
 /// ClickHouse and Valkey, as ReplacePlaceholderSecrets.js lists them.
@@ -54,12 +57,14 @@ pub const BUNDLED_DATASTORE_PASSWORDS: [BundledDatastore; 2] = [
         password_settings: &["CLICKHOUSE_PASSWORD"],
         host_settings: &["CLICKHOUSE_HOST"],
         bundled_hosts: &["clickhouse"],
+        allow_empty_host: false,
     },
     BundledDatastore {
         datastore: "Valkey",
         password_settings: &["VALKEY_PASSWORD", "REDIS_PASSWORD"],
         host_settings: &["VALKEY_HOST", "REDIS_HOST"],
         bundled_hosts: &["valkey", "redis"],
+        allow_empty_host: true,
     },
 ];
 
@@ -88,13 +93,12 @@ pub fn datastore_password_decisions(settings: &Settings) -> Vec<(BundledDatastor
         .iter()
         .map(|entry| {
             let password = effective_value(settings, entry.password_settings);
+            let host = effective_value(settings, entry.host_settings);
             let decision = if password.is_empty() || !is_placeholder_value(&password) {
                 Decision::Nothing
-            } else if entry.bundled_hosts.contains(
-                &effective_value(settings, entry.host_settings)
-                    .to_lowercase()
-                    .as_str(),
-            ) {
+            } else if (entry.allow_empty_host && host.is_empty())
+                || entry.bundled_hosts.contains(&host.to_lowercase().as_str())
+            {
                 Decision::Generate
             } else {
                 Decision::External
