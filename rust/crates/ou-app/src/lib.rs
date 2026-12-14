@@ -116,10 +116,12 @@ pub fn env_vars<'a>(
 }
 
 /// Whether the server bills its projects (`BILLING_ENABLED`, Node's
-/// `IsBillingEnabled`). What a setting that is no switch says is logged as
-/// the edition is decided.
+/// `IsBillingEnabled`): exactly `true`, as Node's `BillingConfig` and the
+/// frontends read it, so that any other spelling keeps billing off
+/// everywhere alike. What a setting that is no switch says is logged as the
+/// edition is decided.
 pub fn billing_enabled(env: &EnvSource) -> bool {
-    env.parse_switch("BILLING_ENABLED", false, false, &mut Vec::new())
+    env.parse_switch("BILLING_ENABLED", false, true, &mut Vec::new())
 }
 
 /// What the binary hands over to compose one server role.

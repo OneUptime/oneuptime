@@ -148,7 +148,8 @@ pub fn decide(
 /// the escape hatch is open, and `IS_ENTERPRISE_EDITION=true` needs it.
 fn enforce_boot_guards(env: &EnvSource, edition: &Edition) -> Result<(), EditionRefusal> {
     let mut warnings = Vec::new();
-    let billing = env.parse_switch("BILLING_ENABLED", false, false, &mut warnings);
+    // Exactly `true`, as `crate::billing_enabled` reads it.
+    let billing = env.parse_switch("BILLING_ENABLED", false, true, &mut warnings);
     let allow_billing = env.parse_switch(
         "ALLOW_BILLING_WITHOUT_ENTERPRISE",
         false,
