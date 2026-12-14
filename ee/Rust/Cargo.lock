@@ -2172,6 +2172,7 @@ dependencies = [
  "ou-crypto",
  "ou-db-pg",
  "ou-http-kit",
+ "ou-notifications",
  "ou-security",
  "ou-wire",
  "ou-workers",

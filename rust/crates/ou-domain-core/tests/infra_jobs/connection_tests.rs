@@ -3,7 +3,7 @@
 //! the secrets of one no probe picked up wiped, and every test someone may still answer left
 //! as it was.
 
-use crate::support::{deps, keyless, logged_while, run_job, TestResult};
+use crate::support::{deps, keyless, logged_while, renamed_deps, run_job, TestResult};
 use chrono::{DateTime, Duration, Utc};
 use ou_domain_core::infra_jobs::connection_tests::{
     expire_stale_tests, ConnectionTestKind, HOST, KINDS, OPENSTACK, STORAGE_ARRAY, VMWARE, XCP_NG,
@@ -149,18 +149,15 @@ async fn outcome(
 }
 
 #[tokio::test]
-async fn the_jobs_are_node_s_and_the_host_tests_expire_on_a_server() -> TestResult {
+async fn the_jobs_are_node_s_and_every_kind_s_tests_expire_on_a_server() -> TestResult {
     let pool = sqlx::postgres::PgPoolOptions::new().connect_lazy("postgres://localhost/unused")?;
     let mut registry = DomainExecutorRegistry::ported_only();
     ou_domain_core::register_executors(&mut registry, &deps(&pool));
-    // The other kinds write the not-picked-up reason in the installation's own name: they
-    // run here once the worker's stores carry the branding.
-    assert!(registry.job_overrides().contains(&HOST.job_name));
     for kind in KINDS {
         // RunCron's options: every minute, not on startup, on the Worker queue with the
         // default time limit.
         let spec = find_job_spec(kind.job_name, false).ok_or("the catalog has the job")?;
-        assert_eq!(registry.runs(spec), !kind.branded, "{}", kind.job_name);
+        assert!(registry.runs(spec), "{}", kind.job_name);
         assert_eq!(
             spec.kind,
             JobKind::ScheduledCron {
@@ -404,5 +401,40 @@ async fn an_error_the_database_did_not_give_is_said_as_it_is() -> TestResult {
         return Err(format!("a closed pool answered: {refused:?}").into());
     };
     assert_eq!(error_message(&err), err.to_string());
+    Ok(())
+}
+
+#[tokio::test]
+async fn every_kind_s_job_writes_the_reason_in_the_installation_s_name_where_node_does(
+) -> TestResult {
+    let (db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let mut rows = keyless(&db).await?;
+    let renamed = renamed_deps(&pool, " Acme Watch ");
+    for kind in KINDS {
+        let stale = insert_test(
+            &mut rows,
+            kind,
+            Utc::now(),
+            Test {
+                created: 600,
+                ..ASKED
+            },
+        )
+        .await?;
+        let (ran, lines) = logged_while(run_job(&renamed, kind.job_name)).await?;
+        assert_eq!(ran??.records_processed, 1, "{}", kind.job_name);
+        assert_eq!(lines, Vec::<String>::new());
+        // The host's reason names no product, and Node leaves it as it is.
+        let reason = kind
+            .not_picked_up_message
+            .replace("OneUptime", "Acme Watch");
+        let failed = outcome(&pool, kind, stale).await?;
+        assert_eq!(
+            failed.error_message.as_deref(),
+            Some(reason.as_str()),
+            "{}",
+            kind.job_name
+        );
+    }
     Ok(())
 }

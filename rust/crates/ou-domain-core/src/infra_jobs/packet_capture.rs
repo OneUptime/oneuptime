@@ -15,6 +15,7 @@
 //! audit log leaves the columns the stale sweep writes out, and the retention sweep is
 //! OneUptime's own bookkeeping).
 
+use super::brand_text;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
@@ -214,14 +215,48 @@ fn count(rows: usize) -> u64 {
 }
 
 /// Puts the packet capture jobs on the worker's executors, reading and writing through
-/// `deps`: `PacketCapture:DeleteExpiredCaptures`. `PacketCapture:FailStaleCaptures` writes a
-/// reason in the installation's own name, so its executor comes with the branding the
-/// worker's stores carry.
+/// `deps`.
 pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &ExecutorDeps) {
+    registry.register_job(
+        FAIL_STALE_CAPTURES,
+        Arc::new(FailStaleCaptures { deps: deps.clone() }),
+    );
     registry.register_job(
         DELETE_EXPIRED_CAPTURES,
         Arc::new(DeleteExpiredCaptures { deps: deps.clone() }),
     );
+}
+
+/// Runs `PacketCapture:FailStaleCaptures` ([`fail_stale_captures`]), the heartbeat reason in the
+/// installation's own name (`deps.branding`), as Node's `ProductBrandingText.brandText` writes
+/// it.
+#[derive(Debug)]
+struct FailStaleCaptures {
+    deps: ExecutorDeps,
+}
+
+#[async_trait]
+impl DomainJobExecutor for FailStaleCaptures {
+    async fn execute(
+        &self,
+        _spec: &'static JobSpec,
+        _ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        let reason = brand_text(HEARTBEAT_TIMEOUT_MESSAGE, self.deps.branding.as_ref()).await;
+        let swept = fail_stale_captures(&self.deps.pool, &reason, Utc::now()).await;
+        let stale = swept.map_err(|err| {
+            tracing::error!("PacketCapture: the stale capture sweep failed.");
+            failed(err)
+        })?;
+        let summary = format!("PacketCapture: failed {stale} stale capture(s).");
+        if stale > 0 {
+            tracing::info!("{summary}");
+        }
+        Ok(JobExecutionResult {
+            records_processed: stale,
+            summary,
+        })
+    }
 }
 
 /// Runs `PacketCapture:DeleteExpiredCaptures` ([`delete_expired_captures`]).

@@ -10,7 +10,7 @@
 //! Each kind writes as Node's raw SQL does, past the records' hooks: its statements are Node's,
 //! word for word ([`ConnectionTestKind`]).
 
-use super::error_message;
+use super::{brand_text, error_message};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
@@ -232,22 +232,22 @@ async fn expire(
     Ok(done.rows_affected())
 }
 
-/// Puts the connection test jobs on the worker's executors, reading and writing through
-/// `deps`: `Host:ExpireConnectionTests`. The other kinds write the not-picked-up reason in the
-/// installation's own name, so their executors come with the branding the worker's stores
-/// carry.
+/// Puts the connection test jobs of every kind on the worker's executors, reading and writing
+/// through `deps`.
 pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &ExecutorDeps) {
-    registry.register_job(
-        HOST.job_name,
-        Arc::new(ExpireConnectionTests {
-            kind: &HOST,
-            deps: deps.clone(),
-        }),
-    );
+    for kind in KINDS {
+        registry.register_job(
+            kind.job_name,
+            Arc::new(ExpireConnectionTests {
+                kind,
+                deps: deps.clone(),
+            }),
+        );
+    }
 }
 
-/// Runs `<Kind>:ExpireConnectionTests` for one kind whose reasons name no product
-/// ([`expire_stale_tests`]).
+/// Runs `<Kind>:ExpireConnectionTests` for one kind ([`expire_stale_tests`]), its
+/// not-picked-up reason in the installation's own name (`deps.branding`) where Node brands it.
 #[derive(Debug)]
 struct ExpireConnectionTests {
     kind: &'static ConnectionTestKind,
@@ -262,13 +262,12 @@ impl DomainJobExecutor for ExpireConnectionTests {
         _ctx: &WorkerJobContext,
     ) -> Result<JobExecutionResult, HandlerError> {
         let kind = self.kind;
-        let swept = expire_stale_tests(
-            &self.deps.pool,
-            kind,
-            kind.not_picked_up_message,
-            Utc::now(),
-        )
-        .await;
+        let reason = if kind.branded {
+            brand_text(kind.not_picked_up_message, self.deps.branding.as_ref()).await
+        } else {
+            kind.not_picked_up_message.to_string()
+        };
+        let swept = expire_stale_tests(&self.deps.pool, kind, &reason, Utc::now()).await;
         let expired = swept.map_err(|err| {
             tracing::error!("{} cron failed: {}", kind.job_name, error_message(&err));
             failed(err)

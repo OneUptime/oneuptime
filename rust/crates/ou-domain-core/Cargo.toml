@@ -22,6 +22,7 @@ ou-config.workspace = true
 ou-crypto.workspace = true
 ou-db-pg.workspace = true
 ou-http-kit.workspace = true
+ou-notifications = { version = "18.7.0", path = "../ou-notifications" }
 ou-security.workspace = true
 ou-wire.workspace = true
 ou-workers = { version = "18.7.0", path = "../ou-workers" }

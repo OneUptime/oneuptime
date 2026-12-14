@@ -15,8 +15,10 @@ pub mod connection_tests;
 pub mod discovered_device_age_out;
 pub mod packet_capture;
 
+use ou_notifications::email_templates::{replace_product_name, ONEUPTIME_PRODUCT_NAME};
+use ou_notifications::handlebars::is_js_space;
 use ou_workers::catalog::DomainExecutorRegistry;
-use ou_workers::ExecutorDeps;
+use ou_workers::{BrandingSource, ExecutorDeps};
 
 /// Puts the jobs of this module on the worker's executors, reading and writing through
 /// `deps`.
@@ -24,6 +26,22 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
     connection_tests::register_executors(registry, deps);
     discovered_device_age_out::register_executors(registry, deps);
     packet_capture::register_executors(registry, deps);
+}
+
+/// `text` in the installation's own name (`ProductBrandingText.brandText`): each "OneUptime"
+/// that names the product written as the name the installation set, trimmed. Text stays as it
+/// is for an installation that set no name, a blank one, or "OneUptime" itself.
+pub async fn brand_text(text: &str, branding: &dyn BrandingSource) -> String {
+    let product_name = branding.product_name().await;
+    match product_name
+        .as_deref()
+        .map(|name| name.trim_matches(is_js_space))
+    {
+        Some(name) if !name.is_empty() && name != ONEUPTIME_PRODUCT_NAME => {
+            replace_product_name(text, name)
+        }
+        _ => text.to_string(),
+    }
 }
 
 /// What Node's job logs of a failed sweep: the database's own words, as node-postgres hands

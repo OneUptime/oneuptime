@@ -3,7 +3,7 @@
 //! the reason, and the retention sweep deletes captures past the retention period with their
 //! files, a batch at a time, each capture with its file.
 
-use crate::support::{deps, keyless, logged_while, run_job, TestResult};
+use crate::support::{deps, keyless, logged_while, renamed_deps, run_job, TestResult};
 use chrono::{DateTime, Duration, Utc};
 use ou_domain_core::infra_jobs::packet_capture::{
     delete_expired_captures, fail_stale_captures, DELETE_EXPIRED_CAPTURES, FAIL_STALE_CAPTURES,
@@ -114,22 +114,18 @@ async fn count_captures(pool: &PgPool) -> Result<i64, sqlx::Error> {
 }
 
 #[tokio::test]
-async fn the_jobs_are_node_s_and_the_retention_sweep_runs_on_a_server() -> TestResult {
+async fn the_jobs_are_node_s_and_both_run_on_a_server() -> TestResult {
     let pool = sqlx::postgres::PgPoolOptions::new().connect_lazy("postgres://localhost/unused")?;
     let mut registry = DomainExecutorRegistry::ported_only();
     ou_domain_core::register_executors(&mut registry, &deps(&pool));
-    // The stale sweep writes a reason in the installation's own name: it runs here once the
-    // worker's stores carry the branding.
-    assert!(registry.job_overrides().contains(&DELETE_EXPIRED_CAPTURES));
-    assert!(!registry.job_overrides().contains(&FAIL_STALE_CAPTURES));
     // RunCron's options: every minute and every hour, neither on startup, on the Worker
     // queue with the default time limit.
-    for (job, schedule, runs) in [
-        (FAIL_STALE_CAPTURES, "* * * * *", false),
-        (DELETE_EXPIRED_CAPTURES, "0 * * * *", true),
+    for (job, schedule) in [
+        (FAIL_STALE_CAPTURES, "* * * * *"),
+        (DELETE_EXPIRED_CAPTURES, "0 * * * *"),
     ] {
         let spec = find_job_spec(job, false).ok_or("the catalog has the job")?;
-        assert_eq!(registry.runs(spec), runs, "{job}");
+        assert!(registry.runs(spec), "{job}");
         assert_eq!(
             spec.kind,
             JobKind::ScheduledCron {
@@ -533,5 +529,59 @@ async fn a_retention_sweep_that_fails_is_logged_and_fails_the_job() -> TestResul
         "{outcome:?}"
     );
     assert_eq!(lines, ["ERROR PacketCapture: the retention sweep failed."]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_stale_sweep_job_writes_the_heartbeat_reason_in_the_installation_s_name() -> TestResult
+{
+    let (db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    // Nothing stale: nothing is said.
+    let (ran, lines) = logged_while(run_job(&deps(&pool), FAIL_STALE_CAPTURES)).await?;
+    assert_eq!(ran??.records_processed, 0);
+    assert_eq!(lines, Vec::<String>::new());
+    let mut rows = keyless(&db).await?;
+    let now = Utc::now();
+    let silent = insert_capture(
+        &mut rows,
+        now,
+        Capture {
+            status: "Running",
+            created: 10,
+            updated: Some(3),
+            started: Some(9),
+            max_duration_in_seconds: 3600,
+            ..Capture::default()
+        },
+    )
+    .await?;
+    let (ran, lines) = logged_while(run_job(
+        &renamed_deps(&pool, "Acme Watch"),
+        FAIL_STALE_CAPTURES,
+    ))
+    .await?;
+    let ran = ran??;
+    assert_eq!(ran.records_processed, 1);
+    assert_eq!(ran.summary, "PacketCapture: failed 1 stale capture(s).");
+    assert_eq!(lines, [" INFO PacketCapture: failed 1 stale capture(s)."]);
+    assert_eq!(
+        capture(&pool, silent).await?,
+        failed_with(&HEARTBEAT_TIMEOUT_MESSAGE.replace("OneUptime", "Acme Watch"))
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_stale_sweep_that_fails_is_logged_and_fails_the_run() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let deps = deps(&pool);
+    pool.close().await;
+    let (ran, lines) = logged_while(run_job(&deps, FAIL_STALE_CAPTURES)).await?;
+    let ran = ran?;
+    assert!(matches!(ran, Err(HandlerError::Failed(_))), "{ran:?}");
+    assert_eq!(
+        lines,
+        ["ERROR PacketCapture: the stale capture sweep failed."]
+    );
     Ok(())
 }

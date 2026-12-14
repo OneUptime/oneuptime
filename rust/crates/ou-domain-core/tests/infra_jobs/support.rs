@@ -7,7 +7,7 @@ use ou_testkit::TestPgDatabase;
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry, JobExecutionResult};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::execution::{CronRunReport, JobDeadline};
-use ou_workers::ExecutorDeps;
+use ou_workers::{BrandingSource, ExecutorDeps};
 use parking_lot::Mutex;
 use serde_json::json;
 use sqlx::{Connection, PgConnection, PgPool};
@@ -30,6 +30,22 @@ pub fn deps(pool: &PgPool) -> ExecutorDeps {
         Arc::new(service),
         Arc::new(LocalCacheBackend::new(64)),
     )
+}
+
+/// An installation that set `name` as its product's name, or none.
+#[derive(Debug, Clone, Copy)]
+pub struct Named(pub Option<&'static str>);
+
+#[async_trait::async_trait]
+impl BrandingSource for Named {
+    async fn product_name(&self) -> Option<String> {
+        self.0.map(str::to_string)
+    }
+}
+
+/// [`deps`], of an installation that set `name` as its product's name.
+pub fn renamed_deps(pool: &PgPool, name: &'static str) -> ExecutorDeps {
+    deps(pool).with_branding(Arc::new(Named(Some(name))))
 }
 
 /// Runs the job named `job_name` as the worker does: the executor the server's registry
