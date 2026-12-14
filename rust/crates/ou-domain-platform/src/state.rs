@@ -1,8 +1,8 @@
 //! Shared domain models, trait-based storage/provider interfaces, and
 //! complete in-memory reference implementations for `ou-domain-platform`.
 
-use crate::not_served::NotServed;
 use crate::node_rows::{ContentRead, NodeRow};
+use crate::not_served::NotServed;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use ou_config::{ConfigWarning, EnvSource};

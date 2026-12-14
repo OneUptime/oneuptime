@@ -11,8 +11,8 @@ use crate::state::{
     PlatformDomainState, StatusPageContent, StatusPageDomainRecord, StatusPageRecord,
     StatusPageSubscriberRecord, StoredFile,
 };
-use crate::unserved::{refusing, Check, Model, Permissions, Unserved};
 use crate::status_page_content;
+use crate::unserved::{refusing, Check, Model, Permissions, Unserved};
 use crate::{
     assert_authenticated_project_principal, assert_can_write, caller_reads_in_project,
     custom_domain_readiness, ip_allowlist_allows, limit_password_attempts, PlatformError,
