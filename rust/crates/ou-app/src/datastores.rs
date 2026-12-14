@@ -5,20 +5,28 @@
 //! PostgreSQL's pool connects as it is first used, so a server whose
 //! database is still starting listens anyway and says so at
 //! `/status/ready`; ClickHouse is spoken to over HTTP, one request at a
-//! time. Valkey is waited for, as Node's boot waits for it. Blob storage
-//! defaults to a local directory (`./data/blobs`) and supports S3, GCS,
-//! Azure Blob, and in-memory backends.
+//! time. Valkey is waited for when configured (`VALKEY_HOST` / `REDIS_HOST`),
+//! enabling multi-replica HA mode; when omitted, the server runs in
+//! single-node zero-Valkey mode backed by [`LocalCacheBackend`] (in-process
+//! moka cache, atomic counters, lease locks, and Tokio broadcast pub/sub).
+//! Blob storage defaults to a local directory (`./data/blobs`) and supports
+//! S3, GCS, Azure Blob, and in-memory backends.
 
 use std::sync::Arc;
 use std::time::Duration;
 
+use async_trait::async_trait;
 use ou_blob::{BlobBackendConfig, BlobStore};
-use ou_cache::{CacheMode, ValkeyCacheBackend, ValkeyTls};
+use ou_cache::{
+    AtomicCacheBackend, CacheBackend, CacheError, CacheMode, DistributedLock, LocalCacheBackend,
+    LockLease, PubSubBackend, ValkeyCacheBackend, ValkeyTls,
+};
 use ou_config::{ClickHouseSettings, DatastoreConfig, EnvSource, PostgresSettings};
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use ou_http_kit::process_extra_certificates_pem;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use sqlx::PgPool;
+use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 use crate::AppError;
@@ -29,6 +37,121 @@ pub const POSTGRES_POOL_SIZE: u32 = 20;
 /// How long a ClickHouse request may take.
 pub const CLICKHOUSE_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// Default maximum entry capacity of the in-process cache in single-node mode.
+pub const LOCAL_CACHE_CAPACITY: u64 = 100_000;
+
+/// Unified cache, atomic counter, distributed lock, and pub/sub backend active
+/// for this process: Valkey in multi-replica HA mode (`VALKEY_HOST` / `REDIS_HOST`),
+/// or [`LocalCacheBackend`] in single-node zero-Valkey mode.
+#[derive(Debug, Clone)]
+pub enum AppCache {
+    /// Multi-replica HA Valkey.
+    Valkey(Arc<ValkeyCacheBackend>),
+    /// Single-node in-process cache, locks, and Tokio broadcast pub/sub.
+    Local(Arc<LocalCacheBackend>),
+}
+
+impl AppCache {
+    /// Whether this cache is backed by a multi-replica Valkey server.
+    pub fn is_valkey(&self) -> bool {
+        matches!(self, Self::Valkey(_))
+    }
+}
+
+#[async_trait]
+impl CacheBackend for AppCache {
+    async fn get(&self, key: &str) -> Result<Option<String>, CacheError> {
+        match self {
+            Self::Valkey(v) => v.get(key).await,
+            Self::Local(l) => l.get(key).await,
+        }
+    }
+
+    async fn set(&self, key: &str, value: String, ttl: Duration) -> Result<(), CacheError> {
+        match self {
+            Self::Valkey(v) => v.set(key, value, ttl).await,
+            Self::Local(l) => l.set(key, value, ttl).await,
+        }
+    }
+
+    async fn delete(&self, key: &str) -> Result<(), CacheError> {
+        match self {
+            Self::Valkey(v) => v.delete(key).await,
+            Self::Local(l) => l.delete(key).await,
+        }
+    }
+
+    fn as_valkey(&self) -> Option<&ValkeyCacheBackend> {
+        match self {
+            Self::Valkey(v) => v.as_valkey(),
+            Self::Local(_) => None,
+        }
+    }
+}
+
+#[async_trait]
+impl AtomicCacheBackend for AppCache {
+    async fn set_if_absent(
+        &self,
+        key: &str,
+        value: String,
+        ttl: Duration,
+    ) -> Result<bool, CacheError> {
+        match self {
+            Self::Valkey(v) => v.set_if_absent(key, value, ttl).await,
+            Self::Local(l) => l.set_if_absent(key, value, ttl).await,
+        }
+    }
+
+    async fn take(&self, key: &str) -> Result<Option<String>, CacheError> {
+        match self {
+            Self::Valkey(v) => v.take(key).await,
+            Self::Local(l) => l.take(key).await,
+        }
+    }
+
+    async fn delete_if_value(&self, key: &str, expected: &str) -> Result<bool, CacheError> {
+        match self {
+            Self::Valkey(v) => v.delete_if_value(key, expected).await,
+            Self::Local(l) => l.delete_if_value(key, expected).await,
+        }
+    }
+}
+
+#[async_trait]
+impl DistributedLock for AppCache {
+    async fn acquire(&self, key: &str, ttl: Duration) -> Result<Option<LockLease>, CacheError> {
+        match self {
+            Self::Valkey(v) => v.acquire(key, ttl).await,
+            Self::Local(l) => l.acquire(key, ttl).await,
+        }
+    }
+
+    async fn release(&self, lease: &LockLease) -> Result<bool, CacheError> {
+        match self {
+            Self::Valkey(v) => v.release(lease).await,
+            Self::Local(l) => l.release(lease).await,
+        }
+    }
+}
+
+#[async_trait]
+impl PubSubBackend for AppCache {
+    async fn publish(&self, channel: &str, payload: String) -> Result<(), CacheError> {
+        match self {
+            Self::Valkey(v) => v.publish(channel, payload).await,
+            Self::Local(l) => l.publish(channel, payload).await,
+        }
+    }
+
+    async fn subscribe(&self, channel: &str) -> Result<mpsc::Receiver<String>, CacheError> {
+        match self {
+            Self::Valkey(v) => v.subscribe(channel).await,
+            Self::Local(l) => l.subscribe(channel).await,
+        }
+    }
+}
+
 /// The datastores a server role's stores are built on.
 #[derive(Debug, Clone)]
 pub struct Datastores {
@@ -37,14 +160,19 @@ pub struct Datastores {
     /// Node's ClickHouse database.
     pub clickhouse: ClickHouseClient,
     /// Valkey, when the environment names one (`VALKEY_HOST` or `REDIS_HOST`);
-    /// without one, nothing is shared between replicas through it.
+    /// when `None`, [`Self::local_cache`] backs single-node in-process mode.
     pub cache: Option<Arc<ValkeyCacheBackend>>,
     /// Blob storage (`ou-blob`), built from `BLOB_STORE_*` settings.
     pub blob: BlobStore,
+    /// Single-node in-process cache, atomic store, lock, and Tokio broadcast
+    /// pub/sub backend used whenever [`Self::cache`] is `None`.
+    pub local_cache: Arc<LocalCacheBackend>,
 }
 
 impl Datastores {
-    /// Opens the datastores `env` names, waiting up to `valkey_wait` for Valkey.
+    /// Opens the datastores `env` names, waiting up to `valkey_wait` for Valkey
+    /// when configured, or initializing single-node in-process [`LocalCacheBackend`]
+    /// when `VALKEY_HOST` and `REDIS_HOST` are unset.
     pub async fn connect(env: &EnvSource, valkey_wait: Duration) -> Result<Self, AppError> {
         let settings = DatastoreConfig::from_env(env);
         for warning in &settings.warnings {
@@ -57,13 +185,20 @@ impl Datastores {
             ))
             .connect_lazy_with(postgres_options(&settings.postgres));
         let clickhouse = clickhouse_client(&settings.clickhouse)?;
-        let cache = match CacheMode::from_env(env)
+        let (cache, local_cache) = match CacheMode::from_env(env)
             .map_err(|error| AppError::Datastore(format!("Valkey: {error}")))?
         {
-            CacheMode::InProcess { .. } => None,
-            CacheMode::Valkey { url, tls } => {
-                Some(Arc::new(connect_valkey(&url, &tls, valkey_wait).await?))
+            CacheMode::InProcess { max_capacity } => {
+                tracing::info!(
+                    max_capacity,
+                    "running in single-node in-process cache/pubsub mode (zero Valkey: VALKEY_HOST/REDIS_HOST unset)"
+                );
+                (None, Arc::new(LocalCacheBackend::new(max_capacity)))
             }
+            CacheMode::Valkey { url, tls } => (
+                Some(Arc::new(connect_valkey(&url, &tls, valkey_wait).await?)),
+                Arc::new(LocalCacheBackend::new(LOCAL_CACHE_CAPACITY)),
+            ),
         };
         let blob = blob_store(env)?;
         Ok(Self {
@@ -71,7 +206,49 @@ impl Datastores {
             clickhouse,
             cache,
             blob,
+            local_cache,
         })
+    }
+
+    /// Unified cache/lock/pubsub handle: Valkey when configured, otherwise
+    /// the shared in-process [`LocalCacheBackend`].
+    pub fn app_cache(&self) -> Arc<AppCache> {
+        match &self.cache {
+            Some(valkey) => Arc::new(AppCache::Valkey(Arc::clone(valkey))),
+            None => Arc::new(AppCache::Local(Arc::clone(&self.local_cache))),
+        }
+    }
+
+    /// Active [`CacheBackend`]: Valkey in HA mode, [`LocalCacheBackend`] in single-node mode.
+    pub fn cache_backend(&self) -> Arc<dyn CacheBackend> {
+        match &self.cache {
+            Some(valkey) => Arc::clone(valkey) as Arc<dyn CacheBackend>,
+            None => Arc::clone(&self.local_cache) as Arc<dyn CacheBackend>,
+        }
+    }
+
+    /// Active [`AtomicCacheBackend`]: Valkey in HA mode, [`LocalCacheBackend`] in single-node mode.
+    pub fn atomic_cache(&self) -> Arc<dyn AtomicCacheBackend> {
+        match &self.cache {
+            Some(valkey) => Arc::clone(valkey) as Arc<dyn AtomicCacheBackend>,
+            None => Arc::clone(&self.local_cache) as Arc<dyn AtomicCacheBackend>,
+        }
+    }
+
+    /// Active [`DistributedLock`]: Valkey in HA mode, [`LocalCacheBackend`] in single-node mode.
+    pub fn distributed_lock(&self) -> Arc<dyn DistributedLock> {
+        match &self.cache {
+            Some(valkey) => Arc::clone(valkey) as Arc<dyn DistributedLock>,
+            None => Arc::clone(&self.local_cache) as Arc<dyn DistributedLock>,
+        }
+    }
+
+    /// Active [`PubSubBackend`]: Valkey in HA mode, [`LocalCacheBackend`] in single-node mode.
+    pub fn pubsub_backend(&self) -> Arc<dyn PubSubBackend> {
+        match &self.cache {
+            Some(valkey) => Arc::clone(valkey) as Arc<dyn PubSubBackend>,
+            None => Arc::clone(&self.local_cache) as Arc<dyn PubSubBackend>,
+        }
     }
 }
 

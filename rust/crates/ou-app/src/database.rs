@@ -79,14 +79,11 @@ pub fn register_model_hooks(
 /// composition fills with its session checks' resolver
 /// ([`AppDatabase::access_changes`]).
 pub fn model_hook_deps(env: &EnvSource, datastores: &Datastores) -> ModelHookDeps {
-    let deps = ModelHookDeps::new()
+    ModelHookDeps::new()
         .with_billing_enabled(crate::billing_enabled(env))
         .with_postgres(datastores.postgres.clone())
-        .with_dashboard_url(DashboardUrl::from_env(env));
-    match datastores.cache.clone() {
-        Some(valkey) => deps.with_cache(valkey),
-        None => deps,
-    }
+        .with_dashboard_url(DashboardUrl::from_env(env))
+        .with_cache(datastores.app_cache())
 }
 
 /// What the workflow models' hooks need: the app's database, and notices
@@ -168,14 +165,11 @@ impl AppDatabase {
         let workflow = workflow_hook_deps(env, &datastores.postgres);
         register_model_hooks(&mut hooks, &deps, &workflow)?;
         enterprise::register_model_hooks(module, &mut hooks)?;
-        let realtime_bus = datastores
-            .cache
-            .clone()
-            .map(|valkey| RealtimeBus::with_pubsub(valkey));
-        let realtime_emitter: Option<Arc<dyn RealtimeEventEmitter>> = match &realtime_bus {
-            Some(bus) => Some(Arc::new(RealtimeModelEventEmitter::new(bus))),
-            None => None,
-        };
+        let realtime_bus = Some(RealtimeBus::with_pubsub(datastores.pubsub_backend()));
+        let realtime_emitter: Option<Arc<dyn RealtimeEventEmitter>> =
+            realtime_bus.as_ref().map(|bus| {
+                Arc::new(RealtimeModelEventEmitter::new(bus)) as Arc<dyn RealtimeEventEmitter>
+            });
         let encryption_secret = keys::encryption_secret(env);
         let previous_encryption_secret = env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS");
         let base_config = PgServiceConfig {
@@ -202,14 +196,12 @@ impl AppDatabase {
             mcp_oauth_enabled: false,
             enterprise_edition: module.is_some(),
         };
-        let mut standing_resolver = PgAuthResolver::with_signing_key(
+        let standing_resolver = PgAuthResolver::with_signing_key(
             datastores.postgres.clone(),
             standing_settings,
             String::new(),
-        );
-        if let Some(valkey) = datastores.cache.clone() {
-            standing_resolver = standing_resolver.with_shared_cache(valkey);
-        }
+        )
+        .with_shared_cache(datastores.cache_backend());
         let standing: Arc<dyn AuthResolver> = Arc::new(standing_resolver);
         let jobs: Arc<dyn WorkerQueueBackend> =
             Arc::new(PgQueueBackend::new(datastores.postgres.clone()));

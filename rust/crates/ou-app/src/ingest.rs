@@ -1,38 +1,43 @@
 //! Telemetry and monitor ingestion routes (`ou_ingest` & `ou_telemetry`):
 //! - Production OTLP HTTP/gRPC (`ou_telemetry::build_production_otlp_router`):
 //!   `/otlp/v1/*` and `/telemetry/otlp/v1/*` backed by PostgreSQL ingestion keys,
-//!   `PgBillingProjectAdmission`, `PgValkeyBudgetGate`, `ValkeyRpmLimiter`,
-//!   `ValkeyQueueShedder`, `PgScrubRuleStore`, `PgPipelineConfigProvider`,
-//!   `LocalDiskWal`, and ClickHouse insert backpressure (`TELEMETRY_INSERT_BACKPRESSURE_KEY`).
+//!   `PgBillingProjectAdmission`, `PgValkeyBudgetGate`, `ValkeyRpmLimiter` (or
+//!   `InMemoryRpmLimiter` in single-node mode), `ValkeyQueueShedder`,
+//!   `PgScrubRuleStore`, `PgPipelineConfigProvider`, `LocalDiskWal`, and
+//!   ClickHouse insert backpressure (`TELEMETRY_INSERT_BACKPRESSURE_KEY`).
 //! - Compatible observability protocols (`ou_ingest::compatible`): Prometheus
 //!   remote write, Loki, Splunk HEC, Datadog and Sentry under `/telemetry` and
 //!   the root, backed by Node's PostgreSQL ingestion keys, `PgBillingProjectAdmission`,
-//!   Valkey invalidation, and ClickHouse.
+//!   `AppCache` invalidation (Valkey in HA mode, `LocalCacheBackend` in single-node mode),
+//!   and ClickHouse.
 //! - Secondary telemetry protocols (`ou_ingest::secondary`): Fluentd, syslog,
 //!   Firehose, Pub/Sub, Vercel, Pyroscope, change and security events,
 //!   OpenLineage, dbt, Kubernetes cost, product analytics, Fivetran, Airbyte,
 //!   OpAMP, dSYMs, Android log sessions, and MQTT over WebSocket backed by
-//!   `PgDsymStore`, `ValkeyDedupStore`, `PgAnalyticsAppStore`, and
-//!   `PgSecondaryFeedStore` (keeping `/metrics/queue-size` strictly under
-//!   `/telemetry` so it never collides with the App's root `/metrics/queue-size`).
+//!   `PgDsymStore`, `ValkeyDedupStore` (or in-process dedup ledgers in single-node
+//!   mode), `PgAnalyticsAppStore`, and `PgSecondaryFeedStore` (keeping
+//!   `/metrics/queue-size` strictly under `/telemetry` so it never collides with
+//!   the App's root `/metrics/queue-size`).
 //! - Source Maps (`ou_ingest::source_maps`): `/source-maps/v1/upload` and
 //!   `/telemetry/source-maps/v1/upload` backed by `PgSourceMapsStore` and `ou-blob`.
 //! - Session Replay (`ou_ingest::session_replay`): `/session-replay/*` and
 //!   `/telemetry/session-replay/*` backed by PostgreSQL `RumApplication`
-//!   policies, Valkey byte counters & kill switches, `ou-blob` large chunk
-//!   offload, ClickHouse metadata inserts, and the image's `BrowserRecorder`
-//!   bundle.
+//!   policies, Valkey or single-node `AppCache` byte counters & kill switches,
+//!   `ou-blob` large chunk offload, ClickHouse metadata inserts, and the image's
+//!   `BrowserRecorder` bundle.
 //! - Monitor Ingest (`ou_ingest::monitor_ingest`): `ServerMonitorIngest` and
-//!   `IncomingRequestIngest` backed by PostgreSQL `Monitor` rows, optional
-//!   Valkey edge cache & wrong-secret rate limiting, and `PgJobEnqueuer`.
+//!   `IncomingRequestIngest` backed by PostgreSQL `Monitor` rows, `AppCache`
+//!   edge cache & wrong-secret rate limiting, and `PgJobEnqueuer`.
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
+use async_trait::async_trait;
 use axum::Router;
 use ou_auth::crypto_tokens::TokenSigningKey;
 use ou_billing::{BillingService, BillingSettings, SubscriptionPlans};
-use ou_cache::{CacheBackend, PubSubBackend, ValkeyCacheBackend};
+use ou_cache::{AtomicCacheBackend, CacheBackend, PubSubBackend};
 use ou_config::EnvSource;
 use ou_db_ch::WalConfig;
 use ou_ingest::auth::{BasicJwtOidcVerifier, SheddingController, TelemetryState};
@@ -42,7 +47,7 @@ use ou_ingest::pg_key_store::PgTelemetryKeyStore;
 use ou_ingest::replay_artifacts::RecorderArtifacts;
 use ou_ingest::replay_liveness::{ApplicationLiveness, RumApplicationLiveness};
 use ou_ingest::replay_policy::{PgSessionReplayPolicySource, SessionReplayGate};
-use ou_ingest::replay_valkey::{ReplayValkey, ValkeyReplay};
+use ou_ingest::replay_valkey::{ReplayValkey, ValkeyError, ValkeyReplay};
 use ou_ingest::secondary;
 use ou_ingest::session_replay::{
     self, SessionReplayChunkStorage, SessionReplaySettings, SessionReplayState,
@@ -60,31 +65,46 @@ use ou_telemetry::{
 };
 
 use crate::database::AppDatabase;
-use crate::datastores::Datastores;
+use crate::datastores::{AppCache, Datastores};
 use crate::edition::Edition;
 use crate::enterprise::EnterpriseContext;
 use crate::features::{Composition, Context};
 use crate::probes::ClickHouseInserts;
 
-/// What the compatible routes lack where they are not mounted.
-pub const COMPATIBLE_LACKS: &str =
-    "a Valkey (VALKEY_HOST), where every replica shares key invalidation, wrong-cluster-key limits and billing verdicts";
+/// Single-node [`ReplayValkey`] backed by [`AppCache`] (`LocalCacheBackend`)
+/// when no external Valkey is configured.
+#[derive(Debug, Clone)]
+struct CacheReplayValkey(Arc<AppCache>);
 
-/// What the session replay routes lack where they are not mounted.
-pub const SESSION_REPLAY_LACKS: &str =
-    "a Valkey (VALKEY_HOST), where every replica shares session replay byte counters, kill switches and key changes";
+#[async_trait]
+impl ReplayValkey for CacheReplayValkey {
+    async fn get(&self, key: &str) -> Result<Option<String>, ValkeyError> {
+        self.0
+            .get(key)
+            .await
+            .map_err(|err| ValkeyError(err.to_string()))
+    }
 
-/// What the OTLP routes lack where they are not mounted.
-pub const OTLP_LACKS: &str =
-    "a Valkey (VALKEY_HOST), where every replica shares ingestion budgets, RPM limits, queue shedding and ClickHouse backpressure";
+    async fn set_if_absent(
+        &self,
+        key: &str,
+        value: &str,
+        seconds: u64,
+    ) -> Result<bool, ValkeyError> {
+        self.0
+            .set_if_absent(key, value.to_string(), Duration::from_secs(seconds))
+            .await
+            .map_err(|err| ValkeyError(err.to_string()))
+    }
 
-/// What the secondary telemetry routes lack where they are not mounted.
-pub const SECONDARY_LACKS: &str =
-    "a Valkey (VALKEY_HOST), where every replica shares deduplication ledgers, key invalidation and wrong-cluster-key limits";
-
-/// What the source map upload routes lack where they are not mounted.
-pub const SOURCE_MAPS_LACKS: &str =
-    "a Valkey (VALKEY_HOST), where every replica shares key invalidation and wrong-cluster-key limits";
+    async fn delete(&self, key: &str) -> Result<u64, ValkeyError> {
+        self.0
+            .take(key)
+            .await
+            .map(|prev| u64::from(prev.is_some()))
+            .map_err(|err| ValkeyError(err.to_string()))
+    }
+}
 
 fn billing_service(
     env: &EnvSource,
@@ -156,13 +176,12 @@ fn build_otlp_runtime_parts(
     database: &AppDatabase,
     edition: &Edition,
     enterprise: &EnterpriseContext<'_>,
-    valkey: Arc<ValkeyCacheBackend>,
 ) -> Result<ProductionOtlpRuntime, String> {
     let db_config = database.config();
     let wal_config = WalBatcherConfig::new(WalConfig::new(telemetry_wal_dir(env)));
     let mut config = ProductionOtlpConfig::new(
         datastores.postgres.clone(),
-        Some(valkey),
+        datastores.cache.clone(),
         wal_config,
         db_config.encryption_secret,
         db_config.previous_encryption_secret,
@@ -177,11 +196,10 @@ fn build_otlp_runtime_parts(
 }
 
 /// Builds the production OTLP HTTP/gRPC runtime for `composition` on PostgreSQL,
-/// Valkey, and local-disk WAL.
+/// optional Valkey (or in-process single-node fallbacks), and local-disk WAL.
 pub fn build_otlp_runtime_for_composition(
     composition: &Composition,
     signing_key: &TokenSigningKey,
-    valkey: Arc<ValkeyCacheBackend>,
 ) -> Result<ProductionOtlpRuntime, String> {
     let enterprise = EnterpriseContext::of_composition(composition, signing_key);
     build_otlp_runtime_parts(
@@ -191,7 +209,6 @@ pub fn build_otlp_runtime_for_composition(
         &composition.database,
         &composition.edition,
         &enterprise,
-        valkey,
     )
 }
 
@@ -201,9 +218,6 @@ pub fn otlp_router(context: &Context<'_>) -> Result<Router, &'static str> {
     if let Some(runtime) = context.otlp {
         return Ok(runtime.router.clone());
     }
-    let Some(valkey) = context.datastores.cache.clone() else {
-        return Err(OTLP_LACKS);
-    };
     let enterprise = EnterpriseContext::of(context);
     match build_otlp_runtime_parts(
         context.env,
@@ -212,7 +226,6 @@ pub fn otlp_router(context: &Context<'_>) -> Result<Router, &'static str> {
         context.database,
         context.edition,
         &enterprise,
-        valkey,
     ) {
         Ok(runtime) => Ok(runtime.router),
         Err(error) => {
@@ -222,15 +235,13 @@ pub fn otlp_router(context: &Context<'_>) -> Result<Router, &'static str> {
     }
 }
 
-/// Shared PostgreSQL + Valkey telemetry key store with [`PgBillingProjectAdmission`]
+/// Shared PostgreSQL + `AppCache` telemetry key store with [`PgBillingProjectAdmission`]
 /// used across compatible, session replay, secondary, and source map ingest surfaces.
-fn telemetry_key_store(
-    context: &Context<'_>,
-    valkey: Arc<ValkeyCacheBackend>,
-) -> Arc<PgTelemetryKeyStore> {
+fn telemetry_key_store(context: &Context<'_>) -> Arc<PgTelemetryKeyStore> {
     let (env, pool) = (context.env, context.datastores.postgres.clone());
-    let cache: Option<Arc<dyn CacheBackend>> = Some(valkey.clone());
-    let pubsub: Option<Arc<dyn PubSubBackend>> = Some(valkey.clone());
+    let app_cache = context.datastores.app_cache();
+    let cache: Option<Arc<dyn CacheBackend>> = Some(context.datastores.cache_backend());
+    let pubsub: Option<Arc<dyn PubSubBackend>> = Some(context.datastores.pubsub_backend());
     let clock: Arc<dyn CacheClock> = Arc::new(SystemClock);
     let config = context.database.config();
     let enterprise = EnterpriseContext::of(context);
@@ -255,7 +266,7 @@ fn telemetry_key_store(
         env.get_non_empty("ONEUPTIME_SECRET"),
         context.signing_key.active_key(),
         Arc::new(WrongClusterKeyLimit::new(Arc::new(
-            CacheRateLimitStore::new(valkey),
+            CacheRateLimitStore::new(app_cache),
         ))),
         ClientIpResolver::from_env(env),
     );
@@ -267,11 +278,8 @@ fn telemetry_key_store(
     ))
 }
 
-fn production_telemetry_state(
-    context: &Context<'_>,
-    valkey: Arc<ValkeyCacheBackend>,
-) -> TelemetryState {
-    let key_store = telemetry_key_store(context, Arc::clone(&valkey));
+fn production_telemetry_state(context: &Context<'_>) -> TelemetryState {
+    let key_store = telemetry_key_store(context);
     let shedding = Arc::new(SheddingController::new());
     shedding.set_ingestion_disabled(telemetry_ingestion_disabled(context.env));
     TelemetryState::postgres(
@@ -280,59 +288,52 @@ fn production_telemetry_state(
             context.datastores.clickhouse.clone(),
         )),
         context.datastores.postgres.clone(),
-        Some(valkey.client().clone()),
+        context
+            .datastores
+            .cache
+            .as_ref()
+            .map(|valkey| valkey.client().clone()),
         Arc::new(BasicJwtOidcVerifier::new()),
         shedding,
     )
 }
 
 /// The compatible routes on `context`'s stores: PostgreSQL's keys with
-/// [`PgBillingProjectAdmission`], Valkey invalidation, and ClickHouse.
-pub fn compatible_router(context: &Context<'_>) -> Result<Router, &'static str> {
-    let Some(valkey) = context.datastores.cache.clone() else {
-        return Err(COMPATIBLE_LACKS);
-    };
-    let state = production_telemetry_state(context, valkey);
-    Ok(compatible::router(state))
+/// [`PgBillingProjectAdmission`], `AppCache` invalidation, and ClickHouse.
+pub fn compatible_router(context: &Context<'_>) -> Router {
+    let state = production_telemetry_state(context);
+    compatible::router(state)
 }
 
 /// The secondary telemetry routes on PostgreSQL (`PgDsymStore`,
 /// `PgAnalyticsAppStore`, `PgSecondaryFeedStore`, `PgJobEnqueuer`), Valkey
-/// (`ValkeyDedupStore`), and ClickHouse. Keeps `/metrics/queue-size` strictly
-/// under `/telemetry` so it never collides with the App's root queue-size route.
-pub fn secondary_router(context: &Context<'_>) -> Result<Router, &'static str> {
-    let Some(valkey) = context.datastores.cache.clone() else {
-        return Err(SECONDARY_LACKS);
-    };
-    let state = production_telemetry_state(context, valkey);
-    Ok(secondary::router(state))
+/// (`ValkeyDedupStore`) or single-node dedup ledgers, and ClickHouse. Keeps
+/// `/metrics/queue-size` strictly under `/telemetry` so it never collides with
+/// the App's root queue-size route.
+pub fn secondary_router(context: &Context<'_>) -> Router {
+    let state = production_telemetry_state(context);
+    secondary::router(state)
 }
 
 /// The source map upload routes (`/source-maps/v1/upload` and
 /// `/telemetry/source-maps/v1/upload`) backed by `PgSourceMapsStore` and `ou-blob`.
-pub fn source_maps_router(context: &Context<'_>) -> Result<Router, &'static str> {
-    let Some(valkey) = context.datastores.cache.clone() else {
-        return Err(SOURCE_MAPS_LACKS);
-    };
-    let key_store = telemetry_key_store(context, valkey);
+pub fn source_maps_router(context: &Context<'_>) -> Router {
+    let key_store = telemetry_key_store(context);
     let state = SourceMapState::postgres(
         key_store,
         context.datastores.blob.clone(),
         context.datastores.postgres.clone(),
     );
-    Ok(source_maps::router(state))
+    source_maps::router(state)
 }
 
 /// The session replay routes on `context`'s stores: PostgreSQL `RumApplication`
-/// policies and liveness, [`PgBillingProjectAdmission`], Valkey byte counters
-/// and kill switches, `ou-blob` chunk offload, ClickHouse metadata inserts,
-/// and the image's `BrowserRecorder` artifacts.
-pub fn session_replay_router(context: &Context<'_>) -> Result<Router, &'static str> {
-    let Some(valkey) = context.datastores.cache.clone() else {
-        return Err(SESSION_REPLAY_LACKS);
-    };
+/// policies and liveness, [`PgBillingProjectAdmission`], Valkey or single-node
+/// `AppCache` byte counters and kill switches, `ou-blob` chunk offload,
+/// ClickHouse metadata inserts, and the image's `BrowserRecorder` artifacts.
+pub fn session_replay_router(context: &Context<'_>) -> Router {
     let pool = context.datastores.postgres.clone();
-    let key_store = telemetry_key_store(context, Arc::clone(&valkey));
+    let key_store = telemetry_key_store(context);
     let chunk_storage = SessionReplayChunkStorage::new(
         context.datastores.blob.clone(),
         Arc::new(ClickHouseInserts::new(
@@ -340,7 +341,10 @@ pub fn session_replay_router(context: &Context<'_>) -> Result<Router, &'static s
         )),
         false,
     );
-    let replay_valkey: Arc<dyn ReplayValkey> = Arc::new(ValkeyReplay::new(valkey.client().clone()));
+    let replay_valkey: Arc<dyn ReplayValkey> = match &context.datastores.cache {
+        Some(valkey) => Arc::new(ValkeyReplay::new(valkey.client().clone())),
+        None => Arc::new(CacheReplayValkey(context.datastores.app_cache())),
+    };
     let clock: Arc<dyn CacheClock> = Arc::new(SystemClock);
     let gate = SessionReplayGate::new(
         Arc::new(PgSessionReplayPolicySource::new(pool.clone())),
@@ -378,11 +382,11 @@ pub fn session_replay_router(context: &Context<'_>) -> Result<Router, &'static s
         artifacts,
         settings,
     );
-    Ok(session_replay::router(state))
+    session_replay::router(state)
 }
 
 /// The `ServerMonitorIngest` and `IncomingRequestIngest` routes backed by
-/// PostgreSQL `Monitor` rows, optional Valkey edge cache & wrong-secret rate
+/// PostgreSQL `Monitor` rows, `AppCache` edge cache & wrong-secret rate
 /// limiting, and `PgJobEnqueuer`.
 pub fn monitor_ingest_router(context: &Context<'_>) -> Router {
     let db_config = context.database.config();
@@ -393,7 +397,7 @@ pub fn monitor_ingest_router(context: &Context<'_>) -> Router {
     let state = MonitorIngestState::on_postgres(
         context.datastores.postgres.clone(),
         key_secrets,
-        context.datastores.cache.clone(),
+        Some(context.datastores.app_cache()),
         context.signing_key.active_key(),
         ClientIpResolver::from_env(context.env),
     );

@@ -832,27 +832,205 @@ async fn status_pages_dashboards_and_forms_are_served_with_their_own_pages() -> 
             assert!(unshown.body.contains(&title));
         }
 
-        // The feeds and llms.txt are not served yet; nor is anything but a
-        // page, or a route a page's host leaves to the App.
+        // The feeds and llms.txt are served by FrontendHost (RSS, maintenance.ics,
+        // and llms.txt on both custom domains and preview links); routes that
+        // belong to the API remain unanswered by the frontend host.
         let dark_feed = format!("/status-page/{dark}/rss");
+        let dark_ics = format!("/status-page/{dark}/maintenance.ics");
         let dark_llms = format!("/status-page/{dark}/llms.txt");
         let board_llms = format!("/public-dashboard/{board}/llms.txt");
-        for (uri, on) in [
-            ("/rss", DARK_HOST),
-            ("/maintenance.ics", DARK_HOST),
-            ("/llms.txt", DASHBOARD_HOST),
-            (dark_feed.as_str(), PRIMARY_HOST),
-            (dark_llms.as_str(), PRIMARY_HOST),
-            (board_llms.as_str(), PRIMARY_HOST),
-            ("/status-page-api/overview", DASHBOARD_HOST),
+
+        // llms.txt works across both Memory and Postgres resolvers.
+        let board_root_llms = host.get("/llms.txt", DASHBOARD_HOST).await?;
+        assert_eq!(board_root_llms.status, 200, "{store}");
+        assert!(
+            board_root_llms
+                .header("content-type")
+                .contains("text/plain"),
+            "{store}"
+        );
+        assert!(board_root_llms.body.contains("Board <One>"), "{store}");
+
+        let dark_preview_llms = host.get(&dark_llms, PRIMARY_HOST).await?;
+        assert_eq!(dark_preview_llms.status, 200, "{store}");
+        assert_eq!(
+            dark_preview_llms.header("x-robots-tag"),
+            NOINDEX_ROBOTS_DIRECTIVE,
+            "{store}"
+        );
+        assert!(
+            dark_preview_llms.body.contains("Acme \"Status\" <live>"),
+            "{store}: {}",
+            dark_preview_llms.body
+        );
+
+        let board_preview_llms = host.get(&board_llms, PRIMARY_HOST).await?;
+        assert_eq!(board_preview_llms.status, 200, "{store}");
+        assert!(board_preview_llms.body.contains("Board <One>"), "{store}");
+
+        // RSS and maintenance.ics are served on both custom domains and preview links.
+        for (uri, on, expected_ct, expected_marker) in [
+            ("/rss", DARK_HOST, "application/rss+xml", "<rss"),
+            (
+                dark_feed.as_str(),
+                PRIMARY_HOST,
+                "application/rss+xml",
+                "<rss",
+            ),
+            (
+                "/maintenance.ics",
+                DARK_HOST,
+                "text/calendar",
+                "BEGIN:VCALENDAR",
+            ),
+            (
+                dark_ics.as_str(),
+                PRIMARY_HOST,
+                "text/calendar",
+                "BEGIN:VCALENDAR",
+            ),
         ] {
+            let answer = host.get(uri, on).await?;
+            assert_eq!(answer.status, 200, "{store}: {on}{uri}");
             assert!(
-                host.unanswered(Method::GET, uri, on).await?,
-                "{store}: {on}{uri}"
+                answer.header("content-type").contains(expected_ct),
+                "{store}: {on}{uri} ct={}",
+                answer.header("content-type")
+            );
+            assert!(
+                answer.body.contains(expected_marker),
+                "{store}: {on}{uri} body={}",
+                answer.body
             );
         }
+
+        // API routes and non-GET requests remain left to the API router / 404.
+        assert!(
+            host.unanswered(Method::GET, "/status-page-api/overview", DASHBOARD_HOST)
+                .await?,
+            "{store}: /status-page-api/overview"
+        );
         assert!(host.unanswered(Method::POST, "/", DARK_HOST).await?);
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn status_page_loads_tailwind_runtime_only_when_custom_code_needs_uncompiled_classes(
+) -> TestResult {
+    use ou_frontend_host::spa::{CustomDomainKind, InMemoryFrontendResolver};
+    use std::sync::Arc;
+
+    let files = image()?;
+    let root = files.path();
+    // Compiled Tailwind stylesheet containing only `bg-gray-50` and `text-red-500`.
+    write(
+        root,
+        "app/FeatureSet/StatusPage/public/dist/tailwind-0123456789AB.css",
+        ".bg-gray-50{background:#f9fafb}.text-red-500{color:#ef4444}",
+    )?;
+    write(
+        root,
+        "app/FeatureSet/StatusPage/views/index.html",
+        format!(
+            "<!DOCTYPE html><html><head><link rel=\"stylesheet\" href=\"/status-page/dist/tailwind-0123456789AB.css\" data-oneuptime-tailwind><title>{}</title></head><body></body></html>",
+            Slot::Title.marker()
+        ),
+    )?;
+    write(
+        root,
+        "app/FeatureSet/StatusPage/views/index.tailwind.html",
+        format!(
+            "<!DOCTYPE html><html><head><script src=\"/status-page/assets/js/tailwind-3.4.5.js\"></script><title>{}</title></head><body></body></html>",
+            Slot::Title.marker()
+        ),
+    )?;
+
+    let custom_host = "custom-tw.acme.test";
+    let compiled_host = "compiled-tw.acme.test";
+    let mut resolver = InMemoryFrontendResolver::default();
+    resolver.custom_domains.insert(
+        custom_host.to_string(),
+        CustomDomainKind::StatusPage {
+            status_page_id: "page-custom".to_string(),
+        },
+    );
+    resolver.custom_domains.insert(
+        compiled_host.to_string(),
+        CustomDomainKind::StatusPage {
+            status_page_id: "page-compiled".to_string(),
+        },
+    );
+    resolver
+        .customization_hosts
+        .insert(custom_host.to_string(), "page-custom".to_string());
+    resolver
+        .customization_hosts
+        .insert(compiled_host.to_string(), "page-compiled".to_string());
+
+    // Page whose custom HTML uses `bg-purple-900` (NOT in compiled CSS) -> loads runtime.
+    resolver.status_pages.insert(
+        custom_host.to_string(),
+        StatusPageDocumentMeta {
+            id: "page-custom".to_string(),
+            title: "Custom TW".to_string(),
+            allow_search_engine_indexing: true,
+            has_custom_code: true,
+            custom_code_classes: Some(vec!["bg-purple-900".to_string()]),
+            is_archived_or_missing: false,
+            ..StatusPageDocumentMeta::not_found()
+        },
+    );
+
+    // Page whose custom HTML uses only `bg-gray-50` (already in compiled CSS) -> links stylesheet.
+    resolver.status_pages.insert(
+        compiled_host.to_string(),
+        StatusPageDocumentMeta {
+            id: "page-compiled".to_string(),
+            title: "Compiled TW".to_string(),
+            allow_search_engine_indexing: true,
+            has_custom_code: true,
+            custom_code_classes: Some(vec!["bg-gray-50".to_string()]),
+            is_archived_or_missing: false,
+            ..StatusPageDocumentMeta::not_found()
+        },
+    );
+
+    let host = Host::new(
+        root,
+        unreachable_pool()?,
+        PublicPages {
+            resolver: Arc::new(resolver),
+            client_ip: ClientIpResolver::default(),
+        },
+    )
+    .await;
+
+    let custom_resp = host.get("/", custom_host).await?;
+    assert_eq!(custom_resp.status, 200);
+    assert!(
+        custom_resp
+            .body
+            .contains("/status-page/assets/js/tailwind-3.4.5.js"),
+        "expected Tailwind runtime for uncompiled custom class: {}",
+        custom_resp.body
+    );
+    assert!(!custom_resp.body.contains("data-oneuptime-tailwind"));
+
+    let compiled_resp = host.get("/", compiled_host).await?;
+    assert_eq!(compiled_resp.status, 200);
+    assert!(
+        compiled_resp.body.contains("data-oneuptime-tailwind"),
+        "expected compiled stylesheet when all custom classes exist: {}",
+        compiled_resp.body
+    );
+    assert!(
+        !compiled_resp
+            .body
+            .contains("/status-page/assets/js/tailwind-3.4.5.js"),
+        "should not load Tailwind runtime when compiled CSS already covers custom classes"
+    );
+
     Ok(())
 }
 

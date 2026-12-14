@@ -1,22 +1,22 @@
 //! Workflow engine and HTTP API (`/workflow/*` and `/api/huntress/webhook/{secretkey}`),
 //! built on PostgreSQL (`PgWorkflowStore`, `PgWorkflowQueue`, `PgBaseModelStore`),
-//! Valkey (`ValkeyApprovalStorage`, Huntress delivery deduplication), live
-//! outbound integrations (`LiveIntegrationBackend`), and the shared `PgAuthResolver`.
+//! Valkey in HA mode (`ValkeyApprovalStorage`) or in-process `InMemoryApprovalStorage`
+//! and `LocalCacheBackend` in single-node mode, live outbound integrations
+//! (`LiveIntegrationBackend`), and the shared `PgAuthResolver`.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::Router;
 use ou_base_api::AuthResolver;
-use ou_cache::ValkeyCacheBackend;
 use ou_jobs::PgJobQueue;
 use ou_security::{
     CacheRateLimitStore, ClientIpResolver, ClusterKeyAuthorization, WrongClusterKeyLimit,
 };
 use ou_workflow::{
-    ApprovalStore, BaseModelStore, LiveIntegrationBackend, PgBaseModelStore, PgWorkflowQueue,
-    PgWorkflowStore, ValkeyApprovalStorage, WorkflowEngine, WorkflowQueue, WorkflowState,
-    WorkflowStore,
+    ApprovalStorage, ApprovalStore, BaseModelStore, InMemoryApprovalStorage,
+    LiveIntegrationBackend, PgBaseModelStore, PgWorkflowQueue, PgWorkflowStore,
+    ValkeyApprovalStorage, WorkflowEngine, WorkflowQueue, WorkflowState, WorkflowStore,
 };
 use parking_lot::Mutex;
 
@@ -33,11 +33,7 @@ struct WorkflowParts {
     model_store: Arc<dyn BaseModelStore>,
 }
 
-fn build_parts(
-    datastores: &Datastores,
-    database: &AppDatabase,
-    valkey: &ValkeyCacheBackend,
-) -> WorkflowParts {
+fn build_parts(datastores: &Datastores, database: &AppDatabase) -> WorkflowParts {
     let pool = datastores.postgres.clone();
     let db_config = database.config();
     let store: Arc<dyn WorkflowStore> = Arc::new(PgWorkflowStore::new(
@@ -50,11 +46,13 @@ fn build_parts(
         Arc::new(PgWorkflowQueue::new(PgJobQueue::new(pool.clone())));
     let model_store: Arc<dyn BaseModelStore> =
         Arc::new(PgBaseModelStore::new(pool, database.service()));
+    let approval_storage: Arc<dyn ApprovalStorage> = match &datastores.cache {
+        Some(valkey) => Arc::new(ValkeyApprovalStorage::new(valkey)),
+        None => Arc::new(InMemoryApprovalStorage::default()),
+    };
     let mut engine = WorkflowEngine::in_memory(Arc::clone(&store), Arc::clone(&queue));
     engine.model_store = Arc::clone(&model_store);
-    engine.approval_store = Arc::new(ApprovalStore::new(Arc::new(ValkeyApprovalStorage::new(
-        valkey,
-    ))));
+    engine.approval_store = Arc::new(ApprovalStore::new(approval_storage));
     engine.integration_backend = Arc::new(LiveIntegrationBackend::new());
     WorkflowParts {
         engine: Arc::new(engine),
@@ -65,21 +63,18 @@ fn build_parts(
 }
 
 /// Builds the production [`WorkflowEngine`] on PostgreSQL (`PgWorkflowStore`,
-/// `PgWorkflowQueue`, `PgBaseModelStore`), Valkey (`ValkeyApprovalStorage`),
-/// and [`LiveIntegrationBackend`].
-pub fn engine(
-    datastores: &Datastores,
-    database: &AppDatabase,
-    valkey: &ValkeyCacheBackend,
-) -> Arc<WorkflowEngine> {
-    build_parts(datastores, database, valkey).engine
+/// `PgWorkflowQueue`, `PgBaseModelStore`), Valkey (`ValkeyApprovalStorage`) or
+/// single-node `InMemoryApprovalStorage`, and [`LiveIntegrationBackend`].
+pub fn engine(datastores: &Datastores, database: &AppDatabase) -> Arc<WorkflowEngine> {
+    build_parts(datastores, database).engine
 }
 
 /// Builds the `/workflow/*` and `/api/huntress/webhook/{secretkey}` router backed
-/// by PostgreSQL, Valkey, [`LiveIntegrationBackend`], and the shared [`AuthResolver`].
-pub fn router(context: &Context<'_>, valkey: Arc<ValkeyCacheBackend>) -> Router {
-    let parts = build_parts(context.datastores, context.database, &valkey);
-    let limits = Arc::new(CacheRateLimitStore::new(Arc::clone(&valkey)));
+/// by PostgreSQL, `AppCache`, [`LiveIntegrationBackend`], and the shared [`AuthResolver`].
+pub fn router(context: &Context<'_>) -> Router {
+    let parts = build_parts(context.datastores, context.database);
+    let app_cache = context.datastores.app_cache();
+    let limits = Arc::new(CacheRateLimitStore::new(Arc::clone(&app_cache)));
     let cluster_key = ClusterKeyAuthorization::new(
         context.env.get_non_empty("ONEUPTIME_SECRET"),
         context.signing_key.active_key(),
@@ -96,7 +91,7 @@ pub fn router(context: &Context<'_>, valkey: Arc<ValkeyCacheBackend>) -> Router 
         model_store: parts.model_store,
         engine: parts.engine,
         schedule_reconciler: Mutex::new(BTreeMap::new()),
-        huntress_deliveries: valkey,
+        huntress_deliveries: app_cache,
         member_tokens: Mutex::new(BTreeMap::new()),
         auth_resolver: Some(resolver),
     };

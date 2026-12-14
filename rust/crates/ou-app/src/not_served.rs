@@ -71,104 +71,9 @@ impl NotServedTable {
 }
 
 /// The tables this server does not serve yet, whole or in part, sorted by
-/// table name.
-pub const NOT_SERVED: &[NotServedTable] = &[
-    NotServedTable::whole("AIAgentTaskPullRequest"),
-    NotServedTable::only("AIConversation", &[Operation::Count]),
-    NotServedTable::only("AIConversationMessage", &[Operation::Count]),
-    NotServedTable::whole("AIRun"),
-    NotServedTable::only("AIRunEvent", &[Operation::Count]),
-    NotServedTable::whole("Alert"),
-    NotServedTable::whole("AlertEpisode"),
-    NotServedTable::whole("AlertEpisodeFeed"),
-    NotServedTable::whole("AlertEpisodeInternalNote"),
-    NotServedTable::whole("AlertEpisodeMember"),
-    NotServedTable::whole("AlertEpisodeOwnerTeam"),
-    NotServedTable::whole("AlertEpisodeOwnerUser"),
-    NotServedTable::whole("AlertEpisodeStateTimeline"),
-    NotServedTable::whole("AlertFeed"),
-    NotServedTable::whole("AlertInternalNote"),
-    NotServedTable::whole("AlertMeasurementValue"),
-    NotServedTable::whole("AlertOwnerTeam"),
-    NotServedTable::whole("AlertOwnerUser"),
-    NotServedTable::whole("AlertStateTimeline"),
-    NotServedTable::whole("AlertVideoCall"),
-    NotServedTable::whole("ApiKey"),
-    NotServedTable::whole("AutoRemediationDecision"),
-    NotServedTable::whole("AutoRemediationSuggestion"),
-    NotServedTable::whole("BackupSetting"),
-    NotServedTable::whole("CallLog"),
-    NotServedTable::whole("DataAlert"),
-    NotServedTable::whole("EmailLog"),
-    NotServedTable::only("File", &[Operation::Create]),
-    NotServedTable::whole("GlobalConfig"),
-    // Until its create, update and delete run Node's GlobalSsoService checks.
-    NotServedTable::only(
-        "GlobalSSO",
-        &[Operation::Create, Operation::Update, Operation::Delete],
-    ),
-    NotServedTable::whole("Incident"),
-    NotServedTable::whole("IncidentAlert"),
-    NotServedTable::whole("IncidentEpisode"),
-    NotServedTable::whole("IncidentEpisodeFeed"),
-    NotServedTable::whole("IncidentEpisodeInternalNote"),
-    NotServedTable::whole("IncidentEpisodeMember"),
-    NotServedTable::whole("IncidentEpisodeOwnerTeam"),
-    NotServedTable::whole("IncidentEpisodeOwnerUser"),
-    NotServedTable::whole("IncidentEpisodePublicNote"),
-    NotServedTable::whole("IncidentEpisodeRoleMember"),
-    NotServedTable::whole("IncidentEpisodeStateTimeline"),
-    NotServedTable::whole("IncidentFeed"),
-    NotServedTable::whole("IncidentInternalNote"),
-    NotServedTable::whole("IncidentMeasurementValue"),
-    NotServedTable::whole("IncidentMember"),
-    NotServedTable::whole("IncidentOwnerTeam"),
-    NotServedTable::whole("IncidentOwnerUser"),
-    NotServedTable::whole("IncidentPostmortemActionItem"),
-    NotServedTable::whole("IncidentPostmortemComment"),
-    NotServedTable::whole("IncidentPostmortemVersion"),
-    NotServedTable::whole("IncidentPublicNote"),
-    NotServedTable::whole("IncidentSla"),
-    NotServedTable::whole("IncidentStateTimeline"),
-    NotServedTable::whole("IncidentVideoCall"),
-    NotServedTable::whole("LlmLog"),
-    NotServedTable::whole("MetricType"),
-    NotServedTable::whole("MonitorProbe"),
-    NotServedTable::whole("OnCallDutyPolicyExecutionLog"),
-    NotServedTable::whole("OnCallDutyPolicyExecutionLogTimeline"),
-    NotServedTable::only(
-        "Project",
-        &[Operation::Create, Operation::Update, Operation::Delete],
-    ),
-    NotServedTable::whole("PushNotificationLog"),
-    NotServedTable::whole("RunbookExecution"),
-    // Until its create and update run Node's RunnerService checks.
-    NotServedTable::only("Runner", &[Operation::Create, Operation::Update]),
-    NotServedTable::whole("RunnerJob"),
-    NotServedTable::whole("SecurityBlocklistFeed"),
-    NotServedTable::whole("SmsLog"),
-    NotServedTable::whole("TableView"),
-    NotServedTable::whole("TelegramLog"),
-    NotServedTable::whole("TelemetryException"),
-    NotServedTable::whole("TelemetryExceptionActivity"),
-    NotServedTable::whole("TelemetrySourceMap"),
-    // Until its create, update and delete run Node's UserService checks.
-    NotServedTable::only(
-        "User",
-        &[Operation::Create, Operation::Update, Operation::Delete],
-    ),
-    // Until its update and delete run Node's UserSessionService checks.
-    NotServedTable::only("UserSession", &[Operation::Update, Operation::Delete]),
-    NotServedTable::whole("UserTotpAuth"),
-    NotServedTable::whole("VercelMarketplaceInstallation"),
-    NotServedTable::whole("WebhookLog"),
-    NotServedTable::whole("WhatsAppLog"),
-    NotServedTable::whole("Workflow"),
-    NotServedTable::whole("WorkflowVariable"),
-    NotServedTable::whole("WorkspaceNotificationLog"),
-    NotServedTable::whole("WorkspaceProjectAuthToken"),
-    NotServedTable::only("WorkspaceUserAuthToken", &[Operation::Count]),
-];
+/// table name. Every table's hooks and routes are now served in Rust, so this
+/// list is empty.
+pub const NOT_SERVED: &[NotServedTable] = &[];
 
 /// What the routes of a table this server does not serve yet answer, naming
 /// the table as its model does (`singular_name`).
@@ -222,6 +127,9 @@ pub fn refuse_under(router: Router, prefix: &str, tables: &[NotServedTable]) -> 
 
 /// `router`, with the routes of `tables` refused as `routes` reads them.
 fn refusing(router: Router, prefix: &str, tables: &[NotServedTable], routes: Routes) -> Router {
+    if tables.is_empty() {
+        return router;
+    }
     let tables = tables
         .iter()
         .filter_map(|entry| Some((entry.operations, find_pg_table(entry.table)?)))

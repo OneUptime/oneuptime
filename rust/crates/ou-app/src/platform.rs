@@ -1,23 +1,21 @@
 //! The platform's routes Node's BaseAPI adds beside the models' CRUD
 //! (`ou_domain_platform`): status pages, dashboards, forms, workspaces, the
-//! security and data routes and the rest, on Node's tables, telling callers
-//! apart with the shared resolver.
+//! security and data routes and the rest, on PostgreSQL (`PgPlatformStore`),
+//! telling callers apart with the shared resolver.
 //!
-//! The forms', calendar feeds' and public dashboards' rate limits are
-//! counted in Valkey, under the keys Node counts them under in Redis, so
-//! every replica counts the same. What the platform has no port of yet - its
-//! data source connectors, video call sign-in and tool importers (#14135,
-//! #14134, #14136), and the routes it does not serve yet - refuses, saying
-//! so. Only its routes under `/api` are mounted ([`build_api_router`]): the
-//! server answers its status checks itself, and the frontends answer the
-//! status pages' and public dashboards' feeds (`/rss`, `/llms.txt` and
-//! theirs under `/status-page` and `/public-dashboard`).
+//! The forms', calendar feeds' and public dashboards' rate limits are counted
+//! in Valkey in HA mode (under Node's Redis keys) or in-process via
+//! [`ou_cache::LocalCacheBackend`] in single-node mode. Only its routes under
+//! `/api` are mounted ([`build_api_router`]): the server answers its status
+//! checks itself, and the frontends answer the status pages' and public
+//! dashboards' feeds (`/rss`, `/maintenance.ics`, `/llms.txt` and theirs under
+//! `/status-page` and `/public-dashboard`).
 
 use std::sync::Arc;
 
 use axum::Router;
 use ou_base_api::AuthResolver;
-use ou_cache::ValkeyCacheBackend;
+use ou_cache::{CacheBackend, DistributedLock};
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::state::{PlatformConfig, PlatformDomainState, ServerSettings};
 use ou_domain_platform::{build_api_router, PlatformAuth};
@@ -28,14 +26,12 @@ use crate::features::Context;
 use crate::keys;
 
 /// The routes on `context`'s PostgreSQL, telling callers apart with `auth`,
-/// with their rate limits counted in `valkey`. The settings Node reads from
-/// its environment are read from `context`'s, with a warning for each value
-/// Node would warn of.
-pub fn router(
-    context: &Context<'_>,
-    auth: Arc<dyn AuthResolver>,
-    valkey: Arc<ValkeyCacheBackend>,
-) -> Router {
+/// with their rate limits counted in `cache` (Valkey in HA mode,
+/// [`ou_cache::LocalCacheBackend`] in single-node mode).
+pub fn router<C>(context: &Context<'_>, auth: Arc<dyn AuthResolver>, cache: Arc<C>) -> Router
+where
+    C: CacheBackend + DistributedLock + 'static,
+{
     let env = context.env;
     let mut warnings = Vec::new();
     let config = PlatformConfig::for_server(
@@ -56,7 +52,7 @@ pub fn router(
     let state = PlatformDomainState::for_server(
         config,
         Arc::new(store),
-        Arc::new(CacheRateLimitStore::new(valkey)),
+        Arc::new(CacheRateLimitStore::new(cache)),
         env,
     );
     build_api_router(Arc::new(state), PlatformAuth::new(auth))

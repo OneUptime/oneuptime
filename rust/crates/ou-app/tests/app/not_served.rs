@@ -256,54 +256,36 @@ async fn a_router_nested_under_the_api_refuses_its_routes_under_a_table_not_serv
 }
 
 #[tokio::test]
-async fn runners_are_refused_create_and_update_until_they_run_nodes_runner_service_checks(
-) -> TestResult {
-    let runners = "/api/runner";
-    let router = refuse(every_crud_route(runners), "/api", NOT_SERVED);
-    for (method, uri, operation) in crud_requests(runners) {
-        let answer = send(&router, request(method.clone(), &uri, &[])?).await?;
-        // `record-ownership`, which is of no operation, is refused while any
-        // operation of the table is.
-        if matches!(
-            operation,
-            None | Some(Operation::Create | Operation::Update)
-        ) {
-            assert_eq!(answer.status, 400, "{method} {uri}");
-            assert_eq!(
-                answer.json()?,
-                json!({ "message": "Runner is not served by this OneUptime server yet." }),
-                "{method} {uri}"
-            );
-        } else {
-            assert!(is_served(&answer), "{method} {uri}: {answer:?}");
-        }
-    }
-    Ok(())
-}
-
-#[tokio::test]
-async fn users_sessions_and_global_sso_are_refused_the_writes_nodes_services_check() -> TestResult {
-    // Each table's path, its name, and the operations Node's service runs
-    // hooks on: UserService's, UserSessionService's and GlobalSsoService's.
-    let tables: [(&str, &str, &[Operation]); 3] = [
+async fn partial_table_refusal_blocks_only_named_operations_and_record_ownership() -> TestResult {
+    let tables: [(&str, &str, &str, &[Operation]); 4] = [
         (
+            "Runner",
+            "/api/runner",
+            "Runner",
+            &[Operation::Create, Operation::Update],
+        ),
+        (
+            "User",
             "/api/user",
             "User",
             &[Operation::Create, Operation::Update, Operation::Delete],
         ),
         (
+            "UserSession",
             "/api/user-session",
             "User Session",
             &[Operation::Update, Operation::Delete],
         ),
         (
+            "GlobalSSO",
             "/api/global-sso",
             "Global SSO",
             &[Operation::Create, Operation::Update, Operation::Delete],
         ),
     ];
-    for (base, name, refused) in tables {
-        let router = refuse(every_crud_route(base), "/api", NOT_SERVED);
+    for (table, base, name, refused) in tables {
+        let slice = [NotServedTable::only(table, refused)];
+        let router = refuse(every_crud_route(base), "/api", &slice);
         for (method, uri, operation) in crud_requests(base) {
             let answer = send(&router, request(method.clone(), &uri, &[])?).await?;
             // `record-ownership`, which is of no operation, is refused while
@@ -323,8 +305,31 @@ async fn users_sessions_and_global_sso_are_refused_the_writes_nodes_services_che
     Ok(())
 }
 
+#[tokio::test]
+async fn production_not_served_list_is_empty_and_serves_every_table() -> TestResult {
+    assert!(
+        NOT_SERVED.is_empty(),
+        "expected production NOT_SERVED list to be empty, found: {NOT_SERVED:?}"
+    );
+    for base in [
+        "/api/incident",
+        "/api/ai-run",
+        "/api/runner",
+        "/api/user",
+        "/api/security-blocklist-feed",
+    ] {
+        let router = refuse(every_crud_route(base), "/api", NOT_SERVED);
+        for (method, uri, _) in crud_requests(base) {
+            let answer = send(&router, request(method.clone(), &uri, &[])?).await?;
+            assert!(is_served(&answer), "{method} {uri}: {answer:?}");
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn every_table_not_served_is_a_postgresql_table_with_crud_routes() -> TestResult {
+    assert!(NOT_SERVED.is_empty());
     for entry in NOT_SERVED {
         let table = entry.table;
         let descriptor =

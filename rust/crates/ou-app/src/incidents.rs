@@ -3,57 +3,103 @@
 //! rest, `ou_domain_incidents`), on Node's tables, under `/api` as Node's
 //! BaseAPI mounts them.
 //!
-//! What they send and generate is not ported yet, and is named where the
-//! feature sets report what they lack: the pages, setup reminders and
-//! holiday refreshes (#14048), the AI drafts and the calls' transcripts
-//! (#14087), and the products a server admin switched off (#14090).
+//! Backed by live providers:
+//! - [`PgIncidentsStore`] & [`PgOnCallStore`] on PostgreSQL,
+//! - [`LiveNotificationDispatcher`] on `MailService`, `PgTwilioAccounts`,
+//!   Expo Push, Slack, Microsoft Teams, Telegram, WhatsApp, webhooks and
+//!   SSRF-guarded holiday calendar feeds,
+//! - [`LiveAiDraftProvider`] on `ou_ai::AiService` + PostgreSQL,
+//! - [`PgTranscriptProvider`] on `"IncidentVideoCall"` + `"VideoCallConnection"`,
+//! - [`ServerProducts`] enforcing Admin Dashboard > Settings > Products switches.
 
 use std::sync::Arc;
 
 use axum::Router;
+use ou_ai::AiService;
 use ou_base_api::AuthResolver;
+use ou_db_pg::server_products::ServerProducts;
 use ou_domain_incidents::pg::{
     PgIncidentsStore, PgOnCallStore, PgTwilioAccounts, ServerTwilioEnvironment,
 };
-use ou_domain_incidents::state::{
-    DomainError, IncidentsDomainState, RecordingNotificationDispatcher, ReferenceAiDraftProvider,
-    ReferenceTranscriptProvider, SystemClock,
-};
+use ou_domain_incidents::state::{DomainError, IncidentsDomainState, SystemClock};
+use ou_domain_incidents::{LiveAiDraftProvider, LiveNotificationDispatcher, PgTranscriptProvider};
+use ou_notifications::messaging_push::ExpoPushClient;
 
 use crate::features::Context;
 use crate::keys;
+
+/// Expo Push API endpoints used when `EXPO_ACCESS_TOKEN` is configured.
+const EXPO_PUSH_SEND_URL: &str = "https://exp.host/--/api/v2/push/send";
+const EXPO_PUSH_RECEIPTS_URL: &str = "https://exp.host/--/api/v2/push/getReceipts";
 
 /// The routes on `context`'s PostgreSQL, telling callers apart with `auth`
 /// and signing their links with the installation's key: Twilio's requests
 /// are checked against the projects' Twilio accounts and the server's own
 /// (`GLOBAL_TWILIO_`), at the address the server is reached at.
-pub fn router(context: &Context<'_>, auth: Arc<dyn AuthResolver>) -> Result<Router, DomainError> {
+pub fn router(
+    context: &Context<'_>,
+    auth: Arc<dyn AuthResolver>,
+    ai_service: Arc<AiService>,
+) -> Result<Router, DomainError> {
     let pool = context.datastores.postgres.clone();
     let secret = keys::encryption_secret(context.env);
     let previous = context.env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS");
+    let server_twilio =
+        ServerTwilioEnvironment::from_vars(crate::env_vars(context.env, context.env_names));
+    let twilio_accounts = Arc::new(PgTwilioAccounts::new(
+        pool.clone(),
+        secret.clone(),
+        previous.clone(),
+        server_twilio,
+    ));
+    let mail = Arc::new(crate::mail::mail_service(
+        context.config,
+        context.env,
+        context.database,
+        Some(context.datastores.cache_backend()),
+    ));
+    let mut dispatcher = LiveNotificationDispatcher::new(
+        pool.clone(),
+        Some(mail),
+        Arc::clone(&twilio_accounts) as Arc<dyn ou_domain_incidents::twilio::TwilioAccountSource>,
+        secret.clone(),
+        previous.clone(),
+    );
+    if let Some(token) = context.env.get_non_empty("EXPO_ACCESS_TOKEN") {
+        dispatcher = dispatcher.with_expo_push_client(ExpoPushClient::new(
+            EXPO_PUSH_SEND_URL,
+            EXPO_PUSH_RECEIPTS_URL,
+            Some(token),
+        ));
+    }
+    let ai_drafts = Arc::new(LiveAiDraftProvider::from_ai_service(
+        ai_service,
+        pool.clone(),
+    ));
+    let transcripts = Arc::new(PgTranscriptProvider::new(
+        pool.clone(),
+        secret.clone(),
+        previous.clone(),
+    ));
     let state = IncidentsDomainState::new(
         auth,
         Arc::new(PgIncidentsStore::new(pool.clone())),
-        Arc::new(PgOnCallStore::new(
-            pool.clone(),
-            secret.clone(),
-            previous.clone(),
-        )),
-        Arc::new(ReferenceAiDraftProvider),
-        Arc::new(ReferenceTranscriptProvider::default()),
-        Arc::new(RecordingNotificationDispatcher::default()),
-        secret.clone(),
+        Arc::new(PgOnCallStore::new(pool, secret.clone(), previous)),
+        ai_drafts,
+        transcripts,
+        Arc::new(dispatcher),
+        secret,
         Arc::new(SystemClock),
     );
     state.set_token_signing_key(context.signing_key.active_key())?;
-    let server_twilio =
-        ServerTwilioEnvironment::from_vars(crate::env_vars(context.env, context.env_names));
-    state.set_twilio_accounts(Arc::new(PgTwilioAccounts::new(
-        pool,
-        secret,
-        previous,
-        server_twilio,
-    )));
+    state.set_twilio_accounts(twilio_accounts);
     state.set_public_base_url(&context.config.base_url());
+    let mut warnings = Vec::new();
+    let server_products =
+        ServerProducts::from_env(context.database.service(), context.env, &mut warnings);
+    for warning in &warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
+    state.set_server_products(server_products);
     Ok(Router::new().nest("/api", ou_domain_incidents::build_router(state)))
 }

@@ -221,6 +221,17 @@ impl PageVariant {
         )
     }
 
+    /// The StatusPage variant rendered with Tailwind's browser runtime
+    /// (`tailwindStylesheetHref: null` in `render-pages.js`): `index...tailwind.html`.
+    pub fn tailwind_file(self) -> String {
+        format!(
+            "index{}{}{}.tailwind.html",
+            if self.tag_manager { ".gtm" } else { "" },
+            if self.noindex { ".noindex" } else { "" },
+            if self.bootstrap { ".bootstrap" } else { "" },
+        )
+    }
+
     /// This variant, then the ones with fewer of its parts, for an image
     /// without it: without Tag Manager first, then without the bootstrap,
     /// then without the robots tag.

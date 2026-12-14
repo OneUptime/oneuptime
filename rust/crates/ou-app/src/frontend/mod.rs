@@ -20,8 +20,8 @@ pub mod files;
 pub mod page;
 pub mod public_pages;
 
-use std::collections::HashMap;
-use std::net::IpAddr;
+use std::collections::{HashMap, HashSet};
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -30,9 +30,12 @@ use axum::body::Body;
 use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, EXPIRES, HOST, LOCATION, PRAGMA};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::response::Response;
-use ou_frontend_host::ingress::is_primary_host;
+use ou_frontend_host::ingress::{is_primary_host, EdgeRateLimiter};
+use ou_frontend_host::public_pages::read_frontend_tailwind_classes;
 use ou_frontend_host::spa::{
-    is_frontend_static_file_path, should_skip_dashboard_fallback_route, FrontendDomainResolver,
+    is_frontend_static_file_path, should_skip_dashboard_fallback_route, tailwind_stylesheet_href,
+    DefaultProductBrandingProvider, FrontendDomainResolver, ProductBrandingProvider, SpaHostConfig,
+    SpaHostState,
 };
 use ou_security::ClientIpResolver;
 use sqlx::PgPool;
@@ -128,6 +131,12 @@ struct Site {
     public: PathBuf,
     /// Its pages, by variant.
     pages: HashMap<PageVariant, Page>,
+    /// StatusPage pages rendered with Tailwind's browser runtime (`*.tailwind.html`).
+    tailwind_pages: HashMap<PageVariant, Page>,
+    /// Whether this frontend's `public/dist` contains a compiled Tailwind stylesheet.
+    has_tailwind_stylesheet: bool,
+    /// Classes extracted from the compiled Tailwind stylesheet (`read_frontend_tailwind_classes`).
+    tailwind_classes: Option<HashSet<String>>,
     /// The Accounts frontend's page for a form on its own domain.
     form_page: Option<Page>,
 }
@@ -135,20 +144,43 @@ struct Site {
 impl Site {
     fn read(frontend: Frontend, folder: &Path) -> Self {
         let views = folder.join("views");
+        let public = folder.join("public");
         let pages = PageVariant::ALL
             .iter()
             .filter_map(|&variant| {
                 Page::read(&views.join(variant.file())).map(|page| (variant, page))
             })
             .collect();
+        let (tailwind_pages, has_tailwind_stylesheet, tailwind_classes) =
+            if frontend == Frontend::StatusPage {
+                let tailwind_pages = PageVariant::ALL
+                    .iter()
+                    .filter_map(|&variant| {
+                        Page::read(&views.join(variant.tailwind_file())).map(|page| (variant, page))
+                    })
+                    .collect();
+                let dist = public.join("dist");
+                let has_sheet = tailwind_stylesheet_href(&dist, frontend.route_prefix()).is_some();
+                let classes = if has_sheet {
+                    read_frontend_tailwind_classes(&dist)
+                } else {
+                    None
+                };
+                (tailwind_pages, has_sheet, classes)
+            } else {
+                (HashMap::new(), false, None)
+            };
         let form_page = match frontend {
             Frontend::Accounts => Page::read(&views.join(FORM_DOMAIN_PAGE_FILE)),
             _ => None,
         };
         Self {
             frontend,
-            public: folder.join("public"),
+            public,
             pages,
+            tailwind_pages,
+            has_tailwind_stylesheet,
+            tailwind_classes,
             form_page,
         }
     }
@@ -159,6 +191,14 @@ impl Site {
         wanted
             .fallbacks()
             .find_map(|variant| self.pages.get(&variant))
+    }
+
+    /// The Tailwind-runtime page to send for a status page whose custom code
+    /// references classes missing from the compiled stylesheet.
+    fn tailwind_page(&self, wanted: PageVariant) -> Option<&Page> {
+        wanted
+            .fallbacks()
+            .find_map(|variant| self.tailwind_pages.get(&variant))
     }
 }
 
@@ -247,12 +287,14 @@ pub struct FrontendHost {
     first_account: FirstAccount,
     admin: AdminPageAccess,
     public_pages: PublicPages,
+    /// Status page RSS, maintenance calendar (`.ics`), and `llms.txt` feed host.
+    feeds: SpaHostState,
 }
 
 impl FrontendHost {
     /// The frontends under `settings.app_root`, their pages read once; the
     /// Admin Dashboard's refused to whom `admin` refuses it; status pages',
-    /// public dashboards' and forms' own pages read from `public_pages`.
+    /// public dashboards' and forms' own pages and feeds read from `public_pages`.
     pub fn new(
         settings: FrontendSettings,
         environment: FrontendEnvironment,
@@ -267,6 +309,17 @@ impl FrontendHost {
             .filter(|&&frontend| frontend != Frontend::Dashboard)
             .map(|&frontend| read(frontend))
             .collect();
+        let feeds = SpaHostState {
+            config: Arc::new(SpaHostConfig {
+                primary_host: settings.host.clone(),
+                http_protocol: "http".to_string(),
+                billing_enabled: settings.billing_enabled,
+                ..SpaHostConfig::default()
+            }),
+            branding: Arc::new(DefaultProductBrandingProvider),
+            resolver: Arc::clone(&public_pages.resolver),
+            rss_limiter: Arc::new(EdgeRateLimiter::default()),
+        };
         Self {
             sites,
             dashboard: read(Frontend::Dashboard),
@@ -276,7 +329,24 @@ impl FrontendHost {
             first_account,
             admin,
             public_pages,
+            feeds,
         }
+    }
+
+    /// Sets the configured public HTTP protocol (`"http"` or `"https"`) used
+    /// when generating absolute feed URLs (`/rss`, `/maintenance.ics`, `/llms.txt`).
+    pub fn with_http_protocol(mut self, protocol: impl Into<String>) -> Self {
+        let mut cfg = (*self.feeds.config).clone();
+        cfg.http_protocol = protocol.into();
+        self.feeds.config = Arc::new(cfg);
+        self
+    }
+
+    /// Sets the product branding provider used by maintenance calendar and
+    /// `llms.txt` feed responses (e.g. Enterprise white-label branding).
+    pub fn with_branding(mut self, branding: Arc<dyn ProductBrandingProvider>) -> Self {
+        self.feeds.branding = branding;
+        self
     }
 
     /// The frontends whose pages were not found (an image built without them).
@@ -302,7 +372,17 @@ impl FrontendHost {
         }
         let path = uri.path();
         if public_pages::is_feed_path(path) {
-            return None;
+            let client_ip = self
+                .public_pages
+                .client_ip
+                .resolve(request, peer)
+                .and_then(|raw| raw.parse::<IpAddr>().ok())
+                .or(peer)
+                .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
+            return self
+                .feeds
+                .handle_feed_request(method, request, uri, client_ip)
+                .await;
         }
         let host = request.get(HOST).and_then(|value| value.to_str().ok());
         let primary = is_primary_host(host, &self.settings.host);

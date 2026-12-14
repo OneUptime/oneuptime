@@ -119,11 +119,12 @@ pub use llm::{
     THINKING_ROOM_TOKENS,
 };
 pub use pipelines::{
-    AiState, AutoMergeDecision, AutoMergeEligibilityGate, CodeFixTaskRecord, CommandPolicyVerdict,
-    ConfidenceLevel, ConfidenceSignal, ExternalMcpServerEntry, GitOpsInspector, GlobalLlmEntry,
-    InvestigationGrade, InvestigationGrader, InvestigationRecord, InvestigationSubjectLock,
-    InvestigationTldr, OpenPullRequestCap, PostmortemMemoryExtractor, RemediationHandoff,
-    RemediationHandoffState, SecurityCaseAiRecord,
+    build_app_pipelines_router, AiState, AutoMergeDecision, AutoMergeEligibilityGate,
+    CodeFixTaskRecord, CommandPolicyVerdict, ConfidenceLevel, ConfidenceSignal,
+    ExternalMcpServerEntry, GitOpsInspector, GlobalLlmEntry, InvestigationGrade,
+    InvestigationGrader, InvestigationRecord, InvestigationSubjectLock, InvestigationTldr,
+    OpenPullRequestCap, PostmortemMemoryExtractor, RemediationHandoff, RemediationHandoffState,
+    SecurityCaseAiRecord,
 };
 pub use redaction::{RedactionOptions, RedactionResult, ToolResultSerializer};
 pub use service::{AiLogRequest, AiLogResponse, AiService, ProjectLlm};
@@ -246,8 +247,9 @@ impl IntoResponse for AiError {
 /// `/ai/auto-recharge-state`, `/llm-provider/global-llms` and `/ai-chat/providers`, with
 /// investigation rules' retired route (410 Gone).
 ///
-/// The other AI pipeline routes (`pipelines::build_pipelines_router`) still keep their records
-/// in memory, and some answer for routes other crates own; they are not mounted.
+/// The remaining AI pipeline routes (Ask AI chat, investigations, insights, auto-remediation,
+/// security AI, code-fix server APIs, LLM provider & external MCP tests) are mounted via
+/// [`pipelines::build_app_pipelines_router`] backed by [`PgAiPipelinesStore`].
 pub fn build_router(state: Arc<api::AiApiState>) -> Router {
     api::build_ai_api_router(state)
 }

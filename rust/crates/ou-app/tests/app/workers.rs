@@ -48,7 +48,7 @@ async fn the_background_jobs_work_node_s_queues_until_the_server_shuts_down() ->
     workers::ensure_queue(&composition.datastores.postgres).await?;
     // Made already: nothing to do.
     workers::ensure_queue(&composition.datastores.postgres).await?;
-    let jobs = workers::start(&composition, Arc::clone(&valkey)).await?;
+    let jobs = workers::start(&composition).await?;
     let info = jobs.runtime.runtime_info();
     assert!(
         info["queuesWorked"]
@@ -56,7 +56,12 @@ async fn the_background_jobs_work_node_s_queues_until_the_server_shuts_down() ->
             .is_some_and(|queues| !queues.is_empty()),
         "{info}"
     );
-    assert!(info["unportedJobs"].is_array(), "{info}");
+    assert_eq!(
+        jobs.runtime.unported_jobs(),
+        &[],
+        "expected zero unported core jobs in Community Edition: {info}"
+    );
+    assert_eq!(info["unportedJobs"], json!([]), "{info}");
     // The on-call policy runs' jobs, the packet capture sweeps, every kind's connection test
     // expiry, the discovered devices' age-out, the telemetry retention sweeps and the monitor
     // heartbeat sweep run here.
@@ -85,13 +90,19 @@ async fn the_background_jobs_work_node_s_queues_until_the_server_shuts_down() ->
             "{ported}: {info}"
         );
     }
-    // MonitorIngest, TelemetryMonitorEvaluation, Workflow, and Runbook queues are
-    // all worked via also_work and their handlers are registered in the job dictionary.
+    // MonitorIngest, TelemetryMonitorEvaluation, Workflow, Runbook, and all 6
+    // background consumer queues are worked via also_work and registered.
     for queue_name in [
         "MonitorIngest",
         "TelemetryMonitorEvaluation",
         "Workflow",
         "Runbook",
+        "MarketingEvent",
+        "AuditLogWrite",
+        "RecordCreatedFollowUp",
+        "AIInvestigation",
+        "Telemetry",
+        "SessionReplay",
     ] {
         assert!(
             info["queuesWorked"]
@@ -169,11 +180,6 @@ async fn the_background_jobs_do_not_start_on_a_database_that_does_not_answer() -
     // Without the caches' announcements, as a setting can turn them off.
     let off = [("CACHE_GENERATIONS_PUBSUB_ENABLED", "false")];
     let composition = composition(&services, &off).await?;
-    let valkey = composition
-        .datastores
-        .cache
-        .clone()
-        .ok_or("the test's Valkey")?;
     workers::ensure_queue(&composition.datastores.postgres).await?;
     composition.datastores.postgres.close().await;
     let Err(unmade) = workers::ensure_queue(&composition.datastores.postgres).await else {
@@ -183,7 +189,7 @@ async fn the_background_jobs_do_not_start_on_a_database_that_does_not_answer() -
         unmade.starts_with("the job queue's tables cannot be made: "),
         "{unmade}"
     );
-    match workers::start(&composition, valkey).await {
+    match workers::start(&composition).await {
         Ok(jobs) => Err(format!("started: {jobs:?}").into()),
         Err(error) => {
             assert!(
@@ -303,7 +309,7 @@ async fn the_jobs_get_the_servers_stores_name_environment_and_billing() -> TestR
         .clone()
         .ok_or("the test's Valkey")?;
 
-    let deps = workers::executor_deps(&composition, Arc::clone(&valkey), false);
+    let deps = workers::executor_deps(&composition, false);
     assert!(deps.clickhouse.is_some());
     assert!(deps
         .valkey
@@ -314,17 +320,57 @@ async fn the_jobs_get_the_servers_stores_name_environment_and_billing() -> TestR
     assert_eq!(deps.env.get("BILLING_ENABLED"), Some("true"));
     // The Community Edition: OneUptime's own name.
     assert_eq!(deps.branding.product_name().await, None);
-    let announcing = workers::executor_deps(&composition, Arc::clone(&valkey), true);
+    let announcing = workers::executor_deps(&composition, true);
     assert!(announcing.pubsub.is_some());
 
     // An Enterprise server's jobs write the name its module gives.
     let module: Arc<dyn EnterpriseModule> = Arc::new(Branded(Some("Acme Status")));
     composition.edition = decide(&composition.env, Some(module))?;
-    let deps = workers::executor_deps(&composition, valkey, false);
+    let deps = workers::executor_deps(&composition, false);
     assert_eq!(
         deps.branding.product_name().await.as_deref(),
         Some("Acme Status")
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn workers_start_with_all_351_core_jobs_and_6_queue_consumers_without_valkey() -> TestResult {
+    logged();
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let mut comp = composition(&services, &[]).await?;
+    // Simulate single-node zero-Valkey mode.
+    comp.datastores.cache = None;
+    workers::ensure_queue(&comp.datastores.postgres).await?;
+    let jobs = workers::start(&comp).await?;
+    let info = jobs.runtime.runtime_info();
+    assert!(
+        jobs.runtime.unported_jobs().is_empty(),
+        "expected 0 unported core jobs in single-node mode: {info}"
+    );
+    for queue_name in [
+        "MarketingEvent",
+        "AuditLogWrite",
+        "RecordCreatedFollowUp",
+        "AIInvestigation",
+        "Telemetry",
+        "SessionReplay",
+        "MonitorIngest",
+        "TelemetryMonitorEvaluation",
+        "Workflow",
+        "Runbook",
+    ] {
+        assert!(
+            info["queuesWorked"]
+                .as_array()
+                .is_some_and(|queues| queues.iter().any(|q| q == queue_name)),
+            "expected {queue_name} in single-node queuesWorked: {info}"
+        );
+    }
+    comp.gate.begin_shutdown();
+    let _report = tokio::time::timeout(LIMIT, jobs.driver).await???;
     Ok(())
 }
 

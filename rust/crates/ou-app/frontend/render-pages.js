@@ -347,9 +347,9 @@ const frontends = [
   },
 ];
 
-// ou_app::frontend::page::PageVariant::file
+// ou_app::frontend::page::PageVariant::file / tailwind_file
 const pageFile = (variant) => {
-  return `index${variant.tagManager ? ".gtm" : ""}${variant.noindex ? ".noindex" : ""}${variant.bootstrap ? ".bootstrap" : ""}.html`;
+  return `index${variant.tagManager ? ".gtm" : ""}${variant.noindex ? ".noindex" : ""}${variant.bootstrap ? ".bootstrap" : ""}${variant.tailwindRuntime ? ".tailwind" : ""}.html`;
 };
 
 // ou_app::frontend::page::FORM_DOMAIN_PAGE_FILE
@@ -426,36 +426,45 @@ const renderFrontend = async (frontend) => {
   const variants = pageKind
     ? pageKind.variants
     : [{ noindex: false, bootstrap: false }];
+  const tailwindModes =
+    frontend.folder === "StatusPage" ? [false, true] : [false];
   for (const tagManager of [false, true]) {
-    for (const variant of variants) {
-      const pageVariant = { tagManager: tagManager, ...variant };
-      const pageVariables = {
-        enableGoogleTagManager: tagManager,
-        ...variables,
-      };
-      const where = `${viewPath} (${pageFile(pageVariant)})`;
-      const html = await renderMarkedPage({
-        viewPath: viewPath,
-        variables: pageVariables,
-        markers: pageKind ? pageKind.variables(variant) : {},
-        mark: pageKind
-          ? pageKind.mark
-          : (page) => {
-              return page;
-            },
-        samples: pageKind
-          ? pageKind.samples().map((sample) => {
-              return {
-                variables: () => {
-                  return sample.variables(variant);
-                },
-                values: sample.values,
-              };
-            })
-          : [],
-        where: where,
-      });
-      write(pageFile(pageVariant), html);
+    for (const tailwindRuntime of tailwindModes) {
+      for (const variant of variants) {
+        const pageVariant = {
+          tagManager: tagManager,
+          tailwindRuntime: tailwindRuntime,
+          ...variant,
+        };
+        const pageVariables = {
+          enableGoogleTagManager: tagManager,
+          ...variables,
+          ...(tailwindRuntime ? { tailwindStylesheetHref: null } : {}),
+        };
+        const where = `${viewPath} (${pageFile(pageVariant)})`;
+        const html = await renderMarkedPage({
+          viewPath: viewPath,
+          variables: pageVariables,
+          markers: pageKind ? pageKind.variables(variant) : {},
+          mark: pageKind
+            ? pageKind.mark
+            : (page) => {
+                return page;
+              },
+          samples: pageKind
+            ? pageKind.samples().map((sample) => {
+                return {
+                  variables: () => {
+                    return sample.variables(variant);
+                  },
+                  values: sample.values,
+                };
+              })
+            : [],
+          where: where,
+        });
+        write(pageFile(pageVariant), html);
+      }
     }
   }
   if (frontend.formDomainPage) {

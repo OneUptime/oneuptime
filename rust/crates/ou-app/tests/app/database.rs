@@ -117,8 +117,9 @@ async fn every_service_is_built_from_one_config_on_the_apps_pool() -> TestResult
         .await?;
     assert_eq!(users.count, 0);
 
-    // Without Valkey nothing is published, and without ENCRYPTION_SECRET the
-    // key is Node's default.
+    // Without Valkey, single-node mode still publishes model events via
+    // in-process Tokio broadcast (`LocalCacheBackend`), and without
+    // ENCRYPTION_SECRET the key is Node's default.
     let without_valkey = EnvSource::from_pairs(
         services
             .pairs
@@ -127,8 +128,10 @@ async fn every_service_is_built_from_one_config_on_the_apps_pool() -> TestResult
             .cloned(),
     );
     let datastores = Datastores::connect(&without_valkey, LIMIT).await?;
-    let config = AppDatabase::new(&without_valkey, &datastores)?.config();
-    assert!(config.realtime_emitter.is_none());
+    let database_local = AppDatabase::new(&without_valkey, &datastores)?;
+    let config = database_local.config();
+    assert!(config.realtime_emitter.is_some());
+    assert!(database_local.realtime_bus().is_some());
     assert_eq!(config.encryption_secret, "secret");
     assert!(config.previous_encryption_secret.is_none());
 
@@ -237,7 +240,7 @@ async fn the_hooks_deps_are_read_from_the_env_on_the_apps_datastores() -> TestRe
         "https://oneuptime.example.com/dashboard"
     );
 
-    // Without Valkey, the hooks have no cache.
+    // Without Valkey, the hooks use the single-node in-process LocalCacheBackend.
     let without_valkey = EnvSource::from_pairs(
         services
             .pairs
@@ -246,9 +249,16 @@ async fn the_hooks_deps_are_read_from_the_env_on_the_apps_datastores() -> TestRe
             .cloned(),
     );
     let datastores = Datastores::connect(&without_valkey, LIMIT).await?;
-    assert!(model_hook_deps(&without_valkey, &datastores)
+    let local_cache = model_hook_deps(&without_valkey, &datastores)
         .cache
-        .is_none());
+        .ok_or("single-node LocalCacheBackend")?;
+    local_cache
+        .set(&key, "local-kept".to_string(), Duration::from_secs(60))
+        .await?;
+    assert_eq!(
+        datastores.local_cache.get(&key).await?,
+        Some("local-kept".to_string())
+    );
     Ok(())
 }
 
