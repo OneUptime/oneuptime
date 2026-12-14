@@ -1,0 +1,104 @@
+//! Hooks for `RunbookExecution` (Node's `RunbookExecutionService`).
+//!
+//! Read privacy filtering (`incidentId` / `alertId`) is enforced by `ou-db-pg`'s
+//! `record_privacy` layer. This hook observes transitions into terminal statuses
+//! (`Completed`, `Failed`, `TimedOut`, `Cancelled`).
+
+use async_trait::async_trait;
+use ou_db_pg::{CarryForward, DbError, HookContext, ModelHooks, OnUpdate, UpdateBy};
+use serde_json::{Map, Value};
+use uuid::Uuid;
+
+/// Terminal statuses of a `RunbookExecution`.
+pub const TERMINAL_STATUSES: &[&str] = &["Completed", "Failed", "TimedOut", "Cancelled"];
+
+/// Returns `true` if `status` is one of `RunbookExecution`'s terminal states.
+pub fn is_terminal_status(status: &str) -> bool {
+    TERMINAL_STATUSES.contains(&status)
+}
+
+#[derive(Debug, Clone)]
+struct ExecutionStatusCarry {
+    new_status: String,
+    non_terminal_ids: Vec<String>,
+}
+
+/// Model hooks for `RunbookExecution`.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct RunbookExecutionHooks;
+
+#[async_trait]
+impl ModelHooks for RunbookExecutionHooks {
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        let Some(new_status) = update_by
+            .data
+            .get("status")
+            .and_then(Value::as_str)
+            .filter(|s| is_terminal_status(s))
+            .map(ToString::to_string)
+        else {
+            return Ok(OnUpdate::new(update_by));
+        };
+
+        let select = Map::from_iter([
+            ("_id".to_string(), Value::Bool(true)),
+            ("status".to_string(), Value::Bool(true)),
+        ]);
+        let rows = ctx
+            .service
+            .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
+            .await?;
+
+        let non_terminal_ids: Vec<String> = rows
+            .iter()
+            .filter(|row| {
+                row.get("status")
+                    .and_then(Value::as_str)
+                    .is_none_or(|prev| !is_terminal_status(prev))
+            })
+            .filter_map(|row| row.get("_id").and_then(Value::as_str).map(String::from))
+            .collect();
+
+        Ok(OnUpdate::with_carry_forward(
+            update_by,
+            CarryForward::new(ExecutionStatusCarry {
+                new_status,
+                non_terminal_ids,
+            }),
+        ))
+    }
+
+    async fn on_update_success(
+        &self,
+        _ctx: HookContext<'_>,
+        on_update: &mut OnUpdate,
+        updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        let Some(carry) = on_update.carry_forward.get::<ExecutionStatusCarry>() else {
+            return Ok(());
+        };
+        if updated_ids.is_empty() || carry.non_terminal_ids.is_empty() {
+            return Ok(());
+        }
+
+        for id in updated_ids {
+            let id_str = id.to_string();
+            if carry
+                .non_terminal_ids
+                .iter()
+                .any(|prior| prior.eq_ignore_ascii_case(&id_str))
+            {
+                tracing::info!(
+                    runbook_execution_id = %id,
+                    terminal_status = %carry.new_status,
+                    "runbook execution transitioned to terminal status"
+                );
+            }
+        }
+        Ok(())
+    }
+}
