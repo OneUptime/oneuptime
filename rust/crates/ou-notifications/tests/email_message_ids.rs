@@ -44,6 +44,7 @@ async fn smtp_id(
     let transport = SmtpTransport {
         host: "127.0.0.1".to_owned(),
         port,
+        pinned_addresses: Vec::new(),
         tls_mode: SmtpTlsMode::None,
         auth: SmtpAuth::None,
         ehlo_domain: "oneuptime.local".to_owned(),

@@ -88,16 +88,8 @@ async fn router_unconfigured_503_and_error_paths() -> TestResult {
 
     let post_503_routes: Vec<(&str, Value)> = vec![
         (
-            "/email/send",
-            json!({ "to": "a@b.c", "from_email": "f@b.c", "subject": "s", "html": "<p>h</p>" }),
-        ),
-        (
             "/smtp-config/test",
             json!({ "to": "a@b.c", "from_email": "f@b.c", "subject": "s" }),
-        ),
-        (
-            "/broadcast-email/send",
-            json!({ "recipients": ["a@b.c"], "from_email": "f@b.c", "subject": "s", "html": "<p>h</p>" }),
         ),
         ("/sms/send", json!({ "to": "+1555", "message": "hi" })),
         ("/call/make-call", json!({ "to": "+1555", "message": "hi" })),

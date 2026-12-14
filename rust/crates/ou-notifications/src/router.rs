@@ -1,7 +1,8 @@
 use crate::email::{
-    send_broadcast_email, send_even_without_images, verify_amazon_sns_event, verify_mailgun_event,
-    verify_postmark_event, verify_resend_event, verify_sendgrid_event, EmailMessage, MailTransport,
+    send_even_without_images, verify_amazon_sns_event, verify_mailgun_event, verify_postmark_event,
+    verify_resend_event, verify_sendgrid_event, EmailMessage, MailTransport,
 };
+use crate::email_service::{send_mail_of_request_body, EmailSendError, MailService};
 use crate::messaging_push::{
     can_transition_whatsapp_status, is_valid_telegram_secret_token, send_signed_webhook,
     verify_whatsapp_signature, whatsapp_unknown_id_http_status, ExpoPushClient, TelegramClient,
@@ -39,6 +40,7 @@ use std::time::Duration;
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
+pub mod admin_email;
 mod answers;
 mod push_relay;
 
@@ -62,6 +64,12 @@ pub struct EmailEventSecrets {
 
 /// Shared state backing all notification HTTP routers.
 pub struct NotificationRouterState {
+    /// Node's `MailService`, which `/email/send` sends with.
+    pub mail_service: Option<Arc<MailService>>,
+    /// Where a request's session is read, for the master admin's routes.
+    pub request_sessions: Option<Arc<dyn admin_email::RequestSessions>>,
+    /// Every user's address, which a broadcast goes to.
+    pub user_emails: Option<Arc<dyn admin_email::UserEmails>>,
     pub mail_transport: Option<Arc<dyn MailTransport>>,
     pub smtp_test_transport: Option<Arc<dyn MailTransport>>,
     pub twilio_client: Option<Arc<TwilioClient>>,
@@ -111,6 +119,9 @@ pub struct NotificationRouterState {
 impl std::fmt::Debug for NotificationRouterState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("NotificationRouterState")
+            .field("has_mail_service", &self.mail_service.is_some())
+            .field("has_request_sessions", &self.request_sessions.is_some())
+            .field("has_user_emails", &self.user_emails.is_some())
             .field("has_mail_transport", &self.mail_transport.is_some())
             .field("has_twilio_client", &self.twilio_client.is_some())
             .field("has_gateway_client", &self.gateway_client.is_some())
@@ -128,6 +139,9 @@ impl std::fmt::Debug for NotificationRouterState {
 impl Default for NotificationRouterState {
     fn default() -> Self {
         Self {
+            mail_service: None,
+            request_sessions: None,
+            user_emails: None,
             mail_transport: None,
             smtp_test_transport: None,
             twilio_client: None,
@@ -237,6 +251,14 @@ pub fn notification_router(state: Arc<NotificationRouterState>) -> Router {
         .merge(core.clone())
         .nest("/api/notification", core)
         .merge(workspace_routes(&state))
+        .route(
+            "/api/admin/email/send-test",
+            post(admin_email::handle_send_test),
+        )
+        .route(
+            "/api/admin/email/send-to-all-users",
+            post(admin_email::handle_send_to_all_users),
+        )
         .with_state(state)
 }
 
@@ -246,6 +268,15 @@ fn core_notification_routes(
     // Signed by the provider that calls them, or open by design (the push relay).
     let open = Router::new()
         .route("/email/events/{provider}", post(handle_email_events))
+        // Behind MasterAdminAuthorization, as Node mounts BroadcastEmailAPI.
+        .route(
+            "/broadcast-email/send-test",
+            post(admin_email::handle_send_test),
+        )
+        .route(
+            "/broadcast-email/send-to-all-users",
+            post(admin_email::handle_send_to_all_users),
+        )
         .route(
             "/sms/status-callback/{token}",
             post(handle_twilio_status_callback),
@@ -271,7 +302,6 @@ fn core_notification_routes(
     let internal = Router::new()
         .route("/email/send", post(handle_email_send))
         .route("/smtp-config/test", post(handle_smtp_config_test))
-        .route("/broadcast-email/send", post(handle_broadcast_email_send))
         .route("/sms/send", post(handle_sms_send))
         .route("/call/make-call", post(handle_call_make))
         .route("/call/twiml", post(handle_call_twiml))
@@ -348,42 +378,36 @@ struct SendEmailRequest {
     from_name: Option<String>,
     subject: String,
     html: Option<String>,
-    markdown: Option<String>,
 }
 
+/// `POST /email/send` (`Notification/API/Mail.ts`): sends the email the body asks
+/// for, answering `{}` once it went, or the exception that stopped it, as
+/// `expressErrorHandler` answers one.
 async fn handle_email_send(
     State(state): State<Arc<NotificationRouterState>>,
     headers: HeaderMap,
-    Json(req): Json<SendEmailRequest>,
+    raw: Bytes,
 ) -> Response {
-    let Some(transport) = &state.mail_transport else {
-        return json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "mail transport not configured",
-        );
+    let request_id = answers::request_id(&headers);
+    let body = match answers::express_body(&headers, &raw, &request_id) {
+        Ok(body) => body,
+        Err(answer) => return answer,
     };
-    let html = match (req.html, req.markdown) {
-        (Some(h), _) => h,
-        (None, Some(md)) => ou_markdown::render_email_markdown(&md),
-        (None, None) => return json_error(StatusCode::BAD_REQUEST, "html or markdown is required"),
+    let sent = match &state.mail_service {
+        Some(service) => send_mail_of_request_body(service, &body).await,
+        None => Err(EmailSendError::Failed(
+            "The mail service is not set up.".to_string(),
+        )),
     };
-    let msg = EmailMessage {
-        to: req.to,
-        cc: Vec::new(),
-        from_email: req.from_email,
-        from_name: req.from_name,
-        reply_to: None,
-        subject: req.subject,
-        html,
-        text: None,
-        inline_images: Vec::new(),
-        attachments: Vec::new(),
-        headers: BTreeMap::new(),
-        idempotency_key: None,
-    };
-    match send_even_without_images(transport.as_ref(), &msg, &[]).await {
-        Ok(res) => (StatusCode::OK, Json(res)).into_response(),
-        Err(e) => provider_failure(&headers, &e),
+    match sent {
+        Ok(()) => (StatusCode::OK, Json(json!({}))).into_response(),
+        Err(error) => match error.exception_code() {
+            Some(code) => answers::exception_answer(code, &error.to_string(), &request_id),
+            None => {
+                tracing::error!("An email was not sent: {error}");
+                answers::unexplained_answer(&request_id)
+            }
+        },
     }
 }
 
@@ -422,43 +446,6 @@ async fn handle_smtp_config_test(
         Ok(res) => (StatusCode::OK, Json(json!({ "ok": true, "result": res }))).into_response(),
         Err(e) => provider_failure(&headers, &e),
     }
-}
-
-#[derive(Debug, Deserialize)]
-struct BroadcastEmailRequest {
-    from_email: String,
-    from_name: Option<String>,
-    subject: String,
-    html: String,
-    recipients: Vec<String>,
-}
-
-async fn handle_broadcast_email_send(
-    State(state): State<Arc<NotificationRouterState>>,
-    Json(req): Json<BroadcastEmailRequest>,
-) -> Response {
-    let Some(transport) = &state.mail_transport else {
-        return json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "mail transport not configured",
-        );
-    };
-    let template = EmailMessage {
-        to: String::new(),
-        cc: Vec::new(),
-        from_email: req.from_email,
-        from_name: req.from_name,
-        reply_to: None,
-        subject: req.subject,
-        html: req.html,
-        text: None,
-        inline_images: Vec::new(),
-        attachments: Vec::new(),
-        headers: BTreeMap::new(),
-        idempotency_key: None,
-    };
-    let summary = send_broadcast_email(transport.as_ref(), &template, &req.recipients, &[]).await;
-    (StatusCode::OK, Json(summary)).into_response()
 }
 
 /// A secret saved to check a mail service's events with: `None` when unset or empty

@@ -27,6 +27,7 @@ fn transport(port: u16, tls_mode: SmtpTlsMode, timeouts: SmtpTimeouts) -> SmtpTr
     SmtpTransport {
         host: "127.0.0.1".to_owned(),
         port,
+        pinned_addresses: Vec::new(),
         tls_mode,
         auth: SmtpAuth::None,
         ehlo_domain: "oneuptime.local".to_owned(),

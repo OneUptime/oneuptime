@@ -834,6 +834,7 @@ async fn smtp_transport_plain_xoauth2_and_image_refusal_fallback() -> TestResult
     let smtp_plain = SmtpTransport {
         host: "127.0.0.1".to_owned(),
         port: smtp_port,
+        pinned_addresses: Vec::new(),
         tls_mode: SmtpTlsMode::None,
         auth: SmtpAuth::Plain {
             username: "user".to_owned(),
@@ -855,6 +856,7 @@ async fn smtp_transport_plain_xoauth2_and_image_refusal_fallback() -> TestResult
     let smtp_oauth = SmtpTransport {
         host: "127.0.0.1".to_owned(),
         port: smtp_port,
+        pinned_addresses: Vec::new(),
         tls_mode: SmtpTlsMode::None,
         auth: SmtpAuth::XOAuth2 {
             username: "alerts@example.com".to_owned(),

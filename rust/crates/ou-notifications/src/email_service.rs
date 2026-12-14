@@ -1,0 +1,1025 @@
+//! Sending an email as Node's `MailService.send` sends it
+//! (`App/FeatureSet/Notification/Services/MailService.ts`): rendered with the
+//! server's branding, its images attached within the size limit, sent with the
+//! project's mail server or the server's own settings, sent again without its images
+//! when the mail service refuses them, and kept in the project's Email Log, the
+//! server's own email log and the on-call page's timeline as Node keeps it.
+//!
+//! What Node also does and this does not yet: count the outcome per server and
+//! project (`ServerSendingOutcomes`, `ProjectSendingOutcomes`), measure the dispatch
+//! (`NotificationDeliveryMetrics`), carry a status page's logo inside the email
+//! (`statusPageLogoReader`, `getCarriedProductLogo`), and sign in to Amazon SES with
+//! an IAM role. Each is a store or service of its own still to port.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::net::IpAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use ou_cache::CacheBackend;
+use ou_db_pg::DbError;
+use ou_markdown::{
+    EmailInlineImage, EmailInlineImages, EmailPlainText, EmailSize, MAX_EMAIL_BYTES,
+};
+use ou_wire::ExceptionCode;
+use serde_json::{Map, Value};
+use thiserror::Error;
+
+use crate::email::{
+    EmailError, EmailFileAttachment, EmailMessage, HttpMailApi, MailTransport, SmtpAuth,
+    SmtpOAuthConfig, SmtpOAuthGrant, SmtpOAuthService, SmtpRetries, SmtpTimeouts, SmtpTlsMode,
+    SmtpTransport,
+};
+use crate::email_address::{
+    is_valid_email_address, new_email, read_email_address, read_email_addresses, to_email,
+};
+use crate::email_log::{
+    failure_status_message, is_kept_in_server_email_log, sent_status_message, server_email_log_row,
+    EmailAbout, EmailLogRow, MailStatus, ServerEmailLogFacts,
+};
+use crate::email_providers::{
+    AmazonSesTransport, GraphOAuth, MailgunTransport, MicrosoftGraphTransport, PostmarkTransport,
+    ResendTransport, SendGridTransport, MICROSOFT_GRAPH_ORIGIN, POSTMARK_ORIGIN, RESEND_ORIGIN,
+    SENDGRID_ORIGIN,
+};
+use crate::email_settings::{
+    email_server_type, global_email_provider_server, global_smtp_config, sendgrid_config,
+    EmailServer, EmailServerType, MailTransportType, SendGridConfig, ServerEmailEnvironmentReading,
+    ServerEmailSettingsRead, AMAZON_SES_SERVER_IAM_ROLE, OAUTH_JWT_BEARER,
+    SERVER_EMAIL_NOT_SET_UP_MESSAGE, SMTP_AUTH_OAUTH, SMTP_AUTH_USERNAME_AND_PASSWORD,
+};
+use crate::email_settings::{js_text, js_truthy, posted_email_server, posts_email_server};
+use crate::email_store::EmailStore;
+use crate::email_templates::{
+    record_link, render_email, EmailEnvelope, EmailRenderError, EmailRenderSettings,
+};
+use crate::handlebars::is_js_space;
+use crate::smtp_egress::{allowed_addresses, EgressPolicy, HostResolver, SMTP_SERVER_LABEL};
+
+/// How long nodemailer waits for an SMTP server's greeting at most
+/// (`DEFAULT_SMTP_GREETING_TIMEOUT_MS`).
+const SMTP_GREETING_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long an SMTP session waits on the server by default (`connectionTimeout`
+/// and `DEFAULT_SMTP_SOCKET_TIMEOUT_MS`).
+const SMTP_DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// nodemailer's implicit-TLS port.
+const IMPLICIT_TLS_PORT: u16 = 465;
+
+/// What an SMTP server without a host or port is refused with
+/// (`resolveConnectionSettings`).
+pub const SMTP_HOST_AND_PORT_REQUIRED_MESSAGE: &str = "SMTP transport requires Hostname and Port. If you intended to use Microsoft Graph, set Transport to 'Microsoft Graph'.";
+
+/// What an SMTP server signing in with OAuth is refused with when a setting is blank.
+pub const SMTP_OAUTH_INCOMPLETE_MESSAGE: &str = "OAuth configuration is incomplete. Please provide Client ID, Client Secret, Token URL, and Scope.";
+
+/// What an SMTP server signing in with OAuth is refused with without a username.
+pub const SMTP_OAUTH_USERNAME_REQUIRED_MESSAGE: &str =
+    "Username (email address) is required for OAuth authentication.";
+
+/// What a project's SendGrid without a key is refused with
+/// (`transportViaProjectSendGrid`).
+pub const PROJECT_SENDGRID_KEY_REQUIRED_MESSAGE: &str = "SendGrid needs an API Key.";
+
+/// What an email is refused with when nothing would send it.
+pub const EMAIL_SERVER_NOT_FOUND_MESSAGE: &str = "Email server not found";
+
+/// What a project's Amazon SES config signing in with the server's IAM role is
+/// refused with.
+pub const AMAZON_SES_PROJECT_IAM_ROLE_MESSAGE: &str = "A project's Amazon SES config signs in with an access key. Only this server's own email settings may sign in with its IAM role.";
+
+/// What the server's Amazon SES signing in with its IAM role is refused with without
+/// a Region.
+pub const AMAZON_SES_IAM_ROLE_REGION_MESSAGE: &str =
+    "Amazon SES needs a Region to sign in with this server's IAM role.";
+
+/// What an Amazon SES config signing in with a project's role is refused with when a
+/// setting is blank (`AMAZON_SES_ROLE_CONFIG_INCOMPLETE`).
+pub const AMAZON_SES_ROLE_CONFIG_INCOMPLETE_MESSAGE: &str =
+    "Amazon SES needs a Role ARN and a Region to sign in with an IAM role.";
+
+/// What an Amazon SES config that signs in with an IAM role is refused with here: Rust
+/// cannot assume a role yet.
+pub const AMAZON_SES_ROLE_NOT_AVAILABLE_MESSAGE: &str =
+    "Amazon SES cannot sign in with an IAM role on this server yet. Sign in with an access key instead.";
+
+/// An email to send: Node's `EmailMessage` (`Common/Types/Email/EmailMessage.ts`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct OutgoingEmail {
+    /// Who it goes to (`toEmail`).
+    pub to_email: String,
+    /// What it says before it is rendered.
+    pub envelope: EmailEnvelope,
+    /// What the project's Email Log names it by, when not its subject
+    /// (`projectLogSubject`).
+    pub project_log_subject: Option<String>,
+    /// Who else it goes to (`ccEmails`).
+    pub cc_emails: Vec<String>,
+    /// Where a reply goes (`replyToEmail`).
+    pub reply_to_email: Option<String>,
+    /// The files it carries (`attachments`).
+    pub attachments: Vec<EmailFileAttachment>,
+}
+
+/// How an email is sent, and what it is about: `MailService.send`'s options.
+#[derive(Debug, Clone, Default)]
+pub struct EmailSendOptions {
+    /// The project it is sent for, whose Email Log keeps it (`projectId`).
+    pub project_id: Option<String>,
+    /// The project's own mail server, else the server's settings send it
+    /// (`emailServer`).
+    pub email_server: Option<EmailServer>,
+    /// How long the mail service is waited on (`timeout`).
+    pub timeout: Option<Duration>,
+    /// The records it is about (`incidentId`, `userOnCallLogTimelineId`, ...); its
+    /// mail server's id is taken from `email_server`.
+    pub about: EmailAbout,
+}
+
+/// Why an email was not sent, as Node's exceptions say it.
+#[derive(Debug, Error)]
+pub enum EmailSendError {
+    /// A `BadDataException`: a setting or a field the caller can fix.
+    #[error("{0}")]
+    BadData(String),
+    /// The mail service's refusal, or a failure to reach it.
+    #[error("{}", mail_error_message(.0))]
+    Mail(EmailError),
+    /// A template that does not render.
+    #[error("{0}")]
+    Render(#[from] EmailRenderError),
+    /// A read or write of Node's tables that failed.
+    #[error("{0}")]
+    Store(#[from] DbError),
+    /// A plain `Error`: a request Node cannot read.
+    #[error("{0}")]
+    Failed(String),
+}
+
+impl EmailSendError {
+    /// The exception Node throws for it, which `expressErrorHandler` answers with its
+    /// status and message; `None` for a plain `Error`, answered as unexplained.
+    pub const fn exception_code(&self) -> Option<ExceptionCode> {
+        match self {
+            Self::BadData(_)
+            | Self::Mail(
+                EmailError::Validation(_) | EmailError::Provider { .. } | EmailError::OAuth(_),
+            ) => Some(ExceptionCode::BadDataException),
+            Self::Mail(_) | Self::Render(_) | Self::Failed(_) => None,
+            Self::Store(error) => Some(error.exception_code()),
+        }
+    }
+}
+
+/// What a mail service's error says, as Node's error says it (`err.message`).
+fn mail_error_message(error: &EmailError) -> &str {
+    match error {
+        EmailError::Template(message)
+        | EmailError::Validation(message)
+        | EmailError::OAuth(message)
+        | EmailError::Transport(message)
+        | EmailError::Provider { message, .. }
+        | EmailError::Smtp { message, .. } => message,
+    }
+}
+
+/// What an email that was not sent says of itself (the `catch` of `sendInternal`).
+fn failure_status(error: &EmailSendError) -> String {
+    failure_status_message(&error.to_string())
+}
+
+/// A setting JavaScript reads as filled in: set, and not empty.
+fn filled(value: &Option<String>) -> Option<&str> {
+    value.as_deref().filter(|text| !text.is_empty())
+}
+
+/// The mail services an email goes through.
+#[async_trait]
+pub trait MailTransports: Send + Sync + fmt::Debug {
+    /// The transport an email sent with `server` goes through (`transportMail`, and
+    /// `createMailer` for SMTP), the server's settings checked as Node checks them.
+    async fn transport(
+        &self,
+        server: &EmailServer,
+        timeout: Option<Duration>,
+    ) -> Result<Box<dyn MailTransport>, EmailSendError>;
+
+    /// The server's own SendGrid (`SendGridMailProvider` with its `SendGridConfig`).
+    fn server_sendgrid(&self, config: &SendGridConfig) -> Box<dyn MailTransport>;
+}
+
+/// The real mail services: SMTP, Microsoft Graph and the HTTP APIs, as Node's
+/// `MailService` and its providers reach them.
+#[derive(Debug, Clone)]
+pub struct ProviderMailTransports {
+    /// The HTTP client the API providers share, with its per-config send slots.
+    pub api: HttpMailApi,
+    /// Where SMTP and Microsoft Graph OAuth tokens are fetched and cached.
+    pub oauth: SmtpOAuthService,
+    /// Which SMTP servers a project's email may reach.
+    pub egress: EgressPolicy,
+    /// Where an SMTP server's host is looked up.
+    pub resolver: Arc<dyn HostResolver>,
+    /// Microsoft Graph's origin.
+    pub graph_origin: String,
+    /// SendGrid's origin.
+    pub sendgrid_origin: String,
+    /// Postmark's origin.
+    pub postmark_origin: String,
+    /// Resend's origin.
+    pub resend_origin: String,
+    /// Mailgun's origin, else its region's.
+    pub mailgun_origin: Option<String>,
+    /// Amazon SES's origin, else its region's.
+    pub amazon_ses_origin: Option<String>,
+}
+
+impl ProviderMailTransports {
+    /// The mail services at their own addresses: OAuth tokens cached in `cache`, and a
+    /// project's SMTP server reached only as `egress` allows.
+    pub fn new(cache: Arc<dyn CacheBackend>, egress: EgressPolicy) -> Self {
+        Self {
+            api: HttpMailApi::default(),
+            oauth: SmtpOAuthService::new(cache),
+            egress,
+            resolver: Arc::new(crate::smtp_egress::SystemResolver),
+            graph_origin: MICROSOFT_GRAPH_ORIGIN.to_string(),
+            sendgrid_origin: SENDGRID_ORIGIN.to_string(),
+            postmark_origin: POSTMARK_ORIGIN.to_string(),
+            resend_origin: RESEND_ORIGIN.to_string(),
+            mailgun_origin: None,
+            amazon_ses_origin: None,
+        }
+    }
+
+    /// The HTTP client the API providers use, waiting `timeout` when one is given.
+    fn api_for(&self, timeout: Option<Duration>) -> HttpMailApi {
+        timeout.map_or_else(|| self.api.clone(), HttpMailApi::new)
+    }
+
+    /// The addresses a project's SMTP server may be reached at, or `None` for the
+    /// server's own settings, whose host is looked up as it connects
+    /// (`assertMailServerHostIsAllowed`).
+    async fn pinned_addresses(&self, server: &EmailServer) -> Result<Vec<IpAddr>, EmailSendError> {
+        let host = server.host.as_deref().unwrap_or_default();
+        if server.id.is_none() || host.is_empty() {
+            return Ok(Vec::new());
+        }
+        allowed_addresses(host, SMTP_SERVER_LABEL, self.egress, self.resolver.as_ref())
+            .await
+            .map_err(EmailSendError::BadData)
+    }
+
+    /// The OAuth settings a server signs in with (`SMTPOAuthService.getAccessToken`'s
+    /// config), `subject` the user JWT Bearer acts as.
+    fn oauth_config(server: &EmailServer, subject: &str) -> SmtpOAuthConfig {
+        let secret = server.client_secret.clone().unwrap_or_default();
+        let grant = if server.oauth_provider_type.as_deref() == Some(OAUTH_JWT_BEARER) {
+            SmtpOAuthGrant::JwtBearer {
+                private_key_pem: secret,
+                subject: Some(subject.to_string()),
+            }
+        } else {
+            SmtpOAuthGrant::ClientCredentials {
+                client_secret: secret,
+            }
+        };
+        SmtpOAuthConfig {
+            token_url: server.token_url.clone().unwrap_or_default(),
+            client_id: server.client_id.clone().unwrap_or_default(),
+            scope: server.scope.clone().unwrap_or_default(),
+            grant,
+        }
+    }
+
+    /// The SMTP session an email to `server` goes through (`getTransporter`,
+    /// `createTransporter`, `getOrCreateOAuthTransporter`), its host checked and
+    /// pinned for a project's server.
+    pub async fn smtp_transport(
+        &self,
+        server: &EmailServer,
+        timeout: Option<Duration>,
+    ) -> Result<SmtpTransport, EmailSendError> {
+        let auth_type = filled(&server.auth_type).unwrap_or(SMTP_AUTH_USERNAME_AND_PASSWORD);
+        let auth = if auth_type == SMTP_AUTH_OAUTH {
+            let complete = [
+                &server.client_id,
+                &server.client_secret,
+                &server.token_url,
+                &server.scope,
+            ]
+            .into_iter()
+            .all(|value| filled(value).is_some());
+            if !complete {
+                return Err(EmailSendError::BadData(
+                    SMTP_OAUTH_INCOMPLETE_MESSAGE.to_string(),
+                ));
+            }
+            let username = filled(&server.username).ok_or(EmailSendError::BadData(
+                SMTP_OAUTH_USERNAME_REQUIRED_MESSAGE.to_string(),
+            ))?;
+            let config = Self::oauth_config(server, username);
+            let token = self
+                .oauth
+                .get_access_token(&config)
+                .await
+                .map_err(EmailSendError::Mail)?;
+            SmtpAuth::XOAuth2 {
+                username: username.to_string(),
+                access_token: Some(token),
+                oauth_config: Some(config),
+            }
+        } else {
+            match (filled(&server.username), filled(&server.password)) {
+                (Some(username), Some(password))
+                    if auth_type == SMTP_AUTH_USERNAME_AND_PASSWORD =>
+                {
+                    SmtpAuth::Plain {
+                        username: username.to_string(),
+                        password: password.to_string(),
+                    }
+                }
+                _ => SmtpAuth::None,
+            }
+        };
+        let pinned_addresses = self.pinned_addresses(server).await?;
+        let (Some(host), Some(port)) = (filled(&server.host), server.port.filter(|port| *port > 0))
+        else {
+            return Err(EmailSendError::BadData(
+                SMTP_HOST_AND_PORT_REQUIRED_MESSAGE.to_string(),
+            ));
+        };
+        let wants_secure = server.secure == Some(true);
+        let tls_mode = match (port == IMPLICIT_TLS_PORT, wants_secure) {
+            (true, true) => SmtpTlsMode::ImplicitTls,
+            (true, false) => SmtpTlsMode::ImplicitTlsUnverified,
+            (false, true) => SmtpTlsMode::StartTls,
+            (false, false) => SmtpTlsMode::None,
+        };
+        let connection = timeout.unwrap_or(SMTP_DEFAULT_TIMEOUT);
+        Ok(SmtpTransport {
+            host: host.to_string(),
+            port,
+            pinned_addresses,
+            tls_mode,
+            auth,
+            ehlo_domain: SmtpTransport::default_ehlo_domain(),
+            oauth_service: Some(self.oauth.clone()),
+            timeouts: SmtpTimeouts {
+                connection,
+                greeting: connection.min(SMTP_GREETING_TIMEOUT),
+                socket: connection,
+            },
+            retries: SmtpRetries::default(),
+        })
+    }
+
+    /// The Amazon SES transport for `server` (`AmazonSesMailProvider.send`'s sign-in).
+    fn amazon_ses(
+        &self,
+        server: &EmailServer,
+        timeout: Option<Duration>,
+    ) -> Result<AmazonSesTransport, EmailSendError> {
+        let trimmed = |value: &Option<String>| {
+            value
+                .as_deref()
+                .map(|text| {
+                    text.trim_matches(crate::handlebars::is_js_space)
+                        .to_string()
+                })
+                .unwrap_or_default()
+        };
+        let region = trimmed(&server.aws_region).to_lowercase();
+        let refused = |message: &str| Err(EmailSendError::BadData(message.to_string()));
+        if server.aws_authentication_type.as_deref() == Some(AMAZON_SES_SERVER_IAM_ROLE) {
+            return match (server.id.is_some(), region.is_empty()) {
+                (true, _) => refused(AMAZON_SES_PROJECT_IAM_ROLE_MESSAGE),
+                (false, true) => refused(AMAZON_SES_IAM_ROLE_REGION_MESSAGE),
+                (false, false) => refused(AMAZON_SES_ROLE_NOT_AVAILABLE_MESSAGE),
+            };
+        }
+        if !trimmed(&server.aws_role_arn).is_empty() {
+            let complete = server.id.is_some()
+                && !trimmed(&server.aws_role_project_id).is_empty()
+                && !region.is_empty();
+            return refused(if complete {
+                AMAZON_SES_ROLE_NOT_AVAILABLE_MESSAGE
+            } else {
+                AMAZON_SES_ROLE_CONFIG_INCOMPLETE_MESSAGE
+            });
+        }
+        Ok(AmazonSesTransport {
+            region,
+            access_key_id: trimmed(&server.aws_access_key_id),
+            secret_access_key: trimmed(&server.aws_secret_access_key),
+            session_token: None,
+            base_url: self.amazon_ses_origin.clone(),
+            api: self.api_for(timeout),
+        })
+    }
+}
+
+#[async_trait]
+impl MailTransports for ProviderMailTransports {
+    async fn transport(
+        &self,
+        server: &EmailServer,
+        timeout: Option<Duration>,
+    ) -> Result<Box<dyn MailTransport>, EmailSendError> {
+        let key = server.api_key.clone().unwrap_or_default();
+        let api = self.api_for(timeout);
+        Ok(match server.transport_type {
+            MailTransportType::Smtp => Box::new(self.smtp_transport(server, timeout).await?),
+            MailTransportType::MicrosoftGraph => {
+                let subject = server
+                    .username
+                    .as_deref()
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or(&server.from_email);
+                Box::new(MicrosoftGraphTransport {
+                    access_token: String::new(),
+                    oauth: Some(GraphOAuth {
+                        service: self.oauth.clone(),
+                        config: Self::oauth_config(server, subject),
+                    }),
+                    base_url: self.graph_origin.clone(),
+                    api,
+                })
+            }
+            MailTransportType::AmazonSes => Box::new(self.amazon_ses(server, timeout)?),
+            MailTransportType::Mailgun => {
+                let region = server.mailgun_region.unwrap_or_default();
+                Box::new(MailgunTransport {
+                    domain: server.mailgun_domain.clone().unwrap_or_default(),
+                    api_key: key,
+                    region,
+                    base_url: self
+                        .mailgun_origin
+                        .clone()
+                        .unwrap_or_else(|| region.api_base_url().to_string()),
+                    api,
+                })
+            }
+            MailTransportType::Postmark => Box::new(PostmarkTransport {
+                server_token: key,
+                base_url: self.postmark_origin.clone(),
+                api,
+            }),
+            MailTransportType::Resend => Box::new(ResendTransport {
+                api_key: key,
+                base_url: self.resend_origin.clone(),
+                api,
+            }),
+            MailTransportType::SendGrid => {
+                if key.is_empty() {
+                    return Err(EmailSendError::BadData(
+                        PROJECT_SENDGRID_KEY_REQUIRED_MESSAGE.to_string(),
+                    ));
+                }
+                Box::new(SendGridTransport {
+                    api_key: key,
+                    base_url: self.sendgrid_origin.clone(),
+                    is_project_config: true,
+                    api,
+                })
+            }
+        })
+    }
+
+    fn server_sendgrid(&self, config: &SendGridConfig) -> Box<dyn MailTransport> {
+        Box::new(SendGridTransport {
+            api_key: config.api_key.clone(),
+            base_url: self.sendgrid_origin.clone(),
+            is_project_config: false,
+            api: self.api.clone(),
+        })
+    }
+}
+
+/// What a sent email is made of before it goes: its subject, HTML and images.
+#[derive(Debug, Clone)]
+struct Prepared {
+    subject: String,
+    html: String,
+    inline_images: Vec<EmailInlineImage>,
+}
+
+/// The mail server an email goes out with, and whether it is the server's own.
+struct Sender {
+    transport: Box<dyn MailTransport>,
+    from_email: String,
+    from_name: String,
+    is_server_settings: bool,
+}
+
+/// Node's `MailService`: sends an email and keeps what Node keeps of it.
+#[derive(Debug, Clone)]
+pub struct MailService {
+    store: Arc<dyn EmailStore>,
+    transports: Arc<dyn MailTransports>,
+    environment: ServerEmailEnvironmentReading,
+    render_settings: EmailRenderSettings,
+    admin_dashboard_url: String,
+}
+
+impl MailService {
+    /// The mail service reading and writing Node's tables through `store`, sending
+    /// through `transports`, with the server's `GLOBAL_EMAIL_` variables as
+    /// `environment` read them, its branding and kind in `render_settings`, and the
+    /// Admin Dashboard's address the settings' messages send the admin to.
+    pub fn new(
+        store: Arc<dyn EmailStore>,
+        transports: Arc<dyn MailTransports>,
+        environment: ServerEmailEnvironmentReading,
+        render_settings: EmailRenderSettings,
+        admin_dashboard_url: String,
+    ) -> Self {
+        Self {
+            store,
+            transports,
+            environment,
+            render_settings,
+            admin_dashboard_url,
+        }
+    }
+
+    /// Sends `email` as `MailService.send` sends it, and keeps what Node keeps of it.
+    pub async fn send(
+        &self,
+        email: &OutgoingEmail,
+        options: &EmailSendOptions,
+    ) -> Result<(), EmailSendError> {
+        if !is_valid_email_address(&email.to_email) {
+            return Err(EmailSendError::BadData(format!(
+                "Email {} is not in valid format.",
+                email.to_email
+            )));
+        }
+        let mut email_log = options.project_id.as_deref().map(|project_id| {
+            let mut about = options.about.clone();
+            about.project_smtp_config_id = options
+                .email_server
+                .as_ref()
+                .and_then(|server| server.id.clone());
+            EmailLogRow::new(
+                project_id,
+                &email.to_email,
+                &email.envelope.subject,
+                email.project_log_subject.as_deref(),
+                email.envelope.template_type.as_deref(),
+                about,
+            )
+        });
+        let mut server_log_subject = email.envelope.subject.clone();
+        let timeline = options.about.user_on_call_log_timeline_id.as_deref();
+        let attempt = self
+            .attempt(email, options, &mut email_log, &mut server_log_subject)
+            .await;
+        let Err(error) = attempt else {
+            return Ok(());
+        };
+        let status_message = failure_status(&error);
+        tracing::error!("An email was not sent: {status_message}");
+        if let Some(timeline) = timeline {
+            self.store
+                .record_send_result(timeline, false, &status_message)
+                .await?;
+        }
+        self.record_in_server_email_log(
+            email,
+            options,
+            &server_log_subject,
+            false,
+            &status_message,
+        )
+        .await;
+        if let Some(mut row) = email_log {
+            row.status = MailStatus::Error;
+            row.status_message = status_message;
+            self.store.create_email_log(&row).await?;
+        }
+        Err(error)
+    }
+
+    /// One of the server's own emails, as the identity routes send theirs through
+    /// `MailService.sendMail`: `template` (`EmailTemplateType`, a file name such as
+    /// `ForgotPassword.hbs`) with its `vars`, under `subject`, to `recipient` as
+    /// `new Email` reads an address, for no project. What an
+    /// `ou_auth::account_mail::AccountMailer` sends an account's email with.
+    pub async fn send_template(
+        &self,
+        recipient: &str,
+        subject: &str,
+        template: &str,
+        vars: Map<String, Value>,
+    ) -> Result<(), EmailSendError> {
+        let email = OutgoingEmail {
+            to_email: to_email(recipient).map_err(EmailSendError::BadData)?,
+            envelope: EmailEnvelope {
+                subject: subject.to_string(),
+                template_type: Some(template.to_string()),
+                vars,
+                ..EmailEnvelope::default()
+            },
+            ..OutgoingEmail::default()
+        };
+        self.send(&email, &EmailSendOptions::default()).await
+    }
+
+    /// The `try` of `sendInternal`: renders, sends, and keeps what was sent.
+    async fn attempt(
+        &self,
+        email: &OutgoingEmail,
+        options: &EmailSendOptions,
+        email_log: &mut Option<EmailLogRow>,
+        server_log_subject: &mut String,
+    ) -> Result<(), EmailSendError> {
+        let saved = if self.environment.is_set {
+            None
+        } else {
+            self.store.saved_server_email_settings().await?
+        };
+        let read = ServerEmailSettingsRead::new(&self.environment, saved);
+        let server_type = email_server_type(&read);
+        let prepared = self.prepare(&email.envelope)?;
+        server_log_subject.clone_from(&prepared.subject);
+        let sender = self.sender(&read, server_type, options).await?;
+        if let Some(row) = email_log.as_mut() {
+            row.from_email = Some(sender.from_email.clone());
+        }
+        let message = EmailMessage {
+            to: email.to_email.clone(),
+            cc: email.cc_emails.clone(),
+            from_email: sender.from_email.clone(),
+            from_name: Some(sender.from_name.clone()),
+            reply_to: email.reply_to_email.clone(),
+            subject: prepared.subject.clone(),
+            html: prepared.html.clone(),
+            text: Some(EmailPlainText::from_html(&prepared.html, None)),
+            inline_images: prepared.inline_images.clone(),
+            attachments: email.attachments.clone(),
+            headers: BTreeMap::new(),
+            idempotency_key: None,
+        };
+        let (provider_message_id, images_refused) = self
+            .send_even_without_images(sender.transport.as_ref(), message, &email.envelope)
+            .await?;
+        let status_message = sent_status_message(images_refused.as_deref());
+        self.record_in_server_email_log(email, options, server_log_subject, true, &status_message)
+            .await;
+        if let Some(row) = email_log.as_mut() {
+            row.status = MailStatus::Success;
+            row.status_message.clone_from(&status_message);
+            // Only the server's own mail service's id names the email (#12950).
+            if sender.is_server_settings {
+                row.provider_message_id.clone_from(&provider_message_id);
+            }
+            self.store.create_email_log(row).await?;
+        }
+        if let Some(timeline) = options.about.user_on_call_log_timeline_id.as_deref() {
+            self.store
+                .record_send_result(timeline, true, &status_message)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// The email rendered with OneUptime's logo, its images attached within
+    /// `MAX_EMAIL_BYTES` and its cut text's note linking to its record.
+    fn prepare(&self, envelope: &EmailEnvelope) -> Result<Prepared, EmailSendError> {
+        let rendered = render_email(envelope, &self.render_settings, true)?;
+        let attached = EmailSize::attach_within_limit(&rendered.body, MAX_EMAIL_BYTES, &[]);
+        let html = if attached.was_fitted {
+            tracing::warn!(
+                "An email was more than {MAX_EMAIL_BYTES} bytes with its images ({} characters of HTML), and was cut to fit.",
+                rendered.body.encode_utf16().count()
+            );
+            EmailSize::link_truncated_text_notes(
+                &attached.html,
+                record_link(&envelope.vars).as_deref(),
+            )
+        } else {
+            attached.html
+        };
+        Ok(Prepared {
+            subject: rendered.subject,
+            html,
+            inline_images: attached.inline_images,
+        })
+    }
+
+    /// The mail server the email goes out with: the project's, else the server's own
+    /// settings, refused in Node's words when they cannot send it.
+    async fn sender(
+        &self,
+        read: &ServerEmailSettingsRead,
+        server_type: Option<EmailServerType>,
+        options: &EmailSendOptions,
+    ) -> Result<Sender, EmailSendError> {
+        let not_set_up = || EmailSendError::BadData(SERVER_EMAIL_NOT_SET_UP_MESSAGE.to_string());
+        let admin = self.admin_dashboard_url.as_str();
+        let server = match (&options.email_server, server_type) {
+            (Some(server), _) => server.clone(),
+            (None, Some(EmailServerType::Sendgrid)) => {
+                let config = sendgrid_config(read)
+                    .filter(|config| {
+                        !config.api_key.is_empty()
+                            && !config.from_email.is_empty()
+                            && !config.from_name.is_empty()
+                    })
+                    .ok_or_else(|| {
+                        tracing::warn!("Email is set to go out through SendGrid, but its API key, From Email or From Name is not set in the Admin Dashboard.");
+                        not_set_up()
+                    })?;
+                return Ok(Sender {
+                    transport: self.transports.server_sendgrid(&config),
+                    from_email: config.from_email,
+                    from_name: config.from_name,
+                    is_server_settings: true,
+                });
+            }
+            (None, Some(other)) => match other.provider_transport() {
+                Some(transport) => global_email_provider_server(read, transport, admin)
+                    .map_err(|_| not_set_up())?,
+                // Custom SMTP: SendGrid, the other type without a provider transport, has
+                // its own path above.
+                None => global_smtp_config(read, admin)
+                    .ok()
+                    .flatten()
+                    .ok_or_else(not_set_up)?,
+            },
+            (None, None) => {
+                return Err(EmailSendError::BadData(
+                    EMAIL_SERVER_NOT_FOUND_MESSAGE.to_string(),
+                ))
+            }
+        };
+        Ok(Sender {
+            transport: self.transports.transport(&server, options.timeout).await?,
+            from_email: server.from_email,
+            from_name: server.from_name,
+            is_server_settings: options.email_server.is_none(),
+        })
+    }
+
+    /// Sends `message`, and once more without its images when the mail service
+    /// refused them (`sendEvenWithoutImages`): the id the mail service gave it, and
+    /// the refusal when it went without them.
+    async fn send_even_without_images(
+        &self,
+        transport: &dyn MailTransport,
+        mut message: EmailMessage,
+        envelope: &EmailEnvelope,
+    ) -> Result<(Option<String>, Option<String>), EmailSendError> {
+        let refusal = match transport.send_mail(&message).await {
+            Ok(id) => return Ok((id, None)),
+            Err(error) if !message.inline_images.is_empty() && error.refused_inline_images() => {
+                mail_error_message(&error).to_string()
+            }
+            Err(error) => return Err(EmailSendError::Mail(error)),
+        };
+        tracing::error!(
+            "The mail service refused an email for its inline images, so it is sent again without them: {refusal}"
+        );
+        message.html = self.render_without_images(envelope)?;
+        message.text = Some(EmailPlainText::from_html(&message.html, None));
+        message.inline_images.clear();
+        let id = transport
+            .send_mail(&message)
+            .await
+            .map_err(EmailSendError::Mail)?;
+        Ok((id, Some(refusal)))
+    }
+
+    /// The email again without any image to attach (`renderWithoutImages`): rendered
+    /// without OneUptime's logo, every inline image left out, and cut to fit.
+    fn render_without_images(&self, envelope: &EmailEnvelope) -> Result<String, EmailSendError> {
+        let rendered = render_email(envelope, &self.render_settings, false)?;
+        let html = EmailInlineImages::leave_out(&rendered.body);
+        let fitted = EmailSize::cut_html(&html, MAX_EMAIL_BYTES);
+        Ok(if fitted == html {
+            html
+        } else {
+            EmailSize::link_truncated_text_notes(&fitted, record_link(&envelope.vars).as_deref())
+        })
+    }
+
+    /// Keeps the email in the server's own log when it is one the log keeps
+    /// (`ServerEmailLogRecorder.record`): a failure to write it leaves the email be.
+    async fn record_in_server_email_log(
+        &self,
+        email: &OutgoingEmail,
+        options: &EmailSendOptions,
+        subject: &str,
+        is_sent: bool,
+        status_message: &str,
+    ) {
+        let facts = ServerEmailLogFacts {
+            is_server_settings: options.email_server.is_none(),
+            to_email: email.to_email.clone(),
+            subject: Some(subject.to_string()),
+            template_type: email.envelope.template_type.clone(),
+            project_id: options.project_id.clone(),
+            is_sent,
+            status_message: Some(status_message.to_string()),
+        };
+        if is_kept_in_server_email_log(
+            facts.is_server_settings,
+            facts.project_id.is_some(),
+            facts.is_sent,
+        ) {
+            self.store
+                .create_server_email_log(server_email_log_row(&facts))
+                .await
+                .ok();
+        }
+    }
+}
+
+/// The only kinds of file an email carries (`EMAIL_ATTACHMENT_MIME_TYPES`).
+pub const EMAIL_ATTACHMENT_MIME_TYPES: [&str; 1] = ["text/csv"];
+
+/// How many files an email carries at most (`EMAIL_ATTACHMENTS_MAX_COUNT`).
+pub const EMAIL_ATTACHMENTS_MAX_COUNT: usize = 3;
+
+/// How many bytes an email's files hold together at most
+/// (`EMAIL_ATTACHMENTS_MAX_BYTES`).
+pub const EMAIL_ATTACHMENTS_MAX_BYTES: usize = 512 * 1024;
+
+/// The longest file name an attachment keeps, in UTF-16 units.
+const MAX_ATTACHMENT_FILE_NAME_LENGTH: usize = 120;
+
+/// A value as `String(value || "")` writes it.
+fn js_text_or_empty(value: Option<&Value>) -> String {
+    value
+        .filter(|value| js_truthy(value))
+        .map(js_text)
+        .unwrap_or_default()
+}
+
+/// A file name an email may carry (`toEmailAttachmentFileName`): its last part after
+/// a slash, without control characters or `"<>:|?*`, trimmed and cut to 120.
+pub fn to_email_attachment_file_name(value: &str) -> String {
+    let last = value.rsplit(['/', '\\']).next().unwrap_or_default();
+    let kept: String = last
+        .chars()
+        .filter(|c| u32::from(*c) >= 32 && !"\"<>:|?*".contains(*c))
+        .collect();
+    let name = crate::email_log::js_slice(
+        kept.trim_matches(is_js_space),
+        MAX_ATTACHMENT_FILE_NAME_LENGTH,
+    );
+    if name.is_empty() {
+        "attachment".to_string()
+    } else {
+        name
+    }
+}
+
+/// How many bytes a base64 text holds (`getBase64ByteLength`).
+fn base64_byte_length(text: &str) -> usize {
+    let padding = if text.ends_with("==") {
+        2
+    } else {
+        usize::from(text.ends_with('='))
+    };
+    (text.len() * 3 / 4).saturating_sub(padding)
+}
+
+/// Whether a text is base64 as `/^[A-Za-z0-9+/]*={0,2}$/` has it.
+fn is_base64(text: &str) -> bool {
+    let body = text.trim_end_matches('=');
+    text.len() - body.len() <= 2
+        && body
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '/')
+}
+
+/// The files a request asks an email to carry (`readEmailAttachments`): CSV files with
+/// base64 content, three at most and 512 KiB together, the rest left out.
+pub fn read_email_attachments(value: Option<&Value>) -> Vec<EmailFileAttachment> {
+    let mut attachments = Vec::new();
+    let mut bytes = 0usize;
+    for item in value.and_then(Value::as_array).into_iter().flatten() {
+        if attachments.len() >= EMAIL_ATTACHMENTS_MAX_COUNT {
+            break;
+        }
+        let Some(record) = item.as_object() else {
+            continue;
+        };
+        let mime_type = js_text_or_empty(record.get("mimeType"))
+            .trim_matches(is_js_space)
+            .to_lowercase();
+        let content: String = js_text_or_empty(record.get("contentBase64"))
+            .chars()
+            .filter(|c| !is_js_space(*c))
+            .collect();
+        if !EMAIL_ATTACHMENT_MIME_TYPES.contains(&mime_type.as_str())
+            || content.is_empty()
+            || !is_base64(&content)
+        {
+            continue;
+        }
+        let size = base64_byte_length(&content);
+        if bytes + size > EMAIL_ATTACHMENTS_MAX_BYTES {
+            continue;
+        }
+        bytes += size;
+        attachments.push(EmailFileAttachment {
+            file_name: to_email_attachment_file_name(&js_text_or_empty(record.get("fileName"))),
+            mime_type,
+            base64: content,
+        });
+    }
+    attachments
+}
+
+/// The ids `/email/send` reads, by the option they set (`sendMailOfRequestBody`).
+const ABOUT_FIELDS: [&str; 10] = [
+    "incidentId",
+    "alertId",
+    "scheduledMaintenanceId",
+    "statusPageId",
+    "statusPageAnnouncementId",
+    "userId",
+    "onCallPolicyId",
+    "onCallPolicyEscalationRuleId",
+    "onCallScheduleId",
+    "teamId",
+];
+
+/// Sends the email a request to `/email/send` asks for, as Node's
+/// `sendMailOfRequestBody` reads it: its recipient as `new Email` reads one, its
+/// template or body, the project's mail server when it posts `SMTP_` fields, and the
+/// records it is about.
+pub async fn send_mail_of_request_body(
+    service: &MailService,
+    body: &Value,
+) -> Result<(), EmailSendError> {
+    let empty = Map::new();
+    let fields = body.as_object().unwrap_or(&empty);
+    let text = |name: &str| fields.get(name).and_then(Value::as_str).map(str::to_string);
+    let id = |name: &str| {
+        fields
+            .get(name)
+            .filter(|value| js_truthy(value))
+            .map(js_text)
+    };
+    let to_email = new_email(fields.get("toEmail")).map_err(EmailSendError::BadData)?;
+    let email = OutgoingEmail {
+        to_email,
+        envelope: EmailEnvelope {
+            subject: text("subject").unwrap_or_default(),
+            is_subject_literal: fields.get("isSubjectLiteral") == Some(&Value::Bool(true)),
+            template_type: fields
+                .get("templateType")
+                .filter(|value| !value.is_null())
+                .map(js_text),
+            vars: fields
+                .get("vars")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default(),
+            body: text("body"),
+            language: text("language"),
+        },
+        project_log_subject: text("projectLogSubject"),
+        cc_emails: read_email_addresses(fields.get("ccEmails")),
+        reply_to_email: read_email_address(fields.get("replyToEmail")),
+        attachments: read_email_attachments(fields.get("attachments")),
+    };
+    let email_server = if posts_email_server(fields) {
+        Some(posted_email_server(fields).map_err(|refused| EmailSendError::BadData(refused.0))?)
+    } else {
+        None
+    };
+    let mut about = EmailAbout {
+        user_on_call_log_timeline_id: id("userOnCallLogTimelineId"),
+        ..EmailAbout::default()
+    };
+    for (field, value) in ABOUT_FIELDS.iter().map(|field| (*field, id(field))) {
+        let slot = match field {
+            "incidentId" => &mut about.incident_id,
+            "alertId" => &mut about.alert_id,
+            "scheduledMaintenanceId" => &mut about.scheduled_maintenance_id,
+            "statusPageId" => &mut about.status_page_id,
+            "statusPageAnnouncementId" => &mut about.status_page_announcement_id,
+            "userId" => &mut about.user_id,
+            "onCallPolicyId" => &mut about.on_call_duty_policy_id,
+            "onCallPolicyEscalationRuleId" => &mut about.on_call_duty_policy_escalation_rule_id,
+            "onCallScheduleId" => &mut about.on_call_duty_policy_schedule_id,
+            _ => &mut about.team_id,
+        };
+        *slot = value;
+    }
+    let options = EmailSendOptions {
+        project_id: id("projectId"),
+        email_server,
+        timeout: None,
+        about,
+    };
+    service.send(&email, &options).await
+}

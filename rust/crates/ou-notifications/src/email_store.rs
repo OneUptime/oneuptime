@@ -1,0 +1,249 @@
+//! Where the email service reads the server's saved email settings and writes what it
+//! keeps of each email, over Node's tables, as Node's services read and write them: the
+//! `GlobalConfig` row's email columns (`Notification/Config.ts`, decrypted as
+//! `DatabaseService` decrypts them), an email's `EmailLog` row (`EmailLogService.create`),
+//! the server's own `ServerEmailLog` row (`ServerEmailLogWriter`), and the on-call page's
+//! notification an email was sent for (`OnCallNotificationStatus.recordSendResult`).
+//!
+//! Every read and write goes through the server's one [`PgService`], as OneUptime itself
+//! (root): each table's hooks, column checks and emitters run as Node's `DatabaseService`
+//! runs them.
+
+use std::fmt;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use ou_db_pg::{find_table, DbError, InteractionProps, PgRow, PgService};
+use serde_json::{Map, Value};
+use uuid::Uuid;
+
+use crate::email_log::{js_slice, EmailLogRow, MAX_EMAIL_STATUS_MESSAGE_LENGTH};
+use crate::email_settings::ServerEmailSettings;
+
+/// The row the server's settings are saved in (`ObjectID.getZeroObjectID()`).
+pub const GLOBAL_CONFIG_ID: &str = "00000000-0000-0000-0000-000000000000";
+
+/// How often a notification's status is tried before it is left
+/// (`MAX_NOTIFICATION_WRITE_ATTEMPTS`): it kept changing under every try.
+pub const MAX_NOTIFICATION_WRITE_ATTEMPTS: usize = 3;
+
+/// What the stuck check writes of a notification no result came back for
+/// (`STUCK_NOTIFICATION_STATUS_MESSAGE`): a send that finishes late writes over it.
+pub const STUCK_NOTIFICATION_STATUS_MESSAGE: &str =
+    "Sending did not finish within 15 minutes, so this notification may not have been sent.";
+
+/// Where the email service reads and writes (see the top of this file).
+#[async_trait]
+pub trait EmailStore: Send + Sync + fmt::Debug {
+    /// The server's saved email settings (`GlobalConfig`'s email columns, decrypted), or
+    /// `None` when there is no row.
+    async fn saved_server_email_settings(&self) -> Result<Option<ServerEmailSettings>, DbError>;
+
+    /// Writes an email's Email Log row (`EmailLogService.create`, as root).
+    async fn create_email_log(&self, row: &EmailLogRow) -> Result<(), DbError>;
+
+    /// Writes a row of the server's own email log (`ServerEmailLogService.create`, as
+    /// root): `row` is [`crate::email_log::server_email_log_row`]'s.
+    async fn create_server_email_log(&self, row: PgRow) -> Result<(), DbError>;
+
+    /// Writes how an on-call page's notification was sent (`recordSendResult`): Sent, or
+    /// Error, with `status_message`, while it still says Sending - or holds the stuck
+    /// check's verdict - at the version read. Whether it was written.
+    async fn record_send_result(
+        &self,
+        user_on_call_log_timeline_id: &str,
+        is_sent: bool,
+        status_message: &str,
+    ) -> Result<bool, DbError>;
+}
+
+/// The `GlobalConfig` columns the email settings are read from.
+const SETTINGS_COLUMNS: [&str; 35] = [
+    "emailServerType",
+    "isSMTPSecure",
+    "smtpTransportType",
+    "smtpAuthType",
+    "smtpHost",
+    "smtpPort",
+    "smtpUsername",
+    "smtpPassword",
+    "smtpFromEmail",
+    "smtpFromName",
+    "smtpClientId",
+    "smtpClientSecret",
+    "smtpTokenUrl",
+    "smtpScope",
+    "smtpOAuthProviderType",
+    "sendgridApiKey",
+    "sendgridFromEmail",
+    "sendgridFromName",
+    "amazonSesAuthenticationType",
+    "amazonSesAccessKeyId",
+    "amazonSesSecretAccessKey",
+    "amazonSesRegion",
+    "amazonSesFromEmail",
+    "amazonSesFromName",
+    "mailgunApiKey",
+    "mailgunDomain",
+    "mailgunRegion",
+    "mailgunFromEmail",
+    "mailgunFromName",
+    "postmarkServerToken",
+    "postmarkFromEmail",
+    "postmarkFromName",
+    "resendApiKey",
+    "resendFromEmail",
+    "resendFromName",
+];
+
+/// The email store on PostgreSQL, through the server's [`PgService`].
+#[derive(Debug, Clone)]
+pub struct PgEmailStore {
+    service: Arc<PgService>,
+}
+
+impl PgEmailStore {
+    /// The store reading and writing through `service`: the server's one `PgService`,
+    /// which holds the encryption secret and runs every model's hooks.
+    pub fn new(service: Arc<PgService>) -> Self {
+        Self { service }
+    }
+}
+
+/// Why the table `name` is not there to read or write: never, as Node's schema always
+/// holds it.
+fn missing_table(name: &str) -> DbError {
+    DbError::Database(format!("No table is named {name}."))
+}
+
+/// `{ column: true }` for each of `columns`.
+fn select(columns: &[&str]) -> Map<String, Value> {
+    columns
+        .iter()
+        .map(|column| ((*column).to_string(), Value::Bool(true)))
+        .collect()
+}
+
+/// The status a notification's send result writes (`UserNotificationStatus`).
+fn sent_status(is_sent: bool) -> &'static str {
+    if is_sent {
+        "Sent"
+    } else {
+        "Error"
+    }
+}
+
+/// Whether a send result may be written over a notification that says `status` and
+/// `status_message` (`SEND_RESULT_MOVES_ON_FROM`, `orSettledAsStuck`): over Sending, or
+/// over the stuck check's verdict when the row has a version to write it at.
+fn may_move_on(status: &str, status_message: Option<&str>, has_version: bool) -> bool {
+    status == "Sending"
+        || (has_version
+            && status == "Error"
+            && status_message == Some(STUCK_NOTIFICATION_STATUS_MESSAGE))
+}
+
+#[async_trait]
+impl EmailStore for PgEmailStore {
+    async fn saved_server_email_settings(&self) -> Result<Option<ServerEmailSettings>, DbError> {
+        let mut query = Map::new();
+        query.insert(
+            "_id".to_string(),
+            Value::String(GLOBAL_CONFIG_ID.to_string()),
+        );
+        let found = self
+            .service
+            .find_by(
+                find_table("GlobalConfig").ok_or(missing_table("GlobalConfig"))?,
+                query,
+                Some(&select(&SETTINGS_COLUMNS)),
+                None,
+                0,
+                1,
+                &InteractionProps::root(),
+                false,
+            )
+            .await?;
+        Ok(found.rows.first().map(ServerEmailSettings::from_saved_row))
+    }
+
+    async fn create_email_log(&self, row: &EmailLogRow) -> Result<(), DbError> {
+        self.service
+            .create(
+                find_table("EmailLog").ok_or(missing_table("EmailLog"))?,
+                row.to_row(),
+                &InteractionProps::root(),
+                Vec::new(),
+            )
+            .await
+            .map(|_| ())
+    }
+
+    async fn create_server_email_log(&self, row: PgRow) -> Result<(), DbError> {
+        self.service
+            .create(
+                find_table("ServerEmailLog").ok_or(missing_table("ServerEmailLog"))?,
+                row,
+                &InteractionProps::root(),
+                Vec::new(),
+            )
+            .await
+            .map(|_| ())
+    }
+
+    async fn record_send_result(
+        &self,
+        user_on_call_log_timeline_id: &str,
+        is_sent: bool,
+        status_message: &str,
+    ) -> Result<bool, DbError> {
+        let timelines =
+            find_table("UserOnCallLogTimeline").ok_or(missing_table("UserOnCallLogTimeline"))?;
+        let id = Uuid::parse_str(user_on_call_log_timeline_id).map_err(|_| {
+            DbError::BadData(format!(
+                "Invalid id {user_on_call_log_timeline_id}: it is not an ObjectID."
+            ))
+        })?;
+        let read = select(&["_id", "status", "version", "statusMessage"]);
+        let mut data = Map::new();
+        data.insert(
+            "status".to_string(),
+            Value::String(sent_status(is_sent).to_string()),
+        );
+        data.insert(
+            "statusMessage".to_string(),
+            Value::String(js_slice(status_message, MAX_EMAIL_STATUS_MESSAGE_LENGTH)),
+        );
+        for _ in 0..MAX_NOTIFICATION_WRITE_ATTEMPTS {
+            let notification = self
+                .service
+                .find_one_by_id(timelines, id, Some(&read), &InteractionProps::root())
+                .await?
+                .unwrap_or_default();
+            let status = notification
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let version = notification.get("version").and_then(Value::as_i64);
+            let message = notification.get("statusMessage").and_then(Value::as_str);
+            if status.is_empty() || !may_move_on(status, message, version.is_some()) {
+                return Ok(false);
+            }
+            // At the version read: a write landing meanwhile leaves no row to write.
+            let mut query = Map::new();
+            query.insert("_id".to_string(), Value::String(id.to_string()));
+            query.insert("status".to_string(), Value::String(status.to_string()));
+            if let Some(version) = version {
+                query.insert("version".to_string(), Value::from(version));
+            }
+            let written = self
+                .service
+                .update_one_by(timelines, query, data.clone(), &InteractionProps::root())
+                .await?;
+            if written > 0 {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}

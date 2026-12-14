@@ -3,6 +3,7 @@
 
 mod router_support;
 
+use async_trait::async_trait;
 use aws_lc_rs::encoding::AsDer;
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::rsa::{KeySize, PrivateDecryptingKey};
@@ -15,6 +16,16 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use chrono::Utc;
 use hmac::{Hmac, Mac};
+use ou_db_pg::{DbError, PgRow};
+use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
+use ou_notifications::email_log::EmailLogRow;
+use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
+use ou_notifications::email_settings::{
+    EmailServer, SendGridConfig, ServerEmailEnvironmentReading, ServerEmailSettings,
+    SERVER_EMAIL_NOT_SET_UP_MESSAGE,
+};
+use ou_notifications::email_store::EmailStore;
+use ou_notifications::email_templates::EmailRenderSettings;
 use ou_notifications::router::{EmailEventSecrets, NotificationRouterState};
 use router_support::{
     assert_unexplained, post_json, router, send, RecordingMailTransport, Reply, TestResult,
@@ -50,106 +61,250 @@ async fn post_event(
     send(&app, request.body(Body::from(body.to_owned()))?).await
 }
 
-#[tokio::test]
-async fn email_send_delivers_the_given_html_over_the_markdown() -> TestResult {
-    let transport = Arc::new(RecordingMailTransport::default());
-    let app = router(state_with_mail(&transport));
+/// Node's tables with nothing saved and nothing to keep.
+#[derive(Debug)]
+struct NoTables;
 
-    let reply = post_json(
-        &app,
-        "/email/send",
-        &json!({
-            "to": "oncall@example.com",
-            "from_email": "alerts@oneuptime.local",
-            "from_name": "OneUptime Alerts",
-            "subject": "Monitor is down",
-            "html": "<p>Checkout API is down</p>",
-            "markdown": "**not this one**"
-        }),
-    )
-    .await?;
+#[async_trait]
+impl EmailStore for NoTables {
+    async fn saved_server_email_settings(&self) -> Result<Option<ServerEmailSettings>, DbError> {
+        Ok(None)
+    }
 
-    assert_eq!(reply.status, StatusCode::OK);
-    let answer = reply.json()?;
-    assert_eq!(answer["message_id"], "message-1");
-    assert_eq!(answer["sent_without_images"], false);
-    let sent = transport.sent();
-    let [email] = sent.as_slice() else {
-        return Err("expected exactly one email".into());
-    };
-    assert_eq!(email.to, "oncall@example.com");
-    assert_eq!(email.from_email, "alerts@oneuptime.local");
-    assert_eq!(email.from_name.as_deref(), Some("OneUptime Alerts"));
-    assert_eq!(email.subject, "Monitor is down");
-    assert!(email.html.contains("<p>Checkout API is down</p>"));
-    assert!(!email.html.contains("not this one"));
-    assert!(email
-        .text
-        .as_deref()
-        .is_some_and(|text| text.contains("Checkout API is down")));
-    Ok(())
+    async fn create_email_log(&self, _row: &EmailLogRow) -> Result<(), DbError> {
+        Ok(())
+    }
+
+    async fn create_server_email_log(&self, _row: PgRow) -> Result<(), DbError> {
+        Ok(())
+    }
+
+    async fn record_send_result(&self, _: &str, _: bool, _: &str) -> Result<bool, DbError> {
+        Ok(true)
+    }
+}
+
+/// Every mail server's transport is the one recording transport.
+#[derive(Debug)]
+struct Recording(Arc<RecordingMailTransport>);
+
+#[async_trait]
+impl MailTransport for Recording {
+    fn provider_name(&self) -> &'static str {
+        self.0.provider_name()
+    }
+
+    async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
+        self.0.send_mail(message).await
+    }
+}
+
+#[async_trait]
+impl MailTransports for Recording {
+    async fn transport(
+        &self,
+        _server: &EmailServer,
+        _timeout: Option<std::time::Duration>,
+    ) -> Result<Box<dyn MailTransport>, EmailSendError> {
+        Ok(Box::new(Recording(Arc::clone(&self.0))))
+    }
+
+    fn server_sendgrid(&self, _config: &SendGridConfig) -> Box<dyn MailTransport> {
+        Box::new(Recording(Arc::clone(&self.0)))
+    }
+}
+
+fn state_with_mail_service(transport: &Arc<RecordingMailTransport>) -> NotificationRouterState {
+    NotificationRouterState {
+        mail_service: Some(Arc::new(MailService::new(
+            Arc::new(NoTables),
+            Arc::new(Recording(Arc::clone(transport))),
+            ServerEmailEnvironmentReading::default(),
+            EmailRenderSettings::default(),
+            "https://oneuptime.test/admin".to_string(),
+        ))),
+        ..NotificationRouterState::default()
+    }
+}
+
+/// A project's own SMTP server, posted with the email (`SMTP_` fields).
+fn posted_server(body: Value) -> Value {
+    let mut body = body;
+    for (name, value) in [
+        ("SMTP_ID", json!("22222222-2222-4222-8222-222222222222")),
+        ("SMTP_HOST", json!("smtp.acme.test")),
+        ("SMTP_PORT", json!(587)),
+        ("SMTP_EMAIL", json!("alerts@acme.test")),
+        ("SMTP_FROM_NAME", json!("Acme Alerts")),
+        ("SMTP_IS_SECURE", json!(true)),
+        ("SMTP_AUTH_TYPE", json!("None")),
+    ] {
+        body[name] = value;
+    }
+    body
 }
 
 #[tokio::test]
-async fn email_send_renders_markdown_when_no_html_is_given() -> TestResult {
+async fn email_send_sends_the_email_nodes_body_asks_for() -> TestResult {
     let transport = Arc::new(RecordingMailTransport::default());
-    let app = router(state_with_mail(&transport));
-
-    let reply = post_json(
-        &app,
-        "/api/notification/email/send",
-        &json!({
-            "to": "oncall@example.com",
-            "from_email": "alerts@oneuptime.local",
-            "subject": "Incident",
-            "markdown": "**Checkout** is degraded"
-        }),
-    )
-    .await?;
-
-    assert_eq!(reply.status, StatusCode::OK);
+    let app = router(state_with_mail_service(&transport));
+    for path in ["/email/send", "/api/notification/email/send"] {
+        let reply = post_json(
+            &app,
+            path,
+            &posted_server(json!({
+                "toEmail": " Oncall@Example.com ",
+                "subject": "Monitor {{name}} is down",
+                "body": "<p>{{name}} is down</p>",
+                "vars": { "name": "Checkout API" },
+                "ccEmails": ["ops@example.com", "not an address"],
+                "replyToEmail": "help@example.com",
+                "projectId": "11111111-1111-4111-8111-111111111111",
+                "incidentId": "44444444-4444-4444-8444-444444444444",
+            })),
+        )
+        .await?;
+        assert_eq!(reply.status, StatusCode::OK);
+        assert_eq!(reply.json()?, json!({}));
+    }
     let sent = transport.sent();
     let email = sent.first().ok_or("no email was sent")?;
-    assert!(email.html.contains("<strong>Checkout</strong>"));
-    assert!(!email.html.contains("**"));
+    assert_eq!(email.to, "oncall@example.com");
+    assert_eq!(email.from_email, "alerts@acme.test");
+    assert_eq!(email.from_name.as_deref(), Some("Acme Alerts"));
+    assert_eq!(email.subject, "Monitor Checkout API is down");
+    assert!(email.html.contains("<p>Checkout API is down</p>"));
+    assert_eq!(email.cc, vec!["ops@example.com".to_string()]);
+    assert_eq!(email.reply_to.as_deref(), Some("help@example.com"));
+
+    // A template Node names is rendered with the vars in place of the body; a null one
+    // is no template.
+    for template_type in [json!("SimpleMessage.hbs"), Value::Null] {
+        let reply = post_json(
+            &app,
+            "/email/send",
+            &posted_server(json!({
+                "toEmail": "oncall@example.com",
+                "subject": "Templated",
+                "templateType": template_type,
+                "body": "<p>The body</p>",
+                "vars": { "subject": "Templated", "message": "<p>Templated words</p>" },
+            })),
+        )
+        .await?;
+        assert_eq!(reply.status, StatusCode::OK);
+    }
+    let sent = transport.sent();
+    let [.., templated, untemplated] = sent.as_slice() else {
+        return Err("both emails were not sent".into());
+    };
+    assert!(
+        templated.html.contains("<p>Templated words</p>"),
+        "{}",
+        templated.html
+    );
+    assert!(!templated.html.contains("The body"), "{}", templated.html);
+    assert!(
+        untemplated.html.contains("<p>The body</p>"),
+        "{}",
+        untemplated.html
+    );
     Ok(())
 }
 
 #[tokio::test]
-async fn email_send_without_html_or_markdown_is_refused_unsent() -> TestResult {
+async fn email_send_refuses_what_node_refuses_in_its_words() -> TestResult {
     let transport = Arc::new(RecordingMailTransport::default());
-    let app = router(state_with_mail(&transport));
-
+    let app = router(state_with_mail_service(&transport));
+    // A recipient that is no address, as `new Email` refuses it.
     let reply = post_json(
         &app,
         "/email/send",
-        &json!({ "to": "a@example.com", "from_email": "f@example.com", "subject": "s" }),
+        &json!({ "toEmail": "not an address", "subject": "s", "body": "b" }),
     )
     .await?;
-
     assert_eq!(reply.status, StatusCode::BAD_REQUEST);
-    assert_eq!(reply.error()?, "html or markdown is required");
+    assert_eq!(
+        reply.error()?,
+        "Email not an address is not in valid format."
+    );
+    // The server's settings, with nothing saved, cannot send it.
+    let reply = post_json(
+        &app,
+        "/email/send",
+        &json!({ "toEmail": "a@example.com", "subject": "s", "body": "b" }),
+    )
+    .await?;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert_eq!(reply.error()?, SERVER_EMAIL_NOT_SET_UP_MESSAGE);
+    // A posted mail server that is not one.
+    let reply = post_json(
+        &app,
+        "/email/send",
+        &json!({ "toEmail": "a@example.com", "subject": "s", "body": "b", "SMTP_HOST": "smtp.acme.test" }),
+    )
+    .await?;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
     assert!(transport.sent().is_empty());
+    // A recipient that is no text, or none, is refused as `new Email` refuses it.
+    for (body, message) in [
+        (
+            json!({ "subject": "s" }),
+            "Email undefined is not in valid format.",
+        ),
+        (
+            json!(["toEmail"]),
+            "Email undefined is not in valid format.",
+        ),
+        (
+            json!({ "toEmail": null }),
+            "Email null is not in valid format.",
+        ),
+        (
+            json!({ "toEmail": ["a@example.com"] }),
+            "Email a@example.com is not in valid format.",
+        ),
+    ] {
+        let reply = post_json(&app, "/email/send", &body).await?;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+        assert_eq!(reply.json()?["error"], message);
+    }
+    assert!(transport.sent().is_empty());
+    let reply = send(
+        &app,
+        Request::builder()
+            .method("POST")
+            .uri("/email/send")
+            .header("content-type", "application/json")
+            .body(Body::from("{not json"))?,
+    )
+    .await?;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
     Ok(())
 }
 
 #[tokio::test]
-async fn email_send_answers_500_with_the_transport_failure() -> TestResult {
+async fn email_send_answers_500_when_the_mail_server_fails_unexplained() -> TestResult {
     let transport = Arc::new(RecordingMailTransport::failing_for(&["gone@example.com"]));
-    let app = router(state_with_mail(&transport));
-
+    let app = router(state_with_mail_service(&transport));
     let reply = post_json(
         &app,
         "/email/send",
-        &json!({
-            "to": "gone@example.com",
-            "from_email": "f@example.com",
-            "subject": "s",
-            "html": "<p>h</p>"
-        }),
+        &posted_server(
+            json!({ "toEmail": "gone@example.com", "subject": "s", "body": "<p>h</p>" }),
+        ),
     )
     .await?;
+    assert_unexplained(&reply)?;
 
+    // Without a mail service, nothing is sent.
+    let app = router(NotificationRouterState::default());
+    let reply = post_json(
+        &app,
+        "/email/send",
+        &json!({ "toEmail": "a@example.com", "subject": "s", "body": "b" }),
+    )
+    .await?;
     assert_unexplained(&reply)?;
     Ok(())
 }
@@ -196,38 +351,6 @@ async fn smtp_config_test_falls_back_to_the_mail_transport_and_reports_its_failu
     .await?;
 
     assert_unexplained(&reply)?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn broadcast_email_reports_each_recipient_it_could_not_reach() -> TestResult {
-    let transport = Arc::new(RecordingMailTransport::failing_for(&["b@example.com"]));
-    let app = router(state_with_mail(&transport));
-
-    let reply = post_json(
-        &app,
-        "/broadcast-email/send",
-        &json!({
-            "from_email": "news@oneuptime.local",
-            "subject": "Maintenance tonight",
-            "html": "<p>We will be down for 5 minutes.</p>",
-            "recipients": ["a@example.com", "b@example.com", "c@example.com"]
-        }),
-    )
-    .await?;
-
-    assert_eq!(reply.status, StatusCode::OK);
-    assert_eq!(
-        reply.json()?,
-        json!({
-            "total": 3,
-            "batches": 1,
-            "delivered": 2,
-            "failures": [["b@example.com", "email transport error: mailbox b@example.com is unavailable"]]
-        })
-    );
-    let recipients: Vec<String> = transport.sent().into_iter().map(|e| e.to).collect();
-    assert_eq!(recipients, ["a@example.com", "c@example.com"]);
     Ok(())
 }
 

@@ -1355,18 +1355,18 @@ async fn complete_axum_notification_router_both_prefixes_and_workspace_routes() 
     // Verify BOTH `/` and `/api/notification` prefixes! Twilio is given the public
     // URL, where `/api/notification` is served as `/notification`.
     for (prefix, public_prefix) in [("", ""), ("/api/notification", "/notification")] {
+        // Mounted at both prefixes: with no mail service set up, it is refused there.
         let (st, v) = send_json(
             &app,
             &format!("{prefix}/email/send"),
-            json!({
-                "to": "a@b.com",
-                "from_email": "noreply@oneuptime.local",
-                "subject": "Hi",
-                "markdown": "**Hello**"
-            }),
+            json!({ "toEmail": "a@b.com", "subject": "Hi", "body": "Hello" }),
         )
         .await?;
-        assert_eq!(st, StatusCode::OK, "prefix={prefix} body={v}");
+        assert_eq!(
+            st,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "prefix={prefix} body={v}"
+        );
 
         let (st, _) = send_json(
             &app,
@@ -1380,19 +1380,15 @@ async fn complete_axum_notification_router_both_prefixes_and_workspace_routes() 
         .await?;
         assert_eq!(st, StatusCode::OK);
 
+        // The broadcast is a master admin's: without a session, nothing is sent.
         let (st, v) = send_json(
             &app,
-            &format!("{prefix}/broadcast-email/send"),
-            json!({
-                "from_email": "noreply@oneuptime.local",
-                "subject": "News",
-                "html": "<p>Hi</p>",
-                "recipients": ["u1@b.com", "u2@b.com"]
-            }),
+            &format!("{prefix}/broadcast-email/send-test"),
+            json!({ "subject": "News", "message": "Hi", "testEmail": "u1@b.com" }),
         )
         .await?;
-        assert_eq!(st, StatusCode::OK);
-        assert_eq!(v["delivered"], 2);
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+        assert_eq!(v["message"], "Unauthorized: Access token is required.");
 
         // Postmark email event webhook
         let pm_req = Request::builder()
