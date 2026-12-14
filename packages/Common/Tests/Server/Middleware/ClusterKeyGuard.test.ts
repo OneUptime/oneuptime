@@ -102,6 +102,8 @@ const RUST_CLUSTER_KEY_PRESENTERS: Array<string> = [
   "rust/crates/ou-home/src/reseller.rs",
   // The ingress asks the app for its TLS certificates (#12140): RUST_CLUSTER_KEY_ROUTE_CALLERS.
   "rust/crates/ou-ingress/src/from_app.rs",
+  // WorkflowService.notifyWorkflowService's notices, sent by the workflow models' hooks.
+  "rust/crates/ou-workflow/src/hooks/notice.rs",
 ];
 /*
  * The routes that take the key which a Rust service alone asks, each by one

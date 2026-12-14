@@ -2,7 +2,7 @@
 //! built from, with every crate's model hooks, and the service the stores
 //! share, on the app's own pool.
 
-use ou_app::database::{model_hook_deps, register_model_hooks, AppDatabase};
+use ou_app::database::{model_hook_deps, register_model_hooks, workflow_hook_deps, AppDatabase};
 use ou_app::datastores::Datastores;
 use ou_cache::CacheBackend;
 use ou_config::EnvSource;
@@ -12,16 +12,20 @@ use ou_db_pg::{
 };
 use ou_model_hooks::ModelHookDeps;
 use serde_json::{json, Map};
+use sqlx::PgPool;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Mutex;
 
 use crate::support::{composition, Services, TestResult, LIMIT};
 
-#[test]
-fn the_registry_holds_every_crates_hooks_once() -> TestResult {
+#[tokio::test]
+async fn the_registry_holds_every_crates_hooks_once() -> TestResult {
+    // The workflow models' hooks hold the app's pool; none of them runs here.
+    let pool = PgPool::connect_lazy("postgres://localhost/unused")?;
+    let workflow = workflow_hook_deps(&EnvSource::default(), &pool);
     let mut app = PgHookRegistry::new();
-    register_model_hooks(&mut app, &ModelHookDeps::new())?;
+    register_model_hooks(&mut app, &ModelHookDeps::new(), &workflow)?;
     let mut each_crates = PgHookRegistry::new();
     ou_model_hooks::register_model_hooks(&mut each_crates, &ModelHookDeps::new())?;
     ou_domain_incidents::hooks::register_model_hooks(
@@ -31,12 +35,13 @@ fn the_registry_holds_every_crates_hooks_once() -> TestResult {
     ou_ai::hooks::register_model_hooks(&mut each_crates)?;
     ou_notifications::model_hooks::register_model_hooks(&mut each_crates)?;
     ou_domain_core::hooks::register_model_hooks(&mut each_crates)?;
+    ou_workflow::hooks::register_model_hooks(&mut each_crates, &workflow)?;
     assert_eq!(app.table_names(), each_crates.table_names());
-    // The incidents', the on-call policies', the AI models', the chat links'
-    // and the files', projects' and saved views' hooks are Node's too: a
-    // person's AI conversations and runs' events are theirs, a chat link is
-    // read only as signing in wrote it, and a person's saved views are theirs
-    // but those shared with the project.
+    // The incidents', the on-call policies', the AI models', the chat links',
+    // the files', projects' and saved views' and the workflow variables' hooks
+    // are Node's too: a person's AI conversations and runs' events are theirs,
+    // a chat link is read only as signing in wrote it, and a person's saved
+    // views are theirs but those shared with the project.
     let tables = app.table_names();
     for table in [
         "IncidentMember",
@@ -52,13 +57,18 @@ fn the_registry_holds_every_crates_hooks_once() -> TestResult {
         "File",
         "Project",
         "TableView",
+        "WorkflowVariable",
     ] {
         assert!(tables.contains(&table), "{tables:?}");
     }
     // A model's hooks have one owner: registering a crate's again is refused
     // for every table it hooks.
     let mut again = app.clone();
-    match register_model_hooks(&mut again, &ModelHookDeps::new().with_billing_enabled(true)) {
+    match register_model_hooks(
+        &mut again,
+        &ModelHookDeps::new().with_billing_enabled(true),
+        &workflow,
+    ) {
         Ok(()) => assert!(app.is_empty()),
         Err(error) => assert!(matches!(error, HookRegistryError::AlreadyRegistered(_))),
     }
@@ -88,7 +98,8 @@ async fn every_service_is_built_from_one_config_on_the_apps_pool() -> TestResult
     // An install that does not bill its projects, as BILLING_ENABLED says.
     assert!(!config.rbac.is_billing_enabled);
     let mut hooks = PgHookRegistry::new();
-    register_model_hooks(&mut hooks, &ModelHookDeps::new())?;
+    let workflow = workflow_hook_deps(&env, &datastores.postgres);
+    register_model_hooks(&mut hooks, &ModelHookDeps::new(), &workflow)?;
     assert_eq!(config.hooks.table_names(), hooks.table_names());
 
     // The shared service runs the same hooks, on the app's database.

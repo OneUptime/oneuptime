@@ -2158,6 +2158,7 @@ dependencies = [
  "ou-testkit",
  "ou-wire",
  "ou-workers",
+ "ou-workflow",
  "percent-encoding",
  "serde",
  "serde_json",
@@ -3383,6 +3384,7 @@ dependencies = [
  "tokio",
  "tower",
  "tracing",
+ "tracing-subscriber",
  "url",
  "uuid",
 ]

@@ -1932,6 +1932,7 @@ dependencies = [
  "ou-telemetry-jobs",
  "ou-wire",
  "ou-workers",
+ "ou-workflow",
  "percent-encoding",
  "serde",
  "serde_json",
@@ -2712,6 +2713,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "ou-sandbox"
+version = "18.7.0"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "bytes",
+ "chrono",
+ "data-encoding",
+ "hex",
+ "hmac",
+ "http",
+ "md-5",
+ "ou-http-kit",
+ "parking_lot",
+ "percent-encoding",
+ "rand 0.8.8",
+ "serde",
+ "serde_json",
+ "sha1",
+ "sha2",
+ "thiserror",
+ "tokio",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "ou-schema-ir"
 version = "18.7.0"
 dependencies = [
@@ -2863,6 +2891,43 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "ou-workflow"
+version = "18.7.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "bytes",
+ "chrono",
+ "fred",
+ "hex",
+ "hmac",
+ "http",
+ "ou-base-api",
+ "ou-cache",
+ "ou-crypto",
+ "ou-db-pg",
+ "ou-http-kit",
+ "ou-jobs",
+ "ou-sandbox",
+ "ou-schema-ir",
+ "ou-workers",
+ "parking_lot",
+ "percent-encoding",
+ "regex-automata",
+ "serde",
+ "serde_json",
+ "sha2",
+ "sqlx",
+ "subtle",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "url",
  "uuid",
 ]
 

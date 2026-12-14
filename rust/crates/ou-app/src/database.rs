@@ -26,6 +26,8 @@ use ou_db_pg::{
 };
 use ou_model_hooks::{DashboardUrl, ModelHookDeps};
 use ou_realtime::{RealtimeBus, RealtimeModelEventEmitter};
+use ou_workflow::hooks::{ClusterKeySource, WorkflowHookDeps, WorkflowServiceNotice};
+use sqlx::PgPool;
 
 use crate::datastores::Datastores;
 use crate::enterprise::{self, EnterpriseModule};
@@ -37,10 +39,12 @@ use crate::keys;
 /// hold), and the pool the services' own statements run in (a new incident
 /// or alert takes its project's next number there, and without one is
 /// refused), among the rest. A crate that ports its models' hooks adds its
-/// line here; a crate without any yet registers nothing.
+/// line here; a crate without any yet registers nothing. The workflow models'
+/// hooks take `workflow`, what they need beside the service.
 pub fn register_model_hooks(
     registry: &mut PgHookRegistry,
     deps: &ModelHookDeps,
+    workflow: &WorkflowHookDeps,
 ) -> Result<(), HookRegistryError> {
     ou_model_hooks::register_model_hooks(registry, deps)?;
     let mut incidents = ou_domain_incidents::hooks::IncidentsHookDeps::new(deps.billing_enabled);
@@ -51,6 +55,7 @@ pub fn register_model_hooks(
     ou_ai::hooks::register_model_hooks(registry)?;
     ou_notifications::model_hooks::register_model_hooks(registry)?;
     ou_domain_core::hooks::register_model_hooks(registry)?;
+    ou_workflow::hooks::register_model_hooks(registry, workflow)?;
     Ok(())
 }
 
@@ -70,6 +75,38 @@ pub fn model_hook_deps(env: &EnvSource, datastores: &Datastores) -> ModelHookDep
         Some(valkey) => deps.with_cache(valkey),
         None => deps,
     }
+}
+
+/// What the workflow models' hooks need: the app's database, and notices
+/// to the workflow service in this app (Node's `WorkflowHostname`,
+/// `SERVER_APP_HOSTNAME:APP_PORT`), presenting the installation's cluster
+/// key, read on the first notice (`getInstallationClusterKey`).
+pub fn workflow_hook_deps(env: &EnvSource, postgres: &PgPool) -> WorkflowHookDeps {
+    let host = env
+        .get_non_empty("SERVER_APP_HOSTNAME")
+        .unwrap_or_else(|| "localhost".to_string());
+    let app = format!(
+        "http://{host}:{}",
+        env.parse_port("APP_PORT", 80, &mut Vec::new())
+    );
+    let (env, pool) = (env.clone(), postgres.clone());
+    let key_source: ClusterKeySource = Arc::new(move || {
+        let (env, pool) = (env.clone(), pool.clone());
+        Box::pin(async move {
+            let secret = env.get_non_empty("ONEUPTIME_SECRET");
+            let configured = secret.filter(|s| !ou_config::setup::is_shipped_secret_value(Some(s)));
+            if let Some(secret) = configured {
+                return Ok(secret);
+            }
+            let signing_key = keys::token_signing_key(&pool, &env).await?;
+            let label = ou_security::INSTALLATION_CLUSTER_KEY_LABEL;
+            Ok(hex::encode(signing_key.derive_key(label)))
+        })
+    });
+    WorkflowHookDeps::new(
+        postgres.clone(),
+        WorkflowServiceNotice::new(app, key_source),
+    )
 }
 
 /// The app's database layer: the config every `PgService` is built from,
@@ -104,7 +141,8 @@ impl AppDatabase {
         let deps = model_hook_deps(env, datastores);
         let billing_enabled = deps.billing_enabled;
         let mut hooks = PgHookRegistry::new();
-        register_model_hooks(&mut hooks, &deps)?;
+        let workflow = workflow_hook_deps(env, &datastores.postgres);
+        register_model_hooks(&mut hooks, &deps, &workflow)?;
         enterprise::register_model_hooks(module, &mut hooks)?;
         let realtime_bus = datastores
             .cache
