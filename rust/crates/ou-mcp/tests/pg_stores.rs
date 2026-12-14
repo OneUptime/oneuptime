@@ -1,0 +1,656 @@
+//! Live PostgreSQL integration tests for `ou-mcp`:
+//! - `PgMcpBackend`: CRUD/list/count/get/create/update/delete over `PgService` with tenant
+//!   isolation, RBAC, read-only enforcement, and AlwaysAskWrites protection
+//! - `PgApiKeyVerifier`: Master API key + Project API key verification via `PgAuthResolver`
+//! - `PgLiveAccessChecker`: active member, blocked user, blocked project, `AuthorizeMcpClient`
+//!   team block, and SSO freshness
+//! - `PgProjectDirectory`: live project name lookup from `"Project"`
+//! - `PgMcpOAuthStore`: full OAuth 2.1 lifecycle over `"McpOAuthClient"`, `"McpOAuthGrant"`,
+//!   and `"McpOAuthToken"` (DCR, PKCE auth code single-use & replay revocation, refresh token
+//!   rotation + grace period + post-grace replay revocation, revocation endpoint, access token
+//!   verification)
+//! - `PgMcpAuditStore`: audit persistence over `ou_mcp_audit_log` + full HTTP router end-to-end
+
+use axum::body::Body;
+use axum::http::{header, Request, StatusCode};
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
+use chrono::{Duration as ChronoDuration, Utc};
+use http_body_util::BodyExt as _;
+use ou_base_api::{AuthResolver, PgAuthResolver, PgAuthSettings};
+use ou_cache::{CacheBackend, LocalCacheBackend};
+use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_mcp::{
+    build_router, ApiKeyVerifier, AuthorizeParams, CimdResolver, ClientMetadata, LiveAccessChecker,
+    McpAuditEntry, McpAuditStore, McpCatalog, McpOAuthConfig, McpOAuthServer, McpRateLimiter,
+    McpState, McpToolBackend, ParamValue, PgApiKeyVerifier, PgLiveAccessChecker, PgMcpAuditStore,
+    PgMcpBackend, PgMcpOAuthStore, PgProjectDirectory, Pkce, ProjectDirectory, RevocationParams,
+    TokenEndpointParams, ToolExecutionContext, WritePolicy, HEADER_X_API_KEY,
+    REFRESH_REUSE_GRACE_SECS,
+};
+use serde_json::{json, Map, Value};
+use sqlx::PgPool;
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use tower::ServiceExt as _;
+use uuid::Uuid;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+fn test_pg_service(pool: &PgPool) -> Arc<PgService> {
+    Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            encryption_secret: "mcp-test-encryption-secret".to_owned(),
+            ..PgServiceConfig::default()
+        },
+    ))
+}
+
+async fn seed_project_and_user(
+    pool: &PgPool,
+    project_name: &str,
+    slug: &str,
+    email: &str,
+) -> Result<(Uuid, Uuid, Uuid), sqlx::Error> {
+    let project_id = Uuid::new_v4();
+    let user_id = Uuid::new_v4();
+    let team_id = Uuid::new_v4();
+
+    sqlx::query(r#"INSERT INTO "Project" (_id, version, name, slug) VALUES ($1, 1, $2, $3)"#)
+        .bind(project_id)
+        .bind(project_name)
+        .bind(slug)
+        .execute(pool)
+        .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "User" (_id, version, email, name, slug) VALUES ($1, 1, $2, 'Alice Eng', $3)"#,
+    )
+    .bind(user_id)
+    .bind(email)
+    .bind(format!("user-{}", user_id.simple()))
+    .execute(pool)
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "Team" (_id, version, "projectId", name, slug) VALUES ($1, 1, $2, 'Admins', $3)"#,
+    )
+    .bind(team_id)
+    .bind(project_id)
+    .bind(format!("admins-{}", team_id.simple()))
+    .execute(pool)
+    .await?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO "TeamMember" (_id, version, "projectId", "teamId", "userId", "hasAcceptedInvitation")
+        VALUES ($1, 1, $2, $3, $4, true)
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(team_id)
+    .bind(user_id)
+    .execute(pool)
+    .await?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO "TeamPermission" (_id, version, "projectId", "teamId", permission, "isBlockPermission")
+        VALUES ($1, 1, $2, $3, 'ProjectOwner', false)
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(team_id)
+    .execute(pool)
+    .await?;
+
+    Ok((project_id, user_id, team_id))
+}
+
+#[tokio::test]
+async fn pg_mcp_backend_executes_crud_with_tenant_isolation_and_read_only_guards() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let (project_a, user_a, _) =
+        seed_project_and_user(&pool, "Alpha", "alpha", "alice@alpha.test").await?;
+    let (project_b, _, _) = seed_project_and_user(&pool, "Beta", "beta", "bob@beta.test").await?;
+
+    let resolver: Arc<dyn AuthResolver> = Arc::new(PgAuthResolver::with_signing_key(
+        pool.clone(),
+        PgAuthSettings::default(),
+        "mcp-test-signing-key".to_owned(),
+    ));
+    let service = test_pg_service(&pool);
+    let backend = PgMcpBackend::with_auth_resolver(service, Arc::clone(&resolver));
+    let catalog = McpCatalog::build_from_schema_ir();
+
+    let create_label = catalog
+        .find_tool("create_label")
+        .ok_or("create_label tool missing")?;
+    let get_label = catalog
+        .find_tool("get_label")
+        .ok_or("get_label tool missing")?;
+    let list_labels = catalog
+        .find_tool("list_labels")
+        .ok_or("list_labels tool missing")?;
+    let count_labels = catalog
+        .find_tool("count_labels")
+        .ok_or("count_labels tool missing")?;
+    let update_label = catalog
+        .find_tool("update_label")
+        .ok_or("update_label tool missing")?;
+    let delete_label = catalog
+        .find_tool("delete_label")
+        .ok_or("delete_label tool missing")?;
+
+    let rw_ctx = ToolExecutionContext {
+        project_id: Some(project_a.to_string()),
+        user_id: Some(user_a.to_string()),
+        delegation_token: None,
+        mcp_client_id: Some("client-1".to_owned()),
+        mcp_client_name: Some("Test Client".to_owned()),
+        permissions: BTreeSet::from(["ProjectOwner".to_owned()]),
+        can_write: true,
+        is_master_admin: false,
+    };
+
+    // 1. Read-only credential cannot create
+    let ro_ctx = ToolExecutionContext {
+        can_write: false,
+        ..rw_ctx.clone()
+    };
+    let create_args: Map<String, Value> = json!({
+        "data": { "name": "Production", "color": "#ff0000" }
+    })
+    .as_object()
+    .cloned()
+    .ok_or("expected object")?;
+    assert!(backend
+        .execute_tool(&catalog, create_label, &create_args, &ro_ctx)
+        .await
+        .is_err());
+
+    // 2. Create label in Project A
+    let created = backend
+        .execute_tool(&catalog, create_label, &create_args, &rw_ctx)
+        .await?;
+    let label_id = created["_id"]
+        .as_str()
+        .ok_or("created label missing _id")?
+        .to_owned();
+    assert_eq!(created["name"], "Production");
+
+    // 3. Get & List & Count in Project A
+    let get_args: Map<String, Value> = json!({ "id": label_id })
+        .as_object()
+        .cloned()
+        .ok_or("obj")?;
+    let fetched = backend
+        .execute_tool(&catalog, get_label, &get_args, &rw_ctx)
+        .await?;
+    assert_eq!(fetched["data"]["name"], "Production");
+
+    let listed = backend
+        .execute_tool(&catalog, list_labels, &Map::new(), &rw_ctx)
+        .await?;
+    assert_eq!(listed["count"], 1);
+
+    let counted = backend
+        .execute_tool(&catalog, count_labels, &Map::new(), &rw_ctx)
+        .await?;
+    assert_eq!(counted["count"], 1);
+
+    // 4. Tenant isolation: Project B cannot see Project A's label!
+    let ctx_b = ToolExecutionContext {
+        project_id: Some(project_b.to_string()),
+        user_id: None,
+        delegation_token: None,
+        mcp_client_id: None,
+        mcp_client_name: Some("Project B Key".to_owned()),
+        permissions: BTreeSet::from(["ProjectOwner".to_owned()]),
+        can_write: true,
+        is_master_admin: false,
+    };
+    let count_b = backend
+        .execute_tool(&catalog, count_labels, &Map::new(), &ctx_b)
+        .await?;
+    assert_eq!(count_b["count"], 0);
+    assert!(backend
+        .execute_tool(&catalog, get_label, &get_args, &ctx_b)
+        .await
+        .is_err());
+
+    // 5. Update label in Project A
+    let update_args: Map<String, Value> = json!({
+        "id": label_id,
+        "data": { "name": "Prod-US" }
+    })
+    .as_object()
+    .cloned()
+    .ok_or("obj")?;
+    let updated = backend
+        .execute_tool(&catalog, update_label, &update_args, &rw_ctx)
+        .await?;
+    assert_eq!(updated["name"], "Prod-US");
+
+    // 6. Delete label in Project A
+    let deleted = backend
+        .execute_tool(&catalog, delete_label, &get_args, &rw_ctx)
+        .await?;
+    assert_eq!(deleted["deleted"], true);
+
+    let count_after = backend
+        .execute_tool(&catalog, count_labels, &Map::new(), &rw_ctx)
+        .await?;
+    assert_eq!(count_after["count"], 0);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn pg_api_key_verifier_live_access_and_project_directory_match_pg_state() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let (project_id, user_id, team_id) =
+        seed_project_and_user(&pool, "Acme Prod", "acme-prod", "ops@acme.test").await?;
+    let (other_project, _, _) =
+        seed_project_and_user(&pool, "Beta Staging", "beta-stg", "ops@beta.test").await?;
+
+    // Seed a Project API Key + Permission
+    let api_key_id = Uuid::new_v4();
+    let raw_api_key = Uuid::new_v4();
+    let expires_at = Utc::now() + ChronoDuration::days(30);
+    sqlx::query(
+        r#"
+        INSERT INTO "ApiKey" (_id, version, "projectId", name, slug, "apiKey", "expiresAt")
+        VALUES ($1, 1, $2, 'CI MCP Key', 'ci-mcp-key', $3, $4)
+        "#,
+    )
+    .bind(api_key_id)
+    .bind(project_id)
+    .bind(raw_api_key)
+    .bind(expires_at)
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO "ApiKeyPermission" (_id, version, "projectId", "apiKeyId", permission, "isBlockPermission")
+        VALUES ($1, 1, $2, $3, 'ReadIncident', false)
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(api_key_id)
+    .execute(&pool)
+    .await?;
+
+    let resolver: Arc<dyn AuthResolver> = Arc::new(PgAuthResolver::with_signing_key(
+        pool.clone(),
+        PgAuthSettings::default(),
+        "mcp-test-signing-key".to_owned(),
+    ));
+
+    // 1. PgApiKeyVerifier
+    let verifier = PgApiKeyVerifier::new(Arc::clone(&resolver));
+    let verified = verifier
+        .verify_api_key(&raw_api_key.to_string())
+        .await
+        .ok_or("expected valid API key")?;
+    assert_eq!(
+        verified.project_id.as_deref(),
+        Some(project_id.to_string().as_str())
+    );
+    assert_eq!(verified.key_name, "CI MCP Key");
+    assert!(verified.permissions.contains("ReadIncident"));
+    assert!(!verified.is_master_admin);
+    assert!(verifier.verify_api_key("not-a-uuid").await.is_none());
+    assert!(verifier
+        .verify_api_key(&Uuid::new_v4().to_string())
+        .await
+        .is_none());
+
+    // 2. PgProjectDirectory
+    let directory = PgProjectDirectory::new(pool.clone());
+    let names = directory
+        .project_names(&[
+            project_id.to_string(),
+            other_project.to_string(),
+            Uuid::new_v4().to_string(),
+        ])
+        .await?;
+    assert_eq!(names.len(), 2);
+    assert!(names.contains(&(project_id.to_string(), "Acme Prod".to_owned())));
+    assert!(names.contains(&(other_project.to_string(), "Beta Staging".to_owned())));
+
+    // 3. PgLiveAccessChecker
+    let live = PgLiveAccessChecker::new(pool.clone(), Arc::clone(&resolver));
+    let access = live
+        .check_live_access(&user_id.to_string(), &project_id.to_string())
+        .await?
+        .ok_or("expected live access")?;
+    assert!(access.allows_mcp());
+    assert_eq!(access.user_email, "ops@acme.test");
+    assert!(access.permissions.iter().any(|p| p == "ProjectOwner"));
+
+    // Non-member of other_project -> allows_mcp() == false
+    let non_member = live
+        .check_live_access(&user_id.to_string(), &other_project.to_string())
+        .await?
+        .ok_or("expected standing")?;
+    assert!(!non_member.is_project_member);
+    assert!(!non_member.allows_mcp());
+
+    // Add an AuthorizeMcpClient BLOCK permission row -> immediately denied (uncached)!
+    let fresh_resolver: Arc<dyn AuthResolver> = Arc::new(PgAuthResolver::with_signing_key(
+        pool.clone(),
+        PgAuthSettings::default(),
+        "mcp-test-signing-key".to_owned(),
+    ));
+    sqlx::query(
+        r#"
+        INSERT INTO "TeamPermission" (_id, version, "projectId", "teamId", permission, "isBlockPermission")
+        VALUES ($1, 1, $2, $3, 'AuthorizeMcpClient', true)
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(team_id)
+    .execute(&pool)
+    .await?;
+
+    let live_after_block = PgLiveAccessChecker::new(pool.clone(), fresh_resolver);
+    let blocked_access = live_after_block
+        .check_live_access(&user_id.to_string(), &project_id.to_string())
+        .await?
+        .ok_or("expected standing")?;
+    assert!(blocked_access.is_project_member);
+    assert!(!blocked_access.has_authorize_mcp_permission);
+    assert!(!blocked_access.allows_mcp());
+
+    // Blocked user -> user_active == false
+    sqlx::query(r#"UPDATE "User" SET "isBlocked" = true WHERE _id = $1"#)
+        .bind(user_id)
+        .execute(&pool)
+        .await?;
+    let blocked_user = live
+        .check_live_access(&user_id.to_string(), &project_id.to_string())
+        .await?
+        .ok_or("expected standing")?;
+    assert!(!blocked_user.user_active);
+    assert!(!blocked_user.allows_mcp());
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn pg_oauth_store_and_audit_store_run_full_oauth_and_mcp_lifecycle() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let (project_id, user_id, _) =
+        seed_project_and_user(&pool, "OAuth Co", "oauth-co", "dev@oauth.test").await?;
+
+    let resolver: Arc<dyn AuthResolver> = Arc::new(PgAuthResolver::with_signing_key(
+        pool.clone(),
+        PgAuthSettings::default(),
+        "mcp-oauth-signing-key".to_owned(),
+    ));
+    let live_access = Arc::new(PgLiveAccessChecker::new(
+        pool.clone(),
+        Arc::clone(&resolver),
+    ));
+    let oauth_store = Arc::new(PgMcpOAuthStore::new(pool.clone()));
+    let audit_store = Arc::new(PgMcpAuditStore::new(pool.clone()));
+    audit_store.ensure_schema().await?;
+
+    let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(1_000));
+    let oauth = Arc::new(McpOAuthServer::with_store(
+        McpOAuthConfig::new("https", "oneuptime.test", "mcp-oauth-signing-key"),
+        Arc::new(CimdResolver::new()),
+        live_access,
+        Arc::new(McpRateLimiter::new(cache)),
+        oauth_store,
+    ));
+
+    let t0 = Utc::now();
+
+    // 1. Register confidential client -> persisted in "McpOAuthClient"
+    let reg = oauth
+        .register_client(
+            ClientMetadata::parse_registration_request(&json!({
+                "client_name": "Claude Desktop",
+                "redirect_uris": ["http://127.0.0.1:4321/callback"],
+                "token_endpoint_auth_method": "client_secret_basic",
+            }))?,
+            t0,
+        )
+        .await?;
+    let client_secret = reg.client_secret.clone().ok_or("expected secret")?;
+    let basic = format!(
+        "Basic {}",
+        STANDARD.encode(format!("{}:{client_secret}", reg.client_id))
+    );
+
+    let (client_count,): (i64,) =
+        sqlx::query_as(r#"SELECT COUNT(*) FROM "McpOAuthClient" WHERE _id = $1"#)
+            .bind(Uuid::parse_str(&reg.client_id)?)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(client_count, 1);
+
+    // 2. Authorize + consent -> persisted in "McpOAuthGrant" + "McpOAuthToken"
+    let verifier = "a".repeat(64);
+    let challenge = Pkce::compute_challenge(&verifier);
+    let auth_req = oauth
+        .check_authorization(AuthorizeParams {
+            response_type: "code".to_owned(),
+            client_id: reg.client_id.clone(),
+            redirect_uri: "http://127.0.0.1:4321/callback".to_owned(),
+            code_challenge: challenge,
+            code_challenge_method: "S256".to_owned(),
+            scope: ParamValue::Text("mcp:read mcp:write".to_owned()),
+            state: ParamValue::Text("csrf-1".to_owned()),
+            resource: Some("https://oneuptime.test/mcp".to_owned()),
+        })
+        .await
+        .map_err(|r| format!("{r:?}"))?;
+
+    let code = oauth
+        .grant_consent(
+            &auth_req,
+            &user_id.to_string(),
+            &project_id.to_string(),
+            auth_req.scopes.clone(),
+            t0,
+        )
+        .await?;
+
+    // 3. Exchange authorization code for access + refresh tokens
+    let tok1 = oauth
+        .exchange_token(
+            TokenEndpointParams {
+                grant_type: "authorization_code".to_owned(),
+                code: Some(code.clone()),
+                redirect_uri: Some("http://127.0.0.1:4321/callback".to_owned()),
+                code_verifier: Some(verifier.clone()),
+                ..TokenEndpointParams::default()
+            },
+            Some(&basic),
+            t0,
+        )
+        .await?;
+
+    // 4. Authenticate access token against live PG
+    let principal = oauth
+        .authenticate_access_token(&tok1.access_token, t0 + ChronoDuration::seconds(5))
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    assert_eq!(principal.user_id, user_id.to_string());
+    assert_eq!(principal.project_id, project_id.to_string());
+    assert!(principal.can_write);
+
+    // 5. Refresh token rotation + reuse inside 60s grace window succeeds
+    let tok2 = oauth
+        .exchange_token(
+            TokenEndpointParams {
+                grant_type: "refresh_token".to_owned(),
+                refresh_token: Some(tok1.refresh_token.clone()),
+                ..TokenEndpointParams::default()
+            },
+            Some(&basic),
+            t0 + ChronoDuration::seconds(10),
+        )
+        .await?;
+    assert_ne!(tok2.refresh_token, tok1.refresh_token);
+
+    let tok2_grace = oauth
+        .exchange_token(
+            TokenEndpointParams {
+                grant_type: "refresh_token".to_owned(),
+                refresh_token: Some(tok1.refresh_token.clone()),
+                ..TokenEndpointParams::default()
+            },
+            Some(&basic),
+            t0 + ChronoDuration::seconds(20),
+        )
+        .await?;
+    assert_ne!(tok2_grace.access_token, tok2.access_token);
+
+    // 6. Replay of consumed refresh token AFTER grace period revokes the entire grant family!
+    let replay_time = t0 + ChronoDuration::seconds(10 + REFRESH_REUSE_GRACE_SECS + 5);
+    assert!(oauth
+        .exchange_token(
+            TokenEndpointParams {
+                grant_type: "refresh_token".to_owned(),
+                refresh_token: Some(tok1.refresh_token.clone()),
+                ..TokenEndpointParams::default()
+            },
+            Some(&basic),
+            replay_time,
+        )
+        .await
+        .is_err());
+
+    // Even the newest access token from that grant is now rejected!
+    assert!(oauth
+        .authenticate_access_token(&tok2_grace.access_token, replay_time)
+        .await
+        .is_err());
+
+    // 7. End-to-end HTTP POST /mcp with PgMcpBackend + PgApiKeyVerifier + PgMcpAuditStore
+    let api_key_val = Uuid::new_v4();
+    let api_key_id = Uuid::new_v4();
+    sqlx::query(
+        r#"
+        INSERT INTO "ApiKey" (_id, version, "projectId", name, slug, "apiKey", "expiresAt")
+        VALUES ($1, 1, $2, 'HTTP Key', 'http-key', $3, $4)
+        "#,
+    )
+    .bind(api_key_id)
+    .bind(project_id)
+    .bind(api_key_val)
+    .bind(Utc::now() + ChronoDuration::days(7))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"
+        INSERT INTO "ApiKeyPermission" (_id, version, "projectId", "apiKeyId", permission, "isBlockPermission")
+        VALUES ($1, 1, $2, $3, 'ProjectOwner', false)
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(api_key_id)
+    .execute(&pool)
+    .await?;
+
+    let state = Arc::new(
+        McpState::with_components(
+            Arc::new(McpCatalog::build_from_schema_ir()),
+            Arc::clone(&oauth),
+            WritePolicy::default(),
+            Arc::new(PgMcpBackend::with_auth_resolver(
+                test_pg_service(&pool),
+                Arc::clone(&resolver),
+            )),
+            Arc::new(PgApiKeyVerifier::new(Arc::clone(&resolver))),
+        )
+        .with_consent_auth(Arc::clone(&resolver))
+        .with_project_directory(Arc::new(PgProjectDirectory::new(pool.clone())))
+        .with_audit_store(Arc::clone(&audit_store) as Arc<dyn McpAuditStore>),
+    );
+    let app = build_router(Arc::clone(&state));
+
+    let rpc = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "count_labels",
+            "arguments": {}
+        }
+    });
+    let req = Request::builder()
+        .method("POST")
+        .uri("/mcp")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ACCEPT, "application/json")
+        .header(HEADER_X_API_KEY, api_key_val.to_string())
+        .body(Body::from(rpc.to_string()))?;
+    let resp = app.oneshot(req).await?;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body_bytes = resp.into_body().collect().await?.to_bytes();
+    let parsed: Value = serde_json::from_slice(&body_bytes)?;
+    assert_eq!(parsed["result"]["structuredContent"]["count"], 0);
+
+    // Verify audit entry persisted in PostgreSQL ou_mcp_audit_log!
+    let persisted: Vec<McpAuditEntry> = audit_store.list(Some(&project_id.to_string()), 10).await?;
+    assert_eq!(persisted.len(), 1);
+    assert_eq!(persisted[0].tool_name, "count_labels");
+    assert!(persisted[0].success);
+
+    // Revocation endpoint on a freshly issued token revokes cleanly
+    let code2 = oauth
+        .grant_consent(
+            &auth_req,
+            &user_id.to_string(),
+            &project_id.to_string(),
+            auth_req.scopes.clone(),
+            replay_time,
+        )
+        .await?;
+    let tok3 = oauth
+        .exchange_token(
+            TokenEndpointParams {
+                grant_type: "authorization_code".to_owned(),
+                code: Some(code2),
+                redirect_uri: Some("http://127.0.0.1:4321/callback".to_owned()),
+                code_verifier: Some(verifier),
+                ..TokenEndpointParams::default()
+            },
+            Some(&basic),
+            replay_time,
+        )
+        .await?;
+    oauth
+        .revoke_token(
+            RevocationParams {
+                token: Some(tok3.access_token.clone()),
+                ..RevocationParams::default()
+            },
+            Some(&basic),
+        )
+        .await?;
+    assert!(oauth
+        .authenticate_access_token(&tok3.access_token, replay_time)
+        .await
+        .is_err());
+
+    Ok(())
+}

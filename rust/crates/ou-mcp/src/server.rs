@@ -624,6 +624,56 @@ pub struct McpWebhookSubscription {
     pub created_at: DateTime<Utc>,
 }
 
+/// Pluggable persistence backend for [`McpAuditEntry`] records.
+#[async_trait]
+pub trait McpAuditStore: Send + Sync + std::fmt::Debug {
+    /// Persists a single MCP tool audit entry.
+    async fn record(&self, entry: &McpAuditEntry) -> Result<(), String>;
+
+    /// Lists recent audit entries (optionally filtered by `project_id`), newest first.
+    async fn list(
+        &self,
+        project_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<McpAuditEntry>, String>;
+}
+
+/// In-memory [`McpAuditStore`] used by default in tests.
+#[derive(Debug, Default)]
+pub struct InMemoryMcpAuditStore {
+    entries: RwLock<Vec<McpAuditEntry>>,
+}
+
+impl InMemoryMcpAuditStore {
+    /// Creates an empty in-memory audit store.
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+#[async_trait]
+impl McpAuditStore for InMemoryMcpAuditStore {
+    async fn record(&self, entry: &McpAuditEntry) -> Result<(), String> {
+        self.entries.write().push(entry.clone());
+        Ok(())
+    }
+
+    async fn list(
+        &self,
+        project_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<McpAuditEntry>, String> {
+        let guard = self.entries.read();
+        Ok(guard
+            .iter()
+            .rev()
+            .filter(|e| project_id.is_none_or(|pid| e.project_id.as_deref() == Some(pid)))
+            .take(limit)
+            .cloned()
+            .collect())
+    }
+}
+
 /// Shared application state for the `ou-mcp` Axum server.
 pub struct McpState {
     /// Compiled `ou-schema-ir`-driven tool, resource, and prompt catalog.
@@ -636,7 +686,9 @@ pub struct McpState {
     pub backend: Arc<dyn McpToolBackend>,
     /// Pluggable legacy API key verifier.
     pub api_keys: Arc<dyn ApiKeyVerifier>,
-    /// Emitted audit log entries.
+    /// Optional persistent audit log store (e.g. `PgMcpAuditStore`).
+    pub audit_store: Option<Arc<dyn McpAuditStore>>,
+    /// Emitted audit log entries (in-memory ring/snapshot).
     audit_log: RwLock<Vec<McpAuditEntry>>,
     /// Bounded closed-loop event ring buffer for `GET /mcp/events` + `Last-Event-ID` resume.
     events: RwLock<(u64, VecDeque<McpClosedLoopEvent>)>,
@@ -701,6 +753,7 @@ impl McpState {
             write_policy,
             backend,
             api_keys,
+            audit_store: None,
             audit_log: RwLock::new(Vec::new()),
             events: RwLock::new((0, VecDeque::new())),
             webhooks: RwLock::new(HashMap::new()),
@@ -748,9 +801,25 @@ impl McpState {
         self
     }
 
-    /// Appends an audit entry.
+    /// Attaches a persistent [`McpAuditStore`] (such as `PgMcpAuditStore`) to persist audit records.
+    pub fn with_audit_store(mut self, store: Arc<dyn McpAuditStore>) -> Self {
+        self.audit_store = Some(store);
+        self
+    }
+
+    /// Appends an audit entry to the in-memory log.
     pub fn record_audit(&self, entry: McpAuditEntry) {
         self.audit_log.write().push(entry);
+    }
+
+    /// Persists an audit entry to `audit_store` (if configured) and appends it to the in-memory log.
+    pub async fn record_audit_async(&self, entry: McpAuditEntry) {
+        if let Some(store) = &self.audit_store {
+            if let Err(error) = store.record(&entry).await {
+                tracing::warn!(tool = %entry.tool_name, %error, "Failed to persist MCP audit entry");
+            }
+        }
+        self.record_audit(entry);
     }
 
     /// Returns a snapshot of recorded audit entries.
@@ -1956,15 +2025,17 @@ async fn call_tool(
         .backend
         .execute_tool(&state.catalog, tool, arguments, &ctx)
         .await;
-    state.record_audit(McpAuditEntry {
-        timestamp: Utc::now(),
-        tool_name: tool.name.clone(),
-        project_id: ctx.project_id.clone(),
-        user_id: ctx.user_id.clone(),
-        mcp_client_id: ctx.mcp_client_id.clone(),
-        mcp_client_name: ctx.mcp_client_name.clone(),
-        success: result.is_ok(),
-    });
+    state
+        .record_audit_async(McpAuditEntry {
+            timestamp: Utc::now(),
+            tool_name: tool.name.clone(),
+            project_id: ctx.project_id.clone(),
+            user_id: ctx.user_id.clone(),
+            mcp_client_id: ctx.mcp_client_id.clone(),
+            mcp_client_name: ctx.mcp_client_name.clone(),
+            success: result.is_ok(),
+        })
+        .await;
     Ok(match result {
         Ok(value) => tool_result(&value),
         Err(message) => {
@@ -2363,8 +2434,10 @@ async fn oauth_register_post(
         return oauth_rate_limit_refusal(refusal);
     }
     // `ClientMetadata.parseRegistrationRequest(req.body)`: the body itself, whatever it is.
-    let registered = ClientMetadata::parse_registration_request(&body)
-        .and_then(|metadata| state.oauth.register_client(metadata, Utc::now()));
+    let registered = match ClientMetadata::parse_registration_request(&body) {
+        Ok(metadata) => state.oauth.register_client(metadata, Utc::now()).await,
+        Err(err) => Err(err),
+    };
     match registered {
         Ok(created) => oauth_json(StatusCode::CREATED, created),
         Err(err) => oauth_err_to_response(err),

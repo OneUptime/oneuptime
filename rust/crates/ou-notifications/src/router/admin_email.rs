@@ -13,6 +13,7 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use ou_base_api::{extract_user_access_token, AuthResolver};
 use ou_db_pg::{find_table, DbError, InteractionProps, PgService};
 use ou_wire::ExceptionCode;
 use serde_json::{json, Map, Value};
@@ -69,6 +70,64 @@ pub enum RequestSession {
 pub trait RequestSessions: Send + Sync + fmt::Debug {
     /// The request's session, or the exception reading it threw.
     async fn read(&self, headers: &HeaderMap) -> Result<RequestSession, (ExceptionCode, String)>;
+}
+
+/// [`RequestSessions`] backed by [`ou_base_api::AuthResolver`] (e.g. `PgAuthResolver`),
+/// matching Node's `UserMiddleware.readRequestSession`:
+///
+/// 1. Extracts `user-token` cookie first, then `Authorization: Bearer <token>`.
+/// 2. Verifies the JWT and live session standing via [`AuthResolver::resolve_user_session`].
+/// 3. Checks [`AuthResolver::is_user_blocked`] and returns `RequestSession::Blocked` for blocked
+///    accounts or `RequestSession::User { is_master_admin }` for active users.
+#[derive(Clone)]
+pub struct AuthResolverSessions {
+    resolver: Arc<dyn AuthResolver>,
+}
+
+impl fmt::Debug for AuthResolverSessions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AuthResolverSessions")
+            .finish_non_exhaustive()
+    }
+}
+
+impl AuthResolverSessions {
+    /// Creates a [`RequestSessions`] adapter delegating session verification to `resolver`.
+    pub fn new(resolver: Arc<dyn AuthResolver>) -> Self {
+        Self { resolver }
+    }
+}
+
+fn db_error_to_session_exception(error: &DbError) -> (ExceptionCode, String) {
+    let code = match error {
+        DbError::NotAuthenticated(_) => ExceptionCode::NotAuthenticatedException,
+        DbError::NotAuthorized(_) | DbError::Forbidden(_) => ExceptionCode::NotAuthorizedException,
+        DbError::BadData(_) => ExceptionCode::BadDataException,
+        DbError::NotFound(_) => ExceptionCode::NotFoundException,
+        _ => ExceptionCode::ServerException,
+    };
+    (code, error.to_string())
+}
+
+#[async_trait]
+impl RequestSessions for AuthResolverSessions {
+    async fn read(&self, headers: &HeaderMap) -> Result<RequestSession, (ExceptionCode, String)> {
+        let Some(token) = extract_user_access_token(headers) else {
+            return Ok(RequestSession::None);
+        };
+        let claims = match self.resolver.resolve_user_session(&token).await {
+            Ok(claims) => claims,
+            Err(DbError::NotAuthenticated(_)) => return Ok(RequestSession::Invalid),
+            Err(error) => return Err(db_error_to_session_exception(&error)),
+        };
+        match self.resolver.is_user_blocked(&claims.user_id).await {
+            Ok(true) => Ok(RequestSession::Blocked),
+            Ok(false) => Ok(RequestSession::User {
+                is_master_admin: claims.is_master_admin,
+            }),
+            Err(error) => Err(db_error_to_session_exception(&error)),
+        }
+    }
 }
 
 /// Every user's address, a page at a time: `UserService.findBy` as root, selecting the

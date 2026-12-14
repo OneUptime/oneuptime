@@ -402,9 +402,9 @@ fn rust_only_switches_are_on_only_when_they_say_so() -> TestResult {
 }
 
 #[test]
-fn a_runner_takes_no_code_fixes_and_has_no_code_fix_queue_to_ask_about() -> TestResult {
-    // It runs no code-fix loop, granted or not, whatever the override says;
-    // Node's Kubernetes-agent Runner, which runs none either, says the same.
+fn a_runner_takes_code_fixes_unless_kubernetes_agent_or_disabled_locally() -> TestResult {
+    // Ordinary Runners run the PollCodeFixWork loop and wire a CodeFixBackendClient
+    // for KEDA queue-depth scraping unless turned off locally or in kubernetes-agent mode.
     for vars in [
         vec![ONEUPTIME_URL, RUNNER_ID, RUNNER_KEY],
         vec![
@@ -412,6 +412,20 @@ fn a_runner_takes_no_code_fixes_and_has_no_code_fix_queue_to_ask_about() -> Test
             RUNNER_ID,
             RUNNER_KEY,
             ("ONEUPTIME_RUNNER_ENABLE_CODE_FIXES", "true"),
+        ],
+    ] {
+        let cfg = config(&vars)?;
+        assert!(cfg.takes_code_fixes(), "{vars:?}");
+        let runtime = ou_runbook::RunnerRuntime::from_config(cfg)?;
+        assert!(runtime.metrics().code_fix_client.is_some(), "{vars:?}");
+    }
+
+    for vars in [
+        vec![
+            ONEUPTIME_URL,
+            RUNNER_ID,
+            RUNNER_KEY,
+            ("ONEUPTIME_RUNNER_ENABLE_CODE_FIXES", "false"),
         ],
         vec![
             ONEUPTIME_URL,

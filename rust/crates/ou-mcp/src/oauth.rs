@@ -400,6 +400,25 @@ impl McpOAuthTokenType {
             Self::RefreshToken => MCP_REFRESH_TOKEN_PREFIX,
         }
     }
+
+    /// Returns Node's `"McpOAuthToken"."tokenType"` column value.
+    pub const fn as_db_str(self) -> &'static str {
+        match self {
+            Self::AuthorizationCode => "authorization_code",
+            Self::AccessToken => "access_token",
+            Self::RefreshToken => "refresh_token",
+        }
+    }
+
+    /// Parses Node's `"McpOAuthToken"."tokenType"` column value.
+    pub fn parse_db_str(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            "authorization_code" => Some(Self::AuthorizationCode),
+            "access_token" => Some(Self::AccessToken),
+            "refresh_token" => Some(Self::RefreshToken),
+            _ => None,
+        }
+    }
 }
 
 /// Generates, validates, hashes, and constant-time compares MCP OAuth secrets.
@@ -641,6 +660,27 @@ pub enum ClientAuthMethod {
     /// Confidential client sending HTTP Basic auth (`Authorization: Basic ...`).
     #[serde(rename = "client_secret_basic")]
     ClientSecretBasic,
+}
+
+impl ClientAuthMethod {
+    /// Returns Node's `"McpOAuthClient"."tokenEndpointAuthMethod"` column value.
+    pub const fn as_db_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::ClientSecretPost => "client_secret_post",
+            Self::ClientSecretBasic => "client_secret_basic",
+        }
+    }
+
+    /// Parses Node's `"McpOAuthClient"."tokenEndpointAuthMethod"` column value.
+    pub fn parse_db_str(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            "none" => Some(Self::None),
+            "client_secret_post" => Some(Self::ClientSecretPost),
+            "client_secret_basic" => Some(Self::ClientSecretBasic),
+            _ => None,
+        }
+    }
 }
 
 /// The longest redirect URI a client may register (`MAX_REDIRECT_URI_LENGTH`).
@@ -1579,30 +1619,6 @@ pub struct AuthenticatedOAuthPrincipal {
 // 8. Core OAuth 2.1 Server Engine (DCR, Authorize, Consent, Token, Revoke)
 // ============================================================================
 
-#[derive(Debug, Clone)]
-struct OAuthGrant {
-    grant_id: String,
-    client_id: String,
-    client_name: String,
-    user_id: String,
-    project_id: String,
-    scopes: Vec<McpOAuthScope>,
-    resource: String,
-    revoked: bool,
-}
-
-#[derive(Debug, Clone)]
-struct StoredToken {
-    token_type: McpOAuthTokenType,
-    grant_id: String,
-    redirect_uri: Option<String>,
-    code_challenge: Option<String>,
-    expires_at: DateTime<Utc>,
-    /// Set atomically on single-use consumption (auth codes and rotated refresh tokens).
-    consumed_at: Option<DateTime<Utc>>,
-    revoked: bool,
-}
-
 /// Response returned by `POST /mcp/oauth/register` (`RegistrationEndpoint.ts`): what was
 /// registered, which is not always what was asked for.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1800,12 +1816,266 @@ pub struct TokenEndpointResponse {
     pub scope: String,
 }
 
+/// Persisted OAuth 2.1 grant record (`"McpOAuthGrant"`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OAuthGrantRecord {
+    /// Grant UUID (`_id`).
+    pub grant_id: String,
+    /// Client ID (`clientId` — registered client UUID or CIMD URL).
+    pub client_id: String,
+    /// Display name of the client (`name`).
+    pub client_name: String,
+    /// Acting user UUID (`userId`).
+    pub user_id: String,
+    /// Pinned project UUID (`projectId`).
+    pub project_id: String,
+    /// Granted scopes (`scope`).
+    pub scopes: Vec<McpOAuthScope>,
+    /// Canonical MCP resource URL (`resource`).
+    pub resource: String,
+    /// True once revoked (`deletedAt IS NOT NULL`).
+    pub revoked: bool,
+}
+
+/// Persisted OAuth 2.1 token record (`"McpOAuthToken"`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredOAuthToken {
+    /// Authorization code, access token, or refresh token.
+    pub token_type: McpOAuthTokenType,
+    /// Owning grant UUID (`mcpOAuthGrantId`).
+    pub grant_id: String,
+    /// Redirect URI bound to an authorization code (`redirectUri`).
+    pub redirect_uri: Option<String>,
+    /// PKCE S256 code challenge bound to an authorization code (`codeChallenge`).
+    pub code_challenge: Option<String>,
+    /// Expiration timestamp (`expiresAt`).
+    pub expires_at: DateTime<Utc>,
+    /// Atomic single-use consumption timestamp (`consumedAt`).
+    pub consumed_at: Option<DateTime<Utc>>,
+    /// True once revoked (`deletedAt IS NOT NULL`).
+    pub revoked: bool,
+}
+
+/// Pluggable persistence backend for MCP OAuth 2.1 clients, grants, authorization codes,
+/// access tokens, and rotating refresh tokens.
+#[async_trait]
+pub trait McpOAuthStore: Send + Sync + std::fmt::Debug {
+    /// Persists a newly registered OAuth client (`"McpOAuthClient"`).
+    async fn insert_client(
+        &self,
+        client: &RegisteredOAuthClient,
+        now: DateTime<Utc>,
+    ) -> Result<(), String>;
+
+    /// Looks up a registered OAuth client by `client_id`.
+    async fn find_client(&self, client_id: &str) -> Result<Option<RegisteredOAuthClient>, String>;
+
+    /// Atomically creates a pending grant (`"McpOAuthGrant"`) and its initial authorization
+    /// code (`"McpOAuthToken"`).
+    async fn create_grant_with_code(
+        &self,
+        grant: &OAuthGrantRecord,
+        code_hash: &str,
+        code: &StoredOAuthToken,
+        now: DateTime<Utc>,
+    ) -> Result<(), String>;
+
+    /// Looks up a live (non-revoked) token by its SHA-256 hex digest and expected type,
+    /// returning both the token record and its live owning grant.
+    async fn find_live_token(
+        &self,
+        token_hash: &str,
+        token_type: McpOAuthTokenType,
+    ) -> Result<Option<(StoredOAuthToken, OAuthGrantRecord)>, String>;
+
+    /// Atomically marks an unconsumed authorization code as consumed at `now`.
+    /// Returns `Ok(true)` if this caller claimed it, or `Ok(false)` if already consumed/gone.
+    async fn consume_auth_code(&self, token_hash: &str, now: DateTime<Utc>)
+        -> Result<bool, String>;
+
+    /// Removes or soft-deletes an expired token that is past retention.
+    async fn delete_expired_token(&self, token_hash: &str) -> Result<(), String>;
+
+    /// Atomically verifies `grant_id` is still active, marks `claim_refresh_hash` (if any)
+    /// consumed at `now` if not already consumed, and inserts the new access + refresh token pair.
+    /// Returns `Ok(Some(grant))` if issued, or `Ok(None)` if the grant was revoked/missing.
+    #[allow(clippy::too_many_arguments)]
+    async fn issue_token_pair(
+        &self,
+        grant_id: &str,
+        claim_refresh_hash: Option<&str>,
+        access_hash: &str,
+        access_expires_at: DateTime<Utc>,
+        refresh_hash: &str,
+        refresh_expires_at: DateTime<Utc>,
+        now: DateTime<Utc>,
+    ) -> Result<Option<OAuthGrantRecord>, String>;
+
+    /// Atomically revokes `grant_id` and every token issued under it.
+    async fn revoke_grant_family(&self, grant_id: &str, now: DateTime<Utc>) -> Result<(), String>;
+}
+
 #[derive(Debug, Default)]
-struct OAuthStore {
+struct OAuthMemoryState {
     clients: HashMap<String, RegisteredOAuthClient>,
-    grants: HashMap<String, OAuthGrant>,
+    grants: HashMap<String, OAuthGrantRecord>,
     /// Keyed strictly by unkeyed SHA-256 hex digest of the token.
-    tokens_by_hash: HashMap<String, StoredToken>,
+    tokens_by_hash: HashMap<String, StoredOAuthToken>,
+}
+
+/// In-memory [`McpOAuthStore`] for unit tests and single-process test fixtures.
+#[derive(Debug, Default)]
+pub struct InMemoryMcpOAuthStore {
+    inner: RwLock<OAuthMemoryState>,
+}
+
+impl InMemoryMcpOAuthStore {
+    /// Creates an empty in-memory OAuth store.
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+#[async_trait]
+impl McpOAuthStore for InMemoryMcpOAuthStore {
+    async fn insert_client(
+        &self,
+        client: &RegisteredOAuthClient,
+        _now: DateTime<Utc>,
+    ) -> Result<(), String> {
+        self.inner
+            .write()
+            .clients
+            .insert(client.client_id.clone(), client.clone());
+        Ok(())
+    }
+
+    async fn find_client(&self, client_id: &str) -> Result<Option<RegisteredOAuthClient>, String> {
+        Ok(self.inner.read().clients.get(client_id).cloned())
+    }
+
+    async fn create_grant_with_code(
+        &self,
+        grant: &OAuthGrantRecord,
+        code_hash: &str,
+        code: &StoredOAuthToken,
+        _now: DateTime<Utc>,
+    ) -> Result<(), String> {
+        let mut store = self.inner.write();
+        store.grants.insert(grant.grant_id.clone(), grant.clone());
+        store
+            .tokens_by_hash
+            .insert(code_hash.to_owned(), code.clone());
+        Ok(())
+    }
+
+    async fn find_live_token(
+        &self,
+        token_hash: &str,
+        token_type: McpOAuthTokenType,
+    ) -> Result<Option<(StoredOAuthToken, OAuthGrantRecord)>, String> {
+        let store = self.inner.read();
+        let Some(token) = store
+            .tokens_by_hash
+            .get(token_hash)
+            .filter(|t| t.token_type == token_type && !t.revoked)
+            .cloned()
+        else {
+            return Ok(None);
+        };
+        let Some(grant) = store
+            .grants
+            .get(&token.grant_id)
+            .filter(|g| !g.revoked)
+            .cloned()
+        else {
+            return Ok(None);
+        };
+        Ok(Some((token, grant)))
+    }
+
+    async fn consume_auth_code(
+        &self,
+        token_hash: &str,
+        now: DateTime<Utc>,
+    ) -> Result<bool, String> {
+        let mut store = self.inner.write();
+        let Some(token) = store.tokens_by_hash.get_mut(token_hash) else {
+            return Ok(false);
+        };
+        if token.revoked
+            || token.token_type != McpOAuthTokenType::AuthorizationCode
+            || token.consumed_at.is_some()
+        {
+            return Ok(false);
+        }
+        token.consumed_at = Some(now);
+        Ok(true)
+    }
+
+    async fn delete_expired_token(&self, token_hash: &str) -> Result<(), String> {
+        self.inner.write().tokens_by_hash.remove(token_hash);
+        Ok(())
+    }
+
+    async fn issue_token_pair(
+        &self,
+        grant_id: &str,
+        claim_refresh_hash: Option<&str>,
+        access_hash: &str,
+        access_expires_at: DateTime<Utc>,
+        refresh_hash: &str,
+        refresh_expires_at: DateTime<Utc>,
+        now: DateTime<Utc>,
+    ) -> Result<Option<OAuthGrantRecord>, String> {
+        let mut store = self.inner.write();
+        let Some(grant) = store.grants.get(grant_id).filter(|g| !g.revoked).cloned() else {
+            return Ok(None);
+        };
+        if let Some(token) = claim_refresh_hash.and_then(|hash| store.tokens_by_hash.get_mut(hash))
+        {
+            token.consumed_at.get_or_insert(now);
+        }
+        store.tokens_by_hash.insert(
+            access_hash.to_owned(),
+            StoredOAuthToken {
+                token_type: McpOAuthTokenType::AccessToken,
+                grant_id: grant.grant_id.clone(),
+                redirect_uri: None,
+                code_challenge: None,
+                expires_at: access_expires_at,
+                consumed_at: None,
+                revoked: false,
+            },
+        );
+        store.tokens_by_hash.insert(
+            refresh_hash.to_owned(),
+            StoredOAuthToken {
+                token_type: McpOAuthTokenType::RefreshToken,
+                grant_id: grant.grant_id.clone(),
+                redirect_uri: None,
+                code_challenge: None,
+                expires_at: refresh_expires_at,
+                consumed_at: None,
+                revoked: false,
+            },
+        );
+        Ok(Some(grant))
+    }
+
+    async fn revoke_grant_family(&self, grant_id: &str, _now: DateTime<Utc>) -> Result<(), String> {
+        let mut store = self.inner.write();
+        store
+            .grants
+            .entry(grant_id.to_owned())
+            .and_modify(|grant| grant.revoked = true);
+        for tok in store.tokens_by_hash.values_mut() {
+            if tok.grant_id == grant_id {
+                tok.revoked = true;
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Complete MCP OAuth 2.1 authorization engine.
@@ -1818,7 +2088,8 @@ pub struct McpOAuthServer {
     pub live_access: Arc<dyn LiveAccessChecker>,
     /// Fixed-window rate limiter.
     pub rate_limiter: Arc<McpRateLimiter>,
-    store: RwLock<OAuthStore>,
+    /// Backing store for clients, grants, codes, and tokens.
+    pub store: Arc<dyn McpOAuthStore>,
 }
 
 impl std::fmt::Debug for McpOAuthServer {
@@ -1831,19 +2102,36 @@ impl std::fmt::Debug for McpOAuthServer {
 }
 
 impl McpOAuthServer {
-    /// Creates an `McpOAuthServer`.
+    /// Creates an `McpOAuthServer` backed by an in-memory store.
     pub fn new(
         config: McpOAuthConfig,
         cimd: Arc<CimdResolver>,
         live_access: Arc<dyn LiveAccessChecker>,
         rate_limiter: Arc<McpRateLimiter>,
     ) -> Self {
+        Self::with_store(
+            config,
+            cimd,
+            live_access,
+            rate_limiter,
+            Arc::new(InMemoryMcpOAuthStore::new()),
+        )
+    }
+
+    /// Creates an `McpOAuthServer` backed by a pluggable [`McpOAuthStore`] (e.g. `PgMcpOAuthStore`).
+    pub fn with_store(
+        config: McpOAuthConfig,
+        cimd: Arc<CimdResolver>,
+        live_access: Arc<dyn LiveAccessChecker>,
+        rate_limiter: Arc<McpRateLimiter>,
+        store: Arc<dyn McpOAuthStore>,
+    ) -> Self {
         Self {
             config,
             cimd,
             live_access,
             rate_limiter,
-            store: RwLock::new(OAuthStore::default()),
+            store,
         }
     }
 
@@ -1859,7 +2147,7 @@ impl McpOAuthServer {
     }
 
     /// Dynamic Client Registration (`POST /mcp/oauth/register`).
-    pub fn register_client(
+    pub async fn register_client(
         &self,
         metadata: ClientMetadata,
         now: DateTime<Utc>,
@@ -1878,7 +2166,10 @@ impl McpOAuthServer {
             client_secret_hash: client_secret.as_deref().map(McpOAuthSecret::hash),
             is_cimd: false,
         };
-        self.store.write().clients.insert(client_id.clone(), record);
+        self.store
+            .insert_client(&record, now)
+            .await
+            .map_err(|_| server_error())?;
 
         Ok(RegisterClientResponse {
             client_id,
@@ -1904,7 +2195,12 @@ impl McpOAuthServer {
         &self,
         client_id: &str,
     ) -> Result<Option<RegisteredOAuthClient>, OAuthError> {
-        if let Some(existing) = self.store.read().clients.get(client_id).cloned() {
+        if let Some(existing) = self
+            .store
+            .find_client(client_id)
+            .await
+            .map_err(|_| server_error())?
+        {
             return Ok(Some(existing));
         }
         if self.config.cimd_enabled
@@ -2097,43 +2393,40 @@ impl McpOAuthServer {
     /// Records a member's approval of `request` in `project_id` with `scopes`, and issues the
     /// 5-minute single-use code its client collects the tokens with
     /// (`McpOAuthGrantService.createPendingGrant`, `McpOAuthTokenService.issueAuthorizationCode`).
-    pub fn grant_consent(
+    pub async fn grant_consent(
         &self,
         request: &McpOAuthAuthorizationRequest,
         user_id: &str,
         project_id: &str,
         scopes: Vec<McpOAuthScope>,
         now: DateTime<Utc>,
-    ) -> String {
+    ) -> Result<String, OAuthError> {
         let grant_id = Uuid::new_v4().to_string();
         let code = McpOAuthSecret::mint(McpOAuthTokenType::AuthorizationCode);
-        let mut store = self.store.write();
-        store.grants.insert(
-            grant_id.clone(),
-            OAuthGrant {
-                grant_id: grant_id.clone(),
-                client_id: request.client_id.clone(),
-                client_name: request.client_name.clone(),
-                user_id: user_id.to_string(),
-                project_id: project_id.to_string(),
-                scopes,
-                resource: request.resource.clone(),
-                revoked: false,
-            },
-        );
-        store.tokens_by_hash.insert(
-            McpOAuthSecret::hash(&code),
-            StoredToken {
-                token_type: McpOAuthTokenType::AuthorizationCode,
-                grant_id,
-                redirect_uri: Some(request.redirect_uri.clone()),
-                code_challenge: Some(request.code_challenge.clone()),
-                expires_at: now + ChronoDuration::seconds(AUTH_CODE_TTL_SECS),
-                consumed_at: None,
-                revoked: false,
-            },
-        );
-        code
+        let grant = OAuthGrantRecord {
+            grant_id: grant_id.clone(),
+            client_id: request.client_id.clone(),
+            client_name: request.client_name.clone(),
+            user_id: user_id.to_string(),
+            project_id: project_id.to_string(),
+            scopes,
+            resource: request.resource.clone(),
+            revoked: false,
+        };
+        let token = StoredOAuthToken {
+            token_type: McpOAuthTokenType::AuthorizationCode,
+            grant_id,
+            redirect_uri: Some(request.redirect_uri.clone()),
+            code_challenge: Some(request.code_challenge.clone()),
+            expires_at: now + ChronoDuration::seconds(AUTH_CODE_TTL_SECS),
+            consumed_at: None,
+            revoked: false,
+        };
+        self.store
+            .create_grant_with_code(&grant, &McpOAuthSecret::hash(&code), &token, now)
+            .await
+            .map_err(|_| server_error())?;
+        Ok(code)
     }
 
     /// Token Endpoint (`POST /mcp/oauth/token`): exchanges `authorization_code` or rotates `refresh_token`.
@@ -2193,17 +2486,18 @@ impl McpOAuthServer {
                 "code_verifier is required: this server requires PKCE.",
             ));
         };
-        let grant = self.spend_code(client, code, params, verifier, now)?;
+        let grant = self.spend_code(client, code, params, verifier, now).await?;
         // The member approved a moment ago, but a moment is long enough to be blocked or removed
         // in, so they are asked again, the way every later use of the grant will be.
         if let Err(err) = self
             .check_grant_access(&grant, INVALID_CODE_DESCRIPTION)
             .await
         {
-            self.revoke_grant(&grant.grant_id);
+            self.revoke_grant(&grant.grant_id, now).await;
             return Err(err);
         }
         self.issue_tokens(&grant.grant_id, None, INVALID_CODE_DESCRIPTION, now)
+            .await
     }
 
     /// Claims an authorization code for `client`, as `TokenEndpoint.exchangeAuthorizationCode`
@@ -2215,18 +2509,18 @@ impl McpOAuthServer {
     /// apart - so whatever the first exchange issued is revoked (OAuth 2.1 section 4.1.3). Once
     /// claimed, a code is spent whatever happens: it gets one attempt, and a failed attempt takes
     /// the grant it would have activated with it.
-    fn spend_code(
+    async fn spend_code(
         &self,
         client: &RegisteredOAuthClient,
         code: &str,
         params: &TokenEndpointParams,
         verifier: &str,
         now: DateTime<Utc>,
-    ) -> Result<OAuthGrant, OAuthError> {
+    ) -> Result<OAuthGrantRecord, OAuthError> {
         let invalid = || invalid_grant(INVALID_CODE_DESCRIPTION);
-        let mut store = self.store.write();
-        let Some((hash, token, grant)) =
-            find_live_token(&store, code, McpOAuthTokenType::AuthorizationCode)
+        let Some((hash, token, grant)) = self
+            .find_live_secret(code, McpOAuthTokenType::AuthorizationCode)
+            .await?
         else {
             return Err(invalid());
         };
@@ -2234,23 +2528,28 @@ impl McpOAuthServer {
             return Err(invalid());
         }
         if token.consumed_at.is_some() {
-            revoke_grant_family_locked(&mut store, &grant.grant_id);
+            self.revoke_grant(&grant.grant_id, now).await;
             return Err(invalid());
         }
         if now >= token.expires_at {
             return Err(invalid());
         }
-        store
-            .tokens_by_hash
-            .entry(hash.clone())
-            .and_modify(|stored| stored.consumed_at = Some(now));
+        let claimed = self
+            .store
+            .consume_auth_code(&hash, now)
+            .await
+            .map_err(|_| server_error())?;
+        if !claimed {
+            self.revoke_grant(&grant.grant_id, now).await;
+            return Err(invalid());
+        }
         // OAuth 2.1 no longer asks for the redirect URI here (PKCE does its job), so it may be
         // left out; one that is sent must be the one the code was delivered to.
         let redirect_uri_matches = present(params.redirect_uri.as_deref())
             .is_none_or(|uri| token.redirect_uri.as_deref() == Some(uri));
         let challenge = token.code_challenge.as_deref().unwrap_or_default();
         if !redirect_uri_matches || !Pkce::verify(verifier, challenge) {
-            revoke_grant_family_locked(&mut store, &grant.grant_id);
+            self.revoke_grant(&grant.grant_id, now).await;
             return Err(invalid());
         }
         Ok(grant)
@@ -2266,40 +2565,37 @@ impl McpOAuthServer {
             return Err(invalid_request("refresh_token is required."));
         };
         let invalid = || invalid_grant(INVALID_REFRESH_TOKEN_DESCRIPTION);
-        let (hash, grant) = {
-            let mut store = self.store.write();
-            let Some((hash, token, grant)) =
-                find_live_token(&store, refresh_token, McpOAuthTokenType::RefreshToken)
-            else {
-                return Err(invalid());
-            };
-            if grant.client_id != client.client_id {
-                return Err(invalid());
-            }
-            if now >= token.expires_at {
-                // Nothing can come of an expired token, so a day on it is let go.
-                if now.signed_duration_since(token.expires_at).num_seconds()
-                    > EXPIRED_TOKEN_RETENTION_SECS
-                {
-                    store.tokens_by_hash.remove(&hash);
-                }
-                return Err(invalid());
-            }
-            assert_scope_not_widened(&params.scope, &grant.scopes)?;
-            // Rotated out a while ago and presented again: somebody holds a copy, so the grant
-            // goes and both holders are signed out. Inside the grace period it is a retry of a
-            // refresh whose answer was lost, or a second worker of the same client, and it gets
-            // a pair of its own.
-            if let Some(consumed_at) = token.consumed_at {
-                if now.signed_duration_since(consumed_at).num_milliseconds()
-                    > REFRESH_REUSE_GRACE_SECS * 1000
-                {
-                    revoke_grant_family_locked(&mut store, &grant.grant_id);
-                    return Err(invalid());
-                }
-            }
-            (hash, grant)
+        let Some((hash, token, grant)) = self
+            .find_live_secret(refresh_token, McpOAuthTokenType::RefreshToken)
+            .await?
+        else {
+            return Err(invalid());
         };
+        if grant.client_id != client.client_id {
+            return Err(invalid());
+        }
+        if now >= token.expires_at {
+            // Nothing can come of an expired token, so a day on it is let go.
+            if now.signed_duration_since(token.expires_at).num_seconds()
+                > EXPIRED_TOKEN_RETENTION_SECS
+            {
+                let _ = self.store.delete_expired_token(&hash).await;
+            }
+            return Err(invalid());
+        }
+        assert_scope_not_widened(&params.scope, &grant.scopes)?;
+        // Rotated out a while ago and presented again: somebody holds a copy, so the grant
+        // goes and both holders are signed out. Inside the grace period it is a retry of a
+        // refresh whose answer was lost, or a second worker of the same client, and it gets
+        // a pair of its own.
+        if let Some(consumed_at) = token.consumed_at {
+            if now.signed_duration_since(consumed_at).num_milliseconds()
+                > REFRESH_REUSE_GRACE_SECS * 1000
+            {
+                self.revoke_grant(&grant.grant_id, now).await;
+                return Err(invalid());
+            }
+        }
         // Asked before the token is spent, so a refusal leaves the client a refresh token that
         // still works rather than one that would look like a replay next time.
         self.check_grant_access(&grant, INVALID_REFRESH_TOKEN_DESCRIPTION)
@@ -2310,13 +2606,31 @@ impl McpOAuthServer {
             INVALID_REFRESH_TOKEN_DESCRIPTION,
             now,
         )
+        .await
+    }
+
+    async fn find_live_secret(
+        &self,
+        secret: &str,
+        token_type: McpOAuthTokenType,
+    ) -> Result<Option<(String, StoredOAuthToken, OAuthGrantRecord)>, OAuthError> {
+        if !McpOAuthSecret::is_valid_shape(secret, token_type) {
+            return Ok(None);
+        }
+        let hash = McpOAuthSecret::hash(secret);
+        let found = self
+            .store
+            .find_live_token(&hash, token_type)
+            .await
+            .map_err(|_| server_error())?;
+        Ok(found.map(|(tok, grant)| (hash, tok, grant)))
     }
 
     /// Whether the member behind `grant` may still use it: `invalid_grant` with
     /// `invalid_description` when not, `server_error` when that could not be found out.
     async fn check_grant_access(
         &self,
-        grant: &OAuthGrant,
+        grant: &OAuthGrantRecord,
         invalid_description: &str,
     ) -> Result<(), OAuthError> {
         match self
@@ -2336,25 +2650,50 @@ impl McpOAuthServer {
     /// The grant can be revoked under the request - a replayed code or refresh token, while
     /// this one was asking about the member - and a pair issued from it then has nothing to
     /// belong to. That is the replay answer, `invalid_grant` (`TokenEndpoint.issueTokens`).
-    fn issue_tokens(
+    async fn issue_tokens(
         &self,
         grant_id: &str,
         claim: Option<&str>,
         invalid_description: &str,
         now: DateTime<Utc>,
     ) -> Result<TokenEndpointResponse, OAuthError> {
-        let mut store = self.store.write();
-        let Some(grant) = store.grants.get(grant_id).filter(|g| !g.revoked).cloned() else {
+        let at = McpOAuthSecret::mint(McpOAuthTokenType::AccessToken);
+        let rt = McpOAuthSecret::mint(McpOAuthTokenType::RefreshToken);
+        let at_hash = McpOAuthSecret::hash(&at);
+        let rt_hash = McpOAuthSecret::hash(&rt);
+        let access_expires_at = now + ChronoDuration::seconds(ACCESS_TOKEN_TTL_SECS);
+        let refresh_expires_at = now + ChronoDuration::seconds(REFRESH_TOKEN_TTL_SECS);
+
+        let Some(grant) = self
+            .store
+            .issue_token_pair(
+                grant_id,
+                claim,
+                &at_hash,
+                access_expires_at,
+                &rt_hash,
+                refresh_expires_at,
+                now,
+            )
+            .await
+            .map_err(|_| server_error())?
+        else {
             return Err(invalid_grant(invalid_description));
         };
-        if let Some(token) = claim.and_then(|hash| store.tokens_by_hash.get_mut(hash)) {
-            token.consumed_at.get_or_insert(now);
-        }
-        Ok(issue_token_pair_locked(&mut store, &grant, now))
+
+        Ok(TokenEndpointResponse {
+            access_token: at,
+            token_type: "Bearer".to_string(),
+            expires_in: ACCESS_TOKEN_TTL_SECS,
+            refresh_token: rt,
+            scope: McpOAuthScope::format_list(&grant.scopes),
+        })
     }
 
-    fn revoke_grant(&self, grant_id: &str) {
-        revoke_grant_family_locked(&mut self.store.write(), grant_id);
+    async fn revoke_grant(&self, grant_id: &str, now: DateTime<Utc>) {
+        if let Err(error) = self.store.revoke_grant_family(grant_id, now).await {
+            tracing::error!(grant_id, %error, "Failed to revoke MCP OAuth grant family");
+        }
     }
 
     /// Token revocation (`POST /mcp/oauth/revoke`, RFC 7009; `RevocationEndpoint.ts`).
@@ -2380,13 +2719,20 @@ impl McpOAuthServer {
         let Some(token) = present(params.token.as_deref()) else {
             return Err(invalid_request("token is required."));
         };
-        let mut store = self.store.write();
-        let found = find_live_token(&store, token, McpOAuthTokenType::RefreshToken)
-            .or_else(|| find_live_token(&store, token, McpOAuthTokenType::AccessToken));
+        let found = match self
+            .find_live_secret(token, McpOAuthTokenType::RefreshToken)
+            .await?
+        {
+            Some(found) => Some(found),
+            None => {
+                self.find_live_secret(token, McpOAuthTokenType::AccessToken)
+                    .await?
+            }
+        };
         if let Some((_, _, grant)) =
             found.filter(|(_, _, grant)| grant.client_id == client.client_id)
         {
-            revoke_grant_family_locked(&mut store, &grant.grant_id);
+            self.revoke_grant(&grant.grant_id, Utc::now()).await;
         }
         Ok(())
     }
@@ -2409,24 +2755,19 @@ impl McpOAuthServer {
         }
 
         let token_hash = McpOAuthSecret::hash(raw_token);
-        let grant = {
-            let guard = self.store.read();
-            let stored = guard
-                .tokens_by_hash
-                .get(&token_hash)
-                .filter(|stored| {
-                    stored.token_type == McpOAuthTokenType::AccessToken
-                        && !stored.revoked
-                        && now < stored.expires_at
-                })
-                .ok_or_else(refused)?;
-            guard
-                .grants
-                .get(&stored.grant_id)
-                .filter(|grant| !grant.revoked && self.config.is_this_resource(&grant.resource))
-                .cloned()
-                .ok_or_else(refused)?
-        };
+        let (stored, grant) = self
+            .store
+            .find_live_token(&token_hash, McpOAuthTokenType::AccessToken)
+            .await
+            .map_err(AccessTokenRefusal::LookupFailed)?
+            .ok_or_else(refused)?;
+        if stored.revoked
+            || now >= stored.expires_at
+            || grant.revoked
+            || !self.config.is_this_resource(&grant.resource)
+        {
+            return Err(refused().into());
+        }
 
         // Uncached live access check on EVERY tool invocation. A lookup that fails is not a
         // refusal: as in Node, where the exception reaches the App's error handler, the request
@@ -2491,7 +2832,7 @@ impl McpOAuthServer {
 /// tokens and good for a minute, so the API checks it as it checks Node's. Claims the API would
 /// refuse (an id that is not a UUID, an address `Email.isValid` refuses) are never signed.
 fn delegation_token(
-    grant: &OAuthGrant,
+    grant: &OAuthGrantRecord,
     live: &LiveUserAccess,
     can_write: bool,
     token_signing_key: &str,
@@ -2512,72 +2853,6 @@ fn delegation_token(
         now.timestamp_millis(),
         DELEGATION_TOKEN_TTL_SECS.unsigned_abs(),
     )
-}
-
-fn issue_token_pair_locked(
-    store: &mut OAuthStore,
-    grant: &OAuthGrant,
-    now: DateTime<Utc>,
-) -> TokenEndpointResponse {
-    let at = McpOAuthSecret::mint(McpOAuthTokenType::AccessToken);
-    let rt = McpOAuthSecret::mint(McpOAuthTokenType::RefreshToken);
-    let at_hash = McpOAuthSecret::hash(&at);
-    let rt_hash = McpOAuthSecret::hash(&rt);
-
-    store.tokens_by_hash.insert(
-        at_hash,
-        StoredToken {
-            token_type: McpOAuthTokenType::AccessToken,
-            grant_id: grant.grant_id.clone(),
-            redirect_uri: None,
-            code_challenge: None,
-            expires_at: now + ChronoDuration::seconds(ACCESS_TOKEN_TTL_SECS),
-            consumed_at: None,
-            revoked: false,
-        },
-    );
-    store.tokens_by_hash.insert(
-        rt_hash,
-        StoredToken {
-            token_type: McpOAuthTokenType::RefreshToken,
-            grant_id: grant.grant_id.clone(),
-            redirect_uri: None,
-            code_challenge: None,
-            expires_at: now + ChronoDuration::seconds(REFRESH_TOKEN_TTL_SECS),
-            consumed_at: None,
-            revoked: false,
-        },
-    );
-
-    TokenEndpointResponse {
-        access_token: at,
-        token_type: "Bearer".to_string(),
-        expires_in: ACCESS_TOKEN_TTL_SECS,
-        refresh_token: rt,
-        scope: McpOAuthScope::format_list(&grant.scopes),
-    }
-}
-
-/// The token `secret` names and its grant, both still standing, with the token's hash
-/// (`McpOAuthTokenService.findBySecret`: a secret of the wrong shape is never looked up).
-fn find_live_token(
-    store: &OAuthStore,
-    secret: &str,
-    token_type: McpOAuthTokenType,
-) -> Option<(String, StoredToken, OAuthGrant)> {
-    if !McpOAuthSecret::is_valid_shape(secret, token_type) {
-        return None;
-    }
-    let hash = McpOAuthSecret::hash(secret);
-    let token = store
-        .tokens_by_hash
-        .get(&hash)
-        .filter(|t| t.token_type == token_type && !t.revoked)?
-        .clone();
-    // Revoking a grant revokes its tokens too, so a live token's grant is live; checked anyway.
-    let grant = store.grants.get(&token.grant_id);
-    let grant = grant.filter(|g| !g.revoked)?.clone();
-    Some((hash, token, grant))
 }
 
 /// A refresh may narrow the access it was issued with or keep it, never widen it
@@ -2601,18 +2876,6 @@ fn assert_scope_not_widened(
         ));
     }
     Ok(())
-}
-
-fn revoke_grant_family_locked(store: &mut OAuthStore, grant_id: &str) {
-    store
-        .grants
-        .entry(grant_id.to_string())
-        .and_modify(|grant| grant.revoked = true);
-    for tok in store.tokens_by_hash.values_mut() {
-        if tok.grant_id == grant_id {
-            tok.revoked = true;
-        }
-    }
 }
 
 /// What `WWW-Authenticate` says beside the 401 to a client that tried HTTP Basic and failed
@@ -2821,7 +3084,7 @@ mod tests {
             }
             let envelope: Value = serde_json::from_str(&payload)?;
             let claims = &envelope["c"];
-            let grant = OAuthGrant {
+            let grant = OAuthGrantRecord {
                 grant_id: text(claims, "g")?,
                 client_id: text(claims, "ci")?,
                 client_name: text(claims, "cn")?,
@@ -2858,7 +3121,7 @@ mod tests {
 
     #[test]
     fn claims_the_api_would_refuse_are_never_signed() {
-        let grant = OAuthGrant {
+        let grant = OAuthGrantRecord {
             grant_id: "93000000-0000-4000-8000-000000000001".to_string(),
             client_id: "client-1".to_string(),
             client_name: "Claude".to_string(),

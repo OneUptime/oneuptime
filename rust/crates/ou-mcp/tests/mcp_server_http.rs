@@ -20,14 +20,17 @@ async fn mint_oauth_token(
     scope: &str,
 ) -> Result<TokenEndpointResponse, Box<dyn std::error::Error>> {
     let now = Utc::now();
-    let reg = state.oauth.register_client(
-        ClientMetadata::parse_registration_request(&json!({
-            "client_name": "Test MCP Client",
-            "redirect_uris": ["http://127.0.0.1:9000/cb"],
-            "token_endpoint_auth_method": "none",
-        }))?,
-        now,
-    )?;
+    let reg = state
+        .oauth
+        .register_client(
+            ClientMetadata::parse_registration_request(&json!({
+                "client_name": "Test MCP Client",
+                "redirect_uris": ["http://127.0.0.1:9000/cb"],
+                "token_endpoint_auth_method": "none",
+            }))?,
+            now,
+        )
+        .await?;
     let verifier = "v".repeat(50);
     let challenge = Pkce::compute_challenge(&verifier);
     let req = state
@@ -46,7 +49,8 @@ async fn mint_oauth_token(
         .map_err(|refusal| format!("{refusal:?}"))?;
     let code = state
         .oauth
-        .grant_consent(&req, user_id, project_id, req.scopes.clone(), now);
+        .grant_consent(&req, user_id, project_id, req.scopes.clone(), now)
+        .await?;
     let tokens = state
         .oauth
         .exchange_token(

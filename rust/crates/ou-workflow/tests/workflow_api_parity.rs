@@ -748,6 +748,7 @@ fn state_with_deliveries(
         schedule_reconciler: parking_lot::Mutex::new(Default::default()),
         huntress_deliveries,
         member_tokens: parking_lot::Mutex::new(Default::default()),
+        auth_resolver: None,
     })
 }
 

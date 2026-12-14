@@ -25,7 +25,10 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Extension, Json, Router};
 use ou_markdown::{fit_push_texts, utf16_len, MAX_PUSH_TEXT_BYTES};
-use ou_security::{get_ipv6_network_rate_limit, RateLimitClient};
+use ou_security::{
+    count_client_request, get_ipv6_network_rate_limit, window_index_for, ClientCounterSpec,
+    RateLimitClient, RateLimitStore,
+};
 use ou_wire::ExceptionCode;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -214,6 +217,12 @@ pub struct RelayRouteRateLimit {
     pub per_address: RelayRateLimiter,
     /// Each IPv6 `/64`'s minute, all its addresses together.
     pub per_ipv6_network: RelayRateLimiter,
+    /// Optional shared [`RateLimitStore`] (such as Valkey `CacheRateLimitStore`) for multi-replica
+    /// deployments; when absent, falls back to the in-process `per_address`/`per_ipv6_network`
+    /// limiters.
+    shared_store: Option<Arc<dyn RateLimitStore>>,
+    /// Prefix prepended to keys written in `shared_store` (defaults to `""`).
+    key_prefix: String,
 }
 
 impl RelayRouteRateLimit {
@@ -228,7 +237,31 @@ impl RelayRouteRateLimit {
                 get_ipv6_network_rate_limit(RELAY_RATE_LIMIT_PER_ADDRESS),
                 RELAY_RATE_LIMITER_MAX_ENTRIES,
             ),
+            shared_store: None,
+            key_prefix: String::new(),
         }
+    }
+
+    /// Creates a route rate limiter backed by a shared [`RateLimitStore`] (e.g. Valkey).
+    pub fn with_rate_limit_store(route: &'static str, store: Arc<dyn RateLimitStore>) -> Self {
+        Self::with_rate_limit_store_and_prefix(route, store, String::new())
+    }
+
+    /// Creates a route rate limiter backed by a shared [`RateLimitStore`] with a key prefix.
+    pub fn with_rate_limit_store_and_prefix(
+        route: &'static str,
+        store: Arc<dyn RateLimitStore>,
+        key_prefix: impl Into<String>,
+    ) -> Self {
+        let mut limiter = Self::new(route);
+        limiter.shared_store = Some(store);
+        limiter.key_prefix = key_prefix.into();
+        limiter
+    }
+
+    /// Returns whether this route rate limiter is backed by a shared [`RateLimitStore`].
+    pub fn has_shared_store(&self) -> bool {
+        self.shared_store.is_some()
     }
 
     /// Counts one request of `key` against `limiter`, and answers whether it is refused;
@@ -265,6 +298,49 @@ impl RelayRouteRateLimit {
             .ipv6_network_64
             .is_some_and(|network| self.is_refused_by(&self.per_ipv6_network, &network, now))
     }
+
+    /// Asynchronous rate-limit check used by HTTP handlers: delegates to `shared_store`
+    /// (e.g. Valkey `CacheRateLimitStore`) when configured, falling back to the local
+    /// in-memory limiter if no shared store is attached or if the store is transiently
+    /// unavailable.
+    pub async fn is_refused_async(&self, client: &str) -> bool {
+        let Some(store) = &self.shared_store else {
+            return self.is_refused(client, Instant::now());
+        };
+        let window_secs = RATE_LIMIT_WINDOW.as_secs();
+        let window_index = window_index_for(store.now_ms(), window_secs);
+        let spec = ClientCounterSpec {
+            scope: (),
+            limit: self.per_address.max_requests,
+            ipv6_network_limit: Some(self.per_ipv6_network.max_requests),
+            key_prefix: format!("{}push-relay:{}:", self.key_prefix, self.route),
+            window_index,
+        };
+        match count_client_request(store.as_ref(), client, window_secs, &[], &[spec]).await {
+            Ok(None) => false,
+            Ok(Some(refusal)) => {
+                if refusal.is_first_refusal_in_window {
+                    let (limit, subject) = match &refusal.ipv6_network_64 {
+                        Some(net) => (self.per_ipv6_network.max_requests, net.as_str()),
+                        None => (self.per_address.max_requests, client),
+                    };
+                    tracing::warn!(
+                        "Push relay: more than {limit} {} requests in a minute from {subject}. Refusing them until the minute is over.",
+                        self.route
+                    );
+                }
+                true
+            }
+            Err(error) => {
+                tracing::warn!(
+                    route = self.route,
+                    %error,
+                    "Push relay shared rate-limit store unavailable; falling back to local limiter."
+                );
+                self.is_refused(client, Instant::now())
+            }
+        }
+    }
 }
 
 /// The relay's rate limits: `/send`'s and `/receipts`' apart, so the receipts a server
@@ -275,6 +351,31 @@ pub struct PushRelayRateLimits {
     pub send: RelayRouteRateLimit,
     /// `POST /receipts`.
     pub receipts: RelayRouteRateLimit,
+}
+
+impl PushRelayRateLimits {
+    /// Creates push relay rate limits backed by a shared [`RateLimitStore`] (e.g. Valkey).
+    pub fn with_rate_limit_store(store: Arc<dyn RateLimitStore>) -> Self {
+        Self::with_rate_limit_store_and_prefix(store, String::new())
+    }
+
+    /// Creates push relay rate limits backed by a shared [`RateLimitStore`] with a custom key prefix.
+    pub fn with_rate_limit_store_and_prefix(
+        store: Arc<dyn RateLimitStore>,
+        key_prefix: impl Into<String>,
+    ) -> Self {
+        let prefix = key_prefix.into();
+        Self {
+            send: RelayRouteRateLimit::with_rate_limit_store_and_prefix(
+                "send",
+                Arc::clone(&store),
+                prefix.clone(),
+            ),
+            receipts: RelayRouteRateLimit::with_rate_limit_store_and_prefix(
+                "receipts", store, prefix,
+            ),
+        }
+    }
 }
 
 impl Default for PushRelayRateLimits {
@@ -625,7 +726,8 @@ async fn handle_send(
     if state
         .push_relay_rate_limits
         .send
-        .is_refused(&client, Instant::now())
+        .is_refused_async(&client)
+        .await
     {
         return rate_limited();
     }
@@ -752,7 +854,8 @@ async fn handle_receipts(
     if state
         .push_relay_rate_limits
         .receipts
-        .is_refused(&client, Instant::now())
+        .is_refused_async(&client)
+        .await
     {
         return rate_limited();
     }

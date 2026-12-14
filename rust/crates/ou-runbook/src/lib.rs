@@ -14,10 +14,12 @@ mod kubernetes_action;
 mod mcp_http;
 mod mcp_proxy;
 mod mcp_stdio;
+pub mod pg_store;
 pub mod runner_runtime;
 pub mod server_api;
 pub mod ssh_step;
 mod step_dirs;
+pub mod worker_executor;
 
 pub use code_agent::{
     code_fix_command_environment, compact_messages, fingerprint_text, is_runner_own_env_name,
@@ -40,7 +42,7 @@ pub use engine::{
     RunbookQueueDispatcher, RunbookStep, RunbookStepExecutionState, RunbookStepExecutionStatus,
     RunbookTriggerType, RunnerConnectionStatus, StartRunbookRequest, SweeperSummary,
     WorkerStepExecutor, DEFAULT_CLAIM_TIMEOUT_MS, MAX_CLAIM_TIMEOUT_MS, MIN_CLAIM_TIMEOUT_MS,
-    RUNBOOK_QUEUE_NAME,
+    RUNBOOK_EXECUTION_JOB_NAME, RUNBOOK_QUEUE_NAME,
 };
 pub use governance::{
     build_runbook_input_env, evaluate_kubectl_argv, generate_webhook_secret_key, glob_match,
@@ -60,16 +62,19 @@ pub use kubectl_step::{
     build_in_cluster_kubeconfig, build_kubeconfig, format_in_cluster_server_url,
     format_request_timeout, kubectl_request_timeout_ms, SERVICE_ACCOUNT_DIR,
 };
+pub use pg_store::{sha256_hex, PgRunbookServerState, PgRunbookStore, PgRunbookStoreError};
 pub use runner_runtime::{
-    build_metrics_router, is_retryable_ingest_status, resolve_effective_capabilities,
-    result_submit_backoff, run_claimed_job_lifecycle, truncate_bytes, ClaimedRunnerJob,
-    DefaultJsStepEvaluator, JobHeartbeatOutcome, JsStepEvaluator, RunnerConfig,
-    RunnerHeartbeatReply, RunnerIngestClient, RunnerLocalCapabilityOverrides, RunnerMetricsState,
-    RunnerRuntime, RunnerRuntimeError, RunnerStanding, RunnerStepExecutor,
-    DEFAULT_SHUTDOWN_OVERALL_TIMEOUT_MS, KUBERNETES_AGENT_REGISTRATION_NOT_RUN_MESSAGE,
-    MAX_BASH_OUTPUT_BYTES, MAX_CONSECUTIVE_HEARTBEAT_FAILURES, MAX_KUBECTL_OUTPUT_BYTES,
-    PRE_SPAWN_HEARTBEAT_TIMEOUT_MS, RESULT_SUBMIT_MAX_ATTEMPTS, RUNNER_ID_NOT_SET_MESSAGE,
-    RUNNER_KEY_NOT_SET_MESSAGE, SHARED_RUNNER_REMOVED_MESSAGE,
+    build_metrics_router, is_retryable_ingest_status, poll_code_fix_work_once,
+    resolve_effective_capabilities, result_submit_backoff, run_claimed_job_lifecycle,
+    truncate_bytes, ClaimedRunnerJob, CodeFixPollOutcome, DefaultJsStepEvaluator,
+    JobHeartbeatOutcome, JsStepEvaluator, RunnerConfig, RunnerHeartbeatReply, RunnerIngestClient,
+    RunnerLocalCapabilityOverrides, RunnerMetricsState, RunnerRuntime, RunnerRuntimeError,
+    RunnerStanding, RunnerStepExecutor, CODE_FIX_FINAL_STATUS_RETRIES,
+    DEFAULT_CODE_FIX_POLL_INTERVAL_MS, DEFAULT_SHUTDOWN_OVERALL_TIMEOUT_MS,
+    KUBERNETES_AGENT_REGISTRATION_NOT_RUN_MESSAGE, MAX_BASH_OUTPUT_BYTES,
+    MAX_CONSECUTIVE_HEARTBEAT_FAILURES, MAX_KUBECTL_OUTPUT_BYTES, PRE_SPAWN_HEARTBEAT_TIMEOUT_MS,
+    RESULT_SUBMIT_MAX_ATTEMPTS, RUNNER_ID_NOT_SET_MESSAGE, RUNNER_KEY_NOT_SET_MESSAGE,
+    SHARED_RUNNER_REMOVED_MESSAGE,
 };
 pub use server_api::{
     build_router, DatabaseAgentWorkItem, ExternalMcpServerConfig, RegisteredKubernetesAiAgent,
@@ -84,3 +89,4 @@ pub use ssh_step::{
     ssh_host_key_algorithms, ssh_host_key_fingerprint, unchecked_host_key_note, SshFailure,
     SshHostKey, SshRun, SshSignIn, SshTransport, SystemSshTransport,
 };
+pub use worker_executor::{RunbookJobExecutor, DEFAULT_RUNBOOK_JOB_TIMEOUT_MS};

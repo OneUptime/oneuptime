@@ -4,9 +4,9 @@ use crate::email::{
 };
 use crate::email_service::{send_mail_of_request_body, EmailSendError, MailService};
 use crate::messaging_push::{
-    can_transition_whatsapp_status, is_valid_telegram_secret_token, send_signed_webhook,
-    verify_whatsapp_signature, whatsapp_unknown_id_http_status, ExpoPushClient, TelegramClient,
-    TelegramMessage, WhatsAppClient, WhatsAppDeliveryStatus, WhatsAppSendsOnTheirWay,
+    is_valid_telegram_secret_token, send_signed_webhook, verify_whatsapp_signature,
+    whatsapp_unknown_id_http_status, ExpoPushClient, TelegramClient, TelegramMessage,
+    WhatsAppClient, WhatsAppDeliveryStatus, WhatsAppSending, WhatsAppSendsOnTheirWay,
 };
 use crate::rules::js_number;
 use crate::slack::{build_slack_blocks, SlackBlockInput, SlackClient};
@@ -17,6 +17,10 @@ use crate::voice_sms::{
     verify_twilio_webhook_signature, CallAndSmsGatewayClient, CallAndSmsGatewayEvent,
     GatewayActionLinks, GatewayInLanguage, GatewayPayloadInput, TwilioClient, TwimlStep,
 };
+use crate::whatsapp_store::{
+    build_whatsapp_status_message, InMemoryWhatsAppStatusStore, WhatsAppSentRecord,
+    WhatsAppStatusStore, WhatsAppStatusTransition,
+};
 use axum::body::Bytes;
 use axum::extract::{OriginalUri, Path, Query, State};
 use axum::http::uri::PathAndQuery;
@@ -25,11 +29,12 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::Utc;
+use ou_base_api::AuthResolver;
 use ou_http_kit::{verify_slack_signature, SsrfPolicy};
 use ou_security::{
-    ClientIpResolver, ClusterKeyAuthorization, InMemoryRateLimitStore, WrongClusterKeyLimit,
+    ClientIpResolver, ClusterKeyAuthorization, InMemoryRateLimitStore, RateLimitStore,
+    WrongClusterKeyLimit,
 };
-use parking_lot::Mutex;
 use push_relay::push_relay_routes;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -44,6 +49,7 @@ pub mod admin_email;
 mod answers;
 mod push_relay;
 
+pub use admin_email::{AuthResolverSessions, RequestSession, RequestSessions, UserEmails};
 pub use push_relay::{
     read_push_relay_server_enabled, PushRelayRateLimits, RelayRateLimiter, RelayRouteRateLimit,
     MAX_EXPO_PUSH_RECEIPT_IDS_PER_REQUEST, PUSH_RELAY_NOT_SERVED_MESSAGE,
@@ -84,7 +90,7 @@ pub struct NotificationRouterState {
     pub whatsapp_client: Option<Arc<WhatsAppClient>>,
     pub whatsapp_app_secret: Option<String>,
     pub whatsapp_verify_token: Option<String>,
-    pub whatsapp_statuses: Mutex<HashMap<String, WhatsAppDeliveryStatus>>,
+    pub whatsapp_statuses: Arc<dyn WhatsAppStatusStore>,
     /// The `/whatsapp/send` requests Meta has not answered yet.
     pub whatsapp_sends: WhatsAppSendsOnTheirWay,
     pub expo_client: Option<Arc<ExpoPushClient>>,
@@ -162,7 +168,7 @@ impl Default for NotificationRouterState {
             whatsapp_client: None,
             whatsapp_app_secret: None,
             whatsapp_verify_token: None,
-            whatsapp_statuses: Mutex::new(HashMap::new()),
+            whatsapp_statuses: Arc::new(InMemoryWhatsAppStatusStore::new()),
             whatsapp_sends: WhatsAppSendsOnTheirWay::default(),
             expo_client: None,
             push_relay_server_enabled: false,
@@ -187,6 +193,54 @@ impl Default for NotificationRouterState {
             webhook_ssrf_policy: SsrfPolicy::default(),
             webhook_retry_delays: [Duration::from_secs(1), Duration::from_secs(2)],
         }
+    }
+}
+
+impl NotificationRouterState {
+    /// Configures a shared [`RateLimitStore`] (such as a Valkey-backed
+    /// [`ou_security::CacheRateLimitStore`]) for both `cluster_key` wrong-key limiting
+    /// and `push_relay_rate_limits`.
+    pub fn with_shared_rate_limit_store(
+        mut self,
+        cluster_key_secret: Option<String>,
+        fallback_signing_key: String,
+        store: Arc<dyn RateLimitStore>,
+    ) -> Self {
+        self.cluster_key = Arc::new(ClusterKeyAuthorization::new(
+            cluster_key_secret,
+            fallback_signing_key,
+            Arc::new(WrongClusterKeyLimit::new(Arc::clone(&store))),
+            self.client_ip_resolver,
+        ));
+        self.push_relay_rate_limits = PushRelayRateLimits::with_rate_limit_store(store);
+        self
+    }
+
+    /// Configures a shared [`RateLimitStore`] with a custom key prefix for `push_relay_rate_limits`
+    /// while also wiring `cluster_key` to the same store.
+    pub fn with_shared_rate_limit_store_and_prefix(
+        mut self,
+        cluster_key_secret: Option<String>,
+        fallback_signing_key: String,
+        store: Arc<dyn RateLimitStore>,
+        push_relay_key_prefix: impl Into<String>,
+    ) -> Self {
+        self.cluster_key = Arc::new(ClusterKeyAuthorization::new(
+            cluster_key_secret,
+            fallback_signing_key,
+            Arc::new(WrongClusterKeyLimit::new(Arc::clone(&store))),
+            self.client_ip_resolver,
+        ));
+        self.push_relay_rate_limits =
+            PushRelayRateLimits::with_rate_limit_store_and_prefix(store, push_relay_key_prefix);
+        self
+    }
+
+    /// Wires `request_sessions` to an [`ou_base_api::AuthResolver`] so admin email and other
+    /// user-authenticated routes verify real signed-in users and master admins.
+    pub fn with_auth_resolver(mut self, resolver: Arc<dyn AuthResolver>) -> Self {
+        self.request_sessions = Some(Arc::new(AuthResolverSessions::new(resolver)));
+        self
     }
 }
 
@@ -1032,6 +1086,10 @@ struct WhatsAppSendRequest {
     template_text: String,
     ordered_param_names: Vec<String>,
     variables: HashMap<String, String>,
+    #[serde(default)]
+    project_id: Option<Uuid>,
+    #[serde(default)]
+    whats_app_log_id: Option<Uuid>,
 }
 
 async fn handle_whatsapp_send(
@@ -1061,10 +1119,18 @@ async fn handle_whatsapp_send(
         )
         .await;
     if let Ok(id) = &sent {
-        state
-            .whatsapp_statuses
-            .lock()
-            .insert(id.clone(), WhatsAppDeliveryStatus::Sent);
+        let record = WhatsAppSentRecord {
+            message_id: id,
+            status: WhatsAppDeliveryStatus::Sent,
+            whats_app_log_id: req.whats_app_log_id,
+            project_id: req.project_id,
+            to_number: Some(req.to.as_str()),
+            from_number: Some(req.phone_number_id.as_str()),
+            message_text: Some(req.template_text.as_str()),
+        };
+        if let Err(error) = state.whatsapp_statuses.record_sent(&record).await {
+            tracing::error!(message_id = %id, %error, "Failed to persist sent WhatsApp status");
+        }
     }
     state.whatsapp_sends.finish(on_its_way).await;
     match sent {
@@ -1186,30 +1252,42 @@ async fn handle_whatsapp_webhook_event(
     let mut send_again = false;
     // Read before the statuses are: a send that ends writes its message's id before it
     // stops being on its way, so a status finds one or the other.
-    let sending = state.whatsapp_sends.at(now_ms).await;
-    {
-        let mut store = state.whatsapp_statuses.lock();
-        for item in whatsapp_status_items(&event) {
-            let (Some(msg_id), Some(next)) = (
-                item.get("id").and_then(Value::as_str),
-                item.get("status")
-                    .and_then(|raw| WhatsAppDeliveryStatus::deserialize(raw).ok()),
-            ) else {
-                continue;
-            };
-            match store.get(msg_id).copied() {
-                Some(current) => {
-                    if can_transition_whatsapp_status(Some(current), next) {
-                        store.insert(msg_id.to_owned(), next);
-                        updated += 1;
-                    }
-                }
-                None => {
-                    send_again |= whatsapp_status_age_secs(item, now_ms).is_some_and(|age| {
-                        whatsapp_unknown_id_http_status(age, sending)
-                            == StatusCode::SERVICE_UNAVAILABLE
-                    });
-                }
+    let mut sending = state.whatsapp_sends.at(now_ms).await;
+    if matches!(sending, WhatsAppSending::NoneOnItsWay) {
+        match state.whatsapp_statuses.has_send_on_its_way().await {
+            Ok(true) => sending = WhatsAppSending::OnItsWay,
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(%error, "Failed to check in-flight WhatsApp sends in store");
+            }
+        }
+    }
+    for item in whatsapp_status_items(&event) {
+        let (Some(msg_id), Some(next)) = (
+            item.get("id").and_then(Value::as_str),
+            item.get("status")
+                .and_then(|raw| WhatsAppDeliveryStatus::deserialize(raw).ok()),
+        ) else {
+            continue;
+        };
+        let status_message = build_whatsapp_status_message(item);
+        match state
+            .whatsapp_statuses
+            .transition_status(msg_id, next, status_message.as_deref())
+            .await
+        {
+            Ok(WhatsAppStatusTransition::Updated) => {
+                updated += 1;
+            }
+            Ok(WhatsAppStatusTransition::Stale) => {}
+            Ok(WhatsAppStatusTransition::NotFound) => {
+                send_again |= whatsapp_status_age_secs(item, now_ms).is_some_and(|age| {
+                    whatsapp_unknown_id_http_status(age, sending) == StatusCode::SERVICE_UNAVAILABLE
+                });
+            }
+            Err(error) => {
+                tracing::error!(message_id = %msg_id, %error, "Failed to transition WhatsApp status");
+                send_again = true;
             }
         }
     }
