@@ -2533,6 +2533,7 @@ dependencies = [
  "serde_json",
  "sqlx",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
