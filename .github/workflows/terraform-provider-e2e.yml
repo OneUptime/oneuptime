@@ -124,6 +124,8 @@ jobs:
 
       - name: Additional Disk Cleanup
         if: steps.disk.outputs.cleaned == 'true'
+        env:
+          PROVIDER_ARTIFACT: ${{ inputs.provider_artifact }}
         run: |
           echo "=== Initial disk space ==="
           df -h
@@ -152,10 +154,13 @@ jobs:
           # Remove Julia
           sudo rm -rf /usr/local/julia* || true
 
-          # Remove Rust (cargo/rustup)
-          sudo rm -rf /usr/share/rust || true
-          sudo rm -rf /home/runner/.rustup || true
-          sudo rm -rf /home/runner/.cargo || true
+          # Remove Rust (cargo/rustup) only when reusing a pre-generated provider
+          # artifact; generating from source invokes `cargo run --bin oneuptime`.
+          if [ -n "${PROVIDER_ARTIFACT:-}" ]; then
+            sudo rm -rf /usr/share/rust || true
+            sudo rm -rf /home/runner/.rustup || true
+            sudo rm -rf /home/runner/.cargo || true
+          fi
 
           # Remove unnecessary hostedtoolcache items
           sudo rm -rf /opt/hostedtoolcache/Python || true
@@ -370,8 +375,26 @@ jobs:
         with:
           working-directory: Scripts
 
+      - name: Install Rust build dependencies
+        if: ${{ inputs.provider_artifact == '' }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mold pkg-config libssl-dev
+
+      - name: Install Rust toolchain
+        if: ${{ inputs.provider_artifact == '' }}
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry & build artifacts
+        if: ${{ inputs.provider_artifact == '' }}
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust -> target
+
       - name: Generate Terraform provider
         if: ${{ inputs.provider_artifact == '' }}
+        env:
+          CARGO_INCREMENTAL: "0"
         run: npm run generate-terraform-provider
 
       - name: Vet and unit test generated provider

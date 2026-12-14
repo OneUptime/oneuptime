@@ -88,6 +88,7 @@ jobs:
         include: ${{ fromJSON(github.event_name == 'schedule' && '[{"arch":"amd64","runner":"ubuntu-latest"},{"arch":"arm64","runner":"ubuntu-24.04-arm"}]' || '[{"arch":"amd64","runner":"ubuntu-latest"}]') }}
     env:
       CI_PIPELINE_ID: ${{ github.run_number }}
+      CARGO_INCREMENTAL: "0"
       APP_TAG: latest
       # Consistent across generator, vet/test, and build-package.sh so Go
       # reuses compiled packages from GOCACHE instead of recompiling from scratch.
@@ -191,6 +192,26 @@ jobs:
         with:
           name: ${{ inputs.provider_artifact }}
           path: Terraform
+
+      - name: Install Rust build dependencies
+        if: ${{ inputs.provider_artifact == '' }}
+        run: |
+          sudo apt-get update -qq
+          pkgs="pkg-config libssl-dev"
+          if [ "${RUNNER_ARCH}" = "X64" ]; then
+            pkgs="$pkgs mold"
+          fi
+          sudo apt-get install -y -qq $pkgs
+
+      - name: Install Rust toolchain
+        if: ${{ inputs.provider_artifact == '' }}
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry & build artifacts
+        if: ${{ inputs.provider_artifact == '' }}
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust -> target
 
       - name: Generate Terraform provider
         if: ${{ inputs.provider_artifact == '' }}
