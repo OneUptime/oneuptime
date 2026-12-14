@@ -18,9 +18,10 @@ use axum::response::Response;
 use ou_auth::account_links::js_trim;
 use ou_domain_platform::status_pages_forms::encode_url;
 use ou_frontend_host::public_pages::{
-    normalize_request_host, request_hostname, DEFAULT_PUBLIC_DASHBOARD_DESCRIPTION,
-    DEFAULT_PUBLIC_DASHBOARD_TITLE, DEFAULT_STATUS_PAGE_DESCRIPTION,
-    DEFAULT_STATUS_PAGE_FAVICON_URL, DEFAULT_STATUS_PAGE_LANGUAGE, DEFAULT_STATUS_PAGE_TITLE,
+    normalize_request_host, request_hostname, status_page_loads_tailwind_runtime,
+    DEFAULT_PUBLIC_DASHBOARD_DESCRIPTION, DEFAULT_PUBLIC_DASHBOARD_TITLE,
+    DEFAULT_STATUS_PAGE_DESCRIPTION, DEFAULT_STATUS_PAGE_FAVICON_URL, DEFAULT_STATUS_PAGE_LANGUAGE,
+    DEFAULT_STATUS_PAGE_TITLE,
 };
 use ou_frontend_host::spa::{
     is_route_reserved_against_spa_fallback, should_skip_status_page_domain_fallback_route,
@@ -273,6 +274,32 @@ fn raw_host(request: &HeaderMap) -> &str {
         .unwrap_or_default()
 }
 
+/// Tailwind browser runtime tags injected when a status page needs runtime
+/// Tailwind compilation (`status_page_loads_tailwind_runtime`) and the image
+/// lacks a pre-rendered `*.tailwind.html` variant.
+const STATUS_PAGE_TAILWIND_RUNTIME_TAGS: &str = concat!(
+    r#"<link rel="preload" href="/status-page/assets/js/tailwind-3.4.5.js" as="script">"#,
+    r#"<script src="/status-page/assets/js/tailwind-3.4.5.js"></script>"#,
+    r#"<script src="/status-page/assets/js/tailwind-reading-direction.js"></script>"#,
+);
+
+/// Inserts the Tailwind browser runtime tags into a rendered status page HTML
+/// document when `*.tailwind.html` is not present on disk.
+fn inject_tailwind_runtime_tags(html: String) -> String {
+    if html.contains("/status-page/assets/js/tailwind-3.4.5.js") {
+        return html;
+    }
+    if let Some(pos) = html.find("</head>") {
+        let mut out = String::with_capacity(html.len() + STATUS_PAGE_TAILWIND_RUNTIME_TAGS.len());
+        out.push_str(&html[..pos]);
+        out.push_str(STATUS_PAGE_TAILWIND_RUNTIME_TAGS);
+        out.push_str(&html[pos..]);
+        out
+    } else {
+        format!("{html}{STATUS_PAGE_TAILWIND_RUNTIME_TAGS}")
+    }
+}
+
 impl FrontendHost {
     /// A status page's page (`renderFrontendIndexPage` of
     /// `StatusPageFrontendConfig`): the page a preview link names, else the
@@ -285,13 +312,27 @@ impl FrontendHost {
     ) -> Option<Response> {
         let path = uri.path();
         let preview = named_in_path(path, STATUS_PAGE_PREVIEW_SEGMENT);
-        let asked = preview.unwrap_or_else(|| request_hostname(raw_host(request)));
+        let raw_host_str = raw_host(request);
+        let asked = preview.unwrap_or_else(|| request_hostname(raw_host_str));
         let data = match asked {
             "" => None,
             asked => {
                 let resolver = &self.public_pages.resolver;
                 resolver.resolve_status_page(asked, preview.is_some()).await
             }
+        };
+        let loads_tailwind_runtime = if site.has_tailwind_stylesheet {
+            status_page_loads_tailwind_runtime(
+                self.public_pages.resolver.as_ref(),
+                (!raw_host_str.is_empty()).then_some(raw_host_str),
+                &self.settings.host,
+                preview.is_some(),
+                data.as_ref(),
+                site.tailwind_classes.as_ref(),
+            )
+            .await
+        } else {
+            false
         };
         let rss_feed_path = status_page_rss_feed_path(preview);
         let (status, head) = match data {
@@ -312,8 +353,35 @@ impl FrontendHost {
                 StatusPageHead::fallback(rss_feed_path, preview.is_none()),
             ),
         };
-        let page = site.page(head.variant(self.settings.tag_manager))?;
-        let mut response = self.render(page, |slot, html| head.write(slot, html)).await;
+        let variant = head.variant(self.settings.tag_manager);
+        let (page, inject_runtime) = if loads_tailwind_runtime {
+            match site.tailwind_page(variant) {
+                Some(tailwind_page) => (tailwind_page, false),
+                None => (site.page(variant)?, true),
+            }
+        } else {
+            (site.page(variant)?, false)
+        };
+        let mut response = if inject_runtime {
+            let environment = self.environment.inline_script().await;
+            let rendered = page.render(|slot, html| match slot {
+                Slot::Environment => html.push_str(&environment),
+                slot => head.write(slot, html),
+            });
+            let html = inject_tailwind_runtime_tags(rendered);
+            let mut resp = Response::new(Body::from(html));
+            let headers = resp.headers_mut();
+            headers.insert(
+                CONTENT_TYPE,
+                HeaderValue::from_static("text/html; charset=utf-8"),
+            );
+            if page.has(Slot::Environment) {
+                super::set_environment_cache_headers(headers);
+            }
+            resp
+        } else {
+            self.render(page, |slot, html| head.write(slot, html)).await
+        };
         *response.status_mut() = status;
         let headers = response.headers_mut();
         StatusPageContentSecurityPolicy::apply(path, headers);

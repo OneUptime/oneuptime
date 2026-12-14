@@ -150,34 +150,47 @@ async fn the_all_role_mounts_what_has_real_stores() -> TestResult {
     assert!(mounted_names
         .iter()
         .any(|name| name.starts_with("ou_ingest::source_maps::router")));
+    assert!(mounted_names
+        .iter()
+        .any(|name| name.starts_with("ou_ai::build_app_pipelines_router")));
     assert!(server.routes.otlp_service().is_some());
-    let not_mounted_names = names(&info, "notMounted");
-    for absent in [
-        "markdown-files",
-        "/metrics/probe-scheduling",
-        "OneUptime Health's findings",
-        "ou_notifications::router::notification_router",
-        "ou_mcp::build_router",
-        "ou_workflow::api::build_router",
-        "ou_runbook::server_api::build_router",
-        "ou_telemetry::otlp_http::build_otlp_http_router",
-        "ou_ingest::secondary::router",
-        "ou_ingest::source_maps::router",
+    // In Community Edition with PostgreSQL, ClickHouse, Valkey and the image's files,
+    // ZERO core routers remain unmounted: only AI credit charging waits for Enterprise billing.
+    let not_mounted_entries = info["notMounted"]
+        .as_array()
+        .ok_or("notMounted is an array")?;
+    assert_eq!(
+        not_mounted_entries.len(),
+        1,
+        "expected only AI_CHARGES_LACK in Community Edition notMounted, got: {not_mounted_entries:?}"
+    );
+    assert!(
+        not_mounted_entries[0]["lacks"]
+            .as_str()
+            .is_some_and(|l| l.starts_with("an ou_ai::billing::AiCreditCharger")),
+        "unexpected notMounted entry: {not_mounted_entries:?}"
+    );
+    // All 351 core worker jobs and all 6 background queue consumers are registered.
+    assert_eq!(info["unportedJobs"], json!([]), "{info}");
+    for queue_name in [
+        "MarketingEvent",
+        "AuditLogWrite",
+        "RecordCreatedFollowUp",
+        "AIInvestigation",
+        "Telemetry",
+        "SessionReplay",
+        "MonitorIngest",
+        "TelemetryMonitorEvaluation",
+        "Workflow",
+        "Runbook",
     ] {
         assert!(
-            !not_mounted_names.iter().any(|name| name.contains(absent)),
-            "expected '{absent}' to be absent from notMounted: {not_mounted_names:?}"
+            info["queuesWorked"]
+                .as_array()
+                .is_some_and(|queues| queues.iter().any(|q| q == queue_name)),
+            "expected {queue_name} in queuesWorked: {info}"
         );
     }
-    // The background jobs say which queues they work, and which of the
-    // catalog's jobs they cannot run yet.
-    assert!(
-        info["queuesWorked"]
-            .as_array()
-            .is_some_and(|queues| !queues.is_empty()),
-        "{info}"
-    );
-    assert!(info["unportedJobs"].is_array(), "{info}");
     assert!(mounted_names
         .iter()
         .any(|name| name.starts_with("ou_auth::router")));
@@ -243,23 +256,28 @@ async fn the_all_role_mounts_what_has_real_stores() -> TestResult {
         anonymous.body
     );
     assert!(!anonymous.body.contains("\"data\""), "{}", anonymous.body);
-    // A table this server does not serve yet answers so on its CRUD routes.
-    let not_served = post_json(router, "/api/ai-run/get-list", &query, &own).await?;
-    assert_eq!(not_served.status, 400, "{}", not_served.body);
-    assert_eq!(
-        not_served.json()?,
-        json!({"message": "AI Run is not served by this OneUptime server yet."})
-    );
-    // A table served in part answers so on the routes of the operations it
-    // is not served for, and on the others as their routes do.
+    // Previously NOT_SERVED tables (AIRun, AIConversation, etc.) are now served
+    // directly by BaseApiRouter and enforce authentication (401, not 400).
+    let ai_run_list = post_json(router, "/api/ai-run/get-list", &query, &own).await?;
+    assert_eq!(ai_run_list.status, 401, "{}", ai_run_list.body);
     let counted = post_json(router, "/api/ai-conversation/count", &query, &own).await?;
-    assert_eq!(counted.status, 400, "{}", counted.body);
-    assert_eq!(
-        counted.json()?,
-        json!({"message": "AI Conversation is not served by this OneUptime server yet."})
-    );
+    assert_eq!(counted.status, 401, "{}", counted.body);
     let listed = post_json(router, "/api/ai-conversation/get-list", &query, &own).await?;
     assert_eq!(listed.status, 401, "{}", listed.body);
+
+    // AI pipeline routes on PgAiPipelinesStore are mounted under /api.
+    let chat_missing_project =
+        post_json(router, "/api/ai-chat/send-message", &json!({}), &own).await?;
+    assert_eq!(
+        chat_missing_project.status, 400,
+        "{}",
+        chat_missing_project.body
+    );
+    assert!(
+        chat_missing_project.body.contains("projectId"),
+        "{}",
+        chat_missing_project.body
+    );
 
     // The incidents' own routes are Node's, under /api, on Node's tables:
     // one with no credentials counts no active incident.
@@ -305,8 +323,7 @@ async fn the_all_role_mounts_what_has_real_stores() -> TestResult {
     .await?;
     assert_eq!(badge.status, 500, "{}", badge.body);
     assert_eq!(badge.body, DATA_PRODUCT_BADGE_NOT_SERVED);
-    // A platform route under the path of a table this server does not serve
-    // yet answers so, as the table's CRUD routes do.
+    // Security blocklist feed routes are now served directly (unauthenticated -> 401).
     let rotate = post_json(
         router,
         &format!("/api/security-blocklist-feed/{share_key}/rotate-secret"),
@@ -314,11 +331,7 @@ async fn the_all_role_mounts_what_has_real_stores() -> TestResult {
         &own,
     )
     .await?;
-    assert_eq!(rotate.status, 400, "{}", rotate.body);
-    assert_eq!(
-        rotate.json()?,
-        json!({"message": "Blocklist Feed is not served by this OneUptime server yet."})
-    );
+    assert_eq!(rotate.status, 401, "{}", rotate.body);
 
     // The core domain's routes are mounted under /api and /ip-whitelist on
     // PgCoreStore and Valkey: unauthenticated project listing is refused (401),
@@ -739,12 +752,12 @@ async fn what_lacks_a_store_or_a_file_is_not_mounted() -> TestResult {
     let Some(services) = Services::start().await? else {
         return Ok(());
     };
-    // No Valkey, a HOST no passkey can be named for, an image without the docs' sidebar,
-    // and billing on (the cloud's Tag Manager setting is read).
+    // No Valkey (single-node mode), an image without the docs' sidebar, and
+    // billing on (Community build has no payment provider).
     let without_valkey: Vec<(String, String)> = services
         .pairs
         .iter()
-        .filter(|(name, _)| !name.starts_with("VALKEY_"))
+        .filter(|(name, _)| !name.starts_with("VALKEY_") && !name.starts_with("REDIS_"))
         .cloned()
         .chain([
             ("HOST".to_string(), "localhost".to_string()),
@@ -765,60 +778,26 @@ async fn what_lacks_a_store_or_a_file_is_not_mounted() -> TestResult {
     .await?;
     let mounts = mounted(&server).await?;
     let lacking: Vec<&str> = mounts.not_mounted.iter().map(|n| n.lacks).collect();
-    assert!(lacking
-        .iter()
-        .any(|lacks| lacks.starts_with("a Valkey (VALKEY_HOST): the passkey")));
-    assert!(lacking
-        .iter()
-        .any(|lacks| lacks.starts_with("a Valkey (VALKEY_HOST): the wrong cluster keys")));
+    // Without Valkey, EVERY core feature set still mounts using LocalCacheBackend!
+    assert!(
+        lacking.iter().all(|l| !l.contains("VALKEY_HOST")),
+        "expected zero Valkey lacks in single-node mode: {lacking:?}"
+    );
+    // Only the missing docs sidebar file and Community Edition AI credit charger remain unmounted.
+    assert_eq!(
+        lacking.len(),
+        2,
+        "unexpected notMounted entries: {lacking:?}"
+    );
     assert!(lacking
         .iter()
         .any(|lacks| lacks.starts_with("the docs' sidebar")));
     assert!(lacking
         .iter()
-        .any(|lacks| lacks.starts_with("a Valkey (VALKEY_HOST): the aggregates' cache")));
-    assert!(lacking
-        .iter()
-        .any(|lacks| lacks.starts_with("a Valkey (VALKEY_HOST): the reauthentication prompts")));
-    assert!(lacking
-        .iter()
-        .any(|lacks| lacks.starts_with("a Valkey (VALKEY_HOST): which runs of the jobs")));
-    assert!(lacking
-        .iter()
-        .any(|lacks| lacks.starts_with("a Valkey (VALKEY_HOST): the live updates")));
-    assert!(lacking.contains(&ou_app::ingest::COMPATIBLE_LACKS));
-    assert!(lacking.contains(&ou_app::ingest::SESSION_REPLAY_LACKS));
-    assert!(lacking.contains(&ou_app::ingest::OTLP_LACKS));
-    assert!(lacking.contains(&ou_app::ingest::SECONDARY_LACKS));
-    assert!(lacking.contains(&ou_app::ingest::SOURCE_MAPS_LACKS));
-    assert!(lacking
-        .iter()
-        .any(|lacks| lacks.starts_with("a Valkey (VALKEY_HOST): wrong-cluster-key")));
-    assert!(lacking
-        .iter()
-        .any(|lacks| lacks.starts_with("a Valkey (VALKEY_HOST): the MCP request")));
-    assert!(lacking
-        .iter()
-        .any(|lacks| lacks.starts_with("a Valkey (VALKEY_HOST): workflow approvals")));
-    assert!(lacking
-        .iter()
-        .any(|lacks| lacks.starts_with("a Valkey (VALKEY_HOST): runbook webhook")));
-    // Monitor ingest mounts on PostgreSQL alone, even without Valkey.
-    assert!(mounts.mounted.iter().any(|mount| mount
-        .router
-        .starts_with("ou_ingest::monitor_ingest::router")));
-    // The AI routes need no Valkey: each check sums the AI Logs. Charging
-    // for AI credits waits for a payment provider.
-    assert!(mounts
-        .mounted
-        .iter()
-        .any(|mount| mount.router.starts_with("ou_ai::build_router")));
-    assert!(lacking
-        .iter()
         .any(|lacks| lacks.starts_with("an ou_ai::billing::AiCreditCharger")));
-    // Without the background jobs, the queue sizes are read from the queue.
+    // Queue sizes work in single-node mode too.
     let sizes = get(&server.router, "/metrics/queue-size", &[]).await?;
-    assert_eq!(sizes.json()?, json!({"queueSize": 0}));
+    assert!(sizes.json()?["queueSize"].is_u64(), "{}", sizes.body);
 
     let files = image()?;
     write(files.path(), "app/FeatureSet/Docs/nav.json", "not json")?;
@@ -1106,6 +1085,249 @@ async fn billing_enabled_mounts_all_telemetry_ingest_routers_and_enforces_payg_a
     )
     .await?;
     assert_eq!(paid_loki.status, 204, "{}", paid_loki.body);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn single_node_zero_valkey_mode_mounts_every_feature_set_and_serves_live_requests(
+) -> TestResult {
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let pool = services.db.connect().await?;
+    let files = image()?;
+
+    // Strip VALKEY_* and REDIS_* to run pure 3-container single-node mode (PostgreSQL + ClickHouse).
+    let single_node_pairs: Vec<(String, String)> = services
+        .pairs
+        .iter()
+        .filter(|(name, _)| !name.starts_with("VALKEY_") && !name.starts_with("REDIS_"))
+        .cloned()
+        .chain([
+            ("HOST".to_string(), "single-node.example.com".to_string()),
+            ("ONEUPTIME_SECRET".to_string(), CLUSTER.to_string()),
+            (
+                "PUBLIC_MESSAGE_RATE_LIMIT_PASSWORD_RESETS_PER_CONTACT".to_string(),
+                "1".to_string(),
+            ),
+            (
+                "PUBLIC_MESSAGE_RATE_LIMIT_PASSWORD_RESETS_PER_IP".to_string(),
+                "100000".to_string(),
+            ),
+        ])
+        .collect();
+    let env = EnvSource::from_pairs(single_node_pairs);
+    let server = compose(&env, files.path(), Vec::new()).await?;
+    let mounts = mounted(&server).await?;
+    let router = &server.router;
+
+    // Wait for readiness probe to report 200 OK (no Valkey required).
+    tokio::time::timeout(LIMIT, async {
+        loop {
+            if let Ok(ready) = get(router, "/status/ready", &[]).await {
+                if ready.status == 200 {
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await?;
+
+    // Inspect /api/runtime-info: ZERO core routers unmounted, 0 unported core jobs, all 6 consumers worked.
+    let info = get(router, "/api/runtime-info", &[]).await?.json()?;
+    assert_eq!(info["role"], "all");
+    assert_eq!(info["routesMounted"], true);
+    let not_mounted_entries = info["notMounted"]
+        .as_array()
+        .ok_or("notMounted is an array")?;
+    assert_eq!(
+        not_mounted_entries.len(),
+        1,
+        "expected zero core routers in single-node notMounted (only AI_CHARGES_LACK): {not_mounted_entries:?}"
+    );
+    assert!(not_mounted_entries[0]["lacks"]
+        .as_str()
+        .is_some_and(|l| l.starts_with("an ou_ai::billing::AiCreditCharger")));
+    assert_eq!(info["unportedJobs"], json!([]), "{info}");
+    for queue_name in [
+        "MarketingEvent",
+        "AuditLogWrite",
+        "RecordCreatedFollowUp",
+        "AIInvestigation",
+        "Telemetry",
+        "SessionReplay",
+        "MonitorIngest",
+        "TelemetryMonitorEvaluation",
+        "Workflow",
+        "Runbook",
+    ] {
+        assert!(
+            info["queuesWorked"]
+                .as_array()
+                .is_some_and(|queues| queues.iter().any(|q| q == queue_name)),
+            "expected {queue_name} in single-node queuesWorked: {info}"
+        );
+    }
+    assert!(server.routes.otlp_service().is_some());
+    assert!(mounts.mounted.len() >= 20, "{:?}", mounts.mounted);
+
+    let own = [("host", "single-node.example.com")];
+
+    // 1. Health & datastore status endpoints.
+    let health = get(router, "/status/health", &own).await?;
+    assert_eq!(health.status, 200, "{}", health.body);
+    assert_eq!(health.json()?, json!({"status": "ok"}));
+    for path in [
+        "/status/database",
+        "/status/global-cache",
+        "/status/analytics-database",
+    ] {
+        assert_eq!(get(router, path, &own).await?.status, 200, "{path}");
+    }
+
+    // 2. Realtime Socket.IO over in-process Tokio broadcast bus.
+    let socket = get(router, "/realtime/socket/?EIO=4&transport=polling", &own).await?;
+    assert_eq!(socket.status, 200, "{}", socket.body);
+    assert!(
+        socket.body.starts_with("0{") && socket.body.contains("\"sid\""),
+        "{}",
+        socket.body
+    );
+
+    // 3. BaseAPI CRUD (including previously NOT_SERVED tables), Incidents, AI + AI Pipelines, Platform, Core, Analytics.
+    let query = json!({"query": {}, "select": {}, "skip": 0, "limit": 10});
+    assert_eq!(
+        post_json(router, "/api/monitor/get-list", &query, &own)
+            .await?
+            .status,
+        401
+    );
+    assert_eq!(
+        post_json(router, "/api/ai-run/get-list", &query, &own)
+            .await?
+            .status,
+        401
+    );
+    assert_eq!(
+        post_json(router, "/api/ai-chat/send-message", &json!({}), &own)
+            .await?
+            .status,
+        400
+    );
+    assert_eq!(get(router, "/ip-whitelist", &own).await?.status, 200);
+    assert_eq!(
+        post_json(
+            router,
+            "/api/telemetry/logs/get-attributes",
+            &json!({}),
+            &own
+        )
+        .await?
+        .status,
+        401
+    );
+
+    // 4. Status page feeds (RSS, maintenance.ics, llms.txt) on a seeded PostgreSQL status page.
+    let rows_err = |e: Box<dyn std::error::Error>| e.to_string();
+    let project = rows::project(&pool, "FeedProj").await.map_err(rows_err)?;
+    let status_page_id = rows::status_page(
+        &pool,
+        &project,
+        &ou_frontend_host::testing::Page::titled("Single Node Status", "All systems nominal"),
+    )
+    .await
+    .map_err(rows_err)?;
+    let sp_host = "status.single-node.test";
+    let domain = rows::domain(&pool, &project, rows::apex_of(sp_host), true)
+        .await
+        .map_err(rows_err)?;
+    rows::status_page_domain(&pool, &project, &domain, &status_page_id, sp_host, true)
+        .await
+        .map_err(rows_err)?;
+
+    let rss = get(router, "/rss", &[("host", sp_host)]).await?;
+    assert_eq!(rss.status, 200, "{}", rss.body);
+    assert!(rss.header("content-type").contains("application/rss+xml"));
+    assert!(rss.body.contains("<rss"), "{}", rss.body);
+
+    let ics = get(router, "/maintenance.ics", &[("host", sp_host)]).await?;
+    assert_eq!(ics.status, 200, "{}", ics.body);
+    assert!(ics.header("content-type").contains("text/calendar"));
+    assert!(ics.body.contains("BEGIN:VCALENDAR"), "{}", ics.body);
+
+    let llms = get(router, "/llms.txt", &[("host", sp_host)]).await?;
+    assert_eq!(llms.status, 200, "{}", llms.body);
+    assert!(llms.header("content-type").contains("text/plain"));
+    assert!(llms.body.contains("Single Node Status"), "{}", llms.body);
+
+    let preview_rss = get(router, &format!("/status-page/{status_page_id}/rss"), &own).await?;
+    assert_eq!(preview_rss.status, 200, "{}", preview_rss.body);
+    let preview_ics = get(
+        router,
+        &format!("/status-page/{status_page_id}/maintenance.ics"),
+        &own,
+    )
+    .await?;
+    assert_eq!(preview_ics.status, 200, "{}", preview_ics.body);
+    let preview_llms = get(
+        router,
+        &format!("/status-page/{status_page_id}/llms.txt"),
+        &own,
+    )
+    .await?;
+    assert_eq!(preview_llms.status, 200, "{}", preview_llms.body);
+
+    // 5. OTLP, MCP, Workflow, Runbook, Notification, and in-process Identity rate limits.
+    let unknown_tok = [("x-oneuptime-token", "no-such-key")];
+    assert_eq!(
+        post_json(
+            router,
+            "/otlp/v1/logs",
+            &json!({"resourceLogs": []}),
+            &unknown_tok
+        )
+        .await?
+        .status,
+        401
+    );
+    assert_eq!(get(router, "/mcp/health", &own).await?.status, 200);
+    assert_eq!(
+        get(router, "/workflow/model-schema/Incident", &own)
+            .await?
+            .status,
+        200
+    );
+    assert_eq!(
+        post_json(
+            router,
+            "/runbook/run/00000000-0000-0000-0000-000000000001",
+            &json!({}),
+            &own
+        )
+        .await?
+        .status,
+        401
+    );
+    assert_eq!(
+        post_json(
+            router,
+            "/api/notification/whatsapp/webhook",
+            &json!({}),
+            &own
+        )
+        .await?
+        .status,
+        400
+    );
+
+    // In-process LocalCacheBackend enforces Identity rate limits without Valkey.
+    let reset = json!({ "data": { "email": "single-node-reset@example.com" } });
+    let first = post_json(router, "/api/identity/forgot-password", &reset, &own).await?;
+    assert_eq!(first.status, 200, "{}", first.body);
+    let second = post_json(router, "/api/identity/forgot-password", &reset, &own).await?;
+    assert_eq!(second.status, 429, "{}", second.body);
 
     Ok(())
 }

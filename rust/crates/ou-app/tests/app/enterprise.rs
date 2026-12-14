@@ -256,6 +256,7 @@ fn datastores() -> TestResult<Datastores> {
         })?,
         cache: None,
         blob: ou_blob::BlobStore::from_config(&ou_blob::BlobBackendConfig::Memory)?,
+        local_cache: Arc::new(LocalCacheBackend::new(1024)),
     })
 }
 
@@ -969,18 +970,24 @@ async fn ai_credit_charger_bridges_billing_provider_and_clears_lack() -> TestRes
     ));
 
     // When the Enterprise module supplies a BillingProvider, BaseApi mounts
-    // ou_ai::build_router without listing an AiCreditCharger lack.
+    // every core router with ZERO entries in `not_mounted` (except Docs when
+    // the synthetic test fixture has no `nav.json`).
     let module: Arc<dyn EnterpriseModule> = Arc::new(BillingModule(provider));
     let parts = parts(AppRole::Api, Some(module))?;
     let key = signing_key();
-    let (_, mounts) = mount(&parts.context(&key));
+    let dummy_realtime = axum::Router::new();
+    let mut ctx = parts.context(&key);
+    ctx.realtime = Some(&dummy_realtime);
+    let (_, mounts) = mount(&ctx);
+    let non_docs_lacks: Vec<_> = mounts
+        .not_mounted
+        .iter()
+        .filter(|n| n.feature_set != Some(FeatureSet::Docs))
+        .collect();
     assert!(
-        mounts
-            .not_mounted
-            .iter()
-            .all(|n| !n.lacks.starts_with("an ou_ai::billing::AiCreditCharger")),
-        "{:?}",
-        mounts.not_mounted
+        non_docs_lacks.is_empty(),
+        "expected zero non-Docs notMounted entries for Api role with Enterprise BillingProvider, got: {:?}",
+        non_docs_lacks
     );
     Ok(())
 }
