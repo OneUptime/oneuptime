@@ -26,7 +26,10 @@ use axum::extract::{ConnectInfo, Request};
 use axum::response::Response;
 use axum::routing::{get, get_service};
 use axum::{Json, Router};
+use ou_admin::admin_configuration::AdminConfigSnapshot;
+use ou_admin::admin_log_level::DynamicLogLevelController;
 use ou_admin::certificates::EncryptionSecrets;
+use ou_admin::health_findings::HealthThresholds;
 use ou_admin::{build_admin_router, AdminServices, AdminSettings, AdminState};
 use ou_analytics_api::caller::AuthenticatedCallers;
 use ou_analytics_api::read_scope::PgResourceScopeStore;
@@ -35,6 +38,7 @@ use ou_analytics_api::{analytics_router, AnalyticsApiState};
 use ou_auth::crypto_tokens::TokenSigningKey;
 use ou_auth::pg_store::PgIdentityStore;
 use ou_base_api::{AuthResolver, BaseApiConfig, BaseApiRouter, PgAuthResolver};
+use ou_cache::CacheBackend;
 use ou_codegen::openapi::{OpenApiHttpState, OpenApiVersion};
 use ou_config::{AppConfig, EnvSource, FeatureSet};
 use ou_db_pg::SqlxPgExecutor;
@@ -42,11 +46,24 @@ use ou_frontend_host::api_reference::ApiReferenceEngine;
 use ou_frontend_host::docs::{load_docs_locales, DocsContentStore, DocsEngine, DocsNavGroup};
 use ou_frontend_host::pg_resolver::{PgFrontendResolver, PgFrontendSettings};
 use ou_frontend_host::spa::InstallScriptHost;
+use ou_mcp::{
+    CimdResolver, McpCatalog, McpOAuthConfig, McpOAuthServer, McpRateLimiter, McpState,
+    PgApiKeyVerifier, PgLiveAccessChecker, PgMcpAuditStore, PgMcpBackend, PgMcpOAuthStore,
+    PgProjectDirectory, WritePolicy,
+};
+use ou_notifications::messaging_push::{ExpoPushClient, WhatsAppSendsOnTheirWay};
+use ou_notifications::router::admin_email::PgUserEmails;
+use ou_notifications::router::{
+    notification_router, read_push_relay_server_enabled, NotificationRouterState,
+};
+use ou_notifications::whatsapp_store::PgWhatsAppStatusStore;
+use ou_runbook::{DefaultWorkerStepExecutor, PgRunbookServerState, ServerSecurityConfig};
 use ou_runtime::StartupGate;
 use ou_security::{
-    CacheRateLimitStore, ClientIpResolver, ClusterKeyAuthorization, RateLimitStore,
-    WrongClusterKeyLimit,
+    CacheRateLimitStore, ClientIpResolver, ClusterKeyAuthorization, McpOAuthRateLimitConfig,
+    RateLimitStore, RequestBodyLimit, WrongClusterKeyLimit,
 };
+use ou_telemetry::{OtlpIngestService, ProductionOtlpRuntime};
 use ou_workers::{
     build_metrics_router, PgQueueBackend, QueueBacklogProvider, WorkerConfig, WorkerQueueBacklog,
     WorkerRuntime,
@@ -95,6 +112,9 @@ pub struct Context<'a> {
     pub workers: Option<&'a Arc<WorkerRuntime>>,
     /// The `/realtime` socket's routes, listening to the bus, with a Valkey.
     pub realtime: Option<&'a Router>,
+    /// The production OTLP HTTP/gRPC runtime, started with background WAL flushing
+    /// and queue-shedder refreshes when Telemetry is enabled with a Valkey.
+    pub otlp: Option<&'a Arc<ProductionOtlpRuntime>>,
 }
 
 /// What the feature sets are built from, kept until the boot mounts them.
@@ -134,6 +154,11 @@ pub struct Started {
     /// The background jobs, running; `None` for a role without them, or
     /// without a Valkey.
     workers: OnceCell<Option<Arc<WorkerRuntime>>>,
+    /// The `ou_mcp_audit_log` table ensured once when MCP is enabled.
+    mcp_audit_schema: OnceCell<()>,
+    /// The production OTLP HTTP/gRPC runtime, with background WAL flusher
+    /// and queue-shedder refresher running; `None` without Telemetry or Valkey.
+    otlp: OnceCell<Option<Arc<ProductionOtlpRuntime>>>,
 }
 
 impl Composition {
@@ -212,6 +237,48 @@ impl Composition {
                 }
             })
             .await?;
+        if self.config.enabled_features.contains(&FeatureSet::Mcp) {
+            self.started
+                .mcp_audit_schema
+                .get_or_try_init(|| async {
+                    PgMcpAuditStore::new(self.datastores.postgres.clone())
+                        .ensure_schema()
+                        .await
+                })
+                .await?;
+        }
+        let otlp = self
+            .started
+            .otlp
+            .get_or_try_init(|| async {
+                match self.datastores.cache.clone() {
+                    Some(valkey)
+                        if self
+                            .config
+                            .enabled_features
+                            .contains(&FeatureSet::Telemetry) =>
+                    {
+                        let runtime = Arc::new(ingest::build_otlp_runtime_for_composition(
+                            self,
+                            &signing_key,
+                            valkey,
+                        )?);
+                        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+                        let gate = self.gate.clone();
+                        tokio::spawn(async move {
+                            workers::shutting_down(gate).await;
+                            let _ = shutdown_tx.send(true);
+                        });
+                        let _handles = runtime.spawn_background_tasks(
+                            self.datastores.clickhouse.clone(),
+                            shutdown_rx,
+                        );
+                        Ok::<_, String>(Some(runtime))
+                    }
+                    _ => Ok(None),
+                }
+            })
+            .await?;
         Ok(mount(&Context {
             config: &self.config,
             env: &self.env,
@@ -224,7 +291,19 @@ impl Composition {
             auth,
             workers: background_jobs.as_ref(),
             realtime: realtime.as_ref(),
+            otlp: otlp.as_ref(),
         }))
+    }
+
+    /// The shared production [`OtlpIngestService`], once Telemetry has mounted
+    /// with a Valkey (used by `oneuptime` to serve OTLP over gRPC on the exact
+    /// same ingest service as OTLP over HTTP).
+    pub fn otlp_service(&self) -> Option<Arc<OtlpIngestService>> {
+        self.started
+            .otlp
+            .get()
+            .and_then(|slot| slot.as_ref())
+            .map(|runtime| Arc::clone(&runtime.service))
     }
 }
 
@@ -232,12 +311,14 @@ impl Composition {
 #[derive(Debug, Clone)]
 pub struct Routes {
     mounted: watch::Sender<Option<(Router, Arc<FeatureMounts>)>>,
+    otlp_service: watch::Sender<Option<Arc<OtlpIngestService>>>,
 }
 
 impl Default for Routes {
     fn default() -> Self {
         Self {
             mounted: watch::Sender::new(None),
+            otlp_service: watch::Sender::new(None),
         }
     }
 }
@@ -258,12 +339,23 @@ impl Routes {
                     mounts.mounted.len(),
                     mounts.not_mounted.len()
                 );
+                routes.otlp_service.send_replace(composition.otlp_service());
                 routes
                     .mounted
                     .send_replace(Some((router, Arc::new(mounts))));
                 Ok(report)
             }
         })
+    }
+
+    /// The shared production [`OtlpIngestService`], once Telemetry has mounted.
+    pub fn otlp_service(&self) -> Option<Arc<OtlpIngestService>> {
+        self.otlp_service.borrow().clone()
+    }
+
+    /// Subscribes to the shared production [`OtlpIngestService`] as it mounts.
+    pub fn subscribe_otlp_service(&self) -> watch::Receiver<Option<Arc<OtlpIngestService>>> {
+        self.otlp_service.subscribe()
     }
 
     /// What was mounted, and what was not, once the boot has mounted them.
@@ -546,11 +638,6 @@ fn every_role(context: &Context<'_>, builder: &mut Builder) {
         QUEUE_SIZE_ROUTER,
         queue_size_route("/metrics/queue-size", queue_backlog(context)),
     );
-    builder.lacks(
-        None,
-        "the App's own APIs: /metrics/probe-scheduling, /api/admin/health, /api/admin/log-level, /api/admin/configuration, /api/admin/self-monitoring",
-        "a Rust port (of ProbeSchedulingFleetMetrics, for the first), and a master-admin session reader on ou-auth's PostgreSQL IdentityStore (#13896)",
-    );
     admin(context, builder);
     match context.realtime {
         Some(socket) => builder.mount(None, REALTIME_ROUTER, socket.clone()),
@@ -596,12 +683,14 @@ fn queue_size_route(path: &'static str, provider: Arc<dyn QueueBacklogProvider>)
 const REALTIME_ROUTER: &str = "ou_realtime::RealtimeServer (/realtime/socket: the dashboard's live updates and the postmortems' shared documents, every replica hearing every other through Valkey)";
 
 /// The routes `ou_admin` serves, in the report.
-const ADMIN_ROUTER: &str = "ou_admin::build_admin_router (/api/ingress/certificates behind the cluster key, /api/status-page/custom-domain-allowed, /status/health) on PostgreSQL";
+const ADMIN_ROUTER: &str = "ou_admin::build_admin_router (/api/ingress/certificates behind the cluster key, /api/status-page/custom-domain-allowed, /status/health on PgInstallationHealthFindings, /metrics/probe-scheduling, /api/admin/health, /api/admin/health/doctor, /api/admin/log-level, /api/admin/configuration, /api/admin/self-monitoring behind PgAuthResolver) on PostgreSQL, ClickHouse and Valkey";
 
-/// What the Node app serves whatever its role for the ingress and the
-/// monitors outside the installation (`IngressCertificates`,
-/// `CustomDomainAllowed`, `StatusHealth`): the wrong cluster keys and the
-/// custom domains' asks are counted in Valkey, as Node counts them in Redis.
+/// What the Node app serves whatever its role for the ingress, fleet scrapers,
+/// external health monitors, and the Admin Dashboard (`IngressCertificates`,
+/// `CustomDomainAllowed`, `StatusHealth`, `ProbeScheduling`, `AdminHealth`,
+/// `AdminLogLevel`, `AdminConfiguration`, `AdminSelfMonitoring`): the wrong
+/// cluster keys, custom-domain asks, raised log levels, and fleet probe metrics
+/// are kept in Valkey, as Node keeps them in Redis.
 fn admin(context: &Context<'_>, builder: &mut Builder) {
     let Some(valkey) = context.datastores.cache.clone() else {
         builder.lacks(
@@ -613,6 +702,7 @@ fn admin(context: &Context<'_>, builder: &mut Builder) {
     };
     let env = context.env;
     let client_ip = ClientIpResolver::from_env(env);
+    let cache: Arc<dyn CacheBackend> = valkey.clone();
     let limits: Arc<dyn RateLimitStore> = Arc::new(CacheRateLimitStore::new(valkey));
     let cluster_key = ClusterKeyAuthorization::new(
         env.get_non_empty("ONEUPTIME_SECRET"),
@@ -620,6 +710,9 @@ fn admin(context: &Context<'_>, builder: &mut Builder) {
         Arc::new(WrongClusterKeyLimit::new(Arc::clone(&limits))),
         client_ip,
     );
+    let base_log_level = env
+        .get_non_empty("LOG_LEVEL")
+        .unwrap_or_else(|| "INFO".to_string());
     let state = AdminState::new(
         context.datastores.postgres.clone(),
         AdminSettings {
@@ -635,13 +728,14 @@ fn admin(context: &Context<'_>, builder: &mut Builder) {
             client_ip,
             installation_health: None,
         },
-    );
+    )
+    .with_auth_resolver(context.auth.clone())
+    .with_clickhouse(Arc::new(context.datastores.clickhouse.clone()))
+    .with_cache(cache)
+    .with_config_snapshot(AdminConfigSnapshot::from_env(env))
+    .with_log_level_controller(Arc::new(DynamicLogLevelController::new(base_log_level)))
+    .with_pg_installation_health(HealthThresholds::default());
     builder.mount(None, ADMIN_ROUTER, build_admin_router(state));
-    builder.lacks(
-        None,
-        "OneUptime Health's findings, which /status/health sums up in a word",
-        "a Rust port of the installation's health findings (ou_admin::status_health::InstallationHealthFindings): until then it answers unknown",
-    );
 }
 
 /// The identity router's name in the report.
@@ -672,11 +766,67 @@ fn identity(context: &Context<'_>, builder: &mut Builder) {
     }
 }
 
-fn notification(_: &Context<'_>, builder: &mut Builder) {
-    builder.lacks(
-        Some(FeatureSet::Notification),
-        "ou_notifications::router::notification_router (/api/notification, the providers' webhooks)",
-        "the WhatsApp delivery statuses Node keeps in WhatsAppLog (NotificationRouterState keeps them in a HashMap) and a shared rate-limit store (only InMemoryRateLimitStore exists)",
+/// The notification router's name in the report.
+const NOTIFICATION_ROUTER: &str = "ou_notifications::router::notification_router (/api/notification, provider webhooks, workspace routes, push relay and master-admin broadcast email) on PgWhatsAppStatusStore, MailService, Valkey CacheRateLimitStore and AuthResolverSessions";
+
+/// Expo Push API endpoints used when `EXPO_ACCESS_TOKEN` is configured.
+const EXPO_PUSH_SEND_URL: &str = "https://exp.host/--/api/v2/push/send";
+const EXPO_PUSH_RECEIPTS_URL: &str = "https://exp.host/--/api/v2/push/getReceipts";
+
+fn notification(context: &Context<'_>, builder: &mut Builder) {
+    let feature_set = Some(FeatureSet::Notification);
+    let Some(valkey) = context.datastores.cache.clone() else {
+        builder.lacks(
+            feature_set,
+            NOTIFICATION_ROUTER,
+            "a Valkey (VALKEY_HOST): wrong-cluster-key limits, push-relay rate limits and in-flight WhatsApp sends are shared there, the same for every replica",
+        );
+        return;
+    };
+    let env = context.env;
+    let limits: Arc<dyn RateLimitStore> = Arc::new(CacheRateLimitStore::new(Arc::clone(&valkey)));
+    let mail = Arc::new(crate::mail::mail_service(
+        context.config,
+        env,
+        context.database,
+        Some(Arc::clone(&valkey)),
+    ));
+    let expo_client = env.get_non_empty("EXPO_ACCESS_TOKEN").map(|token| {
+        Arc::new(ExpoPushClient::new(
+            EXPO_PUSH_SEND_URL,
+            EXPO_PUSH_RECEIPTS_URL,
+            Some(token),
+        ))
+    });
+    let state = NotificationRouterState {
+        mail_service: Some(mail),
+        user_emails: Some(Arc::new(PgUserEmails::new(context.database.service()))),
+        twilio_public_base_url: context.config.base_url(),
+        keypad_signing_secret: context.signing_key.active_key().to_string(),
+        whatsapp_app_secret: env.get_non_empty("WHATSAPP_META_APP_SECRET"),
+        whatsapp_verify_token: env.get_non_empty("WHATSAPP_META_WEBHOOK_VERIFY_TOKEN"),
+        whatsapp_statuses: Arc::new(PgWhatsAppStatusStore::new(
+            context.datastores.postgres.clone(),
+        )),
+        whatsapp_sends: WhatsAppSendsOnTheirWay::new(valkey.clone(), valkey, ""),
+        expo_client,
+        push_relay_server_enabled: read_push_relay_server_enabled(
+            env.get("PUSH_NOTIFICATION_RELAY_SERVER_ENABLED"),
+            crate::billing_enabled(env),
+        ),
+        client_ip_resolver: ClientIpResolver::from_env(env),
+        ..NotificationRouterState::default()
+    }
+    .with_shared_rate_limit_store(
+        env.get_non_empty("ONEUPTIME_SECRET"),
+        context.signing_key.active_key().to_string(),
+        limits,
+    )
+    .with_auth_resolver(context.auth.clone());
+    builder.mount(
+        feature_set,
+        NOTIFICATION_ROUTER,
+        notification_router(Arc::new(state)),
     );
 }
 
@@ -916,11 +1066,71 @@ fn analytics(context: &Context<'_>, builder: &mut Builder, resolver: Arc<dyn Aut
     );
 }
 
-fn mcp(_: &Context<'_>, builder: &mut Builder) {
-    builder.lacks(
-        Some(FeatureSet::Mcp),
-        "ou_mcp::build_router (/mcp)",
-        "a PostgreSQL McpToolBackend and ApiKeyVerifier: only InMemoryMcpBackend and InMemoryApiKeyVerifier exist",
+/// The MCP router's name in the report.
+const MCP_ROUTER: &str = "ou_mcp::build_router (/mcp, /mcp/events, /mcp/webhooks, /mcp/tools, /mcp/health and OAuth 2.1 discovery/consent/token routes) on PgMcpBackend, PgApiKeyVerifier, PgLiveAccessChecker, PgProjectDirectory, PgMcpOAuthStore, PgMcpAuditStore and Valkey McpRateLimiter";
+
+fn mcp(context: &Context<'_>, builder: &mut Builder) {
+    let feature_set = Some(FeatureSet::Mcp);
+    let Some(valkey) = context.datastores.cache.clone() else {
+        builder.lacks(
+            feature_set,
+            MCP_ROUTER,
+            "a Valkey (VALKEY_HOST): the MCP request and OAuth registration rate limits are counted there, the same for every replica",
+        );
+        return;
+    };
+    let env = context.env;
+    let pool = context.datastores.postgres.clone();
+    let resolver: Arc<dyn AuthResolver> = context.auth.clone();
+    let mut warnings = Vec::new();
+    let mut oauth_config = McpOAuthConfig::new(
+        &context.config.http_protocol,
+        &context.config.host,
+        context.signing_key.active_key(),
+    );
+    oauth_config.disabled = env.parse_switch("DISABLE_MCP_OAUTH", false, false, &mut warnings);
+    let write_policy = WritePolicy {
+        read_only: env.parse_switch("MCP_READ_ONLY", false, false, &mut warnings),
+        allow_destructive: env.parse_switch("MCP_ALLOW_DESTRUCTIVE", true, false, &mut warnings),
+    };
+    for warning in &warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
+    let limits: Arc<dyn RateLimitStore> = Arc::new(CacheRateLimitStore::new(valkey));
+    let rate_limiter = Arc::new(McpRateLimiter::with_store(
+        limits,
+        McpOAuthRateLimitConfig::from_env(env),
+    ));
+    let oauth = Arc::new(McpOAuthServer::with_store(
+        oauth_config,
+        Arc::new(CimdResolver::new()),
+        Arc::new(PgLiveAccessChecker::new(
+            pool.clone(),
+            Arc::clone(&resolver),
+        )),
+        rate_limiter,
+        Arc::new(PgMcpOAuthStore::new(pool.clone())),
+    ));
+    let state = McpState::with_components(
+        Arc::new(McpCatalog::build_from_schema_ir()),
+        oauth,
+        write_policy,
+        Arc::new(PgMcpBackend::with_auth_resolver(
+            context.database.service(),
+            Arc::clone(&resolver),
+        )),
+        Arc::new(PgApiKeyVerifier::new(Arc::clone(&resolver))),
+    )
+    .with_app_version(env.get("APP_VERSION"))
+    .with_request_body_limit(RequestBodyLimit::ordinary_from_env(env))
+    .with_trusted_proxy_hops(ClientIpResolver::from_env(env).trusted_proxy_hops)
+    .with_consent_auth(resolver)
+    .with_project_directory(Arc::new(PgProjectDirectory::new(pool.clone())))
+    .with_audit_store(Arc::new(PgMcpAuditStore::new(pool)));
+    builder.mount(
+        feature_set,
+        MCP_ROUTER,
+        ou_mcp::build_router(Arc::new(state)),
     );
 }
 
@@ -1091,66 +1301,102 @@ fn workers(context: &Context<'_>, builder: &mut Builder) {
 }
 
 fn telemetry(context: &Context<'_>, builder: &mut Builder) {
+    let feature_set = Some(FeatureSet::Telemetry);
     builder.mount(
-        Some(FeatureSet::Telemetry),
+        feature_set,
         "ou_ingest::probe_ingest::router (/probe-ingest, /ingestor and the root: probes register, stay alive and take their monitors from Node's tables)",
         probes::router(context.env, context.datastores, context.database),
     );
     builder.mount(
-        Some(FeatureSet::Telemetry),
+        feature_set,
         MONITOR_INGEST_ROUTER,
         ingest::monitor_ingest_router(context),
     );
     match ingest::compatible_router(context) {
-        Ok(router) => builder.mount(Some(FeatureSet::Telemetry), COMPATIBLE_ROUTER, router),
-        Err(lacks) => builder.lacks(Some(FeatureSet::Telemetry), COMPATIBLE_ROUTER, lacks),
+        Ok(router) => builder.mount(feature_set, COMPATIBLE_ROUTER, router),
+        Err(lacks) => builder.lacks(feature_set, COMPATIBLE_ROUTER, lacks),
     }
     match ingest::session_replay_router(context) {
-        Ok(router) => builder.mount(Some(FeatureSet::Telemetry), SESSION_REPLAY_ROUTER, router),
-        Err(lacks) => builder.lacks(Some(FeatureSet::Telemetry), SESSION_REPLAY_ROUTER, lacks),
+        Ok(router) => builder.mount(feature_set, SESSION_REPLAY_ROUTER, router),
+        Err(lacks) => builder.lacks(feature_set, SESSION_REPLAY_ROUTER, lacks),
     }
-    for (router, lacks) in TELEMETRY_LACKS {
-        builder.lacks(Some(FeatureSet::Telemetry), router, lacks);
+    match ingest::otlp_router(context) {
+        Ok(router) => builder.mount(feature_set, OTLP_ROUTER, router),
+        Err(lacks) => builder.lacks(feature_set, OTLP_ROUTER, lacks),
+    }
+    match ingest::secondary_router(context) {
+        Ok(router) => builder.mount(feature_set, SECONDARY_ROUTER, router),
+        Err(lacks) => builder.lacks(feature_set, SECONDARY_ROUTER, lacks),
+    }
+    match ingest::source_maps_router(context) {
+        Ok(router) => builder.mount(feature_set, SOURCE_MAPS_ROUTER, router),
+        Err(lacks) => builder.lacks(feature_set, SOURCE_MAPS_ROUTER, lacks),
     }
 }
 
 /// The compatible ingest routes' name in the report.
-const COMPATIBLE_ROUTER: &str = "ou_ingest::compatible::router (/telemetry and the root: Prometheus remote write, Loki, Splunk HEC, Datadog and Sentry) on Node's ingestion keys and ClickHouse";
+const COMPATIBLE_ROUTER: &str = "ou_ingest::compatible::router (/telemetry and the root: Prometheus remote write, Loki, Splunk HEC, Datadog and Sentry) on Node's ingestion keys, PgBillingProjectAdmission and ClickHouse";
 
 /// The session replay ingest routes' name in the report.
-const SESSION_REPLAY_ROUTER: &str = "ou_ingest::session_replay::router (/session-replay and /telemetry/session-replay) on PostgreSQL policies, Valkey, ou-blob, ClickHouse and the image's BrowserRecorder bundle";
+const SESSION_REPLAY_ROUTER: &str = "ou_ingest::session_replay::router (/session-replay and /telemetry/session-replay) on PostgreSQL policies, PgBillingProjectAdmission, Valkey, ou-blob, ClickHouse and the image's BrowserRecorder bundle";
 
 /// The server monitor and incoming request ingest routes' name in the report.
 const MONITOR_INGEST_ROUTER: &str = "ou_ingest::monitor_ingest::router (/server-monitor-ingest, /incoming-request-ingest and the root) on PostgreSQL Monitor rows and PgJobEnqueuer";
 
-/// The telemetry routes not mounted yet, each with the stores it lacks.
-const TELEMETRY_LACKS: [(&str, &str); 3] = [
-    (
-        "ou_telemetry::otlp_http::build_otlp_http_router and the OTLP gRPC service (/otlp)",
-        "ingestion budgets from PostgreSQL, and a rate limiter and queue shedder scoped as Node scopes them: only in-memory ones exist (InMemoryBudgetGate, InMemoryRpmLimiter, InMemoryQueueShedder); and an insert path that sets the ClickHouse backpressure key (ou_workers::TELEMETRY_INSERT_BACKPRESSURE_KEY) while ClickHouse pushes back, as Node's TelemetryInsertBackpressure.record() does, so the queue size leaves the insert queues out; PgIngestionKeys, PgScrubRuleStore and PgPipelineConfigProvider are ready",
-    ),
-    (
-        "ou_ingest::secondary::router (Fluentd, syslog, Firehose, Pub/Sub, Vercel, Pyroscope, change and security events, OpenLineage, dbt, Kubernetes cost, product analytics, Fivetran, Airbyte, OpAMP, dSYMs, Android log sessions, MQTT)",
-        "a variant without the root GET /metrics/queue-size, which the App's own metrics answer in Node, in every role; and PostgreSQL stores for dSYMs, product analytics apps and the OpenLineage, dbt, Fivetran, Airbyte and Android feeds: only in-memory ones exist",
-    ),
-    (
-        "ou_ingest::source_maps::router (/source-maps/v1/upload)",
-        "Node's Service rows and source maps' releases in PostgreSQL: its service ids and releases are kept in memory",
-    ),
-];
+/// The OTLP HTTP/gRPC ingest routes' name in the report.
+const OTLP_ROUTER: &str = "ou_telemetry::build_production_otlp_router (/otlp/v1/* and /telemetry/otlp/v1/*) on PgIngestionKeys, PgBillingProjectAdmission, PgValkeyBudgetGate, ValkeyRpmLimiter, ValkeyQueueShedder, PgScrubRuleStore, PgPipelineConfigProvider and LocalDiskWal with ClickHouse backpressure";
 
-fn workflow(_: &Context<'_>, builder: &mut Builder) {
-    builder.lacks(
-        Some(FeatureSet::Workflow),
-        "ou_workflow::api::build_router (/workflow)",
-        "integration steps that deliver (only RecordingIntegrationBackend exists) and member sessions read through ou-base-api (WorkflowState knows only tokens registered in memory); PgWorkflowStore, PgWorkflowQueue, PgBaseModelStore and ValkeyApprovalStorage are ready",
+/// The secondary telemetry ingest routes' name in the report.
+const SECONDARY_ROUTER: &str = "ou_ingest::secondary::router (Fluentd, syslog, Firehose, Pub/Sub, Vercel, Pyroscope, change and security events, OpenLineage, dbt, Kubernetes cost, product analytics, Fivetran, Airbyte, OpAMP, dSYMs, Android log sessions, MQTT; /telemetry/metrics/queue-size) on PgDsymStore, ValkeyDedupStore, PgAnalyticsAppStore and PgSecondaryFeedStore";
+
+/// The source maps upload routes' name in the report.
+const SOURCE_MAPS_ROUTER: &str = "ou_ingest::source_maps::router (/source-maps/v1/upload and /telemetry/source-maps/v1/upload) on PgSourceMapsStore and ou-blob";
+
+/// The workflow router's name in the report.
+const WORKFLOW_ROUTER: &str = "ou_workflow::api::build_router (/workflow and /api/huntress/webhook) on PgWorkflowStore, PgWorkflowQueue, PgBaseModelStore, ValkeyApprovalStorage, LiveIntegrationBackend and PgAuthResolver";
+
+fn workflow(context: &Context<'_>, builder: &mut Builder) {
+    let feature_set = Some(FeatureSet::Workflow);
+    let Some(valkey) = context.datastores.cache.clone() else {
+        builder.lacks(
+            feature_set,
+            WORKFLOW_ROUTER,
+            "a Valkey (VALKEY_HOST): workflow approvals and Huntress delivery deduplication are shared there, the same for every replica",
+        );
+        return;
+    };
+    builder.mount(
+        feature_set,
+        WORKFLOW_ROUTER,
+        crate::workflow::router(context, valkey),
     );
 }
 
-fn runbook(_: &Context<'_>, builder: &mut Builder) {
-    builder.lacks(
-        Some(FeatureSet::Runbook),
-        "ou_runbook::server_api::build_router (/runbook)",
-        "PostgreSQL stores for its execution engine: only InMemoryRunbookQueue exists",
+/// The runbook router's name in the report.
+const RUNBOOK_ROUTER: &str = "ou_runbook::server_api::build_router (/runbook, /runner-ingest, /runbook-agent-ingest, /kubernetes-ai-agent-ingest, /resource-ai-agent-ingest) on PgRunbookStore, PgRunbookServerState, PgAuthResolver and Valkey CacheRateLimitStore";
+
+fn runbook(context: &Context<'_>, builder: &mut Builder) {
+    let feature_set = Some(FeatureSet::Runbook);
+    let Some(valkey) = context.datastores.cache.clone() else {
+        builder.lacks(
+            feature_set,
+            RUNBOOK_ROUTER,
+            "a Valkey (VALKEY_HOST): runbook webhook rate limits and wrong-component-key lockouts are shared there, the same for every replica",
+        );
+        return;
+    };
+    let limits: Arc<dyn RateLimitStore> = Arc::new(CacheRateLimitStore::new(valkey));
+    let security = ServerSecurityConfig {
+        trusted_proxy_hops: ClientIpResolver::from_env(context.env).trusted_proxy_hops,
+        ..ServerSecurityConfig::default()
+    };
+    let pg_runbook = PgRunbookServerState::with_options(
+        context.datastores.postgres.clone(),
+        Arc::new(DefaultWorkerStepExecutor::default()),
+        security,
+        Some(context.auth.clone()),
+        Some(limits),
+        "runbook:",
     );
+    builder.mount(feature_set, RUNBOOK_ROUTER, pg_runbook.router());
 }

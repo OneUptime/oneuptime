@@ -42,6 +42,7 @@ pub mod platform;
 pub mod probes;
 pub mod realtime;
 pub mod workers;
+pub mod workflow;
 
 use std::path::PathBuf;
 use std::sync::Arc;
