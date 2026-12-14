@@ -17,9 +17,9 @@ use identity::{tenant, Header, Identities};
 use ou_ee::governance::{
     build_admin_health_router, build_governance_api_router, is_safe_svg, redact_audit_json,
     run_audit_export_tick, select_exportable_audit_batch, validate_branding_image_data_url,
-    AuditExportCursor, AuditExportDestinationKind, AuditLogEntry, AuditLogExportConfig,
-    AuditLogRecorder, BrandingSettings, GovernanceApiState, HelpAndSupportSettings,
-    SniffedImageKind, TeamComplianceRecord,
+    validate_readonly_query, AuditExportCursor, AuditExportDestinationKind, AuditLogEntry,
+    AuditLogExportConfig, AuditLogRecorder, BrandingSettings, GovernanceApiState,
+    HelpAndSupportSettings, SniffedImageKind, TeamComplianceRecord,
 };
 use ou_ee::license::{
     compute_ed25519_jwk_thumbprint, encode_ed25519_spki_pem, issue_license_token,
@@ -1302,6 +1302,31 @@ async fn admin_health_routes_need_an_admin_and_the_feature() -> TestResult {
             let (got, _, _) = send(router, request(method.clone(), uri, headers, &query)?).await?;
             assert_eq!(got, status, "{uri} {headers:?}");
         }
+    }
+
+    // Defense-in-depth SQL validator covers comments, quotes, EXPLAIN ANALYZE, writable CTEs, stacked queries, and side-effecting PG functions.
+    assert!(validate_readonly_query("SELECT 'it''s fine' AS txt;").is_ok());
+    assert!(validate_readonly_query("-- ok\n/* safe */ EXPLAIN SELECT 1").is_ok());
+    assert!(validate_readonly_query("SHOW server_version").is_ok());
+    for bad in [
+        "",
+        "   -- comment only",
+        "/* unterminated",
+        "SELECT 'unterminated",
+        "SELECT $$dollar$$",
+        "SELECT 1; DROP TABLE \"User\"",
+        "DELETE FROM \"User\"",
+        "EXPLAIN ANALYZE SELECT 1",
+        "EXPLAIN (ANALYSE) SELECT 1",
+        "EXPLAIN ANALYZE DELETE FROM \"User\"",
+        "EXPLAIN WITH d AS (DELETE FROM \"User\" RETURNING *) SELECT * FROM d",
+        "SELECT pg_terminate_backend(1)",
+        "SELECT setval('seq', 1)",
+    ] {
+        assert!(
+            validate_readonly_query(bad).is_err(),
+            "should reject: {bad}"
+        );
     }
     Ok(())
 }

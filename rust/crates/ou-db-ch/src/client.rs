@@ -509,6 +509,43 @@ impl ClickHouseClient {
         Ok(rows)
     }
 
+    /// Executes a read-only query with `FORMAT JSONEachRow`, enforcing server-side
+    /// ClickHouse HTTP parameters `readonly=1` and `max_execution_time=<secs>`.
+    pub async fn query_readonly_json_rows<T: for<'de> Deserialize<'de>>(
+        &self,
+        sql: &str,
+        max_execution_time_secs: u64,
+    ) -> Result<Vec<T>, ClickHouseError> {
+        let clean = sql.trim().trim_end_matches(';').trim();
+        let query = format!("{clean} FORMAT JSONEachRow");
+        let timeout_str = max_execution_time_secs.to_string();
+        let resp = self
+            .apply_auth(self.http.post(format!("{}/", self.config.url)))
+            .query(&[
+                ("database", self.config.database.as_str()),
+                ("readonly", "1"),
+                ("max_execution_time", timeout_str.as_str()),
+            ])
+            .body(query)
+            .send()
+            .await?;
+        let status = resp.status();
+        let text = resp.text().await?;
+        if !status.is_success() {
+            return if is_clickhouse_timeout_response(status.as_u16(), &text) {
+                Err(ClickHouseError::Timeout(format!("HTTP {status}: {text}")))
+            } else {
+                Err(ClickHouseError::Http(format!("HTTP {status}: {text}")))
+            };
+        }
+        let mut rows = Vec::new();
+        for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            let item: T = serde_json::from_str(line).map_err(protocol_err)?;
+            rows.push(item);
+        }
+        Ok(rows)
+    }
+
     /// Inserts gzip-compressed `JSONEachRow` payload bytes into `table`.
     pub async fn insert_json_each_row_bytes(
         &self,

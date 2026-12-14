@@ -1533,6 +1533,167 @@ struct AdminHealthQueryBody {
     query: String,
 }
 
+/// Defense-in-depth lexical validator for read-only admin health console queries.
+///
+/// Strips SQL line/block comments and inspects identifier tokens outside quoted
+/// string/identifier literals:
+/// - Rejects empty queries, stacked statements (`;`), unterminated comments/literals,
+///   and dollar-quoted procedural blocks (`$`).
+/// - Requires the first token to be `SELECT`, `EXPLAIN`, or `SHOW`.
+/// - Rejects `EXPLAIN ANALYZE` / `EXPLAIN (ANALYZE ...)` (which executes mutating plans).
+/// - Rejects DML/DDL/session-mutation keywords (including writable CTEs) and dangerous
+///   side-effecting PostgreSQL admin functions (`pg_terminate_backend`, `setval`, etc.).
+pub fn validate_readonly_query(query: &str) -> Result<String, &'static str> {
+    const FORBIDDEN_TOKENS: &[&str] = &[
+        "INSERT",
+        "UPDATE",
+        "DELETE",
+        "DROP",
+        "ALTER",
+        "TRUNCATE",
+        "CREATE",
+        "GRANT",
+        "REVOKE",
+        "COPY",
+        "CALL",
+        "MERGE",
+        "VACUUM",
+        "REINDEX",
+        "CLUSTER",
+        "LOCK",
+        "SET",
+        "RESET",
+        "DISCARD",
+        "PREPARE",
+        "EXECUTE",
+        "DEALLOCATE",
+        "LISTEN",
+        "NOTIFY",
+        "LOAD",
+        "DO",
+        "PG_TERMINATE_BACKEND",
+        "PG_CANCEL_BACKEND",
+        "PG_RELOAD_CONF",
+        "PG_ROTATE_LOGFILE",
+        "SET_CONFIG",
+        "SETVAL",
+        "NEXTVAL",
+        "LO_IMPORT",
+        "LO_EXPORT",
+        "LO_UNLINK",
+        "PG_READ_FILE",
+        "PG_READ_BINARY_FILE",
+        "PG_LS_DIR",
+        "PG_FILE_WRITE",
+    ];
+
+    let trimmed = query.trim();
+    let bytes = trimmed.as_bytes();
+    let mut tokens: Vec<String> = Vec::new();
+    let mut i = 0usize;
+    let mut saw_semicolon = false;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        if b == b'-' && bytes.get(i + 1) == Some(&b'-') {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            i += 2;
+            let mut closed = false;
+            while i + 1 < bytes.len() {
+                if bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                    i += 2;
+                    closed = true;
+                    break;
+                }
+                i += 1;
+            }
+            if !closed {
+                return Err("Unterminated SQL block comment");
+            }
+            continue;
+        }
+        if saw_semicolon {
+            return Err("Multiple SQL statements are not permitted");
+        }
+        if b == b';' {
+            saw_semicolon = true;
+            i += 1;
+            continue;
+        }
+        if b == b'\'' || b == b'"' {
+            let quote = b;
+            i += 1;
+            let mut closed = false;
+            while i < bytes.len() {
+                if bytes[i] == quote {
+                    if bytes.get(i + 1) == Some(&quote) {
+                        i += 2;
+                        continue;
+                    }
+                    i += 1;
+                    closed = true;
+                    break;
+                }
+                i += 1;
+            }
+            if !closed {
+                return Err("Unterminated SQL literal");
+            }
+            continue;
+        }
+        if b == b'$' {
+            return Err("Dollar-quoted SQL blocks are not permitted");
+        }
+        if b.is_ascii_alphabetic() || b == b'_' {
+            let start = i;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            let word = std::str::from_utf8(&bytes[start..i])
+                .unwrap_or("")
+                .to_ascii_uppercase();
+            tokens.push(word);
+            continue;
+        }
+        i += 1;
+    }
+
+    let first = tokens
+        .first()
+        .map(String::as_str)
+        .ok_or("Only read-only SELECT/EXPLAIN/SHOW queries are permitted")?;
+    if !matches!(first, "SELECT" | "EXPLAIN" | "SHOW") {
+        return Err("Only read-only SELECT/EXPLAIN/SHOW queries are permitted");
+    }
+    if first == "EXPLAIN"
+        && tokens
+            .iter()
+            .any(|t| matches!(t.as_str(), "ANALYZE" | "ANALYSE"))
+    {
+        return Err("EXPLAIN ANALYZE is not permitted in the read-only query console");
+    }
+    if tokens
+        .iter()
+        .any(|t| FORBIDDEN_TOKENS.contains(&t.as_str()))
+    {
+        return Err(
+            "Mutating or privileged SQL operations are not permitted in the read-only query console",
+        );
+    }
+
+    Ok(trimmed.trim_end_matches(';').trim().to_string())
+}
+
 /// `POST /query/{engine}` (`QueryConsole`): a signed-in master admin only, never the
 /// master API key, so a leaked key runs no query.
 async fn admin_health_query_engine(
@@ -1550,14 +1711,10 @@ async fn admin_health_query_engine(
     if !matches!(engine.as_str(), "postgres" | "clickhouse") {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    let trimmed = body.query.trim().to_ascii_uppercase();
-    if !(trimmed.starts_with("SELECT ")
-        || trimmed.starts_with("EXPLAIN ")
-        || trimmed.starts_with("SHOW "))
-    {
+    if let Err(reason) = validate_readonly_query(&body.query) {
         return (
             StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "Only read-only SELECT/EXPLAIN/SHOW queries are permitted" })),
+            Json(serde_json::json!({ "error": reason })),
         )
             .into_response();
     }

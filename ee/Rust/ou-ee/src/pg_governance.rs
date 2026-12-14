@@ -9,33 +9,40 @@
 
 use crate::caller::{thrown, with_callers, Caller, EeAuth, NOT_YOUR_PROJECTS_DATA};
 use crate::governance::{
-    refused_value, stealth_not_found, validate_branding_image_data_url, BrandingSettings,
-    AUDIT_LOG_EXPORT_SETTLE_SECS, BRANDING_IMAGE_CSP, HELP_LINKS_NEED_A_PERSON,
+    refused_value, stealth_not_found, validate_branding_image_data_url, validate_readonly_query,
+    BrandingSettings, AUDIT_LOG_EXPORT_SETTLE_SECS, BRANDING_IMAGE_CSP, HELP_LINKS_NEED_A_PERSON,
 };
 use crate::license::{EnterpriseFeature, LicenseProvider};
 use async_trait::async_trait;
 use axum::extract::{Path as AxumPath, State};
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
+use bytes::Bytes;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_auth::session_length::SessionLengths;
 use ou_cache::CacheBackend;
-use ou_config::{EnvSource, PostgresSettings};
+use ou_config::{DatastoreConfig, EnvSource, PostgresSettings};
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::{AuditEmitter, AuditEvent};
-use ou_http_kit::{encode_cluster_key_header_value, CLUSTER_KEY_HEADER};
+use ou_http_kit::{
+    encode_cluster_key_header_value, send_pinned_request_direct, RetryConfig, SsrfPolicy,
+    CLUSTER_KEY_HEADER,
+};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::{Column, PgPool, Row};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::net::IpAddr;
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 use subtle::ConstantTimeEq;
+use url::Url;
 use uuid::Uuid;
 
 fn gov_err_str(err: impl fmt::Display) -> String {
@@ -53,6 +60,131 @@ pub const MAX_AUDIT_RETENTION_DAYS: i64 = 180;
 
 /// Environment variable naming a custom PostgreSQL client tools directory.
 pub const BACKUP_POSTGRES_BIN_DIR_ENV: &str = "BACKUP_POSTGRES_BIN_DIR";
+
+/// Environment variable naming the root directory for local Enterprise backup artifacts.
+pub const BACKUP_STORAGE_DIR_ENV: &str = "BACKUP_LOCAL_STORAGE_DIR";
+
+/// Confirmation word required by `POST /backup/restore`.
+pub const RESTORE_CONFIRMATION_WORD: &str = "restore";
+
+/// Resolves and creates the local backup storage directory safely, rejecting path traversal.
+pub fn resolve_backup_storage_dir(
+    configured_path: Option<&str>,
+    env: &EnvSource,
+) -> Result<PathBuf, String> {
+    let env_root = env.get_non_empty(BACKUP_STORAGE_DIR_ENV);
+    let default_root = env_root
+        .as_ref()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::temp_dir().join("oneuptime-backups"));
+    let target = match configured_path.map(str::trim).filter(|p| !p.is_empty()) {
+        None => default_root.clone(),
+        Some(raw) => {
+            if raw.contains('\0') {
+                return Err("Backup destination path must not contain NUL bytes".to_string());
+            }
+            let path = Path::new(raw);
+            if path.components().any(|c| matches!(c, Component::ParentDir)) {
+                return Err("Backup destination path must not contain '..'".to_string());
+            }
+            if path.is_absolute() {
+                if env_root.is_some() && !path.starts_with(&default_root) {
+                    return Err(
+                        "Backup destination path must stay within the configured backup root"
+                            .to_string(),
+                    );
+                }
+                path.to_path_buf()
+            } else {
+                default_root.join(path)
+            }
+        }
+    };
+    std::fs::create_dir_all(&target).map_err(gov_err_str)?;
+    std::fs::canonicalize(&target).map_err(gov_err_str)
+}
+
+/// Builds the deterministic, traversal-free artifact file path for a backup run UUID.
+pub fn resolve_safe_backup_artifact_path(base_dir: &Path, run_id: Uuid) -> PathBuf {
+    base_dir.join(format!("backup-{run_id}.dump"))
+}
+
+/// Validates that an existing backup artifact path contains no traversal, resolves inside
+/// `base_dir` after canonicalization, and points to a regular file.
+pub fn verify_safe_artifact_path(location: &str, base_dir: &Path) -> Result<PathBuf, String> {
+    let trimmed = location.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return Err("Backup artifact location is missing or invalid".to_string());
+    }
+    let path = Path::new(trimmed);
+    if path.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err("Backup artifact path must not contain '..'".to_string());
+    }
+    let canonical_base = std::fs::canonicalize(base_dir).map_err(gov_err_str)?;
+    let canonical_artifact = std::fs::canonicalize(path).map_err(gov_err_str)?;
+    if !canonical_artifact.starts_with(&canonical_base) {
+        return Err("Backup artifact path escapes the configured backup directory".to_string());
+    }
+    if !canonical_artifact.is_file() {
+        return Err("Backup artifact path is not a regular file".to_string());
+    }
+    Ok(canonical_artifact)
+}
+
+async fn deliver_custom_channel_webhook(
+    policy: &SsrfPolicy,
+    raw_url: &str,
+    body: &serde_json::Value,
+) -> (bool, Option<u16>, String) {
+    let parsed = match Url::parse(raw_url) {
+        Ok(u) => u,
+        Err(e) => return (false, None, format!("Invalid webhook URL: {e}")),
+    };
+    let host = parsed.host_str().unwrap_or_default();
+    let bare_host = host
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(host);
+    let port = parsed.port_or_known_default().unwrap_or(80);
+    let resolved_ips = if let Ok(ip) = bare_host.parse::<IpAddr>() {
+        vec![ip]
+    } else if !matches!(parsed.scheme(), "http" | "https") {
+        Vec::new()
+    } else {
+        match tokio::net::lookup_host((bare_host, port)).await {
+            Ok(addrs) => addrs.map(|a| a.ip()).collect(),
+            Err(e) => return (false, None, format!("DNS lookup failed: {e}")),
+        }
+    };
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    let retry = RetryConfig {
+        max_attempts: 1,
+        request_timeout: Duration::from_secs(10),
+        ..RetryConfig::default()
+    };
+    match send_pinned_request_direct(
+        policy,
+        &retry,
+        Method::POST,
+        raw_url,
+        resolved_ips,
+        headers,
+        Some(Bytes::from(body.to_string())),
+    )
+    .await
+    {
+        Ok(resp) => {
+            let code = resp.status.as_u16();
+            let success = resp.status.is_success();
+            (success, Some(code), format!("HTTP {code}"))
+        }
+        Err(e) => (false, None, e.to_string()),
+    }
+}
 
 /// Maximum statement text length returned per query by `GET /admin/health/postgres-activity`.
 pub const ACTIVITY_QUERY_TEXT_LENGTH: i32 = 500;
@@ -755,6 +887,8 @@ pub struct PgGovernanceStore {
     cache: Option<Arc<dyn CacheBackend>>,
     branding_cache: RwLock<Option<BrandingSettings>>,
     help_cache: RwLock<Option<serde_json::Value>>,
+    ssrf_policy: RwLock<SsrfPolicy>,
+    backup_env: RwLock<EnvSource>,
 }
 
 impl fmt::Debug for PgGovernanceStore {
@@ -787,7 +921,24 @@ impl PgGovernanceStore {
             cache,
             branding_cache: RwLock::new(None),
             help_cache: RwLock::new(None),
+            ssrf_policy: RwLock::new(SsrfPolicy::default()),
+            backup_env: RwLock::new(EnvSource::from_process_env().unwrap_or_default()),
         }
+    }
+
+    /// Overrides the SSRF policy used for outbound custom-channel webhook deliveries.
+    pub fn set_webhook_ssrf_policy(&self, policy: SsrfPolicy) {
+        *self.ssrf_policy.write() = policy;
+    }
+
+    /// Configures the runtime environment used by Enterprise backup/restore handlers.
+    pub fn set_backup_env(&self, env: EnvSource) {
+        *self.backup_env.write() = env;
+    }
+
+    /// Returns a snapshot of the configured backup/restore runtime environment.
+    pub fn backup_env(&self) -> EnvSource {
+        self.backup_env.read().clone()
     }
 
     /// Reads white-label branding columns from zero `"GlobalConfig"` row and refreshes cache.
@@ -1084,12 +1235,14 @@ impl PgGovernanceStore {
             String,
             String,
             String,
+            Option<String>,
+            Option<i64>,
             Option<DateTime<Utc>>,
             Option<DateTime<Utc>>,
             Option<String>,
         );
         let rows: Vec<BackupRunRow> = sqlx::query_as(
-            r#"SELECT _id, kind, trigger, status, "startedAt", "finishedAt", error
+            r#"SELECT _id, kind, trigger, status, location, "postgresSizeInBytes", "startedAt", "finishedAt", error
                    FROM "BackupRun"
                    WHERE "deletedAt" IS NULL
                    ORDER BY "createdAt" DESC
@@ -1099,17 +1252,21 @@ impl PgGovernanceStore {
         .await?;
         Ok(rows
             .into_iter()
-            .map(|(id, kind, trigger, status, started, finished, error)| {
-                serde_json::json!({
-                    "id": id.to_string(),
-                    "kind": kind,
-                    "trigger": trigger,
-                    "status": status,
-                    "startedAt": started,
-                    "finishedAt": finished,
-                    "error": error,
-                })
-            })
+            .map(
+                |(id, kind, trigger, status, location, size, started, finished, error)| {
+                    serde_json::json!({
+                        "id": id.to_string(),
+                        "kind": kind,
+                        "trigger": trigger,
+                        "status": status,
+                        "location": location,
+                        "postgresSizeInBytes": size,
+                        "startedAt": started,
+                        "finishedAt": finished,
+                        "error": error,
+                    })
+                },
+            )
             .collect())
     }
 
@@ -1143,7 +1300,128 @@ impl PgGovernanceStore {
         }))
     }
 
-    /// Processes due `"BackupSetting"` schedules and queued `"BackupRun"` rows.
+    async fn load_latest_backup_setting(&self) -> (String, Option<String>) {
+        let row: Option<(String, Option<String>)> = sqlx::query_as(
+            r#"SELECT "destinationType", config->>'path'
+               FROM "BackupSetting"
+               WHERE "deletedAt" IS NULL
+               ORDER BY "createdAt" DESC
+               LIMIT 1"#,
+        )
+        .fetch_optional(&self.pool)
+        .await
+        .ok()
+        .flatten();
+        row.unwrap_or_else(|| ("local".to_string(), None))
+    }
+
+    async fn select_postgres_tools(
+        &self,
+        env: &EnvSource,
+    ) -> Result<(PostgresToolSet, Vec<(&'static str, String)>, u32), String> {
+        let version_num: String = sqlx::query_scalar("SHOW server_version_num")
+            .fetch_one(&self.pool)
+            .await
+            .map_err(gov_err_str)?;
+        let server_major = version_num
+            .parse::<u32>()
+            .map(get_postgres_major)
+            .unwrap_or(0);
+        let tools = find_postgres_tool_sets(env);
+        let picked = pick_postgres_tool_set(&tools, server_major, 0)?.clone();
+        let tool_env = build_postgres_tool_env(&DatastoreConfig::from_env(env).postgres);
+        Ok((picked, tool_env, server_major))
+    }
+
+    async fn execute_backup_dump(
+        &self,
+        run_id: Uuid,
+        base_dir: &Path,
+        env: &EnvSource,
+    ) -> Result<(Option<String>, Option<i64>, Option<serde_json::Value>), String> {
+        let (tool, tool_env, server_major) = self.select_postgres_tools(env).await?;
+        let bytes = run_postgres_tool(
+            &tool.pg_dump,
+            &["--format=custom", "--no-owner", "--no-privileges"],
+            &tool_env,
+        )
+        .await?;
+        if bytes.is_empty() {
+            return Err("pg_dump produced an empty backup archive".to_string());
+        }
+        let dest = resolve_safe_backup_artifact_path(base_dir, run_id);
+        std::fs::write(&dest, &bytes).map_err(gov_err_str)?;
+        let size = i64::try_from(bytes.len()).unwrap_or(i64::MAX);
+        let location = dest.to_string_lossy().into_owned();
+        let manifest = serde_json::json!({
+            "format": "custom",
+            "postgresMajor": server_major,
+            "toolVersion": tool.version,
+            "sizeInBytes": size,
+        });
+        Ok((Some(location), Some(size), Some(manifest)))
+    }
+
+    async fn execute_backup_restore(
+        &self,
+        artifact_location: &str,
+        base_dir: &Path,
+        env: &EnvSource,
+    ) -> Result<(Option<String>, Option<i64>, Option<serde_json::Value>), String> {
+        let artifact = verify_safe_artifact_path(artifact_location, base_dir)?;
+        let (tool, tool_env, _) = self.select_postgres_tools(env).await?;
+        let artifact_str = artifact.to_string_lossy().into_owned();
+        let _ = run_postgres_tool(
+            &tool.pg_restore,
+            &[
+                "--clean",
+                "--if-exists",
+                "--no-owner",
+                "--no-privileges",
+                &artifact_str,
+            ],
+            &tool_env,
+        )
+        .await?;
+        Ok((
+            Some(artifact_str),
+            None,
+            Some(serde_json::json!({ "restoredWithToolVersion": tool.version })),
+        ))
+    }
+
+    async fn run_backup_or_restore(
+        &self,
+        run_id: Uuid,
+        kind: &str,
+        restored_backup_run_id: Option<Uuid>,
+        configured_path: Option<&str>,
+        env: &EnvSource,
+    ) -> Result<(Option<String>, Option<i64>, Option<serde_json::Value>), String> {
+        let base_dir = resolve_backup_storage_dir(configured_path, env)?;
+        if kind == "restore" {
+            let Some(src_id) = restored_backup_run_id else {
+                return Err("Restore run is missing restoredBackupRunId".to_string());
+            };
+            let src_loc: Option<String> = sqlx::query_scalar(
+                r#"SELECT location FROM "BackupRun" WHERE _id = $1 AND "deletedAt" IS NULL LIMIT 1"#,
+            )
+            .bind(src_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(gov_err_str)?
+            .flatten();
+            let Some(loc) = src_loc else {
+                return Err("Source backup has no artifact location".to_string());
+            };
+            return self.execute_backup_restore(&loc, &base_dir, env).await;
+        }
+        self.execute_backup_dump(run_id, &base_dir, env).await
+    }
+
+    /// Processes due `"BackupSetting"` schedules and queued `"BackupRun"` rows,
+    /// executing real `pg_dump` / `pg_restore` via [`run_postgres_tool`] and
+    /// transitioning each run through `running` -> `completed` | `failed`.
     pub async fn process_scheduled_backups(
         &self,
         env: &EnvSource,
@@ -1159,7 +1437,6 @@ impl PgGovernanceStore {
         .bind(now)
         .fetch_all(&self.pool)
         .await?;
-        let tools = find_postgres_tool_sets(env);
         let mut processed = 0u64;
         for setting_id in due_settings {
             self.create_backup_run("backup", "scheduled", None, now)
@@ -1175,39 +1452,76 @@ impl PgGovernanceStore {
             .await?;
             processed += 1;
         }
-        let queued: Vec<Uuid> = sqlx::query_scalar(
-            r#"SELECT _id FROM "BackupRun"
+        let (destination_type, configured_path) = self.load_latest_backup_setting().await;
+        let queued: Vec<(Uuid, String, Option<Uuid>)> = sqlx::query_as(
+            r#"SELECT _id, kind, "restoredBackupRunId" FROM "BackupRun"
                WHERE status IN ('queued', 'scheduled') AND "deletedAt" IS NULL
                ORDER BY "createdAt" ASC LIMIT 10"#,
         )
         .fetch_all(&self.pool)
         .await?;
-        for run_id in queued {
-            let (status, err_msg) = if tools.is_empty() {
-                (
-                    "failed",
-                    Some("pg_dump and pg_restore are not installed on this host"),
-                )
-            } else {
-                ("completed", None)
-            };
+        for (run_id, kind, restored_id) in queued {
             sqlx::query(
                 r#"UPDATE "BackupRun"
-                   SET status = $2, "heartbeatAt" = $3, "finishedAt" = $3, error = $4, "updatedAt" = NOW()
+                   SET status = 'running', "startedAt" = COALESCE("startedAt", $2), "heartbeatAt" = $2, "updatedAt" = NOW()
                    WHERE _id = $1"#,
             )
             .bind(run_id)
-            .bind(status)
             .bind(now)
-            .bind(err_msg)
             .execute(&self.pool)
             .await?;
+
+            match self
+                .run_backup_or_restore(run_id, &kind, restored_id, configured_path.as_deref(), env)
+                .await
+            {
+                Ok((location, size, manifest)) => {
+                    sqlx::query(
+                        r#"UPDATE "BackupRun"
+                           SET status = 'completed',
+                               location = COALESCE($2, location),
+                               "postgresSizeInBytes" = COALESCE($3, "postgresSizeInBytes"),
+                               manifest = COALESCE($4, manifest),
+                               "destinationType" = COALESCE("destinationType", $5),
+                               "heartbeatAt" = $6,
+                               "finishedAt" = $6,
+                               error = NULL,
+                               "updatedAt" = NOW()
+                           WHERE _id = $1"#,
+                    )
+                    .bind(run_id)
+                    .bind(location)
+                    .bind(size)
+                    .bind(manifest)
+                    .bind(&destination_type)
+                    .bind(now)
+                    .execute(&self.pool)
+                    .await?;
+                }
+                Err(err_msg) => {
+                    sqlx::query(
+                        r#"UPDATE "BackupRun"
+                           SET status = 'failed',
+                               "heartbeatAt" = $2,
+                               "finishedAt" = $2,
+                               error = $3,
+                               "updatedAt" = NOW()
+                           WHERE _id = $1"#,
+                    )
+                    .bind(run_id)
+                    .bind(now)
+                    .bind(err_msg)
+                    .execute(&self.pool)
+                    .await?;
+                }
+            }
             processed += 1;
         }
         Ok(processed)
     }
 
-    /// Dispatches a custom notification channel payload and updates `"deliveryHealth"` in PG.
+    /// Dispatches a custom notification channel payload with SSRF validation,
+    /// DNS pinning, and redirects disabled, then updates `"deliveryHealth"` in PG.
     pub async fn dispatch_custom_channel(
         &self,
         channel_id: Uuid,
@@ -1234,9 +1548,11 @@ impl PgGovernanceStore {
         if !is_enabled {
             return Ok((false, None, format!("Channel '{name}' is disabled")));
         }
+        let policy = self.ssrf_policy.read().clone();
         let (ok, status_code, message) = match webhook_url
             .as_deref()
-            .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
+            .map(str::trim)
+            .filter(|u| !u.is_empty())
         {
             Some(url) => {
                 let body = serde_json::json!({
@@ -1244,20 +1560,7 @@ impl PgGovernanceStore {
                     "eventType": event_type,
                     "payload": payload,
                 });
-                let sent = reqwest::Client::new()
-                    .post(url)
-                    .timeout(std::time::Duration::from_secs(10))
-                    .json(&body)
-                    .send()
-                    .await;
-                match sent {
-                    Ok(resp) => {
-                        let code = resp.status().as_u16();
-                        let success = resp.status().is_success();
-                        (success, Some(code), format!("HTTP {code}"))
-                    }
-                    Err(e) => (false, None, e.to_string()),
-                }
+                deliver_custom_channel_webhook(&policy, url, &body).await
             }
             None => (true, Some(200), "Delivered".to_string()),
         };
@@ -1504,23 +1807,37 @@ impl PgGovernanceStore {
         serde_json::json!({ "connected": connected })
     }
 
-    /// Executes a read-only `SELECT`/`EXPLAIN`/`SHOW` query on PostgreSQL or ClickHouse.
+    /// Executes a validated read-only `SELECT`/`EXPLAIN`/`SHOW` query on PostgreSQL
+    /// (inside a dedicated `BEGIN TRANSACTION READ ONLY` + 30s `statement_timeout`,
+    /// unconditionally rolled back) or ClickHouse (with HTTP `readonly=1` and
+    /// `max_execution_time=30`).
     pub async fn run_readonly_query(
         &self,
         engine: &str,
         query: &str,
     ) -> Result<Vec<serde_json::Value>, String> {
+        let clean = validate_readonly_query(query)?;
         if engine == "clickhouse" {
             return self
                 .clickhouse
-                .query_json_rows::<serde_json::Value>(query)
+                .query_readonly_json_rows::<serde_json::Value>(&clean, 30)
                 .await
                 .map_err(gov_err_str);
         }
-        let rows = sqlx::query(query)
-            .fetch_all(&self.pool)
+        let mut conn = self.pool.acquire().await.map_err(gov_err_str)?;
+        sqlx::query("BEGIN TRANSACTION READ ONLY")
+            .execute(&mut *conn)
             .await
             .map_err(gov_err_str)?;
+        let query_result = async {
+            sqlx::query("SET LOCAL statement_timeout = '30000'")
+                .execute(&mut *conn)
+                .await?;
+            sqlx::query(&clean).fetch_all(&mut *conn).await
+        }
+        .await;
+        let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+        let rows = query_result.map_err(gov_err_str)?;
         let mut out = Vec::with_capacity(rows.len().min(100));
         for row in rows.into_iter().take(100) {
             let mut obj = serde_json::Map::new();
@@ -1651,12 +1968,12 @@ pub fn build_pg_help_and_support_router(state: Arc<PgGovernanceApiState>, auth: 
 pub fn build_pg_backup_router(state: Arc<PgGovernanceApiState>, auth: EeAuth) -> Router {
     let router = Router::new()
         .route("/backup/overview", get(pg_backup_overview))
-        .route("/backup/test", post(pg_backup_action))
+        .route("/backup/test", post(pg_backup_test))
         .route("/backup/run-now", post(pg_backup_run_now))
-        .route("/backup/restore-preview", post(pg_backup_action))
-        .route("/backup/restore", post(pg_backup_action))
-        .route("/backup/cancel", post(pg_backup_action))
-        .route("/backup/delete", post(pg_backup_action))
+        .route("/backup/restore-preview", post(pg_backup_restore_preview))
+        .route("/backup/restore", post(pg_backup_restore))
+        .route("/backup/cancel", post(pg_backup_cancel))
+        .route("/backup/delete", post(pg_backup_delete))
         .route("/backup/find", post(pg_backup_find))
         .with_state(state);
     with_callers(router, auth)
@@ -2060,9 +2377,30 @@ async fn pg_backup_run_now(
     Ok((StatusCode::OK, Json(run)).into_response())
 }
 
-async fn pg_backup_action(
+fn bad_request_str(msg: String) -> Response {
+    thrown(StatusCode::BAD_REQUEST, &msg)
+}
+
+fn parse_backup_run_id(body: &serde_json::Value) -> Result<Uuid, Response> {
+    body["backupRunId"]
+        .as_str()
+        .and_then(|s| Uuid::parse_str(s.trim()).ok())
+        .ok_or_else(|| thrown(StatusCode::BAD_REQUEST, "A valid `backupRunId` is required"))
+}
+
+async fn resolve_store_backup_dir(
+    store: &PgGovernanceStore,
+) -> Result<(EnvSource, PathBuf), Response> {
+    let env = store.backup_env();
+    let (_, stored_path) = store.load_latest_backup_setting().await;
+    let dir = resolve_backup_storage_dir(stored_path.as_deref(), &env).map_err(bad_request_str)?;
+    Ok((env, dir))
+}
+
+async fn pg_backup_test(
     State(state): State<Arc<PgGovernanceApiState>>,
     Extension(caller): Extension<Caller>,
+    Json(body): Json<serde_json::Value>,
 ) -> Result<Response, Response> {
     caller.master_admin_session().await?;
     if !state
@@ -2072,7 +2410,296 @@ async fn pg_backup_action(
     {
         return Ok(StatusCode::FORBIDDEN.into_response());
     }
-    Ok((StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response())
+    let env = state.store.backup_env();
+    let (_, stored_path) = state.store.load_latest_backup_setting().await;
+    let configured_path = body["config"]["path"]
+        .as_str()
+        .map(str::to_string)
+        .or(stored_path);
+    let storage_dir =
+        resolve_backup_storage_dir(configured_path.as_deref(), &env).map_err(bad_request_str)?;
+    let probe_file = storage_dir.join(format!(".oneuptime-backup-test-{}", Uuid::new_v4()));
+    std::fs::write(&probe_file, b"oneuptime-backup-probe")
+        .and_then(|()| std::fs::read(&probe_file))
+        .and_then(|_| std::fs::remove_file(&probe_file))
+        .map_err(gov_err_str)
+        .map_err(bad_request_str)?;
+    let (tool, _, server_major) = state
+        .store
+        .select_postgres_tools(&env)
+        .await
+        .map_err(bad_request_str)?;
+    Ok((
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "ok": true,
+            "storagePath": storage_dir.to_string_lossy(),
+            "postgresMajor": server_major,
+            "toolVersion": tool.version,
+            "pgDump": tool.pg_dump.to_string_lossy(),
+            "pgRestore": tool.pg_restore.to_string_lossy(),
+        })),
+    )
+        .into_response())
+}
+
+async fn pg_backup_restore_preview(
+    State(state): State<Arc<PgGovernanceApiState>>,
+    Extension(caller): Extension<Caller>,
+    Json(body): Json<serde_json::Value>,
+) -> Result<Response, Response> {
+    caller.master_admin_session().await?;
+    let run_id = parse_backup_run_id(&body)?;
+    type PreviewRow = (String, Option<String>, Option<serde_json::Value>);
+    let row: Option<PreviewRow> = sqlx::query_as(
+        r#"SELECT kind, location, manifest FROM "BackupRun" WHERE _id = $1 AND "deletedAt" IS NULL LIMIT 1"#,
+    )
+    .bind(run_id)
+    .fetch_optional(&state.store.pool)
+    .await
+    .map_err(gov_db_error)?;
+    let Some((kind, location, manifest)) = row else {
+        return Ok(thrown(StatusCode::BAD_REQUEST, "Backup run not found"));
+    };
+    if kind != "backup" {
+        return Ok(thrown(
+            StatusCode::BAD_REQUEST,
+            "Only a backup run can be restored",
+        ));
+    }
+    let (env, base_dir) = resolve_store_backup_dir(&state.store).await?;
+    let artifact = verify_safe_artifact_path(location.as_deref().unwrap_or(""), &base_dir)
+        .map_err(bad_request_str)?;
+    let size_in_bytes = std::fs::metadata(&artifact).map_or(0, |m| m.len());
+    let (tool, tool_env, _) = state
+        .store
+        .select_postgres_tools(&env)
+        .await
+        .map_err(bad_request_str)?;
+    let artifact_str = artifact.to_string_lossy().into_owned();
+    let toc_bytes = run_postgres_tool(&tool.pg_restore, &["--list", &artifact_str], &tool_env)
+        .await
+        .map_err(bad_request_str)?;
+    let toc_entries = String::from_utf8_lossy(&toc_bytes)
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with(';'))
+        .count();
+    Ok((
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "ok": true,
+            "backupRunId": run_id.to_string(),
+            "location": artifact_str,
+            "sizeInBytes": size_in_bytes,
+            "tocEntries": toc_entries,
+            "toolVersion": tool.version,
+            "manifest": manifest,
+            "problems": [],
+        })),
+    )
+        .into_response())
+}
+
+async fn pg_backup_restore(
+    State(state): State<Arc<PgGovernanceApiState>>,
+    Extension(caller): Extension<Caller>,
+    Json(body): Json<serde_json::Value>,
+) -> Result<Response, Response> {
+    let session = caller.master_admin_session().await?;
+    let source_id = parse_backup_run_id(&body)?;
+    let confirmation = body["confirmation"]
+        .as_str()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    if confirmation != RESTORE_CONFIRMATION_WORD {
+        return Ok(thrown(
+            StatusCode::BAD_REQUEST,
+            "Type restore to confirm the restore.",
+        ));
+    }
+    let row: Option<(String, Option<String>)> = sqlx::query_as(
+        r#"SELECT kind, location FROM "BackupRun" WHERE _id = $1 AND "deletedAt" IS NULL LIMIT 1"#,
+    )
+    .bind(source_id)
+    .fetch_optional(&state.store.pool)
+    .await
+    .map_err(gov_db_error)?;
+    let Some((kind, location)) = row else {
+        return Ok(thrown(StatusCode::BAD_REQUEST, "Backup run not found"));
+    };
+    if kind != "backup" {
+        return Ok(thrown(
+            StatusCode::BAD_REQUEST,
+            "Only a backup run can be restored",
+        ));
+    }
+    let (env, base_dir) = resolve_store_backup_dir(&state.store).await?;
+    let artifact_loc = location.unwrap_or_default();
+    let now = Utc::now();
+    let restore_id = Uuid::new_v4();
+    let uid = session.user_id().and_then(|id| Uuid::parse_str(id).ok());
+    sqlx::query(
+        r#"INSERT INTO "BackupRun"
+           (_id, version, kind, trigger, status, location, "restoredBackupRunId", "startedAt", "heartbeatAt", "createdByUserId")
+           VALUES ($1, 1, 'restore', 'manual', 'running', $2, $3, $4, $4, $5)"#,
+    )
+    .bind(restore_id)
+    .bind(&artifact_loc)
+    .bind(source_id)
+    .bind(now)
+    .bind(uid)
+    .execute(&state.store.pool)
+    .await
+    .map_err(gov_db_error)?;
+
+    let finished = Utc::now();
+    match state
+        .store
+        .execute_backup_restore(&artifact_loc, &base_dir, &env)
+        .await
+    {
+        Ok((_, _, manifest)) => {
+            sqlx::query(
+                r#"UPDATE "BackupRun"
+                   SET status = 'completed', manifest = $2, "heartbeatAt" = $3, "finishedAt" = $3, error = NULL, "updatedAt" = NOW()
+                   WHERE _id = $1"#,
+            )
+            .bind(restore_id)
+            .bind(manifest)
+            .bind(finished)
+            .execute(&state.store.pool)
+            .await
+            .map_err(gov_db_error)?;
+            Ok((
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "ok": true,
+                    "backupRunId": restore_id.to_string(),
+                    "restoredBackupRunId": source_id.to_string(),
+                    "status": "completed",
+                })),
+            )
+                .into_response())
+        }
+        Err(err) => {
+            sqlx::query(
+                r#"UPDATE "BackupRun"
+                   SET status = 'failed', "heartbeatAt" = $2, "finishedAt" = $2, error = $3, "updatedAt" = NOW()
+                   WHERE _id = $1"#,
+            )
+            .bind(restore_id)
+            .bind(finished)
+            .bind(&err)
+            .execute(&state.store.pool)
+            .await
+            .map_err(gov_db_error)?;
+            Ok(thrown(StatusCode::BAD_REQUEST, &err))
+        }
+    }
+}
+
+async fn pg_backup_cancel(
+    State(state): State<Arc<PgGovernanceApiState>>,
+    Extension(caller): Extension<Caller>,
+    Json(body): Json<serde_json::Value>,
+) -> Result<Response, Response> {
+    caller.master_admin_session().await?;
+    let run_id = parse_backup_run_id(&body)?;
+    let status: Option<String> = sqlx::query_scalar(
+        r#"SELECT status FROM "BackupRun" WHERE _id = $1 AND "deletedAt" IS NULL LIMIT 1"#,
+    )
+    .bind(run_id)
+    .fetch_optional(&state.store.pool)
+    .await
+    .map_err(gov_db_error)?;
+    let Some(status) = status else {
+        return Ok(thrown(StatusCode::BAD_REQUEST, "Backup run not found"));
+    };
+    if !matches!(status.as_str(), "queued" | "scheduled" | "running") {
+        return Ok(thrown(
+            StatusCode::BAD_REQUEST,
+            "Backup run has already finished",
+        ));
+    }
+    let now = Utc::now();
+    sqlx::query(
+        r#"UPDATE "BackupRun"
+           SET status = 'cancelled',
+               "cancelRequestedAt" = $2,
+               "finishedAt" = $2,
+               error = 'Cancelled by a master admin.',
+               "updatedAt" = NOW()
+           WHERE _id = $1"#,
+    )
+    .bind(run_id)
+    .bind(now)
+    .execute(&state.store.pool)
+    .await
+    .map_err(gov_db_error)?;
+    Ok((
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "ok": true,
+            "backupRunId": run_id.to_string(),
+            "status": "cancelled",
+            "isCancelled": true,
+        })),
+    )
+        .into_response())
+}
+
+async fn pg_backup_delete(
+    State(state): State<Arc<PgGovernanceApiState>>,
+    Extension(caller): Extension<Caller>,
+    Json(body): Json<serde_json::Value>,
+) -> Result<Response, Response> {
+    caller.master_admin_session().await?;
+    let run_id = parse_backup_run_id(&body)?;
+    let row: Option<(String, Option<String>)> = sqlx::query_as(
+        r#"SELECT status, location FROM "BackupRun" WHERE _id = $1 AND "deletedAt" IS NULL LIMIT 1"#,
+    )
+    .bind(run_id)
+    .fetch_optional(&state.store.pool)
+    .await
+    .map_err(gov_db_error)?;
+    let Some((status, location)) = row else {
+        return Ok(thrown(StatusCode::BAD_REQUEST, "Backup run not found"));
+    };
+    if matches!(status.as_str(), "queued" | "scheduled" | "running") {
+        return Ok(thrown(
+            StatusCode::BAD_REQUEST,
+            "Backup run is still active. Cancel it first.",
+        ));
+    }
+    let mut artifact_deleted = false;
+    if let Some(loc) = location.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let (_, base_dir) = resolve_store_backup_dir(&state.store).await?;
+        if Path::new(loc).exists() {
+            let safe_path = verify_safe_artifact_path(loc, &base_dir).map_err(bad_request_str)?;
+            std::fs::remove_file(&safe_path)
+                .map_err(gov_err_str)
+                .map_err(bad_request_str)?;
+            artifact_deleted = true;
+        }
+    }
+    let now = Utc::now();
+    sqlx::query(r#"UPDATE "BackupRun" SET "deletedAt" = $2, "updatedAt" = NOW() WHERE _id = $1"#)
+        .bind(run_id)
+        .bind(now)
+        .execute(&state.store.pool)
+        .await
+        .map_err(gov_db_error)?;
+    Ok((
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "ok": true,
+            "backupRunId": run_id.to_string(),
+            "deleted": true,
+            "artifactDeleted": artifact_deleted,
+        })),
+    )
+        .into_response())
 }
 
 async fn pg_backup_find(
@@ -2339,15 +2966,8 @@ async fn pg_admin_health_query(
     if !matches!(engine.as_str(), "postgres" | "clickhouse") {
         return Ok(StatusCode::BAD_REQUEST.into_response());
     }
-    let trimmed = body.query.trim().to_ascii_uppercase();
-    if !(trimmed.starts_with("SELECT ")
-        || trimmed.starts_with("EXPLAIN ")
-        || trimmed.starts_with("SHOW "))
-    {
-        return Ok(thrown(
-            StatusCode::BAD_REQUEST,
-            "Only read-only SELECT/EXPLAIN/SHOW queries are permitted",
-        ));
+    if let Err(reason) = validate_readonly_query(&body.query) {
+        return Ok(thrown(StatusCode::BAD_REQUEST, reason));
     }
     match state.store.run_readonly_query(&engine, &body.query).await {
         Ok(rows) => Ok((

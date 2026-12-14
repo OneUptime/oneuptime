@@ -472,6 +472,7 @@ impl EnterpriseModule for OneUptimeEnterprise {
         let (_, license) = self.license_parts_for(context.datastores, Some(context.env));
         let _ = self.audit_recorder_for(context.datastores, Some(context.env));
         let governance = self.governance_store_for(context.datastores);
+        governance.set_backup_env(context.env.clone());
 
         let areas = ENTERPRISE_AREAS
             .iter()
@@ -500,6 +501,7 @@ impl EnterpriseModule for OneUptimeEnterprise {
         let (license_store, license_provider) =
             self.license_parts_for(context.datastores, Some(context.env));
         let governance_store = self.governance_store_for(context.datastores);
+        governance_store.set_backup_env(context.env.clone());
 
         let public_url = public_url_from_env(context.env);
         let scim_state = Arc::new(PgScimApiState {
