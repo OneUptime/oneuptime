@@ -8,8 +8,6 @@ import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -24,7 +22,6 @@ import MetricPipelineRuleType from "../../Types/Metrics/MetricPipelineRuleType";
 import MetricPipelineRuleFilterCondition from "../../Types/Metrics/MetricPipelineRuleFilterCondition";
 import FilterCondition from "../../Types/Filter/FilterCondition";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * Telemetry configuration, read by the Telemetry tiers, which do not read
@@ -46,9 +43,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 @ListOrderColumn({ column: "sortOrder", scopeColumns: ["projectId"] })
 @CrudApiEndpoint(new Route("/metric-pipeline-rule"))
 @OwnedThrough("serviceId", Service)
-@Entity({
-  name: "MetricPipelineRule",
-})
 @TableMetadata({
   tableName: "MetricPipelineRule",
   singularName: "Metric Pipeline Rule",
@@ -111,18 +105,6 @@ export default class MetricPipelineRule extends BaseModel {
     description:
       "Relation to the project this metric pipeline rule belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -143,18 +125,12 @@ export default class MetricPipelineRule extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this metric pipeline rule belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -189,18 +165,6 @@ export default class MetricPipelineRule extends BaseModel {
     description:
       "Optional service scope. When set, the rule only applies to metrics for this service. Leave empty for project-wide rules.",
   })
-  @ManyToOne(
-    () => {
-      return Service;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "serviceId" })
   public service?: Service = undefined;
 
   @ColumnAccessControl({
@@ -225,7 +189,6 @@ export default class MetricPipelineRule extends BaseModel {
       Permission.EditProjectMetricPipelineRule,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -233,11 +196,6 @@ export default class MetricPipelineRule extends BaseModel {
     title: "Service ID",
     description:
       "Optional service ID scoping this rule. Null means the rule is project-wide.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public serviceId?: ObjectID = undefined;
 
@@ -270,11 +228,6 @@ export default class MetricPipelineRule extends BaseModel {
     title: "Name",
     description: "Friendly name for this rule.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public name?: string = undefined;
 
   @ColumnAccessControl({
@@ -305,11 +258,6 @@ export default class MetricPipelineRule extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Description",
     description: "Description of what this rule does.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public description?: string = undefined;
 
@@ -343,11 +291,6 @@ export default class MetricPipelineRule extends BaseModel {
     title: "Rule Type",
     description:
       "One of: Filter, Drop, RenameMetric, RenameAttribute, AddAttribute, RemoveAttribute, RedactAttribute, Sample.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public ruleType?: MetricPipelineRuleType = undefined;
 
@@ -383,12 +326,6 @@ export default class MetricPipelineRule extends BaseModel {
     defaultValue: FilterCondition.All,
     isDefaultValueColumn: true,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: FilterCondition.All,
-  })
   public filterCondition?: FilterCondition = undefined;
 
   @ColumnAccessControl({
@@ -419,10 +356,6 @@ export default class MetricPipelineRule extends BaseModel {
     title: "Filters",
     description:
       "List of filters evaluated against each metric data point. An empty list matches every data point.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
   })
   public filters?: Array<MetricPipelineRuleFilterCondition> = undefined;
 
@@ -455,11 +388,6 @@ export default class MetricPipelineRule extends BaseModel {
     description:
       "For RenameMetric: the existing metric name. For RenameAttribute: the existing attribute key.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public renameFromKey?: string = undefined;
 
   @ColumnAccessControl({
@@ -490,11 +418,6 @@ export default class MetricPipelineRule extends BaseModel {
     title: "Rename To Key",
     description:
       "For RenameMetric: the new metric name. For RenameAttribute: the new attribute key.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public renameToKey?: string = undefined;
 
@@ -527,11 +450,6 @@ export default class MetricPipelineRule extends BaseModel {
     description:
       "For AddAttribute / RemoveAttribute / RedactAttribute: the attribute key to act on.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public addAttributeKey?: string = undefined;
 
   @ColumnAccessControl({
@@ -561,11 +479,6 @@ export default class MetricPipelineRule extends BaseModel {
     type: TableColumnType.LongText,
     title: "Add Attribute Value",
     description: "For AddAttribute: the attribute value to set.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public addAttributeValue?: string = undefined;
 
@@ -597,12 +510,6 @@ export default class MetricPipelineRule extends BaseModel {
     title: "Redact Replacement",
     description:
       "For RedactAttribute: the literal string to replace the value with. Defaults to [REDACTED].",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: "[REDACTED]",
   })
   public redactReplacement?: string = undefined;
 
@@ -636,11 +543,6 @@ export default class MetricPipelineRule extends BaseModel {
       "For Sample: percentage of matched rows to keep (0-100). 100 keeps all.",
     defaultValue: 100,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 100,
-  })
   public samplePercentage?: number = undefined;
 
   @ColumnAccessControl({
@@ -665,7 +567,6 @@ export default class MetricPipelineRule extends BaseModel {
       Permission.EditProjectMetricPipelineRule,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.Boolean,
@@ -674,11 +575,6 @@ export default class MetricPipelineRule extends BaseModel {
     description: "Whether this rule is active.",
     defaultValue: true,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Boolean,
-    default: true,
   })
   public isEnabled?: boolean = undefined;
 
@@ -712,11 +608,6 @@ export default class MetricPipelineRule extends BaseModel {
     description:
       "Where this rule is evaluated among the project's metric pipeline rules, lowest number first. A new rule is added to the end of the list. Setting a number places it there and moves no other one: two at one number are read the older first. In the dashboard, drag the rows to reorder them.",
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 0,
-  })
   public sortOrder?: number = undefined;
 
   @ColumnAccessControl({
@@ -740,17 +631,6 @@ export default class MetricPipelineRule extends BaseModel {
     title: "Created By User",
     description: "Relation to the user who created this rule.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -771,11 +651,6 @@ export default class MetricPipelineRule extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "ID of the user who created this rule.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

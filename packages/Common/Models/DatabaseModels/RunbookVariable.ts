@@ -8,8 +8,6 @@ import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -21,15 +19,6 @@ import UniqueColumnBy from "../../Types/Database/UniqueColumnBy";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 
 /*
  * A RUNBOOK VARIABLE: a value runbooks use, named in their steps.
@@ -120,9 +109,6 @@ import {
   tableDescription:
     "A value runbook steps use: a host, a namespace or a URL, or a secret such as an SSH key, a password, a kubeconfig or an API token. It belongs to the project, which every runbook can use, or to one runbook. A secret value is encrypted and can never be read back through the API; it reaches only the Runners it lets use it, when they take a step that names it.",
 })
-@Entity({
-  name: "RunbookVariable",
-})
 export default class RunbookVariable extends BaseModel {
   @ColumnAccessControl({
     create: [
@@ -146,18 +132,6 @@ export default class RunbookVariable extends BaseModel {
     description: "Relation to Project Resource in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -174,7 +148,6 @@ export default class RunbookVariable extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -182,11 +155,6 @@ export default class RunbookVariable extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -218,18 +186,6 @@ export default class RunbookVariable extends BaseModel {
       "The runbook this variable belongs to. Empty for a global variable, which every runbook of the project can use.",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return Runbook;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "runbookId" })
   public runbook?: Runbook = undefined;
 
   @ColumnAccessControl({
@@ -246,7 +202,6 @@ export default class RunbookVariable extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -255,11 +210,6 @@ export default class RunbookVariable extends BaseModel {
     description:
       "ID of the runbook this variable belongs to. Empty for a global variable, which every runbook of the project can use.",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public runbookId?: ObjectID = undefined;
 
@@ -290,11 +240,6 @@ export default class RunbookVariable extends BaseModel {
       "Letters, numbers, hyphens and underscores. Steps use the variable by this name: {{global.variables.NAME}} for a global variable, {{local.variables.NAME}} for one of the runbook's own.",
     example: "PROD_DB_SSH_KEY",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   @UniqueColumnBy(["runbookId", "projectId"])
   public name?: string = undefined;
 
@@ -322,11 +267,6 @@ export default class RunbookVariable extends BaseModel {
     title: "Description",
     description: "Friendly description that will help you remember",
     example: "Private key of the deploy user on the database hosts",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public description?: string = undefined;
 
@@ -361,12 +301,6 @@ export default class RunbookVariable extends BaseModel {
     defaultValue: false,
     example: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    unique: false,
-    default: false,
-  })
   public isSecret?: boolean = undefined;
 
   // A plain variable's value. Empty for a secret, whose value is secretValue.
@@ -396,10 +330,6 @@ export default class RunbookVariable extends BaseModel {
       "The value of a variable that is not a secret. A secret's value is Secret Value.",
     example: "10.0.4.21",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
-  })
   public value?: string = undefined;
 
   /*
@@ -428,10 +358,6 @@ export default class RunbookVariable extends BaseModel {
     description:
       "The value of a secret variable. Encrypted at rest and never returned by the API.",
     example: "-----BEGIN OPENSSH PRIVATE KEY-----",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
   })
   public secretValue?: string = undefined;
 
@@ -465,23 +391,6 @@ export default class RunbookVariable extends BaseModel {
     description:
       "The Runners of your own that may use this secret. A step that names it must run on one of them.",
     example: '["5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e"]',
-  })
-  @ManyToMany(
-    () => {
-      return Runner;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "RunbookVariableRunner",
-    inverseJoinColumn: {
-      name: "runnerId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "runbookVariableId",
-      referencedColumnName: "_id",
-    },
   })
   public runners?: Array<Runner> = undefined;
 
@@ -521,12 +430,6 @@ export default class RunbookVariable extends BaseModel {
     defaultValue: false,
     example: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    unique: false,
-    default: false,
-  })
   public isAvailableToGlobalRunners?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -552,17 +455,6 @@ export default class RunbookVariable extends BaseModel {
       "Relation to User who created this object (if this object was created by a User)",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -585,11 +477,6 @@ export default class RunbookVariable extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

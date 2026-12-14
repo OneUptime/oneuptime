@@ -6,8 +6,6 @@ import Route from "../../Types/API/Route";
 import AllowAccessIfSubscriptionIsUnpaid from "../../Types/Database/AccessControl/AllowAccessIfSubscriptionIsUnpaid";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import CurrentUserCanAccessRecordBy from "../../Types/Database/CurrentUserCanAccessRecordBy";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -18,7 +16,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import NotificationSettingEventType from "../../Types/NotificationSetting/NotificationSettingEventType";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @TenantColumn("projectId")
 @AllowAccessIfSubscriptionIsUnpaid()
@@ -29,9 +26,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   update: [Permission.CurrentUser],
 })
 @CrudApiEndpoint(new Route("/user-notification-setting"))
-@Entity({
-  name: "UserNotificationSetting",
-})
 @TableMetadata({
   tableName: "UserNotificationSetting",
   singularName: "Notification Setting",
@@ -53,18 +47,6 @@ class UserNotificationSetting extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -72,7 +54,6 @@ class UserNotificationSetting extends BaseModel {
     read: [Permission.CurrentUser],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -80,11 +61,6 @@ class UserNotificationSetting extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -103,12 +79,6 @@ class UserNotificationSetting extends BaseModel {
     example:
       "Send incident created notification when I am the owner of the incident",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    unique: false,
-    nullable: false,
-  })
   public eventType?: NotificationSettingEventType = undefined;
 
   @ColumnAccessControl({
@@ -123,18 +93,6 @@ class UserNotificationSetting extends BaseModel {
     title: "User",
     description: "Relation to User who this email belongs to",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "userId" })
   public user?: User = undefined;
 
   @ColumnAccessControl({
@@ -148,12 +106,6 @@ class UserNotificationSetting extends BaseModel {
     description: "User ID who this email belongs to",
     example: "7c9d8e0f-a1b2-4c3d-9e5f-8a7b9c0d1e2f",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  @Index()
   public userId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -169,17 +121,6 @@ class UserNotificationSetting extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -194,11 +135,6 @@ class UserNotificationSetting extends BaseModel {
       "User ID who created this object (if this object was created by a User)",
     example: "7c9d8e0f-a1b2-4c3d-9e5f-8a7b9c0d1e2f",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public createdByUserId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -211,10 +147,6 @@ class UserNotificationSetting extends BaseModel {
     type: TableColumnType.Boolean,
     defaultValue: false,
     example: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
   })
   public alertByEmail?: boolean = undefined;
 
@@ -229,10 +161,6 @@ class UserNotificationSetting extends BaseModel {
     defaultValue: false,
     example: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
-  })
   public alertBySMS?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -245,10 +173,6 @@ class UserNotificationSetting extends BaseModel {
     type: TableColumnType.Boolean,
     defaultValue: false,
     example: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
   })
   public alertByWhatsApp?: boolean = undefined;
 
@@ -263,10 +187,6 @@ class UserNotificationSetting extends BaseModel {
     defaultValue: false,
     example: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
-  })
   public alertByTelegram?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -279,10 +199,6 @@ class UserNotificationSetting extends BaseModel {
     type: TableColumnType.Boolean,
     defaultValue: false,
     example: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
   })
   public alertBySlack?: boolean = undefined;
 
@@ -297,10 +213,6 @@ class UserNotificationSetting extends BaseModel {
     defaultValue: false,
     example: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
-  })
   public alertByMicrosoftTeams?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -313,10 +225,6 @@ class UserNotificationSetting extends BaseModel {
     type: TableColumnType.Boolean,
     defaultValue: false,
     example: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
   })
   public alertByMattermost?: boolean = undefined;
 
@@ -331,10 +239,6 @@ class UserNotificationSetting extends BaseModel {
     defaultValue: false,
     example: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
-  })
   public alertByCall?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -348,10 +252,6 @@ class UserNotificationSetting extends BaseModel {
     defaultValue: false,
     example: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
-  })
   public alertByPush?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -364,10 +264,6 @@ class UserNotificationSetting extends BaseModel {
     type: TableColumnType.Boolean,
     defaultValue: false,
     example: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
   })
   public alertByWebhook?: boolean = undefined;
 
@@ -388,10 +284,6 @@ class UserNotificationSetting extends BaseModel {
     type: TableColumnType.Boolean,
     defaultValue: false,
     example: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
   })
   public alertByCustomChannel?: boolean = undefined;
 
@@ -418,18 +310,6 @@ class UserNotificationSetting extends BaseModel {
     description:
       "For the New Security Case setting: the lowest of the project's case priorities that notifies you. Empty means its high priority.",
   })
-  @ManyToOne(
-    () => {
-      return SecurityCasePriority;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "minimumSecurityCasePriorityId" })
   public minimumSecurityCasePriority?: SecurityCasePriority = undefined;
 
   @ColumnAccessControl({
@@ -443,11 +323,6 @@ class UserNotificationSetting extends BaseModel {
     title: "Minimum Security Case Priority ID",
     description:
       "ID of the lowest case priority that notifies you of a new security case. Empty means the project's high priority.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public minimumSecurityCasePriorityId?: ObjectID = undefined;
 }

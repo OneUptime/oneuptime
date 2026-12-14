@@ -7,8 +7,6 @@ import AllowAccessIfSubscriptionIsUnpaid from "../../Types/Database/AccessContro
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import CurrentUserCanAccessRecordBy from "../../Types/Database/CurrentUserCanAccessRecordBy";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -18,7 +16,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * A user's personal on-call calendar feed for ONE project: the capability
@@ -62,9 +59,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   update: [Permission.CurrentUser],
 })
 @CrudApiEndpoint(new Route("/user-on-call-calendar-feed"))
-@Entity({
-  name: "UserOnCallCalendarFeed",
-})
 @TableMetadata({
   tableName: "UserOnCallCalendarFeed",
   singularName: "On-Call Calendar Feed",
@@ -74,7 +68,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
     "A user's personal calendar-subscription link for their on-call shifts in a project, and its settings.",
 })
 @CurrentUserCanAccessRecordBy("userId")
-@Index(["projectId", "userId"], { unique: true })
 export default class UserOnCallCalendarFeed extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -88,18 +81,6 @@ export default class UserOnCallCalendarFeed extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -115,11 +96,6 @@ export default class UserOnCallCalendarFeed extends BaseModel {
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public projectId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -134,18 +110,6 @@ export default class UserOnCallCalendarFeed extends BaseModel {
     title: "User",
     description: "Relation to the User whose shifts this feed renders",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "userId" })
   public user?: User = undefined;
 
   @ColumnAccessControl({
@@ -153,7 +117,6 @@ export default class UserOnCallCalendarFeed extends BaseModel {
     read: [Permission.CurrentUser],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -161,11 +124,6 @@ export default class UserOnCallCalendarFeed extends BaseModel {
     title: "User ID",
     description: "ID of the User whose shifts this feed renders",
     example: "7c9d8e0f-a1b2-4c3d-9e5f-8a7b9c0d1e2f",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public userId?: ObjectID = undefined;
 
@@ -193,12 +151,6 @@ export default class UserOnCallCalendarFeed extends BaseModel {
     description: "SHA-256 digest of the feed token; the lookup key",
     hideColumnInDocumentation: true,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-    unique: true,
-  })
   public tokenHash?: string = undefined;
 
   /*
@@ -222,10 +174,6 @@ export default class UserOnCallCalendarFeed extends BaseModel {
     description: "Encrypted feed token, re-displayed only to its owner",
     hideColumnInDocumentation: true,
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
-  })
   public token?: string = undefined;
 
   /*
@@ -239,7 +187,6 @@ export default class UserOnCallCalendarFeed extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ShortText,
     computed: true,
@@ -247,11 +194,6 @@ export default class UserOnCallCalendarFeed extends BaseModel {
     title: "Previous Token Hash",
     description: "Digest of the rotated-out token, honoured with an empty feed",
     hideColumnInDocumentation: true,
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public previousTokenHash?: string = undefined;
 
@@ -267,10 +209,6 @@ export default class UserOnCallCalendarFeed extends BaseModel {
     title: "Previous Token Expires At",
     description: "When the rotated-out token stops being honoured",
     hideColumnInDocumentation: true,
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public previousTokenExpiresAt?: Date = undefined;
 
@@ -292,11 +230,6 @@ export default class UserOnCallCalendarFeed extends BaseModel {
     description: "Last four characters of the feed token, for display",
     example: "k3Qx",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public tokenHint?: string = undefined;
 
   /*
@@ -316,11 +249,6 @@ export default class UserOnCallCalendarFeed extends BaseModel {
     description:
       "When off, the link keeps working but serves an empty calendar so subscribed apps clear their copy.",
     example: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: true,
-    nullable: false,
   })
   public isEnabled?: boolean = undefined;
 
@@ -342,11 +270,6 @@ export default class UserOnCallCalendarFeed extends BaseModel {
       "Include shifts you cover for somebody else through an override.",
     example: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: true,
-    nullable: false,
-  })
   public includeCoveringShifts?: boolean = undefined;
 
   /*
@@ -367,11 +290,6 @@ export default class UserOnCallCalendarFeed extends BaseModel {
       "How many days of past shifts the feed includes. Past shifts reflect the current rotation, not who was actually paged.",
     example: 2,
   })
-  @Column({
-    type: ColumnType.Number,
-    default: 2,
-    nullable: false,
-  })
   public pastDays?: number = undefined;
 
   @ColumnAccessControl({
@@ -387,11 +305,6 @@ export default class UserOnCallCalendarFeed extends BaseModel {
     description: "How many days of upcoming shifts the feed includes.",
     example: 90,
   })
-  @Column({
-    type: ColumnType.Number,
-    default: 90,
-    nullable: false,
-  })
   public futureDays?: number = undefined;
 
   @ColumnAccessControl({
@@ -404,10 +317,6 @@ export default class UserOnCallCalendarFeed extends BaseModel {
     computed: true,
     title: "Rotated At",
     description: "When the current token was minted",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public rotatedAt?: Date = undefined;
 
@@ -427,10 +336,6 @@ export default class UserOnCallCalendarFeed extends BaseModel {
     title: "Last Fetched At",
     description: "When a calendar client last fetched this feed",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public lastFetchedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -445,11 +350,6 @@ export default class UserOnCallCalendarFeed extends BaseModel {
     description:
       "Coarse family of the calendar client that last fetched this feed (for example Google Calendar)",
     example: "Google Calendar",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public lastFetchedClient?: string = undefined;
 
@@ -467,11 +367,6 @@ export default class UserOnCallCalendarFeed extends BaseModel {
     description: "Approximate number of times this feed has been fetched",
     example: 143,
   })
-  @Column({
-    type: ColumnType.Number,
-    default: 0,
-    nullable: false,
-  })
   public fetchCount?: number = undefined;
 
   @ColumnAccessControl({
@@ -488,11 +383,6 @@ export default class UserOnCallCalendarFeed extends BaseModel {
     description:
       "Whether the last render had to shrink the window or stop early to stay within limits",
     example: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
-    nullable: false,
   })
   public lastRenderTruncated?: boolean = undefined;
 }

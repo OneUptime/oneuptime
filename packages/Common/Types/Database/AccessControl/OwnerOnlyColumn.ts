@@ -1,7 +1,7 @@
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import getCanonicalModelInstance from "../CanonicalModelInstance";
+import { createMetadataDecorator, getMetadata } from "../MetadataStore";
 import { ReflectionMetadataType } from "../../Reflection";
-import "reflect-metadata";
 
 /*
  * WHY THIS DECORATOR EXISTS, AND WHY @ColumnAccessControl COULD NOT DO THE JOB.
@@ -39,7 +39,7 @@ import "reflect-metadata";
 const ownerOnlyColumnSymbol: symbol = Symbol("OwnerOnlyColumn");
 
 export default (): ReflectionMetadataType => {
-  return Reflect.metadata(ownerOnlyColumnSymbol, true);
+  return createMetadataDecorator(ownerOnlyColumnSymbol, true);
 };
 
 type IsOwnerOnlyColumnFunction = <T extends BaseModel>(
@@ -58,7 +58,7 @@ export const isOwnerOnlyColumn: IsOwnerOnlyColumnFunction = <
   propertyKey: string,
 ): boolean => {
   return (
-    Reflect.getMetadata(ownerOnlyColumnSymbol, target, propertyKey) === true
+    getMetadata(ownerOnlyColumnSymbol, target, propertyKey) === true
   );
 };
 
@@ -87,7 +87,7 @@ export const getOwnerOnlyColumns: GetOwnerOnlyColumnsFunction = <
 
   for (const key of Object.keys(metadataSource)) {
     if (
-      Reflect.getMetadata(ownerOnlyColumnSymbol, metadataSource, key) === true
+      getMetadata(ownerOnlyColumnSymbol, metadataSource, key) === true
     ) {
       columns.push(key);
     }

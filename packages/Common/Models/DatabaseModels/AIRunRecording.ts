@@ -3,7 +3,6 @@ import Project from "./Project";
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnType from "../../Types/Database/ColumnType";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
@@ -11,7 +10,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import { InvestigationRecording } from "../../Types/AI/InvestigationRecording";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * What an AI investigation saw (issue #6800): the context it started from
@@ -37,9 +35,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   delete: [],
   update: [],
 })
-@Entity({
-  name: "AIRunRecording",
-})
 @TableMetadata({
   tableName: "AIRunRecording",
   singularName: "AI Run Recording",
@@ -61,18 +56,6 @@ export default class AIRunRecording extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -80,18 +63,12 @@ export default class AIRunRecording extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -108,19 +85,6 @@ export default class AIRunRecording extends BaseModel {
     title: "AI Run",
     description: "The investigation run this recording belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return AIRun;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: false,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "aiRunId" })
   public aiRun?: AIRun = undefined;
 
   @ColumnAccessControl({
@@ -128,18 +92,12 @@ export default class AIRunRecording extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "AI Run ID",
     description: "ID of the investigation run this recording belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public aiRunId?: ObjectID = undefined;
 
@@ -154,10 +112,6 @@ export default class AIRunRecording extends BaseModel {
     title: "Recording",
     description:
       "The context the investigation started from, and every tool call it made with what it was handed back, as recordings written before they were kept compressed hold it. Empty on the ones written since, which hold Compressed Recording instead.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
   })
   public recording?: InvestigationRecording = undefined;
 
@@ -178,10 +132,6 @@ export default class AIRunRecording extends BaseModel {
     title: "Compressed Recording",
     description:
       "The context the investigation started from, and every tool call it made with what it was handed back, as JSON compressed with Brotli.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.File,
   })
   public compressedRecording?: Buffer = undefined;
 }

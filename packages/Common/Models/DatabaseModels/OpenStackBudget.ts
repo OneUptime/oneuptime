@@ -1,5 +1,4 @@
 import UniqueNameWhenRequired from "../../Types/Database/UniqueNameWhenRequired";
-import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import AlertSeverity from "./AlertSeverity";
 import OnCallDutyPolicy from "./OnCallDutyPolicy";
 import OpenStackCloud from "./OpenStackCloud";
@@ -10,8 +9,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
@@ -22,16 +19,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-  ValueTransformer,
-} from "typeorm";
 
 /*
  * What one OpenStack project may come to in a month, or a whole cloud with no project named, in the
@@ -44,19 +31,6 @@ import {
  */
 
 // Postgres answers a decimal as text: read it back as the number it is.
-const decimalTransformer: ValueTransformer = {
-  to: (value: number | null | undefined): number | null => {
-    return value === null || value === undefined ? null : value;
-  },
-  from: (value: string | number | null | undefined): number | null => {
-    if (value === null || value === undefined) {
-      return null;
-    }
-    const parsed: number =
-      typeof value === "number" ? value : parseFloat(value);
-    return Number.isFinite(parsed) ? parsed : null;
-  },
-};
 
 const createPermissions: Array<Permission> = [
   Permission.ProjectOwner,
@@ -125,14 +99,6 @@ const deletePermissions: Array<Permission> = [
  * that @Index() cannot express. Declared here only so the schema builder
  * leaves it alone (UNSYNCHRONIZED_INDEX).
  */
-@Index(
-  "IDX_OPENSTACKBUDGET_PROJECT_NAME_KEY",
-  ["projectId", "name"],
-  UNSYNCHRONIZED_INDEX,
-)
-@Entity({
-  name: "OpenStackBudget",
-})
 export default class OpenStackBudget extends BaseModel {
   @ColumnAccessControl({
     create: createPermissions,
@@ -146,18 +112,6 @@ export default class OpenStackBudget extends BaseModel {
     title: "Project",
     description: "Relation to the OneUptime project this budget belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -165,18 +119,12 @@ export default class OpenStackBudget extends BaseModel {
     read: readPermissions,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the OneUptime project this budget belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -192,18 +140,6 @@ export default class OpenStackBudget extends BaseModel {
     title: "OpenStack Cloud",
     description: "The cloud this budget watches.",
   })
-  @ManyToOne(
-    () => {
-      return OpenStackCloud;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "openStackCloudId" })
   public openStackCloud?: OpenStackCloud = undefined;
 
   @ColumnAccessControl({
@@ -211,18 +147,12 @@ export default class OpenStackBudget extends BaseModel {
     read: readPermissions,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "OpenStack Cloud ID",
     description: "ID of the cloud this budget watches.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public openStackCloudId?: ObjectID = undefined;
 
@@ -238,11 +168,6 @@ export default class OpenStackBudget extends BaseModel {
     title: "OpenStack Project",
     description:
       "The Keystone id of the project the budget is for. Empty: the whole cloud.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public openStackProjectId?: string = undefined;
 
@@ -260,11 +185,6 @@ export default class OpenStackBudget extends BaseModel {
     description: "What the budget is called.",
     example: "Payments team",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public name?: string = undefined;
 
   @ColumnAccessControl({
@@ -272,7 +192,6 @@ export default class OpenStackBudget extends BaseModel {
     read: readPermissions,
     update: updatePermissions,
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.Boolean,
@@ -280,11 +199,6 @@ export default class OpenStackBudget extends BaseModel {
     description: "Whether the budget is watched and raises alerts.",
     defaultValue: true,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
   })
   public isEnabled?: boolean = undefined;
 
@@ -301,11 +215,6 @@ export default class OpenStackBudget extends BaseModel {
     description:
       "What the estimate may come to in a calendar month (UTC), in the currency of the cloud's prices.",
     example: "500",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Decimal,
-    transformer: decimalTransformer,
   })
   public monthlyAmount?: number = undefined;
 
@@ -324,12 +233,6 @@ export default class OpenStackBudget extends BaseModel {
     isDefaultValueColumn: true,
     example: "80,100",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: "80,100",
-  })
   public alertThresholds?: string = undefined;
 
   @ColumnAccessControl({
@@ -346,11 +249,6 @@ export default class OpenStackBudget extends BaseModel {
     defaultValue: true,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
-  })
   public alertOnProjection?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -365,18 +263,6 @@ export default class OpenStackBudget extends BaseModel {
     title: "Alert Severity",
     description: "The severity of the alerts the budget raises.",
   })
-  @ManyToOne(
-    () => {
-      return AlertSeverity;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "alertSeverityId" })
   public alertSeverity?: AlertSeverity = undefined;
 
   @ColumnAccessControl({
@@ -384,18 +270,12 @@ export default class OpenStackBudget extends BaseModel {
     read: readPermissions,
     update: updatePermissions,
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     title: "Alert Severity ID",
     description:
       "ID of the severity of the alerts the budget raises. Empty: the project's least severe.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public alertSeverityId?: ObjectID = undefined;
 
@@ -410,23 +290,6 @@ export default class OpenStackBudget extends BaseModel {
     modelType: OnCallDutyPolicy,
     title: "On-Call Policies",
     description: "The on-call policies the budget's alerts page.",
-  })
-  @ManyToMany(
-    () => {
-      return OnCallDutyPolicy;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "OpenStackBudgetOnCallDutyPolicy",
-    inverseJoinColumn: {
-      name: "onCallDutyPolicyId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "openStackBudgetId",
-      referencedColumnName: "_id",
-    },
   })
   public onCallDutyPolicies?: Array<OnCallDutyPolicy> = undefined;
 
@@ -445,11 +308,6 @@ export default class OpenStackBudget extends BaseModel {
     title: "Spent This Month",
     description: "This month's estimate so far, when last checked.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Decimal,
-    transformer: decimalTransformer,
-  })
   public spentThisMonth?: number = undefined;
 
   @ColumnAccessControl({
@@ -462,11 +320,6 @@ export default class OpenStackBudget extends BaseModel {
     type: TableColumnType.Number,
     title: "Projected This Month",
     description: "What this month is on course to come to, when last checked.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Decimal,
-    transformer: decimalTransformer,
   })
   public projectedThisMonth?: number = undefined;
 
@@ -481,7 +334,6 @@ export default class OpenStackBudget extends BaseModel {
     title: "Last Checked At",
     description: "When the budget was last compared with the estimate.",
   })
-  @Column({ type: ColumnType.Date, nullable: true })
   public lastCheckedAt?: Date = undefined;
 
   /*
@@ -500,10 +352,6 @@ export default class OpenStackBudget extends BaseModel {
     description:
       "Which of this month's alerts the budget raised. Used by OneUptime only.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
-  })
   public alertState?: JSONObject = undefined;
 
   @ColumnAccessControl({
@@ -518,18 +366,6 @@ export default class OpenStackBudget extends BaseModel {
     title: "Created by User",
     description: "Relation to the user who made this budget.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -541,11 +377,6 @@ export default class OpenStackBudget extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created by User ID",
     description: "ID of the user who made this budget.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

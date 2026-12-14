@@ -1,12 +1,10 @@
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnType from "../../Types/Database/ColumnType";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import IconProp from "../../Types/Icon/IconProp";
-import { Column, Entity } from "typeorm";
 
 /*
  * The key pair this installation pushes to browsers with when neither
@@ -40,9 +38,6 @@ import { Column, Entity } from "typeorm";
   tableDescription:
     "Internal: the key pair this installation pushes to browsers with when VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY are not set.",
 })
-@Entity({
-  name: "InstanceVapidKey",
-})
 export default class InstanceVapidKey extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -55,10 +50,6 @@ export default class InstanceVapidKey extends BaseModel {
     title: "Public Key",
     description:
       "The P-256 public key browsers subscribe with, as URL-safe base64: the uncompressed point.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.VeryLongText,
   })
   public publicKey?: string = undefined;
 
@@ -74,10 +65,6 @@ export default class InstanceVapidKey extends BaseModel {
     title: "Private Key",
     description:
       "The P-256 private key every browser push is signed with, as URL-safe base64, encrypted at rest. Never returned by any API.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.VeryLongText,
   })
   public privateKey?: string = undefined;
 }

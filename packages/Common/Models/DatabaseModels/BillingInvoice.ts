@@ -6,10 +6,7 @@ import URL from "../../Types/API/URL";
 import AllowAccessIfSubscriptionIsUnpaid from "../../Types/Database/AccessControl/AllowAccessIfSubscriptionIsUnpaid";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
-import { getDecimalDatabaseTransformer } from "../../Types/Database/DecimalColumnTransformer";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
@@ -17,7 +14,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 export enum InvoiceStatus {
   Paid = "paid",
@@ -53,9 +49,6 @@ export enum InvoiceStatus {
   icon: IconProp.Invoice,
   tableDescription: "Manage invoices for your project",
 })
-@Entity({
-  name: "BillingInvoice",
-})
 export default class BillingInvoice extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -78,18 +71,6 @@ export default class BillingInvoice extends BaseModel {
     description: "Relation to Project Resource in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -105,7 +86,6 @@ export default class BillingInvoice extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -113,11 +93,6 @@ export default class BillingInvoice extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -143,17 +118,6 @@ export default class BillingInvoice extends BaseModel {
       "Relation to User who created this object (if this object was created by a User)",
     example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -176,11 +140,6 @@ export default class BillingInvoice extends BaseModel {
       "User ID who created this object (if this object was created by a User)",
     example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public createdByUserId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -199,13 +158,6 @@ export default class BillingInvoice extends BaseModel {
   @TableColumn({
     type: TableColumnType.Number,
     example: 9999,
-  })
-  @Column({
-    type: ColumnType.Decimal,
-    nullable: false,
-    unique: false,
-    // Postgres hands a decimal back as text; read it as the number it is.
-    transformer: getDecimalDatabaseTransformer(),
   })
   public amount?: number = undefined;
 
@@ -226,12 +178,6 @@ export default class BillingInvoice extends BaseModel {
     type: TableColumnType.ShortText,
     example: "USD",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-    unique: false,
-  })
   public currencyCode?: string = undefined;
 
   @ColumnAccessControl({
@@ -249,12 +195,6 @@ export default class BillingInvoice extends BaseModel {
   @TableColumn({
     type: TableColumnType.LongURL,
     example: "https://invoices.oneuptime.com/download/inv_1234567890",
-  })
-  @Column({
-    type: ColumnType.LongURL,
-    nullable: false,
-    unique: false,
-    transformer: URL.getDatabaseTransformer(),
   })
   public downloadableLink?: URL = undefined;
 
@@ -276,12 +216,6 @@ export default class BillingInvoice extends BaseModel {
     allowedValues: Object.values(InvoiceStatus),
     example: "paid",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-    unique: false,
-  })
   public status?: InvoiceStatus = undefined;
 
   @ColumnAccessControl({
@@ -300,12 +234,6 @@ export default class BillingInvoice extends BaseModel {
   @TableColumn({
     type: TableColumnType.ShortText,
     example: "cus_1234567890abcdef",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-    unique: false,
   })
   public paymentProviderCustomerId?: string = undefined;
 
@@ -326,12 +254,6 @@ export default class BillingInvoice extends BaseModel {
     type: TableColumnType.ShortText,
     example: "sub_1234567890abcdef",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-    unique: false,
-  })
   public paymentProviderSubscriptionId?: string = undefined;
 
   @ColumnAccessControl({
@@ -350,12 +272,6 @@ export default class BillingInvoice extends BaseModel {
   @TableColumn({
     type: TableColumnType.ShortText,
     example: "in_1234567890abcdef",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-    unique: false,
   })
   public paymentProviderInvoiceId?: string = undefined;
 
@@ -376,10 +292,6 @@ export default class BillingInvoice extends BaseModel {
     type: TableColumnType.Date,
     example: "2024-01-15T00:00:00.000Z",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public invoiceDate?: Date = undefined;
 
   @ColumnAccessControl({
@@ -398,11 +310,6 @@ export default class BillingInvoice extends BaseModel {
   @TableColumn({
     type: TableColumnType.LongText,
     example: "INV-2024-0001",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
   })
   public invoiceNumber?: string = undefined;
 }

@@ -6,7 +6,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -25,8 +24,6 @@ import DataConfidence from "../../Types/DataSecurity/DataConfidence";
 import { DataStoreFindingVerdict } from "../../Types/DataSecurity/DataStoreFindingVerdict";
 import { FindingSampleRecord } from "../../Types/DataSecurity/FindingSampleRecord";
 import { JSONObject } from "../../Types/JSON";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * One data type at one location of one store - a column, a JSON field, a
@@ -162,9 +159,6 @@ const restrictedColumnAccess: {
 })
 @TenantColumn("projectId")
 @CrudApiEndpoint(new Route("/data-store-finding"))
-@Entity({
-  name: "DataStoreFinding",
-})
 @TableMetadata({
   tableName: "DataStoreFinding",
   singularName: "Data Store Finding",
@@ -180,9 +174,6 @@ const restrictedColumnAccess: {
   update: updatePermissions,
   delete: deletePermissions,
 })
-@Index(["dataStoreId", "findingKey"], { unique: true })
-@Index(["projectId", "dataTypeId"])
-@Index(["projectId", "sensitivity"])
 export default class DataStoreFinding extends BaseModel {
   @ColumnAccessControl(createOnlyColumnAccess)
   @TableColumn({
@@ -192,18 +183,6 @@ export default class DataStoreFinding extends BaseModel {
     title: "Project",
     description: "Relation to the project this finding belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
@@ -213,11 +192,6 @@ export default class DataStoreFinding extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this finding belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -229,18 +203,6 @@ export default class DataStoreFinding extends BaseModel {
     title: "Data Store",
     description: "Relation to the store the finding is in.",
   })
-  @ManyToOne(
-    () => {
-      return DataStore;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "dataStoreId" })
   public dataStore?: DataStore = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -251,11 +213,6 @@ export default class DataStoreFinding extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Data Store ID",
     description: "The store the finding is in.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public dataStoreId?: ObjectID = undefined;
 
@@ -269,11 +226,6 @@ export default class DataStoreFinding extends BaseModel {
     description:
       "The data type and location, which identify the finding within its store.",
   })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: false,
-  })
   public findingKey?: string = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -286,11 +238,6 @@ export default class DataStoreFinding extends BaseModel {
     description:
       "The data type found: a built-in id such as credit-card-number, or custom: and a custom type's id.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-  })
   public dataTypeId?: string = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -301,11 +248,6 @@ export default class DataStoreFinding extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Data Type Name",
     description: "The data type's name when it was found.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public dataTypeName?: string = undefined;
 
@@ -319,11 +261,6 @@ export default class DataStoreFinding extends BaseModel {
     title: "Category",
     description: "The data type's category.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public dataCategory?: DataCategory = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -335,11 +272,6 @@ export default class DataStoreFinding extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Sensitivity",
     description: "The data type's sensitivity.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public sensitivity?: DataSensitivity = undefined;
 
@@ -353,11 +285,6 @@ export default class DataStoreFinding extends BaseModel {
     description:
       "Where in the store it was found: a table and column, a field path, an object path pattern, or a telemetry attribute.",
   })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: false,
-  })
   public location?: string = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -369,11 +296,6 @@ export default class DataStoreFinding extends BaseModel {
     title: "Location Kind",
     description:
       "What the location is: Column, Field, Object, Attribute, Body or Text.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public locationKind?: string = undefined;
 
@@ -389,12 +311,6 @@ export default class DataStoreFinding extends BaseModel {
     defaultValue: "Low",
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-    default: "Low",
-  })
   public confidence?: DataConfidence = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -407,11 +323,6 @@ export default class DataStoreFinding extends BaseModel {
     description: "How many sampled values matched.",
     defaultValue: 0,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 0,
   })
   public matchCount?: number = undefined;
 
@@ -426,11 +337,6 @@ export default class DataStoreFinding extends BaseModel {
     defaultValue: 0,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 0,
-  })
   public valueCount?: number = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -443,11 +349,6 @@ export default class DataStoreFinding extends BaseModel {
     description: "The share of sampled values that matched, from 0 to 100.",
     defaultValue: 0,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 0,
   })
   public matchPercent?: number = undefined;
 
@@ -463,11 +364,6 @@ export default class DataStoreFinding extends BaseModel {
     defaultValue: 0,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 0,
-  })
   public distinctValues?: number = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -482,11 +378,6 @@ export default class DataStoreFinding extends BaseModel {
     defaultValue: 0,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 0,
-  })
   public testValueCount?: number = undefined;
 
   @ColumnAccessControl(restrictedColumnAccess)
@@ -497,10 +388,6 @@ export default class DataStoreFinding extends BaseModel {
     title: "Masked Samples",
     description:
       "At most three masked samples, such as j***@e******.com. Never a raw value.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public maskedSamples?: Array<string> = undefined;
 
@@ -518,10 +405,6 @@ export default class DataStoreFinding extends BaseModel {
     description:
       "Telemetry only: up to ten records the last scan found it in, by when each was written and its trace, span or session. Never a value.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public sampleRecords?: Array<FindingSampleRecord> = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -536,11 +419,6 @@ export default class DataStoreFinding extends BaseModel {
     defaultValue: false,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isFreeText?: boolean = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -553,11 +431,6 @@ export default class DataStoreFinding extends BaseModel {
     description: "The location's name hints at the data type.",
     defaultValue: false,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public isNameHinted?: boolean = undefined;
 
@@ -573,11 +446,6 @@ export default class DataStoreFinding extends BaseModel {
     defaultValue: false,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isFoundByName?: boolean = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -591,11 +459,6 @@ export default class DataStoreFinding extends BaseModel {
       "Found in free text by the names-and-addresses model that runs inside the scanner, not by a pattern.",
     defaultValue: false,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public isFoundByModel?: boolean = undefined;
 
@@ -621,10 +484,6 @@ export default class DataStoreFinding extends BaseModel {
     description:
       "Some of its values were found only by the words beside them or the location's name, not by their shape alone. Empty for a finding written before this was kept.",
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: true,
-  })
   public isFoundByContext?: boolean | null = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -639,11 +498,6 @@ export default class DataStoreFinding extends BaseModel {
     defaultValue: false,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isScrubbed?: boolean = undefined;
 
   @ColumnAccessControl(peopleEditableColumnAccess)
@@ -657,11 +511,6 @@ export default class DataStoreFinding extends BaseModel {
     defaultValue: false,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isSuppressed?: boolean = undefined;
 
   @ColumnAccessControl(peopleEditableColumnAccess)
@@ -671,11 +520,6 @@ export default class DataStoreFinding extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Why Not Sensitive",
     description: "Why the finding was marked not sensitive.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
   })
   public suppressedReason?: string = undefined;
 
@@ -689,11 +533,6 @@ export default class DataStoreFinding extends BaseModel {
       "A person confirmed the finding holds this data. A confirmed finding counts as High confidence toward the store's sensitivity and checks, whatever the scan or OneUptime AI was sure of.",
     defaultValue: false,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public isConfirmed?: boolean = undefined;
 
@@ -709,11 +548,6 @@ export default class DataStoreFinding extends BaseModel {
     defaultValue: false,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isAiSuggested?: boolean = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -724,11 +558,6 @@ export default class DataStoreFinding extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Why OneUptime AI Suggested It",
     description: "OneUptime AI's reason for its suggestion, in a sentence.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
   })
   public aiReason?: string = undefined;
 
@@ -751,11 +580,6 @@ export default class DataStoreFinding extends BaseModel {
     description:
       "OneUptime AI's verdict on a finding that waits for a person: Confirm, NotSensitive or CannotTell. A person decides.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public aiVerdict?: DataStoreFindingVerdict = undefined;
 
   /*
@@ -773,10 +597,6 @@ export default class DataStoreFinding extends BaseModel {
     description:
       "OneUptime AI's reason for its verdict, a reason a person could give, and the earlier decisions on findings like it that it cites.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public aiVerdictAnalysis?: JSONObject = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -787,10 +607,6 @@ export default class DataStoreFinding extends BaseModel {
     canReadOnRelationQuery: true,
     title: "OneUptime AI's Verdict At",
     description: "When OneUptime AI last gave its verdict on the finding.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public aiVerdictAt?: Date = undefined;
 
@@ -806,11 +622,6 @@ export default class DataStoreFinding extends BaseModel {
     title: "OneUptime AI's Verdict Input Hash",
     description:
       "A hash of what OneUptime AI's verdict was written from, so an unchanged finding is not judged again.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public aiVerdictInputHash?: string = undefined;
 
@@ -831,11 +642,6 @@ export default class DataStoreFinding extends BaseModel {
     description:
       "A hash of what OneUptime AI was told when it last wrote a scrub rule for this place, so a place told the same is not asked again.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public aiScrubRuleInputHash?: string = undefined;
 
   /*
@@ -853,10 +659,6 @@ export default class DataStoreFinding extends BaseModel {
     title: "OneUptime AI's Scrub Rules",
     description:
       "The scrub rules OneUptime AI last wrote for this place, a pattern or the attribute to hide whole, or none when it could write none.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public aiScrubRules?: JSONObject = undefined;
 
@@ -877,11 +679,6 @@ export default class DataStoreFinding extends BaseModel {
     defaultValue: false,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isConfirmedByAi?: boolean = undefined;
 
   /*
@@ -897,10 +694,6 @@ export default class DataStoreFinding extends BaseModel {
     title: "Decided At",
     description: "When the finding was last confirmed or marked not sensitive.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public decidedAt?: Date = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -911,22 +704,9 @@ export default class DataStoreFinding extends BaseModel {
     title: "Last Scan",
     description: "Relation to the scan that last saw the finding.",
   })
-  @ManyToOne(
-    () => {
-      return DataSecurityScan;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "lastScanId" })
   public lastScan?: DataSecurityScan = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -934,11 +714,6 @@ export default class DataStoreFinding extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Last Scan ID",
     description: "The scan that last saw the finding.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public lastScanId?: ObjectID = undefined;
 
@@ -951,14 +726,9 @@ export default class DataStoreFinding extends BaseModel {
     title: "First Seen At",
     description: "When a scan first found it.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public firstSeenAt?: Date = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
     volatile: true,
     type: TableColumnType.Date,
@@ -967,10 +737,6 @@ export default class DataStoreFinding extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Last Seen At",
     description: "When a scan last found it.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public lastSeenAt?: Date = undefined;
 
@@ -990,10 +756,6 @@ export default class DataStoreFinding extends BaseModel {
     title: "Fixed At",
     description:
       "For telemetry: when a code fix was verified to have stopped this finding in production. It no longer counts toward its issue unless a scan finds it again.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public fixedAt?: Date = undefined;
 }

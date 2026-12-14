@@ -5,8 +5,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -20,7 +18,6 @@ import Permission from "../../Types/Permission";
 import ErrorClass from "../../Types/Telemetry/ErrorClass";
 import { ExceptionAIExplanation } from "../../Types/Telemetry/ExceptionAIExplanation";
 import ServiceType from "../../Types/Telemetry/ServiceType";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 import DatabaseBaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Service from "./Service";
 import Host from "./Host";
@@ -94,10 +91,7 @@ import DatabaseServer from "./DatabaseServer";
     includeProjectScope: true,
   },
 )
-@Entity({
-  name: "TelemetryException",
-})
-@Index(["projectId", "isResolved", "isArchived"]) // Exceptions dashboard counts/filters
+// Exceptions dashboard counts/filters
 /*
  * Composite uniqueness on the dedup key used by the OTel traces ingest
  * batched upsert. The ingest path collapses every exception event in a
@@ -107,36 +101,23 @@ import DatabaseServer from "./DatabaseServer";
  * racing the old findOneBy + update path into duplicate rows or lost
  * occuranceCount increments.
  */
-@Index(["projectId", "primaryEntityId", "fingerprint"], { unique: true })
 /*
  * The merged exceptions of a project by fingerprint: what ingest looks a
  * batch's fingerprints up in, so an occurrence of a merged exception is
  * counted on the one it was merged into too (ExceptionUtil). Partial, so it
  * holds the few merged rows only.
  */
-@Index(["projectId", "fingerprint"], {
-  where: '"mergedIntoTelemetryExceptionId" IS NOT NULL',
-})
 /*
  * The former fingerprints of an exception (#10619) and the exceptions a
  * scrub rule split from one (#10618), by its id: what deleting it reads, and
  * what an unmerge brings back with it. Partial, so each holds those few rows.
  */
-@Index(["formerFingerprintOfTelemetryExceptionId"], {
-  where: '"formerFingerprintOfTelemetryExceptionId" IS NOT NULL',
-})
-@Index(["splitFromTelemetryExceptionId"], {
-  where: '"splitFromTelemetryExceptionId" IS NOT NULL',
-})
 /*
  * Deleting a user unassigns the exceptions assigned to them (ON DELETE SET
  * NULL), and the database finds those by this: without an index it read
  * every exception, inside the delete (#12212). Partial, so an exception
  * assigned to no one costs no entry.
  */
-@Index(["assignToUserId"], {
-  where: '"assignToUserId" IS NOT NULL',
-})
 /*
  * What an exception group's first occurrence gives it - its type, message
  * and stack trace, when and in which release and environment it was first
@@ -174,18 +155,6 @@ export default class TelemetryException extends DatabaseBaseModel {
     description: "Relation to Project Resource in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -213,11 +182,6 @@ export default class TelemetryException extends DatabaseBaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -252,7 +216,6 @@ export default class TelemetryException extends DatabaseBaseModel {
       Permission.EditTelemetryException,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -260,11 +223,6 @@ export default class TelemetryException extends DatabaseBaseModel {
     description:
       "ID of the resource this exception belongs to (Service / Host / DockerHost / KubernetesCluster, or the projectId for unattributed telemetry — disambiguated by primaryEntityType).",
     example: "d4e5f6a7-b8c9-0123-def1-234567890123",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public primaryEntityId?: ObjectID = undefined;
 
@@ -294,11 +252,6 @@ export default class TelemetryException extends DatabaseBaseModel {
     description:
       "Resource type that produced this exception (e.g. OpenTelemetry service, Host, DockerHost, KubernetesCluster, or Unknown for unattributed telemetry).",
     example: "OpenTelemetry",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public primaryEntityType?: ServiceType = undefined;
 
@@ -339,10 +292,6 @@ export default class TelemetryException extends DatabaseBaseModel {
     example: "NullPointerException: Cannot read property 'id' of null",
     serverOwned: ServerOwned.AfterCreate,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
-  })
   public message?: string = undefined;
 
   @ColumnAccessControl({
@@ -377,10 +326,6 @@ export default class TelemetryException extends DatabaseBaseModel {
     example:
       "at getUserData (/app/src/services/user.js:42:15)\nat processRequest (/app/src/controllers/user.js:89:20)",
     serverOwned: ServerOwned.AfterCreate,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
   })
   public stackTrace?: string = undefined;
 
@@ -423,13 +368,8 @@ export default class TelemetryException extends DatabaseBaseModel {
     example: "NullPointerException",
     serverOwned: ServerOwned.AfterCreate,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
-  })
   public exceptionType?: string = undefined;
 
-  @Index()
   @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,
@@ -461,11 +401,6 @@ export default class TelemetryException extends DatabaseBaseModel {
       "Finger print of the exception that was thrown by the telemetry service",
     example: "a8b7c6d5e4f3g2h1",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public fingerprint?: string = undefined;
 
   @ColumnAccessControl({
@@ -495,17 +430,6 @@ export default class TelemetryException extends DatabaseBaseModel {
       "Relation to User who created this object (if this object was created by a User)",
     example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -532,11 +456,6 @@ export default class TelemetryException extends DatabaseBaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -570,11 +489,6 @@ export default class TelemetryException extends DatabaseBaseModel {
       "When this exception was last resolved. Empty while it is unresolved.",
     example: "2025-12-12T14:30:00.000Z",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-    unique: false,
-  })
   public markedAsResolvedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -606,11 +520,6 @@ export default class TelemetryException extends DatabaseBaseModel {
     description:
       "When this exception was last archived. Empty while it is not archived.",
     example: "2025-12-12T15:45:00.000Z",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-    unique: false,
   })
   public markedAsArchivedAt?: Date = undefined;
 
@@ -644,11 +553,6 @@ export default class TelemetryException extends DatabaseBaseModel {
     example: "2025-12-10T08:15:00.000Z",
     serverOwned: ServerOwned.AfterCreate,
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-    unique: false,
-  })
   public firstSeenAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -680,11 +584,6 @@ export default class TelemetryException extends DatabaseBaseModel {
     description: "When the latest occurrence of this exception happened.",
     example: "2025-12-12T16:20:00.000Z",
     serverOwned: ServerOwned.AfterCreate,
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-    unique: false,
   })
   public lastSeenAt?: Date = undefined;
 
@@ -724,19 +623,6 @@ export default class TelemetryException extends DatabaseBaseModel {
    * ON DELETE CASCADE, so deleting the account of someone who had left the
    * project deleted every exception still assigned to them (#12212).
    */
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "assignToUserId" })
   public assignToUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -766,11 +652,6 @@ export default class TelemetryException extends DatabaseBaseModel {
     title: "Assign to User ID",
     description: "User ID who this exception is assigned to.",
     example: "e5f6a7b8-c9d0-1234-efgh-234567890124",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public assignToUserId?: ObjectID = undefined;
 
@@ -807,19 +688,6 @@ export default class TelemetryException extends DatabaseBaseModel {
     description: "Relation to Team who this exception is assigned to.",
     example: "f6a7b8c9-d0e1-2345-fghi-345678901235",
   })
-  @ManyToOne(
-    () => {
-      return Team;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "assignToTeamId" })
   public assignToTeam?: Team = undefined;
 
   @ColumnAccessControl({
@@ -849,11 +717,6 @@ export default class TelemetryException extends DatabaseBaseModel {
     title: "Assign to Team ID",
     description: "Team ID who this exception is assigned to.",
     example: "f6a7b8c9-d0e1-2345-fghi-345678901235",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public assignToTeamId?: ObjectID = undefined;
 
@@ -890,18 +753,6 @@ export default class TelemetryException extends DatabaseBaseModel {
       "Mark as resolved by User who marked this exception as resolved.",
     example: "a7b8c9d0-e1f2-3456-ghij-456789012346",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "markedAsResolvedByUserId" })
   public markedAsResolvedByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -931,11 +782,6 @@ export default class TelemetryException extends DatabaseBaseModel {
     title: "Marked as Resolved By User ID",
     description: "User ID who marked this exception as resolved.",
     example: "a7b8c9d0-e1f2-3456-ghij-456789012346",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public markedAsResolvedByUserId?: ObjectID = undefined;
 
@@ -971,18 +817,6 @@ export default class TelemetryException extends DatabaseBaseModel {
     description: "Mark as archived by User",
     example: "b8c9d0e1-f2a3-4567-hijk-567890123457",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "markedAsArchivedByUserId" })
   public markedAsArchivedByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -1012,11 +846,6 @@ export default class TelemetryException extends DatabaseBaseModel {
     title: "Mark as Archived By User ID",
     description: "User ID who marked this exception as archived.",
     example: "b8c9d0e1-f2a3-4567-hijk-567890123457",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public markedAsArchivedByUserId?: ObjectID = undefined;
 
@@ -1052,12 +881,6 @@ export default class TelemetryException extends DatabaseBaseModel {
     example: false,
     serverOwned: ServerOwned.Shared,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    unique: false,
-    default: false,
-  })
   public isResolved?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -1091,12 +914,6 @@ export default class TelemetryException extends DatabaseBaseModel {
     defaultValue: false,
     example: false,
     serverOwned: ServerOwned.Shared,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    unique: false,
-    default: false,
   })
   public isArchived?: boolean = undefined;
 
@@ -1145,12 +962,6 @@ export default class TelemetryException extends DatabaseBaseModel {
     example: 42,
     serverOwned: ServerOwned.AfterCreate,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    unique: false,
-    default: 1,
-  })
   public occuranceCount?: number = undefined;
 
   @ColumnAccessControl({
@@ -1184,11 +995,6 @@ export default class TelemetryException extends DatabaseBaseModel {
       "The service version / release in which this exception was first observed",
     example: "v1.2.3",
     serverOwned: ServerOwned.AfterCreate,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public firstSeenInRelease?: string = undefined;
 
@@ -1224,11 +1030,6 @@ export default class TelemetryException extends DatabaseBaseModel {
     example: "v1.4.0",
     serverOwned: ServerOwned.AfterCreate,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public lastSeenInRelease?: string = undefined;
 
   @ColumnAccessControl({
@@ -1262,11 +1063,6 @@ export default class TelemetryException extends DatabaseBaseModel {
       "Deployment environment from deployment.environment resource attribute",
     example: "production",
     serverOwned: ServerOwned.AfterCreate,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public environment?: string = undefined;
 
@@ -1308,12 +1104,6 @@ export default class TelemetryException extends DatabaseBaseModel {
     defaultValue: false,
     example: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    unique: false,
-    default: false,
-  })
   public unhandled?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -1350,11 +1140,6 @@ export default class TelemetryException extends DatabaseBaseModel {
     required: false,
     type: TableColumnType.ShortText,
     example: "code-fault",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public aiClassification?: string = undefined;
 
@@ -1413,12 +1198,6 @@ export default class TelemetryException extends DatabaseBaseModel {
     defaultValue: ErrorClass.Unknown,
     example: "code-fault",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: false,
-    length: ColumnLength.ShortText,
-    default: ErrorClass.Unknown,
-  })
   public errorClass?: string = undefined;
 
   @ColumnAccessControl({
@@ -1468,12 +1247,6 @@ export default class TelemetryException extends DatabaseBaseModel {
     defaultValue: "default",
     example: "declared",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: false,
-    length: ColumnLength.ShortText,
-    default: "default",
-  })
   public errorClassSource?: string = undefined;
 
   @ColumnAccessControl({
@@ -1509,10 +1282,6 @@ export default class TelemetryException extends DatabaseBaseModel {
     required: false,
     type: TableColumnType.Date,
     example: "2026-01-01T00:00:00.000Z",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public aiFixDeclinedAt?: Date = undefined;
 
@@ -1557,10 +1326,6 @@ export default class TelemetryException extends DatabaseBaseModel {
     example: "2026-01-01T00:00:00.000Z",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public regressedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -1599,11 +1364,6 @@ export default class TelemetryException extends DatabaseBaseModel {
     example: "v1.4.0",
     serverOwned: ServerOwned.Shared,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public resolvedInReleaseAfter?: string = undefined;
 
   @ColumnAccessControl({
@@ -1639,10 +1399,6 @@ export default class TelemetryException extends DatabaseBaseModel {
     required: false,
     type: TableColumnType.JSON,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
-  })
   public aiExplanation?: ExceptionAIExplanation = undefined;
 
   @ColumnAccessControl({
@@ -1666,10 +1422,6 @@ export default class TelemetryException extends DatabaseBaseModel {
     required: false,
     type: TableColumnType.Date,
     example: "2026-01-01T00:00:00.000Z",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public aiExplanationGeneratedAt?: Date = undefined;
 
@@ -1708,19 +1460,6 @@ export default class TelemetryException extends DatabaseBaseModel {
     description:
       "The exception this one was merged into as the same bug. Its occurrences count there.",
   })
-  @ManyToOne(
-    () => {
-      return TelemetryException;
-    },
-    {
-      eager: false,
-      nullable: true,
-      // Deleting the exception it was merged into brings this one back.
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "mergedIntoTelemetryExceptionId" })
   public mergedIntoTelemetryException?: TelemetryException = undefined;
 
   @ColumnAccessControl({
@@ -1737,7 +1476,6 @@ export default class TelemetryException extends DatabaseBaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -1746,11 +1484,6 @@ export default class TelemetryException extends DatabaseBaseModel {
     description:
       "ID of the exception this one was merged into as the same bug. Empty for an exception that was not merged.",
     example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public mergedIntoTelemetryExceptionId?: ObjectID = undefined;
 
@@ -1775,10 +1508,6 @@ export default class TelemetryException extends DatabaseBaseModel {
     type: TableColumnType.Date,
     example: "2026-01-01T00:00:00.000Z",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public mergedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -1802,17 +1531,6 @@ export default class TelemetryException extends DatabaseBaseModel {
     title: "Merged By User",
     description: "Relation to the user who merged this exception into another.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "mergedByUserId" })
   public mergedByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -1835,11 +1553,6 @@ export default class TelemetryException extends DatabaseBaseModel {
     title: "Merged By User ID",
     description: "ID of the user who merged this exception into another.",
     example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public mergedByUserId?: ObjectID = undefined;
 
@@ -1879,19 +1592,6 @@ export default class TelemetryException extends DatabaseBaseModel {
     description:
       "The exception whose former fingerprint this row keeps. OneUptime moved that exception to a private fingerprint because a scrub rule hid part of what its old one was made from; its occurrences recorded before the move keep the old one and count there.",
   })
-  @ManyToOne(
-    () => {
-      return TelemetryException;
-    },
-    {
-      eager: false,
-      nullable: true,
-      // The former fingerprint goes with its exception.
-      onDelete: "CASCADE",
-      orphanedRowAction: "delete",
-    },
-  )
-  @JoinColumn({ name: "formerFingerprintOfTelemetryExceptionId" })
   public formerFingerprintOfTelemetryException?: TelemetryException = undefined;
 
   @ColumnAccessControl({
@@ -1916,11 +1616,6 @@ export default class TelemetryException extends DatabaseBaseModel {
     description:
       "ID of the exception whose former fingerprint this row keeps. Empty for an exception of its own.",
     example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public formerFingerprintOfTelemetryExceptionId?: ObjectID = undefined;
 
@@ -1958,18 +1653,6 @@ export default class TelemetryException extends DatabaseBaseModel {
     description:
       "The exception a scrub rule split this one from, in a version of OneUptime before scrub rules stopped splitting exceptions. Its occurrences were counted there before the rule.",
   })
-  @ManyToOne(
-    () => {
-      return TelemetryException;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "splitFromTelemetryExceptionId" })
   public splitFromTelemetryException?: TelemetryException = undefined;
 
   @ColumnAccessControl({
@@ -1994,11 +1677,6 @@ export default class TelemetryException extends DatabaseBaseModel {
     description:
       "ID of the exception a scrub rule split this one from. Empty for an exception no rule split.",
     example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public splitFromTelemetryExceptionId?: ObjectID = undefined;
 }

@@ -11,8 +11,6 @@ import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -24,15 +22,6 @@ import UniqueColumnBy from "../../Types/Database/UniqueColumnBy";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 
 @TableBillingAccessControl({
   create: PlanType.Growth,
@@ -79,9 +68,6 @@ import {
 })
 @TenantColumn("projectId")
 @CrudApiEndpoint(new Route("/api-key-permission"))
-@Entity({
-  name: "ApiKeyPermission",
-})
 @TableMetadata({
   tableName: "ApiKeyPermission",
   singularName: "API Key Permission",
@@ -127,18 +113,6 @@ export default class APIKeyPermission extends BaseModel {
     description: "Relation to API Key resource in which this object belongs",
     example: "Production API Key",
   })
-  @ManyToOne(
-    () => {
-      return ApiKey;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "apiKeyId" })
   public apiKey?: ApiKey = undefined;
 
   @ColumnAccessControl({
@@ -154,18 +128,12 @@ export default class APIKeyPermission extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     title: "API Key ID",
     description: "ID of API Key resource in which this object belongs",
     example: "e1f2a3b4-c5d6-4e7f-8a9b-0c1d2e3f4a5b",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public apiKeyId?: ObjectID = undefined;
 
@@ -190,18 +158,6 @@ export default class APIKeyPermission extends BaseModel {
     description: "Relation to Project Resource in which this object belongs",
     example: "My Production Project",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -217,7 +173,6 @@ export default class APIKeyPermission extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -225,11 +180,6 @@ export default class APIKeyPermission extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "a3f9c8e2-d4b6-4a7c-9e5f-1a2b3c4d5e6f",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -251,17 +201,6 @@ export default class APIKeyPermission extends BaseModel {
       "Relation to User who created this object (if this object was created by a User)",
     example: "admin@company.com",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -279,11 +218,6 @@ export default class APIKeyPermission extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "c8f5e0a2-d4b7-4a8d-9e3f-2a3b4c5d6e7f",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -323,11 +257,6 @@ export default class APIKeyPermission extends BaseModel {
    * both hold it - each copy goes with its own role.
    */
   @UniqueColumnBy(["apiKeyId", "apiKeyCustomRoleId"])
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public permission?: Permission = undefined;
 
   @ColumnAccessControl({
@@ -356,23 +285,6 @@ export default class APIKeyPermission extends BaseModel {
       "Labels that limit the permission to the resources carrying one of them. Empty means every resource.",
     example: [{ name: "Production" }, { name: "Critical" }],
   })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "ApiKeyPermissionLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "apiKeyPermissionId",
-      referencedColumnName: "_id",
-    },
-  })
   public labels?: Array<Label> = undefined;
 
   @ColumnAccessControl({
@@ -399,10 +311,6 @@ export default class APIKeyPermission extends BaseModel {
     example: false,
     description:
       "When on, the permission is taken away instead of given. A block permission always wins over one that gives it.",
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
   })
   public isBlockPermission?: boolean = undefined;
 
@@ -435,18 +343,6 @@ export default class APIKeyPermission extends BaseModel {
       "The custom role this permission comes from. Empty when the permission was given to the API key directly. Change it on the role.",
     example: "Incident Responder",
   })
-  @ManyToOne(
-    () => {
-      return CustomRole;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "customRoleId" })
   public customRole?: CustomRole = undefined;
 
   @ColumnAccessControl({
@@ -458,18 +354,12 @@ export default class APIKeyPermission extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     title: "Custom Role ID",
     description:
       "ID of the custom role this permission comes from. Empty when the permission was given to the API key directly.",
     example: "7a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public customRoleId?: ObjectID = undefined;
 
@@ -492,18 +382,6 @@ export default class APIKeyPermission extends BaseModel {
       "The custom role given to the API key that brought this permission. Empty when the permission was given to the API key directly.",
     example: "Incident Responder",
   })
-  @ManyToOne(
-    () => {
-      return ApiKeyCustomRole;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "apiKeyCustomRoleId" })
   public apiKeyCustomRole?: ApiKeyCustomRole = undefined;
 
   @ColumnAccessControl({
@@ -515,18 +393,12 @@ export default class APIKeyPermission extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     title: "API Key Custom Role ID",
     description:
       "ID of the custom role given to the API key that brought this permission. Empty when the permission was given to the API key directly.",
     example: "7a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public apiKeyCustomRoleId?: ObjectID = undefined;
 
@@ -549,18 +421,6 @@ export default class APIKeyPermission extends BaseModel {
       "The custom role's own permission this one copies. Empty when the permission was given to the API key directly.",
     example: "IncidentMember",
   })
-  @ManyToOne(
-    () => {
-      return CustomRolePermission;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "customRolePermissionId" })
   public customRolePermission?: CustomRolePermission = undefined;
 
   @ColumnAccessControl({
@@ -572,18 +432,12 @@ export default class APIKeyPermission extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     title: "Custom Role Permission ID",
     description:
       "ID of the custom role's own permission this one copies. Empty when the permission was given to the API key directly.",
     example: "7a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public customRolePermissionId?: ObjectID = undefined;
 }

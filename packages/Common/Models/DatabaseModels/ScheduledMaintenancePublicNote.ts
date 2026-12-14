@@ -10,7 +10,6 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -24,15 +23,6 @@ import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import StatusPageSubscriberNotificationStatus from "../../Types/StatusPage/StatusPageSubscriberNotificationStatus";
 import { PublicNoteApprovalStatus } from "../../Types/StatusPage/PublicNoteApproval";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 
 @EnableDocumentation()
 @CanAccessIfCanReadOn("scheduledMaintenance")
@@ -87,12 +77,6 @@ import {
  * were told of before - in the job's order, so its page needs no sort
  * (#12215).
  */
-@Index(["createdAt", "_id"], {
-  where: '"isOwnerNotified" = false AND "deletedAt" IS NULL',
-})
-@Entity({
-  name: "ScheduledMaintenancePublicNote",
-})
 @TableMetadata({
   tableName: "ScheduledMaintenancePublicNote",
   singularName: "Maintenance Event Public Note",
@@ -132,18 +116,6 @@ export default class ScheduledMaintenancePublicNote extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -167,7 +139,6 @@ export default class ScheduledMaintenancePublicNote extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -175,11 +146,6 @@ export default class ScheduledMaintenancePublicNote extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -211,18 +177,6 @@ export default class ScheduledMaintenancePublicNote extends BaseModel {
     title: "Scheduled Maintenance",
     description: "Relation to Maintenance Event this resource belongs to",
   })
-  @ManyToOne(
-    () => {
-      return ScheduledMaintenance;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "scheduledMaintenanceId" })
   public scheduledMaintenance?: ScheduledMaintenance = undefined;
 
   @ColumnAccessControl({
@@ -246,18 +200,12 @@ export default class ScheduledMaintenancePublicNote extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     title: "Scheduled Maintenance ID",
     description: "ID of Scheduled Maintenance this resource belongs to",
     example: "f6a7b8c9-d0e1-2345-f6a7-b8c9d0e12345",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public scheduledMaintenanceId?: ObjectID = undefined;
 
@@ -290,17 +238,6 @@ export default class ScheduledMaintenancePublicNote extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -330,11 +267,6 @@ export default class ScheduledMaintenancePublicNote extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "b2c3d4e5-f6a7-8901-b2c3-d4e5f6a78901",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -373,11 +305,6 @@ export default class ScheduledMaintenancePublicNote extends BaseModel {
     example:
       "## Maintenance Update\n\nThe scheduled maintenance is proceeding as planned. We expect to complete the database migration within the next hour.\n\n- Database migration: **In Progress**\n- Estimated completion: 2:00 PM UTC",
   })
-  @Column({
-    type: ColumnType.Markdown,
-    nullable: false,
-    unique: false,
-  })
   public note?: string = undefined;
 
   @ColumnAccessControl({
@@ -414,25 +341,6 @@ export default class ScheduledMaintenancePublicNote extends BaseModel {
     title: "Attachments",
     description: "Files attached to this note",
     required: false,
-  })
-  @ManyToMany(
-    () => {
-      return File;
-    },
-    {
-      eager: false,
-    },
-  )
-  @JoinTable({
-    name: "ScheduledMaintenancePublicNoteFile",
-    joinColumn: {
-      name: "scheduledMaintenancePublicNoteId",
-      referencedColumnName: "_id",
-    },
-    inverseJoinColumn: {
-      name: "fileId",
-      referencedColumnName: "_id",
-    },
   })
   public attachments?: Array<File> = undefined;
 
@@ -477,11 +385,6 @@ export default class ScheduledMaintenancePublicNote extends BaseModel {
     defaultValue: StatusPageSubscriberNotificationStatus.Pending,
     example: "Success",
   })
-  @Index()
-  @Column({
-    type: ColumnType.ShortText,
-    default: StatusPageSubscriberNotificationStatus.Pending,
-  })
   public subscriberNotificationStatusOnNoteCreated?: StatusPageSubscriberNotificationStatus =
     undefined;
 
@@ -514,10 +417,6 @@ export default class ScheduledMaintenancePublicNote extends BaseModel {
       "Status message for subscriber notifications - includes success messages, failure reasons, or skip reasons",
     required: false,
     example: "Successfully sent notification to 150 subscribers",
-  })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
   })
   public subscriberNotificationStatusMessage?: string = undefined;
 
@@ -552,11 +451,6 @@ export default class ScheduledMaintenancePublicNote extends BaseModel {
     description:
       "Status of the notification sent to subscribers when this note was last updated. Empty until an update notification is requested.",
   })
-  @Index()
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: true,
-  })
   public subscriberNotificationStatusOnNoteUpdated?: StatusPageSubscriberNotificationStatus =
     undefined;
 
@@ -589,10 +483,6 @@ export default class ScheduledMaintenancePublicNote extends BaseModel {
     title: "Notification Status Message on Note Updated",
     description:
       "Status message for the notification sent to subscribers when this note was last updated - includes success messages, failure reasons, or skip reasons",
-  })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
   })
   public subscriberNotificationStatusMessageOnNoteUpdated?: string = undefined;
 
@@ -633,10 +523,6 @@ export default class ScheduledMaintenancePublicNote extends BaseModel {
       "Should subscribers be notified about this note? If left out, this follows the maintenance event: true when subscribers were notified that the event was created, false when it was created without notifying them.",
     example: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: true,
-  })
   public shouldStatusPageSubscribersBeNotifiedOnNoteCreated?: boolean =
     undefined;
 
@@ -664,11 +550,6 @@ export default class ScheduledMaintenancePublicNote extends BaseModel {
     description: "Are owners notified of this resource ownership?",
     defaultValue: false,
     example: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public isOwnerNotified?: boolean = undefined;
 
@@ -706,11 +587,6 @@ export default class ScheduledMaintenancePublicNote extends BaseModel {
     type: TableColumnType.Date,
     example: "2024-01-15T14:30:00.000Z",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-    unique: false,
-  })
   public postedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -734,7 +610,6 @@ export default class ScheduledMaintenancePublicNote extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.LongText,
     title: "Posted from Slack Message ID",
@@ -743,10 +618,6 @@ export default class ScheduledMaintenancePublicNote extends BaseModel {
     required: false,
     example: "C1234567890:1234567890.123456",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
   })
   public postedFromSlackMessageId?: string = undefined;
 
@@ -783,18 +654,6 @@ export default class ScheduledMaintenancePublicNote extends BaseModel {
     description:
       "The state the maintenance event moved to when this note was posted with that state change. Subscribers are told this state with the note. Empty for a note posted on its own.",
   })
-  @ManyToOne(
-    () => {
-      return ScheduledMaintenanceState;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "postedWithScheduledMaintenanceStateId" })
   public postedWithScheduledMaintenanceState?: ScheduledMaintenanceState =
     undefined;
 
@@ -820,11 +679,6 @@ export default class ScheduledMaintenancePublicNote extends BaseModel {
     title: "Posted With State Change To ID",
     description:
       "The state the maintenance event moved to when this note was posted with that state change. Subscribers are told this state with the note. Empty for a note posted on its own.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public postedWithScheduledMaintenanceStateId?: ObjectID = undefined;
 
@@ -854,10 +708,6 @@ export default class ScheduledMaintenancePublicNote extends BaseModel {
       authorUserId: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
       postedAt: "2026-10-08T10:07:00.000Z",
     },
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public savedFromChatMessage?: JSONObject = undefined;
 
@@ -893,11 +743,6 @@ export default class ScheduledMaintenancePublicNote extends BaseModel {
     description:
       "Whether this note is published: shown on status pages and sent to subscribers. False while it waits for approval, or after it was rejected, when the project asks for public notes to be approved.",
     example: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
   })
   public isPublished?: boolean = undefined;
 
@@ -939,10 +784,6 @@ export default class ScheduledMaintenancePublicNote extends BaseModel {
     description:
       "Where this note stands in the project's public note approval: WaitingForApproval, Approved or Rejected. Empty for a note that needed no approval. On a published note, WaitingForApproval or Rejected is about an edit of it (pendingNote).",
     example: "WaitingForApproval",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: true,
   })
   public approvalStatus?: PublicNoteApprovalStatus = undefined;
 
@@ -992,10 +833,6 @@ export default class ScheduledMaintenancePublicNote extends BaseModel {
       ],
     },
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public approval?: JSONObject = undefined;
 
   /*
@@ -1035,10 +872,6 @@ export default class ScheduledMaintenancePublicNote extends BaseModel {
       "An edit of this published note that waits for approval, in markdown. Status pages show the note as it was approved until the edit is approved. Empty when no edit waits.",
     example:
       "## Update - Fix Deployed\n\nWe have deployed a fix and are watching the results.",
-  })
-  @Column({
-    type: ColumnType.Markdown,
-    nullable: true,
   })
   public pendingNote?: string = undefined;
 }

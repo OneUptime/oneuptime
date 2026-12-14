@@ -1,5 +1,4 @@
 import UniqueNameWhenRequired from "../../Types/Database/UniqueNameWhenRequired";
-import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import Project from "./Project";
 import User from "./User";
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
@@ -7,8 +6,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -22,7 +19,6 @@ import Permission from "../../Types/Permission";
 import { JSONObject } from "../../Types/JSON";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import SecurityEventConnectorProvider from "../../Types/SecurityEvent/Connectors/SecurityEventConnectorProvider";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * Connecting a source means holding a credential that reads someone's
@@ -78,14 +74,6 @@ const readPermissions: Array<Permission> = [
  * that @Index() cannot express. Declared here only so the schema builder
  * leaves it alone (UNSYNCHRONIZED_INDEX).
  */
-@Index(
-  "IDX_SECURITYEVENTCONNECTION_PROJECT_NAME_KEY",
-  ["projectId", "name"],
-  UNSYNCHRONIZED_INDEX,
-)
-@Entity({
-  name: "SecurityEventConnection",
-})
 @TableMetadata({
   tableName: "SecurityEventConnection",
   singularName: "Security Event Connection",
@@ -113,18 +101,6 @@ export default class SecurityEventConnection extends BaseModel {
     title: "Project",
     description: "Relation to the project this connection belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -132,18 +108,12 @@ export default class SecurityEventConnection extends BaseModel {
     read: readPermissions,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this connection belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -160,11 +130,6 @@ export default class SecurityEventConnection extends BaseModel {
     title: "Name",
     description: "Friendly name for this connection.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public name?: string = undefined;
 
   @ColumnAccessControl({
@@ -178,11 +143,6 @@ export default class SecurityEventConnection extends BaseModel {
     title: "Description",
     description: "What this connection imports and why.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -190,7 +150,6 @@ export default class SecurityEventConnection extends BaseModel {
     read: readPermissions,
     update: [],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
@@ -199,11 +158,6 @@ export default class SecurityEventConnection extends BaseModel {
     title: "Provider",
     description:
       "Which security product this connection polls, e.g. 'microsoft-sentinel' or 'crowdstrike-falcon'. Fixed once created.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public provider?: SecurityEventConnectorProvider = undefined;
 
@@ -218,10 +172,6 @@ export default class SecurityEventConnection extends BaseModel {
     title: "Configuration",
     description:
       "Provider-specific, non-secret settings such as tenant, workspace, region or base URL. Keys are defined by the provider catalog.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public config?: JSONObject = undefined;
 
@@ -238,10 +188,6 @@ export default class SecurityEventConnection extends BaseModel {
     description:
       "Provider-specific secrets (client secret, API token, secret access key) as a JSON object. Encrypted at rest and never returned by the API.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.VeryLongText,
-  })
   public secrets?: string = undefined;
 
   @ColumnAccessControl({
@@ -249,7 +195,6 @@ export default class SecurityEventConnection extends BaseModel {
     read: readPermissions,
     update: adminPermissions,
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.Boolean,
@@ -258,11 +203,6 @@ export default class SecurityEventConnection extends BaseModel {
     description: "Whether this connection is polled on its schedule.",
     defaultValue: true,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Boolean,
-    default: true,
   })
   public isEnabled?: boolean = undefined;
 
@@ -280,11 +220,6 @@ export default class SecurityEventConnection extends BaseModel {
     description: "How often new records are polled, in minutes.",
     defaultValue: 5,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 5,
   })
   public pollIntervalInMinutes?: number = undefined;
 
@@ -304,7 +239,6 @@ export default class SecurityEventConnection extends BaseModel {
     canReadOnRelationQuery: true,
     relationReaders: RelationReaders.ColumnReaders,
   })
-  @Column({ type: ColumnType.Boolean, nullable: false, default: true })
   public alertingOnly?: boolean = undefined;
 
   /*
@@ -330,12 +264,6 @@ export default class SecurityEventConnection extends BaseModel {
     canReadOnRelationQuery: true,
     relationReaders: RelationReaders.ColumnReaders,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-    default: "High",
-  })
   public caseMinimumSeverity?: string = undefined;
 
   @ColumnAccessControl({ create: [], read: readPermissions, update: [] })
@@ -349,7 +277,6 @@ export default class SecurityEventConnection extends BaseModel {
     canReadOnRelationQuery: true,
     relationReaders: RelationReaders.ColumnReaders,
   })
-  @Column({ type: ColumnType.Date, nullable: true })
   public lastSuccessfulPollAt?: Date = undefined;
 
   @ColumnAccessControl({ create: [], read: readPermissions, update: [] })
@@ -363,7 +290,6 @@ export default class SecurityEventConnection extends BaseModel {
     canReadOnRelationQuery: true,
     relationReaders: RelationReaders.ColumnReaders,
   })
-  @Column({ type: ColumnType.Date, nullable: true })
   public lastEventIngestedAt?: Date = undefined;
 
   @ColumnAccessControl({ create: [], read: readPermissions, update: [] })
@@ -375,7 +301,6 @@ export default class SecurityEventConnection extends BaseModel {
     description:
       "The latest scheduled or on-demand poll result with counts and warnings.",
   })
-  @Column({ type: ColumnType.JSON, nullable: true })
   public lastPollResult?: JSONObject = undefined;
 
   /*
@@ -392,7 +317,6 @@ export default class SecurityEventConnection extends BaseModel {
     description:
       "Whether OneUptime enforces your blocklist through this connection, and in which zones. Changed through the connection's blocking routes.",
   })
-  @Column({ type: ColumnType.JSON, nullable: true })
   public blockingSettings?: JSONObject = undefined;
 
   /*
@@ -409,7 +333,6 @@ export default class SecurityEventConnection extends BaseModel {
     description:
       "What OneUptime last found of its lists and rules at the provider, written by OneUptime.",
   })
-  @Column({ type: ColumnType.JSON, nullable: true })
   public blockingStatus?: JSONObject = undefined;
 
   @ColumnAccessControl({
@@ -427,10 +350,6 @@ export default class SecurityEventConnection extends BaseModel {
     description:
       "When this connection was last polled. Null means it has never run.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public lastPolledAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -446,11 +365,6 @@ export default class SecurityEventConnection extends BaseModel {
     relationReaders: RelationReaders.ColumnReaders,
     description:
       "Poll cursor: the end of the last completely processed creation-time window, as an ISO string.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
   })
   public cursor?: string = undefined;
 
@@ -469,10 +383,6 @@ export default class SecurityEventConnection extends BaseModel {
     description:
       "The most recent poll error with credentials redacted, if any. Cleared on the next successful poll.",
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
-  })
   public lastError?: string = undefined;
 
   @ColumnAccessControl({
@@ -487,17 +397,6 @@ export default class SecurityEventConnection extends BaseModel {
     title: "Created By User",
     description: "Relation to the user who created this connection.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -509,11 +408,6 @@ export default class SecurityEventConnection extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "ID of the user who created this connection.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

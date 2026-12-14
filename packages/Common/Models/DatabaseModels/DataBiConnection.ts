@@ -1,5 +1,4 @@
 import UniqueNameWhenRequired from "../../Types/Database/UniqueNameWhenRequired";
-import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
 import EnableMCP from "../../Types/Database/EnableMCP";
 import Project from "./Project";
@@ -10,8 +9,6 @@ import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -23,7 +20,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import { JSONArray, JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * A BI TOOL DATA OBSERVABILITY READS DASHBOARDS FROM.
@@ -158,14 +154,6 @@ const hiddenColumnAccess: {
  * that @Index() cannot express. Declared here only so the schema builder
  * leaves it alone (UNSYNCHRONIZED_INDEX).
  */
-@Index(
-  "IDX_DATABICONNECTION_PROJECT_NAME_KEY",
-  ["projectId", "name"],
-  UNSYNCHRONIZED_INDEX,
-)
-@Entity({
-  name: "DataBiConnection",
-})
 @TableMetadata({
   tableName: "DataBiConnection",
   singularName: "BI Tool",
@@ -174,7 +162,6 @@ const hiddenColumnAccess: {
   tableDescription:
     "A BI tool whose dashboards, and the tables behind them, Data Observability reads, so a table's alerts list the dashboards built on it.",
 })
-@Index(["projectId", "name"], { unique: true })
 export default class DataBiConnection extends BaseModel {
   @ColumnAccessControl(createOnlyColumnAccess)
   @TableColumn({
@@ -185,18 +172,6 @@ export default class DataBiConnection extends BaseModel {
     description: "Relation to Project Resource in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
@@ -207,11 +182,6 @@ export default class DataBiConnection extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -224,11 +194,6 @@ export default class DataBiConnection extends BaseModel {
     description: "What the BI tool is called here.",
     example: "Finance Metabase",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-  })
   public name?: string = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
@@ -239,11 +204,6 @@ export default class DataBiConnection extends BaseModel {
     allowedValues: Object.values(DataBiTool),
     description: "Which BI tool it is.",
     example: "Metabase",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
   })
   public tool?: DataBiTool = undefined;
 
@@ -256,11 +216,6 @@ export default class DataBiConnection extends BaseModel {
       "The tool's own address, such as https://metabase.acme.com or https://acme.cloud.looker.com. Power BI needs none.",
     example: "https://metabase.acme.com",
   })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
-  })
   public baseUrl?: string = undefined;
 
   @ColumnAccessControl(secretColumnAccess)
@@ -272,10 +227,6 @@ export default class DataBiConnection extends BaseModel {
     description:
       "JSON credentials that may read the tool's dashboards and what they query. Encrypted at rest and never returned by the API.",
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
-  })
   public credentials?: string = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -285,11 +236,6 @@ export default class DataBiConnection extends BaseModel {
     title: "Enabled",
     description: "Whether its dashboards are read every hour.",
     defaultValue: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: true,
-    default: true,
   })
   public isEnabled?: boolean = undefined;
 
@@ -301,10 +247,6 @@ export default class DataBiConnection extends BaseModel {
     title: "Last Read At",
     description: "When its dashboards were last read.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public lastSyncedAt?: Date = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -315,11 +257,6 @@ export default class DataBiConnection extends BaseModel {
     title: "Last Error",
     description: "Why the last read failed; empty when it did not.",
   })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
-  })
   public lastSyncError?: string = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -329,10 +266,6 @@ export default class DataBiConnection extends BaseModel {
     required: false,
     title: "Dashboards",
     description: "How many dashboards the last read found.",
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
   })
   public dashboardCount?: number = undefined;
 
@@ -345,10 +278,6 @@ export default class DataBiConnection extends BaseModel {
     description:
       "How many watched tables the last read found behind its dashboards.",
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-  })
   public matchedTableCount?: number = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -358,10 +287,6 @@ export default class DataBiConnection extends BaseModel {
     title: "Table Matching",
     description:
       "Why the last read's dashboards are, or are not, tied to watched tables: the tables they read and how many matched, the data sources behind them and whether OneUptime watches each, and what keeps the rest from matching, such as a Power BI tenant setting that is off.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public lineageSummary?: JSONObject = undefined;
 
@@ -381,10 +306,6 @@ export default class DataBiConnection extends BaseModel {
     description:
       "What the last read kept so the next one reads less: for Power BI, each workspace's last scan, the dataflows' definitions and when the tenant was last scanned whole.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public readState?: JSONObject = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -396,10 +317,6 @@ export default class DataBiConnection extends BaseModel {
     description:
       "What the last read could not read while it read the dashboards - views or refreshes - and why; empty when it read everything.",
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
-  })
   public lastSyncWarning?: string = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -409,10 +326,6 @@ export default class DataBiConnection extends BaseModel {
     title: "Views Read From",
     description:
       "The start of the hours of the tool's activity log read so far (Power BI): its dashboards' views are counted from them.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public usageReadFrom?: Date = undefined;
 
@@ -424,10 +337,6 @@ export default class DataBiConnection extends BaseModel {
     description:
       "The end of the hours of the tool's activity log read so far (Power BI): the next read goes on from here.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public usageReadUntil?: Date = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -438,11 +347,6 @@ export default class DataBiConnection extends BaseModel {
     description:
       "Whether OneUptime keeps a monitor that opens an alert for each dataset whose refresh failed (Power BI), resolved once a later refresh completes.",
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: true,
-    default: false,
   })
   public alertOnFailedRefreshes?: boolean = undefined;
 
@@ -460,11 +364,6 @@ export default class DataBiConnection extends BaseModel {
     description:
       "ID of the Metrics monitor that alerts on the tool's failed refreshes.",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public refreshMonitorId?: ObjectID = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -475,10 +374,6 @@ export default class DataBiConnection extends BaseModel {
     title: "Failed Refreshes",
     description:
       "The datasets whose last refresh failed or was cancelled (Power BI), each with its error, until a later refresh completes - and for an hour after that, marked recovered.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public failedRefreshes?: JSONArray = undefined;
 
@@ -491,17 +386,6 @@ export default class DataBiConnection extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
@@ -510,11 +394,6 @@ export default class DataBiConnection extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

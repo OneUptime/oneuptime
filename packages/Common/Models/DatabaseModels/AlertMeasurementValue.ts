@@ -8,8 +8,6 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -19,7 +17,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @EnableDocumentation()
 @CanAccessIfCanReadOn("alert")
@@ -46,10 +43,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   update: [],
 })
 @CrudApiEndpoint(new Route("/alert-measurement-value"))
-@Entity({
-  name: "AlertMeasurementValue",
-})
-@Index(["alertId", "alertMeasurementId"], { unique: true })
 @TableMetadata({
   tableName: "AlertMeasurementValue",
   singularName: "Alert Measurement Value",
@@ -81,18 +74,6 @@ export default class AlertMeasurementValue extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -109,7 +90,6 @@ export default class AlertMeasurementValue extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -117,11 +97,6 @@ export default class AlertMeasurementValue extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -149,18 +124,6 @@ export default class AlertMeasurementValue extends BaseModel {
     title: "Alert",
     description: "The alert this measurement value was computed for",
   })
-  @ManyToOne(
-    () => {
-      return Alert;
-    },
-    {
-      eager: false,
-      nullable: false,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "alertId" })
   public alert?: Alert = undefined;
 
   @ColumnAccessControl({
@@ -184,11 +147,6 @@ export default class AlertMeasurementValue extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Alert ID",
     description: "ID of the alert this measurement value was computed for",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public alertId?: ObjectID = undefined;
 
@@ -216,18 +174,6 @@ export default class AlertMeasurementValue extends BaseModel {
     title: "Alert Measurement",
     description: "The measurement definition this value was computed from",
   })
-  @ManyToOne(
-    () => {
-      return AlertMeasurement;
-    },
-    {
-      eager: false,
-      nullable: false,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "alertMeasurementId" })
   public alertMeasurement?: AlertMeasurement = undefined;
 
   @ColumnAccessControl({
@@ -244,7 +190,6 @@ export default class AlertMeasurementValue extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -253,11 +198,6 @@ export default class AlertMeasurementValue extends BaseModel {
     title: "Alert Measurement ID",
     description:
       "ID of the measurement definition this value was computed from",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public alertMeasurementId?: ObjectID = undefined;
 
@@ -285,10 +225,6 @@ export default class AlertMeasurementValue extends BaseModel {
     description:
       "When this measurement's start anchor resolved to. Blank while the start anchor has not resolved.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public startedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -313,10 +249,6 @@ export default class AlertMeasurementValue extends BaseModel {
     description:
       "When this measurement's end anchor resolved to. Blank while the end anchor has not resolved.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public endedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -333,7 +265,6 @@ export default class AlertMeasurementValue extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     required: false,
     computed: true,
@@ -341,10 +272,6 @@ export default class AlertMeasurementValue extends BaseModel {
     title: "Value (Seconds)",
     description:
       "The measured duration in seconds. Only set when the status is Recorded - a measurement that could not be computed is left blank rather than written as zero.",
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
   })
   public valueInSeconds?: number = undefined;
 
@@ -362,7 +289,6 @@ export default class AlertMeasurementValue extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     required: true,
     computed: true,
@@ -374,12 +300,6 @@ export default class AlertMeasurementValue extends BaseModel {
     defaultValue: "Pending",
     isDefaultValueColumn: true,
     example: "Recorded",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: "Pending",
   })
   public status?: MeasurementStatus = undefined;
 
@@ -404,11 +324,6 @@ export default class AlertMeasurementValue extends BaseModel {
     title: "Status Message",
     description:
       "Why this measurement has the status it has, in plain words - for example which anchor has not been reached yet, or by how much the end precedes the start.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public statusMessage?: string = undefined;
 
@@ -436,11 +351,6 @@ export default class AlertMeasurementValue extends BaseModel {
     description:
       "The alert state timeline entry the start anchor resolved to. Recorded for provenance only - it carries no foreign key, so deleting a timeline entry never blocks or rewrites this row; the next recompute simply produces the right answer.",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public startAlertStateTimelineId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -465,11 +375,6 @@ export default class AlertMeasurementValue extends BaseModel {
     description:
       "The alert state timeline entry the end anchor resolved to. Recorded for provenance only - it carries no foreign key, so deleting a timeline entry never blocks or rewrites this row; the next recompute simply produces the right answer.",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public endAlertStateTimelineId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -492,10 +397,6 @@ export default class AlertMeasurementValue extends BaseModel {
     type: TableColumnType.Date,
     title: "Computed At",
     description: "When this value was last recomputed",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public computedAt?: Date = undefined;
 }

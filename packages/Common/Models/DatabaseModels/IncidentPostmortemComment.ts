@@ -7,7 +7,6 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableMCP from "../../Types/Database/EnableMCP";
@@ -18,7 +17,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * A COMMENT ON AN INCIDENT'S POSTMORTEM (#12073).
@@ -109,9 +107,6 @@ const createOnlyColumnAccess: {
 })
 @CrudApiEndpoint(new Route("/incident-postmortem-comment"))
 @OwnedThrough("incidentId", Incident)
-@Entity({
-  name: "IncidentPostmortemComment",
-})
 @TableMetadata({
   tableName: "IncidentPostmortemComment",
   singularName: "Postmortem Comment",
@@ -127,11 +122,7 @@ const createOnlyColumnAccess: {
   },
 })
 // An incident's comments, in the order they were written.
-@Index(["incidentId", "createdAt"])
 // The comments whose mentions are still to be told, for the Workers.
-@Index(["createdAt"], {
-  where: `"isMentionNotificationPending" = true`,
-})
 export default class IncidentPostmortemComment extends BaseModel {
   @ColumnAccessControl(createOnlyColumnAccess)
   @TableColumn({
@@ -141,22 +132,9 @@ export default class IncidentPostmortemComment extends BaseModel {
     title: "Project",
     description: "Relation to the project this comment belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -164,11 +142,6 @@ export default class IncidentPostmortemComment extends BaseModel {
     title: "Project ID",
     description: "ID of the project this comment belongs to.",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -180,18 +153,6 @@ export default class IncidentPostmortemComment extends BaseModel {
     title: "Incident",
     description: "The incident whose postmortem the comment is on.",
   })
-  @ManyToOne(
-    () => {
-      return Incident;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "incidentId" })
   public incident?: Incident = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
@@ -202,11 +163,6 @@ export default class IncidentPostmortemComment extends BaseModel {
     title: "Incident ID",
     description: "ID of the incident whose postmortem the comment is on.",
     example: "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public incidentId?: ObjectID = undefined;
 
@@ -219,22 +175,9 @@ export default class IncidentPostmortemComment extends BaseModel {
     description:
       "The comment this one replies to: the first comment of its thread. Empty for a comment that starts a thread.",
   })
-  @ManyToOne(
-    () => {
-      return IncidentPostmortemComment;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "threadId" })
   public thread?: IncidentPostmortemComment = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -243,11 +186,6 @@ export default class IncidentPostmortemComment extends BaseModel {
     description:
       "ID of the comment this one replies to. Empty for a comment that starts a thread.",
     example: "b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public threadId?: ObjectID = undefined;
 
@@ -265,10 +203,6 @@ export default class IncidentPostmortemComment extends BaseModel {
     example:
       "Is the pool size the root cause, or what made us hit it? @Alice Smith",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Markdown,
-  })
   public note?: string = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
@@ -279,10 +213,6 @@ export default class IncidentPostmortemComment extends BaseModel {
     description:
       "The words of the postmortem the comment was left on, as they read then. Empty for a comment on the whole postmortem, and for a reply.",
     example: "The primary Postgres node ran out of disk space",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
   })
   public quotedText?: string = undefined;
 
@@ -297,10 +227,6 @@ export default class IncidentPostmortemComment extends BaseModel {
     title: "Mentioned User IDs",
     description:
       "IDs of the people the comment mentions, each told once. Only members of the project who can read the incident are kept.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public mentionedUserIds?: Array<string> = undefined;
 
@@ -320,11 +246,6 @@ export default class IncidentPostmortemComment extends BaseModel {
     defaultValue: false,
     example: false,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Boolean,
-    default: false,
-  })
   public isResolved?: boolean = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -333,10 +254,6 @@ export default class IncidentPostmortemComment extends BaseModel {
     computed: true,
     title: "Resolved At",
     description: "When the thread was resolved. Empty while it is open.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public resolvedAt?: Date = undefined;
 
@@ -349,17 +266,6 @@ export default class IncidentPostmortemComment extends BaseModel {
     title: "Resolved By User",
     description: "The person who resolved the thread.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "resolvedByUserId" })
   public resolvedByUser?: User = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -368,11 +274,6 @@ export default class IncidentPostmortemComment extends BaseModel {
     computed: true,
     title: "Resolved By User ID",
     description: "ID of the person who resolved the thread.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public resolvedByUserId?: ObjectID = undefined;
 
@@ -384,10 +285,6 @@ export default class IncidentPostmortemComment extends BaseModel {
     description:
       "When the person who wrote the comment last changed what it says. Empty when they never did.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public editedAt?: Date = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -396,10 +293,6 @@ export default class IncidentPostmortemComment extends BaseModel {
     computed: true,
     title: "Notified User IDs",
     description: "IDs of the people the comment's mentions have told.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public notifiedUserIds?: Array<string> = undefined;
 
@@ -413,11 +306,6 @@ export default class IncidentPostmortemComment extends BaseModel {
     description:
       "Whether people the comment mentions are still to be told. OneUptime tells them within a minute.",
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isMentionNotificationPending?: boolean = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
@@ -428,17 +316,6 @@ export default class IncidentPostmortemComment extends BaseModel {
     title: "Created By User",
     description: "The person who wrote the comment.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
@@ -446,11 +323,6 @@ export default class IncidentPostmortemComment extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "ID of the person who wrote the comment.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

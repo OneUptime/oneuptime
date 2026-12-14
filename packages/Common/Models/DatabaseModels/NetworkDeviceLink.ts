@@ -6,8 +6,6 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -17,7 +15,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @EnableDocumentation()
 @TenantColumn("projectId")
@@ -58,7 +55,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   ],
 })
 @CrudApiEndpoint(new Route("/network-device-link"))
-@Index(["projectId", "fromDeviceId"])
 @TableMetadata({
   tableName: "NetworkDeviceLink",
   singularName: "Network Device Link",
@@ -67,18 +63,12 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   tableDescription:
     "Operator-declared links between two Network Devices, for cables LLDP and CDP cannot see: a device with discovery disabled, a device that does not speak either protocol, or one monitored by ping alone. Drawn on the topology map alongside discovered links, and merged with a discovered link between the same pair rather than duplicating it.",
 })
-@Entity({
-  name: "NetworkDeviceLink",
-})
 /*
  * Deleting a monitor clears it from the links whose status it shows on the
  * topology map (ON DELETE SET NULL), and monitors are deleted often.
  * Without an index the database reads the whole table to find them, inside
  * the delete (#12206). Partial, so a link with no monitor costs no entry.
  */
-@Index(["monitorId"], {
-  where: '"monitorId" IS NOT NULL',
-})
 export default class NetworkDeviceLink extends BaseModel {
   @ColumnAccessControl({
     create: [
@@ -108,18 +98,6 @@ export default class NetworkDeviceLink extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -149,11 +127,6 @@ export default class NetworkDeviceLink extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -193,11 +166,6 @@ export default class NetworkDeviceLink extends BaseModel {
     description: "Friendly name for this link",
     example: "IDF-2 uplink to core",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public name?: string = undefined;
 
   @ColumnAccessControl({
@@ -235,18 +203,6 @@ export default class NetworkDeviceLink extends BaseModel {
     title: "From Device",
     description: "Relation to the Network Device this link starts from",
   })
-  @ManyToOne(
-    () => {
-      return NetworkDevice;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "fromDeviceId" })
   public fromDevice?: NetworkDevice = undefined;
 
   @ColumnAccessControl({
@@ -277,18 +233,12 @@ export default class NetworkDeviceLink extends BaseModel {
       Permission.EditNetworkDeviceLink,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "From Device ID",
     description: "ID of the Network Device this link starts from",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public fromDeviceId?: ObjectID = undefined;
 
@@ -327,18 +277,6 @@ export default class NetworkDeviceLink extends BaseModel {
     title: "To Device",
     description: "Relation to the Network Device this link ends at",
   })
-  @ManyToOne(
-    () => {
-      return NetworkDevice;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "toDeviceId" })
   public toDevice?: NetworkDevice = undefined;
 
   @ColumnAccessControl({
@@ -369,18 +307,12 @@ export default class NetworkDeviceLink extends BaseModel {
       Permission.EditNetworkDeviceLink,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "To Device ID",
     description: "ID of the Network Device this link ends at",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public toDeviceId?: ObjectID = undefined;
 
@@ -442,18 +374,6 @@ export default class NetworkDeviceLink extends BaseModel {
     description:
       "Relation to whichever end of this link is the parent, if the hierarchy is declared rather than inferred",
   })
-  @ManyToOne(
-    () => {
-      return NetworkDevice;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "parentDeviceId" })
   public parentDevice?: NetworkDevice = undefined;
 
   @ColumnAccessControl({
@@ -484,7 +404,6 @@ export default class NetworkDeviceLink extends BaseModel {
       Permission.EditNetworkDeviceLink,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -492,11 +411,6 @@ export default class NetworkDeviceLink extends BaseModel {
     title: "Parent Device ID",
     description:
       "ID of whichever end of this link is the parent. Must be the From Device or the To Device. Empty means the two are peers and the map infers the hierarchy.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public parentDeviceId?: ObjectID = undefined;
 
@@ -537,11 +451,6 @@ export default class NetworkDeviceLink extends BaseModel {
       "Port on the starting device, as free text. Nothing resolves it to an interface row — a hand-drawn link usually exists precisely because the port is not discoverable.",
     example: "Gi1/0/24",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public fromPortName?: string = undefined;
 
   @ColumnAccessControl({
@@ -579,11 +488,6 @@ export default class NetworkDeviceLink extends BaseModel {
     title: "To Port",
     description: "Port on the ending device, as free text.",
     example: "eth0",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public toPortName?: string = undefined;
 
@@ -623,18 +527,6 @@ export default class NetworkDeviceLink extends BaseModel {
     description:
       "Relation to the Monitor whose status colors this link on the topology map",
   })
-  @ManyToOne(
-    () => {
-      return Monitor;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "monitorId" })
   public monitor?: Monitor = undefined;
 
   @ColumnAccessControl({
@@ -673,11 +565,6 @@ export default class NetworkDeviceLink extends BaseModel {
     description:
       "ID of the Monitor whose status colors this link on the topology map",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public monitorId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -709,17 +596,6 @@ export default class NetworkDeviceLink extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -748,11 +624,6 @@ export default class NetworkDeviceLink extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

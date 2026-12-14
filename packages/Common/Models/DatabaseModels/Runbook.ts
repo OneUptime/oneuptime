@@ -8,8 +8,6 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import OperationalResource from "../../Types/Database/AccessControl/OperationalResource";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import AccessControlColumn from "../../Types/Database/AccessControlColumn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableMCP from "../../Types/Database/EnableMCP";
@@ -27,15 +25,6 @@ import {
   RunbookScheduleMissedRunPolicy,
   RunbookScheduleOverlapPolicy,
 } from "../../Types/Runbook/RunbookSchedule";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 
 @OperationalResource()
 @EnableDocumentation()
@@ -76,9 +65,6 @@ import {
 })
 @CrudApiEndpoint(new Route("/runbook"))
 @SlugifyColumn("name", "slug")
-@Entity({
-  name: "Runbook",
-})
 @TableMetadata({
   tableName: "Runbook",
   singularName: "Runbook",
@@ -115,18 +101,6 @@ export default class Runbook extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -149,18 +123,12 @@ export default class Runbook extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -197,11 +165,6 @@ export default class Runbook extends BaseModel {
     description: "Any friendly name of this object",
     example: "Database failover runbook",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   @UniqueColumnBy("projectId")
   public name?: string = undefined;
 
@@ -226,11 +189,6 @@ export default class Runbook extends BaseModel {
     computed: true,
     title: "Slug",
     description: "Friendly globally unique name for your object",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Slug,
-    length: ColumnLength.Slug,
   })
   public slug?: string = undefined;
 
@@ -267,11 +225,6 @@ export default class Runbook extends BaseModel {
     example:
       "Steps the on-call responder should follow when the primary database is unreachable.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -302,17 +255,6 @@ export default class Runbook extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -340,11 +282,6 @@ export default class Runbook extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -379,10 +316,6 @@ export default class Runbook extends BaseModel {
     title: "Is Enabled",
     description: "Is this runbook enabled?",
     defaultValue: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: true,
   })
   public isEnabled?: boolean = undefined;
 
@@ -419,10 +352,6 @@ export default class Runbook extends BaseModel {
     description:
       "Ordered list of steps to run for this runbook: Manual, JavaScript, HTTP request, Bash, SSH, kubectl or AI steps, each with its settings in its config.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public steps?: JSONArray = undefined;
 
   @ColumnAccessControl({
@@ -457,23 +386,6 @@ export default class Runbook extends BaseModel {
     title: "Labels",
     description: "Labels to group and filter by.",
     serverOwned: ServerOwned.Shared,
-  })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "RunbookLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "runbookId",
-      referencedColumnName: "_id",
-    },
   })
   public labels?: Array<Label> = undefined;
 
@@ -520,10 +432,6 @@ export default class Runbook extends BaseModel {
       "Whether the runbook runs on its schedule (Schedule Cron, read in Schedule Time Zone). Turning it on takes permission to run the runbook as well as to edit it.",
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
-  })
   public isScheduleEnabled?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -559,11 +467,6 @@ export default class Runbook extends BaseModel {
       "When the runbook runs on its schedule: a five-field cron expression (minute, hour, day of month, month, day of week), read on the wall clock of Schedule Time Zone. Runbooks run at most once a minute.",
     example: "0 9 * * 1-5",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public scheduleCron?: string = undefined;
 
   @ColumnAccessControl({
@@ -598,11 +501,6 @@ export default class Runbook extends BaseModel {
     description:
       "The IANA time zone the schedule is read in, such as Europe/London or America/New_York. A 09:00 schedule runs at 09:00 there all year, also after the clocks change for daylight saving time. Left out, it is UTC.",
     example: "Europe/London",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public scheduleTimezone?: string = undefined;
 
@@ -640,11 +538,6 @@ export default class Runbook extends BaseModel {
       'What a scheduled time does while a run of the runbook is still queued, running or waiting for someone: "Skip" (the default) starts nothing for that time, "RunAfter" starts one run as soon as the current run ends.',
     example: "Skip",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public scheduleOverlapPolicy?: RunbookScheduleOverlapPolicy = undefined;
 
   @ColumnAccessControl({
@@ -681,11 +574,6 @@ export default class Runbook extends BaseModel {
       'What happens to scheduled times OneUptime could not start a run at, because it was down: "RunOnce" (the default) starts one run when it is back, "Skip" starts none.',
     example: "RunOnce",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public scheduleMissedRunPolicy?: RunbookScheduleMissedRunPolicy = undefined;
 
   /*
@@ -715,11 +603,6 @@ export default class Runbook extends BaseModel {
     description:
       "When the runbook's schedule starts its next run. Worked out by OneUptime; empty while the schedule is off.",
   })
-  @Index()
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public scheduleNextRunAt?: Date = undefined;
 
   // The scheduler's own: the scheduled time a run is waiting for the current one to end for.
@@ -742,10 +625,6 @@ export default class Runbook extends BaseModel {
     title: "Waiting Scheduled Run",
     description:
       'The scheduled time a run is waiting for the current run to end for, when "If a Run Is Still Going" is "RunAfter". Set and cleared by OneUptime.',
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public scheduleQueuedRunAt?: Date = undefined;
 
@@ -782,10 +661,6 @@ export default class Runbook extends BaseModel {
       "Whether a POST request to the runbook's webhook URL starts a run. The URL holds a secret key OneUptime generates when this is first turned on, shown on the runbook's Triggers page to people who may edit and run the runbook. Turning it on takes permission to run the runbook as well as to edit it.",
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
-  })
   public isWebhookEnabled?: boolean = undefined;
 
   /*
@@ -810,10 +685,6 @@ export default class Runbook extends BaseModel {
     title: "Webhook Secret Key",
     description:
       "The secret part of the runbook's webhook URL. Not readable through the API; the runbook's Triggers page shows it to people who may edit and run the runbook.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
   })
   public webhookSecretKey?: string = undefined;
 }

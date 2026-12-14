@@ -6,8 +6,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableMCP from "../../Types/Database/EnableMCP";
@@ -19,7 +17,6 @@ import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * A tag every resource of a project's connected cloud accounts must carry
@@ -99,9 +96,6 @@ const deletePermissions: Array<Permission> = [
   delete: deletePermissions,
   update: updatePermissions,
 })
-@Entity({
-  name: "CloudRequiredTag",
-})
 export default class CloudRequiredTag extends BaseModel {
   @ColumnAccessControl({
     create: createPermissions,
@@ -115,18 +109,6 @@ export default class CloudRequiredTag extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -134,18 +116,12 @@ export default class CloudRequiredTag extends BaseModel {
     read: readPermissions,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -163,11 +139,6 @@ export default class CloudRequiredTag extends BaseModel {
       "The tag every resource must carry, such as team or cost-center. Matched whatever its case: Team, team and TEAM are one key.",
     example: "team",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public tagKey?: string = undefined;
 
   @ColumnAccessControl({
@@ -182,10 +153,6 @@ export default class CloudRequiredTag extends BaseModel {
     description:
       "The values the tag may take, whatever their case. An entry with * or ? in it is a pattern: prod-* takes prod-eu and prod-us. Empty: any value but an empty one.",
     example: '["payments", "search", "platform-*"]',
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
   })
   public allowedValues?: Array<string> = undefined;
 
@@ -202,18 +169,6 @@ export default class CloudRequiredTag extends BaseModel {
     description:
       "The account the tag is required in. Empty: every account of the project.",
   })
-  @ManyToOne(
-    () => {
-      return CloudAccount;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "cloudAccountId" })
   public cloudAccount?: CloudAccount = undefined;
 
   @ColumnAccessControl({
@@ -221,7 +176,6 @@ export default class CloudRequiredTag extends BaseModel {
     read: readPermissions,
     update: updatePermissions,
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -229,11 +183,6 @@ export default class CloudRequiredTag extends BaseModel {
     title: "Cloud Account ID",
     description:
       "ID of the account the tag is required in. Empty: every account of the project.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public cloudAccountId?: ObjectID = undefined;
 
@@ -250,11 +199,6 @@ export default class CloudRequiredTag extends BaseModel {
       "What the tag is for, said to the people told about a resource without it.",
     example: "The team that pays for the resource.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -269,17 +213,6 @@ export default class CloudRequiredTag extends BaseModel {
     title: "Created by User",
     description: "Relation to the user who required this tag.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -291,11 +224,6 @@ export default class CloudRequiredTag extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created by User ID",
     description: "ID of the user who required this tag.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

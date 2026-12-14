@@ -5,8 +5,6 @@ import RuleBaseModel from "./DatabaseBaseModel/RuleBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -17,15 +15,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 
 @EnableDocumentation()
 @TenantColumn("projectId")
@@ -54,9 +43,6 @@ import {
   ],
 })
 @CrudApiEndpoint(new Route("/openstack-cloud-label-rule"))
-@Entity({
-  name: "OpenStackCloudLabelRule",
-})
 @EnableWorkflow({
   create: true,
   delete: true,
@@ -94,18 +80,6 @@ export default class OpenStackCloudLabelRule extends RuleBaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -123,18 +97,12 @@ export default class OpenStackCloudLabelRule extends RuleBaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -157,18 +125,12 @@ export default class OpenStackCloudLabelRule extends RuleBaseModel {
       Permission.EditOpenStackCloudLabelRule,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
     canReadOnRelationQuery: true,
     title: "Name",
     description: "Name of this OpenStack cloud label rule",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public name?: string = undefined;
 
@@ -197,11 +159,6 @@ export default class OpenStackCloudLabelRule extends RuleBaseModel {
     title: "Description",
     description: "Description of this OpenStack cloud label rule",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -223,7 +180,6 @@ export default class OpenStackCloudLabelRule extends RuleBaseModel {
       Permission.EditOpenStackCloudLabelRule,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.Boolean,
@@ -231,11 +187,6 @@ export default class OpenStackCloudLabelRule extends RuleBaseModel {
     description: "Whether this rule is enabled",
     defaultValue: true,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
   })
   public isEnabled?: boolean = undefined;
 
@@ -268,23 +219,6 @@ export default class OpenStackCloudLabelRule extends RuleBaseModel {
     description:
       "Only trigger for OpenStack clouds that already have at least one of these labels. Leave empty to match regardless of labels.",
   })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "OpenStackCloudLabelRuleOpenStackCloudLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "openStackCloudLabelRuleId",
-      referencedColumnName: "_id",
-    },
-  })
   public openStackCloudLabels?: Array<Label> = undefined;
 
   @ColumnAccessControl({
@@ -313,11 +247,6 @@ export default class OpenStackCloudLabelRule extends RuleBaseModel {
     description:
       "Regex (case-insensitive) matched against the OpenStack cloud name. Leave empty to match any name.",
   })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
-  })
   public openStackCloudNamePattern?: string = undefined;
 
   @ColumnAccessControl({
@@ -345,11 +274,6 @@ export default class OpenStackCloudLabelRule extends RuleBaseModel {
     title: "OpenStack Cloud Description Pattern",
     description:
       "Regex (case-insensitive) matched against the OpenStack cloud description. Leave empty to match any description.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
   })
   public openStackCloudDescriptionPattern?: string = undefined;
 
@@ -385,11 +309,6 @@ export default class OpenStackCloudLabelRule extends RuleBaseModel {
     description:
       "Keystone's ID for one project. Set, this rule adds its labels to every alert and incident that reaches that project instead of to the cloud.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: true,
-    length: ColumnLength.ShortText,
-  })
   public openStackProjectId?: string = undefined;
 
   @ColumnAccessControl({
@@ -417,11 +336,6 @@ export default class OpenStackCloudLabelRule extends RuleBaseModel {
     title: "OpenStack Domain ID",
     description:
       "Keystone's ID for one domain. Set, this rule adds its labels to every alert and incident that reaches a project in that domain instead of to the cloud.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: true,
-    length: ColumnLength.ShortText,
   })
   public openStackDomainId?: string = undefined;
 
@@ -454,23 +368,6 @@ export default class OpenStackCloudLabelRule extends RuleBaseModel {
     description:
       "Labels to attach to the OpenStack cloud when this rule matches. Already-attached labels are not duplicated.",
   })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "OpenStackCloudLabelRuleLabelToAdd",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "openStackCloudLabelRuleId",
-      referencedColumnName: "_id",
-    },
-  })
   public labelsToAdd?: Array<Label> = undefined;
 
   @ColumnAccessControl({
@@ -496,17 +393,6 @@ export default class OpenStackCloudLabelRule extends RuleBaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -529,11 +415,6 @@ export default class OpenStackCloudLabelRule extends RuleBaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

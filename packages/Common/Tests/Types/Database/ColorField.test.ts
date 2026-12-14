@@ -3,7 +3,6 @@ import ColorField, {
   getFirstColorFieldColumn,
   isColorFieldColumn,
 } from "../../../Types/Database/ColorField";
-import "reflect-metadata";
 
 class ModelWithColorFields {
   @ColorField()

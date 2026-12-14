@@ -19,8 +19,6 @@ import { CloudSavingsAiAutonomy } from "../../Types/Cloud/CloudSavingsAi";
 import { DataSecurityAiAutonomy } from "../../Types/DataSecurity/DataSecurityAi";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -30,36 +28,8 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-  ValueTransformer,
-} from "typeorm";
 
 // Postgres answers a decimal as text: read it back as the number it is.
-const decimalTransformer: ValueTransformer = {
-  to: (value: number | null | undefined): number | null => {
-    if (value === null || value === undefined) {
-      return null;
-    }
-    return value;
-  },
-  from: (value: string | number | null | undefined): number | null => {
-    if (value === null || value === undefined) {
-      return null;
-    }
-    if (typeof value === "number") {
-      return value;
-    }
-    const parsed: number = parseFloat(value);
-    return Number.isFinite(parsed) ? parsed : null;
-  },
-};
 
 /*
  * AN AI RULE: which new incidents (or alerts) OneUptime AI works on, and
@@ -109,9 +79,6 @@ const decimalTransformer: ValueTransformer = {
   ],
 })
 @CrudApiEndpoint(new Route("/auto-remediation-rule"))
-@Entity({
-  name: "AutoRemediationRule",
-})
 @TableMetadata({
   tableName: "AutoRemediationRule",
   singularName: "AI Rule",
@@ -145,18 +112,6 @@ export default class AutoRemediationRule extends RuleBaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -174,18 +129,12 @@ export default class AutoRemediationRule extends RuleBaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -208,18 +157,12 @@ export default class AutoRemediationRule extends RuleBaseModel {
       Permission.EditAutoRemediationRule,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
     canReadOnRelationQuery: true,
     title: "Name",
     description: "Name of this AI rule.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public name?: string = undefined;
 
@@ -248,11 +191,6 @@ export default class AutoRemediationRule extends RuleBaseModel {
     title: "Description",
     description: "Description of this AI rule.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -274,7 +212,6 @@ export default class AutoRemediationRule extends RuleBaseModel {
       Permission.EditAutoRemediationRule,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.Boolean,
@@ -282,11 +219,6 @@ export default class AutoRemediationRule extends RuleBaseModel {
     description: "Whether this rule is enabled.",
     defaultValue: true,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
   })
   public isEnabled?: boolean = undefined;
 
@@ -305,7 +237,6 @@ export default class AutoRemediationRule extends RuleBaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
@@ -313,11 +244,6 @@ export default class AutoRemediationRule extends RuleBaseModel {
     title: "Trigger Entity Type",
     description:
       "Which kind of signal this rule decides about: Incident or Alert - or Profile, the slow code OneUptime finds in a service's profiles, or Trace, the slow and failing operations OneUptime finds in a service's traces, or Exception, the new and rising exceptions OneUptime finds in a service, or Log, the error, missing and noisy logs OneUptime finds in a service's logs, or Metric, the problems OneUptime finds in a service's metrics, or DataSecurityIssue, a Data Security check that failed on a store.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public triggerEntityType?: AutoRemediationTriggerEntity = undefined;
 
@@ -360,11 +286,6 @@ export default class AutoRemediationRule extends RuleBaseModel {
     isDefaultValueColumn: true,
     example: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public investigates?: boolean = undefined;
 
   /*
@@ -400,10 +321,6 @@ export default class AutoRemediationRule extends RuleBaseModel {
     description:
       "Investigate only incidents or alerts still open this many minutes after they were created: OneUptime AI waits that long, then investigates if it is still open. Leave empty to investigate right away. When several rules match, the shortest wait decides. At most 1440 minutes (a day).",
     example: 10,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
   })
   public onlyIfOpenAfterMinutes?: number = undefined;
 
@@ -443,11 +360,6 @@ export default class AutoRemediationRule extends RuleBaseModel {
     isDefaultValueColumn: true,
     example: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
-  })
   public fixes?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -469,7 +381,6 @@ export default class AutoRemediationRule extends RuleBaseModel {
       Permission.EditAutoRemediationRule,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
@@ -479,12 +390,6 @@ export default class AutoRemediationRule extends RuleBaseModel {
       "How a rule that fixes asks. Suggest asks before fixing: every fix the rule starts waits for one-click human approval. FullAuto fixes without asking: OneUptime AI fixes on its own where the cluster's or resource's AI agent page allows, a runbook it picks from the ones the rule names starts right away (one it picks from all of the project's runbooks still waits for approval), a change through an MCP server the rule names is made right away (through any of the project's MCP servers, it still waits for approval), and a rule that runs its runbooks every time starts them immediately.",
     defaultValue: AutoRemediationExecutionMode.Suggest,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: AutoRemediationExecutionMode.Suggest,
   })
   public executionMode?: AutoRemediationExecutionMode = undefined;
 
@@ -528,12 +433,6 @@ export default class AutoRemediationRule extends RuleBaseModel {
     defaultValue: AutoRemediationAction.OneUptimeAI,
     isDefaultValueColumn: true,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: AutoRemediationAction.OneUptimeAI,
-  })
   public remediationAction?: AutoRemediationAction = undefined;
 
   @ColumnAccessControl({
@@ -563,11 +462,6 @@ export default class AutoRemediationRule extends RuleBaseModel {
       "Kept for rules saved before rules were simplified: an AI planning run reads the incident/alert context and picks the most applicable runbook (from the attached candidates, or all enabled runbooks when none are attached), always proposing it for approval, and the rule does nothing else. Every OneUptime AI rule now lets AI pick a runbook on its own, so new rules leave this off.",
     defaultValue: false,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public aiSelectsRunbook?: boolean = undefined;
 
@@ -603,11 +497,6 @@ export default class AutoRemediationRule extends RuleBaseModel {
     defaultValue: false,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public aiComposesCommands?: boolean = undefined;
 
   /*
@@ -641,10 +530,6 @@ export default class AutoRemediationRule extends RuleBaseModel {
     title: "Command Allowlist",
     description:
       "Glob patterns for commands the AI may execute WITHOUT human approval under FullAuto (for example: systemctl restart *). Commands that do not match are proposed for one-click approval instead. Destructive commands are always refused by the built-in policy.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public commandAllowlist?: Array<string> = undefined;
 
@@ -683,23 +568,6 @@ export default class AutoRemediationRule extends RuleBaseModel {
     description:
       "Kept for rules saved before rules were simplified: more Runners the AI may target with composed commands, besides the rule's Runner. A Runner runs a rule's commands only when the rule names it.",
   })
-  @ManyToMany(
-    () => {
-      return Runner;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "AutoRemediationRuleRunner",
-    inverseJoinColumn: {
-      name: "runnerId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "autoRemediationRuleId",
-      referencedColumnName: "_id",
-    },
-  })
   public commandRunners?: Array<Runner> = undefined;
 
   @ColumnAccessControl({
@@ -728,23 +596,6 @@ export default class AutoRemediationRule extends RuleBaseModel {
     title: "Monitors",
     description:
       "Only trigger for incidents/alerts from these monitors. Leave empty to match any monitor.",
-  })
-  @ManyToMany(
-    () => {
-      return Monitor;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "AutoRemediationRuleMonitor",
-    inverseJoinColumn: {
-      name: "monitorId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "autoRemediationRuleId",
-      referencedColumnName: "_id",
-    },
   })
   public monitors?: Array<Monitor> = undefined;
 
@@ -775,23 +626,6 @@ export default class AutoRemediationRule extends RuleBaseModel {
     description:
       "Only trigger for incidents with these severities (incident rules only). Leave empty to match any severity.",
   })
-  @ManyToMany(
-    () => {
-      return IncidentSeverity;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "AutoRemediationRuleIncidentSeverity",
-    inverseJoinColumn: {
-      name: "incidentSeverityId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "autoRemediationRuleId",
-      referencedColumnName: "_id",
-    },
-  })
   public incidentSeverities?: Array<IncidentSeverity> = undefined;
 
   @ColumnAccessControl({
@@ -820,23 +654,6 @@ export default class AutoRemediationRule extends RuleBaseModel {
     title: "Alert Severities",
     description:
       "Only trigger for alerts with these severities (alert rules only). Leave empty to match any severity.",
-  })
-  @ManyToMany(
-    () => {
-      return AlertSeverity;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "AutoRemediationRuleAlertSeverity",
-    inverseJoinColumn: {
-      name: "alertSeverityId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "autoRemediationRuleId",
-      referencedColumnName: "_id",
-    },
   })
   public alertSeverities?: Array<AlertSeverity> = undefined;
 
@@ -867,23 +684,6 @@ export default class AutoRemediationRule extends RuleBaseModel {
     description:
       "Only trigger for incidents/alerts that carry at least one of these labels. Leave empty to match any label.",
   })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "AutoRemediationRuleLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "autoRemediationRuleId",
-      referencedColumnName: "_id",
-    },
-  })
   public labels?: Array<Label> = undefined;
 
   @ColumnAccessControl({
@@ -913,23 +713,6 @@ export default class AutoRemediationRule extends RuleBaseModel {
     description:
       "Only trigger when the incident/alert's monitor carries at least one of these labels — the natural way to scope rules to environments (e.g. staging vs production). Leave empty to match any monitor label.",
   })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "AutoRemediationRuleMonitorLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "autoRemediationRuleId",
-      referencedColumnName: "_id",
-    },
-  })
   public monitorLabels?: Array<Label> = undefined;
 
   @ColumnAccessControl({
@@ -958,11 +741,6 @@ export default class AutoRemediationRule extends RuleBaseModel {
     description:
       "Case-insensitive regex matched against the entity's title. Leave empty to match any title.",
   })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
-  })
   public titlePattern?: string = undefined;
 
   @ColumnAccessControl({
@@ -990,11 +768,6 @@ export default class AutoRemediationRule extends RuleBaseModel {
     title: "Description Pattern",
     description:
       "Case-insensitive regex matched against the entity's description. Leave empty to match any description.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
   })
   public descriptionPattern?: string = undefined;
 
@@ -1032,23 +805,6 @@ export default class AutoRemediationRule extends RuleBaseModel {
     description:
       "Profile, Trace, Exception, Log, Metric and Data Security AI rules only: match what OneUptime found in one of these services - for a Data Security issue, on a store that is the service's telemetry. Leave empty to match any service.",
   })
-  @ManyToMany(
-    () => {
-      return Service;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "AutoRemediationRuleService",
-    inverseJoinColumn: {
-      name: "serviceId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "autoRemediationRuleId",
-      referencedColumnName: "_id",
-    },
-  })
   public services?: Array<Service> = undefined;
 
   @ColumnAccessControl({
@@ -1078,23 +834,6 @@ export default class AutoRemediationRule extends RuleBaseModel {
     description:
       "Profile, Trace, Exception, Log, Metric and Data Security AI rules only: match what OneUptime found in a service that carries at least one of these labels. Leave empty to match any label.",
   })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "AutoRemediationRuleServiceLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "autoRemediationRuleId",
-      referencedColumnName: "_id",
-    },
-  })
   public serviceLabels?: Array<Label> = undefined;
 
   @ColumnAccessControl({
@@ -1122,11 +861,6 @@ export default class AutoRemediationRule extends RuleBaseModel {
     title: "Service Name Pattern",
     description:
       "Profile, Trace, Exception, Log, Metric and Data Security AI rules only: case-insensitive regex matched against the name of the service OneUptime found the problem in. Leave empty to match any name.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
   })
   public serviceNamePattern?: string = undefined;
 
@@ -1172,11 +906,6 @@ export default class AutoRemediationRule extends RuleBaseModel {
       "Data Security AI rules only: whether OneUptime AI analyzes the issues this rule matches on its own - what is wrong, what it puts at risk and how to fix it, written on the issue's timeline. Off or WithoutAsking: an analysis changes nothing. Left out of a create, WithoutAsking.",
     example: "WithoutAsking",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public dataSecurityAnalyze?: DataSecurityAiAutonomy = undefined;
 
   @ColumnAccessControl({
@@ -1206,11 +935,6 @@ export default class AutoRemediationRule extends RuleBaseModel {
     description:
       "Data Security AI rules only: how OneUptime AI contains the issues this rule matches - a scrub rule that hides a telemetry issue's data from now on. Off; Suggest, proposed for one-click approval; or WithoutAsking, made on its own and undone with one press. A change of who can reach data runs without asking only where a rule names it, and deleting data never does. Left out of a create, Suggest.",
     example: "Suggest",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public dataSecurityContain?: DataSecurityAiAutonomy = undefined;
 
@@ -1242,11 +966,6 @@ export default class AutoRemediationRule extends RuleBaseModel {
       "Data Security AI rules only: whether OneUptime AI fixes the cause of the issues this rule matches with a pull request in one of the project's code repositories. Off; Suggest, offered for a person to open; or WithoutAsking, opened on its own for review. Nothing is ever merged. Left out of a create, Suggest.",
     example: "Suggest",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public dataSecurityFix?: DataSecurityAiAutonomy = undefined;
 
   @ColumnAccessControl({
@@ -1276,11 +995,6 @@ export default class AutoRemediationRule extends RuleBaseModel {
     description:
       "Data Security AI rules only: whether OneUptime AI judges what the issues this rule matches rest on - which findings are real, who owns the store. Off; Suggest, proposed for a person to confirm; or WithoutAsking, recorded on its own and set back with one press. Left out of a create, Suggest.",
     example: "Suggest",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public dataSecurityJudge?: DataSecurityAiAutonomy = undefined;
 
@@ -1319,10 +1033,6 @@ export default class AutoRemediationRule extends RuleBaseModel {
     description:
       "Data Security AI rules only: match issues of these checks, by their ids (public-read, secrets-in-telemetry). Leave empty to match any check.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public dataSecurityChecks?: Array<string> = undefined;
 
   @ColumnAccessControl({
@@ -1350,10 +1060,6 @@ export default class AutoRemediationRule extends RuleBaseModel {
     title: "Data Security Check Groups",
     description:
       "Data Security AI rules only: match issues of checks in these groups: Exposure, Encryption, Recovery, Visibility, Access, Data hygiene, Telemetry, Residency or AI. Leave empty to match any group.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public dataSecurityCheckGroups?: Array<string> = undefined;
 
@@ -1383,10 +1089,6 @@ export default class AutoRemediationRule extends RuleBaseModel {
     description:
       "Data Security AI rules only: match issues of these severities: Critical, High, Medium or Low. Leave empty to match any severity.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public dataSecuritySeverities?: Array<string> = undefined;
 
   @ColumnAccessControl({
@@ -1414,10 +1116,6 @@ export default class AutoRemediationRule extends RuleBaseModel {
     title: "Data Store Sensitivities",
     description:
       "Data Security AI rules only: match issues on stores of these sensitivities: Restricted, Confidential, Internal or Public. Leave empty to match any sensitivity.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public dataStoreSensitivities?: Array<string> = undefined;
 
@@ -1447,10 +1145,6 @@ export default class AutoRemediationRule extends RuleBaseModel {
     description:
       "Data Security AI rules only: match issues on stores of these kinds (AWS S3 Bucket, Logs). Leave empty to match any kind.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public dataStoreKinds?: Array<string> = undefined;
 
   @ColumnAccessControl({
@@ -1479,10 +1173,6 @@ export default class AutoRemediationRule extends RuleBaseModel {
     description:
       "Data Security AI rules only: match issues on stores of these providers: aws, azure, gcp, self-managed or oneuptime. Leave empty to match any provider.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public dataStoreProviders?: Array<string> = undefined;
 
   @ColumnAccessControl({
@@ -1510,10 +1200,6 @@ export default class AutoRemediationRule extends RuleBaseModel {
     title: "Data Store Environments",
     description:
       "Data Security AI rules only: match issues on stores that serve these environments: Production, Staging, Development, Test or Unknown. Leave empty to match any environment.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public dataStoreEnvironments?: Array<string> = undefined;
 
@@ -1544,23 +1230,6 @@ export default class AutoRemediationRule extends RuleBaseModel {
     description:
       "Data Security AI rules only: match issues on stores that carry at least one of these labels. Leave empty to match any label.",
   })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "AutoRemediationRuleDataStoreLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "autoRemediationRuleId",
-      referencedColumnName: "_id",
-    },
-  })
   public dataStoreLabels?: Array<Label> = undefined;
 
   @ColumnAccessControl({
@@ -1588,10 +1257,6 @@ export default class AutoRemediationRule extends RuleBaseModel {
     title: "Data Categories",
     description:
       "Data Security AI rules only: match issues whose data types are of at least one of these categories: Contact and identity, Government ID, Financial, Health, Secrets and credentials, Special category or Business confidential. Leave empty to match any data.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public dataCategories?: Array<string> = undefined;
 
@@ -1623,11 +1288,6 @@ export default class AutoRemediationRule extends RuleBaseModel {
       "Savings AI rules only: what OneUptime AI does with the cloud savings this rule matches that it can act on through the account's cloud connection. Off: nothing on its own. Suggest: proposed to an owner of the resource. WithoutAsking: made, up to the rule's monthly limit, on resources known not to be production, and only when it can be undone; anything else is proposed. Left out of a create, Suggest.",
     example: "Suggest",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: true,
-    length: ColumnLength.ShortText,
-  })
   public cloudSavingAutonomy?: CloudSavingsAiAutonomy = undefined;
 
   @ColumnAccessControl({
@@ -1657,11 +1317,6 @@ export default class AutoRemediationRule extends RuleBaseModel {
       "Savings AI rules only: the most a saving may be worth a month, in its currency, for OneUptime AI to make it without asking. A saving worth more is proposed instead. Empty for no limit.",
     example: "500",
   })
-  @Column({
-    type: ColumnType.Decimal,
-    nullable: true,
-    transformer: decimalTransformer,
-  })
   public cloudSavingMonthlyLimit?: number = undefined;
 
   @ColumnAccessControl({
@@ -1689,10 +1344,6 @@ export default class AutoRemediationRule extends RuleBaseModel {
     title: "Cloud Saving: Changes",
     description:
       "Savings AI rules only: match savings whose change is one of these: Stop (idle instances and databases), ChangeVolumeType (gp2 to gp3), Resize (instances and databases), DeleteVolume (unattached disks, after a final snapshot). Leave empty to match every change.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public cloudSavingActionGroups?: Array<string> = undefined;
 
@@ -1722,10 +1373,6 @@ export default class AutoRemediationRule extends RuleBaseModel {
     description:
       "Savings AI rules only: match savings on resources in these environments: Production, NonProduction or Unknown, as their tags, their account and their labels say. Leave empty to match any environment.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public cloudSavingEnvironments?: Array<string> = undefined;
 
   @ColumnAccessControl({
@@ -1753,10 +1400,6 @@ export default class AutoRemediationRule extends RuleBaseModel {
     title: "Cloud Saving: Clouds",
     description:
       "Savings AI rules only: match savings in these clouds: aws, azure or gcp. Leave empty to match every cloud.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public cloudSavingProviders?: Array<string> = undefined;
 
@@ -1786,23 +1429,6 @@ export default class AutoRemediationRule extends RuleBaseModel {
     title: "Runbooks",
     description:
       "The runbooks OneUptime AI may pick and run for this rule. Leave empty to let it pick any of the project's runbooks. A rule whose Fix With is Runbooks starts every one of them for every match instead.",
-  })
-  @ManyToMany(
-    () => {
-      return Runbook;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "AutoRemediationRuleRunbook",
-    inverseJoinColumn: {
-      name: "runbookId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "autoRemediationRuleId",
-      referencedColumnName: "_id",
-    },
   })
   public runbooks?: Array<Runbook> = undefined;
 
@@ -1843,23 +1469,6 @@ export default class AutoRemediationRule extends RuleBaseModel {
     title: "MCP Servers",
     description:
       "The external MCP servers OneUptime AI may use while it investigates and fixes what this rule matches (an investigation uses only their tools that read). Leave empty to let it use all of the project's MCP servers; changes through them are then always proposed for approval first.",
-  })
-  @ManyToMany(
-    () => {
-      return ExternalMcpServer;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "AutoRemediationRuleExternalMcpServer",
-    inverseJoinColumn: {
-      name: "externalMcpServerId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "autoRemediationRuleId",
-      referencedColumnName: "_id",
-    },
   })
   public externalMcpServers?: Array<ExternalMcpServer> = undefined;
 
@@ -1919,18 +1528,6 @@ export default class AutoRemediationRule extends RuleBaseModel {
     description:
       "The Runner OneUptime AI runs this rule's Bash commands on, inside your network. Empty means none: OneUptime AI runs no commands of its own for the rule. Commands on the affected Kubernetes cluster or host always go through its AI agent.",
   })
-  @ManyToOne(
-    () => {
-      return Runner;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "runnerId" })
   public runner?: Runner = undefined;
 
   @ColumnAccessControl({
@@ -1952,7 +1549,6 @@ export default class AutoRemediationRule extends RuleBaseModel {
       Permission.EditAutoRemediationRule,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -1960,11 +1556,6 @@ export default class AutoRemediationRule extends RuleBaseModel {
     title: "Runner ID",
     description:
       "ID of the Runner OneUptime AI runs this rule's Bash commands on: one of the project's own Runners. Empty means none: OneUptime AI runs no commands of its own for the rule. Commands on the affected Kubernetes cluster or host always go through its AI agent.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public runnerId?: ObjectID = undefined;
 
@@ -2006,23 +1597,6 @@ export default class AutoRemediationRule extends RuleBaseModel {
     description:
       "The code repositories OneUptime AI may read while it investigates and fixes what this rule matches, and open the rule's pull requests in. Leave empty to let it use every repository the project has connected.",
   })
-  @ManyToMany(
-    () => {
-      return CodeRepository;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "AutoRemediationRuleCodeRepository",
-    inverseJoinColumn: {
-      name: "codeRepositoryId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "autoRemediationRuleId",
-      referencedColumnName: "_id",
-    },
-  })
   public codeRepositories?: Array<CodeRepository> = undefined;
 
   /*
@@ -2061,18 +1635,6 @@ export default class AutoRemediationRule extends RuleBaseModel {
     description:
       "The LLM provider OneUptime AI uses for everything this rule starts: one of the project's providers or a global one. Empty: the project's default provider, else the global one.",
   })
-  @ManyToOne(
-    () => {
-      return LlmProvider;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "llmProviderId" })
   public llmProvider?: LlmProvider = undefined;
 
   @ColumnAccessControl({
@@ -2094,7 +1656,6 @@ export default class AutoRemediationRule extends RuleBaseModel {
       Permission.EditAutoRemediationRule,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -2102,11 +1663,6 @@ export default class AutoRemediationRule extends RuleBaseModel {
     title: "LLM Provider ID",
     description:
       "ID of the LLM provider OneUptime AI uses for everything this rule starts. Empty: the project's default provider, else the global one.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public llmProviderId?: ObjectID = undefined;
 
@@ -2145,10 +1701,6 @@ export default class AutoRemediationRule extends RuleBaseModel {
     description:
       "Notes OneUptime AI reads after the project's AI context when it investigates or fixes what this rule matches. Markdown, at most 5,000 characters.",
     example: "Checkout runs on the payments cluster; its logs are in Loki.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Markdown,
   })
   public aiContext?: string = undefined;
 
@@ -2190,11 +1742,6 @@ export default class AutoRemediationRule extends RuleBaseModel {
     isDefaultValueColumn: true,
     example: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
-  })
   public openCodeFixPullRequests?: boolean = undefined;
 
   /*
@@ -2232,11 +1779,6 @@ export default class AutoRemediationRule extends RuleBaseModel {
     isDefaultValueColumn: true,
     example: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
-  })
   public openTelemetryPullRequests?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -2264,10 +1806,6 @@ export default class AutoRemediationRule extends RuleBaseModel {
     title: "Verification Window (Minutes)",
     description:
       "How long after the runbook starts the subject's monitors get to recover before verification fails. Defaults to 15 minutes.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
   })
   public verificationWindowMinutes?: number = undefined;
 
@@ -2299,11 +1837,6 @@ export default class AutoRemediationRule extends RuleBaseModel {
     defaultValue: false,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public autoResolveOnVerifiedRecovery?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -2329,17 +1862,6 @@ export default class AutoRemediationRule extends RuleBaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -2361,11 +1883,6 @@ export default class AutoRemediationRule extends RuleBaseModel {
     type: TableColumnType.ObjectID,
     title: "Created by User ID",
     description: "User ID who created this object.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

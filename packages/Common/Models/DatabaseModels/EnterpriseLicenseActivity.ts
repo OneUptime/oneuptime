@@ -3,8 +3,6 @@ import EnterpriseLicense from "./EnterpriseLicense";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
@@ -15,7 +13,6 @@ import EnterpriseLicenseEmailDelivery from "../../Types/EnterpriseLicense/Enterp
 import EnterpriseLicenseReminderStage from "../../Types/EnterpriseLicense/EnterpriseLicenseReminderStage";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * WHAT AN ENTERPRISE LICENSE'S CUSTOMER WAS SENT, AND WHAT THEY DID (#13779).
@@ -49,12 +46,7 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   tableDescription:
     "The emails an enterprise license's customer was sent, and what they did on their license page.",
 })
-@Entity({
-  name: "EnterpriseLicenseActivity",
-})
-@Index(["enterpriseLicenseId", "createdAt"])
 // Each automatic email once per license (rows without a key never clash).
-@Index(["enterpriseLicenseId", "dedupKey"], { unique: true })
 export default class EnterpriseLicenseActivity extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -68,18 +60,6 @@ export default class EnterpriseLicenseActivity extends BaseModel {
     title: "Enterprise License",
     description: "The license this happened to.",
   })
-  @ManyToOne(
-    () => {
-      return EnterpriseLicense;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "enterpriseLicenseId" })
   public enterpriseLicense?: EnterpriseLicense = undefined;
 
   @ColumnAccessControl({
@@ -93,11 +73,6 @@ export default class EnterpriseLicenseActivity extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Enterprise License ID",
     description: "ID of the license this happened to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public enterpriseLicenseId?: ObjectID = undefined;
 
@@ -113,11 +88,6 @@ export default class EnterpriseLicenseActivity extends BaseModel {
     title: "Activity",
     description: "What happened: an email sent, a key shown, a token issued.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public activityType?: EnterpriseLicenseActivityType = undefined;
 
   @ColumnAccessControl({
@@ -131,11 +101,6 @@ export default class EnterpriseLicenseActivity extends BaseModel {
     allowedValues: Object.values(EnterpriseLicenseReminderStage),
     title: "Reminder",
     description: "For an expiry reminder: which one it was.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public reminderStage?: EnterpriseLicenseReminderStage = undefined;
 
@@ -156,11 +121,6 @@ export default class EnterpriseLicenseActivity extends BaseModel {
       "Names an automatic email, so each is sent once for a license.",
     hideColumnInDocumentation: true,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public dedupKey?: string = undefined;
 
   @ColumnAccessControl({
@@ -173,10 +133,6 @@ export default class EnterpriseLicenseActivity extends BaseModel {
     type: TableColumnType.JSON,
     title: "Sent To",
     description: "The addresses the email was sent to.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
   })
   public recipients?: Array<string> = undefined;
 
@@ -193,11 +149,6 @@ export default class EnterpriseLicenseActivity extends BaseModel {
     description:
       "Whether the mail service took the email for every person, some of them, or none.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public deliveryStatus?: EnterpriseLicenseEmailDelivery = undefined;
 
   @ColumnAccessControl({
@@ -210,10 +161,6 @@ export default class EnterpriseLicenseActivity extends BaseModel {
     type: TableColumnType.Date,
     title: "License Expiry",
     description: "The license's expiry date when this happened.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public licenseExpiresAt?: Date = undefined;
 
@@ -233,12 +180,6 @@ export default class EnterpriseLicenseActivity extends BaseModel {
     description:
       "The person at the customer who did it on the license page, when it was them.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Email,
-    length: ColumnLength.Email,
-    transformer: Email.getDatabaseTransformer(),
-  })
   public actorEmail?: Email = undefined;
 
   @ColumnAccessControl({
@@ -251,11 +192,6 @@ export default class EnterpriseLicenseActivity extends BaseModel {
     type: TableColumnType.ShortText,
     title: "Instance ID",
     description: "For an offline license token: the installation it is for.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public instanceId?: string = undefined;
 }

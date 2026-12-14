@@ -6,8 +6,6 @@ import RuleBaseModel from "./DatabaseBaseModel/RuleBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -18,15 +16,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 
 @EnableDocumentation()
 @TenantColumn("projectId")
@@ -62,9 +51,6 @@ import {
   ],
 })
 @CrudApiEndpoint(new Route("/data-asset-owner-rule"))
-@Entity({
-  name: "DataAssetOwnerRule",
-})
 @EnableWorkflow({
   create: true,
   delete: true,
@@ -105,18 +91,6 @@ export default class DataAssetOwnerRule extends RuleBaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -137,18 +111,12 @@ export default class DataAssetOwnerRule extends RuleBaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -176,18 +144,12 @@ export default class DataAssetOwnerRule extends RuleBaseModel {
       Permission.EditDataAssetOwnerRule,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
     canReadOnRelationQuery: true,
     title: "Name",
     description: "Name of this rule",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public name?: string = undefined;
 
@@ -221,11 +183,6 @@ export default class DataAssetOwnerRule extends RuleBaseModel {
     title: "Description",
     description: "Description of this rule",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -252,7 +209,6 @@ export default class DataAssetOwnerRule extends RuleBaseModel {
       Permission.EditDataAssetOwnerRule,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.Boolean,
@@ -260,11 +216,6 @@ export default class DataAssetOwnerRule extends RuleBaseModel {
     description: "Whether this rule is enabled",
     defaultValue: true,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
   })
   public isEnabled?: boolean = undefined;
 
@@ -301,11 +252,6 @@ export default class DataAssetOwnerRule extends RuleBaseModel {
     defaultValue: true,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
-  })
   public notifyOwners?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -340,23 +286,6 @@ export default class DataAssetOwnerRule extends RuleBaseModel {
     description:
       "Only tables with one of these labels. Leave empty to skip the filter.",
   })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "DataAssetOwnerRuleMatchLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "dataAssetOwnerRuleId",
-      referencedColumnName: "_id",
-    },
-  })
   public matchLabels?: Array<Label> = undefined;
 
   @ColumnAccessControl({
@@ -388,11 +317,6 @@ export default class DataAssetOwnerRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Table Name",
     description: "Case-insensitive regex matched against the table's name.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
   })
   public nameRegexPattern?: string = undefined;
 
@@ -432,11 +356,6 @@ export default class DataAssetOwnerRule extends RuleBaseModel {
     title: "Schema",
     description: "Case-insensitive regex matched against the table's schema.",
   })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
-  })
   public schemaRegexPattern?: string = undefined;
 
   @ColumnAccessControl({
@@ -469,11 +388,6 @@ export default class DataAssetOwnerRule extends RuleBaseModel {
     title: "Database",
     description:
       "Case-insensitive regex matched against the name of the database the table is in.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
   })
   public databaseRegexPattern?: string = undefined;
 
@@ -509,23 +423,6 @@ export default class DataAssetOwnerRule extends RuleBaseModel {
     description:
       "Users to add as owners on the resource when this rule matches.",
   })
-  @ManyToMany(
-    () => {
-      return User;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "DataAssetOwnerRuleUser",
-    inverseJoinColumn: {
-      name: "userId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "dataAssetOwnerRuleId",
-      referencedColumnName: "_id",
-    },
-  })
   public ownerUsers?: Array<User> = undefined;
 
   @ColumnAccessControl({
@@ -560,23 +457,6 @@ export default class DataAssetOwnerRule extends RuleBaseModel {
     description:
       "Teams to add as owners on the resource when this rule matches.",
   })
-  @ManyToMany(
-    () => {
-      return Team;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "DataAssetOwnerRuleTeam",
-    inverseJoinColumn: {
-      name: "teamId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "dataAssetOwnerRuleId",
-      referencedColumnName: "_id",
-    },
-  })
   public ownerTeams?: Array<Team> = undefined;
 
   @ColumnAccessControl({
@@ -605,17 +485,6 @@ export default class DataAssetOwnerRule extends RuleBaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -641,11 +510,6 @@ export default class DataAssetOwnerRule extends RuleBaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

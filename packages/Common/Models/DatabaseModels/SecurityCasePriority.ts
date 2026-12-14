@@ -8,8 +8,6 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
 import ColorField from "../../Types/Database/ColorField";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableAuditLog from "../../Types/Database/EnableAuditLog";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
@@ -25,7 +23,6 @@ import UniqueColumnBy from "../../Types/Database/UniqueColumnBy";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * HOW URGENT A SECURITY CASE IS.
@@ -148,10 +145,6 @@ const serverWrittenColumnAccess: {
   tableDescription:
     "How urgent a security case is, most urgent first (Critical, High, Medium, Low, Informational and your own). Add, rename, reorder or archive them.",
 })
-@Entity({
-  name: "SecurityCasePriority",
-})
-@Index(["projectId", "order"])
 export default class SecurityCasePriority extends BaseModel {
   @ColumnAccessControl(createOnlyColumnAccess)
   @TableColumn({
@@ -161,18 +154,6 @@ export default class SecurityCasePriority extends BaseModel {
     title: "Project",
     description: "Relation to the project this priority belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
@@ -184,11 +165,6 @@ export default class SecurityCasePriority extends BaseModel {
     description: "ID of the project this priority belongs to.",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public projectId?: ObjectID = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -199,11 +175,6 @@ export default class SecurityCasePriority extends BaseModel {
     title: "Name",
     description: "What the priority is called, like High or P1.",
     example: "Emergency",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   @UniqueColumnBy("projectId")
   public name?: string = undefined;
@@ -217,11 +188,6 @@ export default class SecurityCasePriority extends BaseModel {
     title: "Slug",
     description: "Friendly globally unique name for the priority.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Slug,
-    length: ColumnLength.Slug,
-  })
   public slug?: string = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -232,11 +198,6 @@ export default class SecurityCasePriority extends BaseModel {
     description:
       "How fast a case at this priority needs a person, in a sentence.",
     example: "A confirmed breach. Page the team now.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public description?: string = undefined;
 
@@ -250,13 +211,6 @@ export default class SecurityCasePriority extends BaseModel {
     canReadOnRelationQuery: true,
     description: "The priority's colour, in hex (#32a852 for example).",
   })
-  @Column({
-    type: ColumnType.Color,
-    length: ColumnLength.Color,
-    unique: false,
-    nullable: false,
-    transformer: Color.getDatabaseTransformer(),
-  })
   public color?: Color = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -267,10 +221,6 @@ export default class SecurityCasePriority extends BaseModel {
     title: "Is Critical Priority",
     description:
       "Is it the priority Critical detections open cases at? From it up, a case can't wait. A project has one; it can't be deleted or archived.",
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
   })
   public isCriticalPriority?: boolean = undefined;
 
@@ -283,10 +233,6 @@ export default class SecurityCasePriority extends BaseModel {
     description:
       "Is it the priority High detections open cases at? From it up, a case counts as urgent. A project has one; it can't be deleted or archived.",
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
-  })
   public isHighPriority?: boolean = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -297,10 +243,6 @@ export default class SecurityCasePriority extends BaseModel {
     title: "Is Medium Priority",
     description:
       "Is it the priority Medium detections, and the cases people open, start at? A project has one; it can't be deleted or archived.",
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
   })
   public isMediumPriority?: boolean = undefined;
 
@@ -313,10 +255,6 @@ export default class SecurityCasePriority extends BaseModel {
     description:
       "Is it the priority Low detections open cases at? A project has one, and it can't be deleted or archived.",
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
-  })
   public isLowPriority?: boolean = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -327,10 +265,6 @@ export default class SecurityCasePriority extends BaseModel {
     title: "Is Informational Priority",
     description:
       "Is it the priority Informational detections open cases at? A project has one, and it can't be deleted or archived.",
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
   })
   public isInformationalPriority?: boolean = undefined;
 
@@ -343,9 +277,6 @@ export default class SecurityCasePriority extends BaseModel {
     required: false,
     description:
       "Where this priority ranks among the project's security case priorities: 1 is the most urgent. Detections open their cases at the critical, high, medium, low and informational priorities, so those have to stay in that order. A new priority without a number goes to the end of the list. Setting a number places the priority there and moves no other: two at one number are read the older first. In the dashboard, drag the rows to reorder them.",
-  })
-  @Column({
-    type: ColumnType.SmallNumber,
   })
   public order?: number = undefined;
 
@@ -369,10 +300,6 @@ export default class SecurityCasePriority extends BaseModel {
       "How long a case at this priority may wait for somebody to take it on, in minutes, from when it opens. Empty for no target.",
     example: 15,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-  })
   public acknowledgeWithinInMinutes?: number = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -384,10 +311,6 @@ export default class SecurityCasePriority extends BaseModel {
     description:
       "How long a case at this priority may take to be contained or closed, in minutes, from when it opens. Empty for no target.",
     example: 240,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
   })
   public containWithinInMinutes?: number = undefined;
 
@@ -409,11 +332,6 @@ export default class SecurityCasePriority extends BaseModel {
     defaultValue: false,
     example: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isArchived?: boolean = undefined;
 
   /*
@@ -429,10 +347,6 @@ export default class SecurityCasePriority extends BaseModel {
     description:
       "When this priority was archived. Empty while it is not archived.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public archivedAt?: Date = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -443,17 +357,6 @@ export default class SecurityCasePriority extends BaseModel {
     title: "Archived by User",
     description: "The person who archived this priority.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "archivedByUserId" })
   public archivedByUser?: User = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -461,11 +364,6 @@ export default class SecurityCasePriority extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Archived by User ID",
     description: "ID of the person who archived this priority.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public archivedByUserId?: ObjectID = undefined;
 
@@ -477,17 +375,6 @@ export default class SecurityCasePriority extends BaseModel {
     title: "Created by User",
     description: "The person who added this priority.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
@@ -495,11 +382,6 @@ export default class SecurityCasePriority extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created by User ID",
     description: "ID of the person who added this priority.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

@@ -8,7 +8,6 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -22,7 +21,6 @@ import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import ProbeMonitorResponse from "../../Types/Probe/ProbeMonitorResponse";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 export type MonitorStepProbeResponse = Dictionary<ProbeMonitorResponse>;
 
@@ -50,8 +48,8 @@ export type MonitorStepProbeResponse = Dictionary<ProbeMonitorResponse>;
  * handed out longest ago first (OneUptime issue #11386). Both columns are
  * written by every claim already, so the wider key costs no write.
  */
-@Index(["monitorId", "probeId"]) // A monitor's probes, within its project or not, and its delete's cascade
-@Index(["probeId", "isEnabled", "nextPingAt", "lastPingAt"]) // Scheduler hot path: a probe's due rows, in the order the claim hands them out
+// A monitor's probes, within its project or not, and its delete's cascade
+// Scheduler hot path: a probe's due rows, in the order the claim hands them out
 @TableAccessControl({
   create: [
     Permission.ProjectOwner,
@@ -89,9 +87,6 @@ export type MonitorStepProbeResponse = Dictionary<ProbeMonitorResponse>;
     "Add probes to monitor your resource from multiple locations around the world.",
 })
 @OwnedThrough("monitorId", Monitor)
-@Entity({
-  name: "MonitorProbe",
-})
 export default class MonitorProbe extends BaseModel {
   @ColumnAccessControl({
     create: [
@@ -119,18 +114,6 @@ export default class MonitorProbe extends BaseModel {
     description: "Relation to Project Resource in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -151,7 +134,6 @@ export default class MonitorProbe extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -159,11 +141,6 @@ export default class MonitorProbe extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -200,18 +177,6 @@ export default class MonitorProbe extends BaseModel {
     description: "Relation to Probe Resource in which this object belongs",
     example: "a1b2c3d4-e5f6-7890-ab12-cd3456ef7890",
   })
-  @ManyToOne(
-    () => {
-      return Probe;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "probeId" })
   public probe?: Probe = undefined;
 
   @ColumnAccessControl({
@@ -251,11 +216,6 @@ export default class MonitorProbe extends BaseModel {
     description: "ID of your OneUptime Probe in which this object belongs",
     example: "a1b2c3d4-e5f6-7890-ab12-cd3456ef7890",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public probeId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -284,18 +244,6 @@ export default class MonitorProbe extends BaseModel {
     description: "Relation to Monitor Resource in which this object belongs",
     example: "2c3d4e5f-6a7b-8c9d-0e1f-2a3b4c5d6e7f",
   })
-  @ManyToOne(
-    () => {
-      return Monitor;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "monitorId" })
   public monitor?: Monitor = undefined;
 
   @ColumnAccessControl({
@@ -328,11 +276,6 @@ export default class MonitorProbe extends BaseModel {
     description: "ID of your OneUptime Monitor in which this object belongs",
     example: "2c3d4e5f-6a7b-8c9d-0e1f-2a3b4c5d6e7f",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public monitorId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -363,11 +306,6 @@ export default class MonitorProbe extends BaseModel {
     example: "2024-01-15T10:30:00.000Z",
     description: "When the probe last checked the monitor. Set by OneUptime.",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-    unique: false,
   })
   public lastPingAt?: Date = undefined;
 
@@ -400,11 +338,6 @@ export default class MonitorProbe extends BaseModel {
       "When the probe checks the monitor next. Set by OneUptime: right away for a new one, then on the monitor's interval.",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-    unique: false,
-  })
   public nextPingAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -434,17 +367,6 @@ export default class MonitorProbe extends BaseModel {
       "Relation to User who created this object (if this object was created by a User)",
     example: "3d4e5f6a-7b8c-9d0e-1f2a-3b4c5d6e7f8a",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -471,11 +393,6 @@ export default class MonitorProbe extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "3d4e5f6a-7b8c-9d0e-1f2a-3b4c5d6e7f8a",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -512,12 +429,6 @@ export default class MonitorProbe extends BaseModel {
     example: true,
     description: "When on, the probe checks the monitor.",
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    unique: false,
-    default: true,
-  })
   public isEnabled?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -547,11 +458,6 @@ export default class MonitorProbe extends BaseModel {
       },
     },
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-    unique: false,
-  })
   public lastMonitoringLog?: MonitorStepProbeResponse = undefined;
 
   /*
@@ -573,11 +479,6 @@ export default class MonitorProbe extends BaseModel {
     isDefaultValueColumn: false,
     required: false,
     type: TableColumnType.JSON,
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-    unique: false,
   })
   public lastCheckTimes?: JSONObject = undefined;
 }

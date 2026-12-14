@@ -3,14 +3,12 @@ import Project from "./Project";
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnType from "../../Types/Database/ColumnType";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * THE EDIT LOG OF A POSTMORTEM WRITTEN TOGETHER (#12174).
@@ -33,9 +31,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   delete: [],
   update: [],
 })
-@Entity({
-  name: "IncidentPostmortemDocumentEdit",
-})
 @TableMetadata({
   tableName: "IncidentPostmortemDocumentEdit",
   singularName: "Postmortem Document Edit",
@@ -57,18 +52,6 @@ export default class IncidentPostmortemDocumentEdit extends BaseModel {
     title: "Project",
     description: "The project of the incident whose postmortem was edited.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -76,7 +59,6 @@ export default class IncidentPostmortemDocumentEdit extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -84,11 +66,6 @@ export default class IncidentPostmortemDocumentEdit extends BaseModel {
     title: "Project ID",
     description:
       "ID of the project of the incident whose postmortem was edited.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -104,18 +81,6 @@ export default class IncidentPostmortemDocumentEdit extends BaseModel {
     title: "Incident",
     description: "The incident whose postmortem was edited.",
   })
-  @ManyToOne(
-    () => {
-      return Incident;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "incidentId" })
   public incident?: Incident = undefined;
 
   // A document's edits are read and folded together.
@@ -124,18 +89,12 @@ export default class IncidentPostmortemDocumentEdit extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Incident ID",
     description: "ID of the incident whose postmortem was edited.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public incidentId?: ObjectID = undefined;
 
@@ -149,10 +108,6 @@ export default class IncidentPostmortemDocumentEdit extends BaseModel {
     required: true,
     title: "Yjs Update",
     description: "The edit: a Yjs update of the postmortem's document.",
-  })
-  @Column({
-    type: ColumnType.File,
-    nullable: false,
   })
   public yjsUpdate?: Buffer = undefined;
 }

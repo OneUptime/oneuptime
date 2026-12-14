@@ -7,7 +7,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -20,8 +19,6 @@ import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import EnableMCP from "../../Types/Database/EnableMCP";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * One scan: a configuration and access read of a cloud connection's stores,
@@ -116,9 +113,6 @@ const bigNumberTransformer: {
 })
 @TenantColumn("projectId")
 @CrudApiEndpoint(new Route("/data-security-scan"))
-@Entity({
-  name: "DataSecurityScan",
-})
 @TableMetadata({
   tableName: "DataSecurityScan",
   singularName: "Data Security Scan",
@@ -133,8 +127,6 @@ const bigNumberTransformer: {
   update: updatePermissions,
   delete: deletePermissions,
 })
-@Index(["projectId", "startedAt"])
-@Index(["dataStoreId", "startedAt"])
 export default class DataSecurityScan extends BaseModel {
   @ColumnAccessControl(createOnlyColumnAccess)
   @TableColumn({
@@ -144,18 +136,6 @@ export default class DataSecurityScan extends BaseModel {
     title: "Project",
     description: "Relation to the project this scan belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
@@ -165,11 +145,6 @@ export default class DataSecurityScan extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this scan belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -181,18 +156,6 @@ export default class DataSecurityScan extends BaseModel {
     title: "Data Store",
     description: "Relation to the store scanned.",
   })
-  @ManyToOne(
-    () => {
-      return DataStore;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "dataStoreId" })
   public dataStore?: DataStore = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -205,11 +168,6 @@ export default class DataSecurityScan extends BaseModel {
     title: "Data Store ID",
     description: "The store scanned, for a content or telemetry scan.",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public dataStoreId?: ObjectID = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -220,22 +178,9 @@ export default class DataSecurityScan extends BaseModel {
     title: "Cloud Connection",
     description: "Relation to the connection read.",
   })
-  @ManyToOne(
-    () => {
-      return CloudConnection;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "cloudConnectionId" })
   public cloudConnection?: CloudConnection = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -244,11 +189,6 @@ export default class DataSecurityScan extends BaseModel {
     relationReaders: RelationReaders.ColumnReaders,
     title: "Cloud Connection ID",
     description: "The connection read, for a configuration read.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public cloudConnectionId?: ObjectID = undefined;
 
@@ -260,22 +200,9 @@ export default class DataSecurityScan extends BaseModel {
     title: "Probe",
     description: "Relation to the probe that ran the scan.",
   })
-  @ManyToOne(
-    () => {
-      return Probe;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "probeId" })
   public probe?: Probe = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -284,11 +211,6 @@ export default class DataSecurityScan extends BaseModel {
     relationReaders: RelationReaders.ColumnReaders,
     title: "Probe ID",
     description: "The probe that ran the scan, when one did.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public probeId?: ObjectID = undefined;
 
@@ -300,11 +222,6 @@ export default class DataSecurityScan extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Kind",
     description: "What the scan read: Configuration, Content or Telemetry.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
   })
   public kind?: string = undefined;
 
@@ -318,11 +235,6 @@ export default class DataSecurityScan extends BaseModel {
     title: "Status",
     description: "Running, Succeeded, Partly succeeded, Failed or Skipped.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-  })
   public status?: string = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -335,10 +247,6 @@ export default class DataSecurityScan extends BaseModel {
     title: "Started At",
     description: "When the scan started.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public startedAt?: Date = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -350,10 +258,6 @@ export default class DataSecurityScan extends BaseModel {
     relationReaders: RelationReaders.ColumnReaders,
     title: "Finished At",
     description: "When the scan finished.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public finishedAt?: Date = undefined;
 
@@ -369,11 +273,6 @@ export default class DataSecurityScan extends BaseModel {
     defaultValue: 0,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 0,
-  })
   public durationInMs?: number = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -387,11 +286,6 @@ export default class DataSecurityScan extends BaseModel {
     description: "How many stores a configuration read covered.",
     defaultValue: 0,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 0,
   })
   public storesRead?: number = undefined;
 
@@ -412,10 +306,6 @@ export default class DataSecurityScan extends BaseModel {
     description:
       "How many requests a configuration read sent to the cloud's APIs, whether it finished or not.",
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-  })
   public requestsMade?: number = undefined;
 
   /*
@@ -434,10 +324,6 @@ export default class DataSecurityScan extends BaseModel {
     description:
       "The only accounts a configuration read covered, when a change in them made it due. Not set when it read every account.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public accountScope?: Array<string> = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -449,11 +335,6 @@ export default class DataSecurityScan extends BaseModel {
     relationReaders: RelationReaders.ColumnReaders,
     title: "Objects Read",
     description: "How many objects or files the scan sampled.",
-  })
-  @Column({
-    type: ColumnType.BigNumber,
-    nullable: true,
-    transformer: bigNumberTransformer,
   })
   public objectsRead?: number = undefined;
 
@@ -467,11 +348,6 @@ export default class DataSecurityScan extends BaseModel {
     title: "Rows Read",
     description: "How many rows or records the scan sampled.",
   })
-  @Column({
-    type: ColumnType.BigNumber,
-    nullable: true,
-    transformer: bigNumberTransformer,
-  })
   public rowsRead?: number = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -483,11 +359,6 @@ export default class DataSecurityScan extends BaseModel {
     relationReaders: RelationReaders.ColumnReaders,
     title: "Bytes Read",
     description: "How many bytes the scan read.",
-  })
-  @Column({
-    type: ColumnType.BigNumber,
-    nullable: true,
-    transformer: bigNumberTransformer,
   })
   public bytesRead?: number = undefined;
 
@@ -503,11 +374,6 @@ export default class DataSecurityScan extends BaseModel {
     defaultValue: 0,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 0,
-  })
   public findingsFound?: number = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -519,10 +385,6 @@ export default class DataSecurityScan extends BaseModel {
     description:
       "The objects, tables or services read, by name. Never their contents.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public readLog?: Array<string> = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -532,10 +394,6 @@ export default class DataSecurityScan extends BaseModel {
     computed: true,
     title: "Warnings",
     description: "What the scan could not read, and why.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public warnings?: Array<string> = undefined;
 
@@ -548,11 +406,6 @@ export default class DataSecurityScan extends BaseModel {
     relationReaders: RelationReaders.ColumnReaders,
     title: "Error",
     description: "Why the scan failed, if it did.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
   })
   public errorMessage?: string = undefined;
 }

@@ -6,8 +6,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -21,7 +19,6 @@ import IncomingCallStatus from "../../Types/IncomingCall/IncomingCallStatus";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import Phone from "../../Types/Phone";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @EnableDocumentation()
 @TenantColumn("projectId")
@@ -56,9 +53,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 @OwnedThrough("incomingCallPolicyId", IncomingCallPolicy)
 @CrudApiEndpoint(new Route("/incoming-call-log"))
 @TimeOrderedIds()
-@Entity({
-  name: "IncomingCallLog",
-})
 @TableMetadata({
   tableName: "IncomingCallLog",
   singularName: "Incoming Call Log",
@@ -86,18 +80,6 @@ export default class IncomingCallLog extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -111,18 +93,12 @@ export default class IncomingCallLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -144,18 +120,6 @@ export default class IncomingCallLog extends BaseModel {
     title: "Incoming Call Policy",
     description: "Relation to the Incoming Call Policy",
   })
-  @ManyToOne(
-    () => {
-      return IncomingCallPolicy;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "incomingCallPolicyId" })
   public incomingCallPolicy?: IncomingCallPolicy = undefined;
 
   @ColumnAccessControl({
@@ -169,18 +133,12 @@ export default class IncomingCallLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Incoming Call Policy ID",
     description: "ID of the Incoming Call Policy",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public incomingCallPolicyId?: ObjectID = undefined;
 
@@ -202,12 +160,6 @@ export default class IncomingCallLog extends BaseModel {
     description: "Incoming caller's phone number",
     canReadOnRelationQuery: true,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Phone,
-    length: ColumnLength.Phone,
-    transformer: Phone.getDatabaseTransformer(),
-  })
   public callerPhoneNumber?: Phone = undefined;
 
   @ColumnAccessControl({
@@ -228,12 +180,6 @@ export default class IncomingCallLog extends BaseModel {
     description: "The routing number that was called",
     canReadOnRelationQuery: true,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Phone,
-    length: ColumnLength.Phone,
-    transformer: Phone.getDatabaseTransformer(),
-  })
   public routingPhoneNumber?: Phone = undefined;
 
   @ColumnAccessControl({
@@ -247,17 +193,11 @@ export default class IncomingCallLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     required: false,
     type: TableColumnType.ShortText,
     title: "Call Provider Call ID",
     description: "Call provider's call identifier",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public callProviderCallId?: string = undefined;
 
@@ -272,7 +212,6 @@ export default class IncomingCallLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
@@ -280,12 +219,6 @@ export default class IncomingCallLog extends BaseModel {
     title: "Status",
     description: "Current status of the incoming call",
     canReadOnRelationQuery: true,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: IncomingCallStatus.Initiated,
   })
   public status?: IncomingCallStatus = undefined;
 
@@ -305,11 +238,6 @@ export default class IncomingCallLog extends BaseModel {
     type: TableColumnType.LongText,
     title: "Status Message",
     description: "Additional status information",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public statusMessage?: string = undefined;
 
@@ -331,11 +259,6 @@ export default class IncomingCallLog extends BaseModel {
     description: "Total call duration in seconds",
     canReadOnRelationQuery: true,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
-    default: 0,
-  })
   public callDurationInSeconds?: number = undefined;
 
   @ColumnAccessControl({
@@ -354,11 +277,6 @@ export default class IncomingCallLog extends BaseModel {
     type: TableColumnType.Number,
     title: "Call Cost (USD Cents)",
     description: "Total cost for this call in USD cents",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
-    default: 0,
   })
   public callCostInUSDCents?: number = undefined;
 
@@ -379,11 +297,6 @@ export default class IncomingCallLog extends BaseModel {
     title: "Incoming Call Cost (USD Cents)",
     description: "Cost for incoming leg in USD cents",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
-    default: 0,
-  })
   public incomingCallCostInUSDCents?: number = undefined;
 
   @ColumnAccessControl({
@@ -403,11 +316,6 @@ export default class IncomingCallLog extends BaseModel {
     title: "Outgoing Call Cost (USD Cents)",
     description: "Cost for all forwarding attempts in USD cents",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
-    default: 0,
-  })
   public outgoingCallCostInUSDCents?: number = undefined;
 
   @ColumnAccessControl({
@@ -421,17 +329,12 @@ export default class IncomingCallLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     required: false,
     type: TableColumnType.Date,
     title: "Started At",
     description: "When the call started",
     canReadOnRelationQuery: true,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public startedAt?: Date = undefined;
 
@@ -451,10 +354,6 @@ export default class IncomingCallLog extends BaseModel {
     type: TableColumnType.Date,
     title: "Ended At",
     description: "When the call ended",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public endedAt?: Date = undefined;
 
@@ -476,17 +375,6 @@ export default class IncomingCallLog extends BaseModel {
     title: "Answered By User",
     description: "User who answered the call",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "answeredByUserId" })
   public answeredByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -504,11 +392,6 @@ export default class IncomingCallLog extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Answered By User ID",
     description: "User ID who answered the call",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public answeredByUserId?: ObjectID = undefined;
 
@@ -529,11 +412,6 @@ export default class IncomingCallLog extends BaseModel {
     title: "Current Escalation Rule Order",
     description: "The current escalation rule order being processed",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
-    default: 1,
-  })
   public currentEscalationRuleOrder?: number = undefined;
 
   @ColumnAccessControl({
@@ -552,11 +430,6 @@ export default class IncomingCallLog extends BaseModel {
     type: TableColumnType.Number,
     title: "Repeat Count",
     description: "Number of times the policy has been repeated",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
-    default: 0,
   })
   public repeatCount?: number = undefined;
 }

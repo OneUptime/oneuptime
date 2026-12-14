@@ -13,7 +13,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -42,17 +41,7 @@ import {
   RecordPeople,
 } from "../../Types/DataSecurity/RecordOfProcessing";
 import SecuritySeverity from "../../Types/SecuritySeverity";
-import ColumnLength from "../../Types/Database/ColumnLength";
 import { JSONArray, JSONObject } from "../../Types/JSON";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 
 /*
  * One place data lives: a bucket, a database, a warehouse, or a service's
@@ -211,9 +200,6 @@ const bigNumberTransformer: {
 })
 @TenantColumn("projectId")
 @CrudApiEndpoint(new Route("/data-store"))
-@Entity({
-  name: "DataStore",
-})
 @TableMetadata({
   tableName: "DataStore",
   singularName: "Data Store",
@@ -228,24 +214,17 @@ const bigNumberTransformer: {
   update: updatePermissions,
   delete: deletePermissions,
 })
-@Index(["projectId", "storeKey"], { unique: true })
-@Index(["projectId", "sensitivity"])
-@Index(["projectId", "kind"])
-@Index(["projectId", "isArchived"])
 /*
  * A probe asks for the stores whose tables it collects and whose content it
  * scans every five minutes (DataObservabilityProbeClaim,
  * DataSecurityProbeClaim): each a range of one of these, oldest first, that
  * stops at the claim's limit.
  */
-@Index(["scanProbeId", "nextTableHealthCollectionAt"])
-@Index(["scanProbeId", "nextContentScanAt"])
 /*
  * A Database Agent asks for the databases it reads for Data Observability
  * every minute (DataObservabilityAgentClaim): a range of its database
  * server's, oldest first, that stops at the claim's limit.
  */
-@Index(["tableHealthDatabaseServerId", "nextTableHealthCollectionAt"])
 /*
  * OneUptime's workers ask for the due stores no probe scans, of the kinds
  * they sample, every five minutes (DataSecurityWorkerClaim): a range of
@@ -253,7 +232,6 @@ const bigNumberTransformer: {
  * most of the table - are never read (OneUptime issue #8450). Partial on
  * the one condition no switch moves a store in or out of.
  */
-@Index(["kind", "nextContentScanAt"], { where: `"scanProbeId" IS NULL` })
 export default class DataStore extends BaseModel {
   @ColumnAccessControl(createOnlyColumnAccess)
   @TableColumn({
@@ -263,18 +241,6 @@ export default class DataStore extends BaseModel {
     title: "Project",
     description: "Relation to the project this data store belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
@@ -284,11 +250,6 @@ export default class DataStore extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this data store belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -302,11 +263,6 @@ export default class DataStore extends BaseModel {
       "The store's name: a bucket, database, dataset or service name.",
     serverOwned: ServerOwned.Shared,
   })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: false,
-  })
   public name?: string = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -317,11 +273,6 @@ export default class DataStore extends BaseModel {
     relationReaders: RelationReaders.ColumnReaders,
     title: "Description",
     description: "What the store is for, in your team's words.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
   })
   public description?: string = undefined;
 
@@ -336,11 +287,6 @@ export default class DataStore extends BaseModel {
     description:
       "What identifies the store within the project: its provider, kind and native id. One row per store, however often it is discovered.",
   })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: false,
-  })
   public storeKey?: string = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
@@ -352,11 +298,6 @@ export default class DataStore extends BaseModel {
     title: "Kind",
     description:
       "What kind of store it is: an S3 bucket, an RDS instance, a PostgreSQL database, a service's logs.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
   })
   public kind?: DataStoreKind = undefined;
 
@@ -371,11 +312,6 @@ export default class DataStore extends BaseModel {
     description:
       "Where the store lives: aws, azure, gcp, self-managed or oneuptime.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public provider?: string = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -388,11 +324,6 @@ export default class DataStore extends BaseModel {
     title: "Family",
     description:
       "The store's family: object storage, database, warehouse, search, cache, file system, snapshot or telemetry.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public family?: string = undefined;
 
@@ -407,11 +338,6 @@ export default class DataStore extends BaseModel {
     description:
       "How OneUptime found the store: cloud inventory, the Database product, telemetry, the service map, or added by hand.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public discoveredFrom?: string = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -422,22 +348,9 @@ export default class DataStore extends BaseModel {
     title: "Cloud Account",
     description: "Relation to the cloud account the store belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return CloudAccount;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "cloudAccountId" })
   public cloudAccount?: CloudAccount = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -446,11 +359,6 @@ export default class DataStore extends BaseModel {
     relationReaders: RelationReaders.ColumnReaders,
     title: "Cloud Account ID",
     description: "The cloud account the store belongs to, for a cloud store.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public cloudAccountId?: ObjectID = undefined;
 
@@ -463,22 +371,9 @@ export default class DataStore extends BaseModel {
     description:
       "Relation to the cloud resource the store was discovered from.",
   })
-  @ManyToOne(
-    () => {
-      return CloudResource;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "cloudResourceId" })
   public cloudResource?: CloudResource = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -487,11 +382,6 @@ export default class DataStore extends BaseModel {
     relationReaders: RelationReaders.ColumnReaders,
     title: "Cloud Resource ID",
     description: "The cloud resource the store was discovered from, if any.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public cloudResourceId?: ObjectID = undefined;
 
@@ -503,22 +393,9 @@ export default class DataStore extends BaseModel {
     title: "Cloud Connection",
     description: "Relation to the cloud connection that reads the store.",
   })
-  @ManyToOne(
-    () => {
-      return CloudConnection;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "cloudConnectionId" })
   public cloudConnection?: CloudConnection = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -528,11 +405,6 @@ export default class DataStore extends BaseModel {
     title: "Cloud Connection ID",
     description:
       "The cloud connection that reads the store's configuration, if any.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public cloudConnectionId?: ObjectID = undefined;
 
@@ -544,22 +416,9 @@ export default class DataStore extends BaseModel {
     title: "Database Server",
     description: "Relation to the database server the store is.",
   })
-  @ManyToOne(
-    () => {
-      return DatabaseServer;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "databaseServerId" })
   public databaseServer?: DatabaseServer = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -569,11 +428,6 @@ export default class DataStore extends BaseModel {
     title: "Database Server ID",
     description:
       "The Database product server the store is, for a self-managed database.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public databaseServerId?: ObjectID = undefined;
 
@@ -585,22 +439,9 @@ export default class DataStore extends BaseModel {
     title: "Service",
     description: "Relation to the service whose telemetry the store is.",
   })
-  @ManyToOne(
-    () => {
-      return Service;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "serviceId" })
   public service?: Service = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -610,11 +451,6 @@ export default class DataStore extends BaseModel {
     title: "Service ID",
     description:
       "The telemetry service whose logs, traces, exceptions, replays or AI conversations the store is.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public serviceId?: ObjectID = undefined;
 
@@ -629,11 +465,6 @@ export default class DataStore extends BaseModel {
     description:
       "The store's id in its cloud: an ARN, an Azure resource id or a Google Cloud resource name.",
   })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
-  })
   public providerResourceId?: string = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -647,11 +478,6 @@ export default class DataStore extends BaseModel {
     description:
       "The cloud's own id for the account: an AWS account id, an Azure subscription id or a Google Cloud project id.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public cloudAccountNumber?: string = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -663,11 +489,6 @@ export default class DataStore extends BaseModel {
     relationReaders: RelationReaders.ColumnReaders,
     title: "Region",
     description: "The region the store lives in.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public region?: string = undefined;
 
@@ -683,12 +504,6 @@ export default class DataStore extends BaseModel {
     defaultValue: "Unknown",
     isDefaultValueColumn: true,
     serverOwned: ServerOwned.Shared,
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-    default: "Unknown",
   })
   public environment?: DataStoreEnvironment = undefined;
 
@@ -706,12 +521,6 @@ export default class DataStore extends BaseModel {
     defaultValue: "Public",
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-    default: "Public",
-  })
   public sensitivity?: DataSensitivity = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -724,11 +533,6 @@ export default class DataStore extends BaseModel {
     title: "Sensitivity Override",
     description:
       "A sensitivity people set by hand, which the store is treated as instead of what the scans found.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public sensitivityOverride?: DataSensitivity = undefined;
 
@@ -753,10 +557,6 @@ export default class DataStore extends BaseModel {
     description:
       "The data types found in the store with at least Medium confidence.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public dataTypeIds?: Array<string> = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -766,10 +566,6 @@ export default class DataStore extends BaseModel {
     computed: true,
     title: "Data Categories",
     description: "The categories of those data types.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public dataCategories?: Array<DataCategory> = undefined;
 
@@ -781,10 +577,6 @@ export default class DataStore extends BaseModel {
     title: "Data Subject Countries",
     description:
       "Countries whose people's data the store holds, from country-bound data types (ISO 3166-1 alpha-2).",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public subjectCountries?: Array<string> = undefined;
 
@@ -802,12 +594,6 @@ export default class DataStore extends BaseModel {
     defaultValue: "Unknown",
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-    default: "Unknown",
-  })
   public exposure?: DataStoreExposure = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -818,10 +604,6 @@ export default class DataStore extends BaseModel {
     title: "Configuration",
     description:
       "What the store's configuration says about its safety: public access, encryption, backups, logging and the rest.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public posture?: DataStorePostureFacts = undefined;
 
@@ -834,10 +616,6 @@ export default class DataStore extends BaseModel {
     description:
       "16-bit MinHash fingerprints of matched values by data type, used to find copies between stores.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public fingerprints?: JSONObject = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -847,10 +625,6 @@ export default class DataStore extends BaseModel {
     computed: true,
     title: "Tags",
     description: "The store's tags or labels in its cloud.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public cloudTags?: JSONObject = undefined;
 
@@ -866,11 +640,6 @@ export default class DataStore extends BaseModel {
     description:
       "How much data the store holds, from the metrics already collected.",
   })
-  @Column({
-    type: ColumnType.BigNumber,
-    nullable: true,
-    transformer: bigNumberTransformer,
-  })
   public sizeInBytes?: number = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -885,11 +654,6 @@ export default class DataStore extends BaseModel {
     description:
       "How many objects, rows or documents the store holds, when known.",
   })
-  @Column({
-    type: ColumnType.BigNumber,
-    nullable: true,
-    transformer: bigNumberTransformer,
-  })
   public objectCount?: number = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -902,11 +666,6 @@ export default class DataStore extends BaseModel {
     title: "Estimated Sensitive Records",
     description:
       "An estimate of how many records with sensitive data the store holds, from its samples.",
-  })
-  @Column({
-    type: ColumnType.BigNumber,
-    nullable: true,
-    transformer: bigNumberTransformer,
   })
   public estimatedRecords?: number = undefined;
 
@@ -922,10 +681,6 @@ export default class DataStore extends BaseModel {
     description:
       "When the store was last read or written, when its metrics or traces say.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public lastActivityAt?: Date = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -940,11 +695,6 @@ export default class DataStore extends BaseModel {
     defaultValue: false,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isPublicByDesign?: boolean = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -957,11 +707,6 @@ export default class DataStore extends BaseModel {
     description: "The store holds data used to train or ground an AI model.",
     defaultValue: false,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public isAiData?: boolean = undefined;
 
@@ -977,11 +722,6 @@ export default class DataStore extends BaseModel {
     defaultValue: true,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
-  })
   public isContentScanEnabled?: boolean = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -992,18 +732,6 @@ export default class DataStore extends BaseModel {
     title: "Scan From Probe",
     description: "Relation to the probe that scans this store.",
   })
-  @ManyToOne(
-    () => {
-      return Probe;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "scanProbeId" })
   public scanProbe?: Probe = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -1015,11 +743,6 @@ export default class DataStore extends BaseModel {
     title: "Scan From Probe ID",
     description:
       "A probe that scans the store's content from inside your network instead of OneUptime's workers.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public scanProbeId?: ObjectID = undefined;
 
@@ -1033,11 +756,6 @@ export default class DataStore extends BaseModel {
     description:
       "For a database scanned from a probe: the environment variable on that probe that holds its connection string. The connection string itself never reaches OneUptime.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public probeConnectionVariable?: string = undefined;
 
   @ColumnAccessControl(secretColumnAccess)
@@ -1049,10 +767,6 @@ export default class DataStore extends BaseModel {
     description:
       "For a database scanned by OneUptime's workers: a read-only connection string. Encrypted at rest and never returned by the API.",
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
-  })
   public connectionString?: string = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -1062,10 +776,6 @@ export default class DataStore extends BaseModel {
     title: "Scan Exclusions",
     description:
       "Path prefixes, tables or attribute keys the content scan skips.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public scanExclusions?: Array<string> = undefined;
 
@@ -1077,10 +787,6 @@ export default class DataStore extends BaseModel {
     description:
       "The paths of a bucket Data Observability watches like tables, one per line.",
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
-  })
   public watchedPaths?: string = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -1090,10 +796,6 @@ export default class DataStore extends BaseModel {
     title: "Watched Tables",
     description:
       "The tables of a Microsoft Dataverse environment Data Observability watches beside its core business tables and its own custom tables: logical names, such as msdyn_workorder.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public watchedTables?: Array<string> = undefined;
 
@@ -1107,11 +809,6 @@ export default class DataStore extends BaseModel {
     description:
       "Why the store holds personal data, for the GDPR record of processing.",
   })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
-  })
   public purpose?: string = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -1123,11 +820,6 @@ export default class DataStore extends BaseModel {
     title: "Retention",
     description:
       "How long data is kept in the store, for the GDPR record of processing.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public retention?: string = undefined;
 
@@ -1149,11 +841,6 @@ export default class DataStore extends BaseModel {
     description:
       "The store's lawful basis under GDPR Article 6, for the record of processing: Consent, Contract, Legal obligation, Vital interests, Public task or Legitimate interests.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public legalBasis?: RecordLegalBasis = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -1165,10 +852,6 @@ export default class DataStore extends BaseModel {
     title: "People It Is About",
     description:
       "The categories of people the store's data is about, for the record of processing: Customers, Users, Prospects, Website visitors, Employees, Job applicants, Contractors, Business contacts, Patients, Students, Children or Members of the public.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public dataSubjects?: Array<RecordPeople> = undefined;
 
@@ -1188,10 +871,6 @@ export default class DataStore extends BaseModel {
     description:
       "OneUptime AI's drafts of the store's record of processing, with the facts each rests on, until a person confirms one.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public recordDrafts?: JSONObject = undefined;
 
   /*
@@ -1209,10 +888,6 @@ export default class DataStore extends BaseModel {
     description:
       "The store's data protection impact assessment, as OneUptime AI drafted it and people edited it.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public impactAssessment?: JSONObject = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -1225,10 +900,6 @@ export default class DataStore extends BaseModel {
     title: "Configuration Read At",
     description: "When the store's configuration and access were last read.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public configurationReadAt?: Date = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -1240,10 +911,6 @@ export default class DataStore extends BaseModel {
     relationReaders: RelationReaders.ColumnReaders,
     title: "Content Scanned At",
     description: "When the store's content was last sampled.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public contentScannedAt?: Date = undefined;
 
@@ -1258,15 +925,9 @@ export default class DataStore extends BaseModel {
     title: "Content Scan Status",
     description: "How the last content scan ended, or why it could not run.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public contentScanStatus?: string = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
     volatile: true,
     type: TableColumnType.Date,
@@ -1276,10 +937,6 @@ export default class DataStore extends BaseModel {
     relationReaders: RelationReaders.ColumnReaders,
     title: "Next Content Scan At",
     description: "When the store's content is next sampled.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public nextContentScanAt?: Date = undefined;
 
@@ -1291,10 +948,6 @@ export default class DataStore extends BaseModel {
     title: "Content Scan State",
     description:
       "Where the last content scan got to, so the next one skips what has not changed.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public contentScanState?: JSONObject = undefined;
 
@@ -1316,11 +969,6 @@ export default class DataStore extends BaseModel {
     defaultValue: true,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
-  })
   public isTableHealthEnabled?: boolean = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -1332,10 +980,6 @@ export default class DataStore extends BaseModel {
     relationReaders: RelationReaders.ColumnReaders,
     title: "Table Health Collected At",
     description: "When Data Observability last collected the store's tables.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public tableHealthCollectedAt?: Date = undefined;
 
@@ -1349,10 +993,6 @@ export default class DataStore extends BaseModel {
     title: "Table Health Attempted At",
     description:
       "When the last collection of the store's tables ended, whether it collected them or failed.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public tableHealthAttemptedAt?: Date = undefined;
 
@@ -1368,11 +1008,6 @@ export default class DataStore extends BaseModel {
     description:
       "How the last collection of the store's tables ended: Collected, or Failed.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public tableHealthStatus?: string = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -1382,11 +1017,6 @@ export default class DataStore extends BaseModel {
     computed: true,
     title: "Table Health Message",
     description: "Why the last collection failed, or what it had to leave out.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
   })
   public tableHealthMessage?: string = undefined;
 
@@ -1401,10 +1031,6 @@ export default class DataStore extends BaseModel {
     title: "Tables Watched",
     description: "How many tables and views the last collection found.",
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-  })
   public tableHealthAssetCount?: number = undefined;
 
   @ColumnAccessControl(hiddenColumnAccess)
@@ -1415,10 +1041,6 @@ export default class DataStore extends BaseModel {
     title: "Table Health Target",
     description:
       "The database the last collection read - its name, host and port, never a credential - so the spans of the services using it can be tied to its tables.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public tableHealthTarget?: JSONObject = undefined;
 
@@ -1439,10 +1061,6 @@ export default class DataStore extends BaseModel {
     description:
       "The tables the database keeps refusing, skipped until their next try: what is not read of each, why, and when it is asked again.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public tableHealthSkippedTables?: JSONObject = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -1454,24 +1072,15 @@ export default class DataStore extends BaseModel {
     description:
       "Columns added lately whose names say they hold personal data, as a collection saw them appear.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public newPersonalDataColumns?: JSONArray = undefined;
 
   @ColumnAccessControl(hiddenColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.Date,
     required: false,
     computed: true,
     title: "Next Table Health Collection At",
     description: "When the store's tables are next collected.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public nextTableHealthCollectionAt?: Date = undefined;
 
@@ -1491,10 +1100,6 @@ export default class DataStore extends BaseModel {
     title: "Removed From Data Observability At",
     description:
       "When the database was removed from Data Observability. Data Security keeps it, with its connection and what its scans found.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public tableHealthRemovedAt?: Date = undefined;
 
@@ -1516,18 +1121,6 @@ export default class DataStore extends BaseModel {
     description:
       "The database server whose Database Agent reads this database for Data Observability.",
   })
-  @ManyToOne(
-    () => {
-      return DatabaseServer;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "tableHealthDatabaseServerId" })
   public tableHealthDatabaseServer?: DatabaseServer = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -1537,11 +1130,6 @@ export default class DataStore extends BaseModel {
     title: "Database Agent's Database Server ID",
     description:
       "The database server whose Database Agent reads this database for Data Observability.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public tableHealthDatabaseServerId?: ObjectID = undefined;
 
@@ -1553,11 +1141,6 @@ export default class DataStore extends BaseModel {
     description:
       "The database on that server the Database Agent reads for Data Observability.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public tableHealthDatabaseName?: string = undefined;
 
   @ColumnAccessControl(hiddenColumnAccess)
@@ -1568,10 +1151,6 @@ export default class DataStore extends BaseModel {
     title: "Field Suggestion State",
     description:
       "The fields the last content scan could not place, described by their names and the shapes of their values, and OneUptime AI's answers about them, so a field is asked about at most once a month.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public fieldSuggestionState?: JSONObject = undefined;
 
@@ -1588,11 +1167,6 @@ export default class DataStore extends BaseModel {
     defaultValue: 0,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 0,
-  })
   public findingCount?: number = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -1608,11 +1182,6 @@ export default class DataStore extends BaseModel {
     defaultValue: 0,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 0,
-  })
   public openIssueCount?: number = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -1626,15 +1195,9 @@ export default class DataStore extends BaseModel {
     title: "Highest Issue Severity",
     description: "The severity of the store's worst open issue.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public highestIssueSeverity?: SecuritySeverity = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.Number,
     required: true,
@@ -1646,11 +1209,6 @@ export default class DataStore extends BaseModel {
       "The risk score of the store's worst open issue, from 0 to 100.",
     defaultValue: 0,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 0,
   })
   public riskScore?: number = undefined;
 
@@ -1666,11 +1224,6 @@ export default class DataStore extends BaseModel {
     defaultValue: false,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isArchived?: boolean = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -1682,10 +1235,6 @@ export default class DataStore extends BaseModel {
     relationReaders: RelationReaders.ColumnReaders,
     title: "First Seen At",
     description: "When OneUptime first found the store.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public firstSeenAt?: Date = undefined;
 
@@ -1700,10 +1249,6 @@ export default class DataStore extends BaseModel {
     title: "Last Seen At",
     description: "When OneUptime last found the store.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public lastSeenAt?: Date = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -1715,23 +1260,6 @@ export default class DataStore extends BaseModel {
     description: "Labels to group and filter by.",
     serverOwned: ServerOwned.Shared,
   })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "DataStoreLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "dataStoreId",
-      referencedColumnName: "_id",
-    },
-  })
   public labels?: Array<Label> = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -1742,17 +1270,6 @@ export default class DataStore extends BaseModel {
     title: "Created By User",
     description: "Relation to the user who created this data store.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -1760,11 +1277,6 @@ export default class DataStore extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "ID of the user who created this data store.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

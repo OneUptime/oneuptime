@@ -8,8 +8,6 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -19,7 +17,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * Someone saying a table's data looks wrong. Whether OneUptime had already
@@ -76,9 +73,6 @@ const serverWrittenColumnAccess: {
 @TenantColumn("projectId")
 @CrudApiEndpoint(new Route("/data-issue-report"))
 @OwnedThrough("dataAssetId", DataAsset)
-@Entity({
-  name: "DataIssueReport",
-})
 @TableMetadata({
   tableName: "DataIssueReport",
   singularName: "Data Issue Report",
@@ -93,7 +87,6 @@ const serverWrittenColumnAccess: {
   update: [],
   delete: writePermissions,
 })
-@Index(["projectId", "createdAt"])
 export default class DataIssueReport extends BaseModel {
   @ColumnAccessControl(createOnlyColumnAccess)
   @TableColumn({
@@ -103,18 +96,6 @@ export default class DataIssueReport extends BaseModel {
     title: "Project",
     description: "Relation to the project this report belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
@@ -124,11 +105,6 @@ export default class DataIssueReport extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this report belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -140,21 +116,8 @@ export default class DataIssueReport extends BaseModel {
     title: "Table (database object)",
     description: "The table whose data looks wrong.",
   })
-  @ManyToOne(
-    () => {
-      return DataAsset;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "dataAssetId" })
   public dataAsset?: DataAsset = undefined;
 
-  @Index()
   @ColumnAccessControl(createOnlyColumnAccess)
   @TableColumn({
     type: TableColumnType.ObjectID,
@@ -162,11 +125,6 @@ export default class DataIssueReport extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Table ID",
     description: "ID of the table whose data looks wrong.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public dataAssetId?: ObjectID = undefined;
 
@@ -176,11 +134,6 @@ export default class DataIssueReport extends BaseModel {
     required: true,
     title: "What Looks Wrong",
     description: "What looks wrong, in the words of whoever noticed.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: false,
   })
   public note?: string = undefined;
 
@@ -195,11 +148,6 @@ export default class DataIssueReport extends BaseModel {
     defaultValue: false,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public wasCaughtFirst?: boolean = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
@@ -210,18 +158,6 @@ export default class DataIssueReport extends BaseModel {
     title: "Reported By",
     description: "Who reported it.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
@@ -229,11 +165,6 @@ export default class DataIssueReport extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Reported By User ID",
     description: "ID of who reported it.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

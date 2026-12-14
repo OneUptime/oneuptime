@@ -5,8 +5,6 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -16,7 +14,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * IoT device registry + per-device MQTT credential.
@@ -42,12 +39,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 @EnableDocumentation()
 @TenantColumn("projectId")
 @CrudApiEndpoint(new Route("/iot-device-credential"))
-@Entity({
-  name: "IoTDeviceCredential",
-})
-@Index(["projectId", "iotFleetId", "externalId"], {
-  unique: true,
-})
 @TableAccessControl({
   create: [
     Permission.ProjectOwner,
@@ -102,18 +93,6 @@ export default class IoTDeviceCredential extends BaseModel {
     description: "Relation to Project Resource in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -138,11 +117,6 @@ export default class IoTDeviceCredential extends BaseModel {
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public projectId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -166,18 +140,6 @@ export default class IoTDeviceCredential extends BaseModel {
     title: "IoT Fleet",
     description: "Fleet this device belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return IoTFleet;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "iotFleetId" })
   public iotFleet?: IoTFleet = undefined;
 
   @ColumnAccessControl({
@@ -194,18 +156,12 @@ export default class IoTDeviceCredential extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "IoT Fleet ID",
     description: "ID of the IoT Fleet this device belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public iotFleetId?: ObjectID = undefined;
 
@@ -223,7 +179,6 @@ export default class IoTDeviceCredential extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
@@ -232,11 +187,6 @@ export default class IoTDeviceCredential extends BaseModel {
       "The device id — must match the device.id label the device stamps on its datapoints. It is also the <device> segment of the device's MQTT topics, so a device that reports directly over MQTT cannot use an id containing '/', '+', or '#' (such devices can still report through a gateway).",
     canReadOnRelationQuery: true,
     example: "sensor-001",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public externalId?: string = undefined;
 
@@ -265,11 +215,6 @@ export default class IoTDeviceCredential extends BaseModel {
     description: "Any friendly name of this device",
     canReadOnRelationQuery: true,
     example: "Boiler room temperature sensor",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public name?: string = undefined;
 
@@ -300,11 +245,6 @@ export default class IoTDeviceCredential extends BaseModel {
     description:
       "Disabled credentials are rejected at MQTT CONNECT and stop the device's silent-death offline detection.",
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
-  })
   public isEnabled?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -323,10 +263,6 @@ export default class IoTDeviceCredential extends BaseModel {
     required: false,
     title: "Last Connected At",
     description: "When this credential last authenticated an MQTT connection.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public lastConnectedAt?: Date = undefined;
 
@@ -353,17 +289,6 @@ export default class IoTDeviceCredential extends BaseModel {
       "Relation to User who created this object (if this object was created by a User)",
     example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -387,11 +312,6 @@ export default class IoTDeviceCredential extends BaseModel {
       "User ID who created this object (if this object was created by a User)",
     example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public createdByUserId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -414,11 +334,6 @@ export default class IoTDeviceCredential extends BaseModel {
     description:
       "Secret this device presents as the MQTT password (with this credential's ID as the username).",
     example: "c3d4e5f6-a7b8-9012-cdef-123456789012",
-  })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public secretKey?: ObjectID = undefined;
 }

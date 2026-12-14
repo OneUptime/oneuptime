@@ -1,5 +1,4 @@
 import UniqueNameWhenRequired from "../../Types/Database/UniqueNameWhenRequired";
-import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import AlertSeverity from "./AlertSeverity";
 import CloudAccount from "./CloudAccount";
 import CloudCostGroup from "./CloudCostGroup";
@@ -12,8 +11,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableMCP from "../../Types/Database/EnableMCP";
@@ -34,16 +31,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-  ValueTransformer,
-} from "typeorm";
 
 /*
  * A budget for what the connected clouds cost, in one currency (#11008):
@@ -84,24 +71,6 @@ import {
  */
 
 // Postgres answers a decimal as text: read it back as the number it is.
-const decimalTransformer: ValueTransformer = {
-  to: (value: number | null | undefined): number | null => {
-    if (value === null || value === undefined) {
-      return null;
-    }
-    return value;
-  },
-  from: (value: string | number | null | undefined): number | null => {
-    if (value === null || value === undefined) {
-      return null;
-    }
-    if (typeof value === "number") {
-      return value;
-    }
-    const parsed: number = parseFloat(value);
-    return Number.isFinite(parsed) ? parsed : null;
-  },
-};
 
 const createPermissions: Array<Permission> = [
   Permission.ProjectOwner,
@@ -172,14 +141,6 @@ const deletePermissions: Array<Permission> = [
  * that @Index() cannot express. Declared here only so the schema builder
  * leaves it alone (UNSYNCHRONIZED_INDEX).
  */
-@Index(
-  "IDX_CLOUDBUDGET_PROJECT_NAME_KEY",
-  ["projectId", "name"],
-  UNSYNCHRONIZED_INDEX,
-)
-@Entity({
-  name: "CloudBudget",
-})
 export default class CloudBudget extends BaseModel {
   @ColumnAccessControl({
     create: createPermissions,
@@ -193,18 +154,6 @@ export default class CloudBudget extends BaseModel {
     title: "Project",
     description: "Relation to the project this budget belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -212,18 +161,12 @@ export default class CloudBudget extends BaseModel {
     read: readPermissions,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this budget belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -241,11 +184,6 @@ export default class CloudBudget extends BaseModel {
     description: "What the budget is called.",
     example: "Production AWS",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public name?: string = undefined;
 
   @ColumnAccessControl({
@@ -259,11 +197,6 @@ export default class CloudBudget extends BaseModel {
     title: "Description",
     description: "What the budget is for, in your team's words.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -271,7 +204,6 @@ export default class CloudBudget extends BaseModel {
     read: readPermissions,
     update: updatePermissions,
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.Boolean,
@@ -279,11 +211,6 @@ export default class CloudBudget extends BaseModel {
     description: "Whether the budget is watched and raises alerts.",
     defaultValue: true,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
   })
   public isEnabled?: boolean = undefined;
 
@@ -300,18 +227,6 @@ export default class CloudBudget extends BaseModel {
     description:
       "The account the budget is for. Empty: every account of the project.",
   })
-  @ManyToOne(
-    () => {
-      return CloudAccount;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "cloudAccountId" })
   public cloudAccount?: CloudAccount = undefined;
 
   @ColumnAccessControl({
@@ -319,7 +234,6 @@ export default class CloudBudget extends BaseModel {
     read: readPermissions,
     update: updatePermissions,
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -327,11 +241,6 @@ export default class CloudBudget extends BaseModel {
     title: "Cloud Account ID",
     description:
       "ID of the account the budget is for. Empty: every account of the project.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public cloudAccountId?: ObjectID = undefined;
 
@@ -357,12 +266,6 @@ export default class CloudBudget extends BaseModel {
     isDefaultValueColumn: true,
     example: "costGroup",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: CloudBudgetScope.AllAccounts,
-  })
   public scope?: CloudBudgetScope = undefined;
 
   /*
@@ -383,18 +286,6 @@ export default class CloudBudget extends BaseModel {
     title: "Cloud Cost Group",
     description: "The cost group the budget is for, when its scope is one.",
   })
-  @ManyToOne(
-    () => {
-      return CloudCostGroup;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "cloudCostGroupId" })
   public cloudCostGroup?: CloudCostGroup = undefined;
 
   @ColumnAccessControl({
@@ -402,7 +293,6 @@ export default class CloudBudget extends BaseModel {
     read: readPermissions,
     update: updatePermissions,
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -410,11 +300,6 @@ export default class CloudBudget extends BaseModel {
     title: "Cloud Cost Group ID",
     description:
       "ID of the cost group the budget is for, when its scope is costGroup.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public cloudCostGroupId?: ObjectID = undefined;
 
@@ -438,10 +323,6 @@ export default class CloudBudget extends BaseModel {
     example:
       '[{"conditions":[{"field":"service","operator":"is","values":["Amazon Elastic Compute Cloud - Compute"]},{"field":"region","operator":"is","values":["eu-west-1"]}]}]',
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
-  })
   public filterRules?: Array<CloudCostRule> = undefined;
 
   @ColumnAccessControl({
@@ -457,11 +338,6 @@ export default class CloudBudget extends BaseModel {
     description:
       "What each period may cost, in its currency. A year split by month: the year's total.",
     example: "5000",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Decimal,
-    transformer: decimalTransformer,
   })
   public monthlyAmount?: number = undefined;
 
@@ -479,12 +355,6 @@ export default class CloudBudget extends BaseModel {
     defaultValue: "USD",
     isDefaultValueColumn: true,
     example: "USD",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: "USD",
   })
   public currency?: string = undefined;
 
@@ -507,11 +377,6 @@ export default class CloudBudget extends BaseModel {
       "The cost the budget watches: billed, amortized or net. Empty follows the project's cost basis, set in Cloud settings.",
     example: "amortized",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public costBasis?: CloudCostBasis = undefined;
 
   @ColumnAccessControl({
@@ -530,12 +395,6 @@ export default class CloudBudget extends BaseModel {
     isDefaultValueColumn: true,
     example: "quarter",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: CloudBudgetPeriod.Month,
-  })
   public period?: CloudBudgetPeriod = undefined;
 
   @ColumnAccessControl({
@@ -552,11 +411,6 @@ export default class CloudBudget extends BaseModel {
     defaultValue: 1,
     isDefaultValueColumn: true,
     example: "4",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Number,
-    default: 1,
   })
   public fiscalYearStartMonth?: number = undefined;
 
@@ -581,12 +435,6 @@ export default class CloudBudget extends BaseModel {
     isDefaultValueColumn: true,
     example: "byMonth",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: CloudBudgetPlanSplit.None,
-  })
   public planSplit?: CloudBudgetPlanSplit = undefined;
 
   @ColumnAccessControl({
@@ -601,10 +449,6 @@ export default class CloudBudget extends BaseModel {
     description:
       "A yearly budget's twelve monthly amounts, in its currency, from the fiscal year's first month on, when its Plan is byMonth. Their total is the budget's amount.",
     example: "[800,800,900,900,900,1000,1000,1100,1200,1600,900,800]",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
   })
   public monthlyPlan?: Array<number> = undefined;
 
@@ -623,12 +467,6 @@ export default class CloudBudget extends BaseModel {
     isDefaultValueColumn: true,
     example: "80,100",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: "80,100",
-  })
   public alertThresholds?: string = undefined;
 
   @ColumnAccessControl({
@@ -644,11 +482,6 @@ export default class CloudBudget extends BaseModel {
       "Also alert when the period is on course to pass the budget - the rest of this month at the pace of the last full week, the months after it as forecast - before the money is spent.",
     defaultValue: true,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
   })
   public alertOnProjection?: boolean = undefined;
 
@@ -672,11 +505,6 @@ export default class CloudBudget extends BaseModel {
     defaultValue: true,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
-  })
   public alertOnAnomaly?: boolean = undefined;
 
   /*
@@ -698,11 +526,6 @@ export default class CloudBudget extends BaseModel {
       "How far above its usual a day of the budget's scope must cost to be unusual, in the Unusual Day Threshold Unit. Empty: the project-wide rule (a service at twice its usual day, the scope at one and a half times).",
     example: "250",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Decimal,
-    transformer: decimalTransformer,
-  })
   public unusualDayThreshold?: number = undefined;
 
   @ColumnAccessControl({
@@ -719,11 +542,6 @@ export default class CloudBudget extends BaseModel {
       "What the Unusual Day Threshold is: amount (in the budget's currency) or percent (of the usual day, with at least 10 more than usual).",
     example: "percent",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public unusualDayThresholdUnit?: CloudBudgetUnusualDayUnit = undefined;
 
   @ColumnAccessControl({
@@ -738,18 +556,6 @@ export default class CloudBudget extends BaseModel {
     title: "Alert Severity",
     description: "The severity of the alerts the budget raises.",
   })
-  @ManyToOne(
-    () => {
-      return AlertSeverity;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "alertSeverityId" })
   public alertSeverity?: AlertSeverity = undefined;
 
   @ColumnAccessControl({
@@ -757,18 +563,12 @@ export default class CloudBudget extends BaseModel {
     read: readPermissions,
     update: updatePermissions,
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     title: "Alert Severity ID",
     description:
       "ID of the severity of the alerts the budget raises. Empty: the project's least severe.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public alertSeverityId?: ObjectID = undefined;
 
@@ -783,23 +583,6 @@ export default class CloudBudget extends BaseModel {
     modelType: OnCallDutyPolicy,
     title: "On-Call Policies",
     description: "The on-call policies the budget's alerts page.",
-  })
-  @ManyToMany(
-    () => {
-      return OnCallDutyPolicy;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "CloudBudgetOnCallDutyPolicy",
-    inverseJoinColumn: {
-      name: "onCallDutyPolicyId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "cloudBudgetId",
-      referencedColumnName: "_id",
-    },
   })
   public onCallDutyPolicies?: Array<OnCallDutyPolicy> = undefined;
 
@@ -824,11 +607,6 @@ export default class CloudBudget extends BaseModel {
     defaultValue: true,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
-  })
   public notifyCostGroupTeam?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -844,23 +622,6 @@ export default class CloudBudget extends BaseModel {
     description:
       "The people told as the spend passes each threshold, each through their own notification settings. Below 100% they are told with no alert; from 100% they own the alert.",
   })
-  @ManyToMany(
-    () => {
-      return User;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "CloudBudgetNotifyUser",
-    inverseJoinColumn: {
-      name: "userId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "cloudBudgetId",
-      referencedColumnName: "_id",
-    },
-  })
   public notifyUsers?: Array<User> = undefined;
 
   @ColumnAccessControl({
@@ -875,23 +636,6 @@ export default class CloudBudget extends BaseModel {
     title: "Notify Teams",
     description:
       "The teams whose members are told as the spend passes each threshold, each through their own notification settings. Below 100% they are told with no alert; from 100% they own the alert.",
-  })
-  @ManyToMany(
-    () => {
-      return Team;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "CloudBudgetNotifyTeam",
-    inverseJoinColumn: {
-      name: "teamId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "cloudBudgetId",
-      referencedColumnName: "_id",
-    },
   })
   public notifyTeams?: Array<Team> = undefined;
 
@@ -911,11 +655,6 @@ export default class CloudBudget extends BaseModel {
     title: "Spent This Month",
     description: "What the accounts cost this month so far, when last checked.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Decimal,
-    transformer: decimalTransformer,
-  })
   public spentThisMonth?: number = undefined;
 
   @ColumnAccessControl({
@@ -929,11 +668,6 @@ export default class CloudBudget extends BaseModel {
     title: "Projected This Month",
     description:
       "What the accounts are on course to cost this month, at the pace of the last full week, when last checked.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Decimal,
-    transformer: decimalTransformer,
   })
   public projectedThisMonth?: number = undefined;
 
@@ -949,11 +683,6 @@ export default class CloudBudget extends BaseModel {
     description:
       "What the budget's scope cost in its current period so far (its month, quarter or year), when last checked.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Decimal,
-    transformer: decimalTransformer,
-  })
   public spentThisPeriod?: number = undefined;
 
   @ColumnAccessControl({
@@ -967,11 +696,6 @@ export default class CloudBudget extends BaseModel {
     title: "Projected This Period",
     description:
       "What the budget's scope is on course to cost by the end of its period, when last checked: the rest of this month at the pace of the last full week, and the period's later months as forecast.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Decimal,
-    transformer: decimalTransformer,
   })
   public projectedThisPeriod?: number = undefined;
 
@@ -988,7 +712,6 @@ export default class CloudBudget extends BaseModel {
     description:
       "When the budget was last compared with what the accounts cost.",
   })
-  @Column({ type: ColumnType.Date, nullable: true })
   public lastCheckedAt?: Date = undefined;
 
   /*
@@ -1013,10 +736,6 @@ export default class CloudBudget extends BaseModel {
     description:
       "Which of this period's alerts the budget raised: the period, the thresholds its spend passed, whether its projection alerted, the unusual days alerted and the alerts raised. Written by OneUptime as it checks the budget.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
-  })
   public alertState?: JSONObject = undefined;
 
   @ColumnAccessControl({
@@ -1031,17 +750,6 @@ export default class CloudBudget extends BaseModel {
     title: "Created by User",
     description: "Relation to the user who created this budget.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -1053,11 +761,6 @@ export default class CloudBudget extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created by User ID",
     description: "ID of the user who created this budget.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

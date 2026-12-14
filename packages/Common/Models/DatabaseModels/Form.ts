@@ -8,8 +8,6 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import ColumnBillingAccessControl from "../../Types/Database/AccessControl/ColumnBillingAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -25,7 +23,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import { JSONArray, JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * A form (the Forms product): a page anyone with its link can open, without
@@ -106,9 +103,6 @@ const UPDATE_PERMISSIONS: Array<Permission> = [
   update: [...UPDATE_PERMISSIONS],
 })
 @CrudApiEndpoint(new Route("/form"))
-@Entity({
-  name: "Form",
-})
 @EnableWorkflow({
   create: true,
   delete: true,
@@ -136,18 +130,6 @@ export default class Form extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -155,7 +137,6 @@ export default class Form extends BaseModel {
     read: [...READ_PERMISSIONS],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -163,11 +144,6 @@ export default class Form extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -184,11 +160,6 @@ export default class Form extends BaseModel {
     description:
       "The form's name, shown as the heading of its public page. Unique within the project.",
     example: "Report a Problem",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   @UniqueColumnBy("projectId")
   public name?: string = undefined;
@@ -207,10 +178,6 @@ export default class Form extends BaseModel {
     example:
       "Use this form to report anything that looks broken. The on-call team is told as soon as you submit it.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Markdown,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -227,11 +194,6 @@ export default class Form extends BaseModel {
       "Whether the form's link works. While it is off, the public page shows a not-available message and nothing can be submitted.",
     defaultValue: true,
     example: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
   })
   public isEnabled?: boolean = undefined;
 
@@ -256,12 +218,6 @@ export default class Form extends BaseModel {
       "The key in the form's public link, /accounts/form/<shareKey>. Generated when the form is created. Resetting the link in the dashboard replaces it, and the old link stops working.",
     example: "7c9e6679-7425-40de-944b-e07fc1f90ae7",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    unique: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public shareKey?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -279,12 +235,6 @@ export default class Form extends BaseModel {
       "What each submission creates: Incident, Alert, or ScheduledMaintenance (a maintenance event). Setting up a form also takes permission to create the kind of record it creates.",
     defaultValue: DEFAULT_FORM_TARGET_TYPE,
     example: FormTargetType.Incident,
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-    default: DEFAULT_FORM_TARGET_TYPE,
   })
   public targetType?: FormTargetType = undefined;
 
@@ -322,10 +272,6 @@ export default class Form extends BaseModel {
         isRequired: false,
       },
     ],
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public fields?: JSONArray = undefined;
 
@@ -366,10 +312,6 @@ export default class Form extends BaseModel {
       },
     ],
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public templates?: JSONArray = undefined;
 
   /*
@@ -393,10 +335,6 @@ export default class Form extends BaseModel {
       ownerTeamIds: ["e5f6a7b8-c9d0-4e1f-8a3b-4c5d6e7f8a9b"],
     },
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public targetSettings?: JSONObject = undefined;
 
   @ColumnAccessControl({
@@ -412,10 +350,6 @@ export default class Form extends BaseModel {
       "Shown after the form is submitted, together with the number of what the submission created. Markdown.",
     example:
       "Thank you. The on-call team has been told and will follow up if they need more details.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Markdown,
   })
   public successMessage?: string = undefined;
 
@@ -443,11 +377,6 @@ export default class Form extends BaseModel {
     defaultValue: true,
     example: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
-  })
   public enableFollowUps?: boolean = undefined;
 
   /*
@@ -471,11 +400,6 @@ export default class Form extends BaseModel {
     defaultValue: false,
     example: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public allowSignedInVisitorsToSeeAllRequests?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -490,10 +414,6 @@ export default class Form extends BaseModel {
     description:
       "The networks the form can be opened and submitted from: one IPv4 or IPv6 address, or one IPv4 range in CIDR notation (such as 10.0.0.0/8), per line. IPv6 ranges are not supported. Leave it empty to allow any network.",
     example: "203.0.113.0/24\n198.51.100.7",
-  })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
   })
   @ColumnBillingAccessControl({
     read: PlanType.Free,
@@ -524,10 +444,6 @@ export default class Form extends BaseModel {
       "Only this form's private users can open and submit it on its public link, once they sign in with a password or single sign-on.",
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
-  })
   public requireSignIn?: boolean = undefined;
 
   /*
@@ -550,12 +466,6 @@ export default class Form extends BaseModel {
     description:
       "While the form asks its visitors to sign in, only its single sign-on lets them in: private users' passwords no longer do.",
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    unique: false,
-    default: false,
   })
   @ColumnBillingAccessControl({
     read: PlanType.Free,
@@ -590,18 +500,6 @@ export default class Form extends BaseModel {
     description:
       "The image at the top of the form's public page, in place of the OneUptime logo. A PNG, JPEG, GIF, WebP or SVG image of 1 MB or less.",
   })
-  @ManyToOne(
-    () => {
-      return File;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "logoFileId" })
   public logoFile?: File = undefined;
 
   @ColumnAccessControl({
@@ -615,11 +513,6 @@ export default class Form extends BaseModel {
     description:
       "ID of the file the form's public page shows as its logo: upload the image to /api/file first. Leave it empty to show the OneUptime logo.",
     example: "b8e2c3d4-5f6a-4b7c-8d9e-0f1a2b3c4d5e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public logoFileId?: ObjectID = undefined;
 
@@ -636,11 +529,6 @@ export default class Form extends BaseModel {
       "What the logo says, read out by screen readers: usually your organization's name. Leave it empty and screen readers skip the logo.",
     example: "Acme Inc.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public logoAltText?: string = undefined;
 
   @ColumnAccessControl({
@@ -656,18 +544,6 @@ export default class Form extends BaseModel {
     description:
       "The icon in the browser tab while the form's public page is open, in place of the OneUptime favicon. A PNG, JPEG, GIF, WebP or SVG image of 1 MB or less.",
   })
-  @ManyToOne(
-    () => {
-      return File;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "faviconFileId" })
   public faviconFile?: File = undefined;
 
   @ColumnAccessControl({
@@ -681,11 +557,6 @@ export default class Form extends BaseModel {
     description:
       "ID of the file the form's public page shows as the browser tab's icon: upload the image to /api/file first. Leave it empty to show the OneUptime favicon.",
     example: "c9f3d4e5-6a7b-4c8d-9e0f-1a2b3c4d5e6f",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public faviconFileId?: ObjectID = undefined;
 
@@ -702,17 +573,6 @@ export default class Form extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -726,11 +586,6 @@ export default class Form extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "a1b2c3d4-e5f6-4890-abcd-ef1234567890",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

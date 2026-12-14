@@ -6,8 +6,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableAuditLog from "../../Types/Database/EnableAuditLog";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
@@ -21,7 +19,6 @@ import Permission from "../../Types/Permission";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import { SecurityEntityType } from "../../Types/SecurityCase/SecurityEntity";
 import { DetectionRuleExceptionKind } from "../../Types/SecurityEvent/DetectionRuleException";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * Something a detection rule skips: an entity, a value or a time window,
@@ -78,9 +75,6 @@ const editableColumnAccess: {
   update: writePermissions,
 })
 @CrudApiEndpoint(new Route("/detection-rule-exception"))
-@Entity({
-  name: "DetectionRuleException",
-})
 @TableMetadata({
   tableName: "DetectionRuleException",
   singularName: "Rule Exception",
@@ -89,7 +83,6 @@ const editableColumnAccess: {
   tableDescription:
     "What a detection rule skips: an entity, a value or a time window, with who added it, why, and when it expires.",
 })
-@Index(["projectId", "detectionRuleId"])
 export default class DetectionRuleException extends BaseModel {
   @ColumnAccessControl({
     create: writePermissions,
@@ -103,18 +96,6 @@ export default class DetectionRuleException extends BaseModel {
     title: "Project",
     description: "Relation to the project this exception belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -129,11 +110,6 @@ export default class DetectionRuleException extends BaseModel {
     title: "Project ID",
     description: "ID of the project this exception belongs to.",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public projectId?: ObjectID = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -144,33 +120,15 @@ export default class DetectionRuleException extends BaseModel {
     title: "Detection Rule",
     description: "The detection rule that skips what this exception names.",
   })
-  @ManyToOne(
-    () => {
-      return DetectionRule;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "detectionRuleId" })
   public detectionRule?: DetectionRule = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Detection Rule ID",
     description: "ID of the detection rule that skips what this names.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public detectionRuleId?: ObjectID = undefined;
 
@@ -184,11 +142,6 @@ export default class DetectionRuleException extends BaseModel {
     description:
       "What the rule skips: Entity (a user, host or IP address), Value (one event field's value) or Time Window (every event between two times).",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public kind?: DetectionRuleExceptionKind = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -201,11 +154,6 @@ export default class DetectionRuleException extends BaseModel {
     description:
       "For an Entity: User, Host or IP Address. The rule skips every event that names it, as who acted, as who was acted on, or among its observables.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public entityType?: SecurityEntityType = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -216,11 +164,6 @@ export default class DetectionRuleException extends BaseModel {
     title: "Field",
     description:
       "For a Value: the event field to match, named as in a Sigma rule - principalUser, processName, an attribute key such as http.user_agent.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public fieldName?: string = undefined;
 
@@ -233,11 +176,6 @@ export default class DetectionRuleException extends BaseModel {
     description:
       "For an Entity or a Value: what the rule skips, matched whatever the case. * stands for any run of characters (svc-* skips every service account), and an IP address may be a range such as 10.20.0.0/16.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public value?: string = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -247,10 +185,6 @@ export default class DetectionRuleException extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Starts At",
     description: "For a Time Window: the first moment the rule skips.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public startsAt?: Date = undefined;
 
@@ -263,10 +197,6 @@ export default class DetectionRuleException extends BaseModel {
     description:
       "For a Time Window: when the rule sees events again. A window is at most 30 days.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public endsAt?: Date = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -278,11 +208,6 @@ export default class DetectionRuleException extends BaseModel {
     description:
       "Why it is safe for the rule to skip this, for whoever reads the list later.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public reason?: string = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -293,10 +218,6 @@ export default class DetectionRuleException extends BaseModel {
     title: "Expires At",
     description:
       "For an Entity or a Value: when the rule sees it again. Empty: until someone deletes the exception.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public expiresAt?: Date = undefined;
 
@@ -312,17 +233,6 @@ export default class DetectionRuleException extends BaseModel {
     title: "Created By User",
     description: "The person who added the exception.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -334,11 +244,6 @@ export default class DetectionRuleException extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "ID of the person who added the exception.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

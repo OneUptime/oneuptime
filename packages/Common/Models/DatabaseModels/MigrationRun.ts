@@ -1,13 +1,10 @@
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import IconProp from "../../Types/Icon/IconProp";
-import { Column, Entity, Index } from "typeorm";
 
 /*
  * A run of the migrations (#12883): what the migrate Job, or a process that
@@ -40,9 +37,6 @@ import { Column, Entity, Index } from "typeorm";
   tableDescription:
     "Runs of the database migrations: the release, the step and the migration each is on, its heartbeat, and how it ended.",
 })
-@Entity({
-  name: "MigrationRun",
-})
 export default class MigrationRun extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -54,11 +48,6 @@ export default class MigrationRun extends BaseModel {
     type: TableColumnType.ShortText,
     title: "App Version",
     description: "The release whose migrations the run applies.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public appVersion?: string = undefined;
 
@@ -74,11 +63,6 @@ export default class MigrationRun extends BaseModel {
     description:
       "What applies them: 'MigrateJob' (the Helm chart's migrate Job) or 'AppBoot' (a process that migrates as it starts).",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public runner?: string = undefined;
 
   @ColumnAccessControl({
@@ -92,11 +76,6 @@ export default class MigrationRun extends BaseModel {
     title: "Host Name",
     description: "Hostname / pod that runs them.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public hostName?: string = undefined;
 
   @ColumnAccessControl({
@@ -109,11 +88,6 @@ export default class MigrationRun extends BaseModel {
     type: TableColumnType.ShortText,
     title: "Status",
     description: "'Running', 'Failed' or 'Done'.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public status?: string = undefined;
 
@@ -129,11 +103,6 @@ export default class MigrationRun extends BaseModel {
     description:
       "The step it is on: 'PostgresSchema', 'ClickhouseSchema', 'DataMigration' or 'StartupMigration'.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public phase?: string = undefined;
 
   @ColumnAccessControl({
@@ -147,11 +116,6 @@ export default class MigrationRun extends BaseModel {
     title: "Migration Name",
     description:
       "The migration it is on, or failed at; empty between two, and once it is done.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public migrationName?: string = undefined;
 
@@ -167,10 +131,6 @@ export default class MigrationRun extends BaseModel {
     description:
       "The place of that migration among the ones the step applies, from 1.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
-  })
   public migrationIndex?: number = undefined;
 
   @ColumnAccessControl({
@@ -183,10 +143,6 @@ export default class MigrationRun extends BaseModel {
     type: TableColumnType.Number,
     title: "Migration Total",
     description: "How many migrations the step applies.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
   })
   public migrationTotal?: number = undefined;
 
@@ -201,10 +157,6 @@ export default class MigrationRun extends BaseModel {
     title: "Error Message",
     description: "Why it failed (credentials redacted).",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
-  })
   public errorMessage?: string = undefined;
 
   @ColumnAccessControl({
@@ -212,16 +164,11 @@ export default class MigrationRun extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.Date,
     title: "Started At",
     description: "When the run started.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Date,
   })
   public startedAt?: Date = undefined;
 
@@ -236,10 +183,6 @@ export default class MigrationRun extends BaseModel {
     title: "Heartbeat At",
     description: "When the run last said it goes on.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Date,
-  })
   public heartbeatAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -253,10 +196,6 @@ export default class MigrationRun extends BaseModel {
     title: "Migration Started At",
     description: "When the migration it is on started.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public migrationStartedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -269,10 +208,6 @@ export default class MigrationRun extends BaseModel {
     type: TableColumnType.Date,
     title: "Finished At",
     description: "When the run failed or was done.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public finishedAt?: Date = undefined;
 }

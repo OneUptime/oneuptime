@@ -7,8 +7,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -24,7 +22,6 @@ import {
 } from "../../Types/IncomingCall/IncomingCallRingTime";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
 
 @EnableDocumentation()
@@ -78,9 +75,6 @@ import EnableWorkflow from "../../Types/Database/EnableWorkflow";
  */
 @OwnedThrough("incomingCallPolicyId", IncomingCallPolicy)
 @CrudApiEndpoint(new Route("/incoming-call-policy-escalation-rule"))
-@Entity({
-  name: "IncomingCallPolicyEscalationRule",
-})
 @TableMetadata({
   tableName: "IncomingCallPolicyEscalationRule",
   singularName: "Incoming Call Policy Escalation Rule",
@@ -95,9 +89,6 @@ import EnableWorkflow from "../../Types/Database/EnableWorkflow";
  * every rule, inside the delete (#12212). Partial, so a rule that rings a
  * schedule costs no entry.
  */
-@Index(["userId"], {
-  where: '"userId" IS NOT NULL',
-})
 export default class IncomingCallPolicyEscalationRule extends BaseModel {
   @ColumnAccessControl({
     create: [
@@ -127,18 +118,6 @@ export default class IncomingCallPolicyEscalationRule extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -162,18 +141,12 @@ export default class IncomingCallPolicyEscalationRule extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -205,18 +178,6 @@ export default class IncomingCallPolicyEscalationRule extends BaseModel {
     title: "Incoming Call Policy",
     description: "Relation to the parent Incoming Call Policy",
   })
-  @ManyToOne(
-    () => {
-      return IncomingCallPolicy;
-    },
-    {
-      eager: false,
-      nullable: false,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "incomingCallPolicyId" })
   public incomingCallPolicy?: IncomingCallPolicy = undefined;
 
   @ColumnAccessControl({
@@ -240,18 +201,12 @@ export default class IncomingCallPolicyEscalationRule extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Incoming Call Policy ID",
     description: "ID of the parent Incoming Call Policy",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public incomingCallPolicyId?: ObjectID = undefined;
 
@@ -290,11 +245,6 @@ export default class IncomingCallPolicyEscalationRule extends BaseModel {
     description: "Rule name (e.g., 'Primary On-Call', 'Backup Engineer')",
     canReadOnRelationQuery: true,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public name?: string = undefined;
 
   @ColumnAccessControl({
@@ -331,11 +281,6 @@ export default class IncomingCallPolicyEscalationRule extends BaseModel {
     title: "Description",
     description: "Optional description of this escalation rule",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -366,7 +311,6 @@ export default class IncomingCallPolicyEscalationRule extends BaseModel {
       Permission.EditProjectIncomingCallPolicyEscalationRule,
     ],
   })
-  @Index()
   @TableColumn({
     required: false,
     isDefaultValueColumn: false,
@@ -375,9 +319,6 @@ export default class IncomingCallPolicyEscalationRule extends BaseModel {
     description:
       "Where this rule sits in the escalation, lowest number first. A new rule is added to the end of the list. Setting a number places it there and moves no other one: two at one number are read the older first. In the dashboard, drag the rows to reorder them.",
     canReadOnRelationQuery: true,
-  })
-  @Column({
-    type: ColumnType.Number,
   })
   public order?: number = undefined;
 
@@ -422,11 +363,6 @@ export default class IncomingCallPolicyEscalationRule extends BaseModel {
     description: `How long, in seconds, the phone rings before the call moves on to the next rule. ${DEFAULT_INCOMING_CALL_RING_SECONDS} when left out; a time below ${MIN_INCOMING_CALL_RING_SECONDS} or above ${MAX_INCOMING_CALL_RING_SECONDS} rings for ${MIN_INCOMING_CALL_RING_SECONDS} or ${MAX_INCOMING_CALL_RING_SECONDS}, the limits Twilio takes.`,
     defaultValue: DEFAULT_INCOMING_CALL_RING_SECONDS,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Number,
-    default: DEFAULT_INCOMING_CALL_RING_SECONDS,
-  })
   public escalateAfterSeconds?: number = undefined;
 
   // Either onCallDutyPolicyScheduleId OR userId must be set, never both
@@ -465,18 +401,6 @@ export default class IncomingCallPolicyEscalationRule extends BaseModel {
     title: "On-Call Schedule",
     description: "Reference to on-call schedule (mutually exclusive with user)",
   })
-  @ManyToOne(
-    () => {
-      return OnCallDutyPolicySchedule;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "onCallDutyPolicyScheduleId" })
   public onCallDutyPolicySchedule?: OnCallDutyPolicySchedule = undefined;
 
   @ColumnAccessControl({
@@ -512,11 +436,6 @@ export default class IncomingCallPolicyEscalationRule extends BaseModel {
     title: "On-Call Schedule ID",
     description:
       "ID of the on-call schedule to route to (mutually exclusive with userId)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public onCallDutyPolicyScheduleId?: ObjectID = undefined;
 
@@ -556,18 +475,6 @@ export default class IncomingCallPolicyEscalationRule extends BaseModel {
     description:
       "Direct user reference (mutually exclusive with on-call schedule)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "userId" })
   public user?: User = undefined;
 
   @ColumnAccessControl({
@@ -604,11 +511,6 @@ export default class IncomingCallPolicyEscalationRule extends BaseModel {
     description:
       "ID of the user to route to directly (mutually exclusive with onCallDutyPolicyScheduleId)",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public userId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -640,17 +542,6 @@ export default class IncomingCallPolicyEscalationRule extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -679,11 +570,6 @@ export default class IncomingCallPolicyEscalationRule extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

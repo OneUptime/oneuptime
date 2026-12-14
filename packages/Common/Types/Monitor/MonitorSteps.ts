@@ -8,7 +8,6 @@ import { Translator } from "../Translator";
 import MonitorStep from "./MonitorStep";
 import MonitorStepLimit from "./MonitorStepLimit";
 import MonitorType from "./MonitorType";
-import { FindOperator } from "typeorm";
 
 export interface MonitorStepsType {
   monitorStepsInstanceArray: Array<MonitorStep>;
@@ -181,7 +180,7 @@ export default class MonitorSteps extends DatabaseProperty {
   }
 
   protected static override toDatabase(
-    value: MonitorSteps | FindOperator<MonitorSteps>,
+    value: MonitorSteps,
   ): JSONObject | null {
     if (value && value instanceof MonitorSteps) {
       return MonitorSteps.toDatabaseJSON((value as MonitorSteps).toJSON());

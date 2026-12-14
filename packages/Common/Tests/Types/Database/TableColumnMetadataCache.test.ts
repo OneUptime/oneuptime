@@ -9,7 +9,6 @@ import {
 } from "../../../Types/Database/TableColumn";
 import TableColumnType from "../../../Types/Database/TableColumnType";
 import Dictionary from "../../../Types/Dictionary";
-import "reflect-metadata";
 
 type ModelCtor = new () => DatabaseBaseModel;
 

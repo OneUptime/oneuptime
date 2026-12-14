@@ -8,8 +8,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import AccessControlColumn from "../../Types/Database/AccessControlColumn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import SlugifyColumn from "../../Types/Database/SlugifyColumn";
@@ -19,21 +17,11 @@ import ServerOwned from "../../Types/Database/ServerOwned";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import UniqueColumnBy from "../../Types/Database/UniqueColumnBy";
-import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import { ResourceAiRemediationMode } from "../../Types/ResourceAiAgent/ResourceAiAccess";
 import TelemetryRetentionConfig from "../../Types/Telemetry/TelemetryRetentionConfig";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 
 @AccessControlColumn("labels")
 @EnableDocumentation()
@@ -76,7 +64,6 @@ import {
 })
 @CrudApiEndpoint(new Route("/podman-host"))
 @SlugifyColumn("name", "slug")
-@Index(["projectId", "isArchived"])
 /*
  * One Podman host per host name in a project, however many ingest workers meet a
  * new one at once (issue #5214: a re-installed agent's first batches made
@@ -90,11 +77,6 @@ import {
  * nor tries to create it. A create that loses the race is refused by it, and
  * the service reads the row that won.
  */
-@Index(
-  "IDX_podman_host_project_lower_host_identifier",
-  ["projectId", "hostIdentifier"],
-  UNSYNCHRONIZED_INDEX,
-)
 @TableMetadata({
   tableName: "PodmanHost",
   singularName: "Podman Host",
@@ -102,9 +84,6 @@ import {
   icon: IconProp.Cube,
   tableDescription:
     "Podman Hosts that are being monitored in this project. Each host is auto-discovered when the OneUptime Podman Agent sends metrics, or can be manually registered.",
-})
-@Entity({
-  name: "PodmanHost",
 })
 export default class PodmanHost extends BaseModel {
   @ColumnAccessControl({
@@ -135,18 +114,6 @@ export default class PodmanHost extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -176,11 +143,6 @@ export default class PodmanHost extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -220,11 +182,6 @@ export default class PodmanHost extends BaseModel {
     description: "Friendly name for this Podman host",
     example: "production-podman-host-1",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   @UniqueColumnBy("projectId")
   public name?: string = undefined;
 
@@ -249,11 +206,6 @@ export default class PodmanHost extends BaseModel {
     computed: true,
     title: "Slug",
     description: "Friendly globally unique name for your object",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Slug,
-    length: ColumnLength.Slug,
   })
   public slug?: string = undefined;
 
@@ -293,11 +245,6 @@ export default class PodmanHost extends BaseModel {
     description: "Friendly description for this Podman host",
     example: "Production Podman host running in US East region",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -328,7 +275,6 @@ export default class PodmanHost extends BaseModel {
       Permission.EditPodmanHost,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
@@ -338,11 +284,6 @@ export default class PodmanHost extends BaseModel {
       "Unique identifier for this Podman host, sourced from the host.name OTel resource attribute",
     example: "podman-host-prod-1",
     serverOwned: ServerOwned.Shared,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   @UniqueColumnBy("projectId")
   public hostIdentifier?: string = undefined;
@@ -376,12 +317,6 @@ export default class PodmanHost extends BaseModel {
     example: "connected",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: "disconnected",
-  })
   public otelCollectorStatus?: string = undefined;
 
   @ColumnAccessControl({
@@ -412,11 +347,6 @@ export default class PodmanHost extends BaseModel {
     example: "1.0.0",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public agentVersion?: string = undefined;
 
   @ColumnAccessControl({
@@ -446,10 +376,6 @@ export default class PodmanHost extends BaseModel {
     description: "When metrics were last received from this host",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public lastSeenAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -475,11 +401,6 @@ export default class PodmanHost extends BaseModel {
     title: "Containers Running",
     description: "Cached count of running containers on this host",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    default: 0,
   })
   public containersRunning?: number = undefined;
 
@@ -507,11 +428,6 @@ export default class PodmanHost extends BaseModel {
     description: "Cached count of stopped containers on this host",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    default: 0,
-  })
   public containersStopped?: number = undefined;
 
   @ColumnAccessControl({
@@ -537,11 +453,6 @@ export default class PodmanHost extends BaseModel {
     title: "Containers Paused",
     description: "Cached count of paused containers on this host",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    default: 0,
   })
   public containersPaused?: number = undefined;
 
@@ -572,11 +483,6 @@ export default class PodmanHost extends BaseModel {
     example: "linux",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public osType?: string = undefined;
 
   @ColumnAccessControl({
@@ -605,11 +511,6 @@ export default class PodmanHost extends BaseModel {
     description: "Operating system version of the Podman host",
     example: "Ubuntu 22.04",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public osVersion?: string = undefined;
 
@@ -642,17 +543,6 @@ export default class PodmanHost extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -681,11 +571,6 @@ export default class PodmanHost extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -726,11 +611,6 @@ export default class PodmanHost extends BaseModel {
       "Is this Podman host archived? Archived Podman hosts are hidden from lists but keep collecting telemetry.",
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isArchived?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -752,10 +632,6 @@ export default class PodmanHost extends BaseModel {
     type: TableColumnType.Date,
     title: "Archived At",
     description: "When was this Podman host archived?",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public archivedAt?: Date = undefined;
 
@@ -781,17 +657,6 @@ export default class PodmanHost extends BaseModel {
     description:
       "Relation to User who archived this object (if this object was archived by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "archivedByUserId" })
   public archivedByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -813,11 +678,6 @@ export default class PodmanHost extends BaseModel {
     title: "Archived by User ID",
     description:
       "User ID who archived this object (if this object was archived by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public archivedByUserId?: ObjectID = undefined;
 
@@ -857,23 +717,6 @@ export default class PodmanHost extends BaseModel {
     description: "Labels to group and filter by.",
     serverOwned: ServerOwned.Shared,
   })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "PodmanHostLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "podmanHostId",
-      referencedColumnName: "_id",
-    },
-  })
   public labels?: Array<Label> = undefined;
 
   @ColumnAccessControl({
@@ -909,11 +752,6 @@ export default class PodmanHost extends BaseModel {
     title: "Retain Telemetry Data For Days",
     description:
       "Number of days to retain telemetry data for this Podman host. Leave blank to use the project-wide default.",
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    unique: false,
   })
   @ColumnBillingAccessControl({
     read: PlanType.Free,
@@ -956,10 +794,6 @@ export default class PodmanHost extends BaseModel {
     title: "Telemetry Data Retention Overrides",
     description:
       "Per-pillar retention overrides for this Podman host (logs by severity, traces by status, metrics, profiles). Unset fields fall back to the Podman host default, then the project's retention settings.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   @ColumnBillingAccessControl({
     read: PlanType.Free,
@@ -1008,11 +842,6 @@ export default class PodmanHost extends BaseModel {
     defaultValue: true,
     serverOwned: ServerOwned.Shared,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
-  })
   public isAiInvestigationEnabled?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -1053,12 +882,6 @@ export default class PodmanHost extends BaseModel {
     example: ResourceAiRemediationMode.RequireApproval,
     serverOwned: ServerOwned.Shared,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-    default: ResourceAiRemediationMode.Disabled,
-  })
   public aiRemediationMode?: ResourceAiRemediationMode = undefined;
 
   @ColumnAccessControl({
@@ -1089,10 +912,6 @@ export default class PodmanHost extends BaseModel {
     description:
       "Optional JSON array of command patterns that Automatic mode may run on this Podman host without approval even though they are riskier changes. Each pattern is one command line for this Podman host's agent (docker, against the Podman API) and is compared with the command word by word: * stands for exactly one word (a name, an id), never for extra words or flags, and every flag the command uses must be written out in the pattern. At most 50 patterns of at most 500 characters each; a pattern that is not one valid write command for this Podman host is refused. Destructive commands (Denied tier) never run regardless, and a command that always needs a human still asks. Adding a pattern needs Project Owner, Project Admin or Edit AI Rule; anyone who may edit the Podman host can remove patterns or clear the list.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public aiCommandAllowlist?: Array<string> = undefined;
 
   @ColumnAccessControl({
@@ -1117,10 +936,6 @@ export default class PodmanHost extends BaseModel {
     description:
       "When a command from OneUptime AI last succeeded on this Podman host through its Podman AI agent. Set by the server.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public aiAccessLastVerifiedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -1144,10 +959,6 @@ export default class PodmanHost extends BaseModel {
     title: "AI Access Last Error",
     description:
       "The most recent failure OneUptime AI hit while running a command on this Podman host, kept until the next successful command. Set by the server.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
   })
   public aiAccessLastError?: string = undefined;
 
@@ -1179,10 +990,6 @@ export default class PodmanHost extends BaseModel {
     description:
       "When OneUptime AI access to this Podman host was first configured by anyone saving an AI access setting. Set by the server; never cleared, so a Podman AI agent that registers later never overwrites a setting an operator chose.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public aiAccessConfiguredAt?: Date = undefined;
 
   /*
@@ -1213,10 +1020,6 @@ export default class PodmanHost extends BaseModel {
     title: "AI Agent Reset At",
     description:
       "When this Podman host's AI agent was last reset: its key stopped working at once, and it registers again by itself. Set by the server.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public aiAgentResetAt?: Date = undefined;
 }

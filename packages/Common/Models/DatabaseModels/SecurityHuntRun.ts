@@ -5,7 +5,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -16,7 +15,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * One scheduled run of a hunt (Types/SecurityEvent/SecurityHunt, RUN
@@ -68,9 +66,6 @@ const serverWrittenColumnAccess: {
   delete: [],
 })
 @CrudApiEndpoint(new Route("/security-hunt-run"))
-@Entity({
-  name: "SecurityHuntRun",
-})
 @TableMetadata({
   tableName: "SecurityHuntRun",
   singularName: "Hunt Run",
@@ -80,8 +75,6 @@ const serverWrittenColumnAccess: {
     "Each scheduled run of a hunt: the events it searched, how many it found, or why it could not run. Kept for 90 days.",
 })
 // A hunt's runs, newest first; and the rows past their retention, for the daily clean-up.
-@Index(["securityHuntId", "createdAt"])
-@Index(["createdAt"])
 export default class SecurityHuntRun extends BaseModel {
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
@@ -91,33 +84,15 @@ export default class SecurityHuntRun extends BaseModel {
     title: "Project",
     description: "Relation to the project this run's hunt belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this run's hunt belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -129,18 +104,6 @@ export default class SecurityHuntRun extends BaseModel {
     title: "Hunt",
     description: "The hunt that ran.",
   })
-  @ManyToOne(
-    () => {
-      return SecurityHunt;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "securityHuntId" })
   public securityHunt?: SecurityHunt = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -150,11 +113,6 @@ export default class SecurityHuntRun extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Hunt ID",
     description: "ID of the hunt that ran.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public securityHuntId?: ObjectID = undefined;
 
@@ -167,10 +125,6 @@ export default class SecurityHuntRun extends BaseModel {
     description:
       "The start of the events the run searched: the moment after the run before it stopped.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: false,
-  })
   public windowStartAt?: Date = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -181,10 +135,6 @@ export default class SecurityHuntRun extends BaseModel {
     title: "Searched Up To",
     description:
       "The end of the events the run searched, two minutes before it ran.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: false,
   })
   public windowEndAt?: Date = undefined;
 
@@ -197,10 +147,6 @@ export default class SecurityHuntRun extends BaseModel {
     description:
       "How many events the run's search found in its window. Empty when the run could not be made.",
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-  })
   public eventCount?: number = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -210,10 +156,6 @@ export default class SecurityHuntRun extends BaseModel {
     title: "Error",
     description:
       "Why the run could not be made. Empty when it ran; its window is searched again by the next run.",
-  })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
   })
   public error?: string = undefined;
 }

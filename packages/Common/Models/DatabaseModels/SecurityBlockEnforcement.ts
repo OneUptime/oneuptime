@@ -5,8 +5,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -19,7 +17,6 @@ import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import { SecurityBlockEnforcementState } from "../../Types/SecurityBlocklist/SecurityBlockEnforcement";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * WHERE ONE BLOCK IS ENFORCED (#10338): one row per block and destination -
@@ -71,9 +68,6 @@ const serverColumnAccess: {
   update: [],
 })
 @CrudApiEndpoint(new Route("/security-block-enforcement"))
-@Entity({
-  name: "SecurityBlockEnforcement",
-})
 @TableMetadata({
   tableName: "SecurityBlockEnforcement",
   singularName: "Block Enforcement",
@@ -83,14 +77,8 @@ const serverColumnAccess: {
     "Where each block of the blocklist is enforced, and whether that holds: one row per block and destination, written by OneUptime as it applies the block and reads it back.",
 })
 // One row per block and destination.
-@Index(["securityBlockId", "destinationKey"], {
-  unique: true,
-  where: `"deletedAt" IS NULL`,
-})
 // A destination's rows, for the reconciler's pass over it.
-@Index(["projectId", "destinationKey"])
 // The rows still to settle, for the every-minute pass's projects.
-@Index(["state"])
 export default class SecurityBlockEnforcement extends BaseModel {
   @ColumnAccessControl(serverColumnAccess)
   @TableColumn({
@@ -100,18 +88,6 @@ export default class SecurityBlockEnforcement extends BaseModel {
     title: "Project",
     description: "Relation to the project this row belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl(serverColumnAccess)
@@ -123,11 +99,6 @@ export default class SecurityBlockEnforcement extends BaseModel {
     title: "Project ID",
     description: "ID of the project this row belongs to.",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public projectId?: ObjectID = undefined;
 
   @ColumnAccessControl(serverColumnAccess)
@@ -138,22 +109,9 @@ export default class SecurityBlockEnforcement extends BaseModel {
     title: "Block",
     description: "The block this row says the enforcement of.",
   })
-  @ManyToOne(
-    () => {
-      return SecurityBlock;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "securityBlockId" })
   public securityBlock?: SecurityBlock = undefined;
 
   @ColumnAccessControl(serverColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -161,11 +119,6 @@ export default class SecurityBlockEnforcement extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Block ID",
     description: "ID of the block this row says the enforcement of.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public securityBlockId?: ObjectID = undefined;
 
@@ -178,11 +131,6 @@ export default class SecurityBlockEnforcement extends BaseModel {
     description:
       "Which destination this is, as OneUptime keys it: its provider and its connection, and what in it (a zone, a web ACL) when it holds more than one.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public destinationKey?: string = undefined;
 
   @ColumnAccessControl(serverColumnAccess)
@@ -193,11 +141,6 @@ export default class SecurityBlockEnforcement extends BaseModel {
     title: "Provider",
     description:
       "The kind of destination: Cloudflare, AWS WAF, Azure WAF, Cloud Armor, a feed, Microsoft Defender or CrowdStrike.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public provider?: string = undefined;
 
@@ -210,11 +153,6 @@ export default class SecurityBlockEnforcement extends BaseModel {
     description:
       "The destination as people read it: Cloudflare, AWS WAF (prod-alb).",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public destinationName?: string = undefined;
 
   @ColumnAccessControl(serverColumnAccess)
@@ -224,11 +162,6 @@ export default class SecurityBlockEnforcement extends BaseModel {
     title: "Connection ID",
     description:
       "ID of the connection the destination is enforced through: a security connection, a cloud connection or a feed.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public connectionId?: ObjectID = undefined;
 
@@ -242,12 +175,6 @@ export default class SecurityBlockEnforcement extends BaseModel {
     description:
       "Pending until the destination is seen holding the block, Applied once it is, Failed with why it was not applied, then Removing and Removed when the block ends.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: SecurityBlockEnforcementState.Pending,
-  })
   public state?: SecurityBlockEnforcementState = undefined;
 
   @ColumnAccessControl(serverColumnAccess)
@@ -256,10 +183,6 @@ export default class SecurityBlockEnforcement extends BaseModel {
     computed: true,
     title: "Applied At",
     description: "When the destination was first seen holding the block.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public appliedAt?: Date = undefined;
 
@@ -272,10 +195,6 @@ export default class SecurityBlockEnforcement extends BaseModel {
     description:
       "When OneUptime last read the destination back and found the block there.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public lastConfirmedAt?: Date = undefined;
 
   @ColumnAccessControl(serverColumnAccess)
@@ -286,11 +205,6 @@ export default class SecurityBlockEnforcement extends BaseModel {
     description:
       "The provider's own ID of what holds the block: a list item, a rule, an indicator.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public providerRef?: string = undefined;
 
   @ColumnAccessControl(serverColumnAccess)
@@ -300,11 +214,6 @@ export default class SecurityBlockEnforcement extends BaseModel {
     title: "Error",
     description:
       "Why the block is not applied there: the destination cannot challenge, matches IPv4 only, is full, or the provider refused.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public error?: string = undefined;
 
@@ -317,10 +226,6 @@ export default class SecurityBlockEnforcement extends BaseModel {
     description:
       "Why the block is not applied there, as a sentence and its values that the Dashboard words in the reader's language.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public errorReason?: JSONObject = undefined;
 
   @ColumnAccessControl(serverColumnAccess)
@@ -331,11 +236,6 @@ export default class SecurityBlockEnforcement extends BaseModel {
     description:
       "How many tries in a row failed at the destination; the next waits longer each time.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Number,
-    default: 0,
-  })
   public failedAttempts?: number = undefined;
 
   @ColumnAccessControl(serverColumnAccess)
@@ -345,10 +245,6 @@ export default class SecurityBlockEnforcement extends BaseModel {
     title: "Retry At",
     description:
       "When OneUptime tries the destination again after a failure; empty when nothing waits.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public retryAt?: Date = undefined;
 }

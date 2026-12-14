@@ -2,8 +2,6 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
@@ -11,7 +9,6 @@ import TableMetadata from "../../Types/Database/TableMetadata";
 import IconProp from "../../Types/Icon/IconProp";
 import { JSONObject } from "../../Types/JSON";
 import VercelInstallationStatus from "../../Types/Marketplace/VercelInstallationStatus";
-import { Column, Entity, Index } from "typeorm";
 
 /*
  * OneUptime installed on a Vercel team, from Vercel Marketplace (see
@@ -48,16 +45,12 @@ import { Column, Entity, Index } from "typeorm";
   tableDescription:
     "Vercel teams that installed OneUptime from Vercel Marketplace, and the access token OneUptime calls Vercel with for them.",
 })
-@Entity({
-  name: "VercelMarketplaceInstallation",
-})
 export default class VercelMarketplaceInstallation extends BaseModel {
   @ColumnAccessControl({
     create: [],
     read: [],
     update: [],
   })
-  @Index({ unique: true })
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
@@ -66,11 +59,6 @@ export default class VercelMarketplaceInstallation extends BaseModel {
       "Vercel's ID of the installation (icfg_...). A reinstall gets a new one.",
     example: "icfg_7BsYazjxsiKpsDTXiAUcOJmP",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public installationId?: string = undefined;
 
   @ColumnAccessControl({
@@ -78,18 +66,12 @@ export default class VercelMarketplaceInstallation extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     required: false,
     type: TableColumnType.ShortText,
     title: "Vercel Account ID",
     description: "The Vercel team (account) that installed OneUptime.",
     example: "team_LLHUOMOoDlqOp8wPE4kFo9pE",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public vercelAccountId?: string = undefined;
 
@@ -107,10 +89,6 @@ export default class VercelMarketplaceInstallation extends BaseModel {
       "The token Vercel gave OneUptime for this installation, which calls Vercel's marketplace API. Encrypted at rest and never returned by the API.",
     hideColumnInDocumentation: true,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
-  })
   public accessToken?: string = undefined;
 
   @ColumnAccessControl({
@@ -125,11 +103,6 @@ export default class VercelMarketplaceInstallation extends BaseModel {
     description: "The access token's type, as Vercel gave it (Bearer).",
     example: "Bearer",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public tokenType?: string = undefined;
 
   @ColumnAccessControl({
@@ -143,10 +116,6 @@ export default class VercelMarketplaceInstallation extends BaseModel {
     title: "Scopes",
     description:
       "The Vercel API scopes the team granted the integration, such as read:project.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
   })
   public scopes?: Array<string> = undefined;
 
@@ -163,10 +132,6 @@ export default class VercelMarketplaceInstallation extends BaseModel {
       "The policies the team accepted while installing (terms of service, privacy policy...), with when.",
     example: { toc: "2026-10-18T10:00:00Z" },
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
-  })
   public acceptedPolicies?: JSONObject = undefined;
 
   @ColumnAccessControl({
@@ -180,11 +145,6 @@ export default class VercelMarketplaceInstallation extends BaseModel {
     title: "Account Name",
     description: "The Vercel team's name.",
     example: "Acme",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public accountName?: string = undefined;
 
@@ -200,11 +160,6 @@ export default class VercelMarketplaceInstallation extends BaseModel {
     description: "The installation in the Vercel dashboard.",
     example: "https://vercel.com/acme/~/integrations/oneuptime",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public accountUrl?: string = undefined;
 
   @ColumnAccessControl({
@@ -218,11 +173,6 @@ export default class VercelMarketplaceInstallation extends BaseModel {
     title: "Contact Email",
     description: "Who Vercel names as the team's contact for the installation.",
     example: "owner@acme.com",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Email,
-    length: ColumnLength.Email,
   })
   public contactEmail?: string = undefined;
 
@@ -238,11 +188,6 @@ export default class VercelMarketplaceInstallation extends BaseModel {
     description: "The contact's name, where Vercel gives one.",
     example: "Ada Lovelace",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public contactName?: string = undefined;
 
   @ColumnAccessControl({
@@ -250,7 +195,6 @@ export default class VercelMarketplaceInstallation extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
@@ -259,11 +203,6 @@ export default class VercelMarketplaceInstallation extends BaseModel {
     description:
       "Active, DeletePending (uninstalled; the final invoice is still to be sent) or Deleted.",
     example: "Active",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public status?: VercelInstallationStatus = undefined;
 
@@ -278,10 +217,6 @@ export default class VercelMarketplaceInstallation extends BaseModel {
     title: "Delete Requested At",
     description: "When Vercel asked OneUptime to delete the installation.",
     example: "2026-10-18T10:00:00.000Z",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public deleteRequestedAt?: Date = undefined;
 
@@ -298,10 +233,6 @@ export default class VercelMarketplaceInstallation extends BaseModel {
       "The end of the last period OneUptime sent Vercel an invoice for. The next invoice starts here.",
     example: "2026-10-01T00:00:00.000Z",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public invoicedUntil?: Date = undefined;
 
   @ColumnAccessControl({
@@ -317,10 +248,6 @@ export default class VercelMarketplaceInstallation extends BaseModel {
       "When OneUptime last sent Vercel the running totals of the current period.",
     example: "2026-10-18T10:10:00.000Z",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public billingDataSentAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -334,11 +261,6 @@ export default class VercelMarketplaceInstallation extends BaseModel {
     title: "Last Billing Error",
     description:
       "Why Vercel last refused, or could not be sent, this installation's usage or invoice. Empty once one goes through.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public lastBillingError?: string = undefined;
 }

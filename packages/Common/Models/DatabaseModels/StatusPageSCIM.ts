@@ -10,8 +10,6 @@ import TableAccessControl from "../../Types/Database/AccessControl/TableAccessCo
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
 import TableEditionAccessControl from "../../Types/Database/AccessControl/TableEditionAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -24,7 +22,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import HashedString from "../../Types/HashedString";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @EnableDocumentation()
 @TableEditionAccessControl({
@@ -77,9 +74,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   tableDescription: "Manage SCIM auto-provisioning for your status page",
 })
 @OwnedThrough("statusPageId", StatusPage)
-@Entity({
-  name: "StatusPageSCIM",
-})
 export default class StatusPageSCIM extends BaseModel {
   @ColumnAccessControl({
     create: [
@@ -103,18 +97,6 @@ export default class StatusPageSCIM extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -132,18 +114,12 @@ export default class StatusPageSCIM extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -170,18 +146,6 @@ export default class StatusPageSCIM extends BaseModel {
     description:
       "Relation to Status Page Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return StatusPage;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "statusPageId" })
   public statusPage?: StatusPage = undefined;
 
   @ColumnAccessControl({
@@ -199,17 +163,11 @@ export default class StatusPageSCIM extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     title: "Status Page ID",
     description: "ID of your Status Page resource where this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public statusPageId?: ObjectID = undefined;
 
@@ -239,11 +197,6 @@ export default class StatusPageSCIM extends BaseModel {
     title: "Name",
     description: "Any friendly name for this SCIM configuration",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   @UniqueColumnBy("statusPageId")
   public name?: string = undefined;
 
@@ -271,11 +224,6 @@ export default class StatusPageSCIM extends BaseModel {
     type: TableColumnType.LongText,
     title: "Description",
     description: "Friendly description to help you remember",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public description?: string = undefined;
 
@@ -310,12 +258,6 @@ export default class StatusPageSCIM extends BaseModel {
     title: "Bearer Token",
     description:
       "The bearer token the identity provider signs in to SCIM with. Write-only: OneUptime keeps only its hash, and answers it once, to the create that makes the connection. Leave it out and OneUptime makes one; a new value replaces it, and the one before stops working.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    transformer: HashedString.getDatabaseTransformer(),
   })
   public bearerToken?: HashedString = undefined;
 
@@ -353,11 +295,6 @@ export default class StatusPageSCIM extends BaseModel {
     description:
       "SHA-256 hash of the connection's OAuth 2.0 client secret. The secret itself is shown once, when it is made, and never kept.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public oauthClientSecretHash?: string = undefined;
 
   @ColumnAccessControl({
@@ -385,10 +322,6 @@ export default class StatusPageSCIM extends BaseModel {
       "When the connection's OAuth 2.0 client secret stops working. No access token is issued with an expired secret.",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public oauthClientSecretExpiresAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -411,11 +344,6 @@ export default class StatusPageSCIM extends BaseModel {
     title: "Previous OAuth Client Secret Hash",
     description:
       "SHA-256 hash of the client secret the current one replaced, which keeps working until it expires or is deleted.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public oauthPreviousClientSecretHash?: string = undefined;
 
@@ -443,10 +371,6 @@ export default class StatusPageSCIM extends BaseModel {
     description:
       "When the previous OAuth 2.0 client secret stops working, unless it is deleted before.",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public oauthPreviousClientSecretExpiresAt?: Date = undefined;
 
@@ -477,10 +401,6 @@ export default class StatusPageSCIM extends BaseModel {
       "Automatically create status page users when they are added via SCIM",
     defaultValue: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: true,
-  })
   public autoProvisionUsers?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -510,10 +430,6 @@ export default class StatusPageSCIM extends BaseModel {
       "Automatically remove status page users when they are removed via SCIM",
     defaultValue: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: true,
-  })
   public autoDeprovisionUsers?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -535,17 +451,6 @@ export default class StatusPageSCIM extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -564,11 +469,6 @@ export default class StatusPageSCIM extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

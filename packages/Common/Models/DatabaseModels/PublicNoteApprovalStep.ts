@@ -5,8 +5,6 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import ListOrderColumn from "../../Types/Database/ListOrderColumn";
@@ -18,15 +16,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import { PublicNoteApprovalEventType } from "../../Types/StatusPage/PublicNoteApproval";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 
 /*
  * One step of a project's public note approval
@@ -69,9 +58,6 @@ const READ_PERMISSIONS: Array<Permission> = [
   update: WRITE_PERMISSIONS,
 })
 @CrudApiEndpoint(new Route("/public-note-approval-step"))
-@Entity({
-  name: "PublicNoteApprovalStep",
-})
 @TableMetadata({
   tableName: "PublicNoteApprovalStep",
   singularName: "Public Note Approval Step",
@@ -93,18 +79,6 @@ export default class PublicNoteApprovalStep extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -112,7 +86,6 @@ export default class PublicNoteApprovalStep extends BaseModel {
     read: READ_PERMISSIONS,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -120,11 +93,6 @@ export default class PublicNoteApprovalStep extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -138,7 +106,6 @@ export default class PublicNoteApprovalStep extends BaseModel {
     read: READ_PERMISSIONS,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ShortText,
     required: true,
@@ -147,11 +114,6 @@ export default class PublicNoteApprovalStep extends BaseModel {
     description:
       "Whose public notes this step approves: Incident (the public notes of incidents and incident episodes) or ScheduledMaintenance (the public notes of maintenance events).",
     example: "Incident",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: false,
-    length: ColumnLength.ShortText,
   })
   public eventType?: PublicNoteApprovalEventType = undefined;
 
@@ -169,11 +131,6 @@ export default class PublicNoteApprovalStep extends BaseModel {
       "What the step is called, shown to approvers and authors (for example, Legal). Optional.",
     example: "Communications",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: true,
-    length: ColumnLength.ShortText,
-  })
   public name?: string = undefined;
 
   @ColumnAccessControl({
@@ -181,7 +138,6 @@ export default class PublicNoteApprovalStep extends BaseModel {
     read: READ_PERMISSIONS,
     update: WRITE_PERMISSIONS,
   })
-  @Index()
   @TableColumn({
     required: false,
     isDefaultValueColumn: false,
@@ -191,9 +147,6 @@ export default class PublicNoteApprovalStep extends BaseModel {
       "Where this step sits among the approval steps, lowest number first: a public note goes through them in this order. A new step is added to the end. Setting a number places the step there and moves no other: two steps at one number are read the older first. In the dashboard, drag the rows to reorder them.",
     canReadOnRelationQuery: true,
     example: 1,
-  })
-  @Column({
-    type: ColumnType.Number,
   })
   public order?: number = undefined;
 
@@ -210,23 +163,6 @@ export default class PublicNoteApprovalStep extends BaseModel {
     description:
       "People who may approve a public note for this step. Any one of them, or of the members of the teams below, is enough.",
   })
-  @ManyToMany(
-    () => {
-      return User;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "PublicNoteApprovalStepUser",
-    inverseJoinColumn: {
-      name: "userId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "publicNoteApprovalStepId",
-      referencedColumnName: "_id",
-    },
-  })
   public approverUsers?: Array<User> = undefined;
 
   @ColumnAccessControl({
@@ -241,23 +177,6 @@ export default class PublicNoteApprovalStep extends BaseModel {
     title: "Approver Teams",
     description:
       "Teams whose members may approve a public note for this step. Someone added to a team can decide on the notes already waiting.",
-  })
-  @ManyToMany(
-    () => {
-      return Team;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "PublicNoteApprovalStepTeam",
-    inverseJoinColumn: {
-      name: "teamId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "publicNoteApprovalStepId",
-      referencedColumnName: "_id",
-    },
   })
   public approverTeams?: Array<Team> = undefined;
 
@@ -274,17 +193,6 @@ export default class PublicNoteApprovalStep extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -298,11 +206,6 @@ export default class PublicNoteApprovalStep extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "7c8d9e0f-a1b2-3c4d-9e5f-8a9b0c1d2e3f",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

@@ -8,8 +8,6 @@ import Query from "../../Types/BaseDatabase/Query";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -21,7 +19,6 @@ import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import { TelemetrySavedViewTimeRange } from "../../Types/Telemetry/TelemetrySavedViewState";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @EnableDocumentation()
 @TableBillingAccessControl({
@@ -32,9 +29,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 })
 @TenantColumn("projectId")
 @CrudApiEndpoint(new Route("/log-saved-view"))
-@Entity({
-  name: "LogSavedView",
-})
 @TableMetadata({
   tableName: "LogSavedView",
   singularName: "Log Saved View",
@@ -102,18 +96,6 @@ export default class LogSavedView extends BaseModel {
     title: "Project",
     description: "Relation to the project this saved log view belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -135,18 +117,12 @@ export default class LogSavedView extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this saved log view belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -181,11 +157,6 @@ export default class LogSavedView extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Name",
     description: "Friendly name for this saved log view.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public name?: string = undefined;
 
@@ -223,11 +194,6 @@ export default class LogSavedView extends BaseModel {
       "The page this saved log view is listed on: empty for the Logs page, or the resource page it was saved on, such as a Kubernetes cluster's Logs tab (kubernetes-cluster:<cluster id>).",
     example: "kubernetes-cluster:7b3a4c2e-9f1d-4e8a-b5c6-1d2e3f4a5b6c",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public scope?: string = undefined;
 
   @ColumnAccessControl({
@@ -250,17 +216,6 @@ export default class LogSavedView extends BaseModel {
     title: "Created By User",
     description: "Relation to the user who created this saved log view.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -280,11 +235,6 @@ export default class LogSavedView extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "ID of the user who created this saved log view.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -320,10 +270,6 @@ export default class LogSavedView extends BaseModel {
     canReadOnRelationQuery: true,
     description: "Serialized log query for this saved view.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: false,
-  })
   public query?: Query<Log> = undefined;
 
   @ColumnAccessControl({
@@ -357,13 +303,6 @@ export default class LogSavedView extends BaseModel {
     type: TableColumnType.JSON,
     canReadOnRelationQuery: true,
     description: "Selected log table columns for this saved view.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: false,
-    default: () => {
-      return "'[]'";
-    },
   })
   public columns?: Array<string> = undefined;
 
@@ -399,11 +338,6 @@ export default class LogSavedView extends BaseModel {
     title: "Sort Field",
     description: "Active sort field for this saved log view.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public sortField?: string = undefined;
 
   @ColumnAccessControl({
@@ -438,11 +372,6 @@ export default class LogSavedView extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Sort Order",
     description: "Sort order for this saved log view.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public sortOrder?: SortOrder = undefined;
 
@@ -480,11 +409,6 @@ export default class LogSavedView extends BaseModel {
     defaultValue: 100,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 100,
-  })
   public pageSize?: number = undefined;
 
   @ColumnAccessControl({
@@ -520,10 +444,6 @@ export default class LogSavedView extends BaseModel {
     description:
       "Time selection for this saved view — the rolling range token (e.g. Past 1 Hour), or an absolute window when the range is Custom.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public timeRange?: TelemetrySavedViewTimeRange = undefined;
 
   @ColumnAccessControl({
@@ -551,7 +471,6 @@ export default class LogSavedView extends BaseModel {
       Permission.TelemetryMember,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.Boolean,
@@ -560,11 +479,6 @@ export default class LogSavedView extends BaseModel {
     description: "Whether this saved log view should be applied by default.",
     defaultValue: false,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Boolean,
-    default: false,
   })
   public isDefault?: boolean = undefined;
 }

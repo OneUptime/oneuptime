@@ -3,9 +3,6 @@ import Hostname from "../../Types/API/Hostname";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
-import { getDecimalDatabaseTransformer } from "../../Types/Database/DecimalColumnTransformer";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
@@ -33,7 +30,6 @@ import {
   DEFAULT_CALL_AND_SMS_PROVIDER,
 } from "../../Types/CallAndSMS/CallAndSmsProvider";
 import { CallAndSmsProviderType } from "../../Types/CallAndSMS/CallAndSmsProviderType";
-import { Column, Entity } from "typeorm";
 
 /*
  * How the OneUptime server sends its own email (Admin Dashboard > Settings >
@@ -57,9 +53,6 @@ export enum EmailServerType {
   icon: IconProp.Settings,
   tableDescription: "Settings for OneUptime Server",
 })
-@Entity({
-  name: "GlobalConfig",
-})
 @CrudApiEndpoint(new Route("/global-config"))
 @TableAccessControl({
   create: [],
@@ -80,12 +73,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "Unique identifier for this OneUptime instance. Auto-generated when the instance is installed.",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    unique: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public instanceId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -98,12 +85,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     title: "Disable Signup",
     description: "Should we disable new user sign up to this server?",
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: true,
-    default: false,
-    unique: true,
   })
   public disableSignup?: boolean = undefined;
 
@@ -118,11 +99,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "When enabled, all users must sign in with SSO to access any project on this server. Master admins are exempt so they can always recover from a misconfigured SSO. A project's own SSO settings still apply on top of this.",
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: true,
-    default: false,
   })
   public requireSsoForLogin?: boolean = undefined;
 
@@ -143,11 +119,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "When enabled, people can no longer ask for a link emailed to them to sign in without their password, and links already sent stop working. They sign in with their password, a passkey or single sign-on instead.",
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: true,
-    default: false,
   })
   public disableMagicLinkLogin?: boolean = undefined;
 
@@ -172,11 +143,6 @@ export default class GlobalConfig extends GlobalConfigModel {
       "When enabled, master admins who sign in with a password or an emailed link must use two-factor authentication, and one with none set up sets it up while signing in. Accounts single sign-on made are left out.",
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: true,
-    default: false,
-  })
   public requireTwoFactorAuthForMasterAdmins?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -189,12 +155,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     title: "Disable User Project Creation",
     description: "Only master admins can create projects when enabled.",
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: true,
-    default: false,
-    unique: true,
   })
   public disableUserProjectCreation?: boolean = undefined;
 
@@ -220,11 +180,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "When enabled, anyone who may invite people to a project is shown every account on this server, by name and email, as they type an address. Never applies on OneUptime Cloud.",
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: true,
-    default: false,
   })
   public suggestServerAccountsWhenInviting?: boolean = undefined;
 
@@ -252,10 +207,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "Sign people out this many minutes after they sign in, however active they are. Empty for no limit.",
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-  })
   public sessionLengthInMinutes?: number = undefined;
 
   @ColumnAccessControl({
@@ -268,10 +219,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     title: "Session Idle Timeout (Minutes)",
     description:
       "Sign people out after this many minutes without using OneUptime. Empty for 30 days.",
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
   })
   public sessionIdleTimeoutInMinutes?: number = undefined;
 
@@ -287,11 +234,6 @@ export default class GlobalConfig extends GlobalConfigModel {
       "Give SSO sign-ins their own session length and idle timeout. Off: they follow the same ones as every other sign-in.",
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: true,
-    default: false,
-  })
   public useSeparateSsoSessionLengths?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -305,10 +247,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "With separate SSO lengths: sign people out this many minutes after an SSO sign-in, however active they are. Empty for no limit.",
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-  })
   public ssoSessionLengthInMinutes?: number = undefined;
 
   @ColumnAccessControl({
@@ -321,10 +259,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     title: "SSO Session Idle Timeout (Minutes)",
     description:
       "With separate SSO lengths: sign SSO sign-ins out after this many minutes without using OneUptime. Empty for 30 days.",
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
   })
   public ssoSessionIdleTimeoutInMinutes?: number = undefined;
 
@@ -349,11 +283,6 @@ export default class GlobalConfig extends GlobalConfigModel {
       "When enabled, OneUptime sends no push notifications to phones or browsers, and no device can be registered for them.",
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: true,
-    default: false,
-  })
   public disablePushNotifications?: boolean = undefined;
 
   // SMTP Settings.
@@ -368,11 +297,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     title: "Is SMTP Secure",
     description: "Is this SMTP server hosted with SSL/TLS?",
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: true,
-    unique: true,
-  })
   public isSMTPSecure?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -384,12 +308,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     type: TableColumnType.LongText,
     title: "SMTP Username",
     description: "Username for your SMTP Server",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
-    unique: true,
   })
   public smtpUsername?: string = undefined;
 
@@ -413,10 +331,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     title: "SMTP Password",
     description: "Password for your SMTP Server",
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
-  })
   public smtpPassword?: string = undefined;
 
   @ColumnAccessControl({
@@ -428,12 +342,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     type: TableColumnType.Number,
     title: "SMTP Port",
     description: "Port for your SMTP Server",
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    unique: true,
-    transformer: Port.getDatabaseTransformer(),
   })
   public smtpPort?: Port = undefined;
 
@@ -447,13 +355,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     title: "SMTP Host",
     description: "Host for your SMTP Server",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-    unique: true,
-    transformer: Hostname.getDatabaseTransformer(),
-  })
   public smtpHost?: Hostname = undefined;
 
   @ColumnAccessControl({
@@ -466,13 +367,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     title: "SMTP From Email",
     description: "Which email should we send mail from?",
   })
-  @Column({
-    type: ColumnType.Email,
-    length: ColumnLength.Email,
-    nullable: true,
-    unique: true,
-    transformer: Email.getDatabaseTransformer(),
-  })
   public smtpFromEmail?: Email = undefined;
 
   @ColumnAccessControl({
@@ -484,12 +378,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     type: TableColumnType.ShortText,
     title: "SMTP From Name",
     description: "Which name should we send emails from?",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-    unique: true,
   })
   public smtpFromName?: string = undefined;
 
@@ -513,12 +401,6 @@ export default class GlobalConfig extends GlobalConfigModel {
       "How OneUptime delivers mail using the global SMTP config. 'SMTP' uses the host/port. 'Microsoft Graph' sends via the Microsoft Graph REST API. Any other value is read as 'SMTP': the providers with an HTTP API of their own are Email Server Types, each with its own settings.",
     defaultValue: MailTransportType.SMTP,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-    default: MailTransportType.SMTP,
-  })
   public smtpTransportType?: MailTransportType = undefined;
 
   // SMTP OAuth 2.0 Settings.
@@ -536,12 +418,6 @@ export default class GlobalConfig extends GlobalConfigModel {
       "The type of authentication to use for this SMTP server. Options: Username and Password, OAuth, or None.",
     defaultValue: SMTPAuthenticationType.UsernamePassword,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-    default: SMTPAuthenticationType.UsernamePassword,
-  })
   public smtpAuthType?: SMTPAuthenticationType = undefined;
 
   @ColumnAccessControl({
@@ -554,11 +430,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     title: "SMTP OAuth Client ID",
     description:
       "The Client ID from your OAuth application registration. Required for OAuth authentication.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public smtpClientId?: string = undefined;
 
@@ -574,10 +445,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "The Client Secret from your OAuth application registration. Required for OAuth authentication. For Google service accounts, this is the private key from the JSON key file.",
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
-  })
   public smtpClientSecret?: string = undefined;
 
   @ColumnAccessControl({
@@ -591,10 +458,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "The OAuth token endpoint URL. For Microsoft 365: https://login.microsoftonline.com/{tenant-id}/oauth2/v2.0/token. For Google: https://oauth2.googleapis.com/token",
   })
-  @Column({
-    type: ColumnType.LongURL,
-    nullable: true,
-  })
   public smtpTokenUrl?: string = undefined;
 
   @ColumnAccessControl({
@@ -607,11 +470,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     title: "SMTP OAuth Scope",
     description:
       "The OAuth scope(s) required for SMTP access. For Microsoft 365: https://outlook.office365.com/.default. For Google: https://mail.google.com/",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
   })
   public smtpScope?: string = undefined;
 
@@ -627,11 +485,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "The OAuth grant type to use. 'Client Credentials' for Microsoft 365 and most providers. 'JWT Bearer' for Google Workspace service accounts.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public smtpOAuthProviderType?: OAuthProviderType = undefined;
 
   // Twilio config.
@@ -646,12 +499,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     title: "Twilio Account SID",
     description: "Account SID for your Twilio Account",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-    unique: true,
-  })
   public twilioAccountSID?: string = undefined;
 
   @ColumnAccessControl({
@@ -665,10 +512,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     title: "Twilio Auth Token",
     description: "Auth Token for your Twilio Account",
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
-  })
   public twilioAuthToken?: string = undefined;
 
   @ColumnAccessControl({
@@ -681,13 +524,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     title: "Twilio Primary Phone Number",
     description: "Secondary Phone Number for your Twilio account",
   })
-  @Column({
-    type: ColumnType.Phone,
-    length: ColumnLength.Phone,
-    nullable: true,
-    unique: false,
-    transformer: Phone.getDatabaseTransformer(),
-  })
   public twilioPrimaryPhoneNumber?: Phone = undefined;
 
   @ColumnAccessControl({
@@ -699,12 +535,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     type: TableColumnType.LongText,
     title: "Twilio Secondary Phone Numbers",
     description: "Secondary Phone Number for your Twilio account",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
-    unique: false,
   })
   public twilioSecondaryPhoneNumbers?: string = undefined; // phone numbers separated by comma
 
@@ -727,12 +557,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     title: "Twilio SMS Phone Numbers",
     description:
       "Comma-separated numbers to send SMS from, for phone numbers that can only make calls. Once set, every SMS goes out from the one in the recipient's country, or else the first. Leave it empty to send SMS from the same numbers as calls.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
-    unique: false,
   })
   public twilioSmsPhoneNumbers?: string = undefined; // phone numbers separated by comma
 
@@ -759,13 +583,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       'What the server\'s Twilio account sends: "Calls and SMS", "SMS only" or "Calls only".',
     defaultValue: DEFAULT_TWILIO_CONFIG_USE,
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-    unique: false,
-    default: DEFAULT_TWILIO_CONFIG_USE,
   })
   public twilioUsedFor?: TwilioConfigUse = undefined;
 
@@ -796,12 +613,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     allowedValues: CALL_VOICE_VALUES,
     example: "Polly.Joanna-Neural",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-    unique: false,
-  })
   public twilioCallVoice?: string = undefined;
 
   /*
@@ -825,11 +636,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "When on, Project Owners and Project Admins choose the voice their project's calls speak with through this server's Twilio account, which Twilio charges the account for. Not offered on OneUptime Cloud.",
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: true,
-    default: false,
   })
   public letProjectsChooseCallVoice?: boolean = undefined;
 
@@ -856,13 +662,6 @@ export default class GlobalConfig extends GlobalConfigModel {
       'What carries the server\'s SMS and calls: "Twilio" (its Twilio account) or "Gateway" (your own gateway, at the Gateway URL).',
     defaultValue: DEFAULT_CALL_AND_SMS_PROVIDER,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-    unique: false,
-    default: DEFAULT_CALL_AND_SMS_PROVIDER,
-  })
   public callAndSmsProvider?: CallAndSmsProvider = undefined;
 
   @ColumnAccessControl({
@@ -875,12 +674,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     title: "Gateway URL",
     description:
       "Where OneUptime posts each SMS and call when it sends them through your own gateway.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
-    unique: false,
   })
   public callAndSmsGatewayUrl?: string = undefined;
 
@@ -900,10 +693,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     title: "Gateway Signing Secret",
     description:
       "The secret each request to your gateway is signed with, in the X-OneUptime-Signature header.",
-  })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
   })
   public callAndSmsGatewaySecret?: string = undefined;
 
@@ -937,12 +726,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "Independent provider used to send server SMS messages. When unset, falls back to Send SMS and Calls Through.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-    unique: false,
-  })
   public smsProvider?: CallAndSmsProviderType = undefined;
 
   @ColumnAccessControl({
@@ -973,12 +756,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "Independent provider used to place server voice calls. When unset, falls back to Send SMS and Calls Through.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-    unique: false,
-  })
   public callProvider?: CallAndSmsProviderType = undefined;
 
   @ColumnAccessControl({
@@ -992,10 +769,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     title: "SMS Provider Configuration",
     description:
       "Non-secret settings for the configured server SMS providers, keyed by provider type.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public smsProviderConfig?: JSONObject = undefined;
 
@@ -1011,10 +784,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "Encrypted credentials for the configured server SMS providers, keyed by provider type.",
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
-  })
   public smsProviderSecrets?: string = undefined;
 
   @ColumnAccessControl({
@@ -1028,10 +797,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     title: "Call Provider Configuration",
     description:
       "Non-secret settings for the configured server voice call providers, keyed by provider type.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public callProviderConfig?: JSONObject = undefined;
 
@@ -1047,10 +812,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "Encrypted credentials for the configured server voice call providers, keyed by provider type.",
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
-  })
   public callProviderSecrets?: string = undefined;
 
   @ColumnAccessControl({
@@ -1065,10 +826,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "Access token generated from Meta for sending WhatsApp messages.",
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
-  })
   public metaWhatsAppAccessToken?: string = undefined;
 
   @ColumnAccessControl({
@@ -1081,12 +838,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     title: "Meta WhatsApp Phone Number ID",
     description: "The WhatsApp Business phone number ID from Meta.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-    unique: true,
-  })
   public metaWhatsAppPhoneNumberId?: string = undefined;
 
   @ColumnAccessControl({
@@ -1098,12 +849,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     type: TableColumnType.ShortText,
     title: "Meta WhatsApp Business Account ID",
     description: "Business account ID associated with your WhatsApp setup.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-    unique: true,
   })
   public metaWhatsAppBusinessAccountId?: string = undefined;
 
@@ -1118,12 +863,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "Facebook App ID used for the WhatsApp Business Platform integration.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-    unique: true,
-  })
   public metaWhatsAppAppId?: string = undefined;
 
   @ColumnAccessControl({
@@ -1136,10 +875,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     encrypted: true,
     title: "Meta WhatsApp App Secret",
     description: "Facebook App Secret for the WhatsApp Business Platform.",
-  })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
   })
   public metaWhatsAppAppSecret?: string = undefined;
 
@@ -1155,10 +890,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "Verify token configured in Meta to validate webhook subscriptions.",
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
-  })
   public metaWhatsAppWebhookVerifyToken?: string = undefined;
 
   @ColumnAccessControl({
@@ -1173,10 +904,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "Bot token issued by @BotFather for sending Telegram messages.",
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
-  })
   public telegramBotToken?: string = undefined;
 
   @ColumnAccessControl({
@@ -1189,12 +916,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     title: "Telegram Bot Username",
     description:
       "Username of your OneUptime Telegram bot (without the leading @). Used to build verification deep links.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-    unique: true,
   })
   public telegramBotUsername?: string = undefined;
 
@@ -1210,10 +931,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "Secret token passed to Telegram setWebhook. Telegram sends it back in the X-Telegram-Bot-Api-Secret-Token header.",
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
-  })
   public telegramWebhookSecretToken?: string = undefined;
 
   @ColumnAccessControl({
@@ -1227,11 +944,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "When enabled, OneUptime fetches the bot's messages from Telegram over outbound HTTPS instead of waiting for Telegram to call its webhook. For servers Telegram cannot reach, such as one behind a VPN or firewall.",
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: true,
-    default: false,
   })
   public telegramPollForUpdates?: boolean = undefined;
 
@@ -1247,11 +959,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "How the server sends its own email: through its Custom SMTP settings (an SMTP server, or Microsoft Graph), or through SendGrid, Amazon SES, Mailgun, Postmark or Resend with the settings named for it. Custom SMTP when not set.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: true,
-    unique: true,
-  })
   public emailServerType?: EmailServerType = undefined;
 
   @ColumnAccessControl({
@@ -1265,10 +972,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     title: "Sendgrid API Key",
     description: "Sendgrid API Key",
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
-  })
   public sendgridApiKey?: string = undefined;
 
   @ColumnAccessControl({
@@ -1281,11 +984,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     title: "Sendgrid From Email",
     description: "Sendgrid From Email",
   })
-  @Column({
-    type: ColumnType.Email,
-    nullable: true,
-    unique: true,
-  })
   public sendgridFromEmail?: Email = undefined;
 
   @ColumnAccessControl({
@@ -1297,11 +995,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     type: TableColumnType.ShortText,
     title: "Sendgrid From Name",
     description: "Sendgrid From Name",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: true,
-    unique: true,
   })
   public sendgridFromName?: string = undefined;
 
@@ -1332,11 +1025,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "How the server signs in to Amazon SES: with an IAM user's access key, or as the IAM role AWS gives the server (IAM roles for service accounts or EKS Pod Identity, an ECS task role, an EC2 instance profile), with no key stored. Access Key when not set.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public amazonSesAuthenticationType?: AmazonSesAuthenticationType = undefined;
 
   @ColumnAccessControl({
@@ -1349,11 +1037,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     title: "Amazon SES Access Key ID",
     description:
       "The access key ID of an IAM user or role allowed to send with Amazon SES (ses:SendEmail).",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public amazonSesAccessKeyId?: string = undefined;
 
@@ -1369,10 +1052,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "The secret access key that goes with the Amazon SES access key ID. Encrypted at rest.",
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
-  })
   public amazonSesSecretAccessKey?: string = undefined;
 
   @ColumnAccessControl({
@@ -1385,11 +1064,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     title: "Amazon SES Region",
     description:
       "The AWS Region the sender identity is verified in, such as us-east-1.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public amazonSesRegion?: string = undefined;
 
@@ -1404,12 +1078,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "The address emails sent through Amazon SES come from: a verified identity, or an address at a verified domain.",
   })
-  @Column({
-    type: ColumnType.Email,
-    length: ColumnLength.Email,
-    nullable: true,
-    transformer: Email.getDatabaseTransformer(),
-  })
   public amazonSesFromEmail?: Email = undefined;
 
   @ColumnAccessControl({
@@ -1421,11 +1089,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     type: TableColumnType.ShortText,
     title: "Amazon SES From Name",
     description: "The name emails sent through Amazon SES come from.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public amazonSesFromName?: string = undefined;
 
@@ -1441,10 +1104,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "A Mailgun API key, or a sending API key for the domain. Encrypted at rest.",
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
-  })
   public mailgunApiKey?: string = undefined;
 
   @ColumnAccessControl({
@@ -1457,11 +1116,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     title: "Mailgun Domain",
     description:
       "The Mailgun sending domain mail goes out from, such as mg.example.com.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public mailgunDomain?: string = undefined;
 
@@ -1477,11 +1131,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "The region the Mailgun domain was created in: US or EU. US when not set.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public mailgunRegion?: MailgunRegion = undefined;
 
   @ColumnAccessControl({
@@ -1495,12 +1144,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "The address emails sent through Mailgun come from, at the Mailgun domain.",
   })
-  @Column({
-    type: ColumnType.Email,
-    length: ColumnLength.Email,
-    nullable: true,
-    transformer: Email.getDatabaseTransformer(),
-  })
   public mailgunFromEmail?: Email = undefined;
 
   @ColumnAccessControl({
@@ -1512,11 +1155,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     type: TableColumnType.ShortText,
     title: "Mailgun From Name",
     description: "The name emails sent through Mailgun come from.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public mailgunFromName?: string = undefined;
 
@@ -1532,10 +1170,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "The API token of the Postmark server that sends, from its API Tokens tab. Encrypted at rest.",
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
-  })
   public postmarkServerToken?: string = undefined;
 
   @ColumnAccessControl({
@@ -1549,12 +1183,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "The address emails sent through Postmark come from: a confirmed sender signature, or an address at a verified domain.",
   })
-  @Column({
-    type: ColumnType.Email,
-    length: ColumnLength.Email,
-    nullable: true,
-    transformer: Email.getDatabaseTransformer(),
-  })
   public postmarkFromEmail?: Email = undefined;
 
   @ColumnAccessControl({
@@ -1566,11 +1194,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     type: TableColumnType.ShortText,
     title: "Postmark From Name",
     description: "The name emails sent through Postmark come from.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public postmarkFromName?: string = undefined;
 
@@ -1585,10 +1208,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     title: "Resend API Key",
     description: "A Resend API key with sending access. Encrypted at rest.",
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
-  })
   public resendApiKey?: string = undefined;
 
   @ColumnAccessControl({
@@ -1602,12 +1221,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "The address emails sent through Resend come from, at a domain verified in Resend.",
   })
-  @Column({
-    type: ColumnType.Email,
-    length: ColumnLength.Email,
-    nullable: true,
-    transformer: Email.getDatabaseTransformer(),
-  })
   public resendFromEmail?: Email = undefined;
 
   @ColumnAccessControl({
@@ -1619,11 +1232,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     type: TableColumnType.ShortText,
     title: "Resend From Name",
     description: "The name emails sent through Resend come from.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public resendFromName?: string = undefined;
 
@@ -1646,10 +1254,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "The public key SendGrid signs its Event Webhook's events with, from its Mail Settings.",
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
-  })
   public sendgridEventWebhookVerificationKey?: string = undefined;
 
   @ColumnAccessControl({
@@ -1664,10 +1268,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "The HTTP webhook signing key Mailgun signs its events with. Encrypted at rest.",
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
-  })
   public mailgunWebhookSigningKey?: string = undefined;
 
   @ColumnAccessControl({
@@ -1680,11 +1280,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     title: "Postmark Webhook Username",
     description:
       "The username of the basic auth Postmark sends with its webhooks' events.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public postmarkWebhookUsername?: string = undefined;
 
@@ -1700,10 +1295,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "The password of the basic auth Postmark sends with its webhooks' events. Encrypted at rest.",
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
-  })
   public postmarkWebhookPassword?: string = undefined;
 
   @ColumnAccessControl({
@@ -1718,10 +1309,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       'The signing secret of the Resend webhook, starting with "whsec_". Encrypted at rest.',
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
-  })
   public resendWebhookSigningSecret?: string = undefined;
 
   @ColumnAccessControl({
@@ -1735,10 +1322,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "The Amazon SNS topics Amazon SES sends bounces, complaints and deliveries to, one a line.",
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
-  })
   public amazonSesEventTopicArns?: string = undefined;
 
   @ColumnAccessControl({
@@ -1751,12 +1334,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     title: "Is Master API Key Enabled",
     description: "Is Master API Key Enabled?",
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: true,
-    unique: true,
-    default: false,
   })
   public isMasterApiKeyEnabled?: boolean = undefined;
 
@@ -1787,13 +1364,6 @@ export default class GlobalConfig extends GlobalConfigModel {
       "SHA-256 of the API key that has root access to every project on this server.",
     hideColumnInDocumentation: true,
   })
-  @Column({
-    type: ColumnType.HashedString,
-    length: ColumnLength.HashedString,
-    nullable: true,
-    unique: true,
-    transformer: HashedString.getDatabaseTransformer(),
-  })
   public masterApiKey?: HashedString = undefined;
 
   /*
@@ -1821,10 +1391,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description: "When the master API key was made.",
     hideColumnInDocumentation: true,
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public masterApiKeyCreatedAt?: Date = undefined;
 
   /*
@@ -1845,11 +1411,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description: "The master admin who made the master API key.",
     hideColumnInDocumentation: true,
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public masterApiKeyCreatedByUserId?: ObjectID = undefined;
 
   /*
@@ -1869,11 +1430,6 @@ export default class GlobalConfig extends GlobalConfigModel {
       "The master API key's last four characters, to match it against the key you hold. Never enough to use the key.",
     hideColumnInDocumentation: true,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public masterApiKeyHint?: string = undefined;
 
   @ColumnAccessControl({
@@ -1886,13 +1442,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     title: "Admin Notification Email",
     description:
       "Where OneUptime emails about this server, such as a probe that goes offline, a new version, or an outage notification about anything but email.",
-  })
-  @Column({
-    type: ColumnType.Email,
-    length: ColumnLength.Email,
-    nullable: true,
-    unique: true,
-    transformer: Email.getDatabaseTransformer(),
   })
   public adminNotificationEmail?: Email = undefined;
 
@@ -1915,12 +1464,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "Where OneUptime texts master admins when something on this server stops working, such as its email, probes or backups, and when it works again.",
   })
-  @Column({
-    type: ColumnType.Phone,
-    length: ColumnLength.Phone,
-    nullable: true,
-    transformer: Phone.getDatabaseTransformer(),
-  })
   public serverAlertPhoneNumber?: Phone = undefined;
 
   /*
@@ -1940,10 +1483,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "Whether master admins get a push on their own devices when something on this server stops working, such as its email, probes or backups.",
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: true,
-  })
   public isServerAlertPushOn?: boolean = undefined;
 
   /*
@@ -1961,10 +1500,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     title: "Server Alert State",
     description:
       "What OneUptime last told master admins about each thing on this server that can stop working, and when.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public serverAlertState?: JSONObject = undefined;
 
@@ -1988,10 +1523,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "Where OneUptime sends its alerts about this server beside the master admins: webhooks, Slack, Microsoft Teams, PagerDuty, Opsgenie and OneUptime projects.",
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
-  })
   public serverAlertDestinations?: string = undefined;
 
   /*
@@ -2012,10 +1543,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "Whether master admins and the Admin Notification Email are emailed the week of OneUptime Health on Monday mornings, when there is something to say.",
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: true,
-  })
   public isWeeklyHealthDigestOn?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -2028,12 +1555,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     title: "Enterprise Company Name",
     description:
       "Company name associated with the validated enterprise license.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-    unique: true,
   })
   public enterpriseCompanyName?: string = undefined;
 
@@ -2048,10 +1569,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     title: "Enterprise License Key",
     description: "Enterprise license key stored after successful validation.",
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
-  })
   public enterpriseLicenseKey?: string = undefined;
 
   @ColumnAccessControl({
@@ -2063,11 +1580,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     type: TableColumnType.Date,
     title: "Enterprise License Expires At",
     description: "Expiration date of the validated enterprise license.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-    unique: true,
   })
   public enterpriseLicenseExpiresAt?: Date = undefined;
 
@@ -2081,10 +1593,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     encrypted: true,
     title: "Enterprise License Token",
     description: "Signed JWT returned from license validation.",
-  })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
   })
   public enterpriseLicenseToken?: string = undefined;
 
@@ -2100,11 +1608,6 @@ export default class GlobalConfig extends GlobalConfigModel {
       "True when the validated enterprise license is an evaluation/testing license. Drives the evaluation notice shown in the edition modal.",
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: true,
-    default: false,
-  })
   public enterpriseLicenseIsEvaluation?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -2117,10 +1620,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     title: "Enterprise License User Limit",
     description:
       "Maximum number of users permitted under the validated enterprise license.",
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
   })
   public enterpriseLicenseUserLimit?: number = undefined;
 
@@ -2135,10 +1634,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "User count last reported to OneUptime for the validated enterprise license.",
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-  })
   public enterpriseLicenseCurrentUserCount?: number = undefined;
 
   @ColumnAccessControl({
@@ -2152,10 +1647,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "Timestamp of the most recent user count report sent to OneUptime for the validated enterprise license.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public enterpriseLicenseUserCountUpdatedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -2168,10 +1659,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     title: "Enterprise License Instances",
     description:
       "Instances (staging, production, etc.) that share the validated enterprise license, as last reported by OneUptime. Users are counted uniquely across all of them.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public enterpriseLicenseInstances?: Array<EnterpriseLicenseInstanceSummary> =
     undefined;
@@ -2187,12 +1674,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "OneUptime email address CC'd on enterprise license notifications sent to customers (expiry reminders, seat-limit breaches). Only used on the hosted oneuptime.com (billing enabled).",
   })
-  @Column({
-    type: ColumnType.Email,
-    length: ColumnLength.Email,
-    nullable: true,
-    transformer: Email.getDatabaseTransformer(),
-  })
   public enterpriseLicenseNotificationEmail?: Email = undefined;
 
   @ColumnAccessControl({
@@ -2205,10 +1686,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     title: "Enterprise License Expiry Reminder Days",
     description:
       "How many days before an enterprise license expires that expiry reminder emails start going out to the customer's master admins. Defaults to 45. Only used on the hosted oneuptime.com (billing enabled).",
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
   })
   public enterpriseLicenseExpiryReminderDays?: number = undefined;
 
@@ -2229,10 +1706,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     title: "Enterprise Edition First Seen At",
     description:
       "When this installation first booted the OneUptime Enterprise Edition. An unlicensed Enterprise installation gets a 14-day trial counted from this moment.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public enterpriseEditionFirstSeenAt?: Date = undefined;
 
@@ -2257,10 +1730,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "How this self-hosted Enterprise installation bills its users through the cloud marketplace it was bought on: the hourly reports not taken yet, the last one taken, and when the marketplace last confirmed or refused the subscription.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public enterpriseMarketplaceBilling?: JSONObject = undefined;
 
   /*
@@ -2282,11 +1751,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     title: "Branding Product Name",
     description: "The name this installation goes by.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public brandingProductName?: string = undefined;
 
   @ColumnAccessControl({
@@ -2298,11 +1762,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     type: TableColumnType.LongText,
     title: "Branding Website URL",
     description: "Where a 'Powered by' line links to.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
   })
   public brandingWebsiteUrl?: string = undefined;
 
@@ -2316,10 +1775,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     title: "Branding Logo",
     description: "The logo for light backgrounds, as a data: URL.",
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
-  })
   public brandingLogo?: string = undefined;
 
   @ColumnAccessControl({
@@ -2331,10 +1786,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     type: TableColumnType.VeryLongText,
     title: "Branding Dark Logo",
     description: "The logo for dark backgrounds, as a data: URL.",
-  })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
   })
   public brandingDarkLogo?: string = undefined;
 
@@ -2348,10 +1799,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     title: "Branding Favicon",
     description: "The browser tab icon, as a data: URL.",
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
-  })
   public brandingFavicon?: string = undefined;
 
   @ColumnAccessControl({
@@ -2364,10 +1811,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     title: "Branding Updated At",
     description:
       "When the branding last changed. Part of every branding image's address, so browsers and mail clients fetch a changed image again.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public brandingUpdatedAt?: Date = undefined;
 
@@ -2388,11 +1831,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "Latest OneUptime version published on GitHub, for example 11.6.0, as of the last update check. Null until the first successful check.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public latestReleaseVersion?: string = undefined;
 
   @ColumnAccessControl({
@@ -2404,10 +1842,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     type: TableColumnType.Date,
     title: "Latest Release Published At",
     description: "When the latest OneUptime version was published on GitHub.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public latestReleasePublishedAt?: Date = undefined;
 
@@ -2421,10 +1855,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     title: "Latest Release Checked At",
     description:
       "When this installation last successfully checked GitHub for a newer OneUptime release.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public latestReleaseCheckedAt?: Date = undefined;
 
@@ -2446,11 +1876,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     title: "Latest Release Channel",
     description:
       "The release channel the latest release version is the newest release of: release or stable. Null for the release channel.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public latestReleaseChannel?: string = undefined;
 
@@ -2474,10 +1899,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "The OneUptime releases newer than the version this installation ran at the last update check, as GitHub listed them: each one's version, when it came out and the breaking changes its release notes list.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public newerReleases?: JSONObject = undefined;
 
   /*
@@ -2496,11 +1917,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     title: "Last Migrated Version",
     description:
       "The newest OneUptime version whose database migrations completed on this installation, for example 18.3.0. An upgrade that skips a major version from it is refused. Null until a version that records it has migrated.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public lastMigratedVersion?: string = undefined;
 
@@ -2523,10 +1939,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "The security advisories OneUptime published on GitHub, as of the last update check: each one's identifier, summary, severity and the versions it affects and that fix it.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public securityAdvisories?: Array<JSONObject> = undefined;
 
   @ColumnAccessControl({
@@ -2539,10 +1951,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     title: "Security Advisories Checked At",
     description:
       "When this installation last read OneUptime's published security advisories from GitHub.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public securityAdvisoriesCheckedAt?: Date = undefined;
 
@@ -2562,10 +1970,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "The security advisories this installation's master admins were emailed about, and when. Each advisory is emailed once.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public securityAdvisoriesEmailed?: JSONObject = undefined;
 
   /*
@@ -2584,10 +1988,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "When this installation last asked GitHub for the latest OneUptime release and its security advisories, whether or not GitHub answered.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public updateCheckLastAttemptAt?: Date = undefined;
 
   // Why that attempt failed (Types/UpdateCheck/UpdateCheckFailure.ts); null when it did not.
@@ -2602,11 +2002,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "Why the last update check could not read GitHub: rate-limited, unreachable, timed-out, http-error or malformed-response. Empty when it could.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public updateCheckLastFailure?: string = undefined;
 
   @ColumnAccessControl({
@@ -2620,11 +2015,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "Number of days to retain monitor logs. Monitor logs older than this will be automatically deleted. Default is 1 day.",
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    unique: true,
-  })
   public monitorLogRetentionInDays?: number = undefined;
 
   @ColumnAccessControl({
@@ -2637,11 +2027,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     title: "Monitor Metric Retention Days",
     description:
       "Number of days to retain monitor metrics, the oneuptime.slo.* metrics SLO evaluations post and the oneuptime.rum.session.replay.budget.* metrics the session replay budget sweep posts. Metrics older than this will be automatically deleted. Default is 30 days.",
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    unique: true,
   })
   public monitorMetricRetentionInDays?: number = undefined;
 
@@ -2662,10 +2047,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     title: "Telemetry Usage Retention Days",
     description:
       "Number of days to keep the daily telemetry usage of every project (Project Settings > Telemetry & APM > Usage). Usage older than this is deleted. From 30 to 1095; default is 120 days.",
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
   })
   public telemetryUsageRetentionInDays?: number = undefined;
 
@@ -2690,10 +2071,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "The longest any project keeps a resolved incident: 30, 60, 90, 180, 365, 730 or 1095 days. A project set to Never, or to a longer length, deletes resolved incidents after this. Empty (the default) is no maximum.",
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-  })
   public maxIncidentRetentionInDays?: number = undefined;
 
   @ColumnAccessControl({
@@ -2706,10 +2083,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     title: "Maximum Alert Retention Days",
     description:
       "The longest any project keeps a resolved alert: 30, 60, 90, 180, 365, 730 or 1095 days. A project set to Never, or to a longer length, deletes resolved alerts after this. Empty (the default) is no maximum.",
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
   })
   public maxAlertRetentionInDays?: number = undefined;
 
@@ -2724,10 +2097,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "How long a new project keeps a resolved incident until its owners change it: 30, 60, 90, 180, 365, 730 or 1095 days. Empty (the default) is Never. Projects that exist keep their own setting.",
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-  })
   public defaultIncidentRetentionInDays?: number = undefined;
 
   @ColumnAccessControl({
@@ -2740,10 +2109,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     title: "Default Alert Retention Days",
     description:
       "How long a new project keeps a resolved alert until its owners change it: 30, 60, 90, 180, 365, 730 or 1095 days. Empty (the default) is Never. Projects that exist keep their own setting.",
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
   })
   public defaultAlertRetentionInDays?: number = undefined;
 
@@ -2769,10 +2134,6 @@ export default class GlobalConfig extends GlobalConfigModel {
       "The longest any project may keep telemetry (logs, traces, metrics, profiles and security events), in days, from 1 to 3,650. Projects set higher are held to this on ingest unless given a per-project exception. Empty (the default) is no maximum.",
     example: 30,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-  })
   public maxTelemetryRetentionInDays?: number = undefined;
 
   @ColumnAccessControl({
@@ -2786,10 +2147,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "How many days new projects start keeping telemetry for, from 1 to 3,650. Cannot exceed the maximum telemetry retention. Empty (the default) is 15 days. Existing projects keep their own setting.",
     example: 15,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
   })
   public defaultTelemetryRetentionInDays?: number = undefined;
 
@@ -2814,11 +2171,6 @@ export default class GlobalConfig extends GlobalConfigModel {
       "How long this self-hosted server keeps every email, SMS, call, push notification, WhatsApp, Telegram, webhook and workspace message log: 7, 14, 30, 60, 90, 180 or 365 days. Empty keeps every one. Default is 30 days.",
     example: 30,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    default: 30,
-  })
   public notificationLogRetentionInDays?: number = undefined;
 
   @ColumnAccessControl({
@@ -2832,11 +2184,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "How long this self-hosted server keeps workflow runs, on-call policy runs and the pages they sent, data pipeline runs and AI Logs: 90, 180, 365, 730 or 1095 days. Empty keeps every one. Default is 90 days.",
     example: 90,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    default: 90,
   })
   public runLogRetentionInDays?: number = undefined;
 
@@ -2862,11 +2209,6 @@ export default class GlobalConfig extends GlobalConfigModel {
       "How long this self-hosted server keeps OneUptime AI's Code tasks, investigations and chats, with every step AI took: 30, 90, 180, 365, 730 or 1095 days. A task or a chat that is still going, and a task whose pull request is open, stays. Empty keeps every one. Default is 90 days.",
     example: 90,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    default: 90,
-  })
   public aiHistoryRetentionInDays?: number = undefined;
 
   /*
@@ -2889,11 +2231,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "How long this self-hosted server's incidents, alerts and monitor status changes keep the check behind them in full: 30, 90, 180, 365 or 730 days. Then each keeps the check's summary only. Empty keeps every check in full. Default is 90 days.",
     example: 90,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    default: 90,
   })
   public fullCheckRetentionInDays?: number = undefined;
 
@@ -2920,10 +2257,6 @@ export default class GlobalConfig extends GlobalConfigModel {
       "How long every monitor's status changes and feed are kept: 400, 730, 1095 or 1825 days. A monitor's current status and its changes of the last 90 days always stay. Empty (the default) keeps every one.",
     example: 730,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-  })
   public monitorStatusHistoryRetentionInDays?: number = undefined;
 
   @ColumnAccessControl({
@@ -2945,11 +2278,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     isDefaultValueColumn: true,
     required: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
-  })
   public clickhouseCapacityNotificationEnabled?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -2965,11 +2293,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     defaultValue: 80,
     isDefaultValueColumn: true,
     required: true,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 80,
   })
   public clickhouseCapacityNotificationThresholdPercent?: number = undefined;
 
@@ -2987,11 +2310,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     isDefaultValueColumn: true,
     required: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public clickhouseDataPruningEnabled?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -3007,11 +2325,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     defaultValue: 90,
     isDefaultValueColumn: true,
     required: true,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 90,
   })
   public clickhouseDataPruningThresholdPercent?: number = undefined;
 
@@ -3029,11 +2342,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     isDefaultValueColumn: true,
     required: true,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 80,
-  })
   public clickhouseDataPruningTargetPercent?: number = undefined;
 
   @ColumnAccessControl({
@@ -3049,11 +2357,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     defaultValue: false,
     isDefaultValueColumn: true,
     required: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public redisMemoryNotificationEnabled?: boolean = undefined;
 
@@ -3071,11 +2374,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     isDefaultValueColumn: true,
     required: true,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 80,
-  })
   public redisMemoryNotificationThresholdPercent?: number = undefined;
 
   @ColumnAccessControl({
@@ -3091,11 +2389,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     defaultValue: false,
     isDefaultValueColumn: true,
     required: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public redisConnectionNotificationEnabled?: boolean = undefined;
 
@@ -3113,11 +2406,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     isDefaultValueColumn: true,
     required: true,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 80,
-  })
   public redisConnectionNotificationThresholdPercent?: number = undefined;
 
   @ColumnAccessControl({
@@ -3133,11 +2421,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     defaultValue: false,
     isDefaultValueColumn: true,
     required: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public redisKeyEvictionNotificationEnabled?: boolean = undefined;
 
@@ -3155,11 +2438,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     isDefaultValueColumn: true,
     required: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public redisPersistenceFailureNotificationEnabled?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -3176,11 +2454,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     isDefaultValueColumn: true,
     required: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public postgresStorageNotificationEnabled?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -3194,10 +2467,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "Size of the volume backing Postgres, in gigabytes. Postgres cannot report filesystem free space over SQL, so this is supplied by the administrator.",
     required: false,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
   })
   public postgresStorageLimitInGb?: number = undefined;
 
@@ -3215,11 +2484,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     isDefaultValueColumn: true,
     required: true,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 80,
-  })
   public postgresStorageNotificationThresholdPercent?: number = undefined;
 
   @ColumnAccessControl({
@@ -3235,11 +2499,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     defaultValue: false,
     isDefaultValueColumn: true,
     required: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public postgresConnectionNotificationEnabled?: boolean = undefined;
 
@@ -3257,11 +2516,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     isDefaultValueColumn: true,
     required: true,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 80,
-  })
   public postgresConnectionNotificationThresholdPercent?: number = undefined;
 
   @ColumnAccessControl({
@@ -3277,11 +2531,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     defaultValue: false,
     isDefaultValueColumn: true,
     required: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public postgresWraparoundNotificationEnabled?: boolean = undefined;
 
@@ -3299,11 +2548,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     isDefaultValueColumn: true,
     required: true,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 50,
-  })
   public postgresWraparoundNotificationThresholdPercent?: number = undefined;
 
   @ColumnAccessControl({
@@ -3320,11 +2564,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     isDefaultValueColumn: true,
     required: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public postgresReplicationSlotNotificationEnabled?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -3340,11 +2579,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     defaultValue: 10,
     isDefaultValueColumn: true,
     required: true,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 10,
   })
   public postgresRetainedWalLimitInGb?: number = undefined;
 
@@ -3370,11 +2604,6 @@ export default class GlobalConfig extends GlobalConfigModel {
       "The most telemetry across all signals combined each project may send in a budget day, in GB, counted decompressed as it arrives. A project's own total budget, set on its page, wins over this. Leave empty for no limit.",
     example: 50,
   })
-  @Column({
-    type: ColumnType.Decimal,
-    nullable: true,
-    transformer: getDecimalDatabaseTransformer(),
-  })
   public totalDailyIngestionBudgetInGB?: number = undefined;
 
   @ColumnAccessControl({
@@ -3389,11 +2618,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "The fastest each project may send telemetry across all signals combined, in MB per second. Faster requests are answered 429 with Retry-After, so senders retry them. A project's own limit wins over this. Leave empty for no limit.",
     example: 20,
-  })
-  @Column({
-    type: ColumnType.Decimal,
-    nullable: true,
-    transformer: getDecimalDatabaseTransformer(),
   })
   public totalIngestionRateLimitInMBPerSecond?: number = undefined;
 
@@ -3410,11 +2634,6 @@ export default class GlobalConfig extends GlobalConfigModel {
       "The most logs each project may send in a budget day, in GB, counted decompressed as they arrive. A project's own budget, set on its page, wins over this. Leave empty for no limit.",
     example: 50,
   })
-  @Column({
-    type: ColumnType.Decimal,
-    nullable: true,
-    transformer: getDecimalDatabaseTransformer(),
-  })
   public logsDailyIngestionBudgetInGB?: number = undefined;
 
   @ColumnAccessControl({
@@ -3429,11 +2648,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "The most traces each project may send in a budget day, in GB, counted decompressed as they arrive. A project's own budget, set on its page, wins over this. Leave empty for no limit.",
     example: 50,
-  })
-  @Column({
-    type: ColumnType.Decimal,
-    nullable: true,
-    transformer: getDecimalDatabaseTransformer(),
   })
   public tracesDailyIngestionBudgetInGB?: number = undefined;
 
@@ -3450,11 +2664,6 @@ export default class GlobalConfig extends GlobalConfigModel {
       "The most metrics each project may send in a budget day, in GB, counted decompressed as they arrive. A project's own budget, set on its page, wins over this. Leave empty for no limit.",
     example: 50,
   })
-  @Column({
-    type: ColumnType.Decimal,
-    nullable: true,
-    transformer: getDecimalDatabaseTransformer(),
-  })
   public metricsDailyIngestionBudgetInGB?: number = undefined;
 
   @ColumnAccessControl({
@@ -3469,11 +2678,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "The most profiles each project may send in a budget day, in GB, counted decompressed as they arrive. A project's own budget, set on its page, wins over this. Leave empty for no limit.",
     example: 50,
-  })
-  @Column({
-    type: ColumnType.Decimal,
-    nullable: true,
-    transformer: getDecimalDatabaseTransformer(),
   })
   public profilesDailyIngestionBudgetInGB?: number = undefined;
 
@@ -3490,11 +2694,6 @@ export default class GlobalConfig extends GlobalConfigModel {
       "The most security events each project may send in a budget day, in GB, counted decompressed as they arrive. A project's own budget, set on its page, wins over this. Leave empty for no limit.",
     example: 50,
   })
-  @Column({
-    type: ColumnType.Decimal,
-    nullable: true,
-    transformer: getDecimalDatabaseTransformer(),
-  })
   public securityEventsDailyIngestionBudgetInGB?: number = undefined;
 
   @ColumnAccessControl({
@@ -3509,11 +2708,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "The fastest each project may send logs, in MB per second. Faster requests are answered 429 with Retry-After, so senders retry them. A project's own limit wins over this. Leave empty for no limit.",
     example: 20,
-  })
-  @Column({
-    type: ColumnType.Decimal,
-    nullable: true,
-    transformer: getDecimalDatabaseTransformer(),
   })
   public logsIngestionRateLimitInMBPerSecond?: number = undefined;
 
@@ -3530,11 +2724,6 @@ export default class GlobalConfig extends GlobalConfigModel {
       "The fastest each project may send traces, in MB per second. Faster requests are answered 429 with Retry-After, so senders retry them. A project's own limit wins over this. Leave empty for no limit.",
     example: 20,
   })
-  @Column({
-    type: ColumnType.Decimal,
-    nullable: true,
-    transformer: getDecimalDatabaseTransformer(),
-  })
   public tracesIngestionRateLimitInMBPerSecond?: number = undefined;
 
   @ColumnAccessControl({
@@ -3549,11 +2738,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "The fastest each project may send metrics, in MB per second. Faster requests are answered 429 with Retry-After, so senders retry them. A project's own limit wins over this. Leave empty for no limit.",
     example: 20,
-  })
-  @Column({
-    type: ColumnType.Decimal,
-    nullable: true,
-    transformer: getDecimalDatabaseTransformer(),
   })
   public metricsIngestionRateLimitInMBPerSecond?: number = undefined;
 
@@ -3570,11 +2754,6 @@ export default class GlobalConfig extends GlobalConfigModel {
       "The fastest each project may send profiles, in MB per second. Faster requests are answered 429 with Retry-After, so senders retry them. A project's own limit wins over this. Leave empty for no limit.",
     example: 20,
   })
-  @Column({
-    type: ColumnType.Decimal,
-    nullable: true,
-    transformer: getDecimalDatabaseTransformer(),
-  })
   public profilesIngestionRateLimitInMBPerSecond?: number = undefined;
 
   @ColumnAccessControl({
@@ -3589,11 +2768,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "The fastest each project may send security events, in MB per second. Faster requests are answered 429 with Retry-After, so senders retry them. A project's own limit wins over this. Leave empty for no limit.",
     example: 20,
-  })
-  @Column({
-    type: ColumnType.Decimal,
-    nullable: true,
-    transformer: getDecimalDatabaseTransformer(),
   })
   public securityEventsIngestionRateLimitInMBPerSecond?: number = undefined;
 
@@ -3610,10 +2784,6 @@ export default class GlobalConfig extends GlobalConfigModel {
       "Projects are warned when they have used this percent of a daily ingestion budget, from 1 to 99. Leave empty for 80.",
     example: 80,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-  })
   public telemetryIngestionBudgetWarningPercent?: number = undefined;
 
   @ColumnAccessControl({
@@ -3629,11 +2799,6 @@ export default class GlobalConfig extends GlobalConfigModel {
       "When each budget day starts again, as HH:MM on the 24-hour clock in the reset time zone. Leave empty for 00:00.",
     example: "00:00",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public telemetryIngestionBudgetResetTime?: string = undefined;
 
   @ColumnAccessControl({
@@ -3648,11 +2813,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "The IANA time zone of the reset time, for example UTC, Europe/Berlin or America/New_York. Leave empty for UTC.",
     example: "UTC",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public telemetryIngestionBudgetResetTimezone?: string = undefined;
 
@@ -3676,10 +2836,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "What this server remembers of its own last emails, SMS, calls and push notifications: when one last went out, when one last failed, since when they have been failing and why.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public serverSendingHealth?: JSONObject = undefined;
 
   /*
@@ -3701,10 +2857,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "What this server remembers of the Slack app it runs with: when Slack's last request was accepted, since when its requests are refused for their signature, and how its last token exchanges went.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public slackAppHealth?: JSONObject = undefined;
 
   /*
@@ -3724,10 +2876,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     title: "Microsoft Teams App Health",
     description:
       "What this server remembers of the Microsoft Teams app it runs with: when Microsoft Entra ID last signed it in, since when it refuses the app's sign-in and why, and when the server last checked it.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public microsoftTeamsAppHealth?: JSONObject = undefined;
 
@@ -3752,10 +2900,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "What this server's admins chose on its setup checklist: checks it does without, checks done some way the server cannot see, and who hid the checklist's card.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public serverSetupChoices?: JSONObject = undefined;
 
   /*
@@ -3777,10 +2921,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     title: "Backup Script Last Run",
     description:
       "When npm run backup last told this server it ran, whether it succeeded, and the size of the dump it wrote.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public backupScriptLastRun?: JSONObject = undefined;
 
@@ -3806,10 +2946,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "The last report of the scheduled doctor from the host and from the cluster: what each found, and when it reported.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public hostChecks?: JSONObject = undefined;
 
   /*
@@ -3831,11 +2967,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "When enabled, OneUptime asks nobody how things went and offers no Give feedback: no question at the end of a guided setup, no Was this clear?, no first-week check-in.",
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: true,
-    default: false,
   })
   public disableProductFeedback?: boolean = undefined;
 
@@ -3859,11 +2990,6 @@ export default class GlobalConfig extends GlobalConfigModel {
       "When enabled, the docs on this server keep each Was this page helpful? answer for its master admins: the page, yes or no, and what went wrong. Nothing is sent anywhere else.",
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: true,
-    default: false,
-  })
   public keepDocsFeedback?: boolean = undefined;
 
   /*
@@ -3886,10 +3012,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     title: "Server Products",
     description:
       "The products switched off for every project on this server, and who switched them off and when. Empty until an admin saves Admin Dashboard > Settings > Products.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public serverProducts?: JSONObject = undefined;
 
@@ -3917,10 +3039,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "Where this server sends people for help: its own support address, chat, help page, mobile app page and sign-in message, or OneUptime's. Empty until an admin saves Admin Dashboard > Settings > Help and Support.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public helpAndSupport?: JSONObject = undefined;
 
   /*
@@ -3945,10 +3063,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "Whether this OneUptime sends its own metrics, traces and logs to a project of its own, which project, and who turned it on or off.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public selfMonitoring?: JSONObject = undefined;
 
   /*
@@ -3971,11 +3085,6 @@ export default class GlobalConfig extends GlobalConfigModel {
     description:
       "On self-hosted instances, allow on-call SMS and call notifications to phone numbers added by an administrator before the user verifies them. Unverified numbers stay labeled as unverified until confirmed.",
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public allowUnverifiedAdminPhoneNotifications?: boolean = undefined;
 }

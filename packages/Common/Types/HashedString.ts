@@ -12,7 +12,6 @@ import ObjectID from "./ObjectID";
  * first load that nothing on them uses (issue #5608).
  */
 import SHA256 from "crypto-js/sha256";
-import { FindOperator } from "typeorm";
 
 /*
  * SHA-256 hashing for values that are ALREADY high-entropy: session refresh
@@ -79,7 +78,7 @@ export default class HashedString extends DatabaseProperty {
   }
 
   protected static override toDatabase(
-    value: HashedString | FindOperator<HashedString>,
+    value: HashedString,
   ): string | null {
     if (value) {
       if (typeof value === "string") {

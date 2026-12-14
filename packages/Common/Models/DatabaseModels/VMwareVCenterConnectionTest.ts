@@ -6,8 +6,6 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
@@ -22,7 +20,6 @@ import {
   VMwareCollectionSummary,
   VMwarePresentedCertificate,
 } from "../../Types/VMware/VMwareProbeCollection";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * Who tests a vCenter connection: whoever may connect a vCenter or change
@@ -64,9 +61,6 @@ const TESTERS: Array<Permission> = [
   update: [],
 })
 @CrudApiEndpoint(new Route("/vmware-vcenter-connection-test"))
-@Entity({
-  name: "VMwareVCenterConnectionTest",
-})
 @TableMetadata({
   tableName: "VMwareVCenterConnectionTest",
   singularName: "vCenter Connection Test",
@@ -75,7 +69,6 @@ const TESTERS: Array<Permission> = [
   tableDescription:
     "Tests of a vCenter's address and read-only account, run by the probe that will collect it, before the connection is saved.",
 })
-@Index(["probeId", "status"])
 export default class VMwareVCenterConnectionTest extends BaseModel {
   @ColumnAccessControl({
     create: TESTERS,
@@ -89,18 +82,6 @@ export default class VMwareVCenterConnectionTest extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -108,18 +89,12 @@ export default class VMwareVCenterConnectionTest extends BaseModel {
     read: TESTERS,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -136,17 +111,6 @@ export default class VMwareVCenterConnectionTest extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -159,11 +123,6 @@ export default class VMwareVCenterConnectionTest extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -180,18 +139,6 @@ export default class VMwareVCenterConnectionTest extends BaseModel {
     description:
       "The vCenter whose connection is being changed, when the test is for one that already exists. Its saved password is used when the test carries none.",
   })
-  @ManyToOne(
-    () => {
-      return VMwareVCenter;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "vmwareVCenterId" })
   public vmwareVCenter?: VMwareVCenter = undefined;
 
   @ColumnAccessControl({
@@ -205,11 +152,6 @@ export default class VMwareVCenterConnectionTest extends BaseModel {
     title: "vCenter ID",
     description:
       "ID of the vCenter whose connection is being changed, when the test is for one that already exists.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public vmwareVCenterId?: ObjectID = undefined;
 
@@ -225,18 +167,6 @@ export default class VMwareVCenterConnectionTest extends BaseModel {
     title: "Probe",
     description: "The probe that runs the test.",
   })
-  @ManyToOne(
-    () => {
-      return Probe;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "probeId" })
   public probe?: Probe = undefined;
 
   @ColumnAccessControl({
@@ -249,11 +179,6 @@ export default class VMwareVCenterConnectionTest extends BaseModel {
     required: true,
     title: "Probe ID",
     description: "ID of the probe that runs the test.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public probeId?: ObjectID = undefined;
 
@@ -268,11 +193,6 @@ export default class VMwareVCenterConnectionTest extends BaseModel {
     title: "vCenter Address",
     description: "The vCenter address being tested, as https://host[:port].",
   })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: false,
-  })
   public vcenterUrl?: string = undefined;
 
   @ColumnAccessControl({
@@ -285,11 +205,6 @@ export default class VMwareVCenterConnectionTest extends BaseModel {
     type: TableColumnType.LongText,
     title: "vCenter User Name",
     description: "The vSphere user name being tested.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: false,
   })
   public vcenterUsername?: string = undefined;
 
@@ -306,10 +221,6 @@ export default class VMwareVCenterConnectionTest extends BaseModel {
     description:
       "The password being tested. Write-only, encrypted at rest, and wiped as soon as the probe is handed the test.",
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
-  })
   public vcenterPassword?: string = undefined;
 
   @ColumnAccessControl({
@@ -323,11 +234,6 @@ export default class VMwareVCenterConnectionTest extends BaseModel {
     title: "Trusted Certificate Fingerprint",
     description:
       "The SHA-256 fingerprint of the certificate the test accepts from vCenter, when vCenter's certificate is not from a public authority.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public trustedCertificateFingerprint?: string = undefined;
 
@@ -347,12 +253,6 @@ export default class VMwareVCenterConnectionTest extends BaseModel {
       return VMwareConnectionTestStatus.Pending;
     },
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-    default: VMwareConnectionTestStatus.Pending,
-  })
   public status?: VMwareConnectionTestStatus = undefined;
 
   @ColumnAccessControl({
@@ -368,11 +268,6 @@ export default class VMwareVCenterConnectionTest extends BaseModel {
     description:
       "Why the test failed, as a code (InvalidLogin, UntrustedCertificate, ...).",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public errorCode?: VMwareCollectionErrorCode = undefined;
 
   @ColumnAccessControl({
@@ -385,11 +280,6 @@ export default class VMwareVCenterConnectionTest extends BaseModel {
     type: TableColumnType.LongText,
     title: "Error Message",
     description: "Why the test failed, in words.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
   })
   public errorMessage?: string = undefined;
 
@@ -405,10 +295,6 @@ export default class VMwareVCenterConnectionTest extends BaseModel {
     description:
       "The certificate vCenter presented when the test did not trust it.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public presentedCertificate?: VMwarePresentedCertificate = undefined;
 
   @ColumnAccessControl({
@@ -423,10 +309,6 @@ export default class VMwareVCenterConnectionTest extends BaseModel {
     description:
       "What a successful test found: vCenter's version, and how much of its inventory the user can see.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public summary?: VMwareCollectionSummary = undefined;
 
   @ColumnAccessControl({
@@ -440,10 +322,6 @@ export default class VMwareVCenterConnectionTest extends BaseModel {
     title: "Claimed At",
     description: "When the probe picked the test up.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public claimedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -456,10 +334,6 @@ export default class VMwareVCenterConnectionTest extends BaseModel {
     type: TableColumnType.Date,
     title: "Completed At",
     description: "When the test finished.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public completedAt?: Date = undefined;
 }

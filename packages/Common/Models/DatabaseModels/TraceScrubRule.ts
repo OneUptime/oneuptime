@@ -6,8 +6,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -23,7 +21,6 @@ import { JSONObject } from "../../Types/JSON";
 import Permission from "../../Types/Permission";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import { TRACE_SCRUB_RULE_DEFAULTS } from "../../Types/Telemetry/ScrubRule";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @EnableDocumentation()
 @TableBillingAccessControl({
@@ -35,9 +32,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 @TenantColumn("projectId")
 @ListOrderColumn({ column: "sortOrder", scopeColumns: ["projectId"] })
 @CrudApiEndpoint(new Route("/trace-scrub-rule"))
-@Entity({
-  name: "TraceScrubRule",
-})
 @TableMetadata({
   tableName: "TraceScrubRule",
   singularName: "Trace Scrub Rule",
@@ -99,18 +93,6 @@ export default class TraceScrubRule extends BaseModel {
     title: "Project",
     description: "Relation to the project this trace scrub rule belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -131,18 +113,12 @@ export default class TraceScrubRule extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this trace scrub rule belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -175,11 +151,6 @@ export default class TraceScrubRule extends BaseModel {
     title: "Name",
     description: "Friendly name for this scrub rule.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public name?: string = undefined;
 
   @ColumnAccessControl({
@@ -210,11 +181,6 @@ export default class TraceScrubRule extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Description",
     description: "Description of what this scrub rule does.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public description?: string = undefined;
 
@@ -249,11 +215,6 @@ export default class TraceScrubRule extends BaseModel {
     description:
       "The type of sensitive data to detect: email, creditCard, ssn, phoneNumber, ipAddress, postalCode (UK and Canadian postcodes, and US ZIP codes beside a word or under a key that names them), coordinates (latitude and longitude pairs, and a lone coordinate beside a word or under a key that names it), sensitiveKeys (the whole value of every attribute whose key looks sensitive, such as password or token), namedKeys (the whole value of the attributes in attributeKeys), or custom (the regular expression in customRegex). Any other value is refused: it would scrub nothing.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public patternType?: string = undefined;
 
   @ColumnAccessControl({
@@ -285,11 +246,6 @@ export default class TraceScrubRule extends BaseModel {
     title: "Custom Regex",
     description:
       "The regular expression a 'custom' rule scrubs, written without slashes or flags and matched case-sensitively. Required when patternType is 'custom': a pattern that is empty, does not compile, or matches empty text is refused. Ignored for the other pattern types.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public customRegex?: string = undefined;
 
@@ -326,12 +282,6 @@ export default class TraceScrubRule extends BaseModel {
     defaultValue: TRACE_SCRUB_RULE_DEFAULTS.scrubAction,
     isDefaultValueColumn: true,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: TRACE_SCRUB_RULE_DEFAULTS.scrubAction,
-  })
   public scrubAction?: string = undefined;
 
   @ColumnAccessControl({
@@ -365,12 +315,6 @@ export default class TraceScrubRule extends BaseModel {
       "Which span fields to scrub: 'name' (the span name), 'attributes' (attribute values), 'events' (span event attributes), or 'all', the default. A sensitiveKeys rule always scrubs attribute and event attribute values, whatever this says.",
     defaultValue: TRACE_SCRUB_RULE_DEFAULTS.fieldsToScrub,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: TRACE_SCRUB_RULE_DEFAULTS.fieldsToScrub,
   })
   public fieldsToScrub?: string = undefined;
 
@@ -410,10 +354,6 @@ export default class TraceScrubRule extends BaseModel {
     description:
       "The attributes this rule reads, each by its key or a dotted prefix of it (customer_name, request.headers). A Named Attributes rule hides the whole value of each; any other pattern looks for its matches only in their values. Empty for every attribute.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
-  })
   public attributeKeys?: Array<string> = undefined;
 
   /*
@@ -443,10 +383,6 @@ export default class TraceScrubRule extends BaseModel {
     title: "Proof",
     description:
       "Written by OneUptime: how this rule was proven to hide what Data Security found, on the very spans it was found in - the records read, the values that held the data and the share of other values it changed. It counts only while the rule is unchanged.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
   })
   public proof?: JSONObject = undefined;
 
@@ -489,18 +425,6 @@ export default class TraceScrubRule extends BaseModel {
     description:
       "The service whose spans this rule scrubs. Leave it empty to scrub the spans of every service in the project.",
   })
-  @ManyToOne(
-    () => {
-      return Service;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "serviceId" })
   public service?: Service = undefined;
 
   @ColumnAccessControl({
@@ -525,7 +449,6 @@ export default class TraceScrubRule extends BaseModel {
       Permission.EditProjectTraceScrubRule,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -533,11 +456,6 @@ export default class TraceScrubRule extends BaseModel {
     title: "Service ID",
     description:
       "ID of the service whose spans this rule scrubs: a rule that names a service scrubs only the spans that service sends. Null scrubs the spans of every service in the project.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public serviceId?: ObjectID = undefined;
 
@@ -563,7 +481,6 @@ export default class TraceScrubRule extends BaseModel {
       Permission.EditProjectTraceScrubRule,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.Boolean,
@@ -572,11 +489,6 @@ export default class TraceScrubRule extends BaseModel {
     description: "Whether this scrub rule is active.",
     defaultValue: TRACE_SCRUB_RULE_DEFAULTS.isEnabled,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Boolean,
-    default: TRACE_SCRUB_RULE_DEFAULTS.isEnabled,
   })
   public isEnabled?: boolean = undefined;
 
@@ -610,11 +522,6 @@ export default class TraceScrubRule extends BaseModel {
     description:
       "Where this rule is applied among the project's span scrub rules, lowest number first. A new rule is added to the end of the list. Setting a number places it there and moves no other one: two at one number are read the older first. In the dashboard, drag the rows to reorder them.",
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 0,
-  })
   public sortOrder?: number = undefined;
 
   @ColumnAccessControl({
@@ -638,17 +545,6 @@ export default class TraceScrubRule extends BaseModel {
     title: "Created By User",
     description: "Relation to the user who created this trace scrub rule.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -669,11 +565,6 @@ export default class TraceScrubRule extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "ID of the user who created this trace scrub rule.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

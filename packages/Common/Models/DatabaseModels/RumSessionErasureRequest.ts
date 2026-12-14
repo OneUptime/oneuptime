@@ -5,9 +5,6 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
-import { getBigIntDatabaseTransformer } from "../../Types/Database/BigIntColumnTransformer";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
@@ -16,7 +13,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * A standing instruction to delete session replay data, and the record
@@ -95,12 +91,7 @@ const CREATE_PERMISSIONS: Array<Permission> = [
  * first. It does not filter on projectId, so a projectId-leading index
  * cannot serve it - the leading column has to be status.
  */
-@Index(["status", "requestedAt"])
 /* The per-project listing in the UI. */
-@Index(["projectId", "status", "requestedAt"])
-@Entity({
-  name: "RumSessionErasureRequest",
-})
 export default class RumSessionErasureRequest extends BaseModel {
   @ColumnAccessControl({
     create: CREATE_PERMISSIONS,
@@ -114,18 +105,6 @@ export default class RumSessionErasureRequest extends BaseModel {
     title: "Project",
     description: "Relation to Project this erasure request belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -139,11 +118,6 @@ export default class RumSessionErasureRequest extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the Project this erasure request belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -174,18 +148,6 @@ export default class RumSessionErasureRequest extends BaseModel {
     description:
       "Application this erasure request is scoped to, if any. Nulled out rather than cascaded if the application is deleted, so the request outlives its target.",
   })
-  @ManyToOne(
-    () => {
-      return RumApplication;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "rumApplicationId" })
   public rumApplication?: RumApplication = undefined;
 
   @ColumnAccessControl({
@@ -193,7 +155,6 @@ export default class RumSessionErasureRequest extends BaseModel {
     read: READ_PERMISSIONS,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -201,11 +162,6 @@ export default class RumSessionErasureRequest extends BaseModel {
     title: "RUM Application ID",
     description:
       "ID of the application this erasure request is scoped to. Null for a project-wide request, and nulled if the application is later deleted.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public rumApplicationId?: ObjectID = undefined;
 
@@ -222,11 +178,6 @@ export default class RumSessionErasureRequest extends BaseModel {
     title: "Request Type",
     description:
       "What the request identifies: BySessionId, ByIdentifiedUserKey, ByDateRange or ByRumApplication.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public requestType?: RumSessionErasureRequestType = undefined;
 
@@ -247,11 +198,6 @@ export default class RumSessionErasureRequest extends BaseModel {
     description:
       "The value the request type is matched against: a session id, an end-user key, or an application id. Unused for a date-range request.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public targetValue?: string = undefined;
 
   @ColumnAccessControl({
@@ -266,10 +212,6 @@ export default class RumSessionErasureRequest extends BaseModel {
     description:
       "Inclusive lower bound on session start time for a date-range request.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public startDate?: Date = undefined;
 
   @ColumnAccessControl({
@@ -283,10 +225,6 @@ export default class RumSessionErasureRequest extends BaseModel {
     title: "End Date",
     description:
       "Inclusive upper bound on session start time for a date-range request.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public endDate?: Date = undefined;
 
@@ -315,12 +253,6 @@ export default class RumSessionErasureRequest extends BaseModel {
       "Pending, InProgress, Completed or Failed. Written by the erasure worker; a request is always created Pending regardless of what the client sends.",
     defaultValue: RumSessionErasureRequestStatus.Pending,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: RumSessionErasureRequestStatus.Pending,
-  })
   public status?: RumSessionErasureRequestStatus = undefined;
 
   @ColumnAccessControl({
@@ -335,17 +267,6 @@ export default class RumSessionErasureRequest extends BaseModel {
     title: "Requested by User",
     description: "Relation to the user who raised this erasure request.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "requestedByUserId" })
   public requestedByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -361,11 +282,6 @@ export default class RumSessionErasureRequest extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Requested by User ID",
     description: "ID of the user who raised this erasure request.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public requestedByUserId?: ObjectID = undefined;
 
@@ -389,10 +305,6 @@ export default class RumSessionErasureRequest extends BaseModel {
     description:
       "When the request was raised. Also the worker's queue ordering, so the oldest outstanding erasure runs first.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Date,
-  })
   public requestedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -407,10 +319,6 @@ export default class RumSessionErasureRequest extends BaseModel {
     title: "Completed At",
     description:
       "When the erasure finished. Null while the request is outstanding.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public completedAt?: Date = undefined;
 
@@ -427,12 +335,6 @@ export default class RumSessionErasureRequest extends BaseModel {
     title: "Sessions Deleted",
     description: "How many session headers the erasure removed.",
     defaultValue: 0,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Number,
-    unique: false,
-    default: 0,
   })
   public sessionsDeleted?: number = undefined;
 
@@ -451,12 +353,6 @@ export default class RumSessionErasureRequest extends BaseModel {
       "How many processing runs have failed for this request. An erasure is retried until this reaches the retry cap; only then is it marked Failed and the Project Owners are notified — a right-to-erasure obligation must not die silently on one transient error.",
     defaultValue: 0,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Number,
-    unique: false,
-    default: 0,
-  })
   public attempts?: number = undefined;
 
   @ColumnAccessControl({
@@ -473,12 +369,6 @@ export default class RumSessionErasureRequest extends BaseModel {
     description:
       "How many recording chunks the erasure removed. Reported separately from sessions because a mismatch is how a partial erasure is spotted.",
     defaultValue: 0,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Number,
-    unique: false,
-    default: 0,
   })
   public chunksDeleted?: number = undefined;
 
@@ -507,17 +397,6 @@ export default class RumSessionErasureRequest extends BaseModel {
       "How many product analytics rows the erasure removed: session summaries, monthly user rows and events. Each is counted once, just before it is deleted.",
     defaultValue: 0,
   })
-  @Column({
-    type: ColumnType.BigPositiveNumber,
-    nullable: false,
-    unique: false,
-    default: 0,
-    /*
-     * Keeps `undefined` as it is, so this NOT NULL column's DEFAULT 0 is
-     * what a create gets (Types/Database/BigIntColumnTransformer).
-     */
-    transformer: getBigIntDatabaseTransformer(),
-  })
   public productAnalyticsRowsDeleted?: number = undefined;
 
   @ColumnAccessControl({
@@ -531,11 +410,6 @@ export default class RumSessionErasureRequest extends BaseModel {
     title: "Failure Reason",
     description:
       "Why the erasure failed, if it did. Surfaced to the requester rather than only logged - an erasure that silently failed is worse than one that visibly did.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public failureReason?: string = undefined;
 
@@ -555,11 +429,6 @@ export default class RumSessionErasureRequest extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "ID of the user who created this row.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

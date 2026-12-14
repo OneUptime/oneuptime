@@ -8,8 +8,6 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -17,13 +15,11 @@ import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TimeOrderedIds from "../../Types/Database/TimeOrderedIds";
 import TenantColumn from "../../Types/Database/TenantColumn";
-import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import LlmLogStatus from "../../Types/LlmLogStatus";
 import LlmType from "../../Types/LLM/LlmType";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @EnableDocumentation()
 @TenantColumn("projectId")
@@ -41,9 +37,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 })
 @CrudApiEndpoint(new Route("/llm-log"))
 @TimeOrderedIds()
-@Entity({
-  name: "LlmLog",
-})
 @TableMetadata({
   tableName: "LlmLog",
   singularName: "LLM Log",
@@ -68,18 +61,12 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
  * keeps the schema builder from dropping it or generating a second copy (see
  * UnsynchronizedIndex).
  */
-@Index(
-  "IDX_LLM_LOG_PROJECT_CREATED_AT",
-  ["projectId", "createdAt"],
-  UNSYNCHRONIZED_INDEX,
-)
 /*
  * ("createdAt") for the daily purge by age (OlderRowsPurge), which reads
  * every project's rows written before its cutoff. A B-tree, not BRIN: once
  * purged pages are written again, a BRIN range keeps its oldest minimum and
  * the read visits it anyway (#12736).
  */
-@Index(["createdAt"])
 export default class LlmLog extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -99,18 +86,6 @@ export default class LlmLog extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -124,18 +99,12 @@ export default class LlmLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -159,18 +128,6 @@ export default class LlmLog extends BaseModel {
     title: "LLM Provider",
     description: "LLM Provider used for this API call",
   })
-  @ManyToOne(
-    () => {
-      return LlmProvider;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "llmProviderId" })
   public llmProvider?: LlmProvider = undefined;
 
   @ColumnAccessControl({
@@ -184,18 +141,12 @@ export default class LlmLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     canReadOnRelationQuery: true,
     title: "LLM Provider ID",
     description: "ID of LLM Provider used for this API call",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public llmProviderId?: ObjectID = undefined;
 
@@ -219,11 +170,6 @@ export default class LlmLog extends BaseModel {
     description: "Name of the LLM Provider at time of call",
     canReadOnRelationQuery: false,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public llmProviderName?: string = undefined;
 
   @ColumnAccessControl({
@@ -246,11 +192,6 @@ export default class LlmLog extends BaseModel {
       "Type of LLM (OpenAI, Azure OpenAI, Anthropic, Groq, Mistral, Ollama)",
     canReadOnRelationQuery: false,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public llmType?: LlmType = undefined;
 
   @ColumnAccessControl({
@@ -270,11 +211,6 @@ export default class LlmLog extends BaseModel {
     title: "Model Name",
     description: "Name of the model used (e.g., gpt-4, claude-3-opus)",
     canReadOnRelationQuery: false,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public modelName?: string = undefined;
 
@@ -297,11 +233,6 @@ export default class LlmLog extends BaseModel {
     canReadOnRelationQuery: false,
     isDefaultValueColumn: true,
     defaultValue: false,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Boolean,
-    default: false,
   })
   public isGlobalProvider?: boolean = undefined;
 
@@ -326,11 +257,6 @@ export default class LlmLog extends BaseModel {
     canReadOnRelationQuery: false,
     isDefaultValueColumn: true,
     defaultValue: 0,
-  })
-  @Column({
-    nullable: false,
-    default: 0,
-    type: ColumnType.Number,
   })
   public totalTokens?: number = undefined;
 
@@ -360,11 +286,6 @@ export default class LlmLog extends BaseModel {
     isDefaultValueColumn: true,
     defaultValue: 0,
   })
-  @Column({
-    nullable: false,
-    default: 0,
-    type: ColumnType.Number,
-  })
   public completionTokens?: number = undefined;
 
   @ColumnAccessControl({
@@ -387,11 +308,6 @@ export default class LlmLog extends BaseModel {
     canReadOnRelationQuery: false,
     isDefaultValueColumn: true,
     defaultValue: 0,
-  })
-  @Column({
-    nullable: false,
-    default: 0,
-    type: ColumnType.Number,
   })
   public cachedInputTokens?: number = undefined;
 
@@ -416,11 +332,6 @@ export default class LlmLog extends BaseModel {
     isDefaultValueColumn: true,
     defaultValue: 0,
   })
-  @Column({
-    nullable: false,
-    default: 0,
-    type: ColumnType.Number,
-  })
   public cacheCreationTokens?: number = undefined;
 
   // Cost tracking
@@ -444,11 +355,6 @@ export default class LlmLog extends BaseModel {
     canReadOnRelationQuery: false,
     isDefaultValueColumn: true,
     defaultValue: 0,
-  })
-  @Column({
-    nullable: false,
-    default: 0,
-    type: ColumnType.Number,
   })
   public costInUSDCents?: number = undefined;
 
@@ -477,10 +383,6 @@ export default class LlmLog extends BaseModel {
       "The price per million tokens this call was billed at, in USD cents: its provider's, or its fast model's for a call on the fast model.",
     canReadOnRelationQuery: false,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
-  })
   public costPerMillionTokensInUSDCents?: number = undefined;
 
   @ColumnAccessControl({
@@ -502,11 +404,6 @@ export default class LlmLog extends BaseModel {
     canReadOnRelationQuery: false,
     isDefaultValueColumn: true,
     defaultValue: false,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Boolean,
-    default: false,
   })
   public wasBilled?: boolean = undefined;
 
@@ -531,11 +428,6 @@ export default class LlmLog extends BaseModel {
     description: "Status of the LLM API call",
     canReadOnRelationQuery: false,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public status?: LlmLogStatus = undefined;
 
   @ColumnAccessControl({
@@ -555,11 +447,6 @@ export default class LlmLog extends BaseModel {
     title: "Status Message",
     description: "Status Message (error details if failed)",
     canReadOnRelationQuery: false,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public statusMessage?: string = undefined;
 
@@ -584,11 +471,6 @@ export default class LlmLog extends BaseModel {
       "The feature that triggered this API call (e.g., IncidentPostmortem)",
     canReadOnRelationQuery: false,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public feature?: string = undefined;
 
   @ColumnAccessControl({
@@ -609,10 +491,6 @@ export default class LlmLog extends BaseModel {
     description: "The prompt sent to the LLM (truncated)",
     canReadOnRelationQuery: false,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
-  })
   public requestPrompt?: string = undefined;
 
   @ColumnAccessControl({
@@ -632,10 +510,6 @@ export default class LlmLog extends BaseModel {
     title: "Response Preview",
     description: "Preview of the LLM response (truncated)",
     canReadOnRelationQuery: false,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
   })
   public responsePreview?: string = undefined;
 
@@ -659,18 +533,6 @@ export default class LlmLog extends BaseModel {
     title: "Incident",
     description: "Incident associated with this LLM call (if any)",
   })
-  @ManyToOne(
-    () => {
-      return Incident;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "incidentId" })
   public incident?: Incident = undefined;
 
   @ColumnAccessControl({
@@ -684,18 +546,12 @@ export default class LlmLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     canReadOnRelationQuery: true,
     title: "Incident ID",
     description: "ID of Incident associated with this LLM call (if any)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public incidentId?: ObjectID = undefined;
 
@@ -717,18 +573,6 @@ export default class LlmLog extends BaseModel {
     title: "Alert",
     description: "Alert associated with this LLM call (if any)",
   })
-  @ManyToOne(
-    () => {
-      return Alert;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "alertId" })
   public alert?: Alert = undefined;
 
   @ColumnAccessControl({
@@ -742,18 +586,12 @@ export default class LlmLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     canReadOnRelationQuery: true,
     title: "Alert ID",
     description: "ID of Alert associated with this LLM call (if any)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public alertId?: ObjectID = undefined;
 
@@ -768,18 +606,12 @@ export default class LlmLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     canReadOnRelationQuery: true,
     title: "AI Run ID",
     description: "ID of the AI run this LLM call was part of (if any)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public aiRunId?: ObjectID = undefined;
 
@@ -801,18 +633,6 @@ export default class LlmLog extends BaseModel {
     title: "Scheduled Maintenance",
     description: "Scheduled Maintenance associated with this LLM call (if any)",
   })
-  @ManyToOne(
-    () => {
-      return ScheduledMaintenance;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "scheduledMaintenanceId" })
   public scheduledMaintenance?: ScheduledMaintenance = undefined;
 
   @ColumnAccessControl({
@@ -826,7 +646,6 @@ export default class LlmLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -834,11 +653,6 @@ export default class LlmLog extends BaseModel {
     title: "Scheduled Maintenance ID",
     description:
       "ID of Scheduled Maintenance associated with this LLM call (if any)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public scheduledMaintenanceId?: ObjectID = undefined;
 
@@ -862,18 +676,6 @@ export default class LlmLog extends BaseModel {
     title: "User",
     description: "User who triggered this LLM call (if any)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "userId" })
   public user?: User = undefined;
 
   @ColumnAccessControl({
@@ -887,18 +689,12 @@ export default class LlmLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     canReadOnRelationQuery: true,
     title: "User ID",
     description: "ID of User who triggered this LLM call (if any)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public userId?: ObjectID = undefined;
 
@@ -922,10 +718,6 @@ export default class LlmLog extends BaseModel {
     description: "When the LLM request started",
     canReadOnRelationQuery: false,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public requestStartedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -946,10 +738,6 @@ export default class LlmLog extends BaseModel {
     description: "When the LLM request completed",
     canReadOnRelationQuery: false,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public requestCompletedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -969,10 +757,6 @@ export default class LlmLog extends BaseModel {
     title: "Duration (ms)",
     description: "Request duration in milliseconds",
     canReadOnRelationQuery: false,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
   })
   public durationMs?: number = undefined;
 }

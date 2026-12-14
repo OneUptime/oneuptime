@@ -1,13 +1,10 @@
 import Label from "./Label";
 import Project from "./Project";
 import User from "./User";
-import NetworkDeviceLinkRuleScope from "../../Types/NetworkDevice/NetworkDeviceLinkRuleScope";
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -17,14 +14,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import {
-  Column,
-  Entity,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 
 /*
  * Bulk uplinks, expressed with labels.
@@ -83,9 +72,6 @@ import {
   ],
 })
 @CrudApiEndpoint(new Route("/network-device-link-rule"))
-@Entity({
-  name: "NetworkDeviceLinkRule",
-})
 @TableMetadata({
   tableName: "NetworkDeviceLinkRule",
   singularName: "Network Device Link Rule",
@@ -117,18 +103,6 @@ export default class NetworkDeviceLinkRule extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -152,11 +126,6 @@ export default class NetworkDeviceLinkRule extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -187,11 +156,6 @@ export default class NetworkDeviceLinkRule extends BaseModel {
     description: "Friendly name for this rule",
     example: "Floor 1 access points uplink to the floor switch",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public name?: string = undefined;
 
   @ColumnAccessControl({
@@ -218,10 +182,6 @@ export default class NetworkDeviceLinkRule extends BaseModel {
     type: TableColumnType.LongText,
     title: "Description",
     description: "Description of this rule",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
   })
   public description?: string = undefined;
 
@@ -253,11 +213,6 @@ export default class NetworkDeviceLinkRule extends BaseModel {
       "Whether this rule draws links. Disable to take its edges off the map without deleting the rule.",
     defaultValue: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
-  })
   public isEnabled?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -287,23 +242,6 @@ export default class NetworkDeviceLinkRule extends BaseModel {
     description:
       "Devices carrying ALL of these labels each get one uplink drawn to the parent device. Empty matches nothing — a rule that linked every device in the project is never what anyone meant.",
   })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "NetworkDeviceLinkRuleChildLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "networkDeviceLinkRuleId",
-      referencedColumnName: "_id",
-    },
-  })
   public childDeviceLabels?: Array<Label> = undefined;
 
   @ColumnAccessControl({
@@ -332,23 +270,6 @@ export default class NetworkDeviceLinkRule extends BaseModel {
     title: "Parent Device Labels",
     description:
       "The device carrying ALL of these labels is what the children uplink to. It has to identify exactly one device: match none and the rule draws nothing, match several and the rule is ambiguous and also draws nothing.",
-  })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "NetworkDeviceLinkRuleParentLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "networkDeviceLinkRuleId",
-      referencedColumnName: "_id",
-    },
   })
   public parentDeviceLabels?: Array<Label> = undefined;
 
@@ -380,12 +301,6 @@ export default class NetworkDeviceLinkRule extends BaseModel {
       "How wide the 'exactly one parent device' question is asked. Project (the default) looks for one parent across the whole project. Site asks once per site, so the same rule can draw an uplink in every building. Rules created before this existed are Project.",
     example: "Project",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: NetworkDeviceLinkRuleScope.Project,
-  })
   public scope?: string = undefined;
 
   @ColumnAccessControl({
@@ -411,17 +326,6 @@ export default class NetworkDeviceLinkRule extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -444,11 +348,6 @@ export default class NetworkDeviceLinkRule extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

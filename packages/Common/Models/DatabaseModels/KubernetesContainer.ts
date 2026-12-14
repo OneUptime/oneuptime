@@ -5,8 +5,6 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
@@ -15,7 +13,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * ------------------------------------------------------------------
@@ -65,13 +62,6 @@ const READ_PERMISSIONS: Array<Permission> = [
   tableDescription:
     "Snapshot of a single container inside a Pod, populated by the telemetry ingest pipeline. Not user-editable.",
 })
-@Index(
-  ["projectId", "kubernetesClusterId", "podNamespaceKey", "podName", "name"],
-  { unique: true },
-)
-@Entity({
-  name: "KubernetesContainer",
-})
 export default class KubernetesContainer extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -85,18 +75,6 @@ export default class KubernetesContainer extends BaseModel {
     title: "Project",
     description: "Relation to Project this container belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -110,11 +88,6 @@ export default class KubernetesContainer extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the Project this container belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -130,18 +103,6 @@ export default class KubernetesContainer extends BaseModel {
     title: "Kubernetes Cluster",
     description: "Cluster this container lives in.",
   })
-  @ManyToOne(
-    () => {
-      return KubernetesCluster;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "kubernetesClusterId" })
   public kubernetesCluster?: KubernetesCluster = undefined;
 
   @ColumnAccessControl({
@@ -149,18 +110,12 @@ export default class KubernetesContainer extends BaseModel {
     read: READ_PERMISSIONS,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Kubernetes Cluster ID",
     description: "ID of the Kubernetes Cluster this container lives in.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public kubernetesClusterId?: ObjectID = undefined;
 
@@ -177,12 +132,6 @@ export default class KubernetesContainer extends BaseModel {
     description:
       "Namespace of the parent Pod. Empty string for the rare cluster-scoped pod case; kept non-null so the upsert unique index works.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: "",
-  })
   public podNamespaceKey?: string = undefined;
 
   @ColumnAccessControl({
@@ -198,11 +147,6 @@ export default class KubernetesContainer extends BaseModel {
     description:
       "metadata.name of the parent Pod. Generated pod names (deployment + replicaset hash + pod hash) routinely run past 100 characters, so this is a 500-char column rather than the usual 100.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public podName?: string = undefined;
 
   @ColumnAccessControl({
@@ -217,11 +161,6 @@ export default class KubernetesContainer extends BaseModel {
     title: "Name",
     description: "Container name (spec.containers[].name).",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public name?: string = undefined;
 
   @ColumnAccessControl({
@@ -235,11 +174,6 @@ export default class KubernetesContainer extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Image",
     description: "Container image reference (spec.containers[].image).",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public image?: string = undefined;
 
@@ -256,11 +190,6 @@ export default class KubernetesContainer extends BaseModel {
     description:
       "Container state from status.containerStatuses[].state (running / waiting / terminated). Null until status is observed.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public state?: string = undefined;
 
   @ColumnAccessControl({
@@ -275,11 +204,6 @@ export default class KubernetesContainer extends BaseModel {
     title: "Reason",
     description:
       "Container state reason (e.g. ImagePullBackOff, CrashLoopBackOff). Surfaced on the list page when the container is not Running.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public reason?: string = undefined;
 
@@ -296,10 +220,6 @@ export default class KubernetesContainer extends BaseModel {
     description:
       "True when status.containerStatuses[].ready is true. Null until status is observed.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Boolean,
-  })
   public isReady?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -314,10 +234,6 @@ export default class KubernetesContainer extends BaseModel {
     title: "Restart Count",
     description:
       "Restart counter from status.containerStatuses[].restartCount.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.PositiveNumber,
   })
   public restartCount?: number = undefined;
 
@@ -334,25 +250,6 @@ export default class KubernetesContainer extends BaseModel {
     description:
       "spec.containers[].resources.limits.memory parsed to bytes, used to render the % memory bar on the list view.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.BigPositiveNumber,
-    transformer: {
-      to: (value: number | null | undefined): string | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        return Math.trunc(value).toString();
-      },
-      from: (value: string | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        const parsed: number = parseInt(value, 10);
-        return isNaN(parsed) ? null : parsed;
-      },
-    },
-  })
   public memoryLimitBytes?: number = undefined;
 
   @ColumnAccessControl({
@@ -367,28 +264,6 @@ export default class KubernetesContainer extends BaseModel {
     title: "Latest CPU Percent",
     description:
       "Most recent CPU utilization percent for this container. Stored as decimal so sub-percent precision survives the round trip. Null until the first metric arrives.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Decimal,
-    transformer: {
-      to: (value: number | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        return value;
-      },
-      from: (value: string | number | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        if (typeof value === "number") {
-          return value;
-        }
-        const parsed: number = parseFloat(value);
-        return isNaN(parsed) ? null : parsed;
-      },
-    },
   })
   public latestCpuPercent?: number = undefined;
 
@@ -405,25 +280,6 @@ export default class KubernetesContainer extends BaseModel {
     description:
       "Most recent memory usage (bytes) for this container. Same lifecycle as latestCpuPercent.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.BigPositiveNumber,
-    transformer: {
-      to: (value: number | null | undefined): string | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        return Math.trunc(value).toString();
-      },
-      from: (value: string | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        const parsed: number = parseInt(value, 10);
-        return isNaN(parsed) ? null : parsed;
-      },
-    },
-  })
   public latestMemoryBytes?: number = undefined;
 
   @ColumnAccessControl({
@@ -438,10 +294,6 @@ export default class KubernetesContainer extends BaseModel {
     title: "Metrics Updated At",
     description:
       "Observed timestamp of the latest CPU/memory point. Acts as the monotonic guard for metric updates and the cutoff for staleness rendering.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public metricsUpdatedAt?: Date = undefined;
 
@@ -458,10 +310,6 @@ export default class KubernetesContainer extends BaseModel {
     description:
       "Agent-observed timestamp of the most recent Pod snapshot containing this container. Acts as the monotonic guard for upserts and the cutoff for stale-row cleanup.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Date,
-  })
   public lastSeenAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -477,17 +325,6 @@ export default class KubernetesContainer extends BaseModel {
     description:
       "Not user-facing; ingest writes as isRoot so this stays null in practice.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -499,11 +336,6 @@ export default class KubernetesContainer extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "ID of the user who created this row.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

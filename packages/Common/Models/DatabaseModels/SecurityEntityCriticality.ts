@@ -5,8 +5,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableAuditLog from "../../Types/Database/EnableAuditLog";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
@@ -20,7 +18,6 @@ import Permission from "../../Types/Permission";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import { SecurityEntityType } from "../../Types/SecurityCase/SecurityEntity";
 import { SecurityEntityCriticality as SecurityEntityCriticalityLevel } from "../../Types/SecurityCase/SecurityEntityRisk";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * How much a user, a host, an address or a data store matters to the
@@ -94,9 +91,6 @@ const editableColumnAccess: {
   update: updatePermissions,
 })
 @CrudApiEndpoint(new Route("/security-entity-criticality"))
-@Entity({
-  name: "SecurityEntityCriticality",
-})
 @TableMetadata({
   tableName: "SecurityEntityCriticality",
   singularName: "Entity Criticality",
@@ -118,18 +112,6 @@ export default class SecurityEntityCriticality extends BaseModel {
     title: "Project",
     description: "Relation to the project this entry belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -137,18 +119,12 @@ export default class SecurityEntityCriticality extends BaseModel {
     read: readPermissions,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this entry belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -160,11 +136,6 @@ export default class SecurityEntityCriticality extends BaseModel {
     title: "Value",
     description:
       "The user's sign-in name, the host's name, the address or the data store, matched whatever the case. * stands for any run of characters: dc-* names every domain controller.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public value?: string = undefined;
 
@@ -178,11 +149,6 @@ export default class SecurityEntityCriticality extends BaseModel {
     description:
       "User, Host, IP Address or Data Store: the kind of entity it is for. Empty is any kind.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public entityType?: SecurityEntityType = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -195,11 +161,6 @@ export default class SecurityEntityCriticality extends BaseModel {
     description:
       "How much it matters: Low (its risk counts half), High (one and a half times) or Extreme (twice).",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public criticality?: SecurityEntityCriticalityLevel = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -208,11 +169,6 @@ export default class SecurityEntityCriticality extends BaseModel {
     type: TableColumnType.LongText,
     title: "Description",
     description: "Why it matters this much, for whoever reads the list later.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public description?: string = undefined;
 
@@ -228,17 +184,6 @@ export default class SecurityEntityCriticality extends BaseModel {
     title: "Created By User",
     description: "The person who added the entry.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -250,11 +195,6 @@ export default class SecurityEntityCriticality extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "ID of the person who added the entry.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

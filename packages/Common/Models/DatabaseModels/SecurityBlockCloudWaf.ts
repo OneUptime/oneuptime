@@ -7,8 +7,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableAuditLog from "../../Types/Database/EnableAuditLog";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
@@ -25,7 +23,6 @@ import {
   SecurityBlockClientAddress,
   SecurityBlockCloudWafStatus,
 } from "../../Types/SecurityBlocklist/SecurityBlockCloudWaf";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * A CLOUD WAF THAT ENFORCES THE PROJECT'S BLOCKLIST (#10344): one AWS WAF
@@ -116,9 +113,6 @@ const serverColumnAccess: {
   update: writePermissions,
 })
 @CrudApiEndpoint(new Route("/security-block-cloud-waf"))
-@Entity({
-  name: "SecurityBlockCloudWaf",
-})
 @TableMetadata({
   tableName: "SecurityBlockCloudWaf",
   singularName: "Cloud WAF",
@@ -128,10 +122,6 @@ const serverColumnAccess: {
     "The WAFs of connected cloud accounts that enforce the project's blocklist: AWS WAF web ACLs, Azure WAF policies and Google Cloud Armor policies, each holding OneUptime's own rules.",
 })
 // One row a WAF, however many times it is picked.
-@Index(["projectId", "wafId"], {
-  unique: true,
-  where: `"deletedAt" IS NULL`,
-})
 export default class SecurityBlockCloudWaf extends BaseModel {
   @ColumnAccessControl(serverColumnAccess)
   @TableColumn({
@@ -141,22 +131,9 @@ export default class SecurityBlockCloudWaf extends BaseModel {
     title: "Project",
     description: "Relation to the project this WAF enforces the blocklist of.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl(serverColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -164,11 +141,6 @@ export default class SecurityBlockCloudWaf extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this WAF enforces the blocklist of.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -181,22 +153,9 @@ export default class SecurityBlockCloudWaf extends BaseModel {
     description:
       "Relation to the cloud connection OneUptime writes the WAF through.",
   })
-  @ManyToOne(
-    () => {
-      return CloudConnection;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "cloudConnectionId" })
   public cloudConnection?: CloudConnection = undefined;
 
   @ColumnAccessControl(serverColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -204,11 +163,6 @@ export default class SecurityBlockCloudWaf extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Cloud Connection ID",
     description: "ID of the cloud connection OneUptime writes the WAF through.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public cloudConnectionId?: ObjectID = undefined;
 
@@ -221,33 +175,15 @@ export default class SecurityBlockCloudWaf extends BaseModel {
     description:
       "Relation to the WAF's row in the cloud inventory, which it was picked from.",
   })
-  @ManyToOne(
-    () => {
-      return CloudResource;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "cloudResourceId" })
   public cloudResource?: CloudResource = undefined;
 
   @ColumnAccessControl(pickedColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     title: "Cloud Resource ID",
     description:
       "The WAF's row in the cloud inventory: a web ACL, Azure WAF policy or Cloud Armor policy of a connection whose blocking setting is on.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public cloudResourceId?: ObjectID = undefined;
 
@@ -258,11 +194,6 @@ export default class SecurityBlockCloudWaf extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Cloud",
     description: "The cloud the WAF is in: aws, azure or gcp.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public cloudProvider?: string = undefined;
 
@@ -275,11 +206,6 @@ export default class SecurityBlockCloudWaf extends BaseModel {
     description:
       "The WAF as its cloud names it: a web ACL's ARN, an Azure WAF policy's resource ID, or a Cloud Armor policy's name with its project.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public wafId?: string = undefined;
 
   @ColumnAccessControl(serverColumnAccess)
@@ -290,11 +216,6 @@ export default class SecurityBlockCloudWaf extends BaseModel {
     title: "Name",
     description: "The WAF's name: prod-alb.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public name?: string = undefined;
 
   @ColumnAccessControl(serverColumnAccess)
@@ -304,11 +225,6 @@ export default class SecurityBlockCloudWaf extends BaseModel {
     title: "Region",
     description:
       "The Region the WAF is in: us-east-1 for a CloudFront distribution's.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public region?: string = undefined;
 
@@ -323,12 +239,6 @@ export default class SecurityBlockCloudWaf extends BaseModel {
     defaultValue: SecurityBlockClientAddress.SourceIp,
     isDefaultValueColumn: true,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: SecurityBlockClientAddress.SourceIp,
-  })
   public clientAddress?: SecurityBlockClientAddress = undefined;
 
   @ColumnAccessControl(serverColumnAccess)
@@ -340,12 +250,6 @@ export default class SecurityBlockCloudWaf extends BaseModel {
     description:
       "Where the WAF stands, as OneUptime last read it: Checking, Enforcing, Waiting for your rule, No free priority, Applying, Changed by hand, or Failed.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: SecurityBlockCloudWafStatus.Checking,
-  })
   public status?: SecurityBlockCloudWafStatus = undefined;
 
   @ColumnAccessControl(serverColumnAccess)
@@ -355,10 +259,6 @@ export default class SecurityBlockCloudWaf extends BaseModel {
     title: "Status Message",
     description:
       "Why the WAF is not enforcing the blocklist, and what to do: empty when it is.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
   })
   public statusMessage?: string = undefined;
 
@@ -371,10 +271,6 @@ export default class SecurityBlockCloudWaf extends BaseModel {
     description:
       "Why the WAF is not enforcing the blocklist, as a sentence and its values that the Dashboard words in the reader's language: empty when it is.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public statusReason?: JSONObject = undefined;
 
   @ColumnAccessControl(serverColumnAccess)
@@ -385,10 +281,6 @@ export default class SecurityBlockCloudWaf extends BaseModel {
     description:
       "What OneUptime keeps in the WAF: its rules' names and priorities, what they hold or reference, and the metric whose sampled requests are evidence.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public ruleDetails?: JSONObject = undefined;
 
   @ColumnAccessControl(serverColumnAccess)
@@ -397,10 +289,6 @@ export default class SecurityBlockCloudWaf extends BaseModel {
     computed: true,
     title: "Checked At",
     description: "When OneUptime last read the WAF.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public checkedAt?: Date = undefined;
 
@@ -413,17 +301,6 @@ export default class SecurityBlockCloudWaf extends BaseModel {
     title: "Created By User",
     description: "The person who picked the WAF.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl(serverColumnAccess)
@@ -432,11 +309,6 @@ export default class SecurityBlockCloudWaf extends BaseModel {
     computed: true,
     title: "Created By User ID",
     description: "ID of the person who picked the WAF.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

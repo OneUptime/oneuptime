@@ -5,7 +5,6 @@ import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableAuditLog from "../../Types/Database/EnableAuditLog";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
@@ -17,7 +16,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * How Data Observability treats a project's databases, one row per project,
@@ -76,9 +74,6 @@ const createOnlyColumnAccess: {
 })
 @TenantColumn("projectId")
 @CrudApiEndpoint(new Route("/data-observability-setting"))
-@Entity({
-  name: "DataObservabilitySetting",
-})
 @TableMetadata({
   tableName: "DataObservabilitySetting",
   singularName: "Data Observability Setting",
@@ -93,7 +88,6 @@ const createOnlyColumnAccess: {
   update: writePermissions,
   delete: writePermissions,
 })
-@Index(["projectId"], { unique: true })
 export default class DataObservabilitySetting extends BaseModel {
   @ColumnAccessControl(createOnlyColumnAccess)
   @TableColumn({
@@ -103,18 +97,6 @@ export default class DataObservabilitySetting extends BaseModel {
     title: "Project",
     description: "Relation to the project these settings belong to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   // The unique index on the class is the index this column needs.
@@ -125,11 +107,6 @@ export default class DataObservabilitySetting extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project these settings belong to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -144,11 +121,6 @@ export default class DataObservabilitySetting extends BaseModel {
     defaultValue: 10,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 10,
-  })
   public maxGigabytesScannedPerCheck?: number = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -162,11 +134,6 @@ export default class DataObservabilitySetting extends BaseModel {
     defaultValue: true,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
-  })
   public waitWhenDatabaseIsBusy?: boolean = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -179,11 +146,6 @@ export default class DataObservabilitySetting extends BaseModel {
       "A failing check keeps up to 20 of the rows that broke it, with sensitive columns masked. They are stored in OneUptime. Turning this off deletes them.",
     defaultValue: false,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public keepFailingRows?: boolean = undefined;
 }

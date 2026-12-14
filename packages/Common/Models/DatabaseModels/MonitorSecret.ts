@@ -8,8 +8,6 @@ import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -23,15 +21,6 @@ import MonitorSecretAccess from "../../Types/Monitor/MonitorSecretAccess";
 import MonitorSecretType from "../../Types/Monitor/MonitorSecretType";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 
 @EnableDocumentation()
 @TableBillingAccessControl({
@@ -79,9 +68,6 @@ import {
   tableDescription:
     "Monitor Secret is a secret variable that can be used in monitors. For example you can store auth tokens, passwords, etc. in Monitor Secret and use them in your monitors. Monitor Secret is encrypted and only accessible by the probe.",
 })
-@Entity({
-  name: "MonitorSecret",
-})
 export default class MonitorSecret extends BaseModel {
   @ColumnAccessControl({
     create: [
@@ -105,18 +91,6 @@ export default class MonitorSecret extends BaseModel {
     description: "Relation to Project Resource in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -133,7 +107,6 @@ export default class MonitorSecret extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -141,11 +114,6 @@ export default class MonitorSecret extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -177,11 +145,6 @@ export default class MonitorSecret extends BaseModel {
     description: "Any friendly name of this object",
     example: "API_AUTH_TOKEN",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   @UniqueColumnBy("projectId")
   public name?: string = undefined;
 
@@ -211,11 +174,6 @@ export default class MonitorSecret extends BaseModel {
     title: "Description",
     description: "Friendly description that will help you remember",
     example: "API authentication token for third-party service integration",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public description?: string = undefined;
 
@@ -259,12 +217,6 @@ export default class MonitorSecret extends BaseModel {
     example: MonitorSecretType.TOTP,
     changesOnlyWith: "secretValue",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-    default: MonitorSecretType.Text,
-  })
   public secretType?: MonitorSecretType = undefined;
 
   @ColumnAccessControl({
@@ -288,10 +240,6 @@ export default class MonitorSecret extends BaseModel {
     description:
       "Secret value that you want to store in this object. For a TOTP secret, the setup key or the otpauth://totp link, which is stored as an otpauth://totp link. This value will be encrypted and only accessible by the probe.",
     example: "sk_test_1234567890abcdefghijklmnop",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
   })
   public secretValue?: string = undefined;
 
@@ -330,12 +278,6 @@ export default class MonitorSecret extends BaseModel {
     defaultValue: MonitorSecretAccess.SpecificMonitors,
     example: MonitorSecretAccess.AllMonitors,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-    default: MonitorSecretAccess.SpecificMonitors,
-  })
   public monitorAccess?: MonitorSecretAccess = undefined;
 
   @ColumnAccessControl({
@@ -363,23 +305,6 @@ export default class MonitorSecret extends BaseModel {
     description:
       "The monitors that can use this secret when Monitor Access is Specific Monitors. Ignored otherwise.",
     example: '["5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e"]',
-  })
-  @ManyToMany(
-    () => {
-      return Monitor;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "MonitorSecretMonitor",
-    inverseJoinColumn: {
-      name: "monitorId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "monitorSecretId",
-      referencedColumnName: "_id",
-    },
   })
   public monitors?: Array<Monitor> = undefined;
 
@@ -411,23 +336,6 @@ export default class MonitorSecret extends BaseModel {
       "When Monitor Access is Monitors With Labels, monitors that carry at least one of these labels can use this secret. Ignored otherwise.",
     example: '["5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e"]',
   })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "MonitorSecretLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "monitorSecretId",
-      referencedColumnName: "_id",
-    },
-  })
   public labels?: Array<Label> = undefined;
 
   @ColumnAccessControl({
@@ -453,17 +361,6 @@ export default class MonitorSecret extends BaseModel {
       "Relation to User who created this object (if this object was created by a User)",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -486,11 +383,6 @@ export default class MonitorSecret extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

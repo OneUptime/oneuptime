@@ -12,7 +12,6 @@ import TimeOrderedIds from "../../../Types/Database/TimeOrderedIds";
 import ObjectID from "../../../Types/ObjectID";
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
 import { SpyInstance } from "jest-mock";
-import { getMetadataArgsStorage } from "typeorm";
 
 /*
  * WHICH TABLES' NEW ROWS TAKE TIME-ORDERED IDS, AND HOW THEY TAKE THEM
@@ -228,20 +227,7 @@ describe("@TimeOrderedIds: the tables whose new rows take time-ordered ids", () 
   });
 });
 
-describe("a new row's id, as TypeORM inserts it", () => {
-  test("TypeORM calls the base model's listener before every insert of every table", () => {
-    const listeners: Array<{ target: unknown; type: string }> =
-      getMetadataArgsStorage().entityListeners.filter(
-        (listener: { target: unknown; propertyName: string }): boolean => {
-          return listener.propertyName === "stampTimeOrderedIdOnInsert";
-        },
-      );
-
-    expect(listeners).toHaveLength(1);
-    expect(listeners[0]!.target).toBe(BaseModel);
-    expect(listeners[0]!.type).toBe("before-insert");
-  });
-
+describe("a new row's id, when stamped on insert", () => {
   test("a marked table's row takes a time-ordered id of the moment it is inserted", () => {
     const at: number = Date.UTC(2026, 11, 4, 9, 17, 23, 456);
     jest.spyOn(Date, "now").mockReturnValue(at);

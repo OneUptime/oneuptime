@@ -5,7 +5,6 @@ import Route from "../../Types/API/Route";
 import AllowAccessIfSubscriptionIsUnpaid from "../../Types/Database/AccessControl/AllowAccessIfSubscriptionIsUnpaid";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import CurrentUserCanAccessRecordBy from "../../Types/Database/CurrentUserCanAccessRecordBy";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -15,7 +14,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * Bounds on the lead time, shared with the dashboard's custom-lead input.
@@ -56,9 +54,6 @@ export const DEFAULT_MINUTES_BEFORE_SHIFT: number = 24 * 60;
   update: [Permission.CurrentUser],
 })
 @CrudApiEndpoint(new Route("/user-on-call-shift-reminder"))
-@Entity({
-  name: "UserOnCallShiftReminder",
-})
 @TableMetadata({
   tableName: "UserOnCallShiftReminder",
   singularName: "On-Call Shift Reminder",
@@ -68,7 +63,6 @@ export const DEFAULT_MINUTES_BEFORE_SHIFT: number = 24 * 60;
     "How long before an on-call shift starts a user wants to be reminded.",
 })
 @CurrentUserCanAccessRecordBy("userId")
-@Index(["projectId", "userId", "minutesBeforeShift"], { unique: true })
 export default class UserOnCallShiftReminder extends BaseModel {
   @ColumnAccessControl({
     create: [Permission.CurrentUser],
@@ -82,18 +76,6 @@ export default class UserOnCallShiftReminder extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -109,11 +91,6 @@ export default class UserOnCallShiftReminder extends BaseModel {
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public projectId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -128,18 +105,6 @@ export default class UserOnCallShiftReminder extends BaseModel {
     title: "User",
     description: "Relation to the User who wants to be reminded",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "userId" })
   public user?: User = undefined;
 
   @ColumnAccessControl({
@@ -147,7 +112,6 @@ export default class UserOnCallShiftReminder extends BaseModel {
     read: [Permission.CurrentUser],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -155,11 +119,6 @@ export default class UserOnCallShiftReminder extends BaseModel {
     title: "User ID",
     description: "ID of the User who wants to be reminded",
     example: "7c9d8e0f-a1b2-4c3d-9e5f-8a7b9c0d1e2f",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public userId?: ObjectID = undefined;
 
@@ -181,10 +140,6 @@ export default class UserOnCallShiftReminder extends BaseModel {
     description:
       "How many minutes before the shift starts to send the reminder (15 to 20160).",
     example: 60,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
   })
   public minutesBeforeShift?: number = undefined;
 }

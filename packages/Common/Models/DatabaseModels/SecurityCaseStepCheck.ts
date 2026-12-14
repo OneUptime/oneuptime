@@ -8,8 +8,6 @@ import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -22,7 +20,6 @@ import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import SecurityCaseStepCheckState from "../../Types/SecurityCase/SecurityCaseStepCheckState";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * What OneUptime found when it checked a step of a security case's Response
@@ -79,9 +76,6 @@ const columnAccess: {
 })
 @CrudApiEndpoint(new Route("/security-case-step-check"))
 @OwnedThrough("securityCaseId", SecurityCase)
-@Entity({
-  name: "SecurityCaseStepCheck",
-})
 @TableMetadata({
   tableName: "SecurityCaseStepCheck",
   singularName: "Security Case Step Check",
@@ -97,7 +91,6 @@ const columnAccess: {
   },
 })
 // One check a step of a case.
-@Index(["securityCaseId", "stepKey"], { unique: true })
 export default class SecurityCaseStepCheck extends BaseModel {
   @ColumnAccessControl(columnAccess)
   @TableColumn({
@@ -107,33 +100,15 @@ export default class SecurityCaseStepCheck extends BaseModel {
     title: "Project",
     description: "Relation to the project this check belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl(columnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this check belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -145,18 +120,6 @@ export default class SecurityCaseStepCheck extends BaseModel {
     title: "Security Case",
     description: "The case whose step was checked.",
   })
-  @ManyToOne(
-    () => {
-      return SecurityCase;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "securityCaseId" })
   public securityCase?: SecurityCase = undefined;
 
   @ColumnAccessControl(columnAccess)
@@ -166,11 +129,6 @@ export default class SecurityCaseStepCheck extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Security Case ID",
     description: "ID of the case whose step was checked.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public securityCaseId?: ObjectID = undefined;
 
@@ -183,11 +141,6 @@ export default class SecurityCaseStepCheck extends BaseModel {
     description:
       "The step of the case's Response Plan that was checked: what it is, and what it is about.",
     example: "contain:block-ip:203.0.113.7",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public stepKey?: string = undefined;
 
@@ -202,11 +155,6 @@ export default class SecurityCaseStepCheck extends BaseModel {
       "What OneUptime found: Verified, Looks Done (it fits, but OneUptime cannot prove who did it), Not Done, Cannot Tell (no data to check with), Regressed (it was done, and stopped holding) or Not Needed.",
     example: SecurityCaseStepCheckState.Verified,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public state?: SecurityCaseStepCheckState = undefined;
 
   @ColumnAccessControl(columnAccess)
@@ -216,10 +164,6 @@ export default class SecurityCaseStepCheck extends BaseModel {
     title: "Evidence",
     description:
       "Why OneUptime says so: the sentence the step says, what else it saw, links to the traces, events or product, and the figures it worked from.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.JSON,
   })
   public evidence?: JSONObject = undefined;
 
@@ -231,10 +175,6 @@ export default class SecurityCaseStepCheck extends BaseModel {
     title: "Checked At",
     description: "When OneUptime last checked the step.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Date,
-  })
   public checkedAt?: Date = undefined;
 
   @ColumnAccessControl(columnAccess)
@@ -245,10 +185,6 @@ export default class SecurityCaseStepCheck extends BaseModel {
     title: "State Since",
     description: "Since when the step has been in its state.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Date,
-  })
   public stateSince?: Date = undefined;
 
   /*
@@ -257,17 +193,12 @@ export default class SecurityCaseStepCheck extends BaseModel {
    * checks - the case closed, or the step left the plan.
    */
   @ColumnAccessControl(columnAccess)
-  @Index()
   @TableColumn({
     volatile: true,
     type: TableColumnType.Date,
     title: "Next Check At",
     description:
       "When OneUptime next checks the step. Empty when it no longer checks it: the case is closed, or the step left the plan.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public nextCheckAt?: Date = undefined;
 
@@ -279,17 +210,6 @@ export default class SecurityCaseStepCheck extends BaseModel {
     title: "Created By User",
     description: "Unused: OneUptime writes every check.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl(columnAccess)
@@ -297,11 +217,6 @@ export default class SecurityCaseStepCheck extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "Unused: OneUptime writes every check.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

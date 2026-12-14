@@ -1,5 +1,4 @@
 import UniqueNameWhenRequired from "../../Types/Database/UniqueNameWhenRequired";
-import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import Project from "./Project";
 import User from "./User";
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
@@ -8,8 +7,6 @@ import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -22,7 +19,6 @@ import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import StatusPageSubscriberNotificationEventType from "../../Types/StatusPage/StatusPageSubscriberNotificationEventType";
 import StatusPageSubscriberNotificationMethod from "../../Types/StatusPage/StatusPageSubscriberNotificationMethod";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @EnableDocumentation()
 @TenantColumn("projectId")
@@ -90,14 +86,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
  * that @Index() cannot express. Declared here only so the schema builder
  * leaves it alone (UNSYNCHRONIZED_INDEX).
  */
-@Index(
-  "IDX_STATUSPAGESUBSCRIBERNOTIFICATIONTEMPLATE_PROJECT_NAME_KEY",
-  ["projectId", "templateName"],
-  UNSYNCHRONIZED_INDEX,
-)
-@Entity({
-  name: "StatusPageSubscriberNotificationTemplate",
-})
 export default class StatusPageSubscriberNotificationTemplate extends BaseModel {
   @ColumnAccessControl({
     create: [
@@ -127,18 +115,6 @@ export default class StatusPageSubscriberNotificationTemplate extends BaseModel 
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -162,18 +138,12 @@ export default class StatusPageSubscriberNotificationTemplate extends BaseModel 
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -213,11 +183,6 @@ export default class StatusPageSubscriberNotificationTemplate extends BaseModel 
     description: "A friendly name for this notification template",
     canReadOnRelationQuery: true,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public templateName?: string = undefined;
 
   @ColumnAccessControl({
@@ -254,11 +219,6 @@ export default class StatusPageSubscriberNotificationTemplate extends BaseModel 
     title: "Template Description",
     description: "A description for this notification template",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public templateDescription?: string = undefined;
 
   @ColumnAccessControl({
@@ -289,7 +249,6 @@ export default class StatusPageSubscriberNotificationTemplate extends BaseModel 
       Permission.EditStatusPageSubscriberNotificationTemplate,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
@@ -298,11 +257,6 @@ export default class StatusPageSubscriberNotificationTemplate extends BaseModel 
     description:
       "The type of event this template is for (e.g., Incident Created, Announcement Created)",
     canReadOnRelationQuery: true,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public eventType?: StatusPageSubscriberNotificationEventType = undefined;
 
@@ -334,7 +288,6 @@ export default class StatusPageSubscriberNotificationTemplate extends BaseModel 
       Permission.EditStatusPageSubscriberNotificationTemplate,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
@@ -343,11 +296,6 @@ export default class StatusPageSubscriberNotificationTemplate extends BaseModel 
     description:
       "The notification method this template is for (Email, SMS, Slack, Microsoft Teams, Webhook)",
     canReadOnRelationQuery: true,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public notificationMethod?: StatusPageSubscriberNotificationMethod =
     undefined;
@@ -387,11 +335,6 @@ export default class StatusPageSubscriberNotificationTemplate extends BaseModel 
     description:
       "The subject line for email notifications. Only used for Email notification method.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public emailSubject?: string = undefined;
 
   @ColumnAccessControl({
@@ -429,10 +372,6 @@ export default class StatusPageSubscriberNotificationTemplate extends BaseModel 
     description:
       "The template body content. For Email: HTML template. For SMS: Plain text. For Slack/Teams: Markdown.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.HTML,
-  })
   public templateBody?: string = undefined;
 
   @ColumnAccessControl({
@@ -457,17 +396,6 @@ export default class StatusPageSubscriberNotificationTemplate extends BaseModel 
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -489,11 +417,6 @@ export default class StatusPageSubscriberNotificationTemplate extends BaseModel 
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

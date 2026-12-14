@@ -1,5 +1,4 @@
 import UniqueNameWhenRequired from "../../Types/Database/UniqueNameWhenRequired";
-import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import File from "./File";
 import Project from "./Project";
 import User from "./User";
@@ -10,8 +9,6 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
 import AccessControlColumn from "../../Types/Database/AccessControlColumn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import SlugifyColumn from "../../Types/Database/SlugifyColumn";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -23,15 +20,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import Version from "../../Types/Version";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 import Label from "./Label";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -78,14 +66,6 @@ export enum AIAgentConnectionStatus {
  * that @Index() cannot express. Declared here only so the schema builder
  * leaves it alone (UNSYNCHRONIZED_INDEX).
  */
-@Index(
-  "IDX_AIAGENT_PROJECT_NAME_KEY",
-  ["projectId", "name"],
-  UNSYNCHRONIZED_INDEX,
-)
-@Entity({
-  name: "AIAgent",
-})
 @TableMetadata({
   tableName: "AIAgent",
   singularName: "AI Agent",
@@ -151,11 +131,6 @@ export default class AIAgent extends BaseModel {
     description:
       "The secret the AI agent connects with, its AI_AGENT_KEY. Leave it out and OneUptime generates one.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: false,
-    unique: true,
-  })
   public key?: string = undefined;
 
   @ColumnAccessControl({
@@ -185,11 +160,6 @@ export default class AIAgent extends BaseModel {
     example: "My AI Agent",
     description: "Any friendly name of this object",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public name?: string = undefined;
 
   @ColumnAccessControl({
@@ -217,11 +187,6 @@ export default class AIAgent extends BaseModel {
     example: "AI agent for automated incident triage and response",
     description: "Friendly description that will help you remember",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Description,
-    length: ColumnLength.Description,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -237,11 +202,6 @@ export default class AIAgent extends BaseModel {
     title: "Slug",
     description: "Friendly globally unique name for your object",
     example: "my-ai-agent",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Slug,
-    length: ColumnLength.Slug,
   })
   public slug?: string = undefined;
 
@@ -270,12 +230,6 @@ export default class AIAgent extends BaseModel {
     description:
       "A version label for the AI agent. Leave it out and it is 1.0.0.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Version,
-    length: ColumnLength.Version,
-    transformer: Version.getDatabaseTransformer(),
-  })
   public aiAgentVersion?: Version = undefined;
 
   @ColumnAccessControl({
@@ -298,10 +252,6 @@ export default class AIAgent extends BaseModel {
     canReadOnRelationQuery: true,
     description: "When the AI agent last checked in. Set by OneUptime.",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public lastAlive?: Date = undefined;
 
@@ -331,22 +281,6 @@ export default class AIAgent extends BaseModel {
     title: "Icon",
     description: "AI Agent Icon",
   })
-  @ManyToOne(
-    () => {
-      return File;
-    },
-    {
-      eager: false,
-      nullable: true,
-      /*
-       * Deleting the icon's file keeps the AI agent, without its
-       * icon (issue #9069).
-       */
-      onDelete: "SET NULL",
-      orphanedRowAction: "delete",
-    },
-  )
-  @JoinColumn({ name: "iconFileId" })
   public iconFile?: File = undefined;
 
   @ColumnAccessControl({
@@ -375,11 +309,6 @@ export default class AIAgent extends BaseModel {
     canReadOnRelationQuery: true,
     example: "c3d4e5f6-a7b8-9012-cdef-123456789012",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public iconFileId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -399,19 +328,6 @@ export default class AIAgent extends BaseModel {
     required: false,
     modelType: Project,
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -434,11 +350,6 @@ export default class AIAgent extends BaseModel {
     description:
       "ID of the project the AI agent belongs to. A global AI agent belongs to none.",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public projectId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -454,17 +365,6 @@ export default class AIAgent extends BaseModel {
     update: [],
   })
   @TableColumn({ type: TableColumnType.Entity, modelType: User })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -486,11 +386,6 @@ export default class AIAgent extends BaseModel {
       "User ID who created this object (if this object was created by a User)",
     example: "e5f6a7b8-c9d0-1234-ef12-345678901234",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public createdByUserId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -504,12 +399,6 @@ export default class AIAgent extends BaseModel {
     type: TableColumnType.Boolean,
     canReadOnRelationQuery: true,
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    unique: false,
-    default: false,
   })
   public isGlobalAIAgent?: boolean = undefined;
 
@@ -527,11 +416,6 @@ export default class AIAgent extends BaseModel {
     type: TableColumnType.ShortText,
     allowedValues: Object.values(AIAgentConnectionStatus),
     canReadOnRelationQuery: true,
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: true,
-    unique: false,
   })
   public connectionStatus?: AIAgentConnectionStatus = undefined;
 
@@ -563,12 +447,6 @@ export default class AIAgent extends BaseModel {
       "Is this the default AI Agent for the project? When set, this agent will be used for automated tasks.",
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    unique: false,
-    default: false,
-  })
   public isDefault?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -596,23 +474,6 @@ export default class AIAgent extends BaseModel {
     modelType: Label,
     title: "Labels",
     description: "Labels to group and filter by.",
-  })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "AIAgentLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "aiAgentId",
-      referencedColumnName: "_id",
-    },
   })
   public labels?: Array<Label> = undefined;
 }

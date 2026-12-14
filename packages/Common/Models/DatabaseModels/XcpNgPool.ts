@@ -9,8 +9,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import AccessControlColumn from "../../Types/Database/AccessControlColumn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import SlugifyColumn from "../../Types/Database/SlugifyColumn";
@@ -31,15 +29,6 @@ import {
   XcpNgPoolEventReadStatus,
   XcpNgPoolEventState,
 } from "../../Types/XcpNg/XcpNgPoolEventState";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 
 /*
  * ------------------------------------------------------------------
@@ -128,17 +117,10 @@ import {
  * the loser of that race find the winner's row. Mirrors KubernetesCluster's
  * (projectId, clusterIdentifier) unique index.
  */
-@Index(["projectId", "poolIdentifier"], { unique: true })
-@Index(["projectId", "name"], { unique: true })
-@Index(["projectId", "isArchived"])
 /*
  * The slug is unique among the pools that are not deleted, declared and named
  * here as every product's is, so the schema builder keeps it.
  */
-@Index("IDX_xcp_ng_pool_slug", ["slug"], {
-  unique: true,
-  where: '"deletedAt" IS NULL',
-})
 @TableMetadata({
   tableName: "XcpNgPool",
   singularName: "XCP-ng Pool",
@@ -146,9 +128,6 @@ import {
   icon: IconProp.XcpNg,
   tableDescription:
     "XCP-ng pools that are being monitored in this project, read from Xen Orchestra. Each pool is added on its own when the OneUptime XCP-ng Agent first reports it, one per pool the Xen Orchestra manages, or can be added ahead by its UUID.",
-})
-@Entity({
-  name: "XcpNgPool",
 })
 export default class XcpNgPool extends BaseModel {
   @ColumnAccessControl({
@@ -179,18 +158,6 @@ export default class XcpNgPool extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -220,11 +187,6 @@ export default class XcpNgPool extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -256,7 +218,6 @@ export default class XcpNgPool extends BaseModel {
       Permission.EditXcpNgPool,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
@@ -265,11 +226,6 @@ export default class XcpNgPool extends BaseModel {
     description:
       "Name of this XCP-ng pool in OneUptime. Taken from its name in Xen Orchestra when it is first seen, and kept in step with it until someone renames it here. The pool's telemetry is matched on its UUID, so a rename splits nothing.",
     example: "Production",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   @UniqueColumnBy("projectId")
   public name?: string = undefined;
@@ -295,11 +251,6 @@ export default class XcpNgPool extends BaseModel {
     computed: true,
     title: "Slug",
     description: "Friendly globally unique name for your object",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Slug,
-    length: ColumnLength.Slug,
   })
   public slug?: string = undefined;
 
@@ -339,11 +290,6 @@ export default class XcpNgPool extends BaseModel {
     description: "Friendly description for this XCP-ng pool",
     example: "Production XCP-ng 8.3 pool in the Paris data centre",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public description?: string = undefined;
 
   /*
@@ -382,7 +328,6 @@ export default class XcpNgPool extends BaseModel {
       Permission.EditXcpNgPool,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
@@ -391,11 +336,6 @@ export default class XcpNgPool extends BaseModel {
     description:
       "The pool's XAPI UUID, as Xen Orchestra reports it in the pool_id label. OneUptime matches the pool's telemetry on it, so renaming the pool in Xen Orchestra or here never splits its history.",
     example: "b7569d99-30f8-178a-7d94-801de3e29b5b",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   @UniqueColumnBy("projectId")
   public poolIdentifier?: string = undefined;
@@ -424,11 +364,6 @@ export default class XcpNgPool extends BaseModel {
     example: "Production",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public reportedName?: string = undefined;
 
   @ColumnAccessControl({
@@ -454,11 +389,6 @@ export default class XcpNgPool extends BaseModel {
       "The Xen Orchestra this pool is read from, by the name the XCP-ng Agent was given (XO_NAME). One Xen Orchestra can report many pools.",
     example: "xo-paris",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public xenOrchestraName?: string = undefined;
 
@@ -503,12 +433,6 @@ export default class XcpNgPool extends BaseModel {
     defaultValue: XcpNgCollectionMethod.Agent,
     example: XcpNgCollectionMethod.Probe,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-    default: XcpNgCollectionMethod.Agent,
-  })
   public collectionMethod?: XcpNgCollectionMethod = undefined;
 
   @ColumnAccessControl({
@@ -540,18 +464,6 @@ export default class XcpNgPool extends BaseModel {
     description:
       "The XCP-ng connection - a Xen Orchestra, or the pool's own XAPI - a probe reads this pool through.",
   })
-  @ManyToOne(
-    () => {
-      return XcpNgConnection;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "xcpNgConnectionId" })
   public xcpNgConnection?: XcpNgConnection = undefined;
 
   @ColumnAccessControl({
@@ -582,11 +494,6 @@ export default class XcpNgPool extends BaseModel {
     title: "XCP-ng Connection ID",
     description:
       "ID of the XCP-ng connection a probe reads this pool through. Empty for a pool the XCP-ng Agent reads.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public xcpNgConnectionId?: ObjectID = undefined;
 
@@ -619,12 +526,6 @@ export default class XcpNgPool extends BaseModel {
     example: "connected",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: "disconnected",
-  })
   public otelCollectorStatus?: string = undefined;
 
   @ColumnAccessControl({
@@ -654,11 +555,6 @@ export default class XcpNgPool extends BaseModel {
       "Version of the OneUptime XCP-ng Agent reporting this pool, as it reports itself in the oneuptime.agent.version resource attribute",
     example: "1.0.0",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public agentVersion?: string = undefined;
 
@@ -699,10 +595,6 @@ export default class XcpNgPool extends BaseModel {
       "When the pool was last read: when Xen Orchestra last reported its hosts, VMs, storage repositories or its connection",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public lastSeenAt?: Date = undefined;
 
   /*
@@ -736,10 +628,6 @@ export default class XcpNgPool extends BaseModel {
     description:
       "When the OneUptime XCP-ng Agent last sent anything for this pool",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public agentLastSeenAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -770,11 +658,6 @@ export default class XcpNgPool extends BaseModel {
     isDefaultValueColumn: true,
     defaultValue: 0,
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
-    default: 0,
   })
   public hostCount?: number = undefined;
 
@@ -807,11 +690,6 @@ export default class XcpNgPool extends BaseModel {
     defaultValue: 0,
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
-    default: 0,
-  })
   public runningHostCount?: number = undefined;
 
   @ColumnAccessControl({
@@ -842,11 +720,6 @@ export default class XcpNgPool extends BaseModel {
     isDefaultValueColumn: true,
     defaultValue: 0,
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
-    default: 0,
   })
   public disabledHostCount?: number = undefined;
 
@@ -879,11 +752,6 @@ export default class XcpNgPool extends BaseModel {
     defaultValue: 0,
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
-    default: 0,
-  })
   public vmCount?: number = undefined;
 
   @ColumnAccessControl({
@@ -913,11 +781,6 @@ export default class XcpNgPool extends BaseModel {
     isDefaultValueColumn: true,
     defaultValue: 0,
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
-    default: 0,
   })
   public runningVmCount?: number = undefined;
 
@@ -950,11 +813,6 @@ export default class XcpNgPool extends BaseModel {
     defaultValue: 0,
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
-    default: 0,
-  })
   public storageRepositoryCount?: number = undefined;
 
   @ColumnAccessControl({
@@ -986,11 +844,6 @@ export default class XcpNgPool extends BaseModel {
     defaultValue: 0,
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
-    default: 0,
-  })
   public vdiCount?: number = undefined;
 
   @ColumnAccessControl({
@@ -1020,25 +873,6 @@ export default class XcpNgPool extends BaseModel {
       "The physical size of the pool's storage repositories that hold VM disks, added up (xcp_sr_physical_size_bytes; ISO libraries left out). Stored as bigint.",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.BigPositiveNumber,
-    transformer: {
-      to: (value: number | null | undefined): string | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        return Math.trunc(value).toString();
-      },
-      from: (value: string | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        const parsed: number = parseInt(value, 10);
-        return isNaN(parsed) ? null : parsed;
-      },
-    },
-  })
   public storageCapacityBytes?: number = undefined;
 
   @ColumnAccessControl({
@@ -1067,25 +901,6 @@ export default class XcpNgPool extends BaseModel {
     description:
       "The space used on those storage repositories, added up (xcp_sr_physical_usage_bytes). Stored as bigint.",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.BigPositiveNumber,
-    transformer: {
-      to: (value: number | null | undefined): string | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        return Math.trunc(value).toString();
-      },
-      from: (value: string | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        const parsed: number = parseInt(value, 10);
-        return isNaN(parsed) ? null : parsed;
-      },
-    },
   })
   public storageUsedBytes?: number = undefined;
 
@@ -1119,10 +934,6 @@ export default class XcpNgPool extends BaseModel {
       "Whether the pool's high availability is on, as a probe last read it from Xen Orchestra or XAPI. Empty until read.",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Boolean,
-  })
   public isHaEnabled?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -1146,10 +957,6 @@ export default class XcpNgPool extends BaseModel {
     description:
       "How many host failures HA is set to tolerate (ha_host_failures_to_tolerate). Read straight from XAPI only: Xen Orchestra's REST API does not report it.",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
   })
   public haHostFailuresToTolerate?: number = undefined;
 
@@ -1175,10 +982,6 @@ export default class XcpNgPool extends BaseModel {
       "How many host failures HA's current plan can still survive with every protected VM restarted (ha_plan_exists_for). Read straight from XAPI only.",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
-  })
   public haPlanExistsFor?: number = undefined;
 
   @ColumnAccessControl({
@@ -1202,10 +1005,6 @@ export default class XcpNgPool extends BaseModel {
     description:
       "Whether HA can no longer guarantee to restart the protected VMs after the host failures it is set to tolerate (ha_overcommitted). Read straight from XAPI only.",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Boolean,
   })
   public isHaOvercommitted?: boolean = undefined;
 
@@ -1232,11 +1031,6 @@ export default class XcpNgPool extends BaseModel {
     example: "b61a5c92-700e-4966-a13b-00633f03eea8",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public masterHostExternalId?: string = undefined;
 
   @ColumnAccessControl({
@@ -1261,10 +1055,6 @@ export default class XcpNgPool extends BaseModel {
       "When a probe last read the pool's alarms, HA and master. Empty while nothing reads them (the XCP-ng Agent cannot).",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public eventsReadAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -1288,10 +1078,6 @@ export default class XcpNgPool extends BaseModel {
     description:
       "When a probe last read Xen Orchestra's backup logs for the pool. Empty while nothing reads them: XAPI knows nothing of Xen Orchestra's backups.",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public backupsReadAt?: Date = undefined;
 
@@ -1318,10 +1104,6 @@ export default class XcpNgPool extends BaseModel {
       "When a probe last asked Xen Orchestra which patches the pool's hosts miss, every six hours.",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public patchesCheckedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -1347,10 +1129,6 @@ export default class XcpNgPool extends BaseModel {
       "How the pool's alarms and backups are read (Xen Orchestra or XAPI) and what the last read could not read, in words.",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
-  })
   public eventReadStatus?: XcpNgPoolEventReadStatus = undefined;
 
   @ColumnAccessControl({
@@ -1375,10 +1153,6 @@ export default class XcpNgPool extends BaseModel {
       "Each Xen Orchestra backup job that backs up this pool's VMs, with how often it runs and its last runs for this pool: succeeded, failed, skipped or interrupted, and the VMs that failed and why.",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
-  })
   public backupJobs?: Array<XcpNgPoolBackupJob> = undefined;
 
   /*
@@ -1399,10 +1173,6 @@ export default class XcpNgPool extends BaseModel {
     description:
       "Internal: where reading the pool's alarms and backups stands. Written and read by OneUptime only.",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
   })
   public eventState?: XcpNgPoolEventState = undefined;
 
@@ -1435,17 +1205,6 @@ export default class XcpNgPool extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -1474,11 +1233,6 @@ export default class XcpNgPool extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -1519,11 +1273,6 @@ export default class XcpNgPool extends BaseModel {
       "Is this XCP-ng pool archived? Archived XCP-ng pools are hidden from lists but keep collecting telemetry.",
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isArchived?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -1545,10 +1294,6 @@ export default class XcpNgPool extends BaseModel {
     type: TableColumnType.Date,
     title: "Archived At",
     description: "When was this XCP-ng pool archived?",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public archivedAt?: Date = undefined;
 
@@ -1574,17 +1319,6 @@ export default class XcpNgPool extends BaseModel {
     description:
       "Relation to User who archived this object (if this object was archived by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "archivedByUserId" })
   public archivedByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -1606,11 +1340,6 @@ export default class XcpNgPool extends BaseModel {
     title: "Archived by User ID",
     description:
       "User ID who archived this object (if this object was archived by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public archivedByUserId?: ObjectID = undefined;
 
@@ -1650,23 +1379,6 @@ export default class XcpNgPool extends BaseModel {
     description: "Labels to group and filter by.",
     serverOwned: ServerOwned.Shared,
   })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "XcpNgPoolLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "xcpNgPoolId",
-      referencedColumnName: "_id",
-    },
-  })
   public labels?: Array<Label> = undefined;
 
   @ColumnAccessControl({
@@ -1702,11 +1414,6 @@ export default class XcpNgPool extends BaseModel {
     title: "Retain Telemetry Data For Days",
     description:
       "Number of days to retain telemetry data for this XCP-ng pool. Leave blank to use the project-wide default.",
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    unique: false,
   })
   @ColumnBillingAccessControl({
     read: PlanType.Free,
@@ -1749,10 +1456,6 @@ export default class XcpNgPool extends BaseModel {
     title: "Telemetry Data Retention Overrides",
     description:
       "Per-pillar retention overrides for this XCP-ng pool (logs by severity, traces by status, metrics, profiles). Unset fields fall back to the XCP-ng pool default, then the project's retention settings.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   @ColumnBillingAccessControl({
     read: PlanType.Free,
@@ -1803,11 +1506,6 @@ export default class XcpNgPool extends BaseModel {
     defaultValue: true,
     serverOwned: ServerOwned.Shared,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
-  })
   public isAiInvestigationEnabled?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -1848,12 +1546,6 @@ export default class XcpNgPool extends BaseModel {
     example: ResourceAiRemediationMode.RequireApproval,
     serverOwned: ServerOwned.Shared,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-    default: ResourceAiRemediationMode.Disabled,
-  })
   public aiRemediationMode?: ResourceAiRemediationMode = undefined;
 
   @ColumnAccessControl({
@@ -1884,10 +1576,6 @@ export default class XcpNgPool extends BaseModel {
     description:
       "Optional JSON array of command patterns that Automatic mode may run on this XCP-ng pool without approval even though they are riskier changes. Each pattern is one command line for this XCP-ng pool's agent (xo-cli rest post) and is compared with the command word by word: * stands for exactly one word (a path, a value), never for extra words, and every name=value the command uses must be written out in the pattern. At most 50 patterns of at most 500 characters each; a pattern that is not one valid write command for this XCP-ng pool is refused, and so is one for a change that always needs a human. Destructive commands (Denied tier) never run regardless. Adding a pattern needs Project Owner, Project Admin or Edit AI Rule; anyone who may edit the XCP-ng pool can remove patterns or clear the list.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public aiCommandAllowlist?: Array<string> = undefined;
 
   @ColumnAccessControl({
@@ -1912,10 +1600,6 @@ export default class XcpNgPool extends BaseModel {
     description:
       "When a command from OneUptime AI last succeeded on this XCP-ng pool through its XCP-ng AI agent. Set by the server.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public aiAccessLastVerifiedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -1939,10 +1623,6 @@ export default class XcpNgPool extends BaseModel {
     title: "AI Access Last Error",
     description:
       "The most recent failure OneUptime AI hit while running a command on this XCP-ng pool, kept until the next successful command. Set by the server.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
   })
   public aiAccessLastError?: string = undefined;
 
@@ -1975,10 +1655,6 @@ export default class XcpNgPool extends BaseModel {
     description:
       "When OneUptime AI access to this XCP-ng pool was first configured by anyone saving an AI access setting. Set by the server; never cleared, so an XCP-ng AI agent that registers later never overwrites a setting an operator chose.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public aiAccessConfiguredAt?: Date = undefined;
 
   /*
@@ -2009,10 +1685,6 @@ export default class XcpNgPool extends BaseModel {
     title: "AI Agent Reset At",
     description:
       "When this XCP-ng pool's AI agent was last reset: its key stopped working at once, and it registers again by itself. Set by the server.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public aiAgentResetAt?: Date = undefined;
 }

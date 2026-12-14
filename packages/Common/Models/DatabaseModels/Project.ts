@@ -14,10 +14,7 @@ import { ColumnAccessControl as BaseColumnAccessControl } from "../../Types/Base
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import ColumnBillingAccessControl from "../../Types/Database/AccessControl/ColumnBillingAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
 import { CALL_VOICE_VALUES } from "../../Types/Call/CallVoice";
-import ColumnType from "../../Types/Database/ColumnType";
-import { getDecimalDatabaseTransformer } from "../../Types/Database/DecimalColumnTransformer";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import MultiTenentQueryAllowed from "../../Types/Database/MultiTenentQueryAllowed";
@@ -50,7 +47,6 @@ import { SECURITY_CASE_NUMBER_PREFIX } from "../../Types/SecurityCase/SecurityCa
  */
 import { SecurityCaseAiMode } from "../../Types/SecurityCase/SecurityCaseAiMode";
 import { SECURITY_CASE_AI_HOLD_MINUTES_DEFAULT } from "../../Types/SecurityCase/SecurityCaseAiHoldMinutes";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * Who reads and writes a project's telemetry ingestion budgets: its members
@@ -166,9 +162,6 @@ const PROJECT_SIGNAL_INGESTION_BUDGET_COLUMN_ACCESS: BaseColumnAccessControl = {
 })
 @CrudApiEndpoint(new Route("/project"))
 @SlugifyColumn("name", "slug")
-@Entity({
-  name: "Project",
-})
 @TenantColumn("_id")
 export default class Project extends TenantModel {
   @ColumnAccessControl({
@@ -197,11 +190,6 @@ export default class Project extends TenantModel {
     canReadOnRelationQuery: true,
     example: "My Awesome Project",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public name?: string = undefined;
 
   @ColumnAccessControl({
@@ -226,12 +214,6 @@ export default class Project extends TenantModel {
     description: "Friendly globally unique name for your object",
     computed: true,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Slug,
-    length: ColumnLength.Slug,
-    unique: true,
-  })
   public slug?: string = undefined;
 
   @ColumnAccessControl({
@@ -251,12 +233,6 @@ export default class Project extends TenantModel {
     update: [Permission.ProjectOwner, Permission.ManageProjectBilling],
   })
   @TableColumn({ type: TableColumnType.ShortText })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-    unique: false,
-  })
   public paymentProviderPlanId?: string = undefined;
 
   /*
@@ -265,7 +241,6 @@ export default class Project extends TenantModel {
    * events), as is each page of the daily reconciliation of subscription
    * statuses (#12352).
    */
-  @Index()
   @ColumnAccessControl({
     create: [],
     read: [
@@ -283,16 +258,9 @@ export default class Project extends TenantModel {
     update: [],
   })
   @TableColumn({ type: TableColumnType.ShortText })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-    unique: false,
-  })
   public paymentProviderSubscriptionId?: string = undefined;
 
   // Indexed for the same lookups as paymentProviderSubscriptionId.
-  @Index()
   @ColumnAccessControl({
     create: [],
     read: [
@@ -310,12 +278,6 @@ export default class Project extends TenantModel {
     update: [],
   })
   @TableColumn({ type: TableColumnType.ShortText })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-    unique: false,
-  })
   public paymentProviderMeteredSubscriptionId?: string = undefined;
 
   @ColumnAccessControl({
@@ -335,11 +297,6 @@ export default class Project extends TenantModel {
     update: [],
   })
   @TableColumn({ type: TableColumnType.Number })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    unique: false,
-  })
   public paymentProviderSubscriptionSeats?: number = undefined;
 
   @ColumnAccessControl({
@@ -359,11 +316,6 @@ export default class Project extends TenantModel {
     update: [],
   })
   @TableColumn({ type: TableColumnType.Date })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-    unique: false,
-  })
   public trialEndsAt?: Date = undefined;
 
   /*
@@ -371,7 +323,6 @@ export default class Project extends TenantModel {
    * looked up by it - to email the invoice, report a first payment, and
    * bring the subscription statuses up to date (#12352).
    */
-  @Index()
   @ColumnAccessControl({
     create: [],
     read: [
@@ -389,12 +340,6 @@ export default class Project extends TenantModel {
     update: [],
   })
   @TableColumn({ type: TableColumnType.ShortText })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-    unique: false,
-  })
   public paymentProviderCustomerId?: string = undefined;
 
   @ColumnAccessControl({
@@ -426,12 +371,6 @@ export default class Project extends TenantModel {
     example:
       "Acme Corporation\n123 Main Street\nSan Francisco, CA 94102\nTax ID: 12-3456789",
   })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
-    unique: false,
-  })
   public businessDetails?: string = undefined;
 
   @ColumnAccessControl({
@@ -461,12 +400,6 @@ export default class Project extends TenantModel {
     description:
       "Two-letter ISO country code for billing address (e.g., US, GB, DE).",
     example: "US",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-    unique: false,
   })
   public businessDetailsCountry?: string = undefined;
 
@@ -498,12 +431,6 @@ export default class Project extends TenantModel {
       "Invoices, receipts and billing related notifications will be sent to these emails in addition to Project Owner. Separate multiple emails with a comma.",
     example: "accounting@example.com, finance@example.com",
   })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
-    unique: false,
-  })
   public financeAccountingEmail?: string = undefined;
 
   @ColumnAccessControl({
@@ -526,12 +453,6 @@ export default class Project extends TenantModel {
     type: TableColumnType.ShortText,
     allowedValues: Object.values(SubscriptionStatus),
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-    unique: false,
-  })
   public paymentProviderSubscriptionStatus?: SubscriptionStatus = undefined;
 
   @ColumnAccessControl({
@@ -553,12 +474,6 @@ export default class Project extends TenantModel {
   @TableColumn({
     type: TableColumnType.ShortText,
     allowedValues: Object.values(SubscriptionStatus),
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-    unique: false,
   })
   public paymentProviderMeteredSubscriptionStatus?: SubscriptionStatus =
     undefined;
@@ -584,10 +499,6 @@ export default class Project extends TenantModel {
     title: "Metered Billing Starts At",
     description:
       "Internal: when the project's first authorized telemetry billing pass ran, as its payment provider's customer records it. Its telemetry is billed from the next UTC day on.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public meteredBillingStartsAt?: Date = undefined;
 
@@ -615,11 +526,6 @@ export default class Project extends TenantModel {
     description:
       "Internal: whether the project's payment provider customer had a payment method on file when it was last read.",
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: true,
-    unique: false,
-  })
   public paymentProviderHasPaymentMethod?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -634,10 +540,6 @@ export default class Project extends TenantModel {
     title: "Payment Provider Payment Method Read At",
     description:
       "Internal: when the read of the payment provider that paymentProviderHasPaymentMethod holds started.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public paymentProviderPaymentMethodReadAt?: Date = undefined;
 
@@ -661,12 +563,6 @@ export default class Project extends TenantModel {
     type: TableColumnType.ShortText,
     description:
       "The promotion code the project's subscription was started with.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-    unique: false,
   })
   public paymentProviderPromoCode?: string = undefined;
 
@@ -694,17 +590,6 @@ export default class Project extends TenantModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -727,11 +612,6 @@ export default class Project extends TenantModel {
       "User ID who created this object (if this object was created by a User)",
     example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public createdByUserId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -744,12 +624,6 @@ export default class Project extends TenantModel {
     type: TableColumnType.Boolean,
     isDefaultValueColumn: true,
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    unique: false,
-    default: false,
   })
   public isBlocked?: boolean = undefined;
 
@@ -778,12 +652,6 @@ export default class Project extends TenantModel {
     description: "Is Feature Flag Monitor Groups Enabled",
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: true,
-    unique: false,
-    default: false,
-  })
   public isFeatureFlagMonitorGroupsEnabled?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -792,11 +660,6 @@ export default class Project extends TenantModel {
     update: [],
   })
   @TableColumn({ type: TableColumnType.SmallPositiveNumber, computed: true })
-  @Column({
-    type: ColumnType.SmallPositiveNumber,
-    nullable: true,
-    unique: false,
-  })
   public unpaidSubscriptionNotificationCount?: PositiveNumber = undefined;
 
   @ColumnAccessControl({
@@ -805,11 +668,6 @@ export default class Project extends TenantModel {
     update: [],
   })
   @TableColumn({ type: TableColumnType.Date })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-    unique: false,
-  })
   public paymentFailedDate?: Date = undefined;
 
   @ColumnAccessControl({
@@ -818,11 +676,6 @@ export default class Project extends TenantModel {
     update: [],
   })
   @TableColumn({ type: TableColumnType.Date })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-    unique: false,
-  })
   public paymentSuccessDate?: Date = undefined;
 
   @ColumnAccessControl({
@@ -844,11 +697,6 @@ export default class Project extends TenantModel {
     update: [],
   })
   @TableColumn({ type: TableColumnType.Number })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    unique: false,
-  })
   public workflowRunsInLast30Days?: number = undefined;
 
   @ColumnAccessControl({
@@ -876,12 +724,6 @@ export default class Project extends TenantModel {
     defaultValue: false,
     description:
       "When on, the project's members sign in to it with the project's SSO only.",
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    unique: false,
-    default: false,
   })
   @ColumnBillingAccessControl({
     read: PlanType.Free,
@@ -914,11 +756,6 @@ export default class Project extends TenantModel {
     title: "Require SSO with specific provider",
     description:
       "If set, SSO-enforced login for this project is only satisfied by an SSO token issued by this specific provider id (a Project SSO/OIDC or a Global SSO/OIDC). When null, any trusted SSO provider satisfies enforcement.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public requireSsoWithSsoProviderId?: ObjectID = undefined;
 
@@ -957,12 +794,6 @@ export default class Project extends TenantModel {
     description:
       "When on, while the project requires SSO, people whose every project requires SSO and has this on set no password, passkeys or two-factor authentication in OneUptime.",
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    unique: false,
-    default: false,
-  })
   @ColumnBillingAccessControl({
     read: PlanType.Free,
     update: PlanType.Scale,
@@ -981,11 +812,6 @@ export default class Project extends TenantModel {
       "The most monitors the project may have active, from a plan bought from a reseller. Empty means the plan's own limit.",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    unique: false,
-  })
   public activeMonitorsLimit?: number = undefined;
 
   @ColumnAccessControl({
@@ -999,11 +825,6 @@ export default class Project extends TenantModel {
       "The most members the project may have, from a plan bought from a reseller. Empty or 0 means no limit.",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    unique: false,
-  })
   public seatLimit?: number = undefined; // this is used for stopping customers from adding more users than their plan allows. For ex: Some enterprise customers have a limit of 100 users. This is used to enforce that limit.
 
   @ColumnAccessControl({
@@ -1015,11 +836,6 @@ export default class Project extends TenantModel {
     type: TableColumnType.Number,
     hideColumnInDocumentation: true,
     computed: true,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    unique: false,
   })
   public currentActiveMonitorsCount?: number = undefined;
 
@@ -1044,11 +860,6 @@ export default class Project extends TenantModel {
     description:
       "Internal: the active monitor count last written to the project's payment provider.",
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    unique: false,
-  })
   public paymentProviderActiveMonitorsCount?: number = undefined;
 
   @ColumnAccessControl({
@@ -1060,11 +871,6 @@ export default class Project extends TenantModel {
     type: TableColumnType.Number,
     hideColumnInDocumentation: true,
     computed: true,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    unique: false,
   })
   public currentWatchedTablesCount?: number = undefined;
 
@@ -1080,12 +886,6 @@ export default class Project extends TenantModel {
     hideColumnInDocumentation: true,
     computed: true,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    unique: false,
-    default: 0,
-  })
   public incidentCounter?: number = undefined;
 
   @ColumnAccessControl({
@@ -1099,12 +899,6 @@ export default class Project extends TenantModel {
     required: true,
     hideColumnInDocumentation: true,
     computed: true,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    unique: false,
-    default: 0,
   })
   public alertCounter?: number = undefined;
 
@@ -1120,12 +914,6 @@ export default class Project extends TenantModel {
     hideColumnInDocumentation: true,
     computed: true,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    unique: false,
-    default: 0,
-  })
   public scheduledMaintenanceCounter?: number = undefined;
 
   @ColumnAccessControl({
@@ -1139,12 +927,6 @@ export default class Project extends TenantModel {
     required: true,
     hideColumnInDocumentation: true,
     computed: true,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    unique: false,
-    default: 0,
   })
   public incidentEpisodeCounter?: number = undefined;
 
@@ -1165,12 +947,6 @@ export default class Project extends TenantModel {
     hideColumnInDocumentation: true,
     computed: true,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    unique: false,
-    default: 0,
-  })
   public aiRunCounter?: number = undefined;
 
   @ColumnAccessControl({
@@ -1184,12 +960,6 @@ export default class Project extends TenantModel {
     required: true,
     hideColumnInDocumentation: true,
     computed: true,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    unique: false,
-    default: 0,
   })
   public alertEpisodeCounter?: number = undefined;
 
@@ -1217,11 +987,6 @@ export default class Project extends TenantModel {
     description:
       "Custom prefix for incident numbers (e.g., 'INC-'). If empty, '#' is used. Up to 20 letters, numbers or - _ . / : #, not ending in a digit. Changing it does not renumber incidents that already exist.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public incidentNumberPrefix?: string = undefined;
 
   @ColumnAccessControl({
@@ -1248,11 +1013,6 @@ export default class Project extends TenantModel {
     description:
       "Custom prefix for alert numbers (e.g., 'ALT-'). If empty, '#' is used. Up to 20 letters, numbers or - _ . / : #, not ending in a digit. Changing it does not renumber alerts that already exist.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public alertNumberPrefix?: string = undefined;
 
   @ColumnAccessControl({
@@ -1278,11 +1038,6 @@ export default class Project extends TenantModel {
     title: "Scheduled Maintenance Number Prefix",
     description:
       "Custom prefix for scheduled maintenance numbers (e.g., 'SM-'). If empty, '#' is used. Up to 20 letters, numbers or - _ . / : #, not ending in a digit. Changing it does not renumber maintenance events that already exist.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public scheduledMaintenanceNumberPrefix?: string = undefined;
 
@@ -1320,12 +1075,6 @@ export default class Project extends TenantModel {
     defaultValue: SECURITY_CASE_NUMBER_PREFIX,
     example: "SOC-",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-    default: SECURITY_CASE_NUMBER_PREFIX,
-  })
   public securityCaseNumberPrefix?: string = undefined;
 
   @ColumnAccessControl({
@@ -1352,11 +1101,6 @@ export default class Project extends TenantModel {
     description:
       "Custom prefix for incident episode numbers (e.g., 'IE-'). If empty, '#' is used. Up to 20 letters, numbers or - _ . / : #, not ending in a digit. Changing it does not renumber incident episodes that already exist.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public incidentEpisodeNumberPrefix?: string = undefined;
 
   @ColumnAccessControl({
@@ -1382,11 +1126,6 @@ export default class Project extends TenantModel {
     title: "Alert Episode Number Prefix",
     description:
       "Custom prefix for alert episode numbers (e.g., 'AE-'). If empty, '#' is used. Up to 20 letters, numbers or - _ . / : #, not ending in a digit. Changing it does not renumber alert episodes that already exist.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public alertEpisodeNumberPrefix?: string = undefined;
 
@@ -1422,10 +1161,6 @@ export default class Project extends TenantModel {
       "Where incident numbers start: the next incident gets this number if no incident has reached it yet, and later ones count up from it. Use it to carry on from another tool's numbers. A new value must be higher than every incident number used so far, so a number is never used twice. Empty: numbers carry on from the highest one used. Existing incidents keep their numbers.",
     example: 1000,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-  })
   public incidentNumbersStartAt?: number = undefined;
 
   /*
@@ -1459,10 +1194,6 @@ export default class Project extends TenantModel {
     description:
       "Where incident episode numbers start: the next incident episode gets this number if no incident episode has reached it yet, and later ones count up from it. Use it to carry on from another tool's numbers. A new value must be higher than every incident episode number used so far, so a number is never used twice. Empty: numbers carry on from the highest one used. Existing incident episodes keep their numbers.",
     example: 1000,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
   })
   public incidentEpisodeNumbersStartAt?: number = undefined;
 
@@ -1498,10 +1229,6 @@ export default class Project extends TenantModel {
       "Where alert numbers start: the next alert gets this number if no alert has reached it yet, and later ones count up from it. Use it to carry on from another tool's numbers. A new value must be higher than every alert number used so far, so a number is never used twice. Empty: numbers carry on from the highest one used. Existing alerts keep their numbers.",
     example: 1000,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-  })
   public alertNumbersStartAt?: number = undefined;
 
   /*
@@ -1536,10 +1263,6 @@ export default class Project extends TenantModel {
       "Where alert episode numbers start: the next alert episode gets this number if no alert episode has reached it yet, and later ones count up from it. Use it to carry on from another tool's numbers. A new value must be higher than every alert episode number used so far, so a number is never used twice. Empty: numbers carry on from the highest one used. Existing alert episodes keep their numbers.",
     example: 1000,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-  })
   public alertEpisodeNumbersStartAt?: number = undefined;
 
   /*
@@ -1573,10 +1296,6 @@ export default class Project extends TenantModel {
     description:
       "Where maintenance event numbers start: the next maintenance event gets this number if no maintenance event has reached it yet, and later ones count up from it. Use it to carry on from another tool's numbers. A new value must be higher than every maintenance event number used so far, so a number is never used twice. Empty: numbers carry on from the highest one used. Existing maintenance events keep their numbers.",
     example: 1000,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
   })
   public scheduledMaintenanceNumbersStartAt?: number = undefined;
 
@@ -1613,10 +1332,6 @@ export default class Project extends TenantModel {
       "Where security case numbers start: the next security case gets this number if no security case has reached it yet, and later ones count up from it. Use it to carry on from another tool's numbers. A new value must be higher than every security case number used so far, so a number is never used twice. Empty: numbers carry on from the highest one used. Existing security cases keep their numbers.",
     example: 1000,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-  })
   public securityCaseNumbersStartAt?: number = undefined;
 
   @ColumnAccessControl({
@@ -1630,12 +1345,6 @@ export default class Project extends TenantModel {
     required: true,
     hideColumnInDocumentation: true,
     computed: true,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    unique: false,
-    default: 0,
   })
   public securityCaseCounter?: number = undefined;
 
@@ -1664,12 +1373,6 @@ export default class Project extends TenantModel {
     defaultValue: 0,
     example: 2500,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    unique: false,
-    default: 0,
-  })
   public smsOrCallCurrentBalanceInUSDCents?: number = undefined;
 
   @ColumnAccessControl({
@@ -1696,12 +1399,6 @@ export default class Project extends TenantModel {
     description: "Auto recharge amount in USD for SMS, Call, and WhatsApp",
     defaultValue: 20,
     example: 20,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    unique: false,
-    default: 20,
   })
   public autoRechargeSmsOrCallByBalanceInUSD?: number = undefined;
 
@@ -1730,12 +1427,6 @@ export default class Project extends TenantModel {
       "Auto recharge is triggered when current balance falls to this amount in USD for SMS, Call, and WhatsApp",
     defaultValue: 10,
     example: 10,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    unique: false,
-    default: 10,
   })
   public autoRechargeSmsOrCallWhenCurrentBalanceFallsInUSD?: number = undefined;
 
@@ -1776,11 +1467,6 @@ export default class Project extends TenantModel {
     defaultValue: false,
     example: true,
   })
-  @Column({
-    nullable: false,
-    default: false,
-    type: ColumnType.Boolean,
-  })
   public enableSmsNotifications?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -1811,11 +1497,6 @@ export default class Project extends TenantModel {
     description: "Enable WhatsApp notifications for this project.",
     defaultValue: false,
     example: false,
-  })
-  @Column({
-    nullable: false,
-    default: false,
-    type: ColumnType.Boolean,
   })
   public enableWhatsAppNotifications?: boolean = undefined;
 
@@ -1848,11 +1529,6 @@ export default class Project extends TenantModel {
     defaultValue: false,
     example: false,
   })
-  @Column({
-    nullable: false,
-    default: false,
-    type: ColumnType.Boolean,
-  })
   public enableTelegramNotifications?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -1883,11 +1559,6 @@ export default class Project extends TenantModel {
     description: "Enable call notifications for this project.",
     defaultValue: false,
     example: false,
-  })
-  @Column({
-    nullable: false,
-    default: false,
-    type: ColumnType.Boolean,
   })
   public enableCallNotifications?: boolean = undefined;
 
@@ -1932,11 +1603,6 @@ export default class Project extends TenantModel {
     defaultValue: false,
     example: false,
   })
-  @Column({
-    nullable: false,
-    default: false,
-    type: ColumnType.Boolean,
-  })
   public disableOnCallNotificationFallback?: boolean = undefined;
 
   /*
@@ -1975,11 +1641,6 @@ export default class Project extends TenantModel {
     example:
       '[{"channel": "Push", "notifyAfterMinutes": 0}, {"channel": "SMS", "notifyAfterMinutes": 0}, {"channel": "Call", "notifyAfterMinutes": 5}]',
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-    unique: false,
-  })
   public defaultPagingLadder?: JSONArray = undefined;
 
   /*
@@ -2011,12 +1672,6 @@ export default class Project extends TenantModel {
       "When on, On-Call Readiness and Setup health name everyone on an on-call policy who has no verified SMS, phone call or WhatsApp number, and a setup reminder asks them to add one. Nobody is locked out.",
     defaultValue: false,
     example: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: true,
-    unique: false,
-    default: false,
   })
   public requirePhoneMethodForOnCall?: boolean = undefined;
 
@@ -2055,12 +1710,6 @@ export default class Project extends TenantModel {
     defaultValue: true,
     example: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: true,
-    unique: false,
-    default: true,
-  })
   public detectVoicemailOnCalls?: boolean = undefined;
 
   /*
@@ -2094,12 +1743,6 @@ export default class Project extends TenantModel {
       "The voice the project's calls speak with through this server's Twilio account, when the server lets projects choose: a neural Amazon Polly or Google voice. Leave it empty for the server's voice.",
     allowedValues: CALL_VOICE_VALUES,
     example: "Polly.Joanna-Neural",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-    unique: false,
   })
   public callVoice?: string = undefined;
 
@@ -2136,12 +1779,6 @@ export default class Project extends TenantModel {
       "What on-call calls say about the incident or alert after the keys, in place of its title, with its title, severity, resources affected, state, number and description filled in. Leave it empty to say the title.",
     example: "{{severity}} on {{resourcesAffected}}. {{title}}.",
   })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
-    unique: false,
-  })
   public callMessageTemplate?: string = undefined;
 
   /*
@@ -2169,11 +1806,6 @@ export default class Project extends TenantModel {
     description:
       "On-Call Notification Fallback Used Notification Sent to Owners",
     defaultValue: false,
-  })
-  @Column({
-    nullable: false,
-    default: false,
-    type: ColumnType.Boolean,
   })
   public onCallFallbackUsedNotificationSentToOwners?: boolean = undefined;
 
@@ -2203,11 +1835,6 @@ export default class Project extends TenantModel {
     defaultValue: false,
     example: true,
   })
-  @Column({
-    nullable: false,
-    default: false,
-    type: ColumnType.Boolean,
-  })
   public enableAutoRechargeSmsOrCallBalance?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -2224,11 +1851,6 @@ export default class Project extends TenantModel {
     description:
       "Low SMS, Call, and WhatsApp Balance Notification Sent to Owners",
     defaultValue: false,
-  })
-  @Column({
-    nullable: false,
-    default: false,
-    type: ColumnType.Boolean,
   })
   public lowCallAndSMSBalanceNotificationSentToOwners?: boolean = undefined;
 
@@ -2248,11 +1870,6 @@ export default class Project extends TenantModel {
       "Failed SMS, Call, and WhatsApp Balance Charge Notification Sent to Owners",
     defaultValue: false,
   })
-  @Column({
-    nullable: false,
-    default: false,
-    type: ColumnType.Boolean,
-  })
   public failedCallAndSMSBalanceChargeNotificationSentToOwners?: boolean =
     undefined;
 
@@ -2270,11 +1887,6 @@ export default class Project extends TenantModel {
     description:
       "Not Enabled SMS, Call, or WhatsApp Notification Sent to Owners",
     defaultValue: false,
-  })
-  @Column({
-    nullable: false,
-    default: false,
-    type: ColumnType.Boolean,
   })
   public notEnabledSmsOrCallNotificationSentToOwners?: boolean = undefined;
 
@@ -2305,12 +1917,6 @@ export default class Project extends TenantModel {
     defaultValue: 0,
     example: 2500,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    unique: false,
-    default: 0,
-  })
   public aiCurrentBalanceInUSDCents?: number = undefined;
 
   @ColumnAccessControl({
@@ -2337,12 +1943,6 @@ export default class Project extends TenantModel {
     description: "Auto recharge amount in USD for AI services",
     defaultValue: 20,
     example: 20,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    unique: false,
-    default: 20,
   })
   public autoAiRechargeByBalanceInUSD?: number = undefined;
 
@@ -2371,12 +1971,6 @@ export default class Project extends TenantModel {
       "Auto recharge is triggered when current balance falls to this amount in USD for AI services",
     defaultValue: 10,
     example: 10,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    unique: false,
-    default: 10,
   })
   public autoRechargeAiWhenCurrentBalanceFallsInUSD?: number = undefined;
 
@@ -2412,11 +2006,6 @@ export default class Project extends TenantModel {
       "Master switch for AI in this project. When disabled, every AI feature stops: Ask AI, investigations, postmortem drafts, auto-remediation and AI commands on Runners.",
     defaultValue: true,
     example: true,
-  })
-  @Column({
-    nullable: false,
-    default: true,
-    type: ColumnType.Boolean,
   })
   public enableAi?: boolean = undefined;
 
@@ -2456,10 +2045,6 @@ export default class Project extends TenantModel {
     example:
       "## Services\n- checkout-api owns the checkout page and depends on payments-db.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Markdown,
-  })
   public aiContext?: string = undefined;
 
   /*
@@ -2495,10 +2080,6 @@ export default class Project extends TenantModel {
       "The most tokens OneUptime AI may use in this project each UTC day, across every AI feature: Ask AI, investigations, postmortem drafts, fix pull requests, insight triage, workflows, runbooks and Slack or Microsoft Teams questions. Once it is reached, new AI work is refused until midnight UTC. The incident and alert daily limits still apply under it. Unset means no limit; a limit is a whole number of at least 1 (to turn AI off, use Enable AI).",
     example: 200000,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
-  })
   public aiDailyTokenLimit?: number = undefined;
 
   @ColumnAccessControl({
@@ -2524,10 +2105,6 @@ export default class Project extends TenantModel {
     description:
       "OneUptime Cloud: the most AI credits, in whole US dollars, OneUptime AI may spend in this project each UTC day. Only calls billed to the project's AI credits count, so it never stops AI that runs on the project's own LLM provider. Once it is reached, billed AI work is refused until midnight UTC. Ignored where AI is not billed (self-hosted). Unset means no limit; a limit is at least 1 (to turn AI off, use Enable AI).",
     example: 25,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
   })
   public aiDailySpendLimitInUSD?: number = undefined;
 
@@ -2563,10 +2140,6 @@ export default class Project extends TenantModel {
       "The most model (LLM) calls one OneUptime AI run may make: an investigation, an Ask AI answer, a Slack or Microsoft Teams answer, a triage, a remediation or a code task. The run answers with what it found when it gets there. Unset means no limit.",
     example: 50,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
-  })
   public aiRunMaxModelCalls?: number = undefined;
 
   @ColumnAccessControl({
@@ -2592,10 +2165,6 @@ export default class Project extends TenantModel {
     description:
       "The most tool calls (queries, commands, file reads and edits) one OneUptime AI run may make. The run answers with what it found when it gets there. Unset means no limit.",
     example: 200,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
   })
   public aiRunMaxToolCalls?: number = undefined;
 
@@ -2623,10 +2192,6 @@ export default class Project extends TenantModel {
       "The most tokens one OneUptime AI run may use, counted as the AI Logs count them. The run stops when it gets there and says so. Unset means no limit.",
     example: 500000,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
-  })
   public aiRunMaxTokens?: number = undefined;
 
   @ColumnAccessControl({
@@ -2652,10 +2217,6 @@ export default class Project extends TenantModel {
     description:
       "How long one OneUptime AI run may take before it answers with what it found. An incident or alert investigation uses its own lane's time limit when that is set. Unset means the default, 120 minutes.",
     example: 60,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
   })
   public aiRunTimeLimitInMinutes?: number = undefined;
 
@@ -2691,10 +2252,6 @@ export default class Project extends TenantModel {
       "How long one command a code task runs on a Runner of the project's own may take, such as a slow install, build or test suite: at most 120 minutes, and never past the run's time limit. Unset means the default, 10 minutes.",
     example: 30,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
-  })
   public aiRunCommandTimeLimitInMinutes?: number = undefined;
 
   /*
@@ -2713,7 +2270,6 @@ export default class Project extends TenantModel {
    * limit ever stopped costs no entry, and a column written once a day at
    * most costs its index next to nothing.
    */
-  @Index({ where: '"aiDailyTokenLimitReachedAt" IS NOT NULL' })
   @ColumnAccessControl({
     create: [],
     read: [],
@@ -2727,13 +2283,8 @@ export default class Project extends TenantModel {
     description:
       "Internal: when the project's daily AI token limit last stopped OneUptime AI - the first time on that UTC day. Project Owners are emailed then, once a day.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public aiDailyTokenLimitReachedAt?: Date = undefined;
 
-  @Index({ where: '"aiDailySpendLimitReachedAt" IS NOT NULL' })
   @ColumnAccessControl({
     create: [],
     read: [],
@@ -2746,10 +2297,6 @@ export default class Project extends TenantModel {
     title: "Daily AI Spend Limit Reached At",
     description:
       "Internal: when the project's daily AI spend limit last stopped OneUptime AI - the first time on that UTC day. Project Owners are emailed then, once a day.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public aiDailySpendLimitReachedAt?: Date = undefined;
 
@@ -2776,10 +2323,6 @@ export default class Project extends TenantModel {
     title: "Plan Cut-off Notice Sent At",
     description:
       "Internal: when the Project Owners were last emailed that its plan stops its API keys or limits its SCIM connections.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public planCutoffNoticeSentAt?: Date = undefined;
 
@@ -2818,11 +2361,6 @@ export default class Project extends TenantModel {
     defaultValue: false,
     example: true,
   })
-  @Column({
-    nullable: false,
-    default: false,
-    type: ColumnType.Boolean,
-  })
   public enableAutomaticIncidentInvestigation?: boolean = undefined;
 
   // On for new projects; see enableAutomaticIncidentInvestigation above.
@@ -2848,11 +2386,6 @@ export default class Project extends TenantModel {
       "When enabled, OneUptime's AI SRE automatically investigates every new alert and posts a cited root cause analysis to the alert timeline. On for new projects created in OneUptime; projects that existed before keep their setting. Requires AI to be enabled and an LLM provider to be configured.",
     defaultValue: false,
     example: true,
-  })
-  @Column({
-    nullable: false,
-    default: false,
-    type: ColumnType.Boolean,
   })
   public enableAutomaticAlertInvestigation?: boolean = undefined;
 
@@ -2889,11 +2422,6 @@ export default class Project extends TenantModel {
       "When enabled, OneUptime AI triages every new security case a detection opens: it posts what happened, how likely it is to be real, the priority it deserves and the playbook that fits to the case's timeline. It changes nothing: a person decides the verdict and priority and runs the playbook. On for new projects created in OneUptime; projects that existed before keep their setting. Requires AI to be enabled and an LLM provider to be configured.",
     defaultValue: false,
     example: true,
-  })
-  @Column({
-    nullable: false,
-    default: false,
-    type: ColumnType.Boolean,
   })
   public enableAutomaticSecurityCaseTriage?: boolean = undefined;
 
@@ -2932,11 +2460,6 @@ export default class Project extends TenantModel {
     defaultValue: false,
     example: true,
   })
-  @Column({
-    nullable: false,
-    default: false,
-    type: ColumnType.Boolean,
-  })
   public enableAutomaticSecurityCaseResponse?: boolean = undefined;
 
   /*
@@ -2972,12 +2495,6 @@ export default class Project extends TenantModel {
     defaultValue: SecurityCaseAiMode.OnItsOwn,
     example: SecurityCaseAiMode.OnItsOwn,
   })
-  @Column({
-    nullable: false,
-    default: SecurityCaseAiMode.OnItsOwn,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public securityCaseAiCaseMode?: SecurityCaseAiMode = undefined;
 
   @ColumnAccessControl({
@@ -3003,12 +2520,6 @@ export default class Project extends TenantModel {
       "Whether OneUptime AI may block a case's address at the edge, for at most 24 hours: Off, Ask or OnItsOwn. OnItsOwn takes effect only once a Security Admin confirms it; until then OneUptime AI asks.",
     defaultValue: SecurityCaseAiMode.Ask,
     example: SecurityCaseAiMode.Ask,
-  })
-  @Column({
-    nullable: false,
-    default: SecurityCaseAiMode.Ask,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public securityCaseAiEdgeMode?: SecurityCaseAiMode = undefined;
 
@@ -3036,12 +2547,6 @@ export default class Project extends TenantModel {
     defaultValue: SecurityCaseAiMode.Ask,
     example: SecurityCaseAiMode.Ask,
   })
-  @Column({
-    nullable: false,
-    default: SecurityCaseAiMode.Ask,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public securityCaseAiAccountsMode?: SecurityCaseAiMode = undefined;
 
   @ColumnAccessControl({
@@ -3067,12 +2572,6 @@ export default class Project extends TenantModel {
       "Whether OneUptime AI may contain or isolate a case's host, through the project's EDR connection: Off, Ask or OnItsOwn.",
     defaultValue: SecurityCaseAiMode.Ask,
     example: SecurityCaseAiMode.Ask,
-  })
-  @Column({
-    nullable: false,
-    default: SecurityCaseAiMode.Ask,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public securityCaseAiHostsMode?: SecurityCaseAiMode = undefined;
 
@@ -3100,12 +2599,6 @@ export default class Project extends TenantModel {
     defaultValue: SecurityCaseAiMode.OnItsOwn,
     example: SecurityCaseAiMode.OnItsOwn,
   })
-  @Column({
-    nullable: false,
-    default: SecurityCaseAiMode.OnItsOwn,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public securityCaseAiCodeMode?: SecurityCaseAiMode = undefined;
 
   @ColumnAccessControl({
@@ -3131,12 +2624,6 @@ export default class Project extends TenantModel {
       "Whether OneUptime AI may close a case with a verdict and a closing report once every step is done and its detection has been quiet for 24 hours: Off, Ask or OnItsOwn.",
     defaultValue: SecurityCaseAiMode.Ask,
     example: SecurityCaseAiMode.Ask,
-  })
-  @Column({
-    nullable: false,
-    default: SecurityCaseAiMode.Ask,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public securityCaseAiCloseMode?: SecurityCaseAiMode = undefined;
 
@@ -3169,10 +2656,6 @@ export default class Project extends TenantModel {
     description:
       "Who set each kind of containment OneUptime AI does on security cases (Edge, Accounts, Hosts) to On its own, and when. Written by OneUptime.",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public securityCaseAiOnItsOwnStamps?: JSONObject = undefined;
 
@@ -3210,11 +2693,6 @@ export default class Project extends TenantModel {
     defaultValue: false,
     example: true,
   })
-  @Column({
-    nullable: false,
-    default: false,
-    type: ColumnType.Boolean,
-  })
   public enableSecurityCaseAiRespondsFirst?: boolean = undefined;
 
   /*
@@ -3245,11 +2723,6 @@ export default class Project extends TenantModel {
       "The security case priority OneUptime AI responds first below: cases at it or above alert people at once. Empty for the project's built-in High priority.",
     example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public securityCaseAiHoldBelowPriorityId?: ObjectID = undefined;
 
   /*
@@ -3279,12 +2752,6 @@ export default class Project extends TenantModel {
       "How many minutes a security case OneUptime AI responds first to waits at most before people are alerted: a whole number from 1 to 30, 10 unless changed.",
     defaultValue: SECURITY_CASE_AI_HOLD_MINUTES_DEFAULT,
     example: 10,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    unique: false,
-    default: SECURITY_CASE_AI_HOLD_MINUTES_DEFAULT,
   })
   public securityCaseAiHoldMinutes?: number = undefined;
 
@@ -3322,11 +2789,6 @@ export default class Project extends TenantModel {
     defaultValue: false,
     example: true,
   })
-  @Column({
-    nullable: false,
-    default: false,
-    type: ColumnType.Boolean,
-  })
   public enableAutomaticDataSecurityAi?: boolean = undefined;
 
   /*
@@ -3363,11 +2825,6 @@ export default class Project extends TenantModel {
     defaultValue: false,
     example: true,
   })
-  @Column({
-    nullable: false,
-    default: false,
-    type: ColumnType.Boolean,
-  })
   public enableSecurityRiskCases?: boolean = undefined;
 
   /*
@@ -3398,12 +2855,6 @@ export default class Project extends TenantModel {
       "The risk score at which a case opens about a user, host or IP address: a whole number from 10 to 10000, 100 unless changed.",
     defaultValue: 100,
     example: 100,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    unique: false,
-    default: 100,
   })
   public securityRiskCaseThreshold?: number = undefined;
 
@@ -3438,11 +2889,6 @@ export default class Project extends TenantModel {
       "When on, a security case moves to Contained once OneUptime has verified every step that contains it, and its time to contain is recorded. On unless changed.",
     defaultValue: true,
     example: true,
-  })
-  @Column({
-    nullable: false,
-    default: true,
-    type: ColumnType.Boolean,
   })
   public markSecurityCaseContainedWhenVerified?: boolean = undefined;
 
@@ -3488,10 +2934,6 @@ export default class Project extends TenantModel {
       "The proxies your apps sit behind, such as a CDN or a load balancer: Security Events trusts the client address they forward in X-Forwarded-For. One IP address or range a line. Private addresses are trusted without being listed.",
     example: "203.0.113.0/24",
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
-  })
   public securityTrustedProxies?: string = undefined;
 
   /*
@@ -3533,11 +2975,6 @@ export default class Project extends TenantModel {
       "Whether Security Events trusts the client address your own application load balancers forward. On unless turned off.",
     defaultValue: true,
     example: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
   })
   public securityTrustOwnLoadBalancers?: boolean = undefined;
 
@@ -3592,11 +3029,6 @@ export default class Project extends TenantModel {
     defaultValue: true,
     example: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
-  })
   public securityTrustPrivateAddresses?: boolean = undefined;
 
   /*
@@ -3632,10 +3064,6 @@ export default class Project extends TenantModel {
     title: "Private Addresses Notice Dismissed At",
     description:
       "When someone dismissed the notice that Security Events trusts every private address as a proxy. Unset while nobody has.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public securityPrivateAddressesNoticeDismissedAt?: Date = undefined;
 
@@ -3675,11 +3103,6 @@ export default class Project extends TenantModel {
       "Whether your access logs end with X-Forwarded-For, as nginx's main format does, so the client a trusted proxy forwarded is read. Off unless turned on.",
     defaultValue: false,
     example: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public securityReadAccessLogForwardedFor?: boolean = undefined;
 
@@ -3722,10 +3145,6 @@ export default class Project extends TenantModel {
     example:
       'log_format main \'$remote_addr - $remote_user [$time_local] "$request" $status $body_bytes_sent "$http_referer" "$http_user_agent" "$http_x_forwarded_for" $request_time\';',
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
-  })
   public securityAccessLogFormat?: string = undefined;
 
   /*
@@ -3765,12 +3184,6 @@ export default class Project extends TenantModel {
       "The most automatic blocks the project's automatic response policies make in an hour: a whole number from 1 to 500, 50 unless changed. Past it, they stop blocking and page the project's security owners.",
     defaultValue: 50,
     example: 50,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    unique: false,
-    default: 50,
   })
   public securityAutomaticResponseMaxBlocksPerHour?: number = undefined;
 
@@ -3816,11 +3229,6 @@ export default class Project extends TenantModel {
     defaultValue: false,
     example: true,
   })
-  @Column({
-    nullable: false,
-    default: false,
-    type: ColumnType.Boolean,
-  })
   public enableAutomaticIncidentRemediation?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -3845,11 +3253,6 @@ export default class Project extends TenantModel {
       "When enabled, OneUptime fixes new alerts automatically: OneUptime AI fixes each one on the Kubernetes clusters and infrastructure it is linked to, the way each one's AI agent page allows, and AI rules - when there are any - choose which alerts are fixed, which runbooks run and whether a person approves first. Off by default, for new projects too. Any AI investigation of the alert settles first. Requires AI to be enabled. Fix and telemetry pull requests open only while this is on, as each AI Rule says (openCodeFixPullRequests, openTelemetryPullRequests - on by default, and on with no rule).",
     defaultValue: false,
     example: true,
-  })
-  @Column({
-    nullable: false,
-    default: false,
-    type: ColumnType.Boolean,
   })
   public enableAutomaticAlertRemediation?: boolean = undefined;
 
@@ -3893,11 +3296,6 @@ export default class Project extends TenantModel {
     defaultValue: false,
     example: false,
   })
-  @Column({
-    nullable: false,
-    default: false,
-    type: ColumnType.Boolean,
-  })
   public requireTwoApprovalsForRiskierFixes?: boolean = undefined;
 
   /*
@@ -3930,11 +3328,6 @@ export default class Project extends TenantModel {
     defaultValue: false,
     example: true,
   })
-  @Column({
-    nullable: false,
-    default: false,
-    type: ColumnType.Boolean,
-  })
   public enableAutomaticPostmortemDraft?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -3966,11 +3359,6 @@ export default class Project extends TenantModel {
    * column default, so projects that existed before keep what they had - an
    * untouched switch and a deliberate "off" look the same in the table.
    */
-  @Column({
-    nullable: false,
-    default: true,
-    type: ColumnType.Boolean,
-  })
   public acknowledgeLinkedAlertsWhenIncidentAcknowledged?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -3997,11 +3385,6 @@ export default class Project extends TenantModel {
     example: true,
   })
   // On by default, like the acknowledge switch above.
-  @Column({
-    nullable: false,
-    default: true,
-    type: ColumnType.Boolean,
-  })
   public resolveLinkedAlertsWhenIncidentResolved?: boolean = undefined;
 
   /*
@@ -4034,11 +3417,6 @@ export default class Project extends TenantModel {
       "When enabled, an open incident with linked alerts is resolved automatically once every alert linked to it is resolved. Off by default, because resolving an incident can also update status pages and notify subscribers.",
     defaultValue: false,
     example: false,
-  })
-  @Column({
-    nullable: false,
-    default: false,
-    type: ColumnType.Boolean,
   })
   public resolveIncidentWhenAllLinkedAlertsResolved?: boolean = undefined;
 
@@ -4075,11 +3453,6 @@ export default class Project extends TenantModel {
     defaultValue: false,
     example: true,
   })
-  @Column({
-    nullable: false,
-    default: false,
-    type: ColumnType.Boolean,
-  })
   public limitIncidentsToOneEpisode?: boolean = undefined;
 
   /*
@@ -4108,11 +3481,6 @@ export default class Project extends TenantModel {
       "When enabled, an alert can be in only one alert episode: adding an alert that is already in an episode to another one is refused, by hand, through the API, workflows and grouping rules alike. Remove it from its episode first to move it. Alerts that are already in several episodes stay in them. Off by default.",
     defaultValue: false,
     example: true,
-  })
-  @Column({
-    nullable: false,
-    default: false,
-    type: ColumnType.Boolean,
   })
   public limitAlertsToOneEpisode?: boolean = undefined;
 
@@ -4150,11 +3518,6 @@ export default class Project extends TenantModel {
       "Whether the Notify Status Page Subscribers box starts ticked when someone declares an incident in the dashboard, Slack or Microsoft Teams. When enabled, status page subscribers are notified of a new incident unless the person declaring it unticks the box. When disabled, the box starts unticked and subscribers are notified only if it is ticked. Incidents declared by OneUptime AI, where nothing asks, follow it too: while it is disabled they are declared without notifying. Incidents created by monitors, the API and workflows are not affected: each keeps its own Notify Status Page Subscribers value. On by default.",
     defaultValue: true,
     example: false,
-  })
-  @Column({
-    nullable: false,
-    default: true,
-    type: ColumnType.Boolean,
   })
   public notifyStatusPageSubscribersOfNewIncidentsByDefault?: boolean =
     undefined;
@@ -4194,11 +3557,6 @@ export default class Project extends TenantModel {
     defaultValue: false,
     example: true,
   })
-  @Column({
-    nullable: false,
-    default: false,
-    type: ColumnType.Boolean,
-  })
   public startIncidentsDeclaredByHandAcknowledged?: boolean = undefined;
 
   /*
@@ -4237,11 +3595,6 @@ export default class Project extends TenantModel {
     defaultValue: false,
     example: true,
   })
-  @Column({
-    nullable: false,
-    default: false,
-    type: ColumnType.Boolean,
-  })
   public requireOnCallPolicyWhenDeclaringIncident?: boolean = undefined;
 
   /*
@@ -4276,11 +3629,6 @@ export default class Project extends TenantModel {
     description:
       "The layout network topology maps open on: force, tiered, radial, star or parentChild. Empty: Automatic for all devices, By network layer for a site.",
     example: "parentChild",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public defaultNetworkTopologyLayout?: string = undefined;
 
@@ -4317,11 +3665,6 @@ export default class Project extends TenantModel {
       "Days a discovered device stays once no longer seen: 7, 14, 30, 60, 90, 180 or 365, or 0 to keep all. Monitored and classified devices always stay.",
     defaultValue: DEFAULT_DISCOVERED_DEVICE_RETENTION_IN_DAYS,
     example: 30,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: DEFAULT_DISCOVERED_DEVICE_RETENTION_IN_DAYS,
   })
   public discoveredDeviceRetentionInDays?: number = undefined;
 
@@ -4360,11 +3703,6 @@ export default class Project extends TenantModel {
     defaultValue: DEFAULT_RESOLVED_RECORD_RETENTION_IN_DAYS,
     example: 365,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: DEFAULT_RESOLVED_RECORD_RETENTION_IN_DAYS,
-  })
   public incidentRetentionInDays?: number = undefined;
 
   /*
@@ -4397,11 +3735,6 @@ export default class Project extends TenantModel {
       "When on (the default), an incident whose postmortem is completed is never deleted by the incident retention, however long ago it was resolved.",
     defaultValue: DEFAULT_KEEP_INCIDENTS_WITH_COMPLETED_POSTMORTEM,
     example: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: DEFAULT_KEEP_INCIDENTS_WITH_COMPLETED_POSTMORTEM,
   })
   public keepIncidentsWithCompletedPostmortem?: boolean = undefined;
 
@@ -4437,10 +3770,6 @@ export default class Project extends TenantModel {
     description:
       "The ids of the postmortem statuses whose incidents the incident retention never deletes while Keep Incidents With a Completed Postmortem is on. Empty (the default) is the project's Completed status.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public keepIncidentsInPostmortemStatusIds?: Array<string> = undefined;
 
   /*
@@ -4473,11 +3802,6 @@ export default class Project extends TenantModel {
       "Days a resolved alert is kept once resolved: 30, 60, 90, 180, 365, 730 or 1095, or 0 to keep every alert (the default). Alerts that are not resolved are never deleted.",
     defaultValue: DEFAULT_RESOLVED_RECORD_RETENTION_IN_DAYS,
     example: 90,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: DEFAULT_RESOLVED_RECORD_RETENTION_IN_DAYS,
   })
   public alertRetentionInDays?: number = undefined;
 
@@ -4516,11 +3840,6 @@ export default class Project extends TenantModel {
     example:
       '{"incidents-table": {"order": ["incidentNumber", "title", "currentIncidentState"], "hidden": ["labels"]}}',
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-    unique: false,
-  })
   public defaultTableColumns?: JSONObject = undefined;
 
   @ColumnAccessControl({
@@ -4546,11 +3865,6 @@ export default class Project extends TenantModel {
     defaultValue: false,
     example: true,
   })
-  @Column({
-    nullable: false,
-    default: false,
-    type: ColumnType.Boolean,
-  })
   public enableAiInsights?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -4575,11 +3889,6 @@ export default class Project extends TenantModel {
       "When enabled, insights whose deterministic evidence points at code (new or spiking exceptions with a resolvable repository, trace-latency regressions with span-tree findings) automatically queue an AI agent task that opens a pull request with a proposed fix, ready for review. Honors any open-PR cap set on the repository. Pull requests are always human-reviewed — nothing merges automatically. Off by default for new projects so opening pull requests stays opt-in; projects that already turned it on keep it on.",
     defaultValue: false,
     example: true,
-  })
-  @Column({
-    nullable: false,
-    default: false,
-    type: ColumnType.Boolean,
   })
   public enableInsightFixTasks?: boolean = undefined;
 
@@ -4615,11 +3924,6 @@ export default class Project extends TenantModel {
       "When enabled, OneUptime reads each service's profiles once an hour for functions of its own code that take a large or growing share of its time and files each as an insight in Profiles → AI → Insights. Read-only — never changes code or opens pull requests. When AI is enabled, OneUptime AI also looks into each finding as your Profile AI rules say. On by default.",
     defaultValue: true,
     example: true,
-  })
-  @Column({
-    nullable: false,
-    default: true,
-    type: ColumnType.Boolean,
   })
   public enableProfileInsights?: boolean = undefined;
 
@@ -4657,11 +3961,6 @@ export default class Project extends TenantModel {
     defaultValue: false,
     example: true,
   })
-  @Column({
-    nullable: false,
-    default: false,
-    type: ColumnType.Boolean,
-  })
   public enableAutomaticProfileRemediation?: boolean = undefined;
 
   /*
@@ -4696,11 +3995,6 @@ export default class Project extends TenantModel {
       "When enabled, OneUptime reads each service's traces once an hour for operations that are slow, operations that fail, and operations or services whose traces cannot say why, and files each as an insight in Traces → AI → Insights. Read-only — never changes code or opens pull requests. When AI is enabled, OneUptime AI also looks into each finding as your Trace AI rules say. On by default.",
     defaultValue: true,
     example: true,
-  })
-  @Column({
-    nullable: false,
-    default: true,
-    type: ColumnType.Boolean,
   })
   public enableTraceInsights?: boolean = undefined;
 
@@ -4740,11 +4034,6 @@ export default class Project extends TenantModel {
     defaultValue: false,
     example: true,
   })
-  @Column({
-    nullable: false,
-    default: false,
-    type: ColumnType.Boolean,
-  })
   public enableAutomaticTraceRemediation?: boolean = undefined;
 
   /*
@@ -4779,11 +4068,6 @@ export default class Project extends TenantModel {
       "When enabled, OneUptime looks every 15 minutes for new exceptions, exceptions that suddenly happen far more often than usual, and services whose exceptions carry no stack trace, and files each as an insight in Exceptions → AI → Insights. Read-only — never changes code or opens pull requests. When AI is enabled, OneUptime AI also looks into each finding as your Exception AI rules say. While this is off, new and spiking exceptions are left to AI Insights' own settings. On by default.",
     defaultValue: true,
     example: true,
-  })
-  @Column({
-    nullable: false,
-    default: true,
-    type: ColumnType.Boolean,
   })
   public enableExceptionInsights?: boolean = undefined;
 
@@ -4824,11 +4108,6 @@ export default class Project extends TenantModel {
     defaultValue: false,
     example: true,
   })
-  @Column({
-    nullable: false,
-    default: false,
-    type: ColumnType.Boolean,
-  })
   public enableAutomaticExceptionRemediation?: boolean = undefined;
 
   /*
@@ -4864,11 +4143,6 @@ export default class Project extends TenantModel {
       "When enabled, OneUptime reads each hour's metrics for attributes that take too many values (and metric names with IDs in them), for histograms whose buckets do not fit their values, and for busy services that send traces but no metrics for their requests, and files each as an insight in Metrics → AI → Insights. Read-only — never changes code or opens pull requests. When AI is enabled, OneUptime AI also looks into each finding as your Metric AI rules say. On by default.",
     defaultValue: true,
     example: true,
-  })
-  @Column({
-    nullable: false,
-    default: true,
-    type: ColumnType.Boolean,
   })
   public enableMetricInsights?: boolean = undefined;
 
@@ -4906,11 +4180,6 @@ export default class Project extends TenantModel {
     defaultValue: false,
     example: true,
   })
-  @Column({
-    nullable: false,
-    default: false,
-    type: ColumnType.Boolean,
-  })
   public enableAutomaticMetricRemediation?: boolean = undefined;
 
   /*
@@ -4945,11 +4214,6 @@ export default class Project extends TenantModel {
       "When enabled, OneUptime reads each service's logs once an hour for repeated errors (without an exception), requests that fail without writing a log line, logs that carry no trace context, and noisy lines that flood them, and files each as an insight in Logs → AI → Insights. Read-only — never changes code or opens pull requests. When AI is enabled, OneUptime AI also looks into each finding as your Log AI rules say. On by default.",
     defaultValue: true,
     example: true,
-  })
-  @Column({
-    nullable: false,
-    default: true,
-    type: ColumnType.Boolean,
   })
   public enableLogInsights?: boolean = undefined;
 
@@ -4989,11 +4253,6 @@ export default class Project extends TenantModel {
     defaultValue: false,
     example: true,
   })
-  @Column({
-    nullable: false,
-    default: false,
-    type: ColumnType.Boolean,
-  })
   public enableAutomaticLogRemediation?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -5018,11 +4277,6 @@ export default class Project extends TenantModel {
       "When enabled, exception groups the AI triage classifies as expected denials (auth failures, plan/paywall rejections, scanner probes tripping intentional validation) are automatically archived so they stop surfacing in the unresolved list and never queue AI fix tasks. Groups classified as user errors or infrastructure conditions are NOT auto-archived — only clear expected denials are. Archiving is reversible from the Archived tab. On for new projects created in OneUptime; projects that existed before keep their setting.",
     defaultValue: false,
     example: true,
-  })
-  @Column({
-    nullable: false,
-    default: false,
-    type: ColumnType.Boolean,
   })
   public autoArchiveNonActionableExceptions?: boolean = undefined;
 
@@ -5050,18 +4304,6 @@ export default class Project extends TenantModel {
     description:
       "Only alerts at or above this severity are investigated automatically by AI. Unset means every alert is investigated, whatever its severity.",
   })
-  @ManyToOne(
-    () => {
-      return AlertSeverity;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "alertInvestigationMinimumSeverityId" })
   public alertInvestigationMinimumSeverity?: AlertSeverity = undefined;
 
   @ColumnAccessControl({
@@ -5084,11 +4326,6 @@ export default class Project extends TenantModel {
     title: "Alert Investigation Minimum Severity ID",
     description:
       "ID of the minimum AlertSeverity that triggers automatic investigation.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public alertInvestigationMinimumSeverityId?: ObjectID = undefined;
 
@@ -5113,10 +4350,6 @@ export default class Project extends TenantModel {
       "Legacy setting, no longer enforced: autonomous AI work that is not associated with an incident or alert has no daily token limit. Use the Daily Incident AI Token Limit and Daily Alert AI Token Limit instead.",
     example: 500000,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
-  })
   public aiDailyAutonomousTokenLimit?: number = undefined;
 
   @ColumnAccessControl({
@@ -5139,10 +4372,6 @@ export default class Project extends TenantModel {
     description:
       "Maximum tokens per UTC day that autonomous incident-linked AI work may consume for this project, including investigations, remediation, and follow-up fix tasks. When the limit is reached, new incident-linked AI work is skipped until the next day — interactive AI chat is never blocked. Unset means no limit.",
     example: 500000,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
   })
   public incidentAiDailyAutonomousTokenLimit?: number = undefined;
 
@@ -5167,10 +4396,6 @@ export default class Project extends TenantModel {
       "Maximum tokens per UTC day that autonomous alert-linked AI work may consume for this project, including investigations, remediation, and follow-up fix tasks. When the limit is reached, new alert-linked AI work is skipped until the next day — interactive AI chat is never blocked. Unset means no limit.",
     example: 500000,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
-  })
   public alertAiDailyAutonomousTokenLimit?: number = undefined;
 
   @ColumnAccessControl({
@@ -5193,10 +4418,6 @@ export default class Project extends TenantModel {
     description:
       "Legacy setting, no longer enforced: AI fix tasks that are not associated with an incident or alert have no daily limit. Use the Daily Incident AI Fix Task Limit and Daily Alert AI Fix Task Limit instead.",
     example: 25,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
   })
   public aiDailyFixTaskLimit?: number = undefined;
 
@@ -5221,10 +4442,6 @@ export default class Project extends TenantModel {
       "Maximum AI fix tasks derived from incidents that may be created per UTC day for this project. Unset means no limit; 0 pauses incident AI fix tasks entirely.",
     example: 25,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
-  })
   public incidentAiDailyFixTaskLimit?: number = undefined;
 
   @ColumnAccessControl({
@@ -5248,10 +4465,6 @@ export default class Project extends TenantModel {
       "Maximum AI fix tasks derived from alerts that may be created per UTC day for this project. Unset means no limit; 0 pauses alert AI fix tasks entirely.",
     example: 25,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
-  })
   public alertAiDailyFixTaskLimit?: number = undefined;
 
   @ColumnAccessControl({
@@ -5274,10 +4487,6 @@ export default class Project extends TenantModel {
     description:
       "Repeat alerts from the same monitor within this many minutes are not re-investigated by AI — the first analysis stands. Unset or 0 means no cooldown, so every alert is investigated; at most 1440 minutes (a day).",
     example: 30,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
   })
   public alertInvestigationDedupeWindowMinutes?: number = undefined;
 
@@ -5305,18 +4514,6 @@ export default class Project extends TenantModel {
     description:
       "Only incidents at or above this severity are investigated automatically by AI. Unset means every incident is investigated, whatever its severity.",
   })
-  @ManyToOne(
-    () => {
-      return IncidentSeverity;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "incidentInvestigationMinimumSeverityId" })
   public incidentInvestigationMinimumSeverity?: IncidentSeverity = undefined;
 
   @ColumnAccessControl({
@@ -5338,11 +4535,6 @@ export default class Project extends TenantModel {
     title: "Incident Investigation Minimum Severity ID",
     description:
       "ID of the minimum incident severity that is investigated automatically by AI.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public incidentInvestigationMinimumSeverityId?: ObjectID = undefined;
 
@@ -5367,10 +4559,6 @@ export default class Project extends TenantModel {
       "Incidents affecting a monitor that AI investigated within this many minutes are not re-investigated — the first analysis stands. Unset or 0 means no cooldown, so every incident is investigated; at most 1440 minutes (a day).",
     example: 30,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
-  })
   public incidentInvestigationDedupeWindowMinutes?: number = undefined;
 
   @ColumnAccessControl({
@@ -5393,10 +4581,6 @@ export default class Project extends TenantModel {
     description:
       "Legacy setting, no longer enforced: AI investigations that are not associated with an incident or alert have no concurrency limit. Use the Max Concurrent Incident Investigations and Max Concurrent Alert Investigations instead.",
     example: 3,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
   })
   public aiMaxConcurrentInvestigations?: number = undefined;
 
@@ -5421,10 +4605,6 @@ export default class Project extends TenantModel {
       "How many incident AI investigations may run at the same time for this project. Unset means no limit — every incident investigation starts right away. Minimum 1 — pause incident investigations with the Enable Automatic Incident Investigation toggle or a daily token limit of 0 instead.",
     example: 3,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
-  })
   public incidentAiMaxConcurrentInvestigations?: number = undefined;
 
   @ColumnAccessControl({
@@ -5447,10 +4627,6 @@ export default class Project extends TenantModel {
     description:
       "How many alert AI investigations may run at the same time for this project. Unset means no limit — every alert investigation starts right away. Minimum 1 — pause alert investigations with the Enable Automatic Alert Investigation toggle or a daily token limit of 0 instead.",
     example: 3,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
   })
   public alertAiMaxConcurrentInvestigations?: number = undefined;
 
@@ -5475,10 +4651,6 @@ export default class Project extends TenantModel {
       "Stop an incident AI investigation after this many minutes and report what it found. Unset (the default) means no time limit — the investigation runs until it is done.",
     example: 15,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
-  })
   public incidentAiInvestigationTimeLimitInMinutes?: number = undefined;
 
   @ColumnAccessControl({
@@ -5501,10 +4673,6 @@ export default class Project extends TenantModel {
     description:
       "Stop an alert AI investigation after this many minutes and report what it found. Unset (the default) means no time limit — the investigation runs until it is done.",
     example: 15,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
   })
   public alertAiInvestigationTimeLimitInMinutes?: number = undefined;
 
@@ -5532,11 +4700,6 @@ export default class Project extends TenantModel {
     description: "Enable auto recharge for AI balance for this project.",
     defaultValue: false,
     example: true,
-  })
-  @Column({
-    nullable: false,
-    default: false,
-    type: ColumnType.Boolean,
   })
   public enableAutoRechargeAiBalance?: boolean = undefined;
 
@@ -5571,11 +4734,6 @@ export default class Project extends TenantModel {
     defaultValue: false,
     example: true,
   })
-  @Column({
-    nullable: false,
-    default: false,
-    type: ColumnType.Boolean,
-  })
   public sendInvoicesByEmail?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -5591,11 +4749,6 @@ export default class Project extends TenantModel {
     title: "Low AI Balance Notification Sent to Owners",
     description: "Low AI Balance Notification Sent to Owners",
     defaultValue: false,
-  })
-  @Column({
-    nullable: false,
-    default: false,
-    type: ColumnType.Boolean,
   })
   public lowAiBalanceNotificationSentToOwners?: boolean = undefined;
 
@@ -5613,11 +4766,6 @@ export default class Project extends TenantModel {
     description: "Failed AI Balance Charge Notification Sent to Owners",
     defaultValue: false,
   })
-  @Column({
-    nullable: false,
-    default: false,
-    type: ColumnType.Boolean,
-  })
   public failedAiBalanceChargeNotificationSentToOwners?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -5633,11 +4781,6 @@ export default class Project extends TenantModel {
     title: "Not Enabled AI Notification Sent to Owners",
     description: "Not Enabled AI Notification Sent to Owners",
     defaultValue: false,
-  })
-  @Column({
-    nullable: false,
-    default: false,
-    type: ColumnType.Boolean,
   })
   public notEnabledAiNotificationSentToOwners?: boolean = undefined;
 
@@ -5665,11 +4808,6 @@ export default class Project extends TenantModel {
     description: "Name of the plan this project is subscribed to.",
     canReadOnRelationQuery: true,
     hideColumnInDocumentation: true,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public planName?: PlanType = undefined;
 
@@ -5707,11 +4845,6 @@ export default class Project extends TenantModel {
       "Where this project's data is hosted. Set by OneUptime staff on OneUptime Cloud.",
     hideColumnInDocumentation: true,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public dataResidency?: string = undefined;
 
   @ColumnAccessControl({
@@ -5721,11 +4854,6 @@ export default class Project extends TenantModel {
     update: [],
   })
   @TableColumn({ type: TableColumnType.Date })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-    unique: false,
-  })
   public lastActive?: Date = undefined;
 
   @ColumnAccessControl({
@@ -5734,13 +4862,6 @@ export default class Project extends TenantModel {
     update: [],
   })
   @TableColumn({ type: TableColumnType.Phone, hideColumnInDocumentation: true })
-  @Column({
-    type: ColumnType.Phone,
-    length: ColumnLength.Phone,
-    nullable: true,
-    unique: false,
-    transformer: Phone.getDatabaseTransformer(),
-  })
   public createdOwnerPhone?: Phone = undefined;
 
   @ColumnAccessControl({
@@ -5749,13 +4870,6 @@ export default class Project extends TenantModel {
     update: [],
   })
   @TableColumn({ type: TableColumnType.Email, hideColumnInDocumentation: true })
-  @Column({
-    type: ColumnType.Email,
-    length: ColumnLength.Email,
-    nullable: true,
-    unique: false,
-    transformer: Email.getDatabaseTransformer(),
-  })
   public createdOwnerEmail?: Email = undefined;
 
   @ColumnAccessControl({
@@ -5764,13 +4878,6 @@ export default class Project extends TenantModel {
     update: [],
   })
   @TableColumn({ type: TableColumnType.Name, hideColumnInDocumentation: true })
-  @Column({
-    type: ColumnType.Name,
-    length: ColumnLength.Name,
-    nullable: true,
-    unique: false,
-    transformer: Name.getDatabaseTransformer(),
-  })
   public createdOwnerName?: Name = undefined;
 
   @ColumnAccessControl({
@@ -5781,12 +4888,6 @@ export default class Project extends TenantModel {
   @TableColumn({
     type: TableColumnType.LongText,
     hideColumnInDocumentation: true,
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
-    unique: false,
   })
   public utmSource?: string = undefined;
 
@@ -5799,12 +4900,6 @@ export default class Project extends TenantModel {
     type: TableColumnType.LongText,
     hideColumnInDocumentation: true,
   })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
-    unique: false,
-  })
   public utmMedium?: string = undefined;
 
   @ColumnAccessControl({
@@ -5815,12 +4910,6 @@ export default class Project extends TenantModel {
   @TableColumn({
     type: TableColumnType.LongText,
     hideColumnInDocumentation: true,
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
-    unique: false,
   })
   public utmCampaign?: string = undefined;
 
@@ -5833,12 +4922,6 @@ export default class Project extends TenantModel {
     type: TableColumnType.LongText,
     hideColumnInDocumentation: true,
   })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
-    unique: false,
-  })
   public utmTerm?: string = undefined;
 
   @ColumnAccessControl({
@@ -5849,12 +4932,6 @@ export default class Project extends TenantModel {
   @TableColumn({
     type: TableColumnType.LongText,
     description: "The utm_content of the link the project was signed up from.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
-    unique: false,
   })
   public utmContent?: string = undefined;
 
@@ -5867,12 +4944,6 @@ export default class Project extends TenantModel {
     type: TableColumnType.LongText,
     hideColumnInDocumentation: true,
   })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
-    unique: false,
-  })
   public utmId?: string = undefined;
 
   @ColumnAccessControl({
@@ -5883,12 +4954,6 @@ export default class Project extends TenantModel {
   @TableColumn({
     type: TableColumnType.LongText,
     hideColumnInDocumentation: true,
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
-    unique: false,
   })
   public utmSourcePlatform?: string = undefined;
 
@@ -5901,12 +4966,6 @@ export default class Project extends TenantModel {
     type: TableColumnType.LongText,
     hideColumnInDocumentation: true,
   })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
-    unique: false,
-  })
   public utmCreativeFormat?: string = undefined;
 
   @ColumnAccessControl({
@@ -5917,12 +4976,6 @@ export default class Project extends TenantModel {
   @TableColumn({
     type: TableColumnType.LongText,
     hideColumnInDocumentation: true,
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
-    unique: false,
   })
   public utmMarketingTactic?: string = undefined;
 
@@ -5938,12 +4991,6 @@ export default class Project extends TenantModel {
     description:
       "gad_source copied from the user who created this project: which of Google's surfaces showed the ad they clicked.",
   })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
-    unique: false,
-  })
   public gadSource?: string = undefined;
 
   @ColumnAccessControl({
@@ -5958,12 +5005,6 @@ export default class Project extends TenantModel {
     description:
       "gad_campaignid copied from the user who created this project: the Google Ads campaign of the ad they clicked.",
   })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
-    unique: false,
-  })
   public gadCampaignId?: string = undefined;
 
   @ColumnAccessControl({
@@ -5974,13 +5015,6 @@ export default class Project extends TenantModel {
   @TableColumn({
     type: TableColumnType.LongText,
     hideColumnInDocumentation: true,
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-
-    nullable: true,
-    unique: false,
   })
   public utmUrl?: string = undefined;
 
@@ -5996,10 +5030,6 @@ export default class Project extends TenantModel {
     description:
       "Ad platform click identifiers (gclid, fbclid, msclkid, etc.) copied from the user who created this project. Used for offline conversion uploads to ad platforms.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public clickIds?: JSONObject = undefined;
 
   @ColumnAccessControl({
@@ -6014,10 +5044,6 @@ export default class Project extends TenantModel {
     description:
       "First-touch attribution (UTM parameters, click IDs, landing URL, referrer) copied from the user who created this project. The utm* columns hold last-touch values.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public firstTouchAttribution?: JSONObject = undefined;
 
   @ColumnAccessControl({
@@ -6028,13 +5054,6 @@ export default class Project extends TenantModel {
   @TableColumn({
     type: TableColumnType.ShortText,
     hideColumnInDocumentation: true,
-  })
-  @Column({
-    type: ColumnType.ShortText,
-
-    length: ColumnLength.ShortText,
-    nullable: true,
-    unique: false,
   })
   public createdOwnerCompanyName?: string = undefined;
 
@@ -6079,18 +5098,6 @@ export default class Project extends TenantModel {
     title: "Reseller",
     description: "Relation to Reseller Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Reseller;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "resellerId" })
   public reseller?: Reseller = undefined;
 
   @ColumnAccessControl({
@@ -6109,7 +5116,6 @@ export default class Project extends TenantModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -6118,11 +5124,6 @@ export default class Project extends TenantModel {
     title: "Reseller ID",
     description: "ID of your OneUptime Reseller in which this object belongs",
     example: "d4e5f6a7-b8c9-0123-def0-123456789abc",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public resellerId?: ObjectID = undefined;
 
@@ -6154,18 +5155,6 @@ export default class Project extends TenantModel {
     description:
       "Relation to ResellerPlan Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return ResellerPlan;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "resellerPlanId" })
   public resellerPlan?: ResellerPlan = undefined;
 
   @ColumnAccessControl({
@@ -6184,7 +5173,6 @@ export default class Project extends TenantModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -6193,11 +5181,6 @@ export default class Project extends TenantModel {
     title: "Reseller Plan ID",
     description:
       "ID of your OneUptime Reseller Plan in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public resellerPlanId?: ObjectID = undefined;
 
@@ -6220,11 +5203,6 @@ export default class Project extends TenantModel {
     title: "License ID",
     hideColumnInDocumentation: true,
     description: "License ID from a OneUptime Reseller",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public resellerLicenseId?: string = undefined;
 
@@ -6265,11 +5243,6 @@ export default class Project extends TenantModel {
     hideColumnInDocumentation: true,
     example: "AWS",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public billingMarketplace?: CloudMarketplace = undefined;
 
   @ColumnAccessControl({
@@ -6284,10 +5257,6 @@ export default class Project extends TenantModel {
     hideColumnInDocumentation: true,
     description:
       "Annual contract value for this project (in USD). This field is only applicable for enterprise customers and is manually edited.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
   })
   public enterpriseAnnualContractValue?: number = undefined;
 
@@ -6313,11 +5282,6 @@ export default class Project extends TenantModel {
       "OneUptime customer support can access this project. This is used for debugging purposes.",
     defaultValue: false,
   })
-  @Column({
-    nullable: true,
-    default: false,
-    type: ColumnType.Boolean,
-  })
   public letCustomerSupportAccessProject?: boolean = undefined;
 
   /*
@@ -6337,12 +5301,6 @@ export default class Project extends TenantModel {
     title: "Discount Percent",
     description: "Discount percentage applied to the project billing",
     defaultValue: 0,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    unique: false,
-    default: 0,
   })
   public discountPercent?: number = undefined;
 
@@ -6372,12 +5330,6 @@ export default class Project extends TenantModel {
       "If enabled, global probes will NOT be automatically added to new monitors. Enable this only if you are using ONLY custom probes to monitor your resources.",
     defaultValue: false,
     example: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    unique: false,
-    default: false,
   })
   public doNotAddGlobalProbesByDefaultOnNewMonitors?: boolean = undefined;
 
@@ -6421,12 +5373,6 @@ export default class Project extends TenantModel {
       "When on, requests to this project's Incoming Request monitors are refused with 401 unless they send one of the project's incoming request secrets, in the X-OneUptime-Secret header or as a Bearer token. Needs at least one incoming request secret to turn on.",
     defaultValue: false,
     example: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    unique: false,
-    default: false,
   })
   public requireIncomingRequestSecret?: boolean = undefined;
 
@@ -6472,11 +5418,6 @@ export default class Project extends TenantModel {
     defaultValue: false,
     example: true,
   })
-  @Column({
-    nullable: false,
-    default: false,
-    type: ColumnType.Boolean,
-  })
   public requireUniqueNames?: boolean = undefined;
 
   /*
@@ -6515,12 +5456,6 @@ export default class Project extends TenantModel {
     description:
       "When enabled, runbook steps that do not pick a Runner of their own run on OneUptime's global Runners, in a sandbox that can reach the internet but not your network. Turn it off to keep every step on the Runners you install. On by default.",
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    unique: false,
-    default: true,
-  })
   public useGlobalRunners?: boolean = undefined;
 
   /*
@@ -6556,11 +5491,6 @@ export default class Project extends TenantModel {
     description:
       "The GitHub App installation ID for this project. This is set when the GitHub App is installed on the organization.",
   })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    unique: false,
-  })
   public gitHubAppInstallationId?: string = undefined;
 
   @ColumnAccessControl({
@@ -6581,11 +5511,6 @@ export default class Project extends TenantModel {
     description:
       "Project-wide default max distinct series per metric. Services without a per-service override use this value.",
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 10000,
-  })
   public defaultMetricCardinalityBudget?: number = undefined;
 
   @ColumnAccessControl({
@@ -6605,11 +5530,6 @@ export default class Project extends TenantModel {
     title: "Default Telemetry Data Retention (Days)",
     description:
       "Project-wide default number of days to retain telemetry data (logs, traces, metrics). Services without a per-service override use this value.",
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 15,
   })
   public defaultTelemetryRetentionInDays?: number = undefined;
 
@@ -6644,10 +5564,6 @@ export default class Project extends TenantModel {
       "Set by the instance admin. The longest this project may keep telemetry (logs, traces, metrics, profiles and security events), in days. Empty: the server-wide maximum. 0: no limit for this project.",
     example: 90,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-  })
   public maxTelemetryRetentionInDays?: number = undefined;
 
   /*
@@ -6681,11 +5597,6 @@ export default class Project extends TenantModel {
       "Publish the project's telemetry usage as the metric oneuptime.telemetry.usage.bytes every 5 minutes, per signal and per service or resource, so usage can be charted and alerted on. These metrics are not counted as usage or billed.",
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public publishTelemetryUsageMetrics?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -6705,10 +5616,6 @@ export default class Project extends TenantModel {
     title: "Telemetry Data Retention Overrides",
     description:
       "Project-wide per-pillar retention overrides for telemetry data (logs by severity, traces by status, metrics, profiles). Falls back to defaultTelemetryRetentionInDays when a pillar or bucket is not set.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   @ColumnBillingAccessControl({
     read: PlanType.Free,
@@ -6734,10 +5641,6 @@ export default class Project extends TenantModel {
     title: "Default Metric Downsampling Retention (days per tier)",
     description:
       "Project-wide default retention for each downsampling tier (raw, 1m, 5m, 1h, 1d) in days.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public defaultMetricDownsamplingRetentionDays?: MetricDownsamplingRetentionDays =
     undefined;
@@ -6767,12 +5670,6 @@ export default class Project extends TenantModel {
     title: "Enable Audit Logs",
     description:
       "When enabled, changes to resources in this project are recorded as audit log entries.",
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    unique: false,
-    default: false,
   })
   @ColumnBillingAccessControl({
     read: PlanType.Free,
@@ -6819,12 +5716,6 @@ export default class Project extends TenantModel {
     description:
       "When enabled, RUM applications in this project may record session replays if they are individually enabled too. On by default; switch it off here to stop session replay across the entire project in one place.",
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    unique: false,
-    default: true,
-  })
   public isSessionReplayAllowed?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -6852,12 +5743,6 @@ export default class Project extends TenantModel {
     title: "Audit Log Retention (days)",
     description:
       "Number of days to retain audit log entries. Minimum 7, maximum 180.",
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    unique: false,
-    default: 7,
   })
   @ColumnBillingAccessControl({
     read: PlanType.Free,
@@ -6891,12 +5776,6 @@ export default class Project extends TenantModel {
     title: "Store System Events",
     description:
       "When enabled, audit logs will also include events triggered by the system. By default, only events triggered by users are recorded.",
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    unique: false,
-    default: false,
   })
   @ColumnBillingAccessControl({
     read: PlanType.Free,
@@ -6942,12 +5821,6 @@ export default class Project extends TenantModel {
     description:
       "When enabled, OneUptime asks Zoom, Google Meet and Microsoft Teams to record and transcribe every incident call it starts, and adds each call's transcript to its incident once the call is over. Slack huddles and meeting links are not recorded; their transcripts can be added by hand. Off by default.",
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    unique: false,
-    default: false,
-  })
   public recordAndTranscribeIncidentCalls?: boolean = undefined;
 
   /*
@@ -6983,11 +5856,6 @@ export default class Project extends TenantModel {
     defaultValue: false,
     example: false,
   })
-  @Column({
-    nullable: false,
-    default: false,
-    type: ColumnType.Boolean,
-  })
   public requireApprovalForIncidentPublicNotes?: boolean = undefined;
 
   // The same, for scheduled maintenance events' public notes.
@@ -7013,11 +5881,6 @@ export default class Project extends TenantModel {
       "When enabled, a public note on a maintenance event is published - shown on status pages, sent to subscribers and posted to chat channels - only once the project's scheduled maintenance approvers approve it (PublicNoteApprovalStep). Edits of published notes wait for approval too. Off by default. Turning it on needs at least one approval step.",
     defaultValue: false,
     example: false,
-  })
-  @Column({
-    nullable: false,
-    default: false,
-    type: ColumnType.Boolean,
   })
   public requireApprovalForScheduledMaintenancePublicNotes?: boolean =
     undefined;
@@ -7056,11 +5919,6 @@ export default class Project extends TenantModel {
     defaultValue: false,
     example: false,
   })
-  @Column({
-    nullable: false,
-    default: false,
-    type: ColumnType.Boolean,
-  })
   public disableDashboardRecording?: boolean = undefined;
 
   /*
@@ -7082,11 +5940,6 @@ export default class Project extends TenantModel {
       "Set by the instance admin. The most telemetry across all signals combined this project may send in a budget day, in GB, counted decompressed as it arrives; once used up telemetry is refused until the budget resets. Empty: the instance default. 0: no limit for this project.",
     example: 50,
   })
-  @Column({
-    type: ColumnType.Decimal,
-    nullable: true,
-    transformer: getDecimalDatabaseTransformer(),
-  })
   public totalDailyIngestionBudgetInGB?: number = undefined;
 
   @ColumnAccessControl(TELEMETRY_INGESTION_BUDGET_COLUMN_ACCESS)
@@ -7097,11 +5950,6 @@ export default class Project extends TenantModel {
     description:
       "Set by the instance admin. The fastest this project may send telemetry across all signals combined, in MB per second; faster requests are answered 429 with Retry-After. Empty: the instance default. 0: no limit for this project.",
     example: 20,
-  })
-  @Column({
-    type: ColumnType.Decimal,
-    nullable: true,
-    transformer: getDecimalDatabaseTransformer(),
   })
   public totalIngestionRateLimitInMBPerSecond?: number = undefined;
 
@@ -7114,11 +5962,6 @@ export default class Project extends TenantModel {
       "Set by the instance admin. The most logs this project may send in a budget day, in GB, counted decompressed as they arrive; once used up they are refused until the budget resets. Empty: the instance default. 0: no limit for this project.",
     example: 50,
   })
-  @Column({
-    type: ColumnType.Decimal,
-    nullable: true,
-    transformer: getDecimalDatabaseTransformer(),
-  })
   public logsDailyIngestionBudgetInGB?: number = undefined;
 
   @ColumnAccessControl(TELEMETRY_INGESTION_BUDGET_COLUMN_ACCESS)
@@ -7129,11 +5972,6 @@ export default class Project extends TenantModel {
     description:
       "Set by the instance admin. The most traces this project may send in a budget day, in GB, counted decompressed as they arrive; once used up they are refused until the budget resets. Empty: the instance default. 0: no limit for this project.",
     example: 50,
-  })
-  @Column({
-    type: ColumnType.Decimal,
-    nullable: true,
-    transformer: getDecimalDatabaseTransformer(),
   })
   public tracesDailyIngestionBudgetInGB?: number = undefined;
 
@@ -7146,11 +5984,6 @@ export default class Project extends TenantModel {
       "Set by the instance admin. The most metrics this project may send in a budget day, in GB, counted decompressed as they arrive; once used up they are refused until the budget resets. Empty: the instance default. 0: no limit for this project.",
     example: 50,
   })
-  @Column({
-    type: ColumnType.Decimal,
-    nullable: true,
-    transformer: getDecimalDatabaseTransformer(),
-  })
   public metricsDailyIngestionBudgetInGB?: number = undefined;
 
   @ColumnAccessControl(TELEMETRY_INGESTION_BUDGET_COLUMN_ACCESS)
@@ -7161,11 +5994,6 @@ export default class Project extends TenantModel {
     description:
       "Set by the instance admin. The most profiles this project may send in a budget day, in GB, counted decompressed as they arrive; once used up they are refused until the budget resets. Empty: the instance default. 0: no limit for this project.",
     example: 50,
-  })
-  @Column({
-    type: ColumnType.Decimal,
-    nullable: true,
-    transformer: getDecimalDatabaseTransformer(),
   })
   public profilesDailyIngestionBudgetInGB?: number = undefined;
 
@@ -7178,11 +6006,6 @@ export default class Project extends TenantModel {
       "Set by the instance admin. The most security events this project may send in a budget day, in GB, counted decompressed as they arrive; once used up they are refused until the budget resets. Empty: the instance default. 0: no limit for this project.",
     example: 50,
   })
-  @Column({
-    type: ColumnType.Decimal,
-    nullable: true,
-    transformer: getDecimalDatabaseTransformer(),
-  })
   public securityEventsDailyIngestionBudgetInGB?: number = undefined;
 
   @ColumnAccessControl(TELEMETRY_INGESTION_BUDGET_COLUMN_ACCESS)
@@ -7193,11 +6016,6 @@ export default class Project extends TenantModel {
     description:
       "Set by the instance admin. The fastest this project may send logs, in MB per second; faster requests are answered 429 with Retry-After. Empty: the instance default. 0: no limit for this project.",
     example: 20,
-  })
-  @Column({
-    type: ColumnType.Decimal,
-    nullable: true,
-    transformer: getDecimalDatabaseTransformer(),
   })
   public logsIngestionRateLimitInMBPerSecond?: number = undefined;
 
@@ -7210,11 +6028,6 @@ export default class Project extends TenantModel {
       "Set by the instance admin. The fastest this project may send traces, in MB per second; faster requests are answered 429 with Retry-After. Empty: the instance default. 0: no limit for this project.",
     example: 20,
   })
-  @Column({
-    type: ColumnType.Decimal,
-    nullable: true,
-    transformer: getDecimalDatabaseTransformer(),
-  })
   public tracesIngestionRateLimitInMBPerSecond?: number = undefined;
 
   @ColumnAccessControl(TELEMETRY_INGESTION_BUDGET_COLUMN_ACCESS)
@@ -7225,11 +6038,6 @@ export default class Project extends TenantModel {
     description:
       "Set by the instance admin. The fastest this project may send metrics, in MB per second; faster requests are answered 429 with Retry-After. Empty: the instance default. 0: no limit for this project.",
     example: 20,
-  })
-  @Column({
-    type: ColumnType.Decimal,
-    nullable: true,
-    transformer: getDecimalDatabaseTransformer(),
   })
   public metricsIngestionRateLimitInMBPerSecond?: number = undefined;
 
@@ -7242,11 +6050,6 @@ export default class Project extends TenantModel {
       "Set by the instance admin. The fastest this project may send profiles, in MB per second; faster requests are answered 429 with Retry-After. Empty: the instance default. 0: no limit for this project.",
     example: 20,
   })
-  @Column({
-    type: ColumnType.Decimal,
-    nullable: true,
-    transformer: getDecimalDatabaseTransformer(),
-  })
   public profilesIngestionRateLimitInMBPerSecond?: number = undefined;
 
   @ColumnAccessControl(TELEMETRY_INGESTION_BUDGET_COLUMN_ACCESS)
@@ -7257,11 +6060,6 @@ export default class Project extends TenantModel {
     description:
       "Set by the instance admin. The fastest this project may send security events, in MB per second; faster requests are answered 429 with Retry-After. Empty: the instance default. 0: no limit for this project.",
     example: 20,
-  })
-  @Column({
-    type: ColumnType.Decimal,
-    nullable: true,
-    transformer: getDecimalDatabaseTransformer(),
   })
   public securityEventsIngestionRateLimitInMBPerSecond?: number = undefined;
 
@@ -7282,11 +6080,6 @@ export default class Project extends TenantModel {
       "Set by Project Owners or Project Admins. The most logs this project may send in a budget day, in GB, within the project's total and admin-set logs budgets. Leave empty for no limit of its own.",
     example: 10,
   })
-  @Column({
-    type: ColumnType.Decimal,
-    nullable: true,
-    transformer: getDecimalDatabaseTransformer(),
-  })
   public projectLogsDailyIngestionBudgetInGB?: number = undefined;
 
   @ColumnAccessControl(PROJECT_SIGNAL_INGESTION_BUDGET_COLUMN_ACCESS)
@@ -7297,11 +6090,6 @@ export default class Project extends TenantModel {
     description:
       "Set by Project Owners or Project Admins. The most traces this project may send in a budget day, in GB, within the project's total and admin-set traces budgets. Leave empty for no limit of its own.",
     example: 10,
-  })
-  @Column({
-    type: ColumnType.Decimal,
-    nullable: true,
-    transformer: getDecimalDatabaseTransformer(),
   })
   public projectTracesDailyIngestionBudgetInGB?: number = undefined;
 
@@ -7314,11 +6102,6 @@ export default class Project extends TenantModel {
       "Set by Project Owners or Project Admins. The most metrics this project may send in a budget day, in GB, within the project's total and admin-set metrics budgets. Leave empty for no limit of its own.",
     example: 5,
   })
-  @Column({
-    type: ColumnType.Decimal,
-    nullable: true,
-    transformer: getDecimalDatabaseTransformer(),
-  })
   public projectMetricsDailyIngestionBudgetInGB?: number = undefined;
 
   @ColumnAccessControl(PROJECT_SIGNAL_INGESTION_BUDGET_COLUMN_ACCESS)
@@ -7330,11 +6113,6 @@ export default class Project extends TenantModel {
       "Set by Project Owners or Project Admins. The most profiles this project may send in a budget day, in GB, within the project's total and admin-set profiles budgets. Leave empty for no limit of its own.",
     example: 5,
   })
-  @Column({
-    type: ColumnType.Decimal,
-    nullable: true,
-    transformer: getDecimalDatabaseTransformer(),
-  })
   public projectProfilesDailyIngestionBudgetInGB?: number = undefined;
 
   @ColumnAccessControl(PROJECT_SIGNAL_INGESTION_BUDGET_COLUMN_ACCESS)
@@ -7345,11 +6123,6 @@ export default class Project extends TenantModel {
     description:
       "Set by Project Owners or Project Admins. The most security events this project may send in a budget day, in GB, within the project's total and admin-set security events budgets. Leave empty for no limit of its own.",
     example: 5,
-  })
-  @Column({
-    type: ColumnType.Decimal,
-    nullable: true,
-    transformer: getDecimalDatabaseTransformer(),
   })
   public projectSecurityEventsDailyIngestionBudgetInGB?: number = undefined;
 
@@ -7385,11 +6158,6 @@ export default class Project extends TenantModel {
       "What the project came to do, as its owner answered on Home: uptime, on_call, status_page, telemetry, infrastructure, import or explore. Empty: the question was skipped. Not set: never answered.",
     example: '["uptime", "status_page"]',
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-    unique: false,
-  })
   public goals?: Array<string> = undefined;
 
   /*
@@ -7415,11 +6183,6 @@ export default class Project extends TenantModel {
     title: "Welcome Checklist State",
     description:
       "When the project's goals were chosen, when its Welcome checklist finished, and the members who hid it. Managed by the server.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-    unique: false,
   })
   public welcomeChecklistState?: JSONObject = undefined;
 
@@ -7459,11 +6222,6 @@ export default class Project extends TenantModel {
     example:
       '{"hidden": ["kubernetes", "docker"], "keptHiddenWithData": [], "chosenBy": "member"}',
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-    unique: false,
-  })
   public productSettings?: JSONObject = undefined;
 
   /*
@@ -7488,11 +6246,6 @@ export default class Project extends TenantModel {
     title: "Member Onboarding Config",
     description:
       "Project settings for guided member onboarding: step requirements, automatic open on join, and custom team instructions. Managed through MemberOnboardingAPI.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-    unique: false,
   })
   public memberOnboardingConfig?: JSONObject = undefined;
 
@@ -7526,12 +6279,6 @@ export default class Project extends TenantModel {
       "Kept for the release before: whether this was a sample project. Always false.",
     hideColumnInDocumentation: true,
     example: "false",
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    unique: false,
-    default: false,
   })
   public isSampleProject?: boolean = undefined;
 }

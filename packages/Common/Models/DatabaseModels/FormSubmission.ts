@@ -10,8 +10,6 @@ import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -24,7 +22,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import { JSONArray } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * One submission of a form: which form it came through, every answer it
@@ -76,9 +73,6 @@ const DELETE_PERMISSIONS: Array<Permission> = [
   update: [],
 })
 @CrudApiEndpoint(new Route("/form-submission"))
-@Entity({
-  name: "FormSubmission",
-})
 @TableMetadata({
   tableName: "FormSubmission",
   singularName: "Form Submission",
@@ -100,18 +94,6 @@ export default class FormSubmission extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: false,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -119,7 +101,6 @@ export default class FormSubmission extends BaseModel {
     read: [...READ_PERMISSIONS],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -127,11 +108,6 @@ export default class FormSubmission extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -147,18 +123,6 @@ export default class FormSubmission extends BaseModel {
     title: "Form",
     description: "The form this submission was made through.",
   })
-  @ManyToOne(
-    () => {
-      return Form;
-    },
-    {
-      eager: false,
-      nullable: false,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "formId" })
   public form?: Form = undefined;
 
   @ColumnAccessControl({
@@ -166,7 +130,6 @@ export default class FormSubmission extends BaseModel {
     read: [...READ_PERMISSIONS],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -174,11 +137,6 @@ export default class FormSubmission extends BaseModel {
     title: "Form ID",
     description: "ID of the form this submission was made through.",
     example: "7c9e6679-7425-40de-944b-e07fc1f90ae7",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public formId?: ObjectID = undefined;
 
@@ -201,10 +159,6 @@ export default class FormSubmission extends BaseModel {
         displayValue: "Checkout fails",
       },
     ],
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public answers?: JSONArray = undefined;
 
@@ -229,11 +183,6 @@ export default class FormSubmission extends BaseModel {
       "The title the incident, alert or maintenance event was created with, as the submission made it. Empty for submissions made before it was kept.",
     example: "Checkout fails for orders over 100 items",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public title?: string = undefined;
 
   @ColumnAccessControl({
@@ -249,11 +198,6 @@ export default class FormSubmission extends BaseModel {
       "The name the submitter gave, as they typed it. Empty when the form does not ask for it, or lets people leave it out and they did.",
     example: "Jane Doe",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public submitterName?: string = undefined;
 
   @ColumnAccessControl({
@@ -268,12 +212,6 @@ export default class FormSubmission extends BaseModel {
     description:
       "The email address the submitter gave. It is not verified. On a form with follow-ups on it is emailed a private link to the submission; otherwise nothing is sent to it. Empty when the form does not ask for it, or lets people leave it out and they did.",
     example: "jane.doe@example.com",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Email,
-    length: ColumnLength.Email,
-    transformer: Email.getDatabaseTransformer(),
   })
   public submitterEmail?: Email = undefined;
 
@@ -291,11 +229,6 @@ export default class FormSubmission extends BaseModel {
       "What the submission created: Incident, Alert, or ScheduledMaintenance (a maintenance event).",
     example: FormTargetType.Incident,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public targetType?: FormTargetType = undefined;
 
   @ColumnAccessControl({
@@ -311,18 +244,6 @@ export default class FormSubmission extends BaseModel {
     description:
       "The incident this submission created. Empty for a form that creates alerts or schedules maintenance, and once that incident is deleted.",
   })
-  @ManyToOne(
-    () => {
-      return Incident;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "incidentId" })
   public incident?: Incident = undefined;
 
   @ColumnAccessControl({
@@ -330,7 +251,6 @@ export default class FormSubmission extends BaseModel {
     read: [...READ_PERMISSIONS],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -339,11 +259,6 @@ export default class FormSubmission extends BaseModel {
     description:
       "ID of the incident this submission created. Empty for a form that creates alerts or schedules maintenance, and once that incident is deleted.",
     example: "e5f6a7b8-c9d0-4e1f-8a3b-4c5d6e7f8a9b",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public incidentId?: ObjectID = undefined;
 
@@ -360,18 +275,6 @@ export default class FormSubmission extends BaseModel {
     description:
       "The maintenance event this submission created. Empty for a form that creates incidents or alerts, and once that event is deleted.",
   })
-  @ManyToOne(
-    () => {
-      return ScheduledMaintenance;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "scheduledMaintenanceId" })
   public scheduledMaintenance?: ScheduledMaintenance = undefined;
 
   @ColumnAccessControl({
@@ -379,7 +282,6 @@ export default class FormSubmission extends BaseModel {
     read: [...READ_PERMISSIONS],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -388,11 +290,6 @@ export default class FormSubmission extends BaseModel {
     description:
       "ID of the maintenance event this submission created. Empty for a form that creates incidents or alerts, and once that event is deleted.",
     example: "b8c9d0e1-f2a3-4b4c-9d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public scheduledMaintenanceId?: ObjectID = undefined;
 
@@ -409,18 +306,6 @@ export default class FormSubmission extends BaseModel {
     description:
       "The alert this submission created. Empty for a form that creates incidents or schedules maintenance, and once that alert is deleted.",
   })
-  @ManyToOne(
-    () => {
-      return Alert;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "alertId" })
   public alert?: Alert = undefined;
 
   @ColumnAccessControl({
@@ -428,7 +313,6 @@ export default class FormSubmission extends BaseModel {
     read: [...READ_PERMISSIONS],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -437,11 +321,6 @@ export default class FormSubmission extends BaseModel {
     description:
       "ID of the alert this submission created. Empty for a form that creates incidents or schedules maintenance, and once that alert is deleted.",
     example: "c4d5e6f7-a8b9-4c0d-8e1f-2a3b4c5d6e7f",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public alertId?: ObjectID = undefined;
 
@@ -458,18 +337,6 @@ export default class FormSubmission extends BaseModel {
     description:
       "The status page this submission was made through, when submitted from a status page.",
   })
-  @ManyToOne(
-    () => {
-      return StatusPage;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "statusPageId" })
   public statusPage?: StatusPage = undefined;
 
   @ColumnAccessControl({
@@ -477,7 +344,6 @@ export default class FormSubmission extends BaseModel {
     read: [...READ_PERMISSIONS],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -486,11 +352,6 @@ export default class FormSubmission extends BaseModel {
     description:
       "ID of the status page this submission was made through, when submitted from a status page.",
     example: "d9e0f1a2-b3c4-4d5e-9f6a-7b8c9d0e1f2a",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public statusPageId?: ObjectID = undefined;
 }

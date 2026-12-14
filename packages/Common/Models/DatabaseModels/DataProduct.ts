@@ -1,5 +1,4 @@
 import UniqueNameWhenRequired from "../../Types/Database/UniqueNameWhenRequired";
-import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
 import EnableMCP from "../../Types/Database/EnableMCP";
 import DataAsset from "./DataAsset";
@@ -14,10 +13,7 @@ import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
-import { getDecimalDatabaseTransformer } from "../../Types/Database/DecimalColumnTransformer";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
@@ -27,15 +23,6 @@ import { DataProductStatus } from "../../Types/DataObservability/DataProductFres
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 
 /*
  * A DATA PRODUCT: TABLES SOMEONE RELIES ON, AND A PROMISE ABOUT THEM.
@@ -135,14 +122,6 @@ const serverWrittenColumnAccess: {
  * that @Index() cannot express. Declared here only so the schema builder
  * leaves it alone (UNSYNCHRONIZED_INDEX).
  */
-@Index(
-  "IDX_DATAPRODUCT_PROJECT_NAME_KEY",
-  ["projectId", "name"],
-  UNSYNCHRONIZED_INDEX,
-)
-@Entity({
-  name: "DataProduct",
-})
 @TableMetadata({
   tableName: "DataProduct",
   singularName: "Data Product",
@@ -151,7 +130,6 @@ const serverWrittenColumnAccess: {
   tableDescription:
     "A named group of watched tables with an owner, its consumers and a freshness SLA, on a status page and tracked as an SLO.",
 })
-@Index(["projectId", "name"], { unique: true })
 export default class DataProduct extends BaseModel {
   @ColumnAccessControl(createOnlyColumnAccess)
   @TableColumn({
@@ -162,18 +140,6 @@ export default class DataProduct extends BaseModel {
     description: "Relation to Project Resource in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
@@ -184,11 +150,6 @@ export default class DataProduct extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -201,11 +162,6 @@ export default class DataProduct extends BaseModel {
     description: "What the data product is called, as its consumers know it.",
     example: "Revenue dashboard",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-  })
   public name?: string = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -215,11 +171,6 @@ export default class DataProduct extends BaseModel {
     title: "Description",
     description: "What the data is, and what it is for.",
     example: "Daily revenue by region, for the finance team's dashboard.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
   })
   public description?: string = undefined;
 
@@ -231,11 +182,6 @@ export default class DataProduct extends BaseModel {
     description: "Who uses the data: teams, dashboards, reports, AI agents.",
     example: "Finance, the board deck, the forecasting agent",
   })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
-  })
   public consumers?: string = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -245,23 +191,6 @@ export default class DataProduct extends BaseModel {
     modelType: DataAsset,
     title: "Tables",
     description: "The watched tables the data product is made of.",
-  })
-  @ManyToMany(
-    () => {
-      return DataAsset;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "DataProductDataAsset",
-    inverseJoinColumn: {
-      name: "dataAssetId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "dataProductId",
-      referencedColumnName: "_id",
-    },
   })
   public dataAssets?: Array<DataAsset> = undefined;
 
@@ -274,11 +203,6 @@ export default class DataProduct extends BaseModel {
       "The time of day, in UTC (HH:MM), by which each day's data lands. Empty for no daily deadline.",
     example: "07:00",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public freshByTimeOfDay?: string = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -289,10 +213,6 @@ export default class DataProduct extends BaseModel {
     description:
       "How old the data may be, in minutes, before the product is late. Empty for no limit.",
     example: 120,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
   })
   public maxDataAgeInMinutes?: number = undefined;
 
@@ -305,11 +225,6 @@ export default class DataProduct extends BaseModel {
       "The share of time the data must be on time, which its SLO tracks: 99 means late for at most 1% of the time.",
     example: 99,
   })
-  @Column({
-    type: ColumnType.Decimal,
-    nullable: true,
-    transformer: getDecimalDatabaseTransformer(),
-  })
   public slaTargetPercentage?: number = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -320,32 +235,14 @@ export default class DataProduct extends BaseModel {
     title: "Owner Team",
     description: "The team that owns the data product.",
   })
-  @ManyToOne(
-    () => {
-      return Team;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "ownerTeamId" })
   public ownerTeam?: Team = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     title: "Owner Team ID",
     description: "ID of the team that owns the data product.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public ownerTeamId?: ObjectID = undefined;
 
@@ -357,32 +254,14 @@ export default class DataProduct extends BaseModel {
     title: "Owner User",
     description: "The person who owns the data product.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "ownerUserId" })
   public ownerUser?: User = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     title: "Owner User ID",
     description: "ID of the person who owns the data product.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public ownerUserId?: ObjectID = undefined;
 
@@ -397,11 +276,6 @@ export default class DataProduct extends BaseModel {
       "Whether the data is fresh by the SLA: On Time, Late, or Unknown while no table has been seen changing.",
     example: "On Time",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public status?: DataProductStatus = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -414,10 +288,6 @@ export default class DataProduct extends BaseModel {
     description: "How many of the tables are late.",
     example: 0,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-  })
   public lateTableCount?: number = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -427,10 +297,6 @@ export default class DataProduct extends BaseModel {
     computed: true,
     title: "Late Table IDs",
     description: "The IDs of the tables that are late.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public lateDataAssetIds?: Array<string> = undefined;
 
@@ -443,10 +309,6 @@ export default class DataProduct extends BaseModel {
     description:
       "The oldest last change among the tables: what the data is as of.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public dataAsOf?: Date = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -456,10 +318,6 @@ export default class DataProduct extends BaseModel {
     computed: true,
     title: "Status Changed At",
     description: "When the status last changed.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public statusChangedAt?: Date = undefined;
 
@@ -472,10 +330,6 @@ export default class DataProduct extends BaseModel {
     title: "Status Checked At",
     description: "When the tables were last checked against the SLA.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public statusCheckedAt?: Date = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -487,33 +341,15 @@ export default class DataProduct extends BaseModel {
     description:
       "The Metrics monitor that is Degraded, with an incident, while a table is late: the data product on a status page.",
   })
-  @ManyToOne(
-    () => {
-      return Monitor;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "monitorId" })
   public monitor?: Monitor = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     title: "Monitor ID",
     description:
       "ID of the Metrics monitor that is Degraded, with an incident, while a table is late.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public monitorId?: ObjectID = undefined;
 
@@ -526,33 +362,15 @@ export default class DataProduct extends BaseModel {
     description:
       "The SLO that tracks the data product's SLA, with burn-rate alerts.",
   })
-  @ManyToOne(
-    () => {
-      return ServiceLevelObjective;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "serviceLevelObjectiveId" })
   public serviceLevelObjective?: ServiceLevelObjective = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     title: "Service Level Objective ID",
     description:
       "ID of the SLO that tracks the data product's SLA, with burn-rate alerts.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public serviceLevelObjectiveId?: ObjectID = undefined;
 
@@ -576,10 +394,6 @@ export default class DataProduct extends BaseModel {
     description:
       "The secret in the badge's URL, so a badge can be embedded where people cannot sign in to OneUptime.",
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
-  })
   public badgeToken?: string = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
@@ -591,17 +405,6 @@ export default class DataProduct extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
@@ -610,11 +413,6 @@ export default class DataProduct extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

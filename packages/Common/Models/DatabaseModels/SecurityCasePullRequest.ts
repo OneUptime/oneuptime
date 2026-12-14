@@ -11,8 +11,6 @@ import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableAuditLog from "../../Types/Database/EnableAuditLog";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
@@ -24,7 +22,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * A PULL REQUEST A PERSON LINKED TO A SECURITY CASE AS ITS FIX (#10604).
@@ -114,9 +111,6 @@ const serverWrittenColumnAccess: {
 })
 @CrudApiEndpoint(new Route("/security-case-pull-request"))
 @OwnedThrough("securityCaseId", SecurityCase)
-@Entity({
-  name: "SecurityCasePullRequest",
-})
 @TableMetadata({
   tableName: "SecurityCasePullRequest",
   singularName: "Security Case Pull Request",
@@ -131,7 +125,6 @@ const serverWrittenColumnAccess: {
     delete: true,
   },
 })
-@Index(["securityCaseId", "createdAt"])
 export default class SecurityCasePullRequest extends BaseModel {
   @ColumnAccessControl(linkColumnAccess)
   @TableColumn({
@@ -141,33 +134,15 @@ export default class SecurityCasePullRequest extends BaseModel {
     title: "Project",
     description: "Relation to the project this pull request belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl(linkColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this pull request belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -179,18 +154,6 @@ export default class SecurityCasePullRequest extends BaseModel {
     title: "Security Case",
     description: "The case this pull request fixes.",
   })
-  @ManyToOne(
-    () => {
-      return SecurityCase;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "securityCaseId" })
   public securityCase?: SecurityCase = undefined;
 
   @ColumnAccessControl(linkColumnAccess)
@@ -200,11 +163,6 @@ export default class SecurityCasePullRequest extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Security Case ID",
     description: "ID of the case this pull request fixes.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public securityCaseId?: ObjectID = undefined;
 
@@ -223,11 +181,6 @@ export default class SecurityCasePullRequest extends BaseModel {
       "The pull request's page, on a repository the project connected under Code: GitHub, GitLab, Forgejo or Gitea.",
     example: "https://github.com/acme/search/pull/482",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongURL,
-    transformer: URL.getDatabaseTransformer(),
-  })
   public pullRequestUrl?: URL = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -240,22 +193,9 @@ export default class SecurityCasePullRequest extends BaseModel {
     description:
       "The repository the pull request is in, as the project connected it under Code. Found by OneUptime from the address.",
   })
-  @ManyToOne(
-    () => {
-      return CodeRepository;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "codeRepositoryId" })
   public codeRepository?: CodeRepository = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     computed: true,
@@ -263,11 +203,6 @@ export default class SecurityCasePullRequest extends BaseModel {
     title: "Code Repository ID",
     description:
       "ID of the repository the pull request is in. Found by OneUptime from the address.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public codeRepositoryId?: ObjectID = undefined;
 
@@ -279,10 +214,6 @@ export default class SecurityCasePullRequest extends BaseModel {
     title: "Pull Request Number",
     description:
       "The pull request's number in its repository. Written by OneUptime.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
   })
   public pullRequestNumber?: number = undefined;
 
@@ -296,10 +227,6 @@ export default class SecurityCasePullRequest extends BaseModel {
     description:
       "Organization, user or group that owns the repository. Written by OneUptime.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
-  })
   public repoOrganizationName?: string = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -310,15 +237,9 @@ export default class SecurityCasePullRequest extends BaseModel {
     title: "Repository Name",
     description: "Name of the repository. Written by OneUptime.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public repoName?: string = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
     volatile: true,
     type: TableColumnType.ShortText,
@@ -328,11 +249,6 @@ export default class SecurityCasePullRequest extends BaseModel {
     title: "State",
     description:
       "Whether the pull request is open, merged or closed, as OneUptime last read it from its host.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public pullRequestState?: PullRequestState = undefined;
 
@@ -344,11 +260,6 @@ export default class SecurityCasePullRequest extends BaseModel {
     description:
       "The commit the pull request merged as: what a deploy must contain to ship it. Written by OneUptime.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public mergeCommitSha?: string = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -357,10 +268,6 @@ export default class SecurityCasePullRequest extends BaseModel {
     computed: true,
     title: "Merged At",
     description: "When the pull request merged. Written by OneUptime.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public mergedAt?: Date = undefined;
 
@@ -372,10 +279,6 @@ export default class SecurityCasePullRequest extends BaseModel {
     description:
       "When a recorded deploy that contains the pull request's merge commit started. Written by OneUptime.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public deployedAt?: Date = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -385,11 +288,6 @@ export default class SecurityCasePullRequest extends BaseModel {
     title: "Deployed Version",
     description:
       "The version that deploy shipped, when it named one. Written by OneUptime.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public deployedVersion?: string = undefined;
 
@@ -401,11 +299,6 @@ export default class SecurityCasePullRequest extends BaseModel {
     description:
       "The commit that deploy ran: the merge commit or a later one. Written by OneUptime.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public deployedCommitSha?: string = undefined;
 
   /*
@@ -414,7 +307,6 @@ export default class SecurityCasePullRequest extends BaseModel {
    * the first time.
    */
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
     volatile: true,
     type: TableColumnType.Date,
@@ -422,10 +314,6 @@ export default class SecurityCasePullRequest extends BaseModel {
     title: "Followed At",
     description:
       "When OneUptime last read the pull request's state or looked for its deploy.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public followedAt?: Date = undefined;
 
@@ -437,17 +325,6 @@ export default class SecurityCasePullRequest extends BaseModel {
     title: "Created By User",
     description: "The person who linked the pull request to the case.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl(linkColumnAccess)
@@ -455,11 +332,6 @@ export default class SecurityCasePullRequest extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "ID of the person who linked the pull request to the case.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

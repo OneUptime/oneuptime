@@ -473,7 +473,6 @@ describe("the frontend build config's production output settings", () => {
             "mermaid-from-source",
             "refractor-compatibility",
             "oneuptime-timezone-data",
-            "oneuptime-typeorm-in-browser",
             "single-copy-packages",
             "css",
             "file-loader",
@@ -482,7 +481,7 @@ describe("the frontend build config's production output settings", () => {
       }
     });
 
-    test("runs a frontend's additionalPlugins after the shared seven, without new config keys", () => {
+    test("runs a frontend's additionalPlugins after the shared six, without new config keys", () => {
       // The Dashboard passes its runtime-locales plugin this way.
       const output: string = runNode(
         `
@@ -512,7 +511,6 @@ describe("the frontend build config's production output settings", () => {
         "mermaid-from-source",
         "refractor-compatibility",
         "oneuptime-timezone-data",
-        "oneuptime-typeorm-in-browser",
         "single-copy-packages",
         "css",
         "file-loader",

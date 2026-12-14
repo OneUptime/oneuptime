@@ -4,8 +4,6 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -16,7 +14,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * ONE BUILD OF ONE BINARY OF AN IOS APP, ITS FUNCTION SYMBOLS (#9922).
@@ -39,9 +36,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 @EnableDocumentation()
 @TenantColumn("projectId")
 @CrudApiEndpoint(new Route("/telemetry-dsym"))
-@Entity({
-  name: "TelemetryDsym",
-})
 @TableAccessControl({
   create: [
     Permission.ProjectOwner,
@@ -85,7 +79,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
  * behind is harmless (the newest is read), while a unique violation would
  * fail a CI upload.
  */
-@Index(["projectId", "debugId"])
 export default class TelemetryDsym extends BaseModel {
   @ColumnAccessControl({
     create: [
@@ -113,18 +106,6 @@ export default class TelemetryDsym extends BaseModel {
     description: "Relation to Project Resource in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -152,11 +133,6 @@ export default class TelemetryDsym extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -187,11 +163,6 @@ export default class TelemetryDsym extends BaseModel {
       "The binary's UUID (its LC_UUID), upper case with dashes: the UUID a crash's or hang's frames name the build by.",
     example: "70B89F27-1634-3580-A695-57CDB41D7743",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public debugId?: string = undefined;
 
   @ColumnAccessControl({
@@ -221,11 +192,6 @@ export default class TelemetryDsym extends BaseModel {
       "The binary the symbols are of, as its dSYM names it: the app's executable or one of its frameworks.",
     example: "MyApp",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public binaryName?: string = undefined;
 
   @ColumnAccessControl({
@@ -253,11 +219,6 @@ export default class TelemetryDsym extends BaseModel {
     title: "Architecture",
     description: "The architecture this build of the binary is for.",
     example: "arm64",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public architecture?: string = undefined;
 
@@ -288,11 +249,6 @@ export default class TelemetryDsym extends BaseModel {
       "The app the dSYM was uploaded for, as the upload named it (its service.name). Shown beside the dSYM; a frame is matched by the binary's UUID alone.",
     example: "MyApp",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public appName?: string = undefined;
 
   /*
@@ -319,10 +275,6 @@ export default class TelemetryDsym extends BaseModel {
     title: "Symbols",
     description:
       "Every function symbol of this build of the binary: its offset from the binary's load address and its name.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.VeryLongText,
   })
   public symbols?: string = undefined;
 
@@ -353,10 +305,6 @@ export default class TelemetryDsym extends BaseModel {
     example: "48211",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
-  })
   public symbolCount?: number = undefined;
 
   @ColumnAccessControl({
@@ -385,10 +333,6 @@ export default class TelemetryDsym extends BaseModel {
     description: "Size of the stored symbols in bytes.",
     example: "2097152",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
   })
   public sizeInBytes?: number = undefined;
 
@@ -419,17 +363,6 @@ export default class TelemetryDsym extends BaseModel {
       "Relation to User who created this object (if this object was created by a User)",
     example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -456,11 +389,6 @@ export default class TelemetryDsym extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

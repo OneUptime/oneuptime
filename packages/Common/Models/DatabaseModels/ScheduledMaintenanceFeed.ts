@@ -8,7 +8,6 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -21,8 +20,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
-import ColumnLength from "../../Types/Database/ColumnLength";
 import Color from "../../Types/Color";
 
 export enum ScheduledMaintenanceFeedEventType {
@@ -87,9 +84,6 @@ export enum ScheduledMaintenanceFeedEventType {
 @CrudApiEndpoint(new Route("/scheduled-maintenance-feed"))
 @OwnedThrough("scheduledMaintenanceId", ScheduledMaintenance)
 @TimeOrderedIds()
-@Entity({
-  name: "ScheduledMaintenanceFeed",
-})
 @TableMetadata({
   tableName: "ScheduledMaintenanceFeed",
   singularName: "Scheduled Maintenance Feed",
@@ -128,18 +122,6 @@ export default class ScheduledMaintenanceFeed extends BaseModel {
     description: "Relation to Project Resource in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -163,7 +145,6 @@ export default class ScheduledMaintenanceFeed extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -171,11 +152,6 @@ export default class ScheduledMaintenanceFeed extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -209,18 +185,6 @@ export default class ScheduledMaintenanceFeed extends BaseModel {
       "Relation to ScheduledMaintenance in which this resource belongs",
     example: "7a2b8c9d-f3e4-5c6d-9e7f-8a9b0c1d2e3f",
   })
-  @ManyToOne(
-    () => {
-      return ScheduledMaintenance;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "scheduledMaintenanceId" })
   public scheduledMaintenance?: ScheduledMaintenance = undefined;
 
   @ColumnAccessControl({
@@ -244,7 +208,6 @@ export default class ScheduledMaintenanceFeed extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -252,11 +215,6 @@ export default class ScheduledMaintenanceFeed extends BaseModel {
     description:
       "Relation to ScheduledMaintenance ID in which this resource belongs",
     example: "7a2b8c9d-f3e4-5c6d-9e7f-8a9b0c1d2e3f",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public scheduledMaintenanceId?: ObjectID = undefined;
 
@@ -290,17 +248,6 @@ export default class ScheduledMaintenanceFeed extends BaseModel {
       "Relation to User who created this object (if this object was created by a User)",
     example: "1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -330,11 +277,6 @@ export default class ScheduledMaintenanceFeed extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -368,11 +310,6 @@ export default class ScheduledMaintenanceFeed extends BaseModel {
     example:
       "## Scheduled Maintenance Created\n\nA new scheduled maintenance window has been created for database upgrade. Expected downtime: 2 hours.",
   })
-  @Column({
-    type: ColumnType.Markdown,
-    nullable: false,
-    unique: false,
-  })
   public feedInfoInMarkdown?: string = undefined;
 
   @ColumnAccessControl({
@@ -404,11 +341,6 @@ export default class ScheduledMaintenanceFeed extends BaseModel {
     example:
       "### Additional Details\n\n- All services will be temporarily unavailable\n- Email notifications sent to all subscribers\n- Backup completed successfully",
   })
-  @Column({
-    type: ColumnType.Markdown,
-    nullable: true,
-    unique: false,
-  })
   public moreInformationInMarkdown?: string = undefined;
 
   @ColumnAccessControl({
@@ -439,11 +371,6 @@ export default class ScheduledMaintenanceFeed extends BaseModel {
     title: "ScheduledMaintenance Log Event",
     description: "ScheduledMaintenance Log Event",
     example: "ScheduledMaintenanceCreated",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: false,
-    unique: false,
   })
   public scheduledMaintenanceFeedEventType?: ScheduledMaintenanceFeedEventType =
     undefined;
@@ -477,13 +404,6 @@ export default class ScheduledMaintenanceFeed extends BaseModel {
     description: "Display color for this log",
     example: "#3498db",
   })
-  @Column({
-    type: ColumnType.Color,
-    length: ColumnLength.Color,
-    nullable: false,
-    unique: false,
-    transformer: Color.getDatabaseTransformer(),
-  })
   public displayColor?: Color = undefined;
 
   @ColumnAccessControl({
@@ -516,17 +436,6 @@ export default class ScheduledMaintenanceFeed extends BaseModel {
       "Relation to User who this feed belongs to (if this feed belongs to a User)",
     example: "3c4d5e6f-7a8b-9c0d-1e2f-3a4b5c6d7e8f",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "userId" })
   public user?: User = undefined;
 
   @ColumnAccessControl({
@@ -557,11 +466,6 @@ export default class ScheduledMaintenanceFeed extends BaseModel {
       "User who this feed belongs to (if this feed belongs to a User)",
     example: "3c4d5e6f-7a8b-9c0d-1e2f-3a4b5c6d7e8f",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public userId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -591,11 +495,6 @@ export default class ScheduledMaintenanceFeed extends BaseModel {
     type: TableColumnType.Date,
     example: "2024-01-15T10:30:00.000Z",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-    unique: false,
-  })
   public postedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -623,10 +522,6 @@ export default class ScheduledMaintenanceFeed extends BaseModel {
       authorName: "Aidil Rahman",
       postedAt: "2026-10-08T10:07:00.000Z",
     },
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public savedFromChatMessage?: JSONObject = undefined;
 }

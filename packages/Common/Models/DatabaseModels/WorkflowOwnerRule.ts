@@ -6,8 +6,6 @@ import RuleBaseModel from "./DatabaseBaseModel/RuleBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -18,15 +16,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 
 @EnableDocumentation()
 @TenantColumn("projectId")
@@ -58,9 +47,6 @@ import {
   ],
 })
 @CrudApiEndpoint(new Route("/workflow-owner-rule"))
-@Entity({
-  name: "WorkflowOwnerRule",
-})
 @EnableWorkflow({
   create: true,
   delete: true,
@@ -101,18 +87,6 @@ export default class WorkflowOwnerRule extends RuleBaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -133,18 +107,12 @@ export default class WorkflowOwnerRule extends RuleBaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -170,18 +138,12 @@ export default class WorkflowOwnerRule extends RuleBaseModel {
       Permission.EditWorkflowOwnerRule,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
     canReadOnRelationQuery: true,
     title: "Name",
     description: "Name of this workflow owner rule",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public name?: string = undefined;
 
@@ -213,11 +175,6 @@ export default class WorkflowOwnerRule extends RuleBaseModel {
     title: "Description",
     description: "Description of this workflow owner rule",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -242,7 +199,6 @@ export default class WorkflowOwnerRule extends RuleBaseModel {
       Permission.EditWorkflowOwnerRule,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.Boolean,
@@ -250,11 +206,6 @@ export default class WorkflowOwnerRule extends RuleBaseModel {
     description: "Whether this rule is enabled",
     defaultValue: true,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
   })
   public isEnabled?: boolean = undefined;
 
@@ -288,11 +239,6 @@ export default class WorkflowOwnerRule extends RuleBaseModel {
       "Send notifications to owner users and teams when they are added by this rule",
     defaultValue: true,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
   })
   public notifyOwners?: boolean = undefined;
 
@@ -328,23 +274,6 @@ export default class WorkflowOwnerRule extends RuleBaseModel {
     description:
       "Only trigger for workflows that have at least one of these labels. Leave empty to match regardless of labels.",
   })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "WorkflowOwnerRuleWorkflowLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "workflowOwnerRuleId",
-      referencedColumnName: "_id",
-    },
-  })
   public workflowLabels?: Array<Label> = undefined;
 
   @ColumnAccessControl({
@@ -376,11 +305,6 @@ export default class WorkflowOwnerRule extends RuleBaseModel {
     description:
       "Regex (case-insensitive) matched against the workflow name. Leave empty to match any name.",
   })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
-  })
   public workflowNamePattern?: string = undefined;
 
   @ColumnAccessControl({
@@ -411,11 +335,6 @@ export default class WorkflowOwnerRule extends RuleBaseModel {
     title: "Workflow Description Pattern",
     description:
       "Regex (case-insensitive) matched against the workflow description. Leave empty to match any description.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
   })
   public workflowDescriptionPattern?: string = undefined;
 
@@ -451,23 +370,6 @@ export default class WorkflowOwnerRule extends RuleBaseModel {
     description:
       "Users to add as owners on the workflow when this rule matches.",
   })
-  @ManyToMany(
-    () => {
-      return User;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "WorkflowOwnerRuleOwnerUser",
-    inverseJoinColumn: {
-      name: "userId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "workflowOwnerRuleId",
-      referencedColumnName: "_id",
-    },
-  })
   public ownerUsers?: Array<User> = undefined;
 
   @ColumnAccessControl({
@@ -500,23 +402,6 @@ export default class WorkflowOwnerRule extends RuleBaseModel {
     description:
       "Teams to add as owners on the workflow when this rule matches.",
   })
-  @ManyToMany(
-    () => {
-      return Team;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "WorkflowOwnerRuleOwnerTeam",
-    inverseJoinColumn: {
-      name: "teamId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "workflowOwnerRuleId",
-      referencedColumnName: "_id",
-    },
-  })
   public ownerTeams?: Array<Team> = undefined;
 
   @ColumnAccessControl({
@@ -545,17 +430,6 @@ export default class WorkflowOwnerRule extends RuleBaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -581,11 +455,6 @@ export default class WorkflowOwnerRule extends RuleBaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

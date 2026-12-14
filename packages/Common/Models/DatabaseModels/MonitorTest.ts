@@ -6,8 +6,6 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -16,11 +14,9 @@ import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import MonitorSteps from "../../Types/Monitor/MonitorSteps";
-import MonitorStepsColumnTransformer from "../../Types/Monitor/MonitorStepsColumnTransformer";
 import MonitorType from "../../Types/Monitor/MonitorType";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 import { MonitorStepProbeResponse } from "./MonitorProbe";
 import Probe from "./Probe";
 import Monitor from "./Monitor";
@@ -71,9 +67,6 @@ import Monitor from "./Monitor";
 })
 @CrudApiEndpoint(new Route("/monitor-test"))
 @OwnedThrough("monitorId", Monitor)
-@Entity({
-  name: "MonitorTest",
-})
 @TableMetadata({
   tableName: "MonitorTest",
   singularName: "Monitor Test",
@@ -91,9 +84,6 @@ import Monitor from "./Monitor";
  * waiting - 2,501 pages for 3 tests among 20,000 answered ones. The index
  * holds only the unanswered ones, and the claim reads it in its order.
  */
-@Index(["probeId", "createdAt"], {
-  where: '"monitorStepProbeResponse" IS NULL AND "deletedAt" IS NULL',
-})
 export default class MonitorTest extends BaseModel {
   @ColumnAccessControl({
     create: [
@@ -124,18 +114,6 @@ export default class MonitorTest extends BaseModel {
     description: "Relation to Project Resource in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -159,7 +137,6 @@ export default class MonitorTest extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -167,11 +144,6 @@ export default class MonitorTest extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -205,17 +177,6 @@ export default class MonitorTest extends BaseModel {
       "Relation to User who created this object (if this object was created by a User)",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -246,11 +207,6 @@ export default class MonitorTest extends BaseModel {
       "User ID who created this object (if this object was created by a User)",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public createdByUserId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -280,11 +236,6 @@ export default class MonitorTest extends BaseModel {
     title: "Monitor Type",
     description: "What is the type of this monitor? Website? API? etc.",
     example: "website",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public monitorType?: MonitorType = undefined;
 
@@ -322,12 +273,6 @@ export default class MonitorTest extends BaseModel {
     title: "Monitor Steps",
     description: "What would you like to monitor and what is the criteria?",
     example: '{"steps": [{"url": "https://example.com", "method": "GET"}]}',
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-    // A browser build declares it without the monitor types (issue #8821).
-    transformer: MonitorStepsColumnTransformer,
   })
   public monitorSteps?: MonitorSteps = undefined;
 
@@ -367,18 +312,6 @@ export default class MonitorTest extends BaseModel {
     description: "Relation to Probe Resource in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return Probe;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "probeId" })
   public probe?: Probe = undefined;
 
   @ColumnAccessControl({
@@ -409,7 +342,6 @@ export default class MonitorTest extends BaseModel {
       Permission.EditProjectMonitor,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -417,11 +349,6 @@ export default class MonitorTest extends BaseModel {
     title: "Probe ID",
     description: "ID of your OneUptime Probe in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public probeId?: ObjectID = undefined;
 
@@ -456,11 +383,6 @@ export default class MonitorTest extends BaseModel {
   @TableColumn({
     type: TableColumnType.Date,
     example: "2023-01-15T10:30:00Z",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-    unique: false,
   })
   public testedAt?: Date = undefined;
 
@@ -498,14 +420,8 @@ export default class MonitorTest extends BaseModel {
     type: TableColumnType.JSON,
     example: '{"responseTime": 250, "statusCode": 200}',
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-    unique: false,
-  })
   public monitorStepProbeResponse?: MonitorStepProbeResponse = undefined;
 
-  @Index()
   @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,
@@ -541,12 +457,6 @@ export default class MonitorTest extends BaseModel {
     defaultValue: true,
     example: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: true,
-    unique: false,
-    default: true,
-  })
   public isInQueue?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -570,7 +480,6 @@ export default class MonitorTest extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -578,11 +487,6 @@ export default class MonitorTest extends BaseModel {
     title: "Monitor ID",
     description: "ID of the Monitor this test is related to.",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public monitorId?: ObjectID = undefined;
 
@@ -615,17 +519,5 @@ export default class MonitorTest extends BaseModel {
     description: "Relation to Monitor Resource in which this test belongs.",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return Monitor;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "monitorId" })
   public monitor?: Monitor = undefined;
 }

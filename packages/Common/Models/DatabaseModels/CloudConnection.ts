@@ -1,5 +1,4 @@
 import UniqueNameWhenRequired from "../../Types/Database/UniqueNameWhenRequired";
-import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import Project from "./Project";
 import Service from "./Service";
 import User from "./User";
@@ -8,8 +7,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -23,7 +20,6 @@ import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * A connection holds a credential that reads a whole cloud account (an
@@ -92,14 +88,6 @@ const readPermissions: Array<Permission> = [
  * that @Index() cannot express. Declared here only so the schema builder
  * leaves it alone (UNSYNCHRONIZED_INDEX).
  */
-@Index(
-  "IDX_CLOUDCONNECTION_PROJECT_NAME_KEY",
-  ["projectId", "name"],
-  UNSYNCHRONIZED_INDEX,
-)
-@Entity({
-  name: "CloudConnection",
-})
 @TableMetadata({
   tableName: "CloudConnection",
   singularName: "Cloud Connection",
@@ -127,18 +115,6 @@ export default class CloudConnection extends BaseModel {
     title: "Project",
     description: "Relation to the project this connection belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -146,18 +122,12 @@ export default class CloudConnection extends BaseModel {
     read: readPermissions,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this connection belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -174,11 +144,6 @@ export default class CloudConnection extends BaseModel {
     title: "Name",
     description: "Friendly name for this connection.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public name?: string = undefined;
 
   @ColumnAccessControl({
@@ -186,7 +151,6 @@ export default class CloudConnection extends BaseModel {
     read: readPermissions,
     update: [],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
@@ -195,11 +159,6 @@ export default class CloudConnection extends BaseModel {
     title: "Cloud",
     description:
       "Which cloud this connection reads: 'aws', 'azure' or 'gcp'. Fixed once created.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public provider?: CloudProvider = undefined;
 
@@ -224,10 +183,6 @@ export default class CloudConnection extends BaseModel {
     canReadOnRelationQuery: true,
     relationReaders: RelationReaders.ColumnReaders,
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public config?: JSONObject = undefined;
 
   @ColumnAccessControl({
@@ -243,10 +198,6 @@ export default class CloudConnection extends BaseModel {
     description:
       "The cloud's secrets (a secret access key, a client secret, a service account key) as a JSON object. Encrypted at rest and never returned by the API.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.VeryLongText,
-  })
   public secrets?: string = undefined;
 
   @ColumnAccessControl({
@@ -254,7 +205,6 @@ export default class CloudConnection extends BaseModel {
     read: readPermissions,
     update: adminPermissions,
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.Boolean,
@@ -263,11 +213,6 @@ export default class CloudConnection extends BaseModel {
     description: "Whether this connection is read on its schedule.",
     defaultValue: true,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Boolean,
-    default: true,
   })
   public isEnabled?: boolean = undefined;
 
@@ -284,18 +229,6 @@ export default class CloudConnection extends BaseModel {
     description:
       "The telemetry service the metrics this connection reads belong to. Created with the connection.",
   })
-  @ManyToOne(
-    () => {
-      return Service;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "serviceId" })
   public service?: Service = undefined;
 
   @ColumnAccessControl({
@@ -303,7 +236,6 @@ export default class CloudConnection extends BaseModel {
     read: readPermissions,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -313,15 +245,9 @@ export default class CloudConnection extends BaseModel {
     description:
       "ID of the telemetry service the metrics this connection reads belong to.",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public serviceId?: ObjectID = undefined;
 
   @ColumnAccessControl({ create: [], read: readPermissions, update: [] })
-  @Index()
   @TableColumn({
     volatile: true,
     type: TableColumnType.Date,
@@ -330,7 +256,6 @@ export default class CloudConnection extends BaseModel {
     description:
       "When the connection is read next. Empty means as soon as possible.",
   })
-  @Column({ type: ColumnType.Date, nullable: true })
   public nextPullAt?: Date = undefined;
 
   @ColumnAccessControl({ create: [], read: readPermissions, update: [] })
@@ -343,7 +268,6 @@ export default class CloudConnection extends BaseModel {
     canReadOnRelationQuery: true,
     relationReaders: RelationReaders.ColumnReaders,
   })
-  @Column({ type: ColumnType.Date, nullable: true })
   public lastPulledAt?: Date = undefined;
 
   @ColumnAccessControl({ create: [], read: readPermissions, update: [] })
@@ -356,7 +280,6 @@ export default class CloudConnection extends BaseModel {
     canReadOnRelationQuery: true,
     relationReaders: RelationReaders.ColumnReaders,
   })
-  @Column({ type: ColumnType.Date, nullable: true })
   public lastSuccessfulPullAt?: Date = undefined;
 
   @ColumnAccessControl({ create: [], read: readPermissions, update: [] })
@@ -368,7 +291,6 @@ export default class CloudConnection extends BaseModel {
     description:
       "What the last read found: the accounts, the resources by type and region, and the metrics it wrote.",
   })
-  @Column({ type: ColumnType.JSON, nullable: true })
   public lastPullResult?: JSONObject = undefined;
 
   @ColumnAccessControl({ create: [], read: readPermissions, update: [] })
@@ -382,7 +304,6 @@ export default class CloudConnection extends BaseModel {
     canReadOnRelationQuery: true,
     relationReaders: RelationReaders.ColumnReaders,
   })
-  @Column({ type: ColumnType.VeryLongText, nullable: true })
   public lastError?: string = undefined;
 
   /*
@@ -396,7 +317,6 @@ export default class CloudConnection extends BaseModel {
     title: "Read State",
     description: "Where the last read got to, so the next one resumes there.",
   })
-  @Column({ type: ColumnType.JSON, nullable: true })
   public pullState?: JSONObject = undefined;
 
   /*
@@ -416,7 +336,6 @@ export default class CloudConnection extends BaseModel {
     description:
       "SHA-256 of the stream key Firehose or Pub/Sub sends, and of the key it replaced while that one works. Server only; never readable.",
   })
-  @Column({ type: ColumnType.JSON, nullable: true })
   public streamKeyHashes?: JSONObject = undefined;
 
   @ColumnAccessControl({ create: [], read: readPermissions, update: [] })
@@ -429,7 +348,6 @@ export default class CloudConnection extends BaseModel {
     canReadOnRelationQuery: true,
     relationReaders: RelationReaders.ColumnReaders,
   })
-  @Column({ type: ColumnType.Date, nullable: true })
   public streamKeyCreatedAt?: Date = undefined;
 
   @ColumnAccessControl({ create: [], read: readPermissions, update: [] })
@@ -440,7 +358,6 @@ export default class CloudConnection extends BaseModel {
     description:
       "What the connection's streams delivered: the accounts, regions and namespaces or resource types of metrics, the log groups, categories or log names of logs, and the last delivery refused.",
   })
-  @Column({ type: ColumnType.JSON, nullable: true })
   public streamSummary?: JSONObject = undefined;
 
   /*
@@ -458,7 +375,6 @@ export default class CloudConnection extends BaseModel {
     description:
       "Azure: the subscription holding the connection's event hubs, and where OneUptime has read each to.",
   })
-  @Column({ type: ColumnType.JSON, nullable: true })
   public streamState?: JSONObject = undefined;
 
   /*
@@ -478,7 +394,6 @@ export default class CloudConnection extends BaseModel {
     canReadOnRelationQuery: true,
     relationReaders: RelationReaders.ColumnReaders,
   })
-  @Column({ type: ColumnType.JSON, nullable: true })
   public addedMetrics?: JSONObject = undefined;
 
   @ColumnAccessControl({
@@ -493,17 +408,6 @@ export default class CloudConnection extends BaseModel {
     title: "Created By User",
     description: "Relation to the user who created this connection.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -515,11 +419,6 @@ export default class CloudConnection extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "ID of the user who created this connection.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

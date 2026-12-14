@@ -5,8 +5,6 @@ import AllowAccessIfSubscriptionIsUnpaid from "../../Types/Database/AccessContro
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import AllowUserQueryWithoutTenant from "../../Types/Database/AllowUserQueryWithoutTenant";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import CurrentUserCanAccessRecordBy from "../../Types/Database/CurrentUserCanAccessRecordBy";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
@@ -16,7 +14,6 @@ import TableMetadata from "../../Types/Database/TableMetadata";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @EnableDocumentation({
   isMasterAdminApiDocs: true,
@@ -29,9 +26,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   update: [Permission.CurrentUser],
 })
 @CrudApiEndpoint(new Route("/user-totp-auth"))
-@Entity({
-  name: "UserTotpAuth",
-})
 @TableMetadata({
   tableName: "UserTotpAuth",
   singularName: "TOTP Auth",
@@ -53,12 +47,6 @@ class UserTotpAuth extends BaseModel {
     title: "TOTP Auth Name",
     description: "Name of the TOTP authentication",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-    unique: false,
-  })
   public name?: string = undefined;
 
   @ColumnAccessControl({
@@ -73,11 +61,6 @@ class UserTotpAuth extends BaseModel {
     title: "TOTP Auth Secret",
     description: "Secret of the TOTP authentication",
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: false,
-    unique: false,
-  })
   public twoFactorSecret?: string = undefined;
 
   @ColumnAccessControl({
@@ -90,11 +73,6 @@ class UserTotpAuth extends BaseModel {
     canReadOnRelationQuery: false,
     title: "TOTP Auth OTP URL",
     description: "OTP URL of the TOTP authentication",
-  })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: false,
-    unique: false,
   })
   public twoFactorOtpUrl?: string = undefined;
 
@@ -112,11 +90,6 @@ class UserTotpAuth extends BaseModel {
       "Is this TOTP authentication verified and validated (has user entered the token to verify it)",
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isVerified?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -131,19 +104,6 @@ class UserTotpAuth extends BaseModel {
     title: "User",
     description: "Relation to User who owns this TOTP authentication",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "userId" })
   public user?: User = undefined;
 
   @ColumnAccessControl({
@@ -157,16 +117,10 @@ class UserTotpAuth extends BaseModel {
    * sign-in settings; deleting a user deletes theirs (ON DELETE CASCADE).
    * Without it each read went through the whole table (#12206).
    */
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     title: "User ID",
     description: "User ID who owns this TOTP authentication",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public userId?: ObjectID = undefined;
 }

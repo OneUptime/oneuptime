@@ -8,8 +8,6 @@ import RuleBaseModel from "./DatabaseBaseModel/RuleBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -20,15 +18,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 
 @EnableDocumentation()
 @TenantColumn("projectId")
@@ -60,9 +49,6 @@ import {
   ],
 })
 @CrudApiEndpoint(new Route("/incident-owner-rule"))
-@Entity({
-  name: "IncidentOwnerRule",
-})
 @EnableWorkflow({
   create: true,
   delete: true,
@@ -103,18 +89,6 @@ export default class IncidentOwnerRule extends RuleBaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -135,18 +109,12 @@ export default class IncidentOwnerRule extends RuleBaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -172,18 +140,12 @@ export default class IncidentOwnerRule extends RuleBaseModel {
       Permission.EditIncidentOwnerRule,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
     canReadOnRelationQuery: true,
     title: "Name",
     description: "Name of this incident owner rule",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public name?: string = undefined;
 
@@ -215,11 +177,6 @@ export default class IncidentOwnerRule extends RuleBaseModel {
     title: "Description",
     description: "Description of this incident owner rule",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -244,7 +201,6 @@ export default class IncidentOwnerRule extends RuleBaseModel {
       Permission.EditIncidentOwnerRule,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.Boolean,
@@ -252,11 +208,6 @@ export default class IncidentOwnerRule extends RuleBaseModel {
     description: "Whether this rule is enabled",
     defaultValue: true,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
   })
   public isEnabled?: boolean = undefined;
 
@@ -290,11 +241,6 @@ export default class IncidentOwnerRule extends RuleBaseModel {
       "Send notifications to owner users and teams when they are added by this rule",
     defaultValue: true,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
   })
   public notifyOwners?: boolean = undefined;
 
@@ -330,23 +276,6 @@ export default class IncidentOwnerRule extends RuleBaseModel {
     description:
       "Only trigger for incidents from these monitors. Leave empty to match incidents from any monitor.",
   })
-  @ManyToMany(
-    () => {
-      return Monitor;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentOwnerRuleMonitor",
-    inverseJoinColumn: {
-      name: "monitorId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentOwnerRuleId",
-      referencedColumnName: "_id",
-    },
-  })
   public monitors?: Array<Monitor> = undefined;
 
   @ColumnAccessControl({
@@ -378,23 +307,6 @@ export default class IncidentOwnerRule extends RuleBaseModel {
     title: "Incident Severities",
     description:
       "Only trigger for incidents with these severities. Leave empty to match incidents of any severity.",
-  })
-  @ManyToMany(
-    () => {
-      return IncidentSeverity;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentOwnerRuleIncidentSeverity",
-    inverseJoinColumn: {
-      name: "incidentSeverityId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentOwnerRuleId",
-      referencedColumnName: "_id",
-    },
   })
   public incidentSeverities?: Array<IncidentSeverity> = undefined;
 
@@ -428,23 +340,6 @@ export default class IncidentOwnerRule extends RuleBaseModel {
     description:
       "Only trigger for incidents that have at least one of these labels. Leave empty to match regardless of incident labels.",
   })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentOwnerRuleIncidentLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentOwnerRuleId",
-      referencedColumnName: "_id",
-    },
-  })
   public incidentLabels?: Array<Label> = undefined;
 
   @ColumnAccessControl({
@@ -477,23 +372,6 @@ export default class IncidentOwnerRule extends RuleBaseModel {
     description:
       "Only trigger for incidents from monitors that have at least one of these labels. Leave empty to match regardless of monitor labels.",
   })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentOwnerRuleMonitorLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentOwnerRuleId",
-      referencedColumnName: "_id",
-    },
-  })
   public monitorLabels?: Array<Label> = undefined;
 
   @ColumnAccessControl({
@@ -524,11 +402,6 @@ export default class IncidentOwnerRule extends RuleBaseModel {
     title: "Incident Title Pattern",
     description:
       "Regex (case-insensitive) matched against the incident title. Leave empty to match any title.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
   })
   public incidentTitlePattern?: string = undefined;
 
@@ -561,11 +434,6 @@ export default class IncidentOwnerRule extends RuleBaseModel {
     description:
       "Regex (case-insensitive) matched against the incident description. Leave empty to match any description.",
   })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
-  })
   public incidentDescriptionPattern?: string = undefined;
 
   @ColumnAccessControl({
@@ -597,11 +465,6 @@ export default class IncidentOwnerRule extends RuleBaseModel {
     description:
       "Regex (case-insensitive) matched against any of the incident's monitor names. Leave empty to match any monitor.",
   })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
-  })
   public monitorNamePattern?: string = undefined;
 
   @ColumnAccessControl({
@@ -632,11 +495,6 @@ export default class IncidentOwnerRule extends RuleBaseModel {
     title: "Monitor Description Pattern",
     description:
       "Regex (case-insensitive) matched against any of the incident's monitor descriptions. Leave empty to match any description.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
   })
   public monitorDescriptionPattern?: string = undefined;
 
@@ -672,23 +530,6 @@ export default class IncidentOwnerRule extends RuleBaseModel {
     description:
       "Users to add as owners on the incident when this rule matches.",
   })
-  @ManyToMany(
-    () => {
-      return User;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentOwnerRuleOwnerUser",
-    inverseJoinColumn: {
-      name: "userId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentOwnerRuleId",
-      referencedColumnName: "_id",
-    },
-  })
   public ownerUsers?: Array<User> = undefined;
 
   @ColumnAccessControl({
@@ -720,23 +561,6 @@ export default class IncidentOwnerRule extends RuleBaseModel {
     title: "Owner Teams",
     description:
       "Teams to add as owners on the incident when this rule matches.",
-  })
-  @ManyToMany(
-    () => {
-      return Team;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentOwnerRuleOwnerTeam",
-    inverseJoinColumn: {
-      name: "teamId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentOwnerRuleId",
-      referencedColumnName: "_id",
-    },
   })
   public ownerTeams?: Array<Team> = undefined;
 
@@ -778,23 +602,6 @@ export default class IncidentOwnerRule extends RuleBaseModel {
     description:
       "Teams added as owners when the person who declares a matching incident is a member of them. Incidents with no creator get none.",
   })
-  @ManyToMany(
-    () => {
-      return Team;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentOwnerRuleCreatorTeam",
-    inverseJoinColumn: {
-      name: "teamId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentOwnerRuleId",
-      referencedColumnName: "_id",
-    },
-  })
   public creatorTeams?: Array<Team> = undefined;
 
   @ColumnAccessControl({
@@ -827,11 +634,6 @@ export default class IncidentOwnerRule extends RuleBaseModel {
       "When this rule matches, also assign every owner of the incident's monitors to the incident.",
     defaultValue: false,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public inheritOwnersFromMonitors?: boolean = undefined;
 
@@ -866,11 +668,6 @@ export default class IncidentOwnerRule extends RuleBaseModel {
     defaultValue: false,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public inheritOwnersFromHosts?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -903,11 +700,6 @@ export default class IncidentOwnerRule extends RuleBaseModel {
       "When this rule matches, also assign every owner of the incident's affected Kubernetes clusters to the incident.",
     defaultValue: false,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public inheritOwnersFromKubernetesClusters?: boolean = undefined;
 
@@ -942,11 +734,6 @@ export default class IncidentOwnerRule extends RuleBaseModel {
     defaultValue: false,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public inheritOwnersFromDockerHosts?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -979,11 +766,6 @@ export default class IncidentOwnerRule extends RuleBaseModel {
       "When this rule matches, also assign every owner of the incident's affected Podman hosts to the incident.",
     defaultValue: false,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public inheritOwnersFromPodmanHosts?: boolean = undefined;
 
@@ -1018,11 +800,6 @@ export default class IncidentOwnerRule extends RuleBaseModel {
     defaultValue: false,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public inheritOwnersFromServices?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -1051,17 +828,6 @@ export default class IncidentOwnerRule extends RuleBaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -1087,11 +853,6 @@ export default class IncidentOwnerRule extends RuleBaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

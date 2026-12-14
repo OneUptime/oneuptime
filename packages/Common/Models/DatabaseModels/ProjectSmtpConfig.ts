@@ -7,8 +7,6 @@ import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import SlugifyColumn from "../../Types/Database/SlugifyColumn";
@@ -28,7 +26,6 @@ import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import Port from "../../Types/Port";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @TableBillingAccessControl({
   create: PlanType.Growth,
@@ -74,9 +71,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   icon: IconProp.Email,
   tableDescription: "Manage Custom SMTP Servers for your project",
 })
-@Entity({
-  name: "ProjectSMTPConfig",
-})
 export default class ProjectSmtpConfig extends BaseModel {
   @ColumnAccessControl({
     create: [
@@ -104,18 +98,6 @@ export default class ProjectSmtpConfig extends BaseModel {
     description: "Relation to Project Resource in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -136,7 +118,6 @@ export default class ProjectSmtpConfig extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -144,11 +125,6 @@ export default class ProjectSmtpConfig extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -180,11 +156,6 @@ export default class ProjectSmtpConfig extends BaseModel {
     canReadOnRelationQuery: true,
     example: "Production SMTP Config",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   @UniqueColumnBy("projectId")
   public name?: string = undefined;
 
@@ -210,11 +181,6 @@ export default class ProjectSmtpConfig extends BaseModel {
     description: "Friendly globally unique name for your object",
     computed: true,
     example: "production-smtp-config",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Slug,
-    length: ColumnLength.Slug,
   })
   public slug?: string = undefined;
 
@@ -248,11 +214,6 @@ export default class ProjectSmtpConfig extends BaseModel {
     example:
       "SMTP configuration for production environment email notifications",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -282,17 +243,6 @@ export default class ProjectSmtpConfig extends BaseModel {
       "Relation to User who created this object (if this object was created by a User)",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -319,11 +269,6 @@ export default class ProjectSmtpConfig extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -357,11 +302,6 @@ export default class ProjectSmtpConfig extends BaseModel {
     required: false,
     type: TableColumnType.LongText,
     example: "smtp-user@example.com",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public username?: string = undefined;
 
@@ -407,10 +347,6 @@ export default class ProjectSmtpConfig extends BaseModel {
       "The password the SMTP server is signed in to with, or the API key your provider gives you for SMTP. Used when Authentication Type is Username and Password. Write-only: kept encrypted and never returned by the API.",
     example: "your-secure-password",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
-  })
   public password?: string = undefined;
 
   @ColumnAccessControl({
@@ -442,12 +378,6 @@ export default class ProjectSmtpConfig extends BaseModel {
     description:
       "SMTP server hostname. Required when Transport is SMTP. Not used by HTTP-API transports like Microsoft Graph.",
     example: "smtp.gmail.com",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    transformer: Hostname.getDatabaseTransformer(),
   })
   public hostname?: Hostname = undefined;
 
@@ -481,11 +411,6 @@ export default class ProjectSmtpConfig extends BaseModel {
       "SMTP server port. Required when Transport is SMTP. Not used by HTTP-API transports.",
     example: 587,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
-    transformer: Port.getDatabaseTransformer(),
-  })
   public port?: Port = undefined;
 
   @ColumnAccessControl({
@@ -515,12 +440,6 @@ export default class ProjectSmtpConfig extends BaseModel {
     type: TableColumnType.Email,
     example: "noreply@example.com",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Email,
-    length: ColumnLength.Email,
-    transformer: Email.getDatabaseTransformer(),
-  })
   public fromEmail?: Email = undefined;
 
   @ColumnAccessControl({
@@ -549,11 +468,6 @@ export default class ProjectSmtpConfig extends BaseModel {
     required: true,
     type: TableColumnType.ShortText,
     example: "OneUptime Notifications",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public fromName?: string = undefined;
 
@@ -587,11 +501,6 @@ export default class ProjectSmtpConfig extends BaseModel {
       "Enable secure SMTP connection. Used only for SMTP transport — HTTP-API transports always use HTTPS.",
     defaultValue: true,
     example: true,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Boolean,
-    default: true,
   })
   public secure?: boolean = undefined;
 
@@ -635,12 +544,6 @@ export default class ProjectSmtpConfig extends BaseModel {
     isDefaultValueColumn: true,
     example: "SMTP",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: MailTransportType.SMTP,
-  })
   public transportType?: MailTransportType = undefined;
 
   // OAuth 2.0 Configuration Fields
@@ -678,12 +581,6 @@ export default class ProjectSmtpConfig extends BaseModel {
     isDefaultValueColumn: true,
     example: "Username and Password",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: SMTPAuthenticationType.UsernamePassword,
-  })
   public authType?: SMTPAuthenticationType = undefined;
 
   @ColumnAccessControl({
@@ -716,11 +613,6 @@ export default class ProjectSmtpConfig extends BaseModel {
       "The Client ID from your OAuth application registration. Required for OAuth authentication.",
     example: "12345678-1234-1234-1234-123456789012",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public clientId?: string = undefined;
 
   // Write-only and encrypted at rest, as the password above.
@@ -746,10 +638,6 @@ export default class ProjectSmtpConfig extends BaseModel {
     description:
       "The Client Secret from your OAuth application registration. Required for OAuth authentication. For Google service accounts, this is the private key from the JSON key file. Write-only: kept encrypted and never returned by the API.",
     example: "your-client-secret",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
   })
   public clientSecret?: string = undefined;
 
@@ -784,10 +672,6 @@ export default class ProjectSmtpConfig extends BaseModel {
     example:
       "https://login.microsoftonline.com/your-tenant-id/oauth2/v2.0/token",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongURL,
-  })
   public tokenUrl?: string = undefined;
 
   @ColumnAccessControl({
@@ -819,11 +703,6 @@ export default class ProjectSmtpConfig extends BaseModel {
     description:
       "The OAuth scope(s) required for SMTP access. For Microsoft 365: https://outlook.office365.com/.default. For Google: https://mail.google.com/",
     example: "https://outlook.office365.com/.default",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public scope?: string = undefined;
 
@@ -857,11 +736,6 @@ export default class ProjectSmtpConfig extends BaseModel {
     description:
       "The OAuth grant type to use. 'Client Credentials' for Microsoft 365 and most providers. 'JWT Bearer' for Google Workspace service accounts.",
     example: "Client Credentials",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public oauthProviderType?: OAuthProviderType = undefined;
 
@@ -910,11 +784,6 @@ export default class ProjectSmtpConfig extends BaseModel {
       "The access key ID of an IAM user or role allowed to send with Amazon SES (ses:SendEmail). Required when Transport is Amazon SES.",
     example: "AKIAIOSFODNN7EXAMPLE",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public amazonSesAccessKeyId?: string = undefined;
 
   @ColumnAccessControl({
@@ -938,10 +807,6 @@ export default class ProjectSmtpConfig extends BaseModel {
     description:
       "The secret access key that goes with the access key ID. Required when Transport is Amazon SES. Write-only: kept encrypted and never returned by the API.",
     example: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
   })
   public amazonSesSecretAccessKey?: string = undefined;
 
@@ -974,11 +839,6 @@ export default class ProjectSmtpConfig extends BaseModel {
     description:
       "The AWS Region your sender identity is verified in, such as us-east-1. Required when Transport is Amazon SES.",
     example: "us-east-1",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public amazonSesRegion?: string = undefined;
 
@@ -1025,12 +885,6 @@ export default class ProjectSmtpConfig extends BaseModel {
     isDefaultValueColumn: true,
     example: "Access Key",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: ProjectAmazonSesAuthenticationType.AccessKey,
-  })
   public amazonSesAuthenticationType?: ProjectAmazonSesAuthenticationType =
     undefined;
 
@@ -1064,10 +918,6 @@ export default class ProjectSmtpConfig extends BaseModel {
       "The ARN of the IAM role in your AWS account that OneUptime signs in to, when Amazon SES Authentication Type is 'IAM Role'. Its trust policy must let OneUptime's AWS account in with this project's external ID, and the role must be allowed ses:SendEmail.",
     example: "arn:aws:iam::123456789012:role/OneUptimeSes",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
-  })
   public amazonSesRoleArn?: string = undefined;
 
   @ColumnAccessControl({
@@ -1093,10 +943,6 @@ export default class ProjectSmtpConfig extends BaseModel {
     example:
       "SG.xxxxxxxxxxxxxxxxxxxxxx.yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
-  })
   public sendgridApiKey?: string = undefined;
 
   @ColumnAccessControl({
@@ -1120,10 +966,6 @@ export default class ProjectSmtpConfig extends BaseModel {
     description:
       "A Mailgun API key, or a sending API key for the domain. Required when Transport is Mailgun. Write-only: kept encrypted and never returned by the API.",
     example: "key-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
   })
   public mailgunApiKey?: string = undefined;
 
@@ -1156,11 +998,6 @@ export default class ProjectSmtpConfig extends BaseModel {
     description:
       "The Mailgun sending domain mail goes out from, such as mg.example.com. Required when Transport is Mailgun.",
     example: "mg.example.com",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public mailgunDomain?: string = undefined;
 
@@ -1195,11 +1032,6 @@ export default class ProjectSmtpConfig extends BaseModel {
       "The region the Mailgun domain was created in: US or EU. US when not set.",
     example: "US",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public mailgunRegion?: MailgunRegion = undefined;
 
   @ColumnAccessControl({
@@ -1224,10 +1056,6 @@ export default class ProjectSmtpConfig extends BaseModel {
       "The API token of the Postmark server that sends, from its API Tokens tab. Required when Transport is Postmark. Write-only: kept encrypted and never returned by the API.",
     example: "00000000-0000-0000-0000-000000000000",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
-  })
   public postmarkServerToken?: string = undefined;
 
   @ColumnAccessControl({
@@ -1251,10 +1079,6 @@ export default class ProjectSmtpConfig extends BaseModel {
     description:
       "A Resend API key with sending access. Required when Transport is Resend. Write-only: kept encrypted and never returned by the API.",
     example: "re_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
   })
   public resendApiKey?: string = undefined;
 
@@ -1287,10 +1111,6 @@ export default class ProjectSmtpConfig extends BaseModel {
     description:
       "How the email sent through this config went: when one last went out, since when they have been failing and what the mail server or provider said. Written by OneUptime, and started again when the config's server, sign-in or sender are saved.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public sendingHealth?: JSONObject = undefined;
 
   /*
@@ -1312,11 +1132,6 @@ export default class ProjectSmtpConfig extends BaseModel {
     description:
       "Whether the Project Owners were emailed that this SMTP config stopped sending, since it last worked.",
     defaultValue: false,
-  })
-  @Column({
-    nullable: false,
-    default: false,
-    type: ColumnType.Boolean,
   })
   public failingNoticeSentToOwners?: boolean = undefined;
 }

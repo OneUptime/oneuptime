@@ -5,20 +5,16 @@ import Route from "../../Types/API/Route";
 import Color from "../../Types/Color";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
-import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import Email from "../../Types/Email";
 import IconProp from "../../Types/Icon/IconProp";
 import RollupCategory from "../../Types/NotificationSetting/NotificationEmailRollupCategory";
 import NotificationSettingEventType from "../../Types/NotificationSetting/NotificationSettingEventType";
 import ObjectID from "../../Types/ObjectID";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * One row per rollup-eligible owner notification email, whether it went out
@@ -67,9 +63,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   update: [],
 })
 @CrudApiEndpoint(new Route("/user-notification-email-rollup-item"))
-@Entity({
-  name: "UserNotificationEmailRollupItem",
-})
 @TableMetadata({
   tableName: "UserNotificationEmailRollupItem",
   singularName: "Notification Email Rollup Item",
@@ -83,12 +76,10 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
  * key the write path counts over, and createdAt closes it so the ten-minute
  * window is answered from the index alone, on the hot notification path.
  */
-@Index(["projectId", "userId", "toEmail", "rollupCategory", "createdAt"])
 /*
  * The flush sweep's index: "pending, oldest first" across every tenant. The
  * sweep is global by design, so it cannot be scoped by projectId.
  */
-@Index(["sentAt", "createdAt"])
 /*
  * Partial covering index for the pending flush discovery scan
  * (`WHERE "sentAt" IS NULL AND "deletedAt" IS NULL ORDER BY "createdAt" ASC`),
@@ -99,13 +90,11 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
  * storm. TypeORM's @Index decorator cannot express INCLUDE (...), so
  * UNSYNCHRONIZED_INDEX keeps the schema builder from dropping it.
  */
-@Index("IDX_email_rollup_pending_flush", ["createdAt"], UNSYNCHRONIZED_INDEX)
 /*
  * The read-back index. A flush stamps its claimed rows and then re-reads them
  * BY BATCH, so the replica renders exactly the rows it wrote and never a row
  * a concurrent flush stamped underneath it.
  */
-@Index(["rollupBatchId"])
 export default class UserNotificationEmailRollupItem extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -119,18 +108,6 @@ export default class UserNotificationEmailRollupItem extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -146,11 +123,6 @@ export default class UserNotificationEmailRollupItem extends BaseModel {
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public projectId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -165,18 +137,6 @@ export default class UserNotificationEmailRollupItem extends BaseModel {
     title: "User",
     description: "Relation to the User this notification was addressed to",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "userId" })
   public user?: User = undefined;
 
   @ColumnAccessControl({
@@ -184,7 +144,6 @@ export default class UserNotificationEmailRollupItem extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -192,11 +151,6 @@ export default class UserNotificationEmailRollupItem extends BaseModel {
     title: "User ID",
     description: "ID of the User this notification was addressed to",
     example: "7c9d8e0f-a1b2-4c3d-9e5f-8a7b9c0d1e2f",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public userId?: ObjectID = undefined;
 
@@ -217,12 +171,6 @@ export default class UserNotificationEmailRollupItem extends BaseModel {
     title: "To Email",
     description: "Email address this notification was addressed to",
     example: "jane@example.com",
-  })
-  @Column({
-    type: ColumnType.Email,
-    length: ColumnLength.Email,
-    nullable: false,
-    transformer: Email.getDatabaseTransformer(),
   })
   public toEmail?: Email = undefined;
 
@@ -249,11 +197,6 @@ export default class UserNotificationEmailRollupItem extends BaseModel {
     example:
       "Send incident created notification when I am the owner of the incident",
   })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: false,
-  })
   public eventType?: NotificationSettingEventType = undefined;
 
   /*
@@ -275,11 +218,6 @@ export default class UserNotificationEmailRollupItem extends BaseModel {
     description: "Category this notification is counted and grouped under",
     example: "incidents",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-  })
   public rollupCategory?: RollupCategory = undefined;
 
   /*
@@ -300,11 +238,6 @@ export default class UserNotificationEmailRollupItem extends BaseModel {
     description: "Subject line of the notification email",
     example: "[Incident] Payments API is down",
   })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: false,
-  })
   public subject?: string = undefined;
 
   /*
@@ -323,11 +256,6 @@ export default class UserNotificationEmailRollupItem extends BaseModel {
     title: "Severity",
     description: "Severity name when this notification was queued",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public severity?: string = undefined;
 
   @ColumnAccessControl({
@@ -339,11 +267,6 @@ export default class UserNotificationEmailRollupItem extends BaseModel {
     type: TableColumnType.ShortText,
     title: "Current State",
     description: "State name when this notification was queued",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public currentState?: string = undefined;
 
@@ -366,12 +289,6 @@ export default class UserNotificationEmailRollupItem extends BaseModel {
     description: "Color of the severity when this notification was queued",
     example: "#ef4444",
   })
-  @Column({
-    type: ColumnType.Color,
-    length: ColumnLength.Color,
-    nullable: true,
-    transformer: Color.getDatabaseTransformer(),
-  })
   public severityColor?: Color = undefined;
 
   @ColumnAccessControl({
@@ -384,12 +301,6 @@ export default class UserNotificationEmailRollupItem extends BaseModel {
     title: "Current State Color",
     description: "Color of the state when this notification was queued",
     example: "#22c55e",
-  })
-  @Column({
-    type: ColumnType.Color,
-    length: ColumnLength.Color,
-    nullable: true,
-    transformer: Color.getDatabaseTransformer(),
   })
   public currentStateColor?: Color = undefined;
 
@@ -411,10 +322,6 @@ export default class UserNotificationEmailRollupItem extends BaseModel {
     description: "Deep link to the resource this notification is about",
     example: "https://oneuptime.com/dashboard/incidents/1",
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
-  })
   public viewLink?: string = undefined;
 
   /*
@@ -433,10 +340,6 @@ export default class UserNotificationEmailRollupItem extends BaseModel {
     title: "Sent At",
     description: "When this notification was sent; NULL while it is pending",
     example: "2024-01-15T17:00:02.000Z",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public sentAt?: Date = undefined;
 
@@ -462,11 +365,6 @@ export default class UserNotificationEmailRollupItem extends BaseModel {
     description:
       "ID of the rollup batch that claimed this item; NULL if it was sent immediately",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public rollupBatchId?: ObjectID = undefined;
 }

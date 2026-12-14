@@ -4,8 +4,6 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
@@ -14,7 +12,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import Email from "../../Types/Email";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * What a batch row records about one flush attempt.
@@ -75,9 +72,6 @@ export enum RollupBatchStatus {
   update: [],
 })
 @CrudApiEndpoint(new Route("/user-notification-email-rollup-batch"))
-@Entity({
-  name: "UserNotificationEmailRollupBatch",
-})
 @TableMetadata({
   tableName: "UserNotificationEmailRollupBatch",
   singularName: "Notification Email Rollup Batch",
@@ -85,9 +79,6 @@ export enum RollupBatchStatus {
   icon: IconProp.Layers,
   tableDescription:
     "One rollup email send attempt, claimed under a unique index so an address gets at most one rollup per epoch.",
-})
-@Index(["projectId", "userId", "toEmail", "claimEpochStartsAt"], {
-  unique: true,
 })
 export default class UserNotificationEmailRollupBatch extends BaseModel {
   @ColumnAccessControl({
@@ -102,18 +93,6 @@ export default class UserNotificationEmailRollupBatch extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -129,11 +108,6 @@ export default class UserNotificationEmailRollupBatch extends BaseModel {
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public projectId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -148,18 +122,6 @@ export default class UserNotificationEmailRollupBatch extends BaseModel {
     title: "User",
     description: "Relation to the User this rollup email was addressed to",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "userId" })
   public user?: User = undefined;
 
   @ColumnAccessControl({
@@ -167,7 +129,6 @@ export default class UserNotificationEmailRollupBatch extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -175,11 +136,6 @@ export default class UserNotificationEmailRollupBatch extends BaseModel {
     title: "User ID",
     description: "ID of the User this rollup email was addressed to",
     example: "7c9d8e0f-a1b2-4c3d-9e5f-8a7b9c0d1e2f",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public userId?: ObjectID = undefined;
 
@@ -194,12 +150,6 @@ export default class UserNotificationEmailRollupBatch extends BaseModel {
     title: "To Email",
     description: "Email address this rollup was sent to",
     example: "jane@example.com",
-  })
-  @Column({
-    type: ColumnType.Email,
-    length: ColumnLength.Email,
-    nullable: false,
-    transformer: Email.getDatabaseTransformer(),
   })
   public toEmail?: Email = undefined;
 
@@ -221,10 +171,6 @@ export default class UserNotificationEmailRollupBatch extends BaseModel {
       "Start of the wall-clock epoch this claim belongs to; part of the unique claim key",
     example: "2024-01-15T17:05:00.000Z",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: false,
-  })
   public claimEpochStartsAt?: Date = undefined;
 
   /*
@@ -244,10 +190,6 @@ export default class UserNotificationEmailRollupBatch extends BaseModel {
     description: "When a worker claimed this rollup for sending",
     example: "2024-01-15T17:05:03.000Z",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: false,
-  })
   public claimedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -261,10 +203,6 @@ export default class UserNotificationEmailRollupBatch extends BaseModel {
     description:
       "When the rollup email was sent; NULL while claimed, and for a claim that never sent",
     example: "2024-01-15T17:05:04.000Z",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public sentAt?: Date = undefined;
 
@@ -283,10 +221,6 @@ export default class UserNotificationEmailRollupBatch extends BaseModel {
     description: "How many notifications this single rollup email replaced",
     example: 17,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-  })
   public itemCount?: number = undefined;
 
   @ColumnAccessControl({
@@ -301,11 +235,6 @@ export default class UserNotificationEmailRollupBatch extends BaseModel {
     title: "Status",
     description: "Claimed, Sent, Empty, Skipped or Failed",
     example: "Sent",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
   })
   public status?: RollupBatchStatus = undefined;
 
@@ -324,11 +253,6 @@ export default class UserNotificationEmailRollupBatch extends BaseModel {
     title: "Status Message",
     description: "Why this rollup ended in the status it did, if not Sent",
     example: "SMTP connection refused",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
   })
   public statusMessage?: string = undefined;
 }

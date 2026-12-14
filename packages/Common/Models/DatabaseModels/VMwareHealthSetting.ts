@@ -3,7 +3,6 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -14,7 +13,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import { DEFAULT_VMWARE_HEALTH_RULES } from "../../Types/VMware/VMwareHealthRules";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * Where a project's VMware health rules turn amber and red (#11157): one row
@@ -70,9 +68,6 @@ const createOnlyColumnAccess: {
 @EnableDocumentation()
 @TenantColumn("projectId")
 @CrudApiEndpoint(new Route("/vmware-health-setting"))
-@Entity({
-  name: "VMwareHealthSetting",
-})
 @TableMetadata({
   tableName: "VMwareHealthSetting",
   singularName: "VMware Health Setting",
@@ -87,7 +82,6 @@ const createOnlyColumnAccess: {
   update: EDITORS,
   delete: EDITORS,
 })
-@Index(["projectId"], { unique: true })
 export default class VMwareHealthSetting extends BaseModel {
   @ColumnAccessControl(createOnlyColumnAccess)
   @TableColumn({
@@ -97,18 +91,6 @@ export default class VMwareHealthSetting extends BaseModel {
     title: "Project",
     description: "Relation to the project these settings belong to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   // The unique index on the class is the index this column needs.
@@ -119,11 +101,6 @@ export default class VMwareHealthSetting extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project these settings belong to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -139,11 +116,6 @@ export default class VMwareHealthSetting extends BaseModel {
     isDefaultValueColumn: true,
     example: "90",
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    default: DEFAULT_VMWARE_HEALTH_RULES.hostCpuWarningPercent,
-  })
   public hostCpuWarningPercent?: number = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -157,11 +129,6 @@ export default class VMwareHealthSetting extends BaseModel {
     defaultValue: DEFAULT_VMWARE_HEALTH_RULES.hostMemoryWarningPercent,
     isDefaultValueColumn: true,
     example: "90",
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    default: DEFAULT_VMWARE_HEALTH_RULES.hostMemoryWarningPercent,
   })
   public hostMemoryWarningPercent?: number = undefined;
 
@@ -177,11 +144,6 @@ export default class VMwareHealthSetting extends BaseModel {
     isDefaultValueColumn: true,
     example: "80",
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    default: DEFAULT_VMWARE_HEALTH_RULES.datastoreWarningPercent,
-  })
   public datastoreWarningPercent?: number = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -195,11 +157,6 @@ export default class VMwareHealthSetting extends BaseModel {
     defaultValue: DEFAULT_VMWARE_HEALTH_RULES.datastoreCriticalPercent,
     isDefaultValueColumn: true,
     example: "90",
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    default: DEFAULT_VMWARE_HEALTH_RULES.datastoreCriticalPercent,
   })
   public datastoreCriticalPercent?: number = undefined;
 
@@ -215,11 +172,6 @@ export default class VMwareHealthSetting extends BaseModel {
     isDefaultValueColumn: true,
     example: "0",
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    default: DEFAULT_VMWARE_HEALTH_RULES.vmSwapOutCriticalKibPerSecond,
-  })
   public vmSwapOutCriticalKibPerSecond?: number = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -233,11 +185,6 @@ export default class VMwareHealthSetting extends BaseModel {
     defaultValue: DEFAULT_VMWARE_HEALTH_RULES.vmSwapInWarningKibPerSecond,
     isDefaultValueColumn: true,
     example: "1024",
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    default: DEFAULT_VMWARE_HEALTH_RULES.vmSwapInWarningKibPerSecond,
   })
   public vmSwapInWarningKibPerSecond?: number = undefined;
 
@@ -253,11 +200,6 @@ export default class VMwareHealthSetting extends BaseModel {
     isDefaultValueColumn: true,
     example: "1024",
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    default: DEFAULT_VMWARE_HEALTH_RULES.vmSwappedWarningMebibytes,
-  })
   public vmSwappedWarningMebibytes?: number = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -271,11 +213,6 @@ export default class VMwareHealthSetting extends BaseModel {
     defaultValue: DEFAULT_VMWARE_HEALTH_RULES.vmBalloonedWarningMebibytes,
     isDefaultValueColumn: true,
     example: "0",
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    default: DEFAULT_VMWARE_HEALTH_RULES.vmBalloonedWarningMebibytes,
   })
   public vmBalloonedWarningMebibytes?: number = undefined;
 
@@ -291,11 +228,6 @@ export default class VMwareHealthSetting extends BaseModel {
     isDefaultValueColumn: true,
     example: "10",
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    default: DEFAULT_VMWARE_HEALTH_RULES.vmCpuReadyWarningPercent,
-  })
   public vmCpuReadyWarningPercent?: number = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -310,11 +242,6 @@ export default class VMwareHealthSetting extends BaseModel {
       DEFAULT_VMWARE_HEALTH_RULES.resourcePoolSwapOutWarningKibPerSecond,
     isDefaultValueColumn: true,
     example: "0",
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    default: DEFAULT_VMWARE_HEALTH_RULES.resourcePoolSwapOutWarningKibPerSecond,
   })
   public resourcePoolSwapOutWarningKibPerSecond?: number = undefined;
 
@@ -335,11 +262,6 @@ export default class VMwareHealthSetting extends BaseModel {
     isDefaultValueColumn: true,
     example: "10",
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    default: DEFAULT_VMWARE_HEALTH_RULES.hostEvaluationMinutes,
-  })
   public hostEvaluationMinutes?: number = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -353,11 +275,6 @@ export default class VMwareHealthSetting extends BaseModel {
     defaultValue: DEFAULT_VMWARE_HEALTH_RULES.datastoreEvaluationMinutes,
     isDefaultValueColumn: true,
     example: "10",
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    default: DEFAULT_VMWARE_HEALTH_RULES.datastoreEvaluationMinutes,
   })
   public datastoreEvaluationMinutes?: number = undefined;
 
@@ -373,11 +290,6 @@ export default class VMwareHealthSetting extends BaseModel {
     isDefaultValueColumn: true,
     example: "10",
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    default: DEFAULT_VMWARE_HEALTH_RULES.vmSwapEvaluationMinutes,
-  })
   public vmSwapEvaluationMinutes?: number = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -392,11 +304,6 @@ export default class VMwareHealthSetting extends BaseModel {
     isDefaultValueColumn: true,
     example: "10",
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    default: DEFAULT_VMWARE_HEALTH_RULES.vmMemoryCpuEvaluationMinutes,
-  })
   public vmMemoryCpuEvaluationMinutes?: number = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -410,11 +317,6 @@ export default class VMwareHealthSetting extends BaseModel {
     defaultValue: DEFAULT_VMWARE_HEALTH_RULES.resourcePoolEvaluationMinutes,
     isDefaultValueColumn: true,
     example: "10",
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    default: DEFAULT_VMWARE_HEALTH_RULES.resourcePoolEvaluationMinutes,
   })
   public resourcePoolEvaluationMinutes?: number = undefined;
 }

@@ -9,10 +9,7 @@ import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
-import { getDecimalDatabaseTransformer } from "../../Types/Database/DecimalColumnTransformer";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
@@ -22,7 +19,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * A WAREHOUSE JOB, AND WHAT IT SPENT OVER THE LAST DAY.
@@ -117,9 +113,6 @@ const bigNumberTransformer: {
   delete: [],
 })
 @CrudApiEndpoint(new Route("/data-warehouse-job"))
-@Entity({
-  name: "DataWarehouseJob",
-})
 @TableMetadata({
   tableName: "DataWarehouseJob",
   singularName: "Warehouse Job",
@@ -128,7 +121,6 @@ const bigNumberTransformer: {
   tableDescription:
     "A query a warehouse runs again and again, with what it spent over the last day, its failures and the watched tables it writes.",
 })
-@Index(["dataStoreId", "jobKey"], { unique: true })
 export default class DataWarehouseJob extends BaseModel {
   @ColumnAccessControl(createOnlyColumnAccess)
   @TableColumn({
@@ -139,22 +131,9 @@ export default class DataWarehouseJob extends BaseModel {
     description: "Relation to Project Resource in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -162,11 +141,6 @@ export default class DataWarehouseJob extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -178,18 +152,6 @@ export default class DataWarehouseJob extends BaseModel {
     title: "Database",
     description: "The warehouse the job runs in.",
   })
-  @ManyToOne(
-    () => {
-      return DataStore;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "dataStoreId" })
   public dataStore?: DataStore = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -200,11 +162,6 @@ export default class DataWarehouseJob extends BaseModel {
     title: "Database ID",
     description: "ID of the warehouse the job runs in.",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public dataStoreId?: ObjectID = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -213,11 +170,6 @@ export default class DataWarehouseJob extends BaseModel {
     required: true,
     title: "Job Key",
     description: "The warehouse's own key for the query, its values left out.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
   })
   public jobKey?: string = undefined;
 
@@ -230,11 +182,6 @@ export default class DataWarehouseJob extends BaseModel {
       "The job's tag, or what it does and the table it writes: never its query.",
     example: "INSERT analytics.orders_daily",
   })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: false,
-  })
   public name?: string = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -243,11 +190,6 @@ export default class DataWarehouseJob extends BaseModel {
     required: false,
     title: "Run By",
     description: "The login or service account that runs it.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public userName?: string = undefined;
 
@@ -258,11 +200,6 @@ export default class DataWarehouseJob extends BaseModel {
     title: "Warehouse",
     description: "The warehouse or reservation it runs on.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public warehouseName?: string = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -271,11 +208,6 @@ export default class DataWarehouseJob extends BaseModel {
     required: false,
     title: "Team",
     description: "The team its query tag or label names.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public team?: string = undefined;
 
@@ -286,10 +218,6 @@ export default class DataWarehouseJob extends BaseModel {
     title: "Runs (24h)",
     description: "How many times it ran in the last day.",
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-  })
   public runCount?: number = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -298,10 +226,6 @@ export default class DataWarehouseJob extends BaseModel {
     required: false,
     title: "Failed Runs (24h)",
     description: "How many of its runs in the last day failed.",
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
   })
   public failedRunCount?: number = undefined;
 
@@ -312,11 +236,6 @@ export default class DataWarehouseJob extends BaseModel {
     title: "Credits (24h)",
     description: "Snowflake compute credits it spent in the last day.",
   })
-  @Column({
-    type: ColumnType.Decimal,
-    nullable: true,
-    transformer: getDecimalDatabaseTransformer(),
-  })
   public credits?: number = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -325,11 +244,6 @@ export default class DataWarehouseJob extends BaseModel {
     required: false,
     title: "Bytes Billed (24h)",
     description: "BigQuery bytes billed for it in the last day.",
-  })
-  @Column({
-    type: ColumnType.BigNumber,
-    nullable: true,
-    transformer: bigNumberTransformer,
   })
   public bytesBilled?: number = undefined;
 
@@ -340,10 +254,6 @@ export default class DataWarehouseJob extends BaseModel {
     title: "Tables Written",
     description:
       "The watched tables it writes, each as { dataAssetId, table }.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public writtenTables?: Array<JSONObject> = undefined;
 
@@ -356,11 +266,6 @@ export default class DataWarehouseJob extends BaseModel {
       "Whether every table it writes has gone unread for 90 days: spend nobody uses.",
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: true,
-    default: false,
-  })
   public writesOnlyUnusedTables?: boolean = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -370,10 +275,6 @@ export default class DataWarehouseJob extends BaseModel {
     required: false,
     title: "Last Run At",
     description: "When it last ran.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public lastRunAt?: Date = undefined;
 
@@ -386,17 +287,6 @@ export default class DataWarehouseJob extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
@@ -405,11 +295,6 @@ export default class DataWarehouseJob extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

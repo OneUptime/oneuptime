@@ -8,8 +8,6 @@ import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableAuditLog from "../../Types/Database/EnableAuditLog";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
@@ -23,7 +21,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * One thing that has to be done on a security case - "Reset ana@'s
@@ -108,9 +105,6 @@ const serverWrittenColumnAccess: {
 })
 @CrudApiEndpoint(new Route("/security-case-task"))
 @OwnedThrough("securityCaseId", SecurityCase)
-@Entity({
-  name: "SecurityCaseTask",
-})
 @TableMetadata({
   tableName: "SecurityCaseTask",
   singularName: "Security Case Task",
@@ -125,7 +119,6 @@ const serverWrittenColumnAccess: {
     delete: true,
   },
 })
-@Index(["securityCaseId", "createdAt"])
 export default class SecurityCaseTask extends BaseModel {
   @ColumnAccessControl({
     create: createPermissions,
@@ -139,18 +132,6 @@ export default class SecurityCaseTask extends BaseModel {
     title: "Project",
     description: "Relation to the project this task belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -158,18 +139,12 @@ export default class SecurityCaseTask extends BaseModel {
     read: readPermissions,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this task belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -185,18 +160,6 @@ export default class SecurityCaseTask extends BaseModel {
     title: "Security Case",
     description: "The case this task is on.",
   })
-  @ManyToOne(
-    () => {
-      return SecurityCase;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "securityCaseId" })
   public securityCase?: SecurityCase = undefined;
 
   @ColumnAccessControl({
@@ -210,11 +173,6 @@ export default class SecurityCaseTask extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Security Case ID",
     description: "ID of the case this task is on.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public securityCaseId?: ObjectID = undefined;
 
@@ -230,11 +188,6 @@ export default class SecurityCaseTask extends BaseModel {
     title: "Title",
     description: "What has to be done, in a line.",
     example: "Reset the user's password and end their sessions",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public title?: string = undefined;
 
@@ -257,11 +210,6 @@ export default class SecurityCaseTask extends BaseModel {
       "The step of the case's response plan this task was made from, when it was made from one. Set when the task is added.",
     example: "contain:block-ip:203.0.113.7",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public responseStepKey?: string = undefined;
 
   @ColumnAccessControl({
@@ -276,18 +224,6 @@ export default class SecurityCaseTask extends BaseModel {
     title: "Assigned To User",
     description: "The person doing the task.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "assignedToUserId" })
   public assignedToUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -295,17 +231,11 @@ export default class SecurityCaseTask extends BaseModel {
     read: readPermissions,
     update: updatePermissions,
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     canReadOnRelationQuery: true,
     title: "Assigned To User ID",
     description: "ID of the person doing the task. Empty while nobody is.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public assignedToUserId?: ObjectID = undefined;
 
@@ -325,11 +255,6 @@ export default class SecurityCaseTask extends BaseModel {
     defaultValue: false,
     example: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isDone?: boolean = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -339,10 +264,6 @@ export default class SecurityCaseTask extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Done At",
     description: "When the task was marked done. Empty while it is open.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public doneAt?: Date = undefined;
 
@@ -355,17 +276,6 @@ export default class SecurityCaseTask extends BaseModel {
     title: "Done By User",
     description: "The person who marked the task done.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "doneByUserId" })
   public doneByUser?: User = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -374,11 +284,6 @@ export default class SecurityCaseTask extends BaseModel {
     computed: true,
     title: "Done By User ID",
     description: "ID of the person who marked the task done.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public doneByUserId?: ObjectID = undefined;
 
@@ -394,17 +299,6 @@ export default class SecurityCaseTask extends BaseModel {
     title: "Created By User",
     description: "The person who added the task.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -416,11 +310,6 @@ export default class SecurityCaseTask extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "ID of the person who added the task.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

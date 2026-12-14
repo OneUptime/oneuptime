@@ -16,8 +16,6 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -31,7 +29,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import MailStatus from "../../Types/Mail/MailStatus";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @EnableDocumentation()
 @TenantColumn("projectId")
@@ -49,9 +46,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 })
 @CrudApiEndpoint(new Route("/email-log"))
 @TimeOrderedIds()
-@Entity({
-  name: "EmailLog",
-})
 @EnableWorkflow({
   create: true,
   delete: false,
@@ -65,15 +59,14 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   tableDescription:
     "Logs of all the Email sent out to all users and subscribers for this project.",
 })
-@Index(["projectId", "createdAt"]) // Notification logs table: time-range filter per project
-@Index(["projectId", "status"]) // Notification logs table: status filter per project
+// Notification logs table: time-range filter per project
+// Notification logs table: status filter per project
 /*
  * ("createdAt") for the daily purge by age (OlderRowsPurge), which reads
  * every project's rows written before its cutoff. A B-tree, not BRIN: once
  * purged pages are written again, a BRIN range keeps its oldest minimum and
  * the read visits it anyway (#12736).
  */
-@Index(["createdAt"])
 /*
  * A row names the records it was sent about, and holds NULL in each other
  * key. Every read by one of these keys asks for a value - the database's
@@ -86,59 +79,17 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
  *   - "projectId": ("projectId", "createdAt") leads with it;
  *   - "fromEmail": nothing reads the log by its sender.
  */
-@Index(["incidentId"], {
-  where: '"incidentId" IS NOT NULL',
-})
-@Index(["alertId"], {
-  where: '"alertId" IS NOT NULL',
-})
-@Index(["monitorId"], {
-  where: '"monitorId" IS NOT NULL',
-})
-@Index(["scheduledMaintenanceId"], {
-  where: '"scheduledMaintenanceId" IS NOT NULL',
-})
-@Index(["statusPageId"], {
-  where: '"statusPageId" IS NOT NULL',
-})
-@Index(["statusPageAnnouncementId"], {
-  where: '"statusPageAnnouncementId" IS NOT NULL',
-})
-@Index(["userId"], {
-  where: '"userId" IS NOT NULL',
-})
-@Index(["teamId"], {
-  where: '"teamId" IS NOT NULL',
-})
-@Index(["onCallDutyPolicyId"], {
-  where: '"onCallDutyPolicyId" IS NOT NULL',
-})
-@Index(["onCallDutyPolicyEscalationRuleId"], {
-  where: '"onCallDutyPolicyEscalationRuleId" IS NOT NULL',
-})
-@Index(["onCallDutyPolicyScheduleId"], {
-  where: '"onCallDutyPolicyScheduleId" IS NOT NULL',
-})
 /*
  * ("userOnCallLogTimelineId"): the on-call page's notification the email
  * was sent for, which a bounce is written back onto (#13086,
  * EmailEventRecorder). Read too when that notification is deleted, to
  * delete the email's row with it.
  */
-@Index(["userOnCallLogTimelineId"], {
-  where: '"userOnCallLogTimelineId" IS NOT NULL',
-})
-@Index(["projectSmtpConfigId"], {
-  where: '"projectSmtpConfigId" IS NOT NULL',
-})
 /*
  * ("providerMessageId"): each event a mail service posts names its email
  * by this id (#12950, EmailEventRecorder). An email that was not sent, or
  * was sent before the ids were kept, has none.
  */
-@Index(["providerMessageId"], {
-  where: '"providerMessageId" IS NOT NULL',
-})
 export default class EmailLog extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -159,18 +110,6 @@ export default class EmailLog extends BaseModel {
     description: "Relation to Project Resource in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -192,11 +131,6 @@ export default class EmailLog extends BaseModel {
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public projectId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -210,7 +144,6 @@ export default class EmailLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     required: false,
     type: TableColumnType.Email,
@@ -218,12 +151,6 @@ export default class EmailLog extends BaseModel {
     description: "Email address where the mail was sent",
     canReadOnRelationQuery: false,
     example: "user@example.com",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Email,
-    length: ColumnLength.Email,
-    transformer: Email.getDatabaseTransformer(),
   })
   public toEmail?: Email = undefined;
 
@@ -246,12 +173,6 @@ export default class EmailLog extends BaseModel {
     canReadOnRelationQuery: false,
     example: "notification@example.com",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Email,
-    length: ColumnLength.Email,
-    transformer: Email.getDatabaseTransformer(),
-  })
   public fromEmail?: Email = undefined;
 
   @ColumnAccessControl({
@@ -272,11 +193,6 @@ export default class EmailLog extends BaseModel {
     description: "Subject of the email sent",
     canReadOnRelationQuery: false,
     example: "Alert: High CPU Usage Detected on Server",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public subject?: string = undefined;
 
@@ -306,11 +222,6 @@ export default class EmailLog extends BaseModel {
     canReadOnRelationQuery: false,
     example: "InviteMember.hbs",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public templateType?: string = undefined;
 
   @ColumnAccessControl({
@@ -331,11 +242,6 @@ export default class EmailLog extends BaseModel {
     description: "Status Message (if any)",
     canReadOnRelationQuery: false,
     example: "Email delivered successfully",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public statusMessage?: string = undefined;
 
@@ -358,11 +264,6 @@ export default class EmailLog extends BaseModel {
     description: "Status of the email sent",
     canReadOnRelationQuery: false,
     example: "Success",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public status?: MailStatus = undefined;
 
@@ -390,11 +291,6 @@ export default class EmailLog extends BaseModel {
     description: "The ID the mail service gave the email when it took it.",
     canReadOnRelationQuery: false,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public providerMessageId?: string = undefined;
 
   @ColumnAccessControl({
@@ -417,18 +313,6 @@ export default class EmailLog extends BaseModel {
       "Relation to ProjectSmtpConfig resource in which this object belongs",
     example: "a1b2c3d4-5678-90ab-cdef-1234567890ab",
   })
-  @ManyToOne(
-    () => {
-      return ProjectSmtpConfig;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectSmtpConfigId" })
   public projectSmtpConfig?: ProjectSmtpConfig = undefined;
 
   @ColumnAccessControl({
@@ -449,11 +333,6 @@ export default class EmailLog extends BaseModel {
     title: "Project Smtp Config ID",
     description: "ID of your Project Smtp Config in which this object belongs",
     example: "a1b2c3d4-5678-90ab-cdef-1234567890ab",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectSmtpConfigId?: ObjectID = undefined;
 
@@ -478,18 +357,6 @@ export default class EmailLog extends BaseModel {
     description: "Incident associated with this email (if any)",
     example: "b2c3d4e5-6789-01bc-def2-234567890abc",
   })
-  @ManyToOne(
-    () => {
-      return Incident;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "incidentId" })
   public incident?: Incident = undefined;
 
   @ColumnAccessControl({
@@ -510,11 +377,6 @@ export default class EmailLog extends BaseModel {
     title: "Incident ID",
     description: "ID of Incident associated with this email (if any)",
     example: "b2c3d4e5-6789-01bc-def2-234567890abc",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public incidentId?: ObjectID = undefined;
 
@@ -537,18 +399,6 @@ export default class EmailLog extends BaseModel {
     description: "User who initiated this email (if any)",
     example: "c3d4e5f6-789a-12cd-ef34-3456789abcde",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "userId" })
   public user?: User = undefined;
 
   @ColumnAccessControl({
@@ -569,11 +419,6 @@ export default class EmailLog extends BaseModel {
     title: "User ID",
     description: "ID of User who initiated this email (if any)",
     example: "c3d4e5f6-789a-12cd-ef34-3456789abcde",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public userId?: ObjectID = undefined;
 
@@ -596,18 +441,6 @@ export default class EmailLog extends BaseModel {
     description: "Alert associated with this email (if any)",
     example: "d4e5f6a7-89ab-23de-f456-456789abcdef",
   })
-  @ManyToOne(
-    () => {
-      return Alert;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "alertId" })
   public alert?: Alert = undefined;
 
   @ColumnAccessControl({
@@ -628,11 +461,6 @@ export default class EmailLog extends BaseModel {
     title: "Alert ID",
     description: "ID of Alert associated with this email (if any)",
     example: "d4e5f6a7-89ab-23de-f456-456789abcdef",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public alertId?: ObjectID = undefined;
 
@@ -655,18 +483,6 @@ export default class EmailLog extends BaseModel {
     description: "Monitor associated with this email (if any)",
     example: "d4e5f6a7-89ab-23de-f456-456789abcdef",
   })
-  @ManyToOne(
-    () => {
-      return Monitor;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "monitorId" })
   public monitor?: Monitor = undefined;
 
   @ColumnAccessControl({
@@ -687,11 +503,6 @@ export default class EmailLog extends BaseModel {
     title: "Monitor ID",
     description: "ID of Monitor associated with this email (if any)",
     example: "d4e5f6a7-89ab-23de-f456-456789abcdef",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public monitorId?: ObjectID = undefined;
 
@@ -714,18 +525,6 @@ export default class EmailLog extends BaseModel {
     description: "Scheduled Maintenance associated with this email (if any)",
     example: "e5f6a7b8-9abc-34ef-5678-56789abcdef0",
   })
-  @ManyToOne(
-    () => {
-      return ScheduledMaintenance;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "scheduledMaintenanceId" })
   public scheduledMaintenance?: ScheduledMaintenance = undefined;
 
   @ColumnAccessControl({
@@ -748,11 +547,6 @@ export default class EmailLog extends BaseModel {
       "ID of Scheduled Maintenance associated with this email (if any)",
     example: "e5f6a7b8-9abc-34ef-5678-56789abcdef0",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public scheduledMaintenanceId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -774,18 +568,6 @@ export default class EmailLog extends BaseModel {
     description: "Status Page associated with this email (if any)",
     example: "f6a7b8c9-abcd-45ef-6789-6789abcdef01",
   })
-  @ManyToOne(
-    () => {
-      return StatusPage;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "statusPageId" })
   public statusPage?: StatusPage = undefined;
 
   @ColumnAccessControl({
@@ -806,11 +588,6 @@ export default class EmailLog extends BaseModel {
     title: "Status Page ID",
     description: "ID of Status Page associated with this email (if any)",
     example: "f6a7b8c9-abcd-45ef-6789-6789abcdef01",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public statusPageId?: ObjectID = undefined;
 
@@ -833,18 +610,6 @@ export default class EmailLog extends BaseModel {
     description: "Status Page Announcement associated with this email (if any)",
     example: "a7b8c9d0-bcde-56f0-789a-789abcdef012",
   })
-  @ManyToOne(
-    () => {
-      return StatusPageAnnouncement;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "statusPageAnnouncementId" })
   public statusPageAnnouncement?: StatusPageAnnouncement = undefined;
 
   @ColumnAccessControl({
@@ -867,11 +632,6 @@ export default class EmailLog extends BaseModel {
       "ID of Status Page Announcement associated with this email (if any)",
     example: "a7b8c9d0-bcde-56f0-789a-789abcdef012",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public statusPageAnnouncementId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -893,18 +653,6 @@ export default class EmailLog extends BaseModel {
     description: "On-Call Policy associated with this email (if any)",
     example: "b8c9d0e1-cdef-67f1-89ab-89abcdef0123",
   })
-  @ManyToOne(
-    () => {
-      return OnCallDutyPolicy;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "onCallDutyPolicyId" })
   public onCallDutyPolicy?: OnCallDutyPolicy = undefined;
 
   @ColumnAccessControl({
@@ -925,11 +673,6 @@ export default class EmailLog extends BaseModel {
     title: "On-Call Policy ID",
     description: "ID of On-Call Policy associated with this email (if any)",
     example: "b8c9d0e1-cdef-67f1-89ab-89abcdef0123",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public onCallDutyPolicyId?: ObjectID = undefined;
 
@@ -953,22 +696,6 @@ export default class EmailLog extends BaseModel {
       "On-Call Policy Escalation Rule associated with this email (if any)",
     example: "c9d0e1f2-def0-78f2-9abc-9abcdef01234",
   })
-  @ManyToOne(
-    () => {
-      return OnCallDutyPolicyEscalationRule;
-    },
-    {
-      eager: false,
-      nullable: true,
-      /*
-       * A record of what was sent: deleting the escalation rule keeps it and
-       * clears the reference (issue #9036).
-       */
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "onCallDutyPolicyEscalationRuleId" })
   public onCallDutyPolicyEscalationRule?: OnCallDutyPolicyEscalationRule =
     undefined;
 
@@ -992,11 +719,6 @@ export default class EmailLog extends BaseModel {
       "ID of On-Call Policy Escalation Rule associated with this email (if any)",
     example: "c9d0e1f2-def0-78f2-9abc-9abcdef01234",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public onCallDutyPolicyEscalationRuleId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -1018,22 +740,6 @@ export default class EmailLog extends BaseModel {
     description: "On-Call Schedule associated with this email (if any)",
     example: "d0e1f2a3-ef01-89f3-abcd-abcdef012345",
   })
-  @ManyToOne(
-    () => {
-      return OnCallDutyPolicySchedule;
-    },
-    {
-      eager: false,
-      nullable: true,
-      /*
-       * A record of what was sent: deleting the schedule keeps it and
-       * clears the reference (issue #9036).
-       */
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "onCallDutyPolicyScheduleId" })
   public onCallDutyPolicySchedule?: OnCallDutyPolicySchedule = undefined;
 
   @ColumnAccessControl({
@@ -1054,11 +760,6 @@ export default class EmailLog extends BaseModel {
     title: "On-Call Schedule ID",
     description: "ID of On-Call Schedule associated with this email (if any)",
     example: "d0e1f2a3-ef01-89f3-abcd-abcdef012345",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public onCallDutyPolicyScheduleId?: ObjectID = undefined;
 
@@ -1089,18 +790,6 @@ export default class EmailLog extends BaseModel {
       "On-call notification timeline entry this email was sent for (if any). Lets a bounce be reflected back onto the on-call log.",
     example: "f1a2b3c4-d5e6-47f8-9a0b-1c2d3e4f5a6b",
   })
-  @ManyToOne(
-    () => {
-      return UserOnCallLogTimeline;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "userOnCallLogTimelineId" })
   public userOnCallLogTimeline?: UserOnCallLogTimeline = undefined;
 
   @ColumnAccessControl({
@@ -1123,11 +812,6 @@ export default class EmailLog extends BaseModel {
       "ID of the on-call notification timeline entry this email was sent for (if any).",
     example: "f1a2b3c4-d5e6-47f8-9a0b-1c2d3e4f5a6b",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public userOnCallLogTimelineId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -1149,22 +833,6 @@ export default class EmailLog extends BaseModel {
     description: "Team associated with this email (if any)",
     example: "e1f2a3b4-f012-9af4-bcde-bcdef0123456",
   })
-  @ManyToOne(
-    () => {
-      return Team;
-    },
-    {
-      eager: false,
-      nullable: true,
-      /*
-       * A record of what was sent: deleting the team keeps it and
-       * clears the reference (issue #9036).
-       */
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "teamId" })
   public team?: Team = undefined;
 
   @ColumnAccessControl({
@@ -1185,11 +853,6 @@ export default class EmailLog extends BaseModel {
     title: "Team ID",
     description: "ID of Team associated with this email (if any)",
     example: "e1f2a3b4-f012-9af4-bcde-bcdef0123456",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public teamId?: ObjectID = undefined;
 }

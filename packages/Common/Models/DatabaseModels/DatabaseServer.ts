@@ -11,8 +11,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import AccessControlColumn from "../../Types/Database/AccessControlColumn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import SlugifyColumn from "../../Types/Database/SlugifyColumn";
@@ -27,15 +25,6 @@ import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import { ResourceAiRemediationMode } from "../../Types/ResourceAiAgent/ResourceAiAccess";
 import TelemetryRetentionConfig from "../../Types/Telemetry/TelemetryRetentionConfig";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 
 /*
  * A database server a project runs or talks to - PostgreSQL, MySQL, Redis,
@@ -112,19 +101,12 @@ import {
  * collapses them into one row. The display name is deliberately NOT unique:
  * two engines can legitimately share a host name.
  */
-@Index(["projectId", "databaseIdentifier"], { unique: true })
-@Index(["projectId", "isArchived"])
-@Index(["projectId", "dbSystem"])
 /*
  * Named for the same reason as IDX_ceph_cluster_slug: TypeORM's schema
  * builder matches database indexes to entity metadata by name and drops every
  * one it cannot find, so a partial unique index must be declared here, by
  * name, to survive the next generated migration.
  */
-@Index("IDX_database_server_slug", ["slug"], {
-  unique: true,
-  where: '"deletedAt" IS NULL',
-})
 /*
  * One row per discovered workload (Kubernetes StatefulSet / Deployment /
  * operator cluster, Docker / Podman container group). Partial so the many
@@ -132,10 +114,6 @@ import {
  * adopted row keeps being found by its workload after the discovery worker
  * sets the column on it.
  */
-@Index("IDX_database_server_workload", ["projectId", "workloadIdentifier"], {
-  unique: true,
-  where: '"workloadIdentifier" IS NOT NULL AND "deletedAt" IS NULL',
-})
 @TableMetadata({
   tableName: "DatabaseServer",
   singularName: "Database",
@@ -143,9 +121,6 @@ import {
   icon: IconProp.Database,
   tableDescription:
     "Database servers this project runs or talks to. Each database is discovered from OpenTelemetry Collector database receivers, from database calls in application traces, from database workloads on monitored Kubernetes clusters and Docker / Podman hosts, or added manually.",
-})
-@Entity({
-  name: "DatabaseServer",
 })
 export default class DatabaseServer extends BaseModel {
   @ColumnAccessControl({
@@ -176,18 +151,6 @@ export default class DatabaseServer extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -217,11 +180,6 @@ export default class DatabaseServer extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -259,7 +217,6 @@ export default class DatabaseServer extends BaseModel {
       Permission.EditDatabaseServer,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
@@ -268,11 +225,6 @@ export default class DatabaseServer extends BaseModel {
     description:
       "Name of this database. Discovered databases are named after their engine and endpoint, e.g. PostgreSQL orders-db.internal:5432. Not unique - rename freely.",
     example: "PostgreSQL orders-db.internal:5432",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public name?: string = undefined;
 
@@ -297,11 +249,6 @@ export default class DatabaseServer extends BaseModel {
     computed: true,
     title: "Slug",
     description: "Friendly globally unique name for your object",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Slug,
-    length: ColumnLength.Slug,
   })
   public slug?: string = undefined;
 
@@ -341,11 +288,6 @@ export default class DatabaseServer extends BaseModel {
     description: "Friendly description for this database",
     example: "Primary PostgreSQL database for the orders service",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public description?: string = undefined;
 
   /*
@@ -376,7 +318,6 @@ export default class DatabaseServer extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.LongText,
@@ -386,11 +327,6 @@ export default class DatabaseServer extends BaseModel {
       "Stable identity of this database within the project: the engine family and its canonical endpoint joined with '|' (e.g. postgresql|orders-db.internal:5432), or the workload form for databases discovered on Kubernetes / Docker / Podman (e.g. postgresql|kubernetes:prod-cluster/data/statefulset/orders-db). A fork keys like the engine it forks (a MariaDB database is mysql|..., a Valkey one redis|...), so learning which of the two a database is never changes its identity. Computed by the server for manually added databases.",
     example: "postgresql|orders-db.internal:5432",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public databaseIdentifier?: string = undefined;
 
@@ -420,11 +356,6 @@ export default class DatabaseServer extends BaseModel {
     description:
       "Identity of the Kubernetes / Docker / Podman workload this database runs as, e.g. postgresql|kubernetes:prod-cluster/data/statefulset/orders-db. The prefix is the engine family, not the engine (a MariaDB workload is mysql|..., a Valkey one redis|...). Empty for databases that are only known by their endpoint.",
     example: "postgresql|kubernetes:prod-cluster/data/statefulset/orders-db",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public workloadIdentifier?: string = undefined;
 
@@ -458,11 +389,6 @@ export default class DatabaseServer extends BaseModel {
       "Database engine family as an OpenTelemetry db.system.name value, e.g. postgresql, mysql, redis, mongodb, microsoft.sql_server.",
     example: "postgresql",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public dbSystem?: string = undefined;
 
   @ColumnAccessControl({
@@ -494,11 +420,6 @@ export default class DatabaseServer extends BaseModel {
     description:
       "Host name or IP address of the primary endpoint of this database (the OpenTelemetry server.address attribute).",
     example: "orders-db.internal",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public serverAddress?: string = undefined;
 
@@ -532,10 +453,6 @@ export default class DatabaseServer extends BaseModel {
       "Port of the primary endpoint of this database (the OpenTelemetry server.port attribute). Defaults to the engine's standard port when not given.",
     example: "5432",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
-  })
   public serverPort?: number = undefined;
 
   @ColumnAccessControl({
@@ -559,11 +476,6 @@ export default class DatabaseServer extends BaseModel {
     description:
       "Engine version last reported for this database, from the collector receiver or the container image tag.",
     example: "16.4",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public dbVersion?: string = undefined;
 
@@ -603,11 +515,6 @@ export default class DatabaseServer extends BaseModel {
     example: "collector",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public discoverySource?: string = undefined;
 
   @ColumnAccessControl({
@@ -632,18 +539,6 @@ export default class DatabaseServer extends BaseModel {
     description:
       "Kubernetes cluster this database runs on, when it was discovered as a workload on a monitored cluster.",
   })
-  @ManyToOne(
-    () => {
-      return KubernetesCluster;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "kubernetesClusterId" })
   public kubernetesCluster?: KubernetesCluster = undefined;
 
   @ColumnAccessControl({
@@ -660,17 +555,11 @@ export default class DatabaseServer extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     title: "Kubernetes Cluster ID",
     description:
       "ID of the Kubernetes cluster this database runs on, when it was discovered as a workload on a monitored cluster.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public kubernetesClusterId?: ObjectID = undefined;
 
@@ -694,11 +583,6 @@ export default class DatabaseServer extends BaseModel {
     title: "Kubernetes Namespace",
     description: "Kubernetes namespace of the workload this database runs as.",
     example: "data",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public kubernetesNamespace?: string = undefined;
 
@@ -724,11 +608,6 @@ export default class DatabaseServer extends BaseModel {
       "Kind of workload this database runs as, e.g. StatefulSet, Deployment, Cluster (an operator-managed cluster) or Container.",
     example: "StatefulSet",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public workloadKind?: string = undefined;
 
   @ColumnAccessControl({
@@ -752,11 +631,6 @@ export default class DatabaseServer extends BaseModel {
     description:
       "Name of the workload (StatefulSet, Deployment, operator cluster or container group) this database runs as.",
     example: "orders-db",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public workloadName?: string = undefined;
 
@@ -782,18 +656,6 @@ export default class DatabaseServer extends BaseModel {
     description:
       "Docker host this database runs on, when it was discovered as a container on a monitored host.",
   })
-  @ManyToOne(
-    () => {
-      return DockerHost;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "dockerHostId" })
   public dockerHost?: DockerHost = undefined;
 
   @ColumnAccessControl({
@@ -815,11 +677,6 @@ export default class DatabaseServer extends BaseModel {
     title: "Docker Host ID",
     description:
       "ID of the Docker host this database runs on, when it was discovered as a container on a monitored host.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public dockerHostId?: ObjectID = undefined;
 
@@ -845,18 +702,6 @@ export default class DatabaseServer extends BaseModel {
     description:
       "Podman host this database runs on, when it was discovered as a container on a monitored host.",
   })
-  @ManyToOne(
-    () => {
-      return PodmanHost;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "podmanHostId" })
   public podmanHost?: PodmanHost = undefined;
 
   @ColumnAccessControl({
@@ -878,11 +723,6 @@ export default class DatabaseServer extends BaseModel {
     title: "Podman Host ID",
     description:
       "ID of the Podman host this database runs on, when it was discovered as a container on a monitored host.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public podmanHostId?: ObjectID = undefined;
 
@@ -914,10 +754,6 @@ export default class DatabaseServer extends BaseModel {
     description:
       "Telemetry entity keys of the pods / containers this database runs as, each with the time it was last seen. Maintained by discovery.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public memberEntityKeys?: JSONObject = undefined;
 
   @ColumnAccessControl({
@@ -940,11 +776,6 @@ export default class DatabaseServer extends BaseModel {
     title: "Instance Count",
     description:
       "Number of running instances (pods / containers) last seen for this database's workload.",
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    default: 0,
   })
   public instanceCount?: number = undefined;
 
@@ -981,11 +812,6 @@ export default class DatabaseServer extends BaseModel {
       "Whether engine metrics are currently being received from a collector / agent for this database (connected) or a collector reported and has stopped (disconnected). Empty when no collector has ever reported.",
     example: "connected",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public otelCollectorStatus?: string = undefined;
 
   @ColumnAccessControl({
@@ -1010,10 +836,6 @@ export default class DatabaseServer extends BaseModel {
     description:
       "When engine telemetry from a collector / agent was last received for this database.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public collectorLastSeenAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -1037,11 +859,6 @@ export default class DatabaseServer extends BaseModel {
     description:
       "Version of the OneUptime agent reporting this database, as self-reported via the oneuptime.agent.version resource attribute",
     example: "1.0.0",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public agentVersion?: string = undefined;
 
@@ -1074,10 +891,6 @@ export default class DatabaseServer extends BaseModel {
     description:
       "The engine's latest readings of the queries its recommended alerts read, per reporting agent. Set by the server.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public engineReadings?: JSONObject = undefined;
 
   @ColumnAccessControl({
@@ -1100,10 +913,6 @@ export default class DatabaseServer extends BaseModel {
     title: "Engine Readings At",
     description:
       "When the engine's latest readings were written. Set by the server.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public engineReadingsAt?: Date = undefined;
 
@@ -1135,11 +944,6 @@ export default class DatabaseServer extends BaseModel {
       "healthy, degraded or unhealthy: the engine's latest readings against its recommended alerts' lines. Set by the server.",
     example: "healthy",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public engineHealth?: string = undefined;
 
   @ColumnAccessControl({
@@ -1164,10 +968,6 @@ export default class DatabaseServer extends BaseModel {
     title: "Last Seen At",
     description:
       "When this database was last seen by any discovery source - engine telemetry, application database calls or the workload inventory.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public lastSeenAt?: Date = undefined;
 
@@ -1196,10 +996,6 @@ export default class DatabaseServer extends BaseModel {
     title: "Auto Archived At",
     description:
       "When this database was archived automatically because no discovery source had seen it for a while. Empty when it was archived by a person or is not archived.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public autoArchivedAt?: Date = undefined;
 
@@ -1230,10 +1026,6 @@ export default class DatabaseServer extends BaseModel {
     title: "Manually Restored At",
     description:
       "When a person last restored this database from the archive. Automatic archiving leaves it alone until it is seen again or a grace period passes.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public manuallyRestoredAt?: Date = undefined;
 
@@ -1268,11 +1060,6 @@ export default class DatabaseServer extends BaseModel {
       "What the database engine was last determined from: manual, collector, container or client-spans. Stronger evidence may correct the engine; weaker evidence never changes it.",
     example: "container",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public dbSystemSource?: string = undefined;
 
   /*
@@ -1302,10 +1089,6 @@ export default class DatabaseServer extends BaseModel {
     title: "Workload Last Seen At",
     description:
       "When Kubernetes, Docker or Podman discovery last saw the workload this database runs as. Empty for a database that is not a discovered workload.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public workloadLastSeenAt?: Date = undefined;
 
@@ -1338,10 +1121,6 @@ export default class DatabaseServer extends BaseModel {
     description:
       "Label and owner ids that label rules, owner rules or telemetry attached automatically. Maintained by OneUptime.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public automaticAssignments?: JSONObject = undefined;
 
   @ColumnAccessControl({
@@ -1373,17 +1152,6 @@ export default class DatabaseServer extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -1412,11 +1180,6 @@ export default class DatabaseServer extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -1458,11 +1221,6 @@ export default class DatabaseServer extends BaseModel {
     defaultValue: false,
     serverOwned: ServerOwned.Shared,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isArchived?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -1484,10 +1242,6 @@ export default class DatabaseServer extends BaseModel {
     type: TableColumnType.Date,
     title: "Archived At",
     description: "When was this database archived?",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public archivedAt?: Date = undefined;
 
@@ -1513,17 +1267,6 @@ export default class DatabaseServer extends BaseModel {
     description:
       "Relation to User who archived this object (if this object was archived by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "archivedByUserId" })
   public archivedByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -1545,11 +1288,6 @@ export default class DatabaseServer extends BaseModel {
     title: "Archived by User ID",
     description:
       "User ID who archived this object (if this object was archived by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public archivedByUserId?: ObjectID = undefined;
 
@@ -1589,23 +1327,6 @@ export default class DatabaseServer extends BaseModel {
     description: "Labels to group and filter by.",
     serverOwned: ServerOwned.Shared,
   })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "DatabaseServerLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "databaseServerId",
-      referencedColumnName: "_id",
-    },
-  })
   public labels?: Array<Label> = undefined;
 
   @ColumnAccessControl({
@@ -1641,11 +1362,6 @@ export default class DatabaseServer extends BaseModel {
     title: "Retain Telemetry Data For Days",
     description:
       "Number of days to retain telemetry collected from this database by a collector / agent. Leave blank to use the project-wide default.",
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    unique: false,
   })
   @ColumnBillingAccessControl({
     read: PlanType.Free,
@@ -1688,10 +1404,6 @@ export default class DatabaseServer extends BaseModel {
     title: "Telemetry Data Retention Overrides",
     description:
       "Per-pillar retention overrides for telemetry collected from this database by a collector / agent (logs by severity, traces by status, metrics, profiles). Unset fields fall back to the database default, then the project's retention settings.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   @ColumnBillingAccessControl({
     read: PlanType.Free,
@@ -1740,11 +1452,6 @@ export default class DatabaseServer extends BaseModel {
     defaultValue: true,
     serverOwned: ServerOwned.Shared,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
-  })
   public isAiInvestigationEnabled?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -1785,12 +1492,6 @@ export default class DatabaseServer extends BaseModel {
     example: ResourceAiRemediationMode.RequireApproval,
     serverOwned: ServerOwned.Shared,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-    default: ResourceAiRemediationMode.Disabled,
-  })
   public aiRemediationMode?: ResourceAiRemediationMode = undefined;
 
   @ColumnAccessControl({
@@ -1821,10 +1522,6 @@ export default class DatabaseServer extends BaseModel {
     description:
       "Optional JSON array of command patterns that Automatic mode may run on this database server without approval even though they are riskier changes. Each pattern is one command line for this database server's agent (db, a fixed catalog of diagnostics, never free-form SQL) and is compared with the command word by word: * stands for exactly one word (a name, an id), never for extra words or flags, and every flag the command uses must be written out in the pattern. At most 50 patterns of at most 500 characters each; a pattern that is not one valid write command for this database server is refused. Destructive commands (Denied tier) never run regardless, and a command that always needs a human still asks. Adding a pattern needs Project Owner, Project Admin or Edit AI Rule; anyone who may edit the database server can remove patterns or clear the list.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public aiCommandAllowlist?: Array<string> = undefined;
 
   @ColumnAccessControl({
@@ -1849,10 +1546,6 @@ export default class DatabaseServer extends BaseModel {
     description:
       "When a command from OneUptime AI last succeeded on this database server through its Database AI agent. Set by the server.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public aiAccessLastVerifiedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -1876,10 +1569,6 @@ export default class DatabaseServer extends BaseModel {
     title: "AI Access Last Error",
     description:
       "The most recent failure OneUptime AI hit while running a command on this database server, kept until the next successful command. Set by the server.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
   })
   public aiAccessLastError?: string = undefined;
 
@@ -1911,10 +1600,6 @@ export default class DatabaseServer extends BaseModel {
     description:
       "When OneUptime AI access to this database server was first configured by anyone saving an AI access setting. Set by the server; never cleared, so a Database AI agent that registers later never overwrites a setting an operator chose.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public aiAccessConfiguredAt?: Date = undefined;
 
   /*
@@ -1945,10 +1630,6 @@ export default class DatabaseServer extends BaseModel {
     title: "AI Agent Reset At",
     description:
       "When this database's AI agent was last reset: its key stopped working at once, and it registers again by itself. Set by the server.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public aiAgentResetAt?: Date = undefined;
 }

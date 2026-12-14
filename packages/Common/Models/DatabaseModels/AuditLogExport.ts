@@ -1,5 +1,4 @@
 import UniqueNameWhenRequired from "../../Types/Database/UniqueNameWhenRequired";
-import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import Project from "./Project";
 import User from "./User";
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
@@ -10,8 +9,6 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
 import TableEditionAccessControl from "../../Types/Database/AccessControl/TableEditionAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableAuditLog from "../../Types/Database/EnableAuditLog";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
@@ -23,7 +20,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * Where the audit log goes, and how far it has got: one destination (an S3
@@ -108,14 +104,6 @@ export const AUDIT_LOG_EXPORT_BOOKKEEPING_COLUMNS: Array<string> = [
  * that @Index() cannot express. Declared here only so the schema builder
  * leaves it alone (UNSYNCHRONIZED_INDEX).
  */
-@Index(
-  "IDX_AUDITLOGEXPORT_PROJECT_NAME_KEY",
-  ["projectId", "name"],
-  UNSYNCHRONIZED_INDEX,
-)
-@Entity({
-  name: "AuditLogExport",
-})
 @TableMetadata({
   tableName: "AuditLogExport",
   singularName: "Audit Log Export",
@@ -144,18 +132,6 @@ export default class AuditLogExport extends BaseModel {
     description:
       "The project whose audit log is exported. Empty for an export of the whole instance.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -163,7 +139,6 @@ export default class AuditLogExport extends BaseModel {
     read: adminPermissions,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -171,11 +146,6 @@ export default class AuditLogExport extends BaseModel {
     title: "Project ID",
     description:
       "ID of the project whose audit log is exported. Empty for an export of the whole instance.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -191,11 +161,6 @@ export default class AuditLogExport extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Name",
     description: "A name for this export, such as Compliance archive.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public name?: string = undefined;
 
@@ -213,11 +178,6 @@ export default class AuditLogExport extends BaseModel {
     description:
       "Where entries are sent: s3, s3-compatible, google-cloud-storage, azure-blob-storage, webhook or syslog. Fixed once created.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public destinationType?: AuditLogExportDestinationType = undefined;
 
   @ColumnAccessControl({
@@ -231,10 +191,6 @@ export default class AuditLogExport extends BaseModel {
     title: "Configuration",
     description:
       "The destination's settings that are not secret, such as the bucket and the region. Keys are defined by the destination.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public config?: JSONObject = undefined;
 
@@ -251,10 +207,6 @@ export default class AuditLogExport extends BaseModel {
     description:
       "The destination's secrets, such as an access key's secret, as a JSON object. Encrypted at rest and never returned by the API.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
-  })
   public secrets?: string = undefined;
 
   @ColumnAccessControl({
@@ -262,7 +214,6 @@ export default class AuditLogExport extends BaseModel {
     read: adminPermissions,
     update: adminPermissions,
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.Boolean,
@@ -272,11 +223,6 @@ export default class AuditLogExport extends BaseModel {
       "Whether entries are exported. A paused export keeps its place.",
     defaultValue: true,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Boolean,
-    default: true,
   })
   public isEnabled?: boolean = undefined;
 
@@ -291,10 +237,6 @@ export default class AuditLogExport extends BaseModel {
     title: "Export From",
     description:
       "Entries recorded from this time on are exported. Empty on create means from now; an earlier date also sends the entries kept since then.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public startsAt?: Date = undefined;
 
@@ -322,11 +264,6 @@ export default class AuditLogExport extends BaseModel {
       "Which version of the record each entry is sent as: 2 also says what changed in a workflow's steps and in JSON, 1 is the record as it was first sent. A new export sends 2 unless it asks for 1; an export saved before version 2 keeps 1.",
     example: 2,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Number,
-    default: 1,
-  })
   public schemaVersion?: number = undefined;
 
   @ColumnAccessControl({ create: [], read: adminPermissions, update: [] })
@@ -337,7 +274,6 @@ export default class AuditLogExport extends BaseModel {
     description:
       "When the last entry delivered was recorded: where the next batch starts.",
   })
-  @Column({ type: ColumnType.Date, nullable: true })
   public cursorCreatedAt?: Date = undefined;
 
   @ColumnAccessControl({ create: [], read: adminPermissions, update: [] })
@@ -347,11 +283,6 @@ export default class AuditLogExport extends BaseModel {
     title: "Last Exported Entry ID",
     description:
       "The ID of the last entry delivered, which orders the entries recorded in the same second.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public cursorEntryId?: ObjectID = undefined;
 
@@ -365,7 +296,6 @@ export default class AuditLogExport extends BaseModel {
     defaultValue: 0,
     isDefaultValueColumn: true,
   })
-  @Column({ type: ColumnType.Number, nullable: false, default: 0 })
   public exportedEntryCount?: number = undefined;
 
   @ColumnAccessControl({ create: [], read: adminPermissions, update: [] })
@@ -377,7 +307,6 @@ export default class AuditLogExport extends BaseModel {
     description: "When entries were last delivered.",
     canReadOnRelationQuery: true,
   })
-  @Column({ type: ColumnType.Date, nullable: true })
   public lastExportedAt?: Date = undefined;
 
   @ColumnAccessControl({ create: [], read: adminPermissions, update: [] })
@@ -388,7 +317,6 @@ export default class AuditLogExport extends BaseModel {
     title: "Last Attempt At",
     description: "When OneUptime last tried to deliver entries.",
   })
-  @Column({ type: ColumnType.Date, nullable: true })
   public lastAttemptAt?: Date = undefined;
 
   @ColumnAccessControl({ create: [], read: adminPermissions, update: [] })
@@ -401,7 +329,6 @@ export default class AuditLogExport extends BaseModel {
     description:
       "Why the last delivery failed, with credentials redacted. Cleared by the next delivery that succeeds.",
   })
-  @Column({ type: ColumnType.VeryLongText, nullable: true })
   public lastError?: string = undefined;
 
   @ColumnAccessControl({ create: [], read: adminPermissions, update: [] })
@@ -412,7 +339,6 @@ export default class AuditLogExport extends BaseModel {
     description:
       "When deliveries started failing. Cleared by the next delivery that succeeds.",
   })
-  @Column({ type: ColumnType.Date, nullable: true })
   public failingSince?: Date = undefined;
 
   @ColumnAccessControl({ create: [], read: adminPermissions, update: [] })
@@ -426,7 +352,6 @@ export default class AuditLogExport extends BaseModel {
     defaultValue: 0,
     isDefaultValueColumn: true,
   })
-  @Column({ type: ColumnType.Number, nullable: false, default: 0 })
   public consecutiveFailureCount?: number = undefined;
 
   @ColumnAccessControl({ create: [], read: adminPermissions, update: [] })
@@ -438,7 +363,6 @@ export default class AuditLogExport extends BaseModel {
     description:
       "While deliveries fail: when OneUptime tries again. Saving the export's settings tries again at once.",
   })
-  @Column({ type: ColumnType.Date, nullable: true })
   public nextAttemptAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -453,17 +377,6 @@ export default class AuditLogExport extends BaseModel {
     title: "Created By User",
     description: "Relation to the user who created this export.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -475,11 +388,6 @@ export default class AuditLogExport extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "ID of the user who created this export.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

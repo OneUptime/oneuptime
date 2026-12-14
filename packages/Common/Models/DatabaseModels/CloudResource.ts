@@ -9,8 +9,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import AccessControlColumn from "../../Types/Database/AccessControlColumn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import SlugifyColumn from "../../Types/Database/SlugifyColumn";
@@ -20,7 +18,6 @@ import ServerOwned from "../../Types/Database/ServerOwned";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import UniqueColumnBy from "../../Types/Database/UniqueColumnBy";
-import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
@@ -29,15 +26,6 @@ import { CloudResourceKind } from "../../Types/Cloud/CloudResourceKind";
 import { CloudResourceRelationship } from "../../Types/Cloud/CloudInventory";
 import Dictionary from "../../Types/Dictionary";
 import { JSONObject } from "../../Types/JSON";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 
 @AccessControlColumn("labels")
 @EnableDocumentation()
@@ -85,8 +73,6 @@ import {
  * level so concurrent first-contact ingest batches for the same managed-compute
  * workload collapse into a single row instead of racing to create duplicates.
  */
-@Index(["projectId", "resourceIdentifier"], { unique: true })
-@Index(["projectId", "isArchived"])
 /*
  * What needs attention in a project's clouds (healthSeverity set): what the
  * Cloud Overview and an account's Overview read every time they open.
@@ -94,9 +80,6 @@ import {
  * every resource of every account; "deletedAt" IS NULL as the read always
  * carries it. Built online in its own migration (OnlineDdl).
  */
-@Index(["projectId"], {
-  where: '"healthSeverity" IS NOT NULL AND "deletedAt" IS NULL',
-})
 /*
  * The cloud resource a security event names by its own ID (#10034), and
  * the one whose own logs it was read from (#10033): Connected Signals looks
@@ -111,11 +94,6 @@ import {
  * UnsynchronizedIndex): the schema builder neither drops it nor tries to
  * create it.
  */
-@Index(
-  "IDX_CLOUD_RESOURCE_LOWER_PROVIDER_RESOURCE_ID",
-  ["providerResourceId"],
-  UNSYNCHRONIZED_INDEX,
-)
 /*
  * A cloud resource found by its identifier, and a new one's name checked,
  * whatever their case (#12490): CloudResourceService reads "projectId" = $1
@@ -129,16 +107,6 @@ import {
  * the project. Declared here by name with synchronize: false, as the index
  * above is.
  */
-@Index(
-  "IDX_CLOUD_RESOURCE_PROJECT_LOWER_RESOURCE_IDENTIFIER",
-  ["projectId", "resourceIdentifier"],
-  UNSYNCHRONIZED_INDEX,
-)
-@Index(
-  "IDX_CLOUD_RESOURCE_PROJECT_LOWER_NAME",
-  ["projectId", "name"],
-  UNSYNCHRONIZED_INDEX,
-)
 @TableMetadata({
   tableName: "CloudResource",
   singularName: "Cloud Resource",
@@ -146,9 +114,6 @@ import {
   icon: IconProp.Cloud,
   tableDescription:
     "Cloud environments - managed compute auto-discovered from OpenTelemetry cloud.platform (e.g. AWS ECS/Fargate, GCP Cloud Run, Azure Container Apps, Elastic Beanstalk, App Runner) - and cloud resources: the IaaS and PaaS resources (virtual machines, load balancers, buckets, managed databases, queues, ...) discovered from the metrics Azure Monitor, Amazon CloudWatch and Google Cloud Monitoring publish about them.",
-})
-@Entity({
-  name: "CloudResource",
 })
 export default class CloudResource extends BaseModel {
   @ColumnAccessControl({
@@ -179,18 +144,6 @@ export default class CloudResource extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -220,11 +173,6 @@ export default class CloudResource extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -265,11 +213,6 @@ export default class CloudResource extends BaseModel {
       "Friendly name for this cloud environment. Ingest names a discovered environment after its platform, region and account.",
     example: "AWS ECS · us-east-1 · 123456789012",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   @UniqueColumnBy("projectId")
   public name?: string = undefined;
 
@@ -294,11 +237,6 @@ export default class CloudResource extends BaseModel {
     computed: true,
     title: "Slug",
     description: "Friendly globally unique name for your object",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Slug,
-    length: ColumnLength.Slug,
   })
   public slug?: string = undefined;
 
@@ -336,11 +274,6 @@ export default class CloudResource extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Description",
     description: "Friendly description that will help you remember",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public description?: string = undefined;
 
@@ -382,11 +315,6 @@ export default class CloudResource extends BaseModel {
   })
   /* Case-insensitive uniqueness; see RumApplication.appIdentifier. */
   @UniqueColumnBy("projectId")
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public resourceIdentifier?: string = undefined;
 
   /*
@@ -428,11 +356,6 @@ export default class CloudResource extends BaseModel {
       "Last-seen cloud.platform OpenTelemetry resource attribute, e.g. aws_ecs, gcp_cloud_run, azure_container_apps.",
     serverOwned: ServerOwned.AfterCreate,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public cloudPlatform?: string = undefined;
 
   @ColumnAccessControl({
@@ -464,11 +387,6 @@ export default class CloudResource extends BaseModel {
     description:
       "Last-seen cloud.provider OpenTelemetry resource attribute, e.g. aws, gcp, azure.",
     serverOwned: ServerOwned.AfterCreate,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public cloudProvider?: string = undefined;
 
@@ -502,11 +420,6 @@ export default class CloudResource extends BaseModel {
       "Last-seen cloud.region OpenTelemetry resource attribute, e.g. us-east-1.",
     serverOwned: ServerOwned.AfterCreate,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public cloudRegion?: string = undefined;
 
   @ColumnAccessControl({
@@ -537,11 +450,6 @@ export default class CloudResource extends BaseModel {
     title: "Cloud Account ID",
     description: "Last-seen cloud.account.id OpenTelemetry resource attribute.",
     serverOwned: ServerOwned.AfterCreate,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public cloudAccountId?: string = undefined;
 
@@ -582,12 +490,6 @@ export default class CloudResource extends BaseModel {
     defaultValue: CloudResourceKind.Environment,
     example: "resource",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: CloudResourceKind.Environment,
-  })
   public cloudResourceKind?: CloudResourceKind = undefined;
 
   @ColumnAccessControl({
@@ -612,11 +514,6 @@ export default class CloudResource extends BaseModel {
     description:
       "For a resource: the provider's type for it - the Azure Resource Manager type (Microsoft.Compute/virtualMachines), the AWS CloudFormation type (AWS::EC2::Instance) or the Google Cloud Monitoring resource type (gce_instance).",
     example: "Microsoft.Compute/virtualMachines",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public cloudResourceType?: string = undefined;
 
@@ -643,10 +540,6 @@ export default class CloudResource extends BaseModel {
     example:
       "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-prod/providers/Microsoft.Compute/virtualMachines/vm-prod-01",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
-  })
   public providerResourceId?: string = undefined;
 
   @ColumnAccessControl({
@@ -671,11 +564,6 @@ export default class CloudResource extends BaseModel {
     description: "For an Azure resource: the resource group it belongs to.",
     example: "rg-prod",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public cloudResourceGroup?: string = undefined;
 
   @ColumnAccessControl({
@@ -698,10 +586,6 @@ export default class CloudResource extends BaseModel {
     title: "Telemetry Attributes",
     description:
       "For a resource: the metric attributes, exactly as stored, that select its metrics - for example azuremonitor.resource_id, or the CloudWatch Namespace and identifying Dimensions with the account and region. The resource's pages and the monitors created from them filter on these.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
   })
   public telemetryAttributes?: Dictionary<string> = undefined;
 
@@ -727,10 +611,6 @@ export default class CloudResource extends BaseModel {
       "For a resource a cloud connection's inventory lists: its tags in the cloud (AWS tags, Azure tags, Google Cloud labels), at most 50. Label and owner rules can match them.",
     example: '{"team": "payments", "env": "production"}',
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
-  })
   public cloudTags?: Dictionary<string> = undefined;
 
   @ColumnAccessControl({
@@ -755,10 +635,6 @@ export default class CloudResource extends BaseModel {
       "For a resource a cloud connection's inventory lists: the properties a person reads first, such as an instance's type or a database's engine and version, keyed by their path in the cloud's description. Never anything that can hold a secret.",
     example: '{"InstanceType": "m5.large", "State.Name": "running"}',
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
-  })
   public cloudProperties?: JSONObject = undefined;
 
   @ColumnAccessControl({
@@ -781,10 +657,6 @@ export default class CloudResource extends BaseModel {
     title: "Cloud Relationships",
     description:
       "For a resource a cloud connection's inventory lists: what it runs in, is part of, sends traffic to or is protected by, each as the other resource's id in the cloud. The edges of the account's topology.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
   })
   public cloudRelationships?: Array<CloudResourceRelationship> = undefined;
 
@@ -810,10 +682,6 @@ export default class CloudResource extends BaseModel {
       "For a resource a cloud connection's inventory lists: the host names and addresses it answers on, such as a load balancer's DNS name. Monitors of those hosts are linked to it.",
     example: '["checkout-1234.us-east-1.elb.amazonaws.com"]',
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
-  })
   public cloudEndpoints?: Array<string> = undefined;
 
   @ColumnAccessControl({
@@ -836,10 +704,6 @@ export default class CloudResource extends BaseModel {
     title: "Listed At",
     description:
       "When a cloud connection's inventory last listed this resource. Empty for a resource only its metrics or telemetry have found.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public inventoriedAt?: Date = undefined;
 
@@ -866,10 +730,6 @@ export default class CloudResource extends BaseModel {
     example:
       '{"aws/ec2/statuscheckfailed": {"value": 0, "time": "2026-11-03T09:55:00.000Z"}}',
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
-  })
   public cloudReadings?: JSONObject = undefined;
 
   @ColumnAccessControl({
@@ -892,10 +752,6 @@ export default class CloudResource extends BaseModel {
     title: "Readings Written At",
     description:
       "When a cloud connection last wrote the resource's readings. Readings older than an hour are not judged.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public cloudReadingsAt?: Date = undefined;
 
@@ -928,11 +784,6 @@ export default class CloudResource extends BaseModel {
     description:
       "Whether the resource needed attention when its readings were last written: critical or warning, empty when it did not.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public healthSeverity?: string = undefined;
 
   /*
@@ -952,11 +803,6 @@ export default class CloudResource extends BaseModel {
     title: "Cloud Inventory Fingerprint",
     description:
       "A hash of what the last listing of the resource's cloud account said of it. Used by OneUptime only.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public cloudInventoryFingerprint?: string = undefined;
 
@@ -988,18 +834,6 @@ export default class CloudResource extends BaseModel {
     description:
       "For a resource: the cloud connection that reads it, when one does.",
   })
-  @ManyToOne(
-    () => {
-      return CloudConnection;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "cloudConnectionId" })
   public cloudConnection?: CloudConnection = undefined;
 
   @ColumnAccessControl({
@@ -1016,7 +850,6 @@ export default class CloudResource extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     required: false,
     type: TableColumnType.ObjectID,
@@ -1024,11 +857,6 @@ export default class CloudResource extends BaseModel {
     title: "Cloud Connection ID",
     description:
       "For a resource: ID of the cloud connection that reads it, when one does.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ObjectID,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public cloudConnectionId?: ObjectID = undefined;
 
@@ -1054,11 +882,6 @@ export default class CloudResource extends BaseModel {
     description:
       "Last-seen process.runtime.name OpenTelemetry resource attribute.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public runtimeName?: string = undefined;
 
   @ColumnAccessControl({
@@ -1082,11 +905,6 @@ export default class CloudResource extends BaseModel {
     title: "Runtime Version",
     description:
       "Last-seen process.runtime.version OpenTelemetry resource attribute.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public runtimeVersion?: string = undefined;
 
@@ -1112,11 +930,6 @@ export default class CloudResource extends BaseModel {
     description:
       "Whether telemetry is currently being received (connected) or has gone stale (disconnected).",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public otelCollectorStatus?: string = undefined;
 
   @ColumnAccessControl({
@@ -1138,11 +951,6 @@ export default class CloudResource extends BaseModel {
     type: TableColumnType.ShortText,
     title: "Agent Version",
     description: "Version of the OneUptime agent reporting this resource.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public agentVersion?: string = undefined;
 
@@ -1167,10 +975,6 @@ export default class CloudResource extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Last Seen At",
     description: "When telemetry was last received for this resource",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public lastSeenAt?: Date = undefined;
 
@@ -1210,23 +1014,6 @@ export default class CloudResource extends BaseModel {
     description: "Labels to group and filter by.",
     serverOwned: ServerOwned.Shared,
   })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "CloudResourceLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "cloudResourceId",
-      referencedColumnName: "_id",
-    },
-  })
   public labels?: Array<Label> = undefined;
 
   @ColumnAccessControl({
@@ -1262,11 +1049,6 @@ export default class CloudResource extends BaseModel {
     title: "Retain Telemetry Data For Days",
     description:
       "Number of days to retain telemetry data for this resource. Leave blank to use the project-wide default.",
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    unique: false,
   })
   @ColumnBillingAccessControl({
     read: PlanType.Free,
@@ -1310,10 +1092,6 @@ export default class CloudResource extends BaseModel {
     description:
       "Per-pillar retention overrides for this resource. Unset fields fall back to the resource default, then the project's retention settings.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   @ColumnBillingAccessControl({
     read: PlanType.Free,
     update: PlanType.Scale,
@@ -1350,17 +1128,6 @@ export default class CloudResource extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -1389,11 +1156,6 @@ export default class CloudResource extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -1435,11 +1197,6 @@ export default class CloudResource extends BaseModel {
     defaultValue: false,
     serverOwned: ServerOwned.Shared,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isArchived?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -1461,10 +1218,6 @@ export default class CloudResource extends BaseModel {
     type: TableColumnType.Date,
     title: "Archived At",
     description: "When was this cloud resource archived?",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public archivedAt?: Date = undefined;
 
@@ -1490,17 +1243,6 @@ export default class CloudResource extends BaseModel {
     description:
       "Relation to User who archived this object (if this object was archived by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "archivedByUserId" })
   public archivedByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -1522,11 +1264,6 @@ export default class CloudResource extends BaseModel {
     title: "Archived by User ID",
     description:
       "User ID who archived this object (if this object was archived by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public archivedByUserId?: ObjectID = undefined;
 
@@ -1557,10 +1294,6 @@ export default class CloudResource extends BaseModel {
     title: "Auto Archived At",
     description:
       "For a resource: when it was archived automatically for sending no metrics for the auto-archive period. Cleared when it reports again.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public autoArchivedAt?: Date = undefined;
 }

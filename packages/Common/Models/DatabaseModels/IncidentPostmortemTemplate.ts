@@ -1,13 +1,10 @@
 import UniqueNameWhenRequired from "../../Types/Database/UniqueNameWhenRequired";
-import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import Project from "./Project";
 import User from "./User";
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -18,7 +15,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 
@@ -74,14 +70,6 @@ import { PlanType } from "../../Types/Billing/SubscriptionPlan";
  * that @Index() cannot express. Declared here only so the schema builder
  * leaves it alone (UNSYNCHRONIZED_INDEX).
  */
-@Index(
-  "IDX_INCIDENTPOSTMORTEMTEMPLATE_PROJECT_NAME_KEY",
-  ["projectId", "templateName"],
-  UNSYNCHRONIZED_INDEX,
-)
-@Entity({
-  name: "IncidentPostmortemTemplate",
-})
 @EnableWorkflow({
   create: true,
   delete: true,
@@ -124,18 +112,6 @@ export default class IncidentPostmortemTemplate extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -159,18 +135,12 @@ export default class IncidentPostmortemTemplate extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -207,11 +177,6 @@ export default class IncidentPostmortemTemplate extends BaseModel {
     title: "Postmortem Note",
     description:
       "Markdown template used when documenting an incident postmortem.",
-  })
-  @Column({
-    type: ColumnType.Markdown,
-    nullable: false,
-    unique: false,
   })
   public postmortemNote?: string = undefined;
 
@@ -251,11 +216,6 @@ export default class IncidentPostmortemTemplate extends BaseModel {
     title: "Name",
     description: "Name of the Postmortem Template",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public templateName?: string = undefined;
 
   @ColumnAccessControl({
@@ -293,11 +253,6 @@ export default class IncidentPostmortemTemplate extends BaseModel {
     title: "Template Description",
     description: "Description of the Postmortem Template",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public templateDescription?: string = undefined;
 
   @ColumnAccessControl({
@@ -329,17 +284,6 @@ export default class IncidentPostmortemTemplate extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -368,11 +312,6 @@ export default class IncidentPostmortemTemplate extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

@@ -10,8 +10,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import AccessControlColumn from "../../Types/Database/AccessControlColumn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -24,15 +22,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 
 export type AlertGroupingRuleType = typeof AlertGroupingRule;
 import AlertGroupingRule from "./AlertGroupingRule";
@@ -85,17 +74,6 @@ import NotificationRuleWorkspaceChannel from "../../Types/Workspace/Notification
  * were told of before - in the job's order, so its page needs no sort
  * (#12215).
  */
-@Index(["createdAt", "_id"], {
-  where: '"isOwnerNotifiedOfEpisodeCreation" = false AND "deletedAt" IS NULL',
-})
-@Entity({
-  name: "AlertEpisode",
-})
-@Index(["projectId", "createdAt"])
-@Index(["projectId", "currentAlertStateId"])
-@Index(["projectId", "isFlapping"], {
-  where: '"isFlapping" = true AND "deletedAt" IS NULL',
-})
 @EnableWorkflow({
   create: true,
   delete: true,
@@ -144,18 +122,6 @@ export default class AlertEpisode extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -185,11 +151,6 @@ export default class AlertEpisode extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -221,7 +182,6 @@ export default class AlertEpisode extends BaseModel {
       Permission.EditAlertEpisode,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.LongText,
@@ -229,11 +189,6 @@ export default class AlertEpisode extends BaseModel {
     title: "Title",
     description: "Title of this alert episode",
     serverOwned: ServerOwned.Shared,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public title?: string = undefined;
 
@@ -273,10 +228,6 @@ export default class AlertEpisode extends BaseModel {
       "Description of this alert episode. This is in markdown format.",
     serverOwned: ServerOwned.Shared,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Markdown,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -300,7 +251,6 @@ export default class AlertEpisode extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     isDefaultValueColumn: false,
     required: false,
@@ -309,10 +259,6 @@ export default class AlertEpisode extends BaseModel {
     title: "Episode Number",
     description: "Auto-incrementing episode number per project",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
   })
   public episodeNumber?: number = undefined;
 
@@ -338,11 +284,6 @@ export default class AlertEpisode extends BaseModel {
     title: "Episode Number With Prefix",
     description: "Episode number with prefix (e.g., 'AE-42' or '#42')",
     computed: true,
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public episodeNumberWithPrefix?: string = undefined;
 
@@ -382,17 +323,6 @@ export default class AlertEpisode extends BaseModel {
     description:
       "Current state of this episode. Is the episode acknowledged? or resolved?",
   })
-  @ManyToOne(
-    () => {
-      return AlertState;
-    },
-    {
-      eager: false,
-      nullable: true,
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "currentAlertStateId" })
   public currentAlertState?: AlertState = undefined;
 
   @ColumnAccessControl({
@@ -423,7 +353,6 @@ export default class AlertEpisode extends BaseModel {
       Permission.EditAlertEpisode,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -431,11 +360,6 @@ export default class AlertEpisode extends BaseModel {
     title: "Current Alert State ID",
     description: "Current Alert State ID",
     serverOwned: ServerOwned.AfterCreate,
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public currentAlertStateId?: ObjectID = undefined;
 
@@ -475,17 +399,6 @@ export default class AlertEpisode extends BaseModel {
     description:
       "High-water mark severity of this episode. Represents the highest severity among all member alerts.",
   })
-  @ManyToOne(
-    () => {
-      return AlertSeverity;
-    },
-    {
-      eager: false,
-      nullable: true,
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "alertSeverityId" })
   public alertSeverity?: AlertSeverity = undefined;
 
   @ColumnAccessControl({
@@ -516,18 +429,12 @@ export default class AlertEpisode extends BaseModel {
       Permission.EditAlertEpisode,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     title: "Alert Severity ID",
     description: "Alert Severity ID",
     serverOwned: ServerOwned.Shared,
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public alertSeverityId?: ObjectID = undefined;
 
@@ -566,10 +473,6 @@ export default class AlertEpisode extends BaseModel {
     title: "Root Cause",
     description: "User-documented root cause of this episode",
   })
-  @Column({
-    type: ColumnType.Markdown,
-    nullable: true,
-  })
   public rootCause?: string = undefined;
 
   @ColumnAccessControl({
@@ -600,18 +503,12 @@ export default class AlertEpisode extends BaseModel {
       Permission.EditAlertEpisode,
     ],
   })
-  @Index()
   @TableColumn({
     volatile: true,
     type: TableColumnType.Date,
     title: "Last Alert Added At",
     description: "When the last alert was added to this episode",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-    unique: false,
   })
   public lastAlertAddedAt?: Date = undefined;
 
@@ -643,17 +540,11 @@ export default class AlertEpisode extends BaseModel {
       Permission.EditAlertEpisode,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.Date,
     title: "Resolved At",
     description: "When this episode was resolved",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-    unique: false,
   })
   public resolvedAt?: Date = undefined;
 
@@ -671,17 +562,11 @@ export default class AlertEpisode extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.Date,
     title: "All Alerts Resolved At",
     description:
       "When all alerts in this episode were first detected as resolved. Used for resolve delay calculation.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-    unique: false,
   })
   public allAlertsResolvedAt?: Date = undefined;
 
@@ -711,11 +596,6 @@ export default class AlertEpisode extends BaseModel {
       "When an on-call policy or a direct page first notified someone about this episode. Empty until someone is paged. Set by OneUptime.",
     required: false,
     example: "2024-01-15T09:32:00.000Z",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-    unique: false,
   })
   public firstPagedAt?: Date = undefined;
 
@@ -754,18 +634,6 @@ export default class AlertEpisode extends BaseModel {
     title: "Assigned To User",
     description: "User who is assigned to this episode",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "assignedToUserId" })
   public assignedToUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -796,17 +664,11 @@ export default class AlertEpisode extends BaseModel {
       Permission.EditAlertEpisode,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     title: "Assigned To User ID",
     description: "User ID who is assigned to this episode",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public assignedToUserId?: ObjectID = undefined;
 
@@ -845,18 +707,6 @@ export default class AlertEpisode extends BaseModel {
     title: "Assigned To Team",
     description: "Team that is assigned to this episode",
   })
-  @ManyToOne(
-    () => {
-      return Team;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "assignedToTeamId" })
   public assignedToTeam?: Team = undefined;
 
   @ColumnAccessControl({
@@ -887,17 +737,11 @@ export default class AlertEpisode extends BaseModel {
       Permission.EditAlertEpisode,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     title: "Assigned To Team ID",
     description: "Team ID that is assigned to this episode",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public assignedToTeamId?: ObjectID = undefined;
 
@@ -937,18 +781,6 @@ export default class AlertEpisode extends BaseModel {
     description:
       "The grouping rule that created this episode (null for manually created episodes)",
   })
-  @ManyToOne(
-    () => {
-      return AlertGroupingRule;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "alertGroupingRuleId" })
   public alertGroupingRule?: AlertGroupingRule = undefined;
 
   @ColumnAccessControl({
@@ -979,18 +811,12 @@ export default class AlertEpisode extends BaseModel {
       Permission.EditAlertEpisode,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     title: "Alert Grouping Rule ID",
     description: "Alert Grouping Rule ID that created this episode",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public alertGroupingRuleId?: ObjectID = undefined;
 
@@ -1030,23 +856,6 @@ export default class AlertEpisode extends BaseModel {
     description: "List of on-call policies to execute for this episode.",
     serverOwned: ServerOwned.Shared,
   })
-  @ManyToMany(
-    () => {
-      return OnCallDutyPolicy;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "AlertEpisodeOnCallDutyPolicy",
-    inverseJoinColumn: {
-      name: "onCallDutyPolicyId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "alertEpisodeId",
-      referencedColumnName: "_id",
-    },
-  })
   public onCallDutyPolicies?: Array<OnCallDutyPolicy> = undefined;
 
   @ColumnAccessControl({
@@ -1063,7 +872,6 @@ export default class AlertEpisode extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.Boolean,
     required: true,
@@ -1072,11 +880,6 @@ export default class AlertEpisode extends BaseModel {
     description:
       "Whether the on-call policy has been executed for this episode",
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public isOnCallPolicyExecuted?: boolean = undefined;
 
@@ -1101,7 +904,6 @@ export default class AlertEpisode extends BaseModel {
     description:
       "Internal: when the episode's create started its on-call policies, so that no later run of its create's steps runs one of them again.",
   })
-  @Column({ type: ColumnType.Date, nullable: true })
   public onCallPoliciesStartedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -1118,7 +920,6 @@ export default class AlertEpisode extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     volatile: true,
     type: TableColumnType.Number,
@@ -1128,11 +929,6 @@ export default class AlertEpisode extends BaseModel {
     title: "Alert Count",
     description: "Denormalized count of alerts in this episode",
     defaultValue: 0,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 0,
   })
   public alertCount?: number = undefined;
 
@@ -1176,10 +972,6 @@ export default class AlertEpisode extends BaseModel {
       "Template used to generate the episode title. Stored for dynamic variable updates.",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-  })
   public titleTemplate?: string = undefined;
 
   @ColumnAccessControl({
@@ -1212,10 +1004,6 @@ export default class AlertEpisode extends BaseModel {
       "Template used to generate the episode description. Stored for dynamic variable updates.",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-  })
   public descriptionTemplate?: string = undefined;
 
   @ColumnAccessControl({
@@ -1239,7 +1027,6 @@ export default class AlertEpisode extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.Boolean,
     required: true,
@@ -1248,11 +1035,6 @@ export default class AlertEpisode extends BaseModel {
     description:
       "Whether this episode was manually created vs auto-created by a rule",
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public isManuallyCreated?: boolean = undefined;
 
@@ -1292,23 +1074,6 @@ export default class AlertEpisode extends BaseModel {
     description: "Labels to group and filter by.",
     serverOwned: ServerOwned.Shared,
   })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "AlertEpisodeLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "alertEpisodeId",
-      referencedColumnName: "_id",
-    },
-  })
   public labels?: Array<Label> = undefined;
 
   @ColumnAccessControl({
@@ -1340,17 +1105,6 @@ export default class AlertEpisode extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -1380,11 +1134,6 @@ export default class AlertEpisode extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public createdByUserId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -1409,11 +1158,6 @@ export default class AlertEpisode extends BaseModel {
     description: "Are owners notified when this episode is created?",
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isOwnerNotifiedOfEpisodeCreation?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -1437,7 +1181,6 @@ export default class AlertEpisode extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.LongText,
     required: false,
@@ -1445,11 +1188,6 @@ export default class AlertEpisode extends BaseModel {
     description:
       "Key used for grouping alerts into this episode. Generated from groupByFields of the matching rule. When a private alert opened the episode, its title is in the key only as a keyed hash.",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
   })
   public groupingKey?: string = undefined;
 
@@ -1487,10 +1225,6 @@ export default class AlertEpisode extends BaseModel {
     isDefaultValueColumn: false,
     title: "Remediation Notes",
     description: "User-documented remediation steps and notes for this episode",
-  })
-  @Column({
-    type: ColumnType.Markdown,
-    nullable: true,
   })
   public remediationNotes?: string = undefined;
 
@@ -1531,10 +1265,6 @@ export default class AlertEpisode extends BaseModel {
       "Workspace channels to post episode updates to (e.g., Slack, Microsoft Teams)",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public postUpdatesToWorkspaceChannels?: Array<NotificationRuleWorkspaceChannel> =
     undefined;
 
@@ -1566,7 +1296,6 @@ export default class AlertEpisode extends BaseModel {
       Permission.EditAlertEpisode,
     ],
   })
-  @Index()
   @TableColumn({
     isDefaultValueColumn: true,
     type: TableColumnType.Boolean,
@@ -1575,11 +1304,6 @@ export default class AlertEpisode extends BaseModel {
       "If true, this alert episode is only visible to its owners (users in 'owner users' and members of 'owner teams'), Project Admins, and Project Owners.",
     defaultValue: false,
     serverOwned: ServerOwned.Shared,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
-    nullable: true,
   })
   public isPrivate?: boolean = undefined;
 
@@ -1610,11 +1334,6 @@ export default class AlertEpisode extends BaseModel {
     defaultValue: false,
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isFlapping?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -1641,10 +1360,6 @@ export default class AlertEpisode extends BaseModel {
       "Timestamp when this episode most recently entered a flapping state",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public flappingDetectedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -1669,10 +1384,6 @@ export default class AlertEpisode extends BaseModel {
     title: "Flapping Resolved At",
     description: "Timestamp when flapping stabilized and this episode resolved",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public flappingResolvedAt?: Date = undefined;
 
@@ -1701,11 +1412,6 @@ export default class AlertEpisode extends BaseModel {
       "Number of times this episode has been automatically reopened after resolving",
     defaultValue: 0,
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 0,
   })
   public reopenCount?: number = undefined;
 }

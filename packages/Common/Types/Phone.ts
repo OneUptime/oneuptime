@@ -2,7 +2,6 @@ import ColumnLength from "./Database/ColumnLength";
 import DatabaseProperty from "./Database/DatabaseProperty";
 import BadDataException from "./Exception/BadDataException";
 import { JSONObject, ObjectType } from "./JSON";
-import { FindOperator } from "typeorm";
 import { refusedValue } from "../Utils/RefusedValue";
 
 export default class Phone extends DatabaseProperty {
@@ -162,7 +161,7 @@ export default class Phone extends DatabaseProperty {
   }
 
   protected static override toDatabase(
-    value: Phone | FindOperator<Phone>,
+    value: Phone,
   ): string | null {
     if (value) {
       if (typeof value === "string") {

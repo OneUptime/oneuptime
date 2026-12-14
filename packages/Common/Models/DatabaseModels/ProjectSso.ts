@@ -9,8 +9,6 @@ import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
@@ -22,15 +20,6 @@ import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import DigestMethod from "../../Types/SSO/DigestMethod";
 import SignatureMethod from "../../Types/SSO/SignatureMethod";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 
 @TableBillingAccessControl({
   create: PlanType.Scale,
@@ -78,9 +67,6 @@ import {
   icon: IconProp.Lock,
   tableDescription: "Manage SSO for your project",
 })
-@Entity({
-  name: "ProjectSSO",
-})
 export default class ProjectSSO extends BaseModel {
   @ColumnAccessControl({
     create: [
@@ -111,18 +97,6 @@ export default class ProjectSSO extends BaseModel {
     description: "Relation to Project Resource in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -146,7 +120,6 @@ export default class ProjectSSO extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -154,11 +127,6 @@ export default class ProjectSSO extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -195,11 +163,6 @@ export default class ProjectSSO extends BaseModel {
     description: "Any friendly name of this object",
     example: "Okta SSO Integration",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   @UniqueColumnBy("projectId")
   public name?: string = undefined;
 
@@ -234,10 +197,6 @@ export default class ProjectSSO extends BaseModel {
     canReadOnRelationQuery: true,
     example: "Single Sign-On integration with company Okta identity provider",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -264,11 +223,6 @@ export default class ProjectSSO extends BaseModel {
     canReadOnRelationQuery: true,
     example: "RSA-SHA256",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public signatureMethod?: SignatureMethod = undefined;
 
   @ColumnAccessControl({
@@ -294,11 +248,6 @@ export default class ProjectSSO extends BaseModel {
     allowedValues: Object.values(DigestMethod),
     canReadOnRelationQuery: true,
     example: "SHA256",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public digestMethod?: DigestMethod = undefined;
 
@@ -339,11 +288,6 @@ export default class ProjectSSO extends BaseModel {
    * the tenant. Each provider is already scoped by its own Entity ID and
    * Reply URL (/:projectId/:projectSsoId).
    */
-  @Column({
-    nullable: false,
-    type: ColumnType.LongURL,
-    transformer: URL.getDatabaseTransformer(),
-  })
   public signOnURL?: URL = undefined;
 
   @ColumnAccessControl({
@@ -373,23 +317,6 @@ export default class ProjectSSO extends BaseModel {
     type: TableColumnType.EntityArray,
     modelType: Team,
     example: [{ id: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e" }],
-  })
-  @ManyToMany(
-    () => {
-      return Team;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "ProjectSsoTeam",
-    inverseJoinColumn: {
-      name: "teamId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "projectSsoId",
-      referencedColumnName: "_id",
-    },
   })
   public teams?: Array<Team> = undefined; // teams that teammember should be added to when they sign into SSO for the first time.
 
@@ -432,23 +359,6 @@ export default class ProjectSSO extends BaseModel {
       "Domains of the project this provider serves. Once a domain is verified, Sign in with SSO offers the provider to anyone whose email address is on it.",
     example: [{ id: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e" }],
   })
-  @ManyToMany(
-    () => {
-      return Domain;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "ProjectSsoDomain",
-    inverseJoinColumn: {
-      name: "domainId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "projectSsoId",
-      referencedColumnName: "_id",
-    },
-  })
   public domains?: Array<Domain> = undefined;
 
   @ColumnAccessControl({
@@ -475,10 +385,6 @@ export default class ProjectSSO extends BaseModel {
     canReadOnRelationQuery: true,
     example: "https://sso.example.com",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.VeryLongText,
-  })
   public issuerURL?: string = undefined;
 
   @ColumnAccessControl({
@@ -504,10 +410,6 @@ export default class ProjectSSO extends BaseModel {
     canReadOnRelationQuery: true,
     example:
       "-----BEGIN CERTIFICATE-----\nMIIDXTCCAkWgAwIBAgIJAKL0UG...\n-----END CERTIFICATE-----",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.VeryLongText,
   })
   public publicCertificate?: string = undefined;
 
@@ -539,17 +441,6 @@ export default class ProjectSSO extends BaseModel {
       "Relation to User who created this object (if this object was created by a User)",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -577,11 +468,6 @@ export default class ProjectSSO extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -615,10 +501,6 @@ export default class ProjectSSO extends BaseModel {
     defaultValue: false,
     example: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
-  })
   public isEnabled?: boolean = undefined;
 
   // Is this integration tested?
@@ -646,10 +528,6 @@ export default class ProjectSSO extends BaseModel {
     type: TableColumnType.Boolean,
     defaultValue: false,
     example: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
   })
   public isTested?: boolean = undefined;
 
@@ -688,11 +566,6 @@ export default class ProjectSSO extends BaseModel {
     description:
       "Sign out URL (SAML SingleLogoutService, HTTP-Redirect binding) of this SSO provider. Signing out of OneUptime sends people there when Sign Out of the Identity Provider Too is on.",
     example: "https://sso.example.com/saml/slo",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongURL,
-    transformer: URL.getDatabaseTransformer(),
   })
   public singleLogoutURL?: URL = undefined;
 
@@ -735,10 +608,6 @@ export default class ProjectSSO extends BaseModel {
     defaultValue: false,
     example: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
-  })
   public signOutOfIdentityProvider?: boolean = undefined;
 
   /*
@@ -761,10 +630,6 @@ export default class ProjectSSO extends BaseModel {
     title: "Sign-ins Ended At",
     description:
       "Internal: when this provider was last turned off. Sign-ins it gave before then no longer count.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public signInsEndedAt?: Date = undefined;
 }

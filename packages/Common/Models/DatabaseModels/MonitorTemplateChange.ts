@@ -3,8 +3,6 @@ import User from "./User";
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
@@ -13,7 +11,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import { JSONObject } from "../../Types/JSON";
 import { MonitorTemplateChangeStatus } from "../../Types/Monitor/MonitorTemplateChange";
 import ObjectID from "../../Types/ObjectID";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * ONE CHANGE OF MANY MONITORS' TEMPLATE (OneUptime issues #11260, #11266):
@@ -41,8 +38,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   delete: [],
   update: [],
 })
-@Index(["projectId", "status"])
-@Index(["projectId", "monitorTemplateId", "createdAt"])
 /*
  * The changes still going (ACTIVE_MONITOR_TEMPLATE_CHANGE_STATUSES), oldest
  * first: every minute the sweep for the ones a dead worker left
@@ -51,9 +46,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
  * few entries however many changes the table keeps. Keyed on what no
  * write moves, so a change's progress writes stay HOT.
  */
-@Index(["createdAt", "_id"], {
-  where: `"status" IN ('Queued', 'Running') AND "deletedAt" IS NULL`,
-})
 @TableMetadata({
   tableName: "MonitorTemplateChange",
   singularName: "Monitor Template Change",
@@ -61,9 +53,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   icon: IconProp.Template,
   tableDescription:
     "A change of many monitors' template - linking them to a template or unlinking them from one - and how far it got. Managed by the server; not user-writable.",
-})
-@Entity({
-  name: "MonitorTemplateChange",
 })
 export default class MonitorTemplateChange extends BaseModel {
   @ColumnAccessControl({
@@ -78,18 +67,6 @@ export default class MonitorTemplateChange extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: false,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -103,11 +80,6 @@ export default class MonitorTemplateChange extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -130,11 +102,6 @@ export default class MonitorTemplateChange extends BaseModel {
     description:
       "ID of the template the monitors are linked to or unlinked from. Empty on an unlink that unlinks each monitor from whichever template it is linked to.",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public monitorTemplateId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -148,11 +115,6 @@ export default class MonitorTemplateChange extends BaseModel {
     title: "Monitor Template Name",
     description:
       "The template's name when the change was asked for, so the change can say which template it was about after the template is renamed or deleted.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public monitorTemplateName?: string = undefined;
 
@@ -176,11 +138,6 @@ export default class MonitorTemplateChange extends BaseModel {
     description:
       "ID of the network alert policy whose monitors the change moves to the template the policy now names. Empty for a change a person asked for.",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public networkAlertPolicyId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -194,11 +151,6 @@ export default class MonitorTemplateChange extends BaseModel {
     title: "Network Alert Policy Name",
     description:
       "The policy's name when the change was started, so the change can say whose monitors it moved after the policy is renamed or deleted.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public networkAlertPolicyName?: string = undefined;
 
@@ -220,11 +172,6 @@ export default class MonitorTemplateChange extends BaseModel {
     description:
       "ID of the auto import rule whose devices' monitors the change moves to the template, pointing the rule at the template once they are all on it.",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public networkDeviceAutoImportRuleId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -238,11 +185,6 @@ export default class MonitorTemplateChange extends BaseModel {
     title: "Network Device Auto Import Rule Name",
     description:
       "The rule's name when the change was asked for, so the change can say which rule it was about after the rule is renamed or deleted.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public networkDeviceAutoImportRuleName?: string = undefined;
 
@@ -259,11 +201,6 @@ export default class MonitorTemplateChange extends BaseModel {
     description:
       "Where the change is: Queued, Running, Completed, Stopped or Failed.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public status?: MonitorTemplateChangeStatus = undefined;
 
   @ColumnAccessControl({
@@ -277,10 +214,6 @@ export default class MonitorTemplateChange extends BaseModel {
     title: "Settings",
     description:
       "What the change does to each monitor: link or unlink, whether the template's settings come with a link or are cleared by an unlink, and whether the template is deleted at the end (MonitorTemplateChangeSettings).",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.JSON,
   })
   public settings?: JSONObject = undefined;
 
@@ -296,10 +229,6 @@ export default class MonitorTemplateChange extends BaseModel {
     description:
       "The monitors the change was asked for, in the order they are changed. Written once.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.JSON,
-  })
   public monitorIds?: Array<string> = undefined;
 
   @ColumnAccessControl({
@@ -313,10 +242,6 @@ export default class MonitorTemplateChange extends BaseModel {
     title: "Results",
     description:
       "How many monitors were dealt with, and every one left out, failed or not reached, with why (MonitorTemplateChangeResults).",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.JSON,
   })
   public results?: JSONObject = undefined;
 
@@ -332,10 +257,6 @@ export default class MonitorTemplateChange extends BaseModel {
     description:
       "The counts the progress bar and the summary are drawn from (MonitorTemplateChangeProgress).",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.JSON,
-  })
   public progress?: JSONObject = undefined;
 
   @ColumnAccessControl({
@@ -348,10 +269,6 @@ export default class MonitorTemplateChange extends BaseModel {
     type: TableColumnType.VeryLongText,
     title: "Error",
     description: "Why the change as a whole failed, when it did.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
   })
   public error?: string = undefined;
 
@@ -366,10 +283,6 @@ export default class MonitorTemplateChange extends BaseModel {
     title: "Stop Requested At",
     description:
       "When someone asked the change to stop. The worker stops before its next monitor.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public stopRequestedAt?: Date = undefined;
 
@@ -387,11 +300,6 @@ export default class MonitorTemplateChange extends BaseModel {
     defaultValue: 0,
     isDefaultValueColumn: true,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Number,
-    default: 0,
-  })
   public resumeCount?: number = undefined;
 
   @ColumnAccessControl({
@@ -405,11 +313,6 @@ export default class MonitorTemplateChange extends BaseModel {
     title: "Retry Of Change ID",
     description:
       "The change whose failed and unreached monitors this one tries again, when it is a retry.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public retryOfChangeId?: ObjectID = undefined;
 
@@ -426,17 +329,6 @@ export default class MonitorTemplateChange extends BaseModel {
     description:
       "The person who asked for the change. It acts as them, with their permissions at the time each monitor is changed.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -448,11 +340,6 @@ export default class MonitorTemplateChange extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created by User ID",
     description: "ID of the person who asked for the change.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -467,10 +354,6 @@ export default class MonitorTemplateChange extends BaseModel {
     title: "Started At",
     description: "When a worker started changing the monitors.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public startedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -483,10 +366,6 @@ export default class MonitorTemplateChange extends BaseModel {
     type: TableColumnType.Date,
     title: "Completed At",
     description: "When the change completed, stopped or failed.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public completedAt?: Date = undefined;
 }

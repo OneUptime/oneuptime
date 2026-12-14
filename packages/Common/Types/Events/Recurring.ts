@@ -7,7 +7,6 @@ import PositiveNumber from "../PositiveNumber";
 import EventInterval from "./EventInterval";
 import { refusedValue } from "../../Utils/RefusedValue";
 import moment from "moment-timezone";
-import { FindOperator } from "typeorm";
 
 // A wall clock's date and time, to the millisecond, without a zone.
 const WALL_CLOCK_FORMAT: string = "YYYY-MM-DDTHH:mm:ss.SSS";
@@ -514,7 +513,7 @@ export default class Recurring extends DatabaseProperty {
   }
 
   protected static override toDatabase(
-    value: Recurring | Array<Recurring> | FindOperator<Recurring>,
+    value: Recurring | Array<Recurring>,
   ): JSONObject | Array<JSONObject> | null {
     if (Array.isArray(value)) {
       /*

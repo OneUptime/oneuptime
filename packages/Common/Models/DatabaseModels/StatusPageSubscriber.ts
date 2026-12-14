@@ -9,8 +9,6 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -24,15 +22,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import Phone from "../../Types/Phone";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 import StatusPageEventType from "../../Types/StatusPage/StatusPageEventType";
 
 @EnableDocumentation()
@@ -90,12 +79,9 @@ import StatusPageEventType from "../../Types/StatusPage/StatusPageEventType";
   tableDescription: "Subscriber that subscribed to your status page",
 })
 @OwnedThrough("statusPageId", StatusPage)
-@Entity({
-  name: "StatusPageSubscriber",
-})
-@Index(["statusPageId", "subscriberEmail"]) // Dedupe lookup on email subscribe
-@Index(["statusPageId", "subscriberPhone"]) // Dedupe lookup on phone subscribe
-@Index(["statusPageId", "createdAt"]) // Paginated subscribers list per status page (#11747)
+// Dedupe lookup on email subscribe
+// Dedupe lookup on phone subscribe
+// Paginated subscribers list per status page (#11747)
 export default class StatusPageSubscriber extends BaseModel {
   @ColumnAccessControl({
     create: [
@@ -125,18 +111,6 @@ export default class StatusPageSubscriber extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -160,7 +134,6 @@ export default class StatusPageSubscriber extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -168,11 +141,6 @@ export default class StatusPageSubscriber extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -205,18 +173,6 @@ export default class StatusPageSubscriber extends BaseModel {
     description:
       "Relation to Status Page Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return StatusPage;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "statusPageId" })
   public statusPage?: StatusPage = undefined;
 
   @ColumnAccessControl({
@@ -246,11 +202,6 @@ export default class StatusPageSubscriber extends BaseModel {
     title: "Status Page ID",
     description: "ID of your Status Page resource where this object belongs",
     example: "b2c3d4e5-f6a7-8901-bcde-f1234567890a",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public statusPageId?: ObjectID = undefined;
 
@@ -290,12 +241,6 @@ export default class StatusPageSubscriber extends BaseModel {
     description: "Email address of the subscriber.",
     example: "subscriber@example.com",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Email,
-    length: ColumnLength.Email,
-    transformer: Email.getDatabaseTransformer(),
-  })
   public subscriberEmail?: Email = undefined;
 
   @ColumnAccessControl({
@@ -332,12 +277,6 @@ export default class StatusPageSubscriber extends BaseModel {
     type: TableColumnType.Phone,
     title: "Phone",
     description: "Phone number of subscriber",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Phone,
-    length: ColumnLength.Phone,
-    transformer: Phone.getDatabaseTransformer(),
   })
   public subscriberPhone?: Phone = undefined;
 
@@ -391,11 +330,6 @@ export default class StatusPageSubscriber extends BaseModel {
       "Webhook to ping when events happen on Status Page. Kept encrypted at rest.",
     example: "https://example.com/webhook",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongURL,
-    transformer: URL.getEncryptedDatabaseTransformer(),
-  })
   public subscriberWebhook?: URL = undefined;
 
   @ColumnAccessControl({
@@ -420,11 +354,6 @@ export default class StatusPageSubscriber extends BaseModel {
     title: "Slack Incoming Webhook URL",
     description:
       "Slack incoming webhook URL to send notifications to Slack channel. Write-only: kept encrypted and never returned by the API.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongURL,
-    transformer: URL.getEncryptedDatabaseTransformer(),
   })
   public slackIncomingWebhookUrl?: URL = undefined;
 
@@ -464,11 +393,6 @@ export default class StatusPageSubscriber extends BaseModel {
     description:
       "Name of the Slack workspace for validation and identification",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public slackWorkspaceName?: string = undefined;
 
   @ColumnAccessControl({
@@ -493,11 +417,6 @@ export default class StatusPageSubscriber extends BaseModel {
     title: "Microsoft Teams Incoming Webhook URL",
     description:
       "Microsoft Teams incoming webhook URL to send notifications to Teams channel. Write-only: kept encrypted and never returned by the API.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongURL,
-    transformer: URL.getEncryptedDatabaseTransformer(),
   })
   public microsoftTeamsIncomingWebhookUrl?: URL = undefined;
 
@@ -536,10 +455,6 @@ export default class StatusPageSubscriber extends BaseModel {
     title: "Microsoft Teams Workspace Name",
     description:
       "Name of the Microsoft Teams workspace for validation and identification",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
   })
   public microsoftTeamsWorkspaceName?: string = undefined;
 
@@ -587,11 +502,6 @@ export default class StatusPageSubscriber extends BaseModel {
       "The language this subscriber is notified in. Empty means the status page's default language.",
     example: "de",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public language?: string = undefined;
 
   @ColumnAccessControl({
@@ -623,17 +533,6 @@ export default class StatusPageSubscriber extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -663,11 +562,6 @@ export default class StatusPageSubscriber extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "c3d4e5f6-a7b8-9012-cdef-234567890abc",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -709,10 +603,6 @@ export default class StatusPageSubscriber extends BaseModel {
     defaultValue: false,
     serverOwned: ServerOwned.AfterCreate,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
-  })
   public isSubscriptionConfirmed?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -735,10 +625,6 @@ export default class StatusPageSubscriber extends BaseModel {
     description:
       "Token used to confirm subscription. This is a random token that is sent to the subscriber's email address to confirm their subscription.",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: true,
   })
   public subscriptionConfirmationToken?: string = undefined;
 
@@ -779,10 +665,6 @@ export default class StatusPageSubscriber extends BaseModel {
     defaultValue: false,
     serverOwned: ServerOwned.AfterCreate,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
-  })
   public isUnsubscribed?: boolean = undefined;
 
   /*
@@ -819,10 +701,6 @@ export default class StatusPageSubscriber extends BaseModel {
       "When this subscriber unsubscribed. Set by OneUptime when Is Unsubscribed is turned on, and cleared when it is turned off; any value sent for it is ignored.",
     example: "2024-01-15T09:30:00.000Z",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public unsubscribedAt?: Date = undefined;
 
   /*
@@ -857,10 +735,6 @@ export default class StatusPageSubscriber extends BaseModel {
     title: "Unsubscribe Token",
     description:
       "Random secret in this subscriber's unsubscribe link. Generated by OneUptime; never readable through the API.",
-  })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
   })
   public unsubscribeToken?: string = undefined;
 
@@ -909,11 +783,6 @@ export default class StatusPageSubscriber extends BaseModel {
     defaultValue: false,
     example: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isAddedByTeam?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -944,10 +813,6 @@ export default class StatusPageSubscriber extends BaseModel {
     title: "Send You Have Subscribed Message",
     description: "Send You Have Subscribed Message when subscriber is created?",
     defaultValue: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: true,
   })
   public sendYouHaveSubscribedMessage?: boolean = undefined;
 
@@ -988,10 +853,6 @@ export default class StatusPageSubscriber extends BaseModel {
       "Is Subscriber Subscribed to All Resources on this status page?",
     defaultValue: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: true,
-  })
   public isSubscribedToAllResources?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -1030,10 +891,6 @@ export default class StatusPageSubscriber extends BaseModel {
     description:
       "Is Subscriber Subscribed to All Event Types (like Incidents, Maintenance Events, Announcements) on this status page?",
     defaultValue: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: true,
   })
   public isSubscribedToAllEventTypes?: boolean = undefined;
 
@@ -1074,23 +931,6 @@ export default class StatusPageSubscriber extends BaseModel {
     description:
       "Relation to Status Page Resources where this subscriber is subscribed to",
   })
-  @ManyToMany(
-    () => {
-      return StatusPageResource;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "StatusPageSubscriberStatusPageResource",
-    inverseJoinColumn: {
-      name: "statusPageResourceId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "statusPageSubscriberId",
-      referencedColumnName: "_id",
-    },
-  })
   public statusPageResources?: Array<StatusPageResource> = undefined;
 
   @ColumnAccessControl({
@@ -1129,11 +969,6 @@ export default class StatusPageSubscriber extends BaseModel {
     description:
       "Which event types is the subscriber subscribed to (like Incidents, Maintenance Events, Announcements)",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-    default: [],
-  })
   public statusPageEventTypes?: Array<StatusPageEventType> = undefined;
 
   @ColumnAccessControl({
@@ -1170,11 +1005,6 @@ export default class StatusPageSubscriber extends BaseModel {
     title: "Notes",
     description:
       "Any notes or text you would like to add to this subscriber object. This is for internal use only.",
-  })
-  @Column({
-    type: ColumnType.Markdown,
-    nullable: true,
-    unique: false,
   })
   public internalNote?: string = undefined;
 }

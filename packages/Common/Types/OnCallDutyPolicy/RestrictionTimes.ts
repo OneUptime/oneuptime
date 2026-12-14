@@ -6,7 +6,6 @@ import { JSONObject, ObjectType } from "../JSON";
 import JSONFunctions from "../JSONFunctions";
 import StartAndEndTime from "../Time/StartAndEndTime";
 import { refusedValue } from "../../Utils/RefusedValue";
-import { FindOperator } from "typeorm";
 
 export enum RestrictionType {
   Daily = "Daily",
@@ -744,7 +743,7 @@ export default class RestrictionTimes extends DatabaseProperty {
    * it came; reading it reads either spelling.
    */
   protected static override toDatabase(
-    value: RestrictionTimes | FindOperator<RestrictionTimes>,
+    value: RestrictionTimes,
   ): JSONObject | null {
     if (value && value instanceof RestrictionTimes) {
       return (value as RestrictionTimes).toDatabaseJSON();

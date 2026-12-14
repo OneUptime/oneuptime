@@ -5,7 +5,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -19,8 +18,6 @@ import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import EnableMCP from "../../Types/Database/EnableMCP";
 import EnableAuditLog from "../../Types/Database/EnableAuditLog";
 import SecuritySeverity from "../../Types/SecuritySeverity";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * A project's change to one built-in check
@@ -102,9 +99,6 @@ const createOnlyColumnAccess: {
 })
 @TenantColumn("projectId")
 @CrudApiEndpoint(new Route("/data-security-check-setting"))
-@Entity({
-  name: "DataSecurityCheckSetting",
-})
 @TableMetadata({
   tableName: "DataSecurityCheckSetting",
   singularName: "Check Setting",
@@ -119,7 +113,6 @@ const createOnlyColumnAccess: {
   update: updatePermissions,
   delete: deletePermissions,
 })
-@Index(["projectId", "checkId"], { unique: true })
 export default class DataSecurityCheckSetting extends BaseModel {
   @ColumnAccessControl(createOnlyColumnAccess)
   @TableColumn({
@@ -129,18 +122,6 @@ export default class DataSecurityCheckSetting extends BaseModel {
     title: "Project",
     description: "Relation to the project this check setting belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
@@ -151,11 +132,6 @@ export default class DataSecurityCheckSetting extends BaseModel {
     title: "Project ID",
     description: "ID of the project this check setting belongs to.",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public projectId?: ObjectID = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
@@ -165,11 +141,6 @@ export default class DataSecurityCheckSetting extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Check",
     description: "The built-in check this setting changes.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
   })
   public checkId?: string = undefined;
 
@@ -183,11 +154,6 @@ export default class DataSecurityCheckSetting extends BaseModel {
     defaultValue: true,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
-  })
   public isEnabled?: boolean = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -200,11 +166,6 @@ export default class DataSecurityCheckSetting extends BaseModel {
     description:
       "The severity every failure of the check gets, instead of the one its store's sensitivity sets.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public severityOverride?: SecuritySeverity = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -214,11 +175,6 @@ export default class DataSecurityCheckSetting extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Note",
     description: "Why the check was changed.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
   })
   public note?: string = undefined;
 
@@ -230,17 +186,6 @@ export default class DataSecurityCheckSetting extends BaseModel {
     title: "Created By User",
     description: "Relation to the user who created this check setting.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -248,11 +193,6 @@ export default class DataSecurityCheckSetting extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "ID of the user who created this check setting.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

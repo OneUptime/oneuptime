@@ -1,7 +1,6 @@
 import DatabaseProperty from "./Database/DatabaseProperty";
 import BadDataException from "./Exception/BadDataException";
 import { JSONObject, ObjectType } from "./JSON";
-import { FindOperator } from "typeorm/find-options/FindOperator";
 import { refusedValue } from "../Utils/RefusedValue";
 
 export default class Domain extends DatabaseProperty {
@@ -172,7 +171,7 @@ export default class Domain extends DatabaseProperty {
   }
 
   protected static override toDatabase(
-    value: Domain | FindOperator<Domain>,
+    value: Domain,
   ): string | null {
     if (value) {
       if (typeof value === "string") {

@@ -7,8 +7,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
@@ -21,7 +19,6 @@ import Permission from "../../Types/Permission";
 import URL from "../../Types/API/URL";
 import Email from "../../Types/Email";
 import { OpenStackProjectPageRow } from "../../Types/OpenStack/OpenStackStatusPagePlan";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * Who is told when a part affecting one OpenStack project is in an incident or planned maintenance: one
@@ -90,9 +87,6 @@ const deletePermissions: Array<Permission> = [
   delete: deletePermissions,
   update: updatePermissions,
 })
-@Entity({
-  name: "OpenStackProjectNotice",
-})
 export default class OpenStackProjectNotice extends BaseModel {
   @ColumnAccessControl({
     create: createPermissions,
@@ -106,18 +100,6 @@ export default class OpenStackProjectNotice extends BaseModel {
     title: "Project",
     description: "Relation to the OneUptime project this notice belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -125,18 +107,12 @@ export default class OpenStackProjectNotice extends BaseModel {
     read: readPermissions,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the OneUptime project this notice belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -152,18 +128,6 @@ export default class OpenStackProjectNotice extends BaseModel {
     title: "OpenStack Cloud",
     description: "The cloud this notice is about.",
   })
-  @ManyToOne(
-    () => {
-      return OpenStackCloud;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "openStackCloudId" })
   public openStackCloud?: OpenStackCloud = undefined;
 
   @ColumnAccessControl({
@@ -171,18 +135,12 @@ export default class OpenStackProjectNotice extends BaseModel {
     read: readPermissions,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "OpenStack Cloud ID",
     description: "ID of the cloud this notice is about.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public openStackCloudId?: ObjectID = undefined;
 
@@ -191,7 +149,6 @@ export default class OpenStackProjectNotice extends BaseModel {
     read: readPermissions,
     update: [],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
@@ -199,11 +156,6 @@ export default class OpenStackProjectNotice extends BaseModel {
     title: "OpenStack Project",
     description:
       "The Keystone ID of the project this recipient is told about. Set when the notice is made and never changed: a new project is a new notice, which has its own preview.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public openStackProjectId?: string = undefined;
 
@@ -219,12 +171,6 @@ export default class OpenStackProjectNotice extends BaseModel {
     description:
       "Who is told by email. A notice has an email or a webhook, and changing either turns it off until an operator has seen the preview again.",
     example: "ops@example.com",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Email,
-    length: ColumnLength.Email,
-    transformer: Email.getDatabaseTransformer(),
   })
   public email?: Email = undefined;
 
@@ -251,11 +197,6 @@ export default class OpenStackProjectNotice extends BaseModel {
       "The address told by a POST of JSON. A notice has an email or a webhook, and changing either turns it off until an operator has seen the preview again. Kept encrypted at rest.",
     example: "https://example.com/openstack-notices",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongURL,
-    transformer: URL.getEncryptedDatabaseTransformer(),
-  })
   public webhookUrl?: URL = undefined;
 
   @ColumnAccessControl({
@@ -271,18 +212,6 @@ export default class OpenStackProjectNotice extends BaseModel {
     description:
       "The private status page this project reads, when that is who this tells.",
   })
-  @ManyToOne(
-    () => {
-      return StatusPage;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "statusPageId" })
   public statusPage?: StatusPage = undefined;
 
   @ColumnAccessControl({
@@ -290,18 +219,12 @@ export default class OpenStackProjectNotice extends BaseModel {
     read: readPermissions,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     canReadOnRelationQuery: true,
     title: "Status Page ID",
     description:
       "ID of the private status page this project reads, when that is who this tells.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public statusPageId?: ObjectID = undefined;
 
@@ -317,10 +240,6 @@ export default class OpenStackProjectNotice extends BaseModel {
     description:
       "Which monitor is which row of the private status page, by region and service. Used by OneUptime only.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
-  })
   public statusPageRows?: Array<OpenStackProjectPageRow> = undefined;
 
   @ColumnAccessControl({
@@ -328,7 +247,6 @@ export default class OpenStackProjectNotice extends BaseModel {
     read: readPermissions,
     update: [],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.Boolean,
@@ -337,11 +255,6 @@ export default class OpenStackProjectNotice extends BaseModel {
       "Whether this recipient is told. Always off when made, and only ever turned on by the route that holds the preview an operator was shown.",
     defaultValue: false,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public isEnabled?: boolean = undefined;
 
@@ -356,10 +269,6 @@ export default class OpenStackProjectNotice extends BaseModel {
     title: "Preview Seen At",
     description: "When an operator turned this on, having seen who it tells.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public previewSeenAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -371,11 +280,6 @@ export default class OpenStackProjectNotice extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Preview Seen By User ID",
     description: "Who turned this on, having seen who it tells.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public previewSeenByUserId?: ObjectID = undefined;
 
@@ -399,10 +303,6 @@ export default class OpenStackProjectNotice extends BaseModel {
     description:
       "The recipient the preview was of. A notice sends only while this is still who it tells. Used by OneUptime only. Kept encrypted at rest.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
-  })
   public previewedRecipient?: string = undefined;
 
   @ColumnAccessControl({
@@ -418,11 +318,6 @@ export default class OpenStackProjectNotice extends BaseModel {
     description:
       "Given with a preview and handed back to turn the notice on, so nothing can be turned on without one having been asked for. Used by OneUptime only.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public previewToken?: string = undefined;
 
   @ColumnAccessControl({
@@ -437,17 +332,6 @@ export default class OpenStackProjectNotice extends BaseModel {
     title: "Created by User",
     description: "Relation to the user who made this notice.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -459,11 +343,6 @@ export default class OpenStackProjectNotice extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created by User ID",
     description: "ID of the user who made this notice.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

@@ -9,8 +9,6 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -23,7 +21,6 @@ import UniqueColumnBy from "../../Types/Database/UniqueColumnBy";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @EnableDocumentation()
 @TenantColumn("projectId")
@@ -56,10 +53,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   ],
 })
 @CrudApiEndpoint(new Route("/alert-measurement"))
-@Entity({
-  name: "AlertMeasurement",
-})
-@Index(["projectId", "key"], { unique: true })
 @EnableWorkflow({
   create: true,
   delete: true,
@@ -100,18 +93,6 @@ export default class AlertMeasurement extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -139,11 +120,6 @@ export default class AlertMeasurement extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public projectId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -168,7 +144,6 @@ export default class AlertMeasurement extends BaseModel {
       Permission.EditAlertMeasurement,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
@@ -177,11 +152,6 @@ export default class AlertMeasurement extends BaseModel {
     description:
       "Human readable name of this measurement, such as Time to Acknowledge. This is what charts call it.",
     example: "Time to Detect",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   @UniqueColumnBy("projectId")
   public name?: string = undefined;
@@ -209,7 +179,6 @@ export default class AlertMeasurement extends BaseModel {
    * (AlertMeasurementService.onBeforeCreate, MeasurementKeyAssigner). The
    * column itself is never empty.
    */
-  @Index()
   @TableColumn({
     required: false,
     type: TableColumnType.ShortText,
@@ -218,11 +187,6 @@ export default class AlertMeasurement extends BaseModel {
     description:
       "Stable, machine readable identifier for this measurement, unique within the project: lowercase letters, numbers and hyphens. Leave it out and it is made from the name - Time to Acknowledge becomes time-to-acknowledge, with -2, -3 and so on added when another measurement already has it. It cannot be changed once the measurement is created, because it is used to build the metric name that every recorded point is written under; to rename a measurement, change the Name instead.",
     example: "time-to-acknowledge",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public key?: string = undefined;
 
@@ -255,11 +219,6 @@ export default class AlertMeasurement extends BaseModel {
     description: "Description of what this measurement means to your team",
     canReadOnRelationQuery: true,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -285,11 +244,6 @@ export default class AlertMeasurement extends BaseModel {
     description:
       "The metric name every recorded point of this measurement is written under. Derived from the key as oneuptime.alert.measurement.<key> and maintained for you.",
     example: "oneuptime.alert.measurement.time-to-detect",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public metricName?: string = undefined;
 
@@ -326,11 +280,6 @@ export default class AlertMeasurement extends BaseModel {
       "Where this measurement starts. One of: Impact Started At, Created At, Timeline Start, State Entered, State Role Entered, First Paged At.",
     example: "Impact Started At",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public startAnchorType?: AlertMeasurementAnchorType = undefined;
 
   @ColumnAccessControl({
@@ -364,11 +313,6 @@ export default class AlertMeasurement extends BaseModel {
       "Where this measurement ends. One of: Impact Started At, Created At, Timeline Start, State Entered, State Role Entered, First Paged At.",
     example: "State Role Entered",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public endAnchorType?: AlertMeasurementAnchorType = undefined;
 
   @ColumnAccessControl({
@@ -401,18 +345,6 @@ export default class AlertMeasurement extends BaseModel {
     description:
       "The alert state this measurement starts at. Required only when the Start Anchor Type is State Entered.",
   })
-  @ManyToOne(
-    () => {
-      return AlertState;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "startAlertStateId" })
   public startAlertState?: AlertState = undefined;
 
   @ColumnAccessControl({
@@ -437,18 +369,12 @@ export default class AlertMeasurement extends BaseModel {
       Permission.EditAlertMeasurement,
     ],
   })
-  @Index()
   @TableColumn({
     required: false,
     type: TableColumnType.ObjectID,
     title: "Start Alert State ID",
     description:
       "ID of the alert state this measurement starts at. Required only when the Start Anchor Type is State Entered. Cleared if that state is deleted, at which point the measurement reports Not Applicable rather than a wrong number.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public startAlertStateId?: ObjectID = undefined;
 
@@ -482,18 +408,6 @@ export default class AlertMeasurement extends BaseModel {
     description:
       "The alert state this measurement ends at. Required only when the End Anchor Type is State Entered.",
   })
-  @ManyToOne(
-    () => {
-      return AlertState;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "endAlertStateId" })
   public endAlertState?: AlertState = undefined;
 
   @ColumnAccessControl({
@@ -518,18 +432,12 @@ export default class AlertMeasurement extends BaseModel {
       Permission.EditAlertMeasurement,
     ],
   })
-  @Index()
   @TableColumn({
     required: false,
     type: TableColumnType.ObjectID,
     title: "End Alert State ID",
     description:
       "ID of the alert state this measurement ends at. Required only when the End Anchor Type is State Entered. Cleared if that state is deleted, at which point the measurement reports Not Applicable rather than a wrong number.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public endAlertStateId?: ObjectID = undefined;
 
@@ -564,11 +472,6 @@ export default class AlertMeasurement extends BaseModel {
       "The role of the state this measurement starts at - Created, Acknowledged or Resolved. Used when the Start Anchor Type is State Role Entered. Resolving by role keeps the measurement working when a project renames or replaces the state that plays that part.",
     example: "Acknowledged",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public startAlertStateRole?: AlertStateRole = undefined;
 
   @ColumnAccessControl({
@@ -601,11 +504,6 @@ export default class AlertMeasurement extends BaseModel {
     description:
       "The role of the state this measurement ends at - Created, Acknowledged or Resolved. Used when the End Anchor Type is State Role Entered.",
     example: "Resolved",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public endAlertStateRole?: AlertStateRole = undefined;
 
@@ -642,12 +540,6 @@ export default class AlertMeasurement extends BaseModel {
     isDefaultValueColumn: true,
     example: "First",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: "First",
-  })
   public startStateOccurrence?: MeasurementOccurrence = undefined;
 
   @ColumnAccessControl({
@@ -682,12 +574,6 @@ export default class AlertMeasurement extends BaseModel {
     defaultValue: "First",
     isDefaultValueColumn: true,
     example: "First",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: "First",
   })
   public endStateOccurrence?: MeasurementOccurrence = undefined;
 
@@ -725,12 +611,6 @@ export default class AlertMeasurement extends BaseModel {
     isDefaultValueColumn: true,
     example: "seconds",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: "seconds",
-  })
   public unit?: string = undefined;
 
   @ColumnAccessControl({
@@ -766,12 +646,6 @@ export default class AlertMeasurement extends BaseModel {
     isDefaultValueColumn: true,
     example: "Avg",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: "Avg",
-  })
   public aggregationType?: MeasurementAggregationType = undefined;
 
   @ColumnAccessControl({
@@ -796,7 +670,6 @@ export default class AlertMeasurement extends BaseModel {
       Permission.EditAlertMeasurement,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.Boolean,
@@ -805,11 +678,6 @@ export default class AlertMeasurement extends BaseModel {
       "Whether this measurement is computed for new and updated alerts",
     defaultValue: true,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
   })
   public isEnabled?: boolean = undefined;
 
@@ -844,11 +712,6 @@ export default class AlertMeasurement extends BaseModel {
     defaultValue: true,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
-  })
   public showOnAlertView?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -873,7 +736,6 @@ export default class AlertMeasurement extends BaseModel {
       Permission.EditAlertMeasurement,
     ],
   })
-  @Index()
   @TableColumn({
     required: false,
     type: TableColumnType.Number,
@@ -881,11 +743,6 @@ export default class AlertMeasurement extends BaseModel {
     description:
       "Where this measurement appears in the list of measurements, lowest number first. A new measurement is added to the end of the list. Setting a number places it there and moves no other one: two at one number are read the older first. In the dashboard, drag the rows to reorder them.",
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 1,
   })
   public order?: number = undefined;
 
@@ -913,11 +770,6 @@ export default class AlertMeasurement extends BaseModel {
     defaultValue: false,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isSystemDefined?: boolean = undefined;
 
   // Backfill Progress
@@ -944,10 +796,6 @@ export default class AlertMeasurement extends BaseModel {
     description:
       "When a backfill of this measurement over existing alerts was requested",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public backfillRequestedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -971,10 +819,6 @@ export default class AlertMeasurement extends BaseModel {
     title: "Backfill Cursor Created At",
     description:
       "How far the backfill has walked this project, so a restart resumes instead of starting over.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public backfillCursorCreatedAt?: Date = undefined;
 
@@ -1000,11 +844,6 @@ export default class AlertMeasurement extends BaseModel {
     description:
       "The ID of the last alert the backfill worked out, which orders the alerts created at the same moment.",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public backfillCursorId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -1028,10 +867,6 @@ export default class AlertMeasurement extends BaseModel {
     title: "Backfill Completed At",
     description:
       "When the backfill of this measurement over existing alerts finished",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public backfillCompletedAt?: Date = undefined;
 
@@ -1063,17 +898,6 @@ export default class AlertMeasurement extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -1099,11 +923,6 @@ export default class AlertMeasurement extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

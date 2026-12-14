@@ -10,7 +10,6 @@ import { getColumnBillingAccessControlForAllColumns } from "../../../../Types/Da
 import { RECORD_ACTOR_COLUMNS } from "../../../../Types/Database/RecordActor";
 import Dictionary from "../../../../Types/Dictionary";
 import Permission from "../../../../Types/Permission";
-import "reflect-metadata";
 
 type ModelCtor = new () => DatabaseBaseModel;
 

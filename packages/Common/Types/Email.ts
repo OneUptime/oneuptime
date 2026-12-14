@@ -3,7 +3,6 @@ import DatabaseProperty from "./Database/DatabaseProperty";
 import Domain from "./Domain";
 import BadDataException from "./Exception/BadDataException";
 import { JSONObject, JSONValue, ObjectType } from "./JSON";
-import { FindOperator } from "typeorm";
 import { refusedValue } from "../Utils/RefusedValue";
 
 const nonBusinessEmailDomains: Array<string> = [
@@ -279,7 +278,7 @@ export default class Email extends DatabaseProperty {
   }
 
   public static override toDatabase(
-    value: Email | FindOperator<Email>,
+    value: Email,
   ): string | null {
     if (value) {
       if (typeof value === "string") {

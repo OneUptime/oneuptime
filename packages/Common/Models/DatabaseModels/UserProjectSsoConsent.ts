@@ -3,13 +3,11 @@ import User from "./User";
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnType from "../../Types/Database/ColumnType";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * "The owner of this account's mailbox has agreed that this project's single
@@ -45,10 +43,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   delete: [],
   update: [],
 })
-@Index("IDX_UserProjectSsoConsent_userId_projectId", ["userId", "projectId"], {
-  unique: true,
-  where: '"deletedAt" IS NULL',
-})
 @TableMetadata({
   tableName: "UserProjectSsoConsent",
   singularName: "Project SSO Consent",
@@ -56,9 +50,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   icon: IconProp.Lock,
   tableDescription:
     "Records that a user confirmed, from their mailbox, that a project's single sign-on may sign them in.",
-})
-@Entity({
-  name: "UserProjectSsoConsent",
 })
 export default class UserProjectSsoConsent extends BaseModel {
   @ColumnAccessControl({
@@ -73,18 +64,6 @@ export default class UserProjectSsoConsent extends BaseModel {
     title: "User",
     description: "The account that consented.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: false,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "userId" })
   public user?: User = undefined;
 
   @ColumnAccessControl({
@@ -92,17 +71,11 @@ export default class UserProjectSsoConsent extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     title: "User ID",
     description: "ID of the account that consented.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public userId?: ObjectID = undefined;
 
@@ -118,18 +91,6 @@ export default class UserProjectSsoConsent extends BaseModel {
     title: "Project",
     description: "The project whose single sign-on may sign this user in.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: false,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -137,18 +98,12 @@ export default class UserProjectSsoConsent extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     title: "Project ID",
     description:
       "ID of the project whose single sign-on may sign this user in.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 }

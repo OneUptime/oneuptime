@@ -7,8 +7,6 @@ import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -20,7 +18,6 @@ import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import { ProductAnalyticsSavedViewType } from "../../Types/Rum/ProductAnalyticsSavedViews";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * A funnel or a retention table a team saved from a RUM application's
@@ -72,10 +69,6 @@ const ACCESS_PERMISSIONS: Array<Permission> = [
     "Funnels and retention tables saved from a RUM application's product analytics, by name, to open again or show on a dashboard.",
 })
 /* How a page lists them: one application's, of one kind. */
-@Index(["projectId", "rumApplicationId", "viewType"])
-@Entity({
-  name: "RumProductAnalyticsSavedView",
-})
 export default class RumProductAnalyticsSavedView extends BaseModel {
   @ColumnAccessControl({
     create: ACCESS_PERMISSIONS,
@@ -89,18 +82,6 @@ export default class RumProductAnalyticsSavedView extends BaseModel {
     title: "Project",
     description: "Relation to the project this saved view belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -114,11 +95,6 @@ export default class RumProductAnalyticsSavedView extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this saved view belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -135,18 +111,6 @@ export default class RumProductAnalyticsSavedView extends BaseModel {
     description:
       "The RUM application whose product analytics this saved view reads.",
   })
-  @ManyToOne(
-    () => {
-      return RumApplication;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "rumApplicationId" })
   public rumApplication?: RumApplication = undefined;
 
   /*
@@ -158,7 +122,6 @@ export default class RumProductAnalyticsSavedView extends BaseModel {
     read: ACCESS_PERMISSIONS,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -166,11 +129,6 @@ export default class RumProductAnalyticsSavedView extends BaseModel {
     title: "RUM Application ID",
     description:
       "ID of the RUM application whose product analytics this saved view reads.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public rumApplicationId?: ObjectID = undefined;
 
@@ -185,11 +143,6 @@ export default class RumProductAnalyticsSavedView extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Name",
     description: "What the team calls this funnel or retention table.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public name?: string = undefined;
 
@@ -211,11 +164,6 @@ export default class RumProductAnalyticsSavedView extends BaseModel {
     description:
       "What this saved view is: a funnel (funnel) or a retention table (retention).",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public viewType?: ProductAnalyticsSavedViewType = undefined;
 
   @ColumnAccessControl({
@@ -229,10 +177,6 @@ export default class RumProductAnalyticsSavedView extends BaseModel {
     title: "Definition",
     description:
       "What it reads. A funnel: its steps (each an event's kind and name), the time to finish it (windowMs) and its segment (filters). A retention table: its startEvent, returnEvent, period (day, week or month) and segment (filters). The time range is not part of it: a page keeps its own, and a dashboard widget reads the dashboard's.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: false,
   })
   public definition?: JSONObject = undefined;
 
@@ -248,17 +192,6 @@ export default class RumProductAnalyticsSavedView extends BaseModel {
     title: "Created By User",
     description: "Relation to the user who saved this view.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   /*
@@ -274,11 +207,6 @@ export default class RumProductAnalyticsSavedView extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "ID of the user who saved this view.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

@@ -6,8 +6,6 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -20,15 +18,6 @@ import { INCOMING_REQUEST_SECRET_DEFAULT_ACCESS } from "../../Types/Monitor/Inco
 import MonitorSecretAccess from "../../Types/Monitor/MonitorSecretAccess";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 
 /*
  * A secret that requests to the project's Incoming Request monitors must
@@ -94,9 +83,6 @@ const SECRET_DELETERS: Array<Permission> = [
   tableDescription:
     "A secret that requests to the project's Incoming Request monitors must send while the project requires one: in the X-OneUptime-Secret header, as a Bearer token, or as a signature of the request's body.",
 })
-@Entity({
-  name: "IncomingRequestSecret",
-})
 export default class IncomingRequestSecret extends BaseModel {
   @ColumnAccessControl({
     create: SECRET_CREATORS,
@@ -111,18 +97,6 @@ export default class IncomingRequestSecret extends BaseModel {
     description: "Relation to Project Resource in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -130,7 +104,6 @@ export default class IncomingRequestSecret extends BaseModel {
     read: SECRET_READERS,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -138,11 +111,6 @@ export default class IncomingRequestSecret extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -159,11 +127,6 @@ export default class IncomingRequestSecret extends BaseModel {
     description:
       "What the secret is for, so you can tell it apart from the project's other incoming request secrets - the senders that use it, say.",
     example: "Production heartbeats",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   @UniqueColumnBy("projectId")
   public name?: string = undefined;
@@ -190,10 +153,6 @@ export default class IncomingRequestSecret extends BaseModel {
     description:
       "The value senders send in the X-OneUptime-Secret header or as a Bearer token in the Authorization header, or sign each request's body with (X-OneUptime-Signature, or GitHub's, Slack's or Stripe's signature). Leave it empty and OneUptime generates a strong one. Set your own with 16 to 256 characters: letters, digits and keyboard symbols, no spaces. It cannot be changed after the secret is created - create a new secret instead.",
     example: "4f1c2a9be0d34c6f8a7b5e3d2c1b0a99",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.VeryLongText,
   })
   public secretValue?: string = undefined;
 
@@ -224,12 +183,6 @@ export default class IncomingRequestSecret extends BaseModel {
     defaultValue: INCOMING_REQUEST_SECRET_DEFAULT_ACCESS,
     example: MonitorSecretAccess.SpecificMonitors,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-    default: INCOMING_REQUEST_SECRET_DEFAULT_ACCESS,
-  })
   public monitorAccess?: MonitorSecretAccess = undefined;
 
   @ColumnAccessControl({
@@ -246,23 +199,6 @@ export default class IncomingRequestSecret extends BaseModel {
       "The Incoming Request monitors that accept this secret when Monitor Access is Specific Monitors. Ignored otherwise.",
     example: '["5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e"]',
   })
-  @ManyToMany(
-    () => {
-      return Monitor;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncomingRequestSecretMonitor",
-    inverseJoinColumn: {
-      name: "monitorId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incomingRequestSecretId",
-      referencedColumnName: "_id",
-    },
-  })
   public monitors?: Array<Monitor> = undefined;
 
   @ColumnAccessControl({
@@ -278,23 +214,6 @@ export default class IncomingRequestSecret extends BaseModel {
     description:
       "When Monitor Access is Monitors With Labels, the Incoming Request monitors that carry at least one of these labels accept this secret. Ignored otherwise.",
     example: '["5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e"]',
-  })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncomingRequestSecretLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incomingRequestSecretId",
-      referencedColumnName: "_id",
-    },
   })
   public labels?: Array<Label> = undefined;
 
@@ -318,10 +237,6 @@ export default class IncomingRequestSecret extends BaseModel {
       "About when a request was last accepted with this secret, to the nearest five minutes. Empty means none has been accepted with it yet. Use it to find secrets that are safe to delete.",
     example: "2026-11-15T09:30:00Z",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public lastUsedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -338,17 +253,6 @@ export default class IncomingRequestSecret extends BaseModel {
       "Relation to User who created this object (if this object was created by a User)",
     example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -362,11 +266,6 @@ export default class IncomingRequestSecret extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

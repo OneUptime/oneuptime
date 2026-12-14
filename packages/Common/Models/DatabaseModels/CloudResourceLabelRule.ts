@@ -5,8 +5,6 @@ import RuleBaseModel from "./DatabaseBaseModel/RuleBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -18,15 +16,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import { CloudResourceKind } from "../../Types/Cloud/CloudResourceKind";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 
 @EnableDocumentation()
 @TenantColumn("projectId")
@@ -55,9 +44,6 @@ import {
   ],
 })
 @CrudApiEndpoint(new Route("/cloud-resource-label-rule"))
-@Entity({
-  name: "CloudResourceLabelRule",
-})
 @EnableWorkflow({
   create: true,
   delete: true,
@@ -95,18 +81,6 @@ export default class CloudResourceLabelRule extends RuleBaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -124,18 +98,12 @@ export default class CloudResourceLabelRule extends RuleBaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -158,18 +126,12 @@ export default class CloudResourceLabelRule extends RuleBaseModel {
       Permission.EditCloudResourceLabelRule,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
     canReadOnRelationQuery: true,
     title: "Name",
     description: "Name of this rule",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public name?: string = undefined;
 
@@ -198,11 +160,6 @@ export default class CloudResourceLabelRule extends RuleBaseModel {
     title: "Description",
     description: "Description of this rule",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -224,7 +181,6 @@ export default class CloudResourceLabelRule extends RuleBaseModel {
       Permission.EditCloudResourceLabelRule,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.Boolean,
@@ -232,11 +188,6 @@ export default class CloudResourceLabelRule extends RuleBaseModel {
     description: "Whether this rule is enabled",
     defaultValue: true,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
   })
   public isEnabled?: boolean = undefined;
 
@@ -267,23 +218,6 @@ export default class CloudResourceLabelRule extends RuleBaseModel {
     description:
       "Only trigger for resources that already have at least one of these labels. Leave empty to match regardless of labels.",
   })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "CloudResLabelRuleMatchLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "cloudResourceLabelRuleId",
-      referencedColumnName: "_id",
-    },
-  })
   public matchLabels?: Array<Label> = undefined;
 
   @ColumnAccessControl({
@@ -311,11 +245,6 @@ export default class CloudResourceLabelRule extends RuleBaseModel {
     title: "Name Regex Pattern",
     description:
       "Regex (case-insensitive) matched against the resource name. Leave empty to match any name.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
   })
   public nameRegexPattern?: string = undefined;
 
@@ -350,11 +279,6 @@ export default class CloudResourceLabelRule extends RuleBaseModel {
     title: "Cloud Tag Pattern",
     description:
       "Regex (case-insensitive) matched against each of the resource's cloud tags, written key=value: ^team=payments$ matches every resource tagged team=payments, ^env= every resource with an env tag. Leave empty to match any tags.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
   })
   public cloudTagPattern?: string = undefined;
 
@@ -393,11 +317,6 @@ export default class CloudResourceLabelRule extends RuleBaseModel {
       "environment: App Platforms' environments. resource: the resources of Cloud's accounts. Empty: both, as rules made before the two products split.",
     example: "resource",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: true,
-    length: ColumnLength.ShortText,
-  })
   public cloudResourceKind?: CloudResourceKind = undefined;
 
   @ColumnAccessControl({
@@ -425,11 +344,6 @@ export default class CloudResourceLabelRule extends RuleBaseModel {
     title: "Description Regex Pattern",
     description:
       "Regex (case-insensitive) matched against the resource description. Leave empty to match any description.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
   })
   public descriptionRegexPattern?: string = undefined;
 
@@ -460,23 +374,6 @@ export default class CloudResourceLabelRule extends RuleBaseModel {
     description:
       "Labels to attach to the resource when this rule matches. Already-attached labels are not duplicated.",
   })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "CloudResLabelRuleAddLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "cloudResourceLabelRuleId",
-      referencedColumnName: "_id",
-    },
-  })
   public labelsToAdd?: Array<Label> = undefined;
 
   @ColumnAccessControl({
@@ -502,17 +399,6 @@ export default class CloudResourceLabelRule extends RuleBaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -535,11 +421,6 @@ export default class CloudResourceLabelRule extends RuleBaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

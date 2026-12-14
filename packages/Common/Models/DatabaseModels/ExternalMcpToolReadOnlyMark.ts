@@ -7,8 +7,6 @@ import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
@@ -17,7 +15,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * Who marks a tool read-only, and who takes a mark away: project owners and
@@ -79,9 +76,6 @@ const READERS: Array<Permission> = [
   update: [],
 })
 @CrudApiEndpoint(new Route("/external-mcp-tool-read-only-mark"))
-@Entity({
-  name: "ExternalMcpToolReadOnlyMark",
-})
 @TableMetadata({
   tableName: "ExternalMcpToolReadOnlyMark",
   singularName: "MCP Tool Read-Only Mark",
@@ -103,18 +97,6 @@ export default class ExternalMcpToolReadOnlyMark extends BaseModel {
     title: "Project",
     description: "Relation to the project this mark belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -122,18 +104,12 @@ export default class ExternalMcpToolReadOnlyMark extends BaseModel {
     read: READERS,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this mark belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -149,18 +125,6 @@ export default class ExternalMcpToolReadOnlyMark extends BaseModel {
     title: "External MCP Server",
     description: "The MCP server whose tool is marked read-only.",
   })
-  @ManyToOne(
-    () => {
-      return ExternalMcpServer;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "externalMcpServerId" })
   public externalMcpServer?: ExternalMcpServer = undefined;
 
   @ColumnAccessControl({
@@ -168,18 +132,12 @@ export default class ExternalMcpToolReadOnlyMark extends BaseModel {
     read: READERS,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "External MCP Server ID",
     description: "ID of the MCP server whose tool is marked read-only.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public externalMcpServerId?: ObjectID = undefined;
 
@@ -195,11 +153,6 @@ export default class ExternalMcpToolReadOnlyMark extends BaseModel {
     title: "Tool Name",
     description:
       "The tool's name, exactly as the server calls it, such as k8s_get_resources.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public toolName?: string = undefined;
 
@@ -219,11 +172,6 @@ export default class ExternalMcpToolReadOnlyMark extends BaseModel {
     description:
       "The fingerprint of the tool's name, description and input schema when it was marked. The mark holds only while the server's tool still has it. Set by OneUptime: a value sent is replaced.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public toolFingerprint?: string = undefined;
 
   @ColumnAccessControl({
@@ -238,17 +186,6 @@ export default class ExternalMcpToolReadOnlyMark extends BaseModel {
     title: "Marked By User",
     description: "Relation to the user who marked the tool read-only.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -260,11 +197,6 @@ export default class ExternalMcpToolReadOnlyMark extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Marked By User ID",
     description: "ID of the user who marked the tool read-only.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

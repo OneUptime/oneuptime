@@ -4,8 +4,6 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import SlugifyColumn from "../../Types/Database/SlugifyColumn";
@@ -15,12 +13,10 @@ import ServerOwned from "../../Types/Database/ServerOwned";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import UniqueColumnBy from "../../Types/Database/UniqueColumnBy";
-import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import DomainType from "../../Types/Domain";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @EnableDocumentation()
 @TenantColumn("projectId")
@@ -65,16 +61,12 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
  * (Types/Database/UnsynchronizedIndex), and the schema builder neither drops
  * it nor tries to create it.
  */
-@Index("IDX_domain_verified_lower_domain", ["domain"], UNSYNCHRONIZED_INDEX)
 @TableMetadata({
   tableName: "Domain",
   singularName: "Domain",
   pluralName: "Domains",
   icon: IconProp.Globe,
   tableDescription: "Manage Custom Domains for your project",
-})
-@Entity({
-  name: "Domain",
 })
 export default class Domain extends BaseModel {
   @ColumnAccessControl({
@@ -102,18 +94,6 @@ export default class Domain extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -134,7 +114,6 @@ export default class Domain extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -142,11 +121,6 @@ export default class Domain extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -180,12 +154,6 @@ export default class Domain extends BaseModel {
     description: "Domain - acmeinc.com for example.",
     example: "status.acmeinc.com",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Domain,
-    length: ColumnLength.Domain,
-    transformer: DomainType.getDatabaseTransformer(),
-  })
   @UniqueColumnBy("projectId")
   public domain?: DomainType = undefined;
 
@@ -210,11 +178,6 @@ export default class Domain extends BaseModel {
     computed: true,
     title: "Slug",
     description: "Friendly globally unique name for your object",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Slug,
-    length: ColumnLength.Slug,
   })
   public slug?: string = undefined;
 
@@ -244,17 +207,6 @@ export default class Domain extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -281,11 +233,6 @@ export default class Domain extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -332,10 +279,6 @@ export default class Domain extends BaseModel {
      */
     canReadOnRelationQuery: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
-  })
   public isVerified?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -363,12 +306,6 @@ export default class Domain extends BaseModel {
       "Verification text that you need to add to your domains TXT record to veify the domain.",
     example: "oneuptime-verify=a1b2c3d4e5f67890abcdef1234567890",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-    unique: true,
   })
   public domainVerificationText?: string = undefined;
 }

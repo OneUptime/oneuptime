@@ -1,7 +1,6 @@
 import DatabaseProperty from "./Database/DatabaseProperty";
 import BadDataException from "./Exception/BadDataException";
 import { JSONObject, ObjectType } from "./JSON";
-import { FindOperator } from "typeorm";
 
 export default class Name extends DatabaseProperty {
   private _title: string = "";
@@ -48,7 +47,7 @@ export default class Name extends DatabaseProperty {
   }
 
   public static override toDatabase(
-    value: Name | FindOperator<Name>,
+    value: Name,
   ): string | null {
     if (value) {
       if (typeof value === "string") {

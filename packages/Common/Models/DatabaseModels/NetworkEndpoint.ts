@@ -6,8 +6,6 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -19,7 +17,6 @@ import UniqueColumnBy from "../../Types/Database/UniqueColumnBy";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @EnableDocumentation()
 @TenantColumn("projectId")
@@ -60,15 +57,10 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   ],
 })
 @CrudApiEndpoint(new Route("/network-endpoint"))
-@Index(["projectId", "attachedNetworkDeviceId"])
 /*
  * A MAC address is unique per project, but only among live rows - soft-deleted
  * endpoints must not block re-discovery of the same MAC.
  */
-@Index(["projectId", "macAddress"], {
-  unique: true,
-  where: '"deletedAt" IS NULL',
-})
 /*
  * A project's live endpoints by when they were last seen, to the day: what
  * the job that removes devices no longer seen (DiscoveredDeviceAgeOut, issue
@@ -77,9 +69,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
  * project. It holds coarseLastSeenAt, not lastSeenAt, so the walk's refresh
  * of lastSeenAt changes no indexed column and can be a HOT update.
  */
-@Index(["projectId", "coarseLastSeenAt"], {
-  where: '"deletedAt" IS NULL',
-})
 @TableMetadata({
   tableName: "NetworkEndpoint",
   singularName: "Network Endpoint",
@@ -88,9 +77,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   tableDescription:
     "LAN endpoints (POS terminals, kiosks, cameras, printers) discovered via ARP and FDB walks of Network Devices, and from a network controller's client list. Rows are upserted by the server; users can classify them.",
   displayNameColumn: "ipAddress",
-})
-@Entity({
-  name: "NetworkEndpoint",
 })
 export default class NetworkEndpoint extends BaseModel {
   @ColumnAccessControl({
@@ -121,18 +107,6 @@ export default class NetworkEndpoint extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -163,11 +137,6 @@ export default class NetworkEndpoint extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public projectId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -191,7 +160,6 @@ export default class NetworkEndpoint extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
@@ -200,11 +168,6 @@ export default class NetworkEndpoint extends BaseModel {
     description:
       "MAC address of this endpoint, colon-separated hex. One row per MAC per project.",
     example: "aa:bb:cc:dd:ee:ff",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   @UniqueColumnBy("projectId")
   public macAddress?: string = undefined;
@@ -237,11 +200,6 @@ export default class NetworkEndpoint extends BaseModel {
     example: "10.42.7.31",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public ipAddress?: string = undefined;
 
   @ColumnAccessControl({
@@ -267,11 +225,6 @@ export default class NetworkEndpoint extends BaseModel {
       "What a network controller calls this endpoint, such as the name in its Meraki client list. Managed by the server.",
     example: "kitchen-display-04",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public hostname?: string = undefined;
 
   @ColumnAccessControl({
@@ -295,11 +248,6 @@ export default class NetworkEndpoint extends BaseModel {
     description:
       "The network controller that reported where this endpoint is attached, such as meraki. Empty when a walk of a switch or router found it. Managed by the server.",
     example: "meraki",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public attachmentSource?: string = undefined;
 
@@ -329,11 +277,6 @@ export default class NetworkEndpoint extends BaseModel {
     description:
       "Hardware vendor derived from the MAC OUI prefix. Managed by the server.",
     example: "Ingenico",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public vendor?: string = undefined;
 
@@ -374,11 +317,6 @@ export default class NetworkEndpoint extends BaseModel {
       "User-editable classification of this endpoint (POS, Kiosk, Camera, Printer, ...)",
     example: "POS",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public classification?: string = undefined;
 
   @ColumnAccessControl({
@@ -403,18 +341,6 @@ export default class NetworkEndpoint extends BaseModel {
     description:
       "Relation to the Network Device this endpoint was last seen attached to",
   })
-  @ManyToOne(
-    () => {
-      return NetworkDevice;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "attachedNetworkDeviceId" })
   public attachedNetworkDevice?: NetworkDevice = undefined;
 
   @ColumnAccessControl({
@@ -431,7 +357,6 @@ export default class NetworkEndpoint extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -439,11 +364,6 @@ export default class NetworkEndpoint extends BaseModel {
     title: "Attached Network Device ID",
     description:
       "ID of the Network Device this endpoint was last seen attached to",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public attachedNetworkDeviceId?: ObjectID = undefined;
 
@@ -470,10 +390,6 @@ export default class NetworkEndpoint extends BaseModel {
       "SNMP ifIndex of the switch port this endpoint was last seen on. Managed by the server.",
     example: "12",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
-  })
   public attachedInterfaceIndex?: number = undefined;
 
   @ColumnAccessControl({
@@ -499,11 +415,6 @@ export default class NetworkEndpoint extends BaseModel {
       "Name of the switch port this endpoint was last seen on. Managed by the server.",
     example: "GigabitEthernet0/12",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public attachedPortName?: string = undefined;
 
   @ColumnAccessControl({
@@ -528,10 +439,6 @@ export default class NetworkEndpoint extends BaseModel {
     description:
       "VLAN this endpoint was last seen on, from the FDB walk. Managed by the server.",
     example: "42",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
   })
   public vlanId?: number = undefined;
 
@@ -570,18 +477,6 @@ export default class NetworkEndpoint extends BaseModel {
     title: "Network Site",
     description: "Relation to the Network Site this endpoint belongs to",
   })
-  @ManyToOne(
-    () => {
-      return NetworkSite;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "siteId" })
   public site?: NetworkSite = undefined;
 
   @ColumnAccessControl({
@@ -612,7 +507,6 @@ export default class NetworkEndpoint extends BaseModel {
       Permission.EditNetworkEndpoint,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -620,11 +514,6 @@ export default class NetworkEndpoint extends BaseModel {
     title: "Network Site ID",
     description: "ID of the Network Site this endpoint belongs to",
     serverOwned: ServerOwned.Shared,
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public siteId?: ObjectID = undefined;
 
@@ -648,10 +537,6 @@ export default class NetworkEndpoint extends BaseModel {
     canReadOnRelationQuery: true,
     title: "First Seen At",
     description: "When this endpoint was first discovered on the network",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public firstSeenAt?: Date = undefined;
 
@@ -678,10 +563,6 @@ export default class NetworkEndpoint extends BaseModel {
     description:
       "When this endpoint was last seen in an ARP or FDB walk, or in a network controller's client list. While a walk keeps seeing it unchanged, this is refreshed every 15 minutes, so it is accurate to within 15 minutes and one poll.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public lastSeenAt?: Date = undefined;
 
   /*
@@ -707,10 +588,6 @@ export default class NetworkEndpoint extends BaseModel {
     description:
       "When this endpoint was last seen, to within a day. Managed by the server, for removing devices no longer seen.",
     hideColumnInDocumentation: true,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public coarseLastSeenAt?: Date = undefined;
 
@@ -746,10 +623,6 @@ export default class NetworkEndpoint extends BaseModel {
       "When the device this endpoint is attached to last saw it there. Managed by the server, so an older walk of that device never moves the endpoint back to a port it left.",
     hideColumnInDocumentation: true,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public attachmentSeenAt?: Date = undefined;
 
   /*
@@ -783,10 +656,6 @@ export default class NetworkEndpoint extends BaseModel {
     description:
       "When a person last added this endpoint or changed its vendor, IP address or site. Managed by the server.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public editedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -818,17 +687,6 @@ export default class NetworkEndpoint extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -857,11 +715,6 @@ export default class NetworkEndpoint extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

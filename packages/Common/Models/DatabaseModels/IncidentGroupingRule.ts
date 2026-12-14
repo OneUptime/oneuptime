@@ -10,8 +10,6 @@ import RuleBaseModel from "./DatabaseBaseModel/RuleBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -23,15 +21,6 @@ import ListOrderColumn from "../../Types/Database/ListOrderColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 
 export interface IncidentGroupingRuleMatchCriteria {
   monitorIds?: Array<string>;
@@ -85,9 +74,6 @@ export interface EpisodeMemberRoleAssignment {
   ],
 })
 @CrudApiEndpoint(new Route("/incident-grouping-rule"))
-@Entity({
-  name: "IncidentGroupingRule",
-})
 @EnableWorkflow({
   create: true,
   delete: true,
@@ -128,18 +114,6 @@ export default class IncidentGroupingRule extends RuleBaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -160,18 +134,12 @@ export default class IncidentGroupingRule extends RuleBaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -197,18 +165,12 @@ export default class IncidentGroupingRule extends RuleBaseModel {
       Permission.EditIncidentGroupingRule,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
     canReadOnRelationQuery: true,
     title: "Name",
     description: "Name of this incident grouping rule",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public name?: string = undefined;
 
@@ -240,11 +202,6 @@ export default class IncidentGroupingRule extends RuleBaseModel {
     title: "Description",
     description: "Description of this incident grouping rule",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -269,7 +226,6 @@ export default class IncidentGroupingRule extends RuleBaseModel {
       Permission.EditIncidentGroupingRule,
     ],
   })
-  @Index()
   @TableColumn({
     required: false,
     type: TableColumnType.Number,
@@ -277,11 +233,6 @@ export default class IncidentGroupingRule extends RuleBaseModel {
     description:
       "Where this rule sits in the list. Rules are evaluated from the top of the list down, lowest number first. A new rule is added to the end of the list. Setting a number places it there and moves no other one: two at one number are read the older first. In the dashboard, drag the rows to reorder them.",
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 1,
   })
   public priority?: number = undefined;
 
@@ -307,7 +258,6 @@ export default class IncidentGroupingRule extends RuleBaseModel {
       Permission.EditIncidentGroupingRule,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.Boolean,
@@ -315,11 +265,6 @@ export default class IncidentGroupingRule extends RuleBaseModel {
     description: "Whether this rule is enabled",
     defaultValue: true,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
   })
   public isEnabled?: boolean = undefined;
 
@@ -351,10 +296,6 @@ export default class IncidentGroupingRule extends RuleBaseModel {
     title: "Match Criteria",
     description:
       "JSON object defining the criteria for matching incidents to this rule",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public matchCriteria?: IncidentGroupingRuleMatchCriteria = undefined;
 
@@ -390,23 +331,6 @@ export default class IncidentGroupingRule extends RuleBaseModel {
     description:
       "Only group incidents from these monitors. Leave empty to match incidents from any monitor.",
   })
-  @ManyToMany(
-    () => {
-      return Monitor;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentGroupingRuleMonitor",
-    inverseJoinColumn: {
-      name: "monitorId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentGroupingRuleId",
-      referencedColumnName: "_id",
-    },
-  })
   public monitors?: Array<Monitor> = undefined;
 
   @ColumnAccessControl({
@@ -438,23 +362,6 @@ export default class IncidentGroupingRule extends RuleBaseModel {
     title: "Incident Severities",
     description:
       "Only group incidents with these severities. Leave empty to match incidents of any severity.",
-  })
-  @ManyToMany(
-    () => {
-      return IncidentSeverity;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentGroupingRuleIncidentSeverity",
-    inverseJoinColumn: {
-      name: "incidentSeverityId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentGroupingRuleId",
-      referencedColumnName: "_id",
-    },
   })
   public incidentSeverities?: Array<IncidentSeverity> = undefined;
 
@@ -488,23 +395,6 @@ export default class IncidentGroupingRule extends RuleBaseModel {
     description:
       "Only group incidents that have at least one of these labels. Leave empty to match incidents regardless of incident labels.",
   })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentGroupingRuleIncidentLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentGroupingRuleId",
-      referencedColumnName: "_id",
-    },
-  })
   public incidentLabels?: Array<Label> = undefined;
 
   @ColumnAccessControl({
@@ -537,23 +427,6 @@ export default class IncidentGroupingRule extends RuleBaseModel {
     description:
       "Only group incidents from monitors that have at least one of these labels. Leave empty to match incidents regardless of monitor labels.",
   })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentGroupingRuleMonitorLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentGroupingRuleId",
-      referencedColumnName: "_id",
-    },
-  })
   public monitorLabels?: Array<Label> = undefined;
 
   @ColumnAccessControl({
@@ -584,11 +457,6 @@ export default class IncidentGroupingRule extends RuleBaseModel {
     title: "Incident Title Pattern",
     description:
       "Regular expression pattern to match incident titles. Leave empty to match any title. Example: 'CPU.*high' matches titles containing 'CPU' followed by 'high'.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
   })
   public incidentTitlePattern?: string = undefined;
 
@@ -621,11 +489,6 @@ export default class IncidentGroupingRule extends RuleBaseModel {
     description:
       "Regular expression pattern to match incident descriptions. Leave empty to match any description.",
   })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
-  })
   public incidentDescriptionPattern?: string = undefined;
 
   @ColumnAccessControl({
@@ -657,11 +520,6 @@ export default class IncidentGroupingRule extends RuleBaseModel {
     description:
       "Regular expression pattern to match monitor names. Leave empty to match any monitor name. Example: 'prod-.*' matches monitors starting with 'prod-'.",
   })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
-  })
   public monitorNamePattern?: string = undefined;
 
   @ColumnAccessControl({
@@ -692,11 +550,6 @@ export default class IncidentGroupingRule extends RuleBaseModel {
     title: "Monitor Description Pattern",
     description:
       "Regular expression pattern to match monitor descriptions. Leave empty to match any monitor description.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
   })
   public monitorDescriptionPattern?: string = undefined;
 
@@ -733,11 +586,6 @@ export default class IncidentGroupingRule extends RuleBaseModel {
     defaultValue: false,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public groupByMonitor?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -770,11 +618,6 @@ export default class IncidentGroupingRule extends RuleBaseModel {
       "When enabled, incidents with different severities will be grouped into separate episodes. When disabled, incidents of any severity can be grouped together.",
     defaultValue: false,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public groupBySeverity?: boolean = undefined;
 
@@ -809,11 +652,6 @@ export default class IncidentGroupingRule extends RuleBaseModel {
     defaultValue: false,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public groupByIncidentTitle?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -847,11 +685,6 @@ export default class IncidentGroupingRule extends RuleBaseModel {
     defaultValue: false,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public groupByIncidentLabels?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -884,11 +717,6 @@ export default class IncidentGroupingRule extends RuleBaseModel {
       "When enabled, incidents whose monitors have different sets of labels will be grouped into separate episodes (exact set match). When disabled, monitor labels are ignored for grouping.",
     defaultValue: false,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public groupByMonitorLabels?: boolean = undefined;
 
@@ -930,11 +758,6 @@ export default class IncidentGroupingRule extends RuleBaseModel {
     defaultValue: false,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public groupByConnectedServices?: boolean = undefined;
 
   /*
@@ -974,11 +797,6 @@ export default class IncidentGroupingRule extends RuleBaseModel {
     defaultValue: false,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public groupByAffectedResource?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -1012,11 +830,6 @@ export default class IncidentGroupingRule extends RuleBaseModel {
     defaultValue: false,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public enableTimeWindow?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -1049,11 +862,6 @@ export default class IncidentGroupingRule extends RuleBaseModel {
       "Rolling time window in minutes. Incidents are grouped if they arrive within this gap from the last incident.",
     defaultValue: 60,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 60,
   })
   public timeWindowMinutes?: number = undefined;
 
@@ -1095,11 +903,6 @@ export default class IncidentGroupingRule extends RuleBaseModel {
     defaultValue: false,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public enableMinimumIncidentCount?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -1133,11 +936,6 @@ export default class IncidentGroupingRule extends RuleBaseModel {
     defaultValue: 3,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 3,
-  })
   public minimumIncidentCount?: number = undefined;
 
   @ColumnAccessControl({
@@ -1168,10 +966,6 @@ export default class IncidentGroupingRule extends RuleBaseModel {
     title: "Group By Fields",
     description:
       "JSON object defining the fields to group incidents by (e.g., monitorId, severity)",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public groupByFields?: IncidentGroupingRuleGroupByFields = undefined;
 
@@ -1204,10 +998,6 @@ export default class IncidentGroupingRule extends RuleBaseModel {
     description:
       "Template for generating episode titles. Supports placeholders like {{incidentSeverity}}, {{monitorName}}, {{incidentTitle}}, {{incidentDescription}}",
   })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-  })
   public episodeTitleTemplate?: string = undefined;
 
   @ColumnAccessControl({
@@ -1238,10 +1028,6 @@ export default class IncidentGroupingRule extends RuleBaseModel {
     title: "Episode Description Template",
     description:
       "Template for generating episode descriptions. Supports placeholders like {{incidentSeverity}}, {{monitorName}}, {{incidentTitle}}, {{incidentDescription}}",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
   })
   public episodeDescriptionTemplate?: string = undefined;
 
@@ -1276,11 +1062,6 @@ export default class IncidentGroupingRule extends RuleBaseModel {
     defaultValue: false,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public enableResolveDelay?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -1313,11 +1094,6 @@ export default class IncidentGroupingRule extends RuleBaseModel {
       "Grace period in minutes before auto-resolving an episode after all incidents are resolved",
     defaultValue: 0,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 0,
   })
   public resolveDelayMinutes?: number = undefined;
 
@@ -1352,11 +1128,6 @@ export default class IncidentGroupingRule extends RuleBaseModel {
     defaultValue: false,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public enableReopenWindow?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -1389,11 +1160,6 @@ export default class IncidentGroupingRule extends RuleBaseModel {
       "Time window in minutes to reopen a recently resolved episode instead of creating a new one",
     defaultValue: 0,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 0,
   })
   public reopenWindowMinutes?: number = undefined;
 
@@ -1428,11 +1194,6 @@ export default class IncidentGroupingRule extends RuleBaseModel {
     defaultValue: false,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public enableInactivityTimeout?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -1466,11 +1227,6 @@ export default class IncidentGroupingRule extends RuleBaseModel {
     defaultValue: 60,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 60,
-  })
   public inactivityTimeoutMinutes?: number = undefined;
 
   @ColumnAccessControl({
@@ -1502,23 +1258,6 @@ export default class IncidentGroupingRule extends RuleBaseModel {
     title: "On-Call Policies",
     description:
       "List of on-call policies to execute for episodes created by this rule.",
-  })
-  @ManyToMany(
-    () => {
-      return OnCallDutyPolicy;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentGroupingRuleOnCallDutyPolicy",
-    inverseJoinColumn: {
-      name: "onCallDutyPolicyId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentGroupingRuleId",
-      referencedColumnName: "_id",
-    },
   })
   public onCallDutyPolicies?: Array<OnCallDutyPolicy> = undefined;
 
@@ -1552,18 +1291,6 @@ export default class IncidentGroupingRule extends RuleBaseModel {
     description:
       "Kept for API compatibility: copied to the assignedToUser of each episode this rule opens while the user is a member of the project. OneUptime does not show it anywhere; to make someone responsible for those episodes, use episodeOwnerUsers.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "defaultAssignToUserId" })
   public defaultAssignToUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -1588,18 +1315,12 @@ export default class IncidentGroupingRule extends RuleBaseModel {
       Permission.EditIncidentGroupingRule,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     title: "Default Assign To User ID",
     description:
       "ID of defaultAssignToUser. Kept for API compatibility: OneUptime does not show it anywhere. To make someone responsible for the episodes this rule opens, use episodeOwnerUsers.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public defaultAssignToUserId?: ObjectID = undefined;
 
@@ -1633,18 +1354,6 @@ export default class IncidentGroupingRule extends RuleBaseModel {
     description:
       "Kept for API compatibility: copied to the assignedToTeam of each episode this rule opens while the team belongs to the project. OneUptime does not show it anywhere; to make a team responsible for those episodes, use episodeOwnerTeams.",
   })
-  @ManyToOne(
-    () => {
-      return Team;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "defaultAssignToTeamId" })
   public defaultAssignToTeam?: Team = undefined;
 
   @ColumnAccessControl({
@@ -1669,18 +1378,12 @@ export default class IncidentGroupingRule extends RuleBaseModel {
       Permission.EditIncidentGroupingRule,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     title: "Default Assign To Team ID",
     description:
       "ID of defaultAssignToTeam. Kept for API compatibility: OneUptime does not show it anywhere. To make a team responsible for the episodes this rule opens, use episodeOwnerTeams.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public defaultAssignToTeamId?: ObjectID = undefined;
 
@@ -1716,23 +1419,6 @@ export default class IncidentGroupingRule extends RuleBaseModel {
     description:
       "Labels to automatically apply to episodes created by this rule.",
   })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentGroupingRuleEpisodeLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentGroupingRuleId",
-      referencedColumnName: "_id",
-    },
-  })
   public episodeLabels?: Array<Label> = undefined;
 
   @ColumnAccessControl({
@@ -1764,23 +1450,6 @@ export default class IncidentGroupingRule extends RuleBaseModel {
     title: "Episode Owner Users",
     description:
       "Users added as owners of every episode this rule opens, and notified like any owner. Each must be a member of the project.",
-  })
-  @ManyToMany(
-    () => {
-      return User;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentGroupingRuleEpisodeOwnerUser",
-    inverseJoinColumn: {
-      name: "userId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentGroupingRuleId",
-      referencedColumnName: "_id",
-    },
   })
   public episodeOwnerUsers?: Array<User> = undefined;
 
@@ -1814,23 +1483,6 @@ export default class IncidentGroupingRule extends RuleBaseModel {
     description:
       "Teams added as owners of every episode this rule opens, and notified like any owner. Each must be a team of the project.",
   })
-  @ManyToMany(
-    () => {
-      return Team;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentGroupingRuleEpisodeOwnerTeam",
-    inverseJoinColumn: {
-      name: "teamId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentGroupingRuleId",
-      referencedColumnName: "_id",
-    },
-  })
   public episodeOwnerTeams?: Array<Team> = undefined;
 
   @ColumnAccessControl({
@@ -1863,23 +1515,6 @@ export default class IncidentGroupingRule extends RuleBaseModel {
     description:
       "Incident roles to display in the episode members form. Select the roles that can be assigned to episode members.",
   })
-  @ManyToMany(
-    () => {
-      return IncidentRole;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentGroupingRuleEpisodeMemberRole",
-    inverseJoinColumn: {
-      name: "incidentRoleId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentGroupingRuleId",
-      referencedColumnName: "_id",
-    },
-  })
   public episodeMemberRoles?: Array<IncidentRole> = undefined;
 
   @ColumnAccessControl({
@@ -1911,10 +1546,6 @@ export default class IncidentGroupingRule extends RuleBaseModel {
     description:
       "Users with specific incident roles to automatically add as members to episodes created by this rule. Each assignment includes a user ID and an incident role ID.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public episodeMemberRoleAssignments?: Array<EpisodeMemberRoleAssignment> =
     undefined;
 
@@ -1944,17 +1575,6 @@ export default class IncidentGroupingRule extends RuleBaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -1981,11 +1601,6 @@ export default class IncidentGroupingRule extends RuleBaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public createdByUserId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -2010,7 +1625,6 @@ export default class IncidentGroupingRule extends RuleBaseModel {
       Permission.EditIncidentGroupingRule,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.Boolean,
@@ -2019,11 +1633,6 @@ export default class IncidentGroupingRule extends RuleBaseModel {
       "Should episodes created by this rule be shown on the status page?",
     defaultValue: false,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public showEpisodeOnStatusPage?: boolean = undefined;
 }

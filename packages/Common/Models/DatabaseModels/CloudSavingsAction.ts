@@ -19,8 +19,6 @@ import {
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -31,14 +29,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  ManyToOne,
-  ValueTransformer,
-} from "typeorm";
 
 /*
  * ONE CHANGE ONEUPTIME MAKES - OR PROPOSES TO MAKE - IN A CLOUD FOR A
@@ -71,24 +61,6 @@ import {
  */
 
 // Postgres answers a decimal as text: read it back as the number it is.
-const decimalTransformer: ValueTransformer = {
-  to: (value: number | null | undefined): number | null => {
-    if (value === null || value === undefined) {
-      return null;
-    }
-    return value;
-  },
-  from: (value: string | number | null | undefined): number | null => {
-    if (value === null || value === undefined) {
-      return null;
-    }
-    if (typeof value === "number") {
-      return value;
-    }
-    const parsed: number = parseFloat(value);
-    return Number.isFinite(parsed) ? parsed : null;
-  },
-};
 
 // Read by those who read the project's cloud resources, as its savings are.
 const READ_PERMISSIONS: Array<Permission> = [
@@ -125,10 +97,6 @@ const READ_PERMISSIONS: Array<Permission> = [
   tableDescription:
     "Changes OneUptime proposes or makes in your connected clouds to act on a saving - stop an idle instance, delete an unattached disk, release an idle address, resize - with who approved each, whether it can be undone, and what the bill showed it saved. Written by OneUptime; not user-editable.",
 })
-@Index(["projectId", "status", "appliedAt"])
-@Entity({
-  name: "CloudSavingsAction",
-})
 export default class CloudSavingsAction extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -142,18 +110,6 @@ export default class CloudSavingsAction extends BaseModel {
     title: "Project",
     description: "Relation to the project this change belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -167,11 +123,6 @@ export default class CloudSavingsAction extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this change belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -187,18 +138,6 @@ export default class CloudSavingsAction extends BaseModel {
     title: "Cloud Account",
     description: "The account the resource is in.",
   })
-  @ManyToOne(
-    () => {
-      return CloudAccount;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "cloudAccountId" })
   public cloudAccount?: CloudAccount = undefined;
 
   @ColumnAccessControl({
@@ -206,18 +145,12 @@ export default class CloudSavingsAction extends BaseModel {
     read: READ_PERMISSIONS,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Cloud Account ID",
     description: "ID of the account the resource is in.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public cloudAccountId?: ObjectID = undefined;
 
@@ -233,18 +166,6 @@ export default class CloudSavingsAction extends BaseModel {
     title: "Cloud Connection",
     description: "The connection the change is made through.",
   })
-  @ManyToOne(
-    () => {
-      return CloudConnection;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "cloudConnectionId" })
   public cloudConnection?: CloudConnection = undefined;
 
   @ColumnAccessControl({
@@ -258,11 +179,6 @@ export default class CloudSavingsAction extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Cloud Connection ID",
     description: "ID of the connection the change is made through.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public cloudConnectionId?: ObjectID = undefined;
 
@@ -278,18 +194,6 @@ export default class CloudSavingsAction extends BaseModel {
     title: "Cloud Resource",
     description: "The resource the change is made to, when OneUptime holds it.",
   })
-  @ManyToOne(
-    () => {
-      return CloudResource;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "cloudResourceId" })
   public cloudResource?: CloudResource = undefined;
 
   @ColumnAccessControl({
@@ -297,7 +201,6 @@ export default class CloudSavingsAction extends BaseModel {
     read: READ_PERMISSIONS,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -305,11 +208,6 @@ export default class CloudSavingsAction extends BaseModel {
     title: "Cloud Resource ID",
     description:
       "ID of the resource the change is made to, when OneUptime holds it.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public cloudResourceId?: ObjectID = undefined;
 
@@ -326,18 +224,6 @@ export default class CloudSavingsAction extends BaseModel {
     description:
       "The off-hours schedule that stopped the resource, for a schedule's stop.",
   })
-  @ManyToOne(
-    () => {
-      return CloudOffHoursSchedule;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "cloudOffHoursScheduleId" })
   public cloudOffHoursSchedule?: CloudOffHoursSchedule = undefined;
 
   @ColumnAccessControl({
@@ -345,7 +231,6 @@ export default class CloudSavingsAction extends BaseModel {
     read: READ_PERMISSIONS,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -353,11 +238,6 @@ export default class CloudSavingsAction extends BaseModel {
     title: "Off-Hours Schedule ID",
     description:
       "ID of the off-hours schedule that stopped the resource, for a schedule's stop.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public cloudOffHoursScheduleId?: ObjectID = undefined;
 
@@ -372,11 +252,6 @@ export default class CloudSavingsAction extends BaseModel {
     title: "Recommendation ID",
     description:
       "The recommender's own id of the saving the change acts on, kept after the saving is gone from the recommender.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
   })
   public recommendationId?: string = undefined;
 
@@ -393,11 +268,6 @@ export default class CloudSavingsAction extends BaseModel {
     title: "Cloud",
     description: "Which cloud the resource is in: 'aws', 'azure' or 'gcp'.",
     example: "aws",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: false,
-    length: ColumnLength.ShortText,
   })
   public provider?: CloudProvider = undefined;
 
@@ -416,11 +286,6 @@ export default class CloudSavingsAction extends BaseModel {
       "What the change does: StopInstance, StopDatabase, ChangeVolumeType, DeleteVolume, DeleteSnapshot, DeleteImage, ReleaseAddress, ResizeInstance or ResizeDatabase.",
     example: "StopInstance",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: false,
-    length: ColumnLength.ShortText,
-  })
   public kind?: CloudSavingsActionKind = undefined;
 
   @ColumnAccessControl({
@@ -428,7 +293,6 @@ export default class CloudSavingsAction extends BaseModel {
     read: READ_PERMISSIONS,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ShortText,
     required: true,
@@ -439,12 +303,6 @@ export default class CloudSavingsAction extends BaseModel {
       "Where the change is: Proposed (waiting for an owner), Applying, Applied, AppliedWithoutAsking, Failed, Dismissed, Undoing, Undone, Expired, or Ended (an off-hours stop the schedule started again).",
     defaultValue: CloudSavingsActionStatus.Proposed,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: false,
-    length: ColumnLength.ShortText,
-    default: CloudSavingsActionStatus.Proposed,
   })
   public status?: CloudSavingsActionStatus = undefined;
 
@@ -461,11 +319,6 @@ export default class CloudSavingsAction extends BaseModel {
     description:
       "Who started it: a Person who pressed Apply, an AI Rule, or an off-hours Schedule.",
     example: "Person",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: false,
-    length: ColumnLength.ShortText,
   })
   public origin?: CloudSavingsActionOrigin = undefined;
 
@@ -484,12 +337,6 @@ export default class CloudSavingsAction extends BaseModel {
     defaultValue: CloudResourceEnvironment.Unknown,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: false,
-    length: ColumnLength.ShortText,
-    default: CloudResourceEnvironment.Unknown,
-  })
   public environment?: CloudResourceEnvironment = undefined;
 
   @ColumnAccessControl({
@@ -503,11 +350,6 @@ export default class CloudSavingsAction extends BaseModel {
     title: "Resource",
     description:
       "The resource as its cloud names it: an ARN, an ARM id, a full resource name.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: false,
-    length: ColumnLength.LongText,
   })
   public resourceId?: string = undefined;
 
@@ -523,11 +365,6 @@ export default class CloudSavingsAction extends BaseModel {
     title: "Resource Name",
     description: "What the resource is called.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: true,
-    length: ColumnLength.ShortText,
-  })
   public resourceName?: string = undefined;
 
   @ColumnAccessControl({
@@ -541,11 +378,6 @@ export default class CloudSavingsAction extends BaseModel {
     title: "Resource Type",
     description: "What kind of resource it is, in its cloud's words.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: true,
-    length: ColumnLength.ShortText,
-  })
   public resourceType?: string = undefined;
 
   @ColumnAccessControl({
@@ -558,11 +390,6 @@ export default class CloudSavingsAction extends BaseModel {
     required: false,
     title: "Region",
     description: "The Region or zone the resource is in; empty when none.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: true,
-    length: ColumnLength.ShortText,
   })
   public region?: string = undefined;
 
@@ -578,11 +405,6 @@ export default class CloudSavingsAction extends BaseModel {
     description:
       "What the resource is before the change: a size, a class, a volume type.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: true,
-    length: ColumnLength.ShortText,
-  })
   public fromConfiguration?: string = undefined;
 
   @ColumnAccessControl({
@@ -595,11 +417,6 @@ export default class CloudSavingsAction extends BaseModel {
     required: false,
     title: "To",
     description: "What the change makes it: a size, a class, a volume type.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: true,
-    length: ColumnLength.ShortText,
   })
   public toConfiguration?: string = undefined;
 
@@ -617,11 +434,6 @@ export default class CloudSavingsAction extends BaseModel {
     defaultValue: false,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public finalSnapshot?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -636,11 +448,6 @@ export default class CloudSavingsAction extends BaseModel {
     title: "Undo",
     description:
       "Whether it can be undone: Undoable, FromSnapshot (made again from its final snapshot) or Never.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: false,
-    length: ColumnLength.ShortText,
   })
   public undo?: CloudSavingsActionUndo = undefined;
 
@@ -657,11 +464,6 @@ export default class CloudSavingsAction extends BaseModel {
     description: "What the saving promised a month, in its currency.",
     example: "182.4",
   })
-  @Column({
-    type: ColumnType.Decimal,
-    nullable: false,
-    transformer: decimalTransformer,
-  })
   public monthlySavings?: number = undefined;
 
   @ColumnAccessControl({
@@ -675,11 +477,6 @@ export default class CloudSavingsAction extends BaseModel {
     title: "Currency",
     description: "The currency the figures are in.",
     example: "USD",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: false,
-    length: ColumnLength.ShortText,
   })
   public currency?: string = undefined;
 
@@ -695,10 +492,6 @@ export default class CloudSavingsAction extends BaseModel {
     description:
       "The resource as the change addresses it in its cloud: its id, Region or zone, and account.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public target?: JSONObject = undefined;
 
   @ColumnAccessControl({
@@ -713,10 +506,6 @@ export default class CloudSavingsAction extends BaseModel {
     description:
       "Where the change is in its steps, and what it did: what undo puts back.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public progress?: JSONObject = undefined;
 
   @ColumnAccessControl({
@@ -730,10 +519,6 @@ export default class CloudSavingsAction extends BaseModel {
     title: "Undo Progress",
     description: "Where taking the change back is in its steps.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public undoProgress?: JSONObject = undefined;
 
   @ColumnAccessControl({
@@ -746,11 +531,6 @@ export default class CloudSavingsAction extends BaseModel {
     required: false,
     title: "Summary",
     description: "What was done, in a sentence: what the timeline shows.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
   })
   public summary?: string = undefined;
 
@@ -766,11 +546,6 @@ export default class CloudSavingsAction extends BaseModel {
     description:
       "Why the change, or its undo, failed, and what was done before it did.",
   })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
-  })
   public failureMessage?: string = undefined;
 
   @ColumnAccessControl({
@@ -778,7 +553,6 @@ export default class CloudSavingsAction extends BaseModel {
     read: READ_PERMISSIONS,
     update: [],
   })
-  @Index()
   @TableColumn({
     volatile: true,
     type: TableColumnType.Date,
@@ -786,10 +560,6 @@ export default class CloudSavingsAction extends BaseModel {
     title: "Next Step At",
     description:
       "When the change's next step is taken, while it is applying or being undone.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public nextStepAt?: Date = undefined;
 
@@ -805,17 +575,6 @@ export default class CloudSavingsAction extends BaseModel {
     title: "Requested by User",
     description: "The person who pressed Apply.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "requestedByUserId" })
   public requestedByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -828,11 +587,6 @@ export default class CloudSavingsAction extends BaseModel {
     required: false,
     title: "Requested by User ID",
     description: "ID of the person who pressed Apply.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public requestedByUserId?: ObjectID = undefined;
 
@@ -849,17 +603,6 @@ export default class CloudSavingsAction extends BaseModel {
     description:
       "For a change that needs two approvals: the first person who approved it.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "firstApprovedByUserId" })
   public firstApprovedByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -874,11 +617,6 @@ export default class CloudSavingsAction extends BaseModel {
     description:
       "For a change that needs two approvals: ID of the first person who approved it.",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public firstApprovedByUserId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -891,10 +629,6 @@ export default class CloudSavingsAction extends BaseModel {
     required: false,
     title: "First Approved At",
     description: "When the first of two approvals was given.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public firstApprovedAt?: Date = undefined;
 
@@ -911,17 +645,6 @@ export default class CloudSavingsAction extends BaseModel {
     description:
       "The person whose approval made the change, and who it ran as.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "approvedByUserId" })
   public approvedByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -936,11 +659,6 @@ export default class CloudSavingsAction extends BaseModel {
     description:
       "ID of the person whose approval made the change, and who it ran as.",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public approvedByUserId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -953,10 +671,6 @@ export default class CloudSavingsAction extends BaseModel {
     required: false,
     title: "Approved At",
     description: "When the change was approved.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public approvedAt?: Date = undefined;
 
@@ -972,11 +686,6 @@ export default class CloudSavingsAction extends BaseModel {
     description:
       "ID of the AI rule for savings that proposed or made the change.",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public autoRemediationRuleId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -991,11 +700,6 @@ export default class CloudSavingsAction extends BaseModel {
     description:
       "The name of the AI rule for savings that proposed or made the change, as it was then.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: true,
-    length: ColumnLength.ShortText,
-  })
   public autoRemediationRuleName?: string = undefined;
 
   @ColumnAccessControl({
@@ -1003,16 +707,11 @@ export default class CloudSavingsAction extends BaseModel {
     read: READ_PERMISSIONS,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.Date,
     required: false,
     title: "Applied At",
     description: "When the change was made in the cloud.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public appliedAt?: Date = undefined;
 
@@ -1031,10 +730,6 @@ export default class CloudSavingsAction extends BaseModel {
     title: "Change Failed At",
     description: "When the change failed.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public failedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -1049,17 +744,6 @@ export default class CloudSavingsAction extends BaseModel {
     title: "Dismissed by User",
     description: "The person who said no.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "dismissedByUserId" })
   public dismissedByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -1072,11 +756,6 @@ export default class CloudSavingsAction extends BaseModel {
     required: false,
     title: "Dismissed by User ID",
     description: "ID of the person who said no.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public dismissedByUserId?: ObjectID = undefined;
 
@@ -1091,10 +770,6 @@ export default class CloudSavingsAction extends BaseModel {
     title: "Dismissed At",
     description: "When the change was dismissed.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public dismissedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -1107,11 +782,6 @@ export default class CloudSavingsAction extends BaseModel {
     required: false,
     title: "Dismiss Reason",
     description: "Why the change was dismissed.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
   })
   public dismissReason?: string = undefined;
 
@@ -1127,17 +797,6 @@ export default class CloudSavingsAction extends BaseModel {
     title: "Undone by User",
     description: "The person who took the change back.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "undoneByUserId" })
   public undoneByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -1150,11 +809,6 @@ export default class CloudSavingsAction extends BaseModel {
     required: false,
     title: "Undone by User ID",
     description: "ID of the person who took the change back.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public undoneByUserId?: ObjectID = undefined;
 
@@ -1169,10 +823,6 @@ export default class CloudSavingsAction extends BaseModel {
     title: "Undone At",
     description: "When the change was taken back.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public undoneAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -1185,10 +835,6 @@ export default class CloudSavingsAction extends BaseModel {
     required: false,
     title: "Expired At",
     description: "When a waiting change was no longer needed.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public expiredAt?: Date = undefined;
 
@@ -1204,10 +850,6 @@ export default class CloudSavingsAction extends BaseModel {
     description:
       "For an off-hours stop: when the schedule started the resource again.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public endedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -1220,11 +862,6 @@ export default class CloudSavingsAction extends BaseModel {
     required: false,
     title: "Saved Hours",
     description: "For an off-hours stop: the hours the resource did not run.",
-  })
-  @Column({
-    type: ColumnType.Decimal,
-    nullable: true,
-    transformer: decimalTransformer,
   })
   public savedHours?: number = undefined;
 
@@ -1241,11 +878,6 @@ export default class CloudSavingsAction extends BaseModel {
     description:
       "What the bill says of the change: Measuring, Realised, NotSeen or CannotMeasure.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: true,
-    length: ColumnLength.ShortText,
-  })
   public measurement?: CloudSavingsMeasurement = undefined;
 
   @ColumnAccessControl({
@@ -1260,11 +892,6 @@ export default class CloudSavingsAction extends BaseModel {
     description:
       "What the resource cost a day over the days before the change, from its cloud's bill.",
   })
-  @Column({
-    type: ColumnType.Decimal,
-    nullable: true,
-    transformer: decimalTransformer,
-  })
   public costBeforeDaily?: number = undefined;
 
   @ColumnAccessControl({
@@ -1278,11 +905,6 @@ export default class CloudSavingsAction extends BaseModel {
     title: "Cost a Day After",
     description:
       "What the resource cost a day over the days read after the change, from its cloud's bill.",
-  })
-  @Column({
-    type: ColumnType.Decimal,
-    nullable: true,
-    transformer: decimalTransformer,
   })
   public costAfterDaily?: number = undefined;
 
@@ -1299,11 +921,6 @@ export default class CloudSavingsAction extends BaseModel {
     description:
       "What the change saves a month as the bill shows it: the cost a day before less the cost a day after, made a month.",
   })
-  @Column({
-    type: ColumnType.Decimal,
-    nullable: true,
-    transformer: decimalTransformer,
-  })
   public realisedMonthlySavings?: number = undefined;
 
   @ColumnAccessControl({
@@ -1316,10 +933,6 @@ export default class CloudSavingsAction extends BaseModel {
     required: false,
     title: "Measured At",
     description: "When the bill was last read for the change.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public measuredAt?: Date = undefined;
 
@@ -1334,11 +947,6 @@ export default class CloudSavingsAction extends BaseModel {
     title: "Created by User ID",
     description:
       "ID of the user who created this row (OneUptime writes it as root).",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

@@ -9,8 +9,6 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -22,7 +20,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 export enum AlertEpisodeMemberAddedBy {
   Rule = "rule",
@@ -84,10 +81,6 @@ export enum AlertEpisodeMemberAddedBy {
   tableDescription: "Link between alerts and episodes",
 })
 @OwnedThrough("alertId", Alert)
-@Entity({
-  name: "AlertEpisodeMember",
-})
-@Index(["alertEpisodeId", "alertId", "projectId"])
 /*
  * AlertEpisodeOwner:SendAlertAddedEmail sweeps this table every minute for
  * rows whose owner has not been notified yet.
@@ -112,9 +105,6 @@ export enum AlertEpisodeMemberAddedBy {
  * because nothing ever flips the flag on a soft-deleted row — those would
  * otherwise accumulate in the index forever.
  */
-@Index(["isOwnerNotifiedOfAlertAdded"], {
-  where: '"isOwnerNotifiedOfAlertAdded" = false AND "deletedAt" IS NULL',
-})
 /*
  * AT MOST ONE FIRST MEMBERSHIP PER ALERT (isFirstMembership).
  *
@@ -131,10 +121,6 @@ export enum AlertEpisodeMemberAddedBy {
  * Partial, so only first memberships are in it; "deletedAt" IS NULL as in
  * the index above. Built online in its own migration (OnlineDdl).
  */
-@Index("IDX_AlertEpisodeMember_first_membership", ["alertId"], {
-  unique: true,
-  where: '"isFirstMembership" = true AND "deletedAt" IS NULL',
-})
 export default class AlertEpisodeMember extends BaseModel {
   @ColumnAccessControl({
     create: [
@@ -164,18 +150,6 @@ export default class AlertEpisodeMember extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: false,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -199,18 +173,12 @@ export default class AlertEpisodeMember extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -242,18 +210,6 @@ export default class AlertEpisodeMember extends BaseModel {
     title: "Alert Episode",
     description: "Relation to Alert Episode that this alert belongs to",
   })
-  @ManyToOne(
-    () => {
-      return AlertEpisode;
-    },
-    {
-      eager: false,
-      nullable: false,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "alertEpisodeId" })
   public alertEpisode?: AlertEpisode = undefined;
 
   @ColumnAccessControl({
@@ -283,11 +239,6 @@ export default class AlertEpisodeMember extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Alert Episode ID",
     description: "ID of the Alert Episode that this alert belongs to",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public alertEpisodeId?: ObjectID = undefined;
 
@@ -319,18 +270,6 @@ export default class AlertEpisodeMember extends BaseModel {
     title: "Alert",
     description: "Relation to Alert that is a member of this episode",
   })
-  @ManyToOne(
-    () => {
-      return Alert;
-    },
-    {
-      eager: false,
-      nullable: false,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "alertId" })
   public alert?: Alert = undefined;
 
   @ColumnAccessControl({
@@ -354,18 +293,12 @@ export default class AlertEpisodeMember extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Alert ID",
     description: "ID of the Alert that is a member of this episode",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public alertId?: ObjectID = undefined;
 
@@ -390,16 +323,10 @@ export default class AlertEpisodeMember extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.Date,
     title: "Added At",
     description: "When this alert was added to the episode",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-    unique: false,
   })
   public addedAt?: Date = undefined;
 
@@ -434,12 +361,6 @@ export default class AlertEpisodeMember extends BaseModel {
       "How this alert was added to the episode (rule, manual, or api)",
     defaultValue: AlertEpisodeMemberAddedBy.Rule,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: false,
-    default: AlertEpisodeMemberAddedBy.Rule,
-    length: ColumnLength.ShortText,
-  })
   public addedBy?: AlertEpisodeMemberAddedBy = undefined;
 
   @ColumnAccessControl({
@@ -471,17 +392,6 @@ export default class AlertEpisodeMember extends BaseModel {
     description:
       "User who manually added this alert to the episode (if applicable)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "addedByUserId" })
   public addedByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -505,17 +415,11 @@ export default class AlertEpisodeMember extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     title: "Added By User ID",
     description: "User ID who manually added this alert to the episode",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public addedByUserId?: ObjectID = undefined;
 
@@ -547,18 +451,6 @@ export default class AlertEpisodeMember extends BaseModel {
     title: "Matched Rule",
     description: "The grouping rule that matched this alert (if applicable)",
   })
-  @ManyToOne(
-    () => {
-      return AlertGroupingRule;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "matchedRuleId" })
   public matchedRule?: AlertGroupingRule = undefined;
 
   @ColumnAccessControl({
@@ -582,18 +474,12 @@ export default class AlertEpisodeMember extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     title: "Matched Rule ID",
     description: "ID of the grouping rule that matched this alert",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public matchedRuleId?: ObjectID = undefined;
 
@@ -626,17 +512,6 @@ export default class AlertEpisodeMember extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -665,11 +540,6 @@ export default class AlertEpisodeMember extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -703,11 +573,6 @@ export default class AlertEpisodeMember extends BaseModel {
       "Has the owner been notified that this alert was added to the episode?",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isOwnerNotifiedOfAlertAdded?: boolean = undefined;
 
   /*
@@ -730,11 +595,6 @@ export default class AlertEpisodeMember extends BaseModel {
     description:
       "Whether the alert was in no other episode when it was added to this one. Set by the server.",
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public isFirstMembership?: boolean = undefined;
 }

@@ -6,22 +6,12 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 
 /*
  * GlobalOIDCProject attaches a GlobalOIDC provider to a specific project and
@@ -45,14 +35,6 @@ import {
  * it here keeps the original index name and lets the builder match, compare
  * uniqueness and columns, and keep it.
  */
-@Index(
-  "IDX_GlobalOIDCProject_globalOidcId_projectId",
-  ["globalOidcId", "projectId"],
-  {
-    unique: true,
-    where: '"deletedAt" IS NULL',
-  },
-)
 @TableMetadata({
   tableName: "GlobalOIDCProject",
   singularName: "Global OIDC Project",
@@ -60,9 +42,6 @@ import {
   icon: IconProp.Lock,
   tableDescription:
     "Attaches an instance-wide OIDC SSO provider to a project with default teams",
-})
-@Entity({
-  name: "GlobalOIDCProject",
 })
 export default class GlobalOIDCProject extends BaseModel {
   @ColumnAccessControl({
@@ -79,18 +58,6 @@ export default class GlobalOIDCProject extends BaseModel {
       "Relation to the Global OIDC provider this attachment belongs to",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return GlobalOIDC;
-    },
-    {
-      eager: false,
-      nullable: false,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "globalOidcId" })
   public globalOidc?: GlobalOIDC = undefined;
 
   @ColumnAccessControl({
@@ -98,7 +65,6 @@ export default class GlobalOIDCProject extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -106,11 +72,6 @@ export default class GlobalOIDCProject extends BaseModel {
     title: "Global OIDC ID",
     description: "ID of the Global OIDC provider this attachment belongs to",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public globalOidcId?: ObjectID = undefined;
 
@@ -127,18 +88,6 @@ export default class GlobalOIDCProject extends BaseModel {
     description: "Relation to the Project this OIDC provider is attached to",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: false,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -146,7 +95,6 @@ export default class GlobalOIDCProject extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -154,11 +102,6 @@ export default class GlobalOIDCProject extends BaseModel {
     title: "Project ID",
     description: "ID of the Project this OIDC provider is attached to",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -176,23 +119,6 @@ export default class GlobalOIDCProject extends BaseModel {
       "Teams in this project that a federated user is added to on first OIDC login",
     example: [{ id: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e" }],
   })
-  @ManyToMany(
-    () => {
-      return Team;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "GlobalOIDCProjectTeam",
-    inverseJoinColumn: {
-      name: "teamId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "globalOidcProjectId",
-      referencedColumnName: "_id",
-    },
-  })
   public teams?: Array<Team> = undefined;
 
   @ColumnAccessControl({
@@ -208,10 +134,6 @@ export default class GlobalOIDCProject extends BaseModel {
     defaultValue: true,
     example: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: true,
-  })
   public isEnabled?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -224,11 +146,6 @@ export default class GlobalOIDCProject extends BaseModel {
     title: "Created by User ID",
     description: "User ID who created this object",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -245,16 +162,5 @@ export default class GlobalOIDCProject extends BaseModel {
     description: "Relation to User who created this object",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 }

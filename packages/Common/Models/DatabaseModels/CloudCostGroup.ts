@@ -8,8 +8,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableMCP from "../../Types/Database/EnableMCP";
@@ -28,7 +26,6 @@ import { CloudCostRule } from "../../Types/Cloud/CloudCostRules";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * A COST GROUP: one team, product or cost center of a cost view, and the
@@ -115,10 +112,6 @@ const deletePermissions: Array<Permission> = [
   delete: deletePermissions,
   update: updatePermissions,
 })
-@Index(["cloudCostViewId", "order"])
-@Entity({
-  name: "CloudCostGroup",
-})
 export default class CloudCostGroup extends BaseModel {
   @ColumnAccessControl({
     create: createPermissions,
@@ -132,18 +125,6 @@ export default class CloudCostGroup extends BaseModel {
     title: "Project",
     description: "Relation to the project this group belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -151,18 +132,12 @@ export default class CloudCostGroup extends BaseModel {
     read: readPermissions,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this group belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -178,18 +153,6 @@ export default class CloudCostGroup extends BaseModel {
     title: "Cost View",
     description: "The view the group is one of.",
   })
-  @ManyToOne(
-    () => {
-      return CloudCostView;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "cloudCostViewId" })
   public cloudCostView?: CloudCostView = undefined;
 
   @ColumnAccessControl({
@@ -203,11 +166,6 @@ export default class CloudCostGroup extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Cost View ID",
     description: "The view the group is one of.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public cloudCostViewId?: ObjectID = undefined;
 
@@ -224,11 +182,6 @@ export default class CloudCostGroup extends BaseModel {
     description: "The team, product or cost center the group is.",
     example: "Payments",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   @UniqueColumnBy("cloudCostViewId")
   public name?: string = undefined;
 
@@ -242,11 +195,6 @@ export default class CloudCostGroup extends BaseModel {
     type: TableColumnType.LongText,
     title: "Description",
     description: "What the group is, in your team's words.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public description?: string = undefined;
 
@@ -269,10 +217,6 @@ export default class CloudCostGroup extends BaseModel {
     example:
       '[{"conditions":[{"field":"tag","key":"team","operator":"is","values":["payments"]}]}]',
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
-  })
   public rules?: Array<CloudCostRule> = undefined;
 
   @ColumnAccessControl({
@@ -289,9 +233,6 @@ export default class CloudCostGroup extends BaseModel {
     description:
       "Where the group is among its view's groups, lowest number first: a cost falls into the first group whose rules match it. A new group is added to the end of the list. Setting a number places it there and moves no other one: two at one number are read the older first. In the dashboard, drag the rows to reorder them.",
   })
-  @Column({
-    type: ColumnType.Number,
-  })
   public order?: number = undefined;
 
   @ColumnAccessControl({
@@ -306,18 +247,6 @@ export default class CloudCostGroup extends BaseModel {
     title: "Team",
     description: "The team the group's spend belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Team;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "teamId" })
   public team?: Team = undefined;
 
   @ColumnAccessControl({
@@ -325,18 +254,12 @@ export default class CloudCostGroup extends BaseModel {
     read: readPermissions,
     update: updatePermissions,
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     canReadOnRelationQuery: true,
     title: "Team ID",
     description: "ID of the team the group's spend belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public teamId?: ObjectID = undefined;
 
@@ -354,11 +277,6 @@ export default class CloudCostGroup extends BaseModel {
       "Whether the group's costs are split across the view's other groups, as a support plan or a shared cluster is.",
     defaultValue: false,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public isShared?: boolean = undefined;
 
@@ -378,12 +296,6 @@ export default class CloudCostGroup extends BaseModel {
     allowedValues: Object.values(CloudCostSharedSplit),
     example: "Proportional",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: CloudCostSharedSplit.Proportional,
-  })
   public sharedSplit?: CloudCostSharedSplit = undefined;
 
   @ColumnAccessControl({
@@ -397,10 +309,6 @@ export default class CloudCostGroup extends BaseModel {
     title: "Shared Percentages",
     description:
       'For a shared group split by fixed percentages: each other group\'s ID and its percent, together 100, such as {"<group ID>": 60, "<group ID>": 40}.',
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
   })
   public sharedPercentages?: CloudCostSharedPercentages = undefined;
 
@@ -421,18 +329,6 @@ export default class CloudCostGroup extends BaseModel {
     description:
       "For a shared group split by Kubernetes namespaces: the cluster whose namespaces' costs split it.",
   })
-  @ManyToOne(
-    () => {
-      return KubernetesCluster;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "kubernetesClusterId" })
   public kubernetesCluster?: KubernetesCluster = undefined;
 
   @ColumnAccessControl({
@@ -440,7 +336,6 @@ export default class CloudCostGroup extends BaseModel {
     read: readPermissions,
     update: updatePermissions,
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -448,11 +343,6 @@ export default class CloudCostGroup extends BaseModel {
     title: "Kubernetes Cluster ID",
     description:
       "ID of the cluster whose namespaces' costs split a shared group.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public kubernetesClusterId?: ObjectID = undefined;
 
@@ -474,11 +364,6 @@ export default class CloudCostGroup extends BaseModel {
     description:
       "In a view made per tag value or per owner team: the tag value or the team's ID OneUptime made the group for. Empty for a group written by hand.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public automaticKey?: string = undefined;
 
   @ColumnAccessControl({
@@ -493,17 +378,6 @@ export default class CloudCostGroup extends BaseModel {
     title: "Created by User",
     description: "Relation to the user who created this group.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -515,11 +389,6 @@ export default class CloudCostGroup extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created by User ID",
     description: "ID of the user who created this group.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

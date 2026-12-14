@@ -8,7 +8,6 @@
   },
   "main": "index.js",
   "browser": {
-    "./Types/Monitor/MonitorStepsColumnTransformer.ts": "./Types/Monitor/MonitorStepsColumnTransformer.browser.ts",
     "./Utils/OutboundRequestRouting.ts": "./Utils/OutboundRequestRouting.browser.ts",
     "./Utils/ProxyTunnelRefusal.ts": "./Utils/ProxyTunnelRefusal.browser.ts",
     "./Models/DatabaseModels/DatabaseBaseModel/UserModelType.ts": "./Models/DatabaseModels/DatabaseBaseModel/UserModelType.browser.ts"
@@ -186,7 +185,6 @@
     "reactflow": "^11.11.4",
     "recharts": "^3.0.0",
     "redis-semaphore": "^5.5.1",
-    "reflect-metadata": "^0.2.2",
     "remark-gfm": "^4.0.0",
     "remark-parse": "^11.0.0",
     "sharp": "^0.35.5",
@@ -199,8 +197,6 @@
     "tailwind-merge": "^2.6.0",
     "tippy.js": "^6.3.7",
     "twilio": "^4.22.0",
-    "typeorm": "^0.3.26",
-    "typeorm-extension": "^3.7.2",
     "undici": "^8.12.4",
     "unified": "^11.0.5",
     "universal-cookie": "^7.2.1",
@@ -231,9 +227,6 @@
     },
     "engine.io-client": {
       "ws": "^8.23.0"
-    },
-    "typeorm": {
-      "mongodb": "$mongodb"
     }
   }
 }

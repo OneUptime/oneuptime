@@ -8,7 +8,6 @@ import Hostname from "./Hostname";
 import Protocol from "./Protocol";
 import Route from "./Route";
 import { refusedValue } from "../../Utils/RefusedValue";
-import { FindOperator } from "typeorm";
 
 /*
  * Schemes whose remainder is NOT an authority: there is no host, no port and
@@ -616,7 +615,7 @@ export default class URL extends DatabaseProperty {
    * written back on an unrelated update, and stops a client inventing one.
    */
   protected static override toDatabase(
-    value: URL | FindOperator<URL>,
+    value: URL,
   ): string | null {
     if (value) {
       if (typeof value === "string") {

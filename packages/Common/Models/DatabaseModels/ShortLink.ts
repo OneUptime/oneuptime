@@ -3,14 +3,11 @@ import Route from "../../Types/API/Route";
 import URL from "../../Types/API/URL";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import IconProp from "../../Types/Icon/IconProp";
-import { Column, Entity, Index } from "typeorm";
 
 @TableAccessControl({
   create: [],
@@ -19,9 +16,6 @@ import { Column, Entity, Index } from "typeorm";
   update: [],
 })
 @CrudApiEndpoint(new Route("/short-link"))
-@Entity({
-  name: "ShortLink",
-})
 @TableMetadata({
   tableName: "ShortLink",
   singularName: "Short Link",
@@ -36,7 +30,6 @@ export default class ShortLink extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
@@ -44,11 +37,6 @@ export default class ShortLink extends BaseModel {
     description: "Random ID for the short link",
     canReadOnRelationQuery: false,
     example: "abc123xyz",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public shortId?: string = undefined;
 
@@ -64,11 +52,6 @@ export default class ShortLink extends BaseModel {
     description: "Long URL to redirect to",
     canReadOnRelationQuery: false,
     example: "https://example.com/redirect/to/this/long/url",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongURL,
-    transformer: URL.getDatabaseTransformer(),
   })
   public link?: URL = undefined;
 }

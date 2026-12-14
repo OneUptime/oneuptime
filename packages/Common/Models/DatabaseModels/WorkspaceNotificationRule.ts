@@ -4,8 +4,6 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
@@ -13,7 +11,6 @@ import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 import WorkspaceType from "../../Types/Workspace/WorkspaceType";
 import BaseNotificationRule from "../../Types/Workspace/NotificationRules/BaseNotificationRule";
 import NotificationRuleEventType from "../../Types/Workspace/NotificationRules/EventType";
@@ -69,9 +66,6 @@ import EnableDocumentation from "../../Types/Database/EnableDocumentation";
   readableBelowPlan: true,
 })
 @CrudApiEndpoint(new Route("/workspace-notification-rule"))
-@Entity({
-  name: "WorkspaceNotificationRule",
-})
 @TableMetadata({
   tableName: "WorkspaceNotificationRule",
   singularName: "Workspace Notification Rule",
@@ -108,18 +102,6 @@ class WorkspaceNotificationRule extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -143,18 +125,12 @@ class WorkspaceNotificationRule extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -194,12 +170,6 @@ class WorkspaceNotificationRule extends BaseModel {
     type: TableColumnType.LongText,
     canReadOnRelationQuery: true,
   })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    unique: false,
-    nullable: false,
-  })
   public name?: string = undefined;
 
   @ColumnAccessControl({
@@ -237,12 +207,6 @@ class WorkspaceNotificationRule extends BaseModel {
     unique: false,
     type: TableColumnType.LongText,
     canReadOnRelationQuery: true,
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    unique: false,
-    nullable: true,
   })
   public description?: string = undefined;
 
@@ -330,11 +294,6 @@ class WorkspaceNotificationRule extends BaseModel {
       ],
     },
   })
-  @Column({
-    type: ColumnType.JSON,
-    unique: false,
-    nullable: false,
-  })
   public notificationRule?: BaseNotificationRule = undefined;
 
   @ColumnAccessControl({
@@ -375,11 +334,6 @@ class WorkspaceNotificationRule extends BaseModel {
     allowedValues: Object.values(NotificationRuleEventType),
     canReadOnRelationQuery: true,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    unique: false,
-    nullable: false,
-  })
   public eventType?: NotificationRuleEventType = undefined;
 
   @ColumnAccessControl({
@@ -419,12 +373,6 @@ class WorkspaceNotificationRule extends BaseModel {
     allowedValues: Object.values(WorkspaceType),
     canReadOnRelationQuery: true,
   })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    unique: false,
-    nullable: false,
-  })
   public workspaceType?: WorkspaceType = undefined;
 
   /*
@@ -456,11 +404,6 @@ class WorkspaceNotificationRule extends BaseModel {
     description:
       "Since when a channel this rule posts in has refused its posts, for example because it was archived or deleted. Empty while the rule's posts go out. Written by OneUptime; the rule's next post that goes out clears it.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-    unique: false,
-  })
   public brokenSince?: Date = undefined;
 
   // Which channel, and what the workspace said: "#incidents: is_archived".
@@ -485,12 +428,6 @@ class WorkspaceNotificationRule extends BaseModel {
     title: "Broken Reason",
     description:
       "The channel that refused this rule's posts and what the workspace answered, in its own words, for example #incidents: is_archived. Empty while the rule's posts go out.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
-    unique: false,
   })
   public brokenReason?: string = undefined;
 
@@ -530,17 +467,6 @@ class WorkspaceNotificationRule extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -576,11 +502,6 @@ class WorkspaceNotificationRule extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

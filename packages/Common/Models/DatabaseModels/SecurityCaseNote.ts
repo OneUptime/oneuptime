@@ -8,7 +8,6 @@ import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableMCP from "../../Types/Database/EnableMCP";
@@ -21,7 +20,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * An analyst's note on a case: what they checked, what they found, what to
@@ -86,9 +84,6 @@ const deletePermissions: Array<Permission> = [
 })
 @CrudApiEndpoint(new Route("/security-case-note"))
 @OwnedThrough("securityCaseId", SecurityCase)
-@Entity({
-  name: "SecurityCaseNote",
-})
 @TableMetadata({
   tableName: "SecurityCaseNote",
   singularName: "Security Case Note",
@@ -97,7 +92,6 @@ const deletePermissions: Array<Permission> = [
   tableDescription:
     "Notes analysts write on a security case: what they checked, what they found and what comes next.",
 })
-@Index(["securityCaseId", "createdAt"])
 export default class SecurityCaseNote extends BaseModel {
   @ColumnAccessControl({
     create: createPermissions,
@@ -111,18 +105,6 @@ export default class SecurityCaseNote extends BaseModel {
     title: "Project",
     description: "Relation to the project this note belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -130,18 +112,12 @@ export default class SecurityCaseNote extends BaseModel {
     read: readPermissions,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this note belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -157,18 +133,6 @@ export default class SecurityCaseNote extends BaseModel {
     title: "Security Case",
     description: "The case this note is on.",
   })
-  @ManyToOne(
-    () => {
-      return SecurityCase;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "securityCaseId" })
   public securityCase?: SecurityCase = undefined;
 
   @ColumnAccessControl({
@@ -183,11 +147,6 @@ export default class SecurityCaseNote extends BaseModel {
     title: "Security Case ID",
     description: "ID of the case this note is on.",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public securityCaseId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -200,10 +159,6 @@ export default class SecurityCaseNote extends BaseModel {
     type: TableColumnType.Markdown,
     title: "Note",
     description: "The note, in Markdown.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Markdown,
   })
   public note?: string = undefined;
 
@@ -219,17 +174,6 @@ export default class SecurityCaseNote extends BaseModel {
     title: "Created By User",
     description: "The person who wrote the note.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -241,11 +185,6 @@ export default class SecurityCaseNote extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "ID of the person who wrote the note.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

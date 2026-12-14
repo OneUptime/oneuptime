@@ -5,8 +5,6 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -18,7 +16,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import NetworkAlertPolicyScope from "../../Types/NetworkDevice/NetworkAlertPolicyScope";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * "Alert on a SET of devices."
@@ -84,14 +81,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   ],
 })
 @CrudApiEndpoint(new Route("/network-alert-policy"))
-@Index(
-  "IDX_network_alert_policy_project_template_unique",
-  ["projectId", "monitorTemplateId"],
-  {
-    unique: true,
-    where: '"deletedAt" IS NULL AND "monitorTemplateId" IS NOT NULL',
-  },
-)
 @TableMetadata({
   tableName: "NetworkAlertPolicy",
   singularName: "Network Alert Policy",
@@ -99,9 +88,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   icon: IconProp.Alert,
   tableDescription:
     "Alert on a set of network devices at once: every device matching the policy's sites, roles and labels gets a Network Device monitor provisioned from the policy's monitor template, and kept as devices come and go.",
-})
-@Entity({
-  name: "NetworkAlertPolicy",
 })
 export default class NetworkAlertPolicy extends BaseModel {
   @ColumnAccessControl({
@@ -126,18 +112,6 @@ export default class NetworkAlertPolicy extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -155,18 +129,12 @@ export default class NetworkAlertPolicy extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -197,11 +165,6 @@ export default class NetworkAlertPolicy extends BaseModel {
     description: "Any friendly name of this object",
     example: "Warehouse switches - reachability",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   @UniqueColumnBy("projectId")
   public name?: string = undefined;
 
@@ -231,11 +194,6 @@ export default class NetworkAlertPolicy extends BaseModel {
     description: "Friendly description that will help you remember",
     example:
       "Every switch in a warehouse site raises an incident when unreachable.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public description?: string = undefined;
 
@@ -274,11 +232,6 @@ export default class NetworkAlertPolicy extends BaseModel {
     description:
       "Whether this policy is active. Disable it to stop provisioning monitors for matching devices without deleting the policy.",
     defaultValue: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
   })
   public isEnabled?: boolean = undefined;
 
@@ -331,18 +284,6 @@ export default class NetworkAlertPolicy extends BaseModel {
     description:
       "The Network Device monitor template every matching device gets a monitor cloned from. Deleting the template disables the policy rather than deleting it.",
   })
-  @ManyToOne(
-    () => {
-      return MonitorTemplate;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "monitorTemplateId" })
   public monitorTemplate?: MonitorTemplate = undefined;
 
   @ColumnAccessControl({
@@ -364,7 +305,6 @@ export default class NetworkAlertPolicy extends BaseModel {
       Permission.EditNetworkAlertPolicy,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -372,11 +312,6 @@ export default class NetworkAlertPolicy extends BaseModel {
     title: "Monitor Template ID",
     description:
       "ID of the Network Device monitor template every matching device gets a monitor cloned from. Null only after the template was deleted, which disables the policy.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public monitorTemplateId?: ObjectID = undefined;
 
@@ -420,13 +355,6 @@ export default class NetworkAlertPolicy extends BaseModel {
       "Which devices this policy covers: site ids, device role ids and label ids. A device must match every kind that is listed (AND) and any id within a kind (OR); a kind left empty matches every device. Empty altogether means every device in the project.",
     defaultValue: {},
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: false,
-    default: () => {
-      return "'{}'";
-    },
-  })
   public scope?: NetworkAlertPolicyScope = undefined;
 
   /*
@@ -458,10 +386,6 @@ export default class NetworkAlertPolicy extends BaseModel {
     description:
       "When the engine last reconciled this policy's monitors against its matching devices. Managed by the engine.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public lastSyncAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -488,11 +412,6 @@ export default class NetworkAlertPolicy extends BaseModel {
     title: "Last Sync Error",
     description:
       "Why the engine's last reconciliation of this policy failed, if it did. Cleared by the next successful pass. Managed by the engine.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
   })
   public lastSyncError?: string = undefined;
 
@@ -525,11 +444,6 @@ export default class NetworkAlertPolicy extends BaseModel {
       "How many devices matched this policy's scope at the engine's last reconciliation. Managed by the engine.",
     defaultValue: 0,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    default: 0,
-  })
   public coveredDeviceCount?: number = undefined;
 
   @ColumnAccessControl({
@@ -557,10 +471,6 @@ export default class NetworkAlertPolicy extends BaseModel {
     description:
       "When this policy's provisioned monitors were last re-synced from the monitor template. Managed by the engine.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public templateSyncedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -586,17 +496,6 @@ export default class NetworkAlertPolicy extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -619,11 +518,6 @@ export default class NetworkAlertPolicy extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

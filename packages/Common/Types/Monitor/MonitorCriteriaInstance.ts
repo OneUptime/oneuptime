@@ -36,7 +36,6 @@ import CriteriaFilterValues from "./CriteriaFilterValues";
 import IncidentGroupingConfig from "./IncomingMonitor/IncidentGroupingConfig";
 import MonitorType, { MonitorTypeHelper } from "./MonitorType";
 import { DEFAULT_NTP_MAX_CLOCK_OFFSET_IN_MS } from "./NtpMonitor/NtpMonitorDefaults";
-import { FindOperator } from "typeorm";
 
 export interface MonitorCriteriaInstanceType {
   monitorStatusId: ObjectID | undefined;
@@ -3891,7 +3890,7 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
   }
 
   protected static override toDatabase(
-    value: MonitorCriteriaInstance | FindOperator<MonitorCriteriaInstance>,
+    value: MonitorCriteriaInstance,
   ): JSONObject | null {
     if (value && value instanceof MonitorCriteriaInstance) {
       return (value as MonitorCriteriaInstance).toJSON();

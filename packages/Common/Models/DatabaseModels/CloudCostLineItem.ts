@@ -7,8 +7,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableMCP from "../../Types/Database/EnableMCP";
@@ -24,14 +22,6 @@ import {
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  ManyToOne,
-  ValueTransformer,
-} from "typeorm";
 
 /*
  * A CUSTOM LINE ITEM: a charge or a credit the cloud's bill does not carry
@@ -46,24 +36,6 @@ import {
  */
 
 // Postgres answers a decimal as text: read it back as the number it is.
-const decimalTransformer: ValueTransformer = {
-  to: (value: number | null | undefined): number | null => {
-    if (value === null || value === undefined) {
-      return null;
-    }
-    return value;
-  },
-  from: (value: string | number | null | undefined): number | null => {
-    if (value === null || value === undefined) {
-      return null;
-    }
-    if (typeof value === "number") {
-      return value;
-    }
-    const parsed: number = parseFloat(value);
-    return Number.isFinite(parsed) ? parsed : null;
-  },
-};
 
 const createPermissions: Array<Permission> = [
   Permission.ProjectOwner,
@@ -127,9 +99,6 @@ const deletePermissions: Array<Permission> = [
   delete: deletePermissions,
   update: updatePermissions,
 })
-@Entity({
-  name: "CloudCostLineItem",
-})
 export default class CloudCostLineItem extends BaseModel {
   @ColumnAccessControl({
     create: createPermissions,
@@ -143,18 +112,6 @@ export default class CloudCostLineItem extends BaseModel {
     title: "Project",
     description: "Relation to the project this line item belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -162,18 +119,12 @@ export default class CloudCostLineItem extends BaseModel {
     read: readPermissions,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this line item belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -190,11 +141,6 @@ export default class CloudCostLineItem extends BaseModel {
     description: "What the charge or credit is.",
     example: "Support contract share",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public name?: string = undefined;
 
   @ColumnAccessControl({
@@ -207,11 +153,6 @@ export default class CloudCostLineItem extends BaseModel {
     type: TableColumnType.LongText,
     title: "Description",
     description: "Why the line item is added, in your team's words.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public description?: string = undefined;
 
@@ -232,12 +173,6 @@ export default class CloudCostLineItem extends BaseModel {
     allowedValues: Object.values(CloudCostLineItemKind),
     example: "Charge",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: CloudCostLineItemKind.Charge,
-  })
   public kind?: CloudCostLineItemKind = undefined;
 
   @ColumnAccessControl({
@@ -253,11 +188,6 @@ export default class CloudCostLineItem extends BaseModel {
     description:
       "How much, in the line item's currency: once, or each month. Always positive; Kind says whether it adds or takes off.",
     example: "1200",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Decimal,
-    transformer: decimalTransformer,
   })
   public amount?: number = undefined;
 
@@ -275,12 +205,6 @@ export default class CloudCostLineItem extends BaseModel {
     defaultValue: "USD",
     isDefaultValueColumn: true,
     example: "USD",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: "USD",
   })
   public currency?: string = undefined;
 
@@ -301,12 +225,6 @@ export default class CloudCostLineItem extends BaseModel {
     allowedValues: Object.values(CloudCostLineItemRecurrence),
     example: "Monthly",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: CloudCostLineItemRecurrence.Monthly,
-  })
   public recurrence?: CloudCostLineItemRecurrence = undefined;
 
   @ColumnAccessControl({
@@ -321,7 +239,6 @@ export default class CloudCostLineItem extends BaseModel {
     description:
       "The day a one-off line item is for, or the first month a monthly one counts in (UTC).",
   })
-  @Column({ type: ColumnType.Date, nullable: false })
   public startDate?: Date = undefined;
 
   @ColumnAccessControl({
@@ -336,7 +253,6 @@ export default class CloudCostLineItem extends BaseModel {
     description:
       "For a monthly line item, the last month it counts in. Empty: every month from the start.",
   })
-  @Column({ type: ColumnType.Date, nullable: true })
   public endDate?: Date = undefined;
 
   @ColumnAccessControl({
@@ -352,18 +268,6 @@ export default class CloudCostLineItem extends BaseModel {
     description:
       "The account the line item is added to. Its cost views sort it as they sort the account's costs.",
   })
-  @ManyToOne(
-    () => {
-      return CloudAccount;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "cloudAccountId" })
   public cloudAccount?: CloudAccount = undefined;
 
   @ColumnAccessControl({
@@ -371,18 +275,12 @@ export default class CloudCostLineItem extends BaseModel {
     read: readPermissions,
     update: updatePermissions,
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     canReadOnRelationQuery: true,
     title: "Cloud Account ID",
     description: "ID of the account the line item is added to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public cloudAccountId?: ObjectID = undefined;
 
@@ -398,18 +296,6 @@ export default class CloudCostLineItem extends BaseModel {
     title: "Cost Group",
     description: "The cost group the line item is added to.",
   })
-  @ManyToOne(
-    () => {
-      return CloudCostGroup;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "cloudCostGroupId" })
   public cloudCostGroup?: CloudCostGroup = undefined;
 
   @ColumnAccessControl({
@@ -417,18 +303,12 @@ export default class CloudCostLineItem extends BaseModel {
     read: readPermissions,
     update: updatePermissions,
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     canReadOnRelationQuery: true,
     title: "Cost Group ID",
     description: "ID of the cost group the line item is added to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public cloudCostGroupId?: ObjectID = undefined;
 
@@ -444,17 +324,6 @@ export default class CloudCostLineItem extends BaseModel {
     title: "Created by User",
     description: "Relation to the user who created this line item.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -466,11 +335,6 @@ export default class CloudCostLineItem extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created by User ID",
     description: "ID of the user who created this line item.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

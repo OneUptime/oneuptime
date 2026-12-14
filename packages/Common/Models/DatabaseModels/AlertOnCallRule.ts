@@ -8,8 +8,6 @@ import OnCallRuleBaseModel from "./DatabaseBaseModel/OnCallRuleBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -20,15 +18,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 
 @EnableDocumentation()
 @TenantColumn("projectId")
@@ -60,9 +49,6 @@ import {
   ],
 })
 @CrudApiEndpoint(new Route("/alert-on-call-rule"))
-@Entity({
-  name: "AlertOnCallRule",
-})
 @EnableWorkflow({
   create: true,
   delete: true,
@@ -103,18 +89,6 @@ export default class AlertOnCallRule extends OnCallRuleBaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -135,18 +109,12 @@ export default class AlertOnCallRule extends OnCallRuleBaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -172,18 +140,12 @@ export default class AlertOnCallRule extends OnCallRuleBaseModel {
       Permission.EditAlertOnCallRule,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
     canReadOnRelationQuery: true,
     title: "Name",
     description: "Name of this alert on-call rule",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public name?: string = undefined;
 
@@ -215,11 +177,6 @@ export default class AlertOnCallRule extends OnCallRuleBaseModel {
     title: "Description",
     description: "Description of this alert on-call rule",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -244,7 +201,6 @@ export default class AlertOnCallRule extends OnCallRuleBaseModel {
       Permission.EditAlertOnCallRule,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.Boolean,
@@ -252,11 +208,6 @@ export default class AlertOnCallRule extends OnCallRuleBaseModel {
     description: "Whether this rule is enabled",
     defaultValue: true,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
   })
   public isEnabled?: boolean = undefined;
 
@@ -292,23 +243,6 @@ export default class AlertOnCallRule extends OnCallRuleBaseModel {
     description:
       "Only trigger for alerts from these monitors. Leave empty to match alerts from any monitor.",
   })
-  @ManyToMany(
-    () => {
-      return Monitor;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "AlertOnCallRuleMonitor",
-    inverseJoinColumn: {
-      name: "monitorId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "alertOnCallRuleId",
-      referencedColumnName: "_id",
-    },
-  })
   public monitors?: Array<Monitor> = undefined;
 
   @ColumnAccessControl({
@@ -340,23 +274,6 @@ export default class AlertOnCallRule extends OnCallRuleBaseModel {
     title: "Alert Severities",
     description:
       "Only trigger for alerts with these severities. Leave empty to match alerts of any severity.",
-  })
-  @ManyToMany(
-    () => {
-      return AlertSeverity;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "AlertOnCallRuleAlertSeverity",
-    inverseJoinColumn: {
-      name: "alertSeverityId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "alertOnCallRuleId",
-      referencedColumnName: "_id",
-    },
   })
   public alertSeverities?: Array<AlertSeverity> = undefined;
 
@@ -390,23 +307,6 @@ export default class AlertOnCallRule extends OnCallRuleBaseModel {
     description:
       "Only trigger for alerts that have at least one of these labels. Leave empty to match alerts regardless of alert labels.",
   })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "AlertOnCallRuleAlertLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "alertOnCallRuleId",
-      referencedColumnName: "_id",
-    },
-  })
   public alertLabels?: Array<Label> = undefined;
 
   @ColumnAccessControl({
@@ -439,23 +339,6 @@ export default class AlertOnCallRule extends OnCallRuleBaseModel {
     description:
       "Only trigger for alerts from monitors that have at least one of these labels. Leave empty to match alerts regardless of monitor labels.",
   })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "AlertOnCallRuleMonitorLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "alertOnCallRuleId",
-      referencedColumnName: "_id",
-    },
-  })
   public monitorLabels?: Array<Label> = undefined;
 
   @ColumnAccessControl({
@@ -486,11 +369,6 @@ export default class AlertOnCallRule extends OnCallRuleBaseModel {
     title: "Alert Title Pattern",
     description:
       "Regular expression pattern to match alert titles. Leave empty to match any title. Example: 'CPU.*high' matches titles containing 'CPU' followed by 'high'.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
   })
   public alertTitlePattern?: string = undefined;
 
@@ -523,11 +401,6 @@ export default class AlertOnCallRule extends OnCallRuleBaseModel {
     description:
       "Regular expression pattern to match alert descriptions. Leave empty to match any description.",
   })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
-  })
   public alertDescriptionPattern?: string = undefined;
 
   @ColumnAccessControl({
@@ -559,11 +432,6 @@ export default class AlertOnCallRule extends OnCallRuleBaseModel {
     description:
       "Regular expression pattern to match monitor names. Leave empty to match any monitor name. Example: 'prod-.*' matches monitors starting with 'prod-'.",
   })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
-  })
   public monitorNamePattern?: string = undefined;
 
   @ColumnAccessControl({
@@ -594,11 +462,6 @@ export default class AlertOnCallRule extends OnCallRuleBaseModel {
     title: "Monitor Description Pattern",
     description:
       "Regular expression pattern to match monitor descriptions. Leave empty to match any monitor description.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
   })
   public monitorDescriptionPattern?: string = undefined;
 
@@ -633,23 +496,6 @@ export default class AlertOnCallRule extends OnCallRuleBaseModel {
     title: "On-Call Policies",
     description: "On-call policies to execute when an alert matches this rule.",
   })
-  @ManyToMany(
-    () => {
-      return OnCallDutyPolicy;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "AlertOnCallRuleOnCallDutyPolicy",
-    inverseJoinColumn: {
-      name: "onCallDutyPolicyId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "alertOnCallRuleId",
-      referencedColumnName: "_id",
-    },
-  })
   public onCallDutyPolicies?: Array<OnCallDutyPolicy> = undefined;
 
   @ColumnAccessControl({
@@ -678,17 +524,6 @@ export default class AlertOnCallRule extends OnCallRuleBaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -714,11 +549,6 @@ export default class AlertOnCallRule extends OnCallRuleBaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

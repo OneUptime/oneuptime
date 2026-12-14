@@ -2,8 +2,6 @@ import Project from "./Project";
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
@@ -15,7 +13,6 @@ import {
   WorkspaceLiveMessageDestinationType,
 } from "../../Types/Workspace/WorkspaceLiveMessageKey";
 import WorkspaceType from "../../Types/Workspace/WorkspaceType";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * A message OneUptime posted in a Slack or Microsoft Teams channel and keeps
@@ -47,9 +44,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   delete: [],
   update: [],
 })
-@Entity({
-  name: "WorkspaceLiveMessage",
-})
 @TableMetadata({
   tableName: "WorkspaceLiveMessage",
   singularName: "Workspace Live Message",
@@ -71,18 +65,6 @@ export default class WorkspaceLiveMessage extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -90,18 +72,12 @@ export default class WorkspaceLiveMessage extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -117,11 +93,6 @@ export default class WorkspaceLiveMessage extends BaseModel {
     title: "Workspace Type",
     description: "The workspace the message is in: Slack or Microsoft Teams.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public workspaceType?: WorkspaceType = undefined;
 
   @ColumnAccessControl({
@@ -129,18 +100,12 @@ export default class WorkspaceLiveMessage extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
     title: "Message Key",
     description:
       "What the message is about, such as one on-call policy run. A channel holds one message per key.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public messageKey?: string = undefined;
 
@@ -157,11 +122,6 @@ export default class WorkspaceLiveMessage extends BaseModel {
     description:
       "Whether the message is in a channel or in a Microsoft Teams chat.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public destinationType?: WorkspaceLiveMessageDestinationType = undefined;
 
   @ColumnAccessControl({
@@ -169,18 +129,12 @@ export default class WorkspaceLiveMessage extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.LongText,
     title: "Channel ID",
     description:
       "The Slack channel, Microsoft Teams channel or Microsoft Teams chat the message is in, as the workspace names it, whole.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public channelId?: string = undefined;
 
@@ -195,11 +149,6 @@ export default class WorkspaceLiveMessage extends BaseModel {
     title: "Channel Name",
     description: "The channel's or chat's name when the message was posted.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public channelName?: string = undefined;
 
   @ColumnAccessControl({
@@ -212,11 +161,6 @@ export default class WorkspaceLiveMessage extends BaseModel {
     type: TableColumnType.LongText,
     title: "Team ID",
     description: "The Microsoft Teams team a channel belongs to, whole.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public teamId?: string = undefined;
 
@@ -232,11 +176,6 @@ export default class WorkspaceLiveMessage extends BaseModel {
     description:
       "The id the workspace gave the message, whole: a Slack message ts or a Microsoft Teams activity id.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public messageId?: string = undefined;
 
   @ColumnAccessControl({
@@ -251,11 +190,6 @@ export default class WorkspaceLiveMessage extends BaseModel {
     description:
       "A hash of what the message last said, so an edit that changes nothing is not sent.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public contentHash?: string = undefined;
 
   @ColumnAccessControl({
@@ -269,10 +203,6 @@ export default class WorkspaceLiveMessage extends BaseModel {
     title: "Message Data",
     description:
       "What the message remembers between edits, such as the people it already names.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
   })
   public messageData?: WorkspaceLiveMessageData = undefined;
 }

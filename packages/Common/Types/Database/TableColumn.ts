@@ -8,8 +8,8 @@ import { ReflectionMetadataType } from "../Reflection";
 import RelationReaders from "./RelationReaders";
 import ServerOwned from "./ServerOwned";
 import TableColumnType from "./TableColumnType";
+import { defineMetadata, getMetadata } from "./MetadataStore";
 import UserAttribution from "./UserAttribution";
-import "reflect-metadata";
 
 const tableColumn: symbol = Symbol("TableColumn");
 
@@ -238,7 +238,7 @@ export function getColumnTitleKey(
  */
 export default (props: TableColumnMetadata): ReflectionMetadataType => {
   return ((target: GenericObject, propertyKey?: string | symbol): void => {
-    Reflect.defineMetadata(
+    defineMetadata(
       tableColumn,
       UserAttribution.getColumnMetadata(propertyKey, withTitleAsItsWord(props)),
       target,
@@ -277,7 +277,7 @@ export const getTableColumn: GetTableColumnFunction = <T extends BaseModel>(
   propertyKey: string,
 ): TableColumnMetadata => {
   return resolveModelType(
-    Reflect.getMetadata(
+    getMetadata(
       tableColumn,
       target,
       propertyKey,
@@ -344,7 +344,7 @@ function readTableColumns<T extends BaseModel>(
   const keys: Array<string> = Object.keys(metadataSource);
 
   for (const key of keys) {
-    const metadata: TableColumnMetadata | undefined = Reflect.getMetadata(
+    const metadata: TableColumnMetadata | undefined = getMetadata(
       tableColumn,
       metadataSource,
       key,

@@ -9,8 +9,6 @@ import AllowAccessIfSubscriptionIsUnpaid from "../../Types/Database/AccessContro
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import AllowUserQueryWithoutTenant from "../../Types/Database/AllowUserQueryWithoutTenant";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import CurrentUserCanAccessRecordBy from "../../Types/Database/CurrentUserCanAccessRecordBy";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
@@ -28,7 +26,6 @@ import Permission from "../../Types/Permission";
 import Phone from "../../Types/Phone";
 import Timezone from "../../Types/Timezone";
 import { ClockFormat } from "../../Types/UserClock";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @EnableDocumentation({
   isMasterAdminApiDocs: true,
@@ -42,12 +39,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 })
 @CrudApiEndpoint(new Route("/user"))
 @SlugifyColumn("name", "slug")
-@Entity({
-  name: "User",
-})
-@Index(["isMasterAdmin"], {
-  where: '"isMasterAdmin" = true',
-})
 @TableMetadata({
   tableName: "User",
   singularName: "User",
@@ -68,13 +59,6 @@ class User extends UserModel {
     canReadOnRelationQuery: true,
     example: "John Smith",
   })
-  @Column({
-    type: ColumnType.Name,
-    length: ColumnLength.Name,
-    nullable: true,
-    unique: false,
-    transformer: Name.getDatabaseTransformer(),
-  })
   public name?: Name = undefined;
 
   @ColumnAccessControl({
@@ -91,13 +75,6 @@ class User extends UserModel {
     canReadOnRelationQuery: true,
     example: "john.smith@company.com",
   })
-  @Column({
-    type: ColumnType.Email,
-    length: ColumnLength.Email,
-    unique: true,
-    nullable: false,
-    transformer: Email.getDatabaseTransformer(),
-  })
   public email?: Email = undefined;
 
   @ColumnAccessControl({
@@ -107,13 +84,6 @@ class User extends UserModel {
     update: [Permission.CurrentUser],
   })
   @TableColumn({ type: TableColumnType.Email })
-  @Column({
-    type: ColumnType.Email,
-    length: ColumnLength.Email,
-    unique: false,
-    nullable: true,
-    transformer: Email.getDatabaseTransformer(),
-  })
   public newUnverifiedTemporaryEmail?: string = undefined;
 
   /*
@@ -135,11 +105,6 @@ class User extends UserModel {
     description:
       "When the link sent to confirm the new email address waiting on this account stops working.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-    unique: false,
-  })
   public newUnverifiedTemporaryEmailExpires?: Date = undefined;
 
   @ColumnAccessControl({
@@ -156,12 +121,6 @@ class User extends UserModel {
     description: "Friendly globally unique name for your object",
     example: "john-smith",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Slug,
-    length: ColumnLength.Slug,
-    unique: true,
-  })
   public slug?: string = undefined;
 
   @ColumnAccessControl({
@@ -175,13 +134,6 @@ class User extends UserModel {
     hashed: true,
     hashSaltColumn: "passwordSalt",
     type: TableColumnType.HashedString,
-  })
-  @Column({
-    type: ColumnType.HashedString,
-    length: ColumnLength.HashedString,
-    unique: false,
-    nullable: true,
-    transformer: HashedString.getDatabaseTransformer(),
   })
   public password?: HashedString = undefined;
 
@@ -205,12 +157,6 @@ class User extends UserModel {
     computed: true,
     type: TableColumnType.ShortText,
     hideColumnInDocumentation: true,
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    unique: false,
-    nullable: true,
   })
   public passwordSalt?: string = undefined;
 
@@ -239,12 +185,6 @@ class User extends UserModel {
     defaultValue: false,
     hideColumnInDocumentation: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    unique: false,
-    default: false,
-  })
   public isPasswordGenerated?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -258,10 +198,6 @@ class User extends UserModel {
     type: TableColumnType.Boolean,
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
-  })
   public isEmailVerified?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -271,12 +207,6 @@ class User extends UserModel {
     update: [Permission.CurrentUser],
   })
   @TableColumn({ type: TableColumnType.ShortText })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-    unique: false,
-  })
   public companyName?: string = undefined;
 
   @ColumnAccessControl({
@@ -288,12 +218,6 @@ class User extends UserModel {
   @TableColumn({
     type: TableColumnType.ShortText,
     allowedValues: Object.values(JobRole),
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-    unique: false,
   })
   public jobRole?: JobRole = undefined;
 
@@ -307,12 +231,6 @@ class User extends UserModel {
     type: TableColumnType.ShortText,
     allowedValues: Object.values(CompanySize),
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-    unique: false,
-  })
   public companySize?: CompanySize = undefined;
 
   @ColumnAccessControl({
@@ -322,12 +240,6 @@ class User extends UserModel {
     update: [Permission.CurrentUser],
   })
   @TableColumn({ type: TableColumnType.ShortText })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-    unique: false,
-  })
   public referral?: string = undefined;
 
   @ColumnAccessControl({
@@ -341,13 +253,6 @@ class User extends UserModel {
     description: "Contact phone number for this user.",
     type: TableColumnType.Phone,
     example: "+15551234567",
-  })
-  @Column({
-    type: ColumnType.Phone,
-    length: ColumnLength.Phone,
-    nullable: true,
-    unique: false,
-    transformer: Phone.getDatabaseTransformer(),
   })
   public companyPhoneNumber?: Phone = undefined;
 
@@ -364,11 +269,6 @@ class User extends UserModel {
     type: TableColumnType.Boolean,
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isCompanyPhoneNumberAddedByAdmin?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -382,22 +282,6 @@ class User extends UserModel {
     type: TableColumnType.Entity,
     modelType: File,
   })
-  @ManyToOne(
-    () => {
-      return File;
-    },
-    {
-      eager: false,
-      nullable: true,
-      /*
-       * Deleting the picture's file clears the reference and keeps the
-       * person (issue #9069).
-       */
-      onDelete: "SET NULL",
-      orphanedRowAction: "delete",
-    },
-  )
-  @JoinColumn({ name: "profilePictureId" })
   public profilePictureFile?: File = undefined;
 
   @ColumnAccessControl({
@@ -410,11 +294,6 @@ class User extends UserModel {
     type: TableColumnType.ObjectID,
     canReadOnRelationQuery: true,
     example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public profilePictureId?: ObjectID = undefined;
 
@@ -431,12 +310,6 @@ class User extends UserModel {
     canReadOnRelationQuery: true,
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
-    nullable: false,
-    unique: false,
-  })
   public twoFactorAuthEnabled?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -446,12 +319,6 @@ class User extends UserModel {
     update: [],
   })
   @TableColumn({ type: TableColumnType.ShortText })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-    unique: false,
-  })
   public paymentProviderCustomerId?: string = undefined;
 
   /*
@@ -470,12 +337,6 @@ class User extends UserModel {
     secret: true,
     type: TableColumnType.ShortText,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-    unique: false,
-  })
   public resetPasswordToken?: string = undefined;
 
   @ColumnAccessControl({
@@ -485,11 +346,6 @@ class User extends UserModel {
     update: [],
   })
   @TableColumn({ type: TableColumnType.Date })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-    unique: false,
-  })
   public resetPasswordExpires?: Date = undefined;
 
   /*
@@ -509,12 +365,6 @@ class User extends UserModel {
     type: TableColumnType.ShortText,
     hideColumnInDocumentation: true,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-    unique: false,
-  })
   public magicLinkToken?: string = undefined;
 
   // When the sign-in link in magicLinkToken stops working.
@@ -524,11 +374,6 @@ class User extends UserModel {
     update: [],
   })
   @TableColumn({ type: TableColumnType.Date, hideColumnInDocumentation: true })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-    unique: false,
-  })
   public magicLinkExpires?: Date = undefined;
 
   /*
@@ -559,12 +404,6 @@ class User extends UserModel {
     update: [],
   })
   @TableColumn({ type: TableColumnType.ShortText })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-    unique: false,
-  })
   public webauthnRegistrationChallenge?: string = undefined;
 
   @ColumnAccessControl({
@@ -573,11 +412,6 @@ class User extends UserModel {
     update: [],
   })
   @TableColumn({ type: TableColumnType.Date })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-    unique: false,
-  })
   public webauthnRegistrationChallengeExpiresAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -586,12 +420,6 @@ class User extends UserModel {
     update: [],
   })
   @TableColumn({ type: TableColumnType.ShortText })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-    unique: false,
-  })
   public webauthnAuthenticationChallenge?: string = undefined;
 
   @ColumnAccessControl({
@@ -600,11 +428,6 @@ class User extends UserModel {
     update: [],
   })
   @TableColumn({ type: TableColumnType.Date })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-    unique: false,
-  })
   public webauthnAuthenticationChallengeExpiresAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -613,12 +436,6 @@ class User extends UserModel {
     update: [Permission.CurrentUser],
   })
   @TableColumn({ type: TableColumnType.ShortText })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-    unique: false,
-  })
   public timezone?: Timezone = undefined;
 
   /*
@@ -640,12 +457,6 @@ class User extends UserModel {
     description:
       "The language OneUptime writes this person's on-call pages in, and the Dashboard starts in. Empty means English.",
     example: "de",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-    unique: false,
   })
   public language?: string = undefined;
 
@@ -669,12 +480,6 @@ class User extends UserModel {
     example: "24-hour",
     allowedValues: Object.values(ClockFormat),
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-    unique: false,
-  })
   public clockFormat?: string = undefined;
 
   @ColumnAccessControl({
@@ -684,11 +489,6 @@ class User extends UserModel {
     update: [],
   })
   @TableColumn({ type: TableColumnType.Date })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-    unique: false,
-  })
   public lastActive?: Date = undefined;
 
   @ColumnAccessControl({
@@ -700,12 +500,6 @@ class User extends UserModel {
   @TableColumn({
     type: TableColumnType.ShortText,
     hideColumnInDocumentation: true,
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-    unique: false,
   })
   public promotionName?: string = undefined;
 
@@ -721,12 +515,6 @@ class User extends UserModel {
     type: TableColumnType.Boolean,
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    unique: false,
-    default: false,
-  })
   public isDisabled?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -736,11 +524,6 @@ class User extends UserModel {
     update: [],
   })
   @TableColumn({ type: TableColumnType.Date })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-    unique: false,
-  })
   public paymentFailedDate?: Date = undefined;
 
   @ColumnAccessControl({
@@ -754,12 +537,6 @@ class User extends UserModel {
     required: true,
     type: TableColumnType.Boolean,
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    unique: false,
-    default: false,
   })
   public isMasterAdmin?: boolean = undefined;
 
@@ -775,12 +552,6 @@ class User extends UserModel {
     type: TableColumnType.Boolean,
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    unique: false,
-    default: false,
-  })
   public isBlocked?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -793,12 +564,6 @@ class User extends UserModel {
     type: TableColumnType.OTP,
     computed: true,
   })
-  @Column({
-    type: ColumnType.OTP,
-    length: ColumnLength.OTP,
-    nullable: true,
-    unique: false,
-  })
   public alertPhoneVerificationCode?: string = undefined;
 
   @ColumnAccessControl({
@@ -809,12 +574,6 @@ class User extends UserModel {
   @TableColumn({
     type: TableColumnType.LongText,
     hideColumnInDocumentation: true,
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
-    unique: false,
   })
   public utmSource?: string = undefined;
 
@@ -827,12 +586,6 @@ class User extends UserModel {
     type: TableColumnType.LongText,
     hideColumnInDocumentation: true,
   })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
-    unique: false,
-  })
   public utmMedium?: string = undefined;
 
   @ColumnAccessControl({
@@ -843,12 +596,6 @@ class User extends UserModel {
   @TableColumn({
     type: TableColumnType.LongText,
     hideColumnInDocumentation: true,
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
-    unique: false,
   })
   public utmCampaign?: string = undefined;
 
@@ -861,12 +608,6 @@ class User extends UserModel {
     type: TableColumnType.LongText,
     hideColumnInDocumentation: true,
   })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
-    unique: false,
-  })
   public utmTerm?: string = undefined;
 
   @ColumnAccessControl({
@@ -877,12 +618,6 @@ class User extends UserModel {
   @TableColumn({
     type: TableColumnType.LongText,
     hideColumnInDocumentation: true,
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
-    unique: false,
   })
   public utmContent?: string = undefined;
 
@@ -895,12 +630,6 @@ class User extends UserModel {
     type: TableColumnType.LongText,
     hideColumnInDocumentation: true,
   })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
-    unique: false,
-  })
   public utmId?: string = undefined;
 
   @ColumnAccessControl({
@@ -911,12 +640,6 @@ class User extends UserModel {
   @TableColumn({
     type: TableColumnType.LongText,
     hideColumnInDocumentation: true,
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
-    unique: false,
   })
   public utmSourcePlatform?: string = undefined;
 
@@ -929,12 +652,6 @@ class User extends UserModel {
     type: TableColumnType.LongText,
     hideColumnInDocumentation: true,
   })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
-    unique: false,
-  })
   public utmCreativeFormat?: string = undefined;
 
   @ColumnAccessControl({
@@ -945,12 +662,6 @@ class User extends UserModel {
   @TableColumn({
     type: TableColumnType.LongText,
     hideColumnInDocumentation: true,
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
-    unique: false,
   })
   public utmMarketingTactic?: string = undefined;
 
@@ -966,12 +677,6 @@ class User extends UserModel {
     description:
       "gad_source from the landing URL of the visit that led to signup: which of Google's surfaces showed the ad, as Google Ads adds it to its ad clicks.",
   })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
-    unique: false,
-  })
   public gadSource?: string = undefined;
 
   @ColumnAccessControl({
@@ -986,12 +691,6 @@ class User extends UserModel {
     description:
       "gad_campaignid from the landing URL of the visit that led to signup: the Google Ads campaign of the ad, which Google Ads adds to its ad clicks whether or not the ad carries UTM parameters.",
   })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
-    unique: false,
-  })
   public gadCampaignId?: string = undefined;
 
   @ColumnAccessControl({
@@ -1002,12 +701,6 @@ class User extends UserModel {
   @TableColumn({
     type: TableColumnType.LongText,
     hideColumnInDocumentation: true,
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
-    unique: false,
   })
   public utmUrl?: string = undefined;
 
@@ -1023,10 +716,6 @@ class User extends UserModel {
     description:
       "Ad platform click identifiers (gclid, fbclid, msclkid, etc.) captured on the visit that led to signup. Used for offline conversion uploads to ad platforms.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public clickIds?: JSONObject = undefined;
 
   @ColumnAccessControl({
@@ -1041,10 +730,6 @@ class User extends UserModel {
     description:
       "UTM parameters, click IDs, landing URL and referrer from the visitor's first attributed visit. The utm* columns hold last-touch values.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public firstTouchAttribution?: JSONObject = undefined;
 
   @ColumnAccessControl({
@@ -1054,11 +739,6 @@ class User extends UserModel {
     update: [],
   })
   @TableColumn({ type: TableColumnType.Date })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-    unique: false,
-  })
   public alertPhoneVerificationCodeRequestTime?: Date = undefined;
 
   @ColumnAccessControl({
@@ -1068,12 +748,6 @@ class User extends UserModel {
     update: [],
   })
   @TableColumn({ type: TableColumnType.Phone })
-  @Column({
-    type: ColumnType.Phone,
-    length: ColumnLength.Phone,
-    nullable: true,
-    unique: false,
-  })
   public tempAlertPhoneNumber?: Phone = undefined;
 
   @ColumnAccessControl({
@@ -1089,18 +763,6 @@ class User extends UserModel {
     description:
       "Relation to the User who created (invited) this user, if this user was invited to OneUptime by another user.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -1115,11 +777,6 @@ class User extends UserModel {
       "User ID who created (invited) this user, if this user was invited to OneUptime by another user.",
     example: "b2c3d4e5-f6a7-8901-bcde-f12345678901",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public createdByUserId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -1133,10 +790,6 @@ class User extends UserModel {
     isDefaultValueColumn: true,
     type: TableColumnType.Boolean,
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
   })
   public enableTwoFactorAuth?: boolean = undefined;
 
@@ -1158,11 +811,6 @@ class User extends UserModel {
       "When true, OneUptime never asks this person how things went: no question at the end of a guided setup, no Was this clear?, no first-week check-in.",
     type: TableColumnType.Boolean,
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: true,
-    default: false,
   })
   public disableFeedbackQuestions?: boolean = undefined;
 
@@ -1186,11 +834,6 @@ class User extends UserModel {
     type: TableColumnType.Boolean,
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: true,
-    default: false,
-  })
   public disableDashboardRecording?: boolean = undefined;
 
   /*
@@ -1210,10 +853,6 @@ class User extends UserModel {
     description:
       "The questions OneUptime asked this person about how things went, and when, so none is asked twice and at most one a week.",
     type: TableColumnType.JSON,
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public feedbackQuestionsAsked?: JSONObject = undefined;
 
@@ -1248,18 +887,6 @@ class User extends UserModel {
       "Kept for the release before: the sample project a made-up person belonged to. Never set.",
     hideColumnInDocumentation: true,
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "delete",
-    },
-  )
-  @JoinColumn({ name: "sampleProjectId" })
   public sampleProject?: Project = undefined;
 
   @ColumnAccessControl({
@@ -1267,7 +894,6 @@ class User extends UserModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     title: "Sample Project ID",
@@ -1275,11 +901,6 @@ class User extends UserModel {
       "Kept for the release before: the ID of the sample project a made-up person belonged to. Never set.",
     hideColumnInDocumentation: true,
     example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public sampleProjectId?: ObjectID = undefined;
 }

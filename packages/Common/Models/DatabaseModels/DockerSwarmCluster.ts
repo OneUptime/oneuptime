@@ -8,8 +8,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import AccessControlColumn from "../../Types/Database/AccessControlColumn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import SlugifyColumn from "../../Types/Database/SlugifyColumn";
@@ -24,15 +22,6 @@ import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import { ResourceAiRemediationMode } from "../../Types/ResourceAiAgent/ResourceAiAccess";
 import TelemetryRetentionConfig from "../../Types/Telemetry/TelemetryRetentionConfig";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 
 @AccessControlColumn("labels")
 @EnableDocumentation()
@@ -82,8 +71,6 @@ import {
  * cluster simultaneously). Mirrors KubernetesCluster's
  * (projectId, clusterIdentifier) unique index.
  */
-@Index(["projectId", "name"], { unique: true })
-@Index(["projectId", "isArchived"])
 @TableMetadata({
   tableName: "DockerSwarmCluster",
   singularName: "Docker Swarm Cluster",
@@ -97,9 +84,6 @@ import {
   icon: IconProp.ServerStack,
   tableDescription:
     "Docker Swarm clusters that are being monitored in this project. Each cluster is auto-discovered when the OneUptime Docker Swarm Agent sends metrics, or can be manually registered.",
-})
-@Entity({
-  name: "DockerSwarmCluster",
 })
 export default class DockerSwarmCluster extends BaseModel {
   @ColumnAccessControl({
@@ -130,18 +114,6 @@ export default class DockerSwarmCluster extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -171,11 +143,6 @@ export default class DockerSwarmCluster extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -207,7 +174,6 @@ export default class DockerSwarmCluster extends BaseModel {
       Permission.EditDockerSwarmCluster,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
@@ -216,11 +182,6 @@ export default class DockerSwarmCluster extends BaseModel {
     description:
       "Name of this Docker Swarm cluster. This is the join key — it must match the docker.swarm.cluster.name OTel resource attribute stamped by the OneUptime Docker Swarm Agent.",
     example: "pve-production",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   @UniqueColumnBy("projectId")
   public name?: string = undefined;
@@ -246,11 +207,6 @@ export default class DockerSwarmCluster extends BaseModel {
     computed: true,
     title: "Slug",
     description: "Friendly globally unique name for your object",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Slug,
-    length: ColumnLength.Slug,
   })
   public slug?: string = undefined;
 
@@ -290,11 +246,6 @@ export default class DockerSwarmCluster extends BaseModel {
     description: "Friendly description for this Docker Swarm cluster",
     example: "Production Docker Swarm cluster running in US East region",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -326,12 +277,6 @@ export default class DockerSwarmCluster extends BaseModel {
     example: "connected",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: "disconnected",
-  })
   public otelCollectorStatus?: string = undefined;
 
   @ColumnAccessControl({
@@ -361,11 +306,6 @@ export default class DockerSwarmCluster extends BaseModel {
       "Version of the OneUptime Docker Swarm agent reporting telemetry, as self-reported via the oneuptime.agent.version resource attribute",
     example: "1.0.0",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public agentVersion?: string = undefined;
 
@@ -397,11 +337,6 @@ export default class DockerSwarmCluster extends BaseModel {
     example: "27.3.1",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public dockerVersion?: string = undefined;
 
   @ColumnAccessControl({
@@ -431,10 +366,6 @@ export default class DockerSwarmCluster extends BaseModel {
     description: "When metrics were last received from this cluster",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public lastSeenAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -461,11 +392,6 @@ export default class DockerSwarmCluster extends BaseModel {
     title: "Node Count",
     description: "Cached count of nodes in this cluster",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    default: 0,
   })
   public nodeCount?: number = undefined;
 
@@ -495,11 +421,6 @@ export default class DockerSwarmCluster extends BaseModel {
       "Cached count of nodes whose status is 'ready' in this cluster. Rendered as 'Nodes X/Y ready' next to nodeCount.",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    default: 0,
-  })
   public readyNodeCount?: number = undefined;
 
   @ColumnAccessControl({
@@ -527,11 +448,6 @@ export default class DockerSwarmCluster extends BaseModel {
     description: "Cached count of nodes with the manager role in this cluster.",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    default: 0,
-  })
   public managerNodeCount?: number = undefined;
 
   @ColumnAccessControl({
@@ -558,11 +474,6 @@ export default class DockerSwarmCluster extends BaseModel {
     title: "Service Count",
     description: "Cached count of swarm services in this cluster",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    default: 0,
   })
   public serviceCount?: number = undefined;
 
@@ -592,11 +503,6 @@ export default class DockerSwarmCluster extends BaseModel {
       "Cached count of swarm tasks (service instances) in this cluster",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    default: 0,
-  })
   public taskCount?: number = undefined;
 
   @ColumnAccessControl({
@@ -625,11 +531,6 @@ export default class DockerSwarmCluster extends BaseModel {
       "Cached count of tasks in the running state. Rendered as 'Tasks X/Y running' next to taskCount.",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    default: 0,
-  })
   public runningTaskCount?: number = undefined;
 
   @ColumnAccessControl({
@@ -656,11 +557,6 @@ export default class DockerSwarmCluster extends BaseModel {
     title: "Stack Count",
     description: "Cached count of deployed compose stacks in this cluster",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    default: 0,
   })
   public stackCount?: number = undefined;
 
@@ -689,11 +585,6 @@ export default class DockerSwarmCluster extends BaseModel {
     description:
       "Cached count of swarm-scoped (overlay) networks in this cluster",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    default: 0,
   })
   public networkCount?: number = undefined;
 
@@ -734,11 +625,6 @@ export default class DockerSwarmCluster extends BaseModel {
       "The Docker Swarm cluster ID (docker info -> Swarm.Cluster.ID) reported by the manager. Stable for the lifetime of the swarm; informational only — the join key is the cluster name.",
     example: "abc123def456ghi789",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public swarmId?: string = undefined;
 
   @ColumnAccessControl({
@@ -770,17 +656,6 @@ export default class DockerSwarmCluster extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -809,11 +684,6 @@ export default class DockerSwarmCluster extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -854,11 +724,6 @@ export default class DockerSwarmCluster extends BaseModel {
       "Is this Docker Swarm cluster archived? Archived Docker Swarm clusters are hidden from lists but keep collecting telemetry.",
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isArchived?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -880,10 +745,6 @@ export default class DockerSwarmCluster extends BaseModel {
     type: TableColumnType.Date,
     title: "Archived At",
     description: "When was this Docker Swarm cluster archived?",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public archivedAt?: Date = undefined;
 
@@ -909,17 +770,6 @@ export default class DockerSwarmCluster extends BaseModel {
     description:
       "Relation to User who archived this object (if this object was archived by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "archivedByUserId" })
   public archivedByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -941,11 +791,6 @@ export default class DockerSwarmCluster extends BaseModel {
     title: "Archived by User ID",
     description:
       "User ID who archived this object (if this object was archived by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public archivedByUserId?: ObjectID = undefined;
 
@@ -985,23 +830,6 @@ export default class DockerSwarmCluster extends BaseModel {
     description: "Labels to group and filter by.",
     serverOwned: ServerOwned.Shared,
   })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "DockerSwarmClusterLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "dockerSwarmClusterId",
-      referencedColumnName: "_id",
-    },
-  })
   public labels?: Array<Label> = undefined;
 
   @ColumnAccessControl({
@@ -1037,11 +865,6 @@ export default class DockerSwarmCluster extends BaseModel {
     title: "Retain Telemetry Data For Days",
     description:
       "Number of days to retain telemetry data for this Docker Swarm cluster. Leave blank to use the project-wide default.",
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    unique: false,
   })
   @ColumnBillingAccessControl({
     read: PlanType.Free,
@@ -1084,10 +907,6 @@ export default class DockerSwarmCluster extends BaseModel {
     title: "Telemetry Data Retention Overrides",
     description:
       "Per-pillar retention overrides for this Docker Swarm cluster (logs by severity, traces by status, metrics, profiles). Unset fields fall back to the Docker Swarm cluster default, then the project's retention settings.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   @ColumnBillingAccessControl({
     read: PlanType.Free,
@@ -1136,11 +955,6 @@ export default class DockerSwarmCluster extends BaseModel {
     defaultValue: true,
     serverOwned: ServerOwned.Shared,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
-  })
   public isAiInvestigationEnabled?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -1181,12 +995,6 @@ export default class DockerSwarmCluster extends BaseModel {
     example: ResourceAiRemediationMode.RequireApproval,
     serverOwned: ServerOwned.Shared,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-    default: ResourceAiRemediationMode.Disabled,
-  })
   public aiRemediationMode?: ResourceAiRemediationMode = undefined;
 
   @ColumnAccessControl({
@@ -1217,10 +1025,6 @@ export default class DockerSwarmCluster extends BaseModel {
     description:
       "Optional JSON array of command patterns that Automatic mode may run on this Docker Swarm cluster without approval even though they are riskier changes. Each pattern is one command line for this Docker Swarm cluster's agent (docker) and is compared with the command word by word: * stands for exactly one word (a name, an id), never for extra words or flags, and every flag the command uses must be written out in the pattern. At most 50 patterns of at most 500 characters each; a pattern that is not one valid write command for this Docker Swarm cluster is refused. Destructive commands (Denied tier) never run regardless, and a command that always needs a human still asks. Adding a pattern needs Project Owner, Project Admin or Edit AI Rule; anyone who may edit the Docker Swarm cluster can remove patterns or clear the list.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public aiCommandAllowlist?: Array<string> = undefined;
 
   @ColumnAccessControl({
@@ -1245,10 +1049,6 @@ export default class DockerSwarmCluster extends BaseModel {
     description:
       "When a command from OneUptime AI last succeeded on this Docker Swarm cluster through its Docker Swarm AI agent. Set by the server.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public aiAccessLastVerifiedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -1272,10 +1072,6 @@ export default class DockerSwarmCluster extends BaseModel {
     title: "AI Access Last Error",
     description:
       "The most recent failure OneUptime AI hit while running a command on this Docker Swarm cluster, kept until the next successful command. Set by the server.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
   })
   public aiAccessLastError?: string = undefined;
 
@@ -1307,10 +1103,6 @@ export default class DockerSwarmCluster extends BaseModel {
     description:
       "When OneUptime AI access to this Docker Swarm cluster was first configured by anyone saving an AI access setting. Set by the server; never cleared, so a Docker Swarm AI agent that registers later never overwrites a setting an operator chose.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public aiAccessConfiguredAt?: Date = undefined;
 
   /*
@@ -1341,10 +1133,6 @@ export default class DockerSwarmCluster extends BaseModel {
     title: "AI Agent Reset At",
     description:
       "When this Docker Swarm cluster's AI agent was last reset: its key stopped working at once, and it registers again by itself. Set by the server.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public aiAgentResetAt?: Date = undefined;
 }

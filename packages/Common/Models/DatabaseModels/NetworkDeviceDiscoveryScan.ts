@@ -1,5 +1,4 @@
 import UniqueNameWhenRequired from "../../Types/Database/UniqueNameWhenRequired";
-import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import Probe from "./Probe";
 import Project from "./Project";
 import User from "./User";
@@ -7,8 +6,6 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -28,7 +25,6 @@ import SnmpHardwareIdentity from "../../Types/Monitor/SnmpMonitor/SnmpHardwareId
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import { DiscoveryScanSnmpConfig } from "../../Utils/NetworkDiscovery/SnmpScanConfigUtil";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * A host at an address more than one device in the project has (issue
@@ -252,14 +248,6 @@ export interface DiscoveredNetworkDevice extends SnmpHardwareIdentity {
  * that @Index() cannot express. Declared here only so the schema builder
  * leaves it alone (UNSYNCHRONIZED_INDEX).
  */
-@Index(
-  "IDX_NETWORKDEVICEDISCOVERYSCAN_PROJECT_NAME_KEY",
-  ["projectId", "name"],
-  UNSYNCHRONIZED_INDEX,
-)
-@Entity({
-  name: "NetworkDeviceDiscoveryScan",
-})
 export default class NetworkDeviceDiscoveryScan extends BaseModel {
   @ColumnAccessControl({
     create: [
@@ -289,18 +277,6 @@ export default class NetworkDeviceDiscoveryScan extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -324,18 +300,12 @@ export default class NetworkDeviceDiscoveryScan extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -374,18 +344,6 @@ export default class NetworkDeviceDiscoveryScan extends BaseModel {
     title: "Scanning Probe",
     description: "Relation to the Probe that runs this discovery scan",
   })
-  @ManyToOne(
-    () => {
-      return Probe;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "probeId" })
   public probe?: Probe = undefined;
 
   @ColumnAccessControl({
@@ -416,18 +374,12 @@ export default class NetworkDeviceDiscoveryScan extends BaseModel {
       Permission.EditNetworkDeviceDiscoveryScan,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Scanning Probe ID",
     description: "ID of the Probe that runs this discovery scan",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public probeId?: ObjectID = undefined;
 
@@ -502,11 +454,6 @@ export default class NetworkDeviceDiscoveryScan extends BaseModel {
       "Optional name for this scan, so it can be told apart from other scans at a glance. Falls back to the scan target when empty.",
     example: "Router Discovery - Region 1100",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public name?: string = undefined;
 
   @ColumnAccessControl({
@@ -554,11 +501,6 @@ export default class NetworkDeviceDiscoveryScan extends BaseModel {
     description:
       "Address space to scan, either in CIDR notation (192.168.1.0/24) or octet-range notation where any octet may be an inclusive low-high range (10.16-22.0-255.51-66)",
     example: "192.168.1.0/24",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public cidr?: string = undefined;
 
@@ -638,10 +580,6 @@ export default class NetworkDeviceDiscoveryScan extends BaseModel {
     description:
       "Ordered list of SNMP credential sets tried against every host in the subnet, first match wins. Each entry carries an id, an optional name, a version, a community string or the v3 credentials, and a port. When empty, the scan uses the single flattened SNMP configuration on this row. Each entry's community string and v3 keys are kept encrypted at rest.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
-  })
   public snmpConfigs?: Array<DiscoveryScanSnmpConfig> = undefined;
 
   @ColumnAccessControl({
@@ -706,11 +644,6 @@ export default class NetworkDeviceDiscoveryScan extends BaseModel {
       "The scan method: true for an SNMP scan (the default), which also asks each host that answers ping for its name and vendor over SNMP; false for an ICMP scan, which only pings.",
     defaultValue: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
-  })
   public isSnmpEnabled?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -772,11 +705,6 @@ export default class NetworkDeviceDiscoveryScan extends BaseModel {
       "Name imported devices by their short hostname (the first label of a fully qualified name, e.g. 'core-sw-01' rather than 'core-sw-01.corp.example.com'). The full reverse-DNS name is still stored on the device as its DNS Name.",
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public useShortDeviceNames?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -815,12 +743,6 @@ export default class NetworkDeviceDiscoveryScan extends BaseModel {
     description:
       "SNMP version tried against every host in the subnet (V1, V2c, V3). Ignored on an ICMP scan.",
     example: "V2c",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: "V2c",
   })
   public snmpVersion?: string = undefined;
 
@@ -861,10 +783,6 @@ export default class NetworkDeviceDiscoveryScan extends BaseModel {
       "Community string tried against every host in the subnet (SNMP v1/v2c). Ignored on an ICMP scan. Kept encrypted at rest.",
     example: "public",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
-  })
   public snmpCommunityString?: string = undefined;
 
   @ColumnAccessControl({
@@ -902,11 +820,6 @@ export default class NetworkDeviceDiscoveryScan extends BaseModel {
     description:
       "UDP port tried against every host in the subnet. Ignored on an ICMP scan.",
     example: "161",
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    default: 161,
   })
   public snmpPort?: number = undefined;
 
@@ -965,11 +878,6 @@ export default class NetworkDeviceDiscoveryScan extends BaseModel {
       "SNMP v3 security level tried against every host: noAuthNoPriv, authNoPriv, or authPriv. Ignored on an ICMP scan.",
     example: "authPriv",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public snmpV3SecurityLevel?: string = undefined;
 
   @ColumnAccessControl({
@@ -1007,11 +915,6 @@ export default class NetworkDeviceDiscoveryScan extends BaseModel {
     description:
       "SNMP v3 security name (username) tried against every host. Ignored on an ICMP scan.",
     example: "monitoring",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public snmpV3Username?: string = undefined;
 
@@ -1051,11 +954,6 @@ export default class NetworkDeviceDiscoveryScan extends BaseModel {
       "SNMP v3 authentication protocol: MD5, SHA, SHA256, or SHA512. Ignored on an ICMP scan.",
     example: "SHA",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public snmpV3AuthProtocol?: string = undefined;
 
   @ColumnAccessControl({
@@ -1093,10 +991,6 @@ export default class NetworkDeviceDiscoveryScan extends BaseModel {
     title: "SNMP v3 Authentication Key",
     description:
       "SNMP v3 authentication passphrase tried against every host. Ignored on an ICMP scan. Kept encrypted at rest.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
   })
   public snmpV3AuthKey?: string = undefined;
 
@@ -1136,11 +1030,6 @@ export default class NetworkDeviceDiscoveryScan extends BaseModel {
       "SNMP v3 privacy (encryption) protocol: DES, AES, or AES256. Ignored on an ICMP scan.",
     example: "AES",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public snmpV3PrivProtocol?: string = undefined;
 
   @ColumnAccessControl({
@@ -1179,10 +1068,6 @@ export default class NetworkDeviceDiscoveryScan extends BaseModel {
     description:
       "SNMP v3 privacy (encryption) passphrase tried against every host. Ignored on an ICMP scan. Kept encrypted at rest.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
-  })
   public snmpV3PrivKey?: string = undefined;
 
   @ColumnAccessControl({
@@ -1199,7 +1084,6 @@ export default class NetworkDeviceDiscoveryScan extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     isDefaultValueColumn: true,
     required: true,
@@ -1210,12 +1094,6 @@ export default class NetworkDeviceDiscoveryScan extends BaseModel {
       'Status of this discovery scan: "Pending", "In Progress", "Completed" or "Failed". Managed by the scanning probe.',
     defaultValue: "Pending",
     example: "Pending",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: "Pending",
   })
   public status?: string = undefined;
 
@@ -1239,11 +1117,6 @@ export default class NetworkDeviceDiscoveryScan extends BaseModel {
     title: "Status Message",
     description:
       "Details about the current status of this scan, e.g. the failure reason. Managed by the scanning probe.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public statusMessage?: string = undefined;
 
@@ -1313,11 +1186,6 @@ export default class NetworkDeviceDiscoveryScan extends BaseModel {
       "Whether hosts with no SNMP name are asked for their NetBIOS name over UDP 137, including hosts reverse DNS already named. A NetBIOS name is the name the host reports for itself, so it names the device ahead of its reverse DNS name. Best-effort: Windows/Samba hosts that allow UDP 137 from the probe. Private addresses only; never done by global probes.",
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isNetbiosLookupEnabled?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -1340,10 +1208,6 @@ export default class NetworkDeviceDiscoveryScan extends BaseModel {
     title: "Discovered Devices",
     description:
       "Devices found by this scan: array of {ipAddress, sysName, sysDescr, ...}, as the scanning probe reported them. On a read, each host also carries isAlreadyRegistered, registeredDeviceId and sharedAddress, worked out from the project's devices at that moment and never stored.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public discoveredDevices?: Array<DiscoveredNetworkDevice> = undefined;
 
@@ -1369,10 +1233,6 @@ export default class NetworkDeviceDiscoveryScan extends BaseModel {
     description:
       "Total number of host addresses swept in the subnet. Managed by the scanning probe.",
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-  })
   public scannedHostCount?: number = undefined;
 
   @ColumnAccessControl({
@@ -1397,10 +1257,6 @@ export default class NetworkDeviceDiscoveryScan extends BaseModel {
     description:
       "Number of hosts that answered the check this scan performed: SNMP responders on an SNMP scan, hosts that answered the ping sweep on an ICMP scan. Managed by the scanning probe.",
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-  })
   public respondedHostCount?: number = undefined;
 
   @ColumnAccessControl({
@@ -1424,10 +1280,6 @@ export default class NetworkDeviceDiscoveryScan extends BaseModel {
     description:
       "When the scanning probe started this scan. Managed by the scanning probe.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public startedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -1450,10 +1302,6 @@ export default class NetworkDeviceDiscoveryScan extends BaseModel {
     title: "Completed At",
     description:
       "When the scanning probe completed (or failed) this scan. Managed by the scanning probe.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public completedAt?: Date = undefined;
 
@@ -1494,11 +1342,6 @@ export default class NetworkDeviceDiscoveryScan extends BaseModel {
       "Re-run this scan automatically every Rescan Interval minutes to keep discovery continuous.",
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isRecurring?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -1537,10 +1380,6 @@ export default class NetworkDeviceDiscoveryScan extends BaseModel {
       "How often a recurring scan re-runs, in minutes. Ignored unless Is Recurring is on.",
     example: "1440",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
-  })
   public rescanIntervalInMinutes?: number = undefined;
 
   @ColumnAccessControl({
@@ -1565,10 +1404,6 @@ export default class NetworkDeviceDiscoveryScan extends BaseModel {
     description:
       "When a recurring scan is next due to run. Managed by the server.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public nextScanAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -1591,10 +1426,6 @@ export default class NetworkDeviceDiscoveryScan extends BaseModel {
     title: "Auto Import Processed At",
     description:
       "When auto-import rules last processed this scan's results. Managed by the server: cleared when new results arrive, stamped by the worker that evaluates the rules. NULL means the current results have not been processed yet.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public autoImportProcessedAt?: Date = undefined;
 
@@ -1642,10 +1473,6 @@ export default class NetworkDeviceDiscoveryScan extends BaseModel {
     description:
       "When someone last ran this scan again on demand (Run Again), for the run it is on now or ran last. Empty when that run started by itself: when the scan was created, on its schedule, or after a settings change. Managed by the server.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public runRequestedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -1670,17 +1497,6 @@ export default class NetworkDeviceDiscoveryScan extends BaseModel {
     description:
       "Relation to the User who last ran this scan again on demand, for the run it is on now or ran last. Empty when that run started by itself, when an API key asked for it, or once the user is deleted. Managed by the server.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "runRequestedByUserId" })
   public runRequestedByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -1702,11 +1518,6 @@ export default class NetworkDeviceDiscoveryScan extends BaseModel {
     title: "Run Requested By User ID",
     description:
       "ID of the User who last ran this scan again on demand, for the run it is on now or ran last. Empty when that run started by itself, when an API key asked for it, or once the user is deleted. Managed by the server.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public runRequestedByUserId?: ObjectID = undefined;
 
@@ -1739,17 +1550,6 @@ export default class NetworkDeviceDiscoveryScan extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -1778,11 +1578,6 @@ export default class NetworkDeviceDiscoveryScan extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

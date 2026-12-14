@@ -3,14 +3,12 @@ import Project from "./Project";
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnType from "../../Types/Database/ColumnType";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * WHICH NETWORK DEVICES A NETWORK DEVICE MONITOR WATCHES.
@@ -40,7 +38,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
  * may read the device, and answers only the monitors the caller may read.
  */
 @TenantColumn("projectId")
-@Index(["monitorId", "networkDeviceId"], { unique: true })
 @TableAccessControl({
   create: [],
   read: [],
@@ -55,9 +52,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   tableDescription:
     "The network devices each Network Device monitor watches, kept by the database from the monitor's steps.",
 })
-@Entity({
-  name: "MonitorNetworkDevice",
-})
 export default class MonitorNetworkDevice extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -71,18 +65,6 @@ export default class MonitorNetworkDevice extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -90,18 +72,12 @@ export default class MonitorNetworkDevice extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     title: "Project ID",
     description:
       "ID of the project of the monitor, which is the project the device must be in.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -117,18 +93,6 @@ export default class MonitorNetworkDevice extends BaseModel {
     title: "Monitor",
     description: "The Network Device monitor whose steps name the device.",
   })
-  @ManyToOne(
-    () => {
-      return Monitor;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "monitorId" })
   public monitor?: Monitor = undefined;
 
   @ColumnAccessControl({
@@ -143,11 +107,6 @@ export default class MonitorNetworkDevice extends BaseModel {
     description:
       "ID of the Network Device monitor whose steps name the device.",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public monitorId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -155,18 +114,12 @@ export default class MonitorNetworkDevice extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     title: "Network Device ID",
     description:
       "ID of the network device a step of the monitor names. Not a foreign key: the device may have been deleted.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public networkDeviceId?: ObjectID = undefined;
 }

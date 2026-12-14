@@ -25,7 +25,6 @@ import MonitorType, { MonitorTypeHelper } from "./MonitorType";
 import { isFleetScopedInfrastructureStepData } from "./FleetMonitorScope";
 import BrowserType from "./SyntheticMonitors//BrowserType";
 import ScreenSizeType from "./SyntheticMonitors/ScreenSizeType";
-import { FindOperator } from "typeorm";
 
 /*
  * What a new Synthetic monitor runs its script in: one browser at one screen
@@ -2043,7 +2042,7 @@ export default class MonitorStep extends DatabaseProperty {
   }
 
   protected static override toDatabase(
-    value: MonitorStep | FindOperator<MonitorStep>,
+    value: MonitorStep,
   ): JSONObject | null {
     if (value && value instanceof MonitorStep) {
       return MonitorStep.toDatabaseJSON((value as MonitorStep).toJSON());

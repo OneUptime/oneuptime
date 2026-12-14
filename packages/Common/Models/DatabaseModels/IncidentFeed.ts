@@ -8,7 +8,6 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -20,9 +19,7 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 import Color from "../../Types/Color";
-import ColumnLength from "../../Types/Database/ColumnLength";
 
 export enum IncidentFeedEventType {
   PublicNote = "PublicNote",
@@ -112,9 +109,6 @@ export enum IncidentFeedEventType {
 @CrudApiEndpoint(new Route("/incident-feed"))
 @OwnedThrough("incidentId", Incident)
 @TimeOrderedIds()
-@Entity({
-  name: "IncidentFeed",
-})
 @TableMetadata({
   tableName: "IncidentFeed",
   singularName: "Incident Feed",
@@ -123,8 +117,8 @@ export enum IncidentFeedEventType {
   tableDescription:
     "Log of the entire incident state change. This is a log of all the incident state changes, public notes, more etc.",
 })
-@Index(["incidentId", "postedAt"]) // Incident detail page: feed sorted by postedAt
-@Index(["incidentId", "aiRunId"]) // Exact AI investigation result lookup
+// Incident detail page: feed sorted by postedAt
+// Exact AI investigation result lookup
 export default class IncidentFeed extends BaseModel {
   @ColumnAccessControl({
     create: [
@@ -155,18 +149,6 @@ export default class IncidentFeed extends BaseModel {
     description: "Relation to Project Resource in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -190,7 +172,6 @@ export default class IncidentFeed extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -198,11 +179,6 @@ export default class IncidentFeed extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -235,18 +211,6 @@ export default class IncidentFeed extends BaseModel {
     description: "Relation to Incident in which this resource belongs",
     example: "a1b2c3d4-f5e6-7890-1234-567890abcdef",
   })
-  @ManyToOne(
-    () => {
-      return Incident;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "incidentId" })
   public incident?: Incident = undefined;
 
   @ColumnAccessControl({
@@ -277,11 +241,6 @@ export default class IncidentFeed extends BaseModel {
     description: "Relation to Incident ID in which this resource belongs",
     example: "a1b2c3d4-f5e6-7890-1234-567890abcdef",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public incidentId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -305,11 +264,6 @@ export default class IncidentFeed extends BaseModel {
     title: "AI Run ID",
     description:
       "AI investigation run that produced this feed item when the event is a root cause.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public aiRunId?: ObjectID = undefined;
 
@@ -344,11 +298,6 @@ export default class IncidentFeed extends BaseModel {
     description:
       "The project API key that made this change, when an API key did rather than a person. Kept when the key is revoked or deleted.",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public apiKeyId?: ObjectID = undefined;
 
   // The name that API key had when it made the change.
@@ -373,11 +322,6 @@ export default class IncidentFeed extends BaseModel {
     title: "API Key Name",
     description:
       "The name the API key that made this change had at the time, shown as the item's author.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public apiKeyName?: string = undefined;
 
@@ -411,17 +355,6 @@ export default class IncidentFeed extends BaseModel {
       "Relation to User who created this object (if this object was created by a User)",
     example: "b2c3d4e5-a6b7-8901-2345-678901bcdef0",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -451,11 +384,6 @@ export default class IncidentFeed extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "b2c3d4e5-a6b7-8901-2345-678901bcdef0",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -488,11 +416,6 @@ export default class IncidentFeed extends BaseModel {
     example:
       "**Incident State Changed**: Status changed from `Acknowledged` to `Resolved` by John Doe",
   })
-  @Column({
-    type: ColumnType.Markdown,
-    nullable: false,
-    unique: false,
-  })
   public feedInfoInMarkdown?: string = undefined;
 
   @ColumnAccessControl({
@@ -523,11 +446,6 @@ export default class IncidentFeed extends BaseModel {
     description: "More information in Markdown",
     example:
       "### Resolution Details\n\nThe issue was resolved by restarting the database service. All systems are now operational.",
-  })
-  @Column({
-    type: ColumnType.Markdown,
-    nullable: true,
-    unique: false,
   })
   public moreInformationInMarkdown?: string = undefined;
 
@@ -560,11 +478,6 @@ export default class IncidentFeed extends BaseModel {
     description: "Incident Feed Event",
     example: "IncidentStateChanged",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: false,
-    unique: false,
-  })
   public incidentFeedEventType?: IncidentFeedEventType = undefined;
 
   @ColumnAccessControl({
@@ -594,13 +507,6 @@ export default class IncidentFeed extends BaseModel {
     title: "Color",
     description: "Display color for the incident log",
     example: "#e74c3c",
-  })
-  @Column({
-    type: ColumnType.Color,
-    length: ColumnLength.Color,
-    nullable: false,
-    unique: false,
-    transformer: Color.getDatabaseTransformer(),
   })
   public displayColor?: Color = undefined;
 
@@ -634,17 +540,6 @@ export default class IncidentFeed extends BaseModel {
       "Relation to User who this feed belongs to (if this feed belongs to a User)",
     example: "d4e5f6a7-c8d9-0123-4567-890123def012",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "userId" })
   public user?: User = undefined;
 
   @ColumnAccessControl({
@@ -675,11 +570,6 @@ export default class IncidentFeed extends BaseModel {
       "User who this feed belongs to (if this feed belongs to a User)",
     example: "d4e5f6a7-c8d9-0123-4567-890123def012",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public userId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -709,11 +599,6 @@ export default class IncidentFeed extends BaseModel {
     type: TableColumnType.Date,
     example: "2024-01-15T10:30:00.000Z",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-    unique: false,
-  })
   public postedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -741,10 +626,6 @@ export default class IncidentFeed extends BaseModel {
       authorName: "Aidil Rahman",
       postedAt: "2026-10-08T10:07:00.000Z",
     },
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public savedFromChatMessage?: JSONObject = undefined;
 }

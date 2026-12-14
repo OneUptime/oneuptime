@@ -4,8 +4,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableAuditLog from "../../Types/Database/EnableAuditLog";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
@@ -20,7 +18,6 @@ import Permission from "../../Types/Permission";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import { SecurityEntityType } from "../../Types/SecurityCase/SecurityEntity";
 import { SecurityEntityCriticality } from "../../Types/SecurityCase/SecurityEntityRisk";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * One user, host or address and what everything found about it adds up to:
@@ -76,9 +73,6 @@ const serverWrittenColumnAccess: {
 })
 @TenantColumn("projectId")
 @CrudApiEndpoint(new Route("/security-entity-risk"))
-@Entity({
-  name: "SecurityEntityRisk",
-})
 @TableMetadata({
   tableName: "SecurityEntityRisk",
   singularName: "Entity Risk",
@@ -93,8 +87,6 @@ const serverWrittenColumnAccess: {
   update: [],
   delete: deletePermissions,
 })
-@Index(["projectId", "entityKey"], { unique: true })
-@Index(["projectId", "riskScore"])
 export default class SecurityEntityRisk extends BaseModel {
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
@@ -104,18 +96,6 @@ export default class SecurityEntityRisk extends BaseModel {
     title: "Project",
     description: "Relation to the project this entity's risk belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -125,11 +105,6 @@ export default class SecurityEntityRisk extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this entity's risk belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -144,11 +119,6 @@ export default class SecurityEntityRisk extends BaseModel {
     description:
       "What the entity is: a User, a Host, an IP Address or a Data Store.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-  })
   public entityType?: SecurityEntityType = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -160,11 +130,6 @@ export default class SecurityEntityRisk extends BaseModel {
     title: "Entity",
     description:
       "The user's sign-in name, the host's name or the address, as the first finding about it named it.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: false,
   })
   public entityValue?: string = undefined;
 
@@ -183,11 +148,6 @@ export default class SecurityEntityRisk extends BaseModel {
     description:
       "The entity's value, trimmed and in lower case: one entity's risk, whatever case its findings write it in.",
   })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: false,
-  })
   public entityKey?: string = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -202,11 +162,6 @@ export default class SecurityEntityRisk extends BaseModel {
     defaultValue: 0,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 0,
-  })
   public riskScore?: number = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -219,11 +174,6 @@ export default class SecurityEntityRisk extends BaseModel {
     title: "Criticality",
     description:
       "How much it matters, from the project's Entity Criticality list: Low (x0.5), High (x1.5) or Extreme (x2). Empty counts as it is.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public criticality?: SecurityEntityCriticality = undefined;
 
@@ -239,11 +189,6 @@ export default class SecurityEntityRisk extends BaseModel {
     defaultValue: 0,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 0,
-  })
   public contributorCount?: number = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -255,10 +200,6 @@ export default class SecurityEntityRisk extends BaseModel {
     description:
       "What adds to its risk: each source with its severity, its points, how often it fired and when.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public contributions?: JSONArray = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -269,10 +210,6 @@ export default class SecurityEntityRisk extends BaseModel {
     title: "MITRE ATT&CK Tactics",
     description: "ATT&CK tactic ids (TA0006) its sources are tagged with.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public mitreTactics?: Array<string> = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -282,10 +219,6 @@ export default class SecurityEntityRisk extends BaseModel {
     computed: true,
     title: "MITRE ATT&CK Techniques",
     description: "ATT&CK technique ids (T1110) its sources are tagged with.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public mitreTechniques?: Array<string> = undefined;
 
@@ -298,14 +231,9 @@ export default class SecurityEntityRisk extends BaseModel {
     title: "First Risk At",
     description: "When the sources that count now began counting.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public firstRiskAt?: Date = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
     volatile: true,
     type: TableColumnType.Date,
@@ -315,10 +243,6 @@ export default class SecurityEntityRisk extends BaseModel {
     title: "Last Risk At",
     description: "When a finding last added to its risk.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public lastRiskAt?: Date = undefined;
 
   /*
@@ -327,7 +251,6 @@ export default class SecurityEntityRisk extends BaseModel {
    * moment has come, and no other.
    */
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.Date,
     required: false,
@@ -335,10 +258,6 @@ export default class SecurityEntityRisk extends BaseModel {
     title: "Risk Expires At",
     description:
       "When its score next falls, as the first of its sources stops counting.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public riskExpiresAt?: Date = undefined;
 
@@ -357,10 +276,6 @@ export default class SecurityEntityRisk extends BaseModel {
     description:
       "When its risk last reached the threshold and opened a case, or joined the open case about it.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public riskCaseAt?: Date = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -371,10 +286,6 @@ export default class SecurityEntityRisk extends BaseModel {
     title: "Risk History",
     description:
       "When its risk score changed over the last 30 days, and to what: each day's score is read from it in the reader's time zone.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public riskHistory?: JSONArray = undefined;
 }
