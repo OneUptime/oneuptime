@@ -11,7 +11,7 @@ workspace = true
 [features]
 # A test's pages over each resolver, in memory and on PostgreSQL
 # (`ou_frontend_host::testing`).
-testing = ["ou-db-pg/testing", "dep:ou-testkit", "dep:uuid"]
+testing = ["ou-db-pg/testing", "dep:ou-testkit"]
 
 [dependencies]
 async-trait.workspace = true
@@ -58,7 +58,7 @@ tower.workspace = true
 tracing.workspace = true
 unicode-normalization.workspace = true
 url.workspace = true
-uuid = { workspace = true, optional = true }
+uuid.workspace = true
 
 [dev-dependencies]
 ou-frontend-host = { path = ".", features = ["testing"] }

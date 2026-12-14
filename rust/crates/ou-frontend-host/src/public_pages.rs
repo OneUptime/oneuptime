@@ -5,9 +5,16 @@
 //!
 //! Each function is the Node function it names, rule for rule.
 
+use std::collections::HashSet;
+use std::path::Path;
+
 use ou_auth::account_links::js_trim;
 pub use ou_http_kit::request_host::normalize_request_host;
 use serde::{Deserialize, Serialize};
+
+use crate::spa::{
+    is_tailwind_stylesheet_file_name, FrontendDomainResolver, StatusPageDocumentMeta,
+};
 
 /// `StatusPageData.title` when the page gives none.
 pub const DEFAULT_STATUS_PAGE_TITLE: &str = "Status Page";
@@ -478,4 +485,344 @@ pub fn status_page_custom_code_classes(
     }
     classes.sort_by(|a, b| utf16_order(a, b));
     Some(classes)
+}
+
+// ============================================================================
+// Stylesheet Class Reader & Tailwind Runtime Decision
+// (FrontendTailwindStylesheet.ts & Frontend/Utils/StatusPage.ts)
+// ============================================================================
+
+/// Byte offset just past the closing quote of a CSS string starting at `start`.
+fn css_end_of_string(text: &str, start: usize) -> usize {
+    let mut chars = text[start..].chars();
+    let Some(quote) = chars.next() else {
+        return text.len();
+    };
+    let mut index = start + quote.len_utf8();
+    while index < text.len() {
+        let Some(ch) = text[index..].chars().next() else {
+            break;
+        };
+        if ch == '\\' {
+            index += 1;
+            if let Some(escaped) = text[index..].chars().next() {
+                index += escaped.len_utf8();
+            }
+            continue;
+        }
+        index += ch.len_utf8();
+        if ch == quote {
+            return index;
+        }
+    }
+    text.len()
+}
+
+/// Decodes one CSS escape starting at `start` (a backslash), returning `(decoded_char, byte_len)`.
+fn read_css_escape(text: &str, start: usize) -> (char, usize) {
+    let after = &text[start + 1..];
+    let hex_len = after
+        .bytes()
+        .take(6)
+        .take_while(u8::is_ascii_hexdigit)
+        .count();
+
+    if hex_len > 0 {
+        let cp = u32::from_str_radix(&after[..hex_len], 16).ok();
+        let mut total = 1 + hex_len;
+        if matches!(
+            text.as_bytes().get(start + total),
+            Some(b' ' | b'\t' | b'\n' | b'\r' | 0x0C)
+        ) {
+            total += 1;
+        }
+        let decoded = cp
+            .filter(|&v| v > 0 && v <= 0x10_FFFF && !(0xD800..=0xDFFF).contains(&v))
+            .and_then(char::from_u32)
+            .unwrap_or('\u{FFFD}');
+        return (decoded, total);
+    }
+
+    let Some(escaped) = after.chars().next() else {
+        return ('\u{FFFD}', 1);
+    };
+    (escaped, 1 + escaped.len_utf8())
+}
+
+fn is_css_word_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+/// Matches `/^@(-[a-z]+-)?keyframes\b/i`.
+fn is_keyframes_at_rule(opened: &str) -> bool {
+    let Some(rest) = opened.strip_prefix('@') else {
+        return false;
+    };
+    let rest = if let Some(after_dash) = rest.strip_prefix('-') {
+        let prefix_len = after_dash
+            .bytes()
+            .take_while(u8::is_ascii_alphabetic)
+            .count();
+        if prefix_len > 0 && after_dash.as_bytes().get(prefix_len) == Some(&b'-') {
+            &after_dash[prefix_len + 1..]
+        } else {
+            return false;
+        }
+    } else {
+        rest
+    };
+    let Some(after_kw) = rest.get(..9) else {
+        return false;
+    };
+    after_kw.eq_ignore_ascii_case("keyframes")
+        && !rest.as_bytes().get(9).is_some_and(|b| is_css_word_byte(*b))
+}
+
+/// Matches `/^@font-face\b/i`.
+fn is_font_face_at_rule(opened: &str) -> bool {
+    let Some(rest) = opened.strip_prefix('@') else {
+        return false;
+    };
+    let Some(prefix) = rest.get(..9) else {
+        return false;
+    };
+    prefix.eq_ignore_ascii_case("font-face")
+        && !rest.as_bytes().get(9).is_some_and(|b| is_css_word_byte(*b))
+}
+
+/// Extracts every CSS class name referenced in a selector list (`addSelectorClasses`).
+fn add_selector_classes(selector: &str, classes: &mut HashSet<String>) {
+    let mut index = 0;
+    while index < selector.len() {
+        let Some(ch) = selector[index..].chars().next() else {
+            break;
+        };
+        if ch == '\\' {
+            index += read_css_escape(selector, index).1;
+            continue;
+        }
+        if ch == '"' || ch == '\'' {
+            index = css_end_of_string(selector, index);
+            continue;
+        }
+        if ch == '[' {
+            index += 1;
+            while index < selector.len() {
+                let Some(inner) = selector[index..].chars().next() else {
+                    break;
+                };
+                if inner == ']' {
+                    index += 1;
+                    break;
+                }
+                if inner == '\\' {
+                    index += read_css_escape(selector, index).1;
+                } else if inner == '"' || inner == '\'' {
+                    index = css_end_of_string(selector, index);
+                } else {
+                    index += inner.len_utf8();
+                }
+            }
+            continue;
+        }
+        if ch != '.' {
+            index += ch.len_utf8();
+            continue;
+        }
+
+        index += 1;
+        // Numeric decimals like `.5` are never CSS class identifiers (CSS requires
+        // leading digits in class names to be escaped, e.g. `.\32xl\:p-4`).
+        if selector
+            .as_bytes()
+            .get(index)
+            .is_some_and(u8::is_ascii_digit)
+        {
+            continue;
+        }
+
+        let mut name = String::new();
+        while index < selector.len() {
+            let Some(next) = selector[index..].chars().next() else {
+                break;
+            };
+            if next == '\\' {
+                let (decoded, len) = read_css_escape(selector, index);
+                name.push(decoded);
+                index += len;
+                continue;
+            }
+            if next.is_ascii_alphanumeric() || next == '_' || next == '-' || (next as u32) >= 0x80 {
+                name.push(next);
+                index += next.len_utf8();
+                continue;
+            }
+            break;
+        }
+        if !name.is_empty() {
+            classes.insert(name);
+        }
+    }
+}
+
+/// Reads every CSS class named by selectors in a compiled stylesheet (`readStylesheetClasses`).
+///
+/// Skips comments, strings, attribute selectors `[...]`, declarations, `@keyframes` /
+/// `@-webkit-keyframes` / `@font-face` blocks, and numeric decimals like `.5`, while
+/// descending into nested `@media` / `@layer` / `@supports` blocks and decoding CSS hex
+/// and literal escapes (e.g. `.\32xl\:p-4` -> `2xl:p-4`, `.bg-\[\#123\]` -> `bg-[#123]`).
+pub fn read_stylesheet_classes(css: &str) -> HashSet<String> {
+    let mut classes = HashSet::new();
+    let mut prelude = String::new();
+    let mut depth: usize = 0;
+    let mut skip_block_depth: Option<usize> = None;
+    let mut index: usize = 0;
+
+    while index < css.len() {
+        let Some(ch) = css[index..].chars().next() else {
+            break;
+        };
+
+        if ch == '/' && css.as_bytes().get(index + 1) == Some(&b'*') {
+            index = match css[index + 2..].find("*/") {
+                Some(rel) => index + 2 + rel + 2,
+                None => css.len(),
+            };
+            continue;
+        }
+
+        if ch == '\\' {
+            prelude.push('\\');
+            index += 1;
+            if let Some(escaped) = css[index..].chars().next() {
+                prelude.push(escaped);
+                index += escaped.len_utf8();
+            }
+            continue;
+        }
+
+        if ch == '"' || ch == '\'' {
+            let end = css_end_of_string(css, index);
+            prelude.push_str(&css[index..end]);
+            index = end;
+            continue;
+        }
+
+        if ch == '{' {
+            let opened = prelude.trim();
+            if opened.starts_with('@') {
+                if skip_block_depth.is_none()
+                    && (is_keyframes_at_rule(opened) || is_font_face_at_rule(opened))
+                {
+                    skip_block_depth = Some(depth);
+                }
+            } else if skip_block_depth.is_none() {
+                add_selector_classes(opened, &mut classes);
+            }
+            depth += 1;
+            prelude.clear();
+            index += 1;
+            continue;
+        }
+
+        if ch == '}' {
+            depth = depth.saturating_sub(1);
+            if skip_block_depth.is_some_and(|sd| depth <= sd) {
+                skip_block_depth = None;
+            }
+            prelude.clear();
+            index += 1;
+            continue;
+        }
+
+        if ch == ';' {
+            prelude.clear();
+            index += 1;
+            continue;
+        }
+
+        prelude.push(ch);
+        index += ch.len_utf8();
+    }
+
+    classes
+}
+
+/// Finds the single compiled Tailwind stylesheet (`tailwind-<12 HEX>.css`) inside `dist_dir`
+/// and parses all class names styled by its selectors. Returns `None` if zero or multiple
+/// stylesheets exist or the file cannot be read.
+pub fn read_frontend_tailwind_classes(dist_dir: &Path) -> Option<HashSet<String>> {
+    let entries = std::fs::read_dir(dist_dir).ok()?;
+    let matches: Vec<String> = entries
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter(|name| is_tailwind_stylesheet_file_name(name))
+        .collect();
+    let [only] = matches.as_slice() else {
+        return None;
+    };
+    let css = std::fs::read_to_string(dist_dir.join(only)).ok()?;
+    Some(read_stylesheet_classes(&css))
+}
+
+/// Whether `stylesheet_classes` holds every class listed in `custom_code_classes`
+/// (`stylesheetHoldsCustomCodeClasses`). Returns `false` when either is unknown (`None`).
+pub fn stylesheet_holds_custom_code_classes(
+    custom_code_classes: Option<&[String]>,
+    stylesheet_classes: Option<&HashSet<String>>,
+) -> bool {
+    let (Some(custom), Some(sheet)) = (custom_code_classes, stylesheet_classes) else {
+        return false;
+    };
+    custom.iter().all(|class_name| sheet.contains(class_name))
+}
+
+/// Decides whether a status page HTML response must load Tailwind's browser runtime
+/// in place of the precompiled stylesheet (`statusPageLoadsTailwindRuntime`, `StatusPage.ts:281-322`):
+///
+/// 1. Preview paths and missing/archived/blocked pages never load the runtime (`false`).
+/// 2. Lookup failures (`None`) load the runtime on a non-primary custom domain only.
+/// 3. Pages without custom header/footer HTML or custom JavaScript never load the runtime (`false`).
+/// 4. Pages whose `custom_code_classes` are all present in `stylesheet_classes` link the
+///    compiled stylesheet alone (`false`).
+/// 5. Otherwise, loads the runtime only when customizations are served on `raw_host` for
+///    this status page (`can_serve_status_page_customizations`).
+pub async fn status_page_loads_tailwind_runtime(
+    resolver: &dyn FrontendDomainResolver,
+    raw_host: Option<&str>,
+    configured_host: &str,
+    is_preview_path: bool,
+    status_page_data: Option<&StatusPageDocumentMeta>,
+    stylesheet_classes: Option<&HashSet<String>>,
+) -> bool {
+    if is_preview_path || status_page_data.is_some_and(|meta| meta.is_archived_or_missing) {
+        return false;
+    }
+
+    let Some(meta) = status_page_data else {
+        return raw_host
+            .and_then(normalize_request_host)
+            .is_some_and(|host| !is_primary_status_page_host(&host, configured_host));
+    };
+
+    if !meta.has_custom_code {
+        return false;
+    }
+
+    if stylesheet_holds_custom_code_classes(meta.custom_code_classes.as_deref(), stylesheet_classes)
+    {
+        return false;
+    }
+
+    let Some(host) = raw_host else {
+        return false;
+    };
+    let Some(normalized) = normalize_request_host(host) else {
+        return false;
+    };
+    if is_primary_status_page_host(&normalized, configured_host) {
+        return false;
+    }
+    resolver
+        .can_serve_status_page_customizations(host, &meta.id)
+        .await
 }

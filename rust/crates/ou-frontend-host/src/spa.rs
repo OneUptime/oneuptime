@@ -4,20 +4,33 @@
 //! custom-domain fallback dispatch, root feed/discovery endpoints, and static-allowlist
 //! `/install/:name[/:file]` script host (`#13756`).
 
+use crate::feeds::{
+    calendar_etag, format_rfc2822_utc, if_none_match_matches, render_public_dashboard_llms_txt,
+    render_status_page_llms_txt, render_status_page_maintenance_ics, render_status_page_rss_xml,
+    rss_etag, StatusPageMaintenanceFeedData, StatusPageRssFeedData, LLMS_TXT_CACHE_CONTROL,
+    MAINTENANCE_CALENDAR_CACHE_CONTROL, MAINTENANCE_CALENDAR_FILE_NAME,
+    MAINTENANCE_CALENDAR_RESPONSE_MAX_AGE_SECONDS, PRIVATE_FEED_CACHE_CONTROL,
+    PUBLIC_STATUS_PAGE_RSS_CACHE_CONTROL, STATUS_PAGE_CALENDAR_EVENT_NOT_FOUND_MESSAGE,
+    STATUS_PAGE_CALENDAR_NOT_FOUND_MESSAGE, STATUS_PAGE_CALENDAR_SIGN_IN_MESSAGE,
+};
 use crate::ingress::{
     apply_static_asset_headers, content_type_for_path, is_primary_host, serve_precompressed_file,
     static_asset_cache_key, EdgeRateLimiter,
 };
-use crate::public_pages::StatusPageBootstrap;
+use crate::public_pages::{
+    is_uuid, read_frontend_tailwind_classes, status_page_loads_tailwind_runtime,
+    StatusPageBootstrap,
+};
 use crate::tls::normalize_hostname;
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::extract::{Path as AxumPath, State};
-use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode, Uri};
+use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
 use bytes::Bytes;
+use chrono::{Duration, Utc};
 use ou_config::EnvSource;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -578,6 +591,30 @@ pub trait FrontendDomainResolver: Send + Sync + fmt::Debug {
     async fn read_session(&self, _headers: &HeaderMap) -> Result<RequestSession, SessionReadError> {
         Ok(RequestSession::None)
     }
+
+    /// Loads the data required to render a status page's RSS 2.0 feed (`/rss` or
+    /// `/status-page/{id}/rss`). Returns `None` when no active status page answers
+    /// (missing, archived, or blocked project).
+    async fn load_status_page_rss_data(
+        &self,
+        _id_or_host: &str,
+        _is_preview: bool,
+    ) -> Option<StatusPageRssFeedData> {
+        None
+    }
+
+    /// Loads the data required to render a status page's scheduled maintenance iCalendar feed
+    /// (`/maintenance.ics` or `/status-page/{id}/maintenance.ics`, optionally scoped to a single
+    /// `event_id` for `?event={uuid}`). Returns `None` when no active status page answers
+    /// (missing, archived, or blocked project).
+    async fn load_status_page_maintenance_calendar_data(
+        &self,
+        _id_or_host: &str,
+        _is_preview: bool,
+        _event_id: Option<&str>,
+    ) -> Option<StatusPageMaintenanceFeedData> {
+        None
+    }
 }
 
 /// The access token a request carries, where Node's
@@ -621,6 +658,10 @@ pub struct InMemoryFrontendResolver {
     pub form_names: HashMap<String, String>,
     /// The status pages whose own code is served on these hosts (`lowercase host -> id`).
     pub customization_hosts: HashMap<String, String>,
+    /// Optional explicit RSS feed datasets (`id or host -> StatusPageRssFeedData`).
+    pub rss_feeds: HashMap<String, StatusPageRssFeedData>,
+    /// Optional explicit maintenance calendar datasets (`id or host -> StatusPageMaintenanceFeedData`).
+    pub maintenance_calendars: HashMap<String, StatusPageMaintenanceFeedData>,
 }
 
 #[async_trait]
@@ -691,6 +732,116 @@ impl FrontendDomainResolver for InMemoryFrontendResolver {
             .get(token)
             .copied()
             .unwrap_or(RequestSession::Invalid))
+    }
+
+    async fn load_status_page_rss_data(
+        &self,
+        id_or_host: &str,
+        is_preview: bool,
+    ) -> Option<StatusPageRssFeedData> {
+        let key = normalize_hostname(id_or_host);
+        if key.is_empty() {
+            return None;
+        }
+        let meta = self
+            .status_pages
+            .get(&key)
+            .or_else(|| self.status_pages.get(id_or_host));
+        if meta.is_some_and(|m| m.is_archived_or_missing) {
+            return None;
+        }
+        let direct = self
+            .rss_feeds
+            .get(&key)
+            .or_else(|| self.rss_feeds.get(id_or_host))
+            .or_else(|| {
+                meta.and_then(|m| {
+                    let norm_id = normalize_hostname(&m.id);
+                    self.rss_feeds
+                        .get(&norm_id)
+                        .or_else(|| self.rss_feeds.get(&m.id))
+                })
+            })
+            .cloned();
+        if let Some(mut data) = direct {
+            if is_preview {
+                data.is_search_engine_indexing_enabled = false;
+            }
+            if !data.is_open_to_everyone {
+                data.incidents.clear();
+                data.episodes.clear();
+                data.announcements.clear();
+                data.scheduled_maintenances.clear();
+            }
+            return Some(data);
+        }
+        let meta = meta?;
+        Some(StatusPageRssFeedData {
+            status_page_id: if is_preview {
+                id_or_host.to_string()
+            } else {
+                meta.id.clone()
+            },
+            title: meta.title.clone(),
+            description: meta.description.clone(),
+            is_search_engine_indexing_enabled: !is_preview && meta.allow_search_engine_indexing,
+            is_open_to_everyone: meta.is_open_to_everyone,
+            ..StatusPageRssFeedData::default()
+        })
+    }
+
+    async fn load_status_page_maintenance_calendar_data(
+        &self,
+        id_or_host: &str,
+        is_preview: bool,
+        event_id: Option<&str>,
+    ) -> Option<StatusPageMaintenanceFeedData> {
+        let key = normalize_hostname(id_or_host);
+        if key.is_empty() {
+            return None;
+        }
+        let meta = self
+            .status_pages
+            .get(&key)
+            .or_else(|| self.status_pages.get(id_or_host));
+        if meta.is_some_and(|m| m.is_archived_or_missing) {
+            return None;
+        }
+        let direct = self
+            .maintenance_calendars
+            .get(&key)
+            .or_else(|| self.maintenance_calendars.get(id_or_host))
+            .or_else(|| {
+                meta.and_then(|m| {
+                    let norm_id = normalize_hostname(&m.id);
+                    self.maintenance_calendars
+                        .get(&norm_id)
+                        .or_else(|| self.maintenance_calendars.get(&m.id))
+                })
+            })
+            .cloned();
+        if let Some(mut data) = direct {
+            if !data.is_open_to_everyone || !data.shows_maintenance {
+                data.events.clear();
+            } else if let Some(eid) = event_id {
+                let wanted = eid.trim().to_ascii_lowercase();
+                data.events
+                    .retain(|ev| ev.id.trim().to_ascii_lowercase() == wanted);
+            }
+            return Some(data);
+        }
+        let meta = meta?;
+        Some(StatusPageMaintenanceFeedData {
+            status_page_id: if is_preview {
+                id_or_host.to_string()
+            } else {
+                meta.id.clone()
+            },
+            page_title: meta.title.clone(),
+            is_open_to_everyone: meta.is_open_to_everyone,
+            shows_maintenance: true,
+            ..StatusPageMaintenanceFeedData::default()
+        })
     }
 }
 
@@ -896,9 +1047,31 @@ impl SpaHostState {
     }
 
     /// A page of `app`'s: the environment, the Tailwind stylesheet its build compiled (Tailwind's
-    /// runtime where it compiled none) and the entry script its build named, as the app's
-    /// `views/index.ejs` takes `tailwindStylesheetHref` and `entryScriptSrc`.
+    /// runtime where it compiled none or `force_tailwind_runtime` is set) and the entry script its
+    /// build named, as the app's `views/index.ejs` takes `tailwindStylesheetHref` and
+    /// `entryScriptSrc`.
     fn render_spa_html(
+        &self,
+        app: SpaApp,
+        app_id: &str,
+        title: &str,
+        lang_dir: (&str, &str),
+        extra_head: &str,
+        extra_script: &str,
+    ) -> String {
+        self.render_spa_html_with_runtime(
+            app,
+            app_id,
+            title,
+            lang_dir,
+            extra_head,
+            extra_script,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_spa_html_with_runtime(
         &self,
         app: SpaApp,
         app_id: &str,
@@ -906,6 +1079,7 @@ impl SpaHostState {
         (lang, dir): (&str, &str),
         extra_head: &str,
         extra_script: &str,
+        force_tailwind_runtime: bool,
     ) -> String {
         let env_js = self.render_inline_env_js();
         let safe_title = escape_html(title);
@@ -915,10 +1089,13 @@ impl SpaHostState {
             .app_public_dirs
             .get(&app)
             .map(|public| public.join("dist"));
-        let styles = match dist
-            .as_deref()
-            .and_then(|dist| tailwind_stylesheet_href(dist, prefix))
-        {
+        let stylesheet = if force_tailwind_runtime {
+            None
+        } else {
+            dist.as_deref()
+                .and_then(|dist| tailwind_stylesheet_href(dist, prefix))
+        };
+        let styles = match stylesheet {
             Some(href) => {
                 format!(r#"<link rel="stylesheet" href="{href}" data-oneuptime-tailwind>"#)
             }
@@ -1002,8 +1179,35 @@ impl SpaHostState {
         (StatusCode::OK, headers, Bytes::from(bytes)).into_response()
     }
 
-    /// Handles a request for a specific SPA path or custom-domain fallback.
+    /// Handles a request for a specific SPA path or custom-domain fallback (GET semantics).
     pub async fn handle_request(
+        &self,
+        headers: &HeaderMap,
+        uri: &Uri,
+        client_ip: IpAddr,
+    ) -> Response {
+        self.handle_request_with_method(&Method::GET, headers, uri, client_ip)
+            .await
+    }
+
+    /// Handles a request with its HTTP method (`GET` / `HEAD`), preserving headers and status
+    /// while stripping the response body on `HEAD`.
+    pub async fn handle_request_with_method(
+        &self,
+        method: &Method,
+        headers: &HeaderMap,
+        uri: &Uri,
+        client_ip: IpAddr,
+    ) -> Response {
+        let response = self.dispatch_request(headers, uri, client_ip).await;
+        if method == Method::HEAD {
+            let (parts, _body) = response.into_parts();
+            return Response::from_parts(parts, Body::empty());
+        }
+        response
+    }
+
+    async fn dispatch_request(
         &self,
         headers: &HeaderMap,
         uri: &Uri,
@@ -1028,13 +1232,21 @@ impl SpaHostState {
             // The page is the one the host names, as Node's page data reads it.
             "/rss" => {
                 let hostname = crate::public_pages::request_hostname(raw_host);
-                return self.handle_rss(hostname, false, client_ip).await;
+                return self
+                    .handle_rss(headers, uri, raw_host, hostname, false, client_ip)
+                    .await;
             }
             "/maintenance.ics" => {
                 let hostname = crate::public_pages::request_hostname(raw_host);
-                return self.handle_maintenance_ics(hostname, false).await;
+                return self
+                    .handle_maintenance_ics(headers, uri, raw_host, hostname, false)
+                    .await;
             }
-            "/llms.txt" => return self.handle_root_llms_txt(raw_host).await,
+            "/llms.txt" => {
+                return self
+                    .handle_root_llms_txt(headers, raw_host, is_primary)
+                    .await;
+            }
             _ => {}
         }
 
@@ -1042,24 +1254,32 @@ impl SpaHostState {
         if let Some(rest) = path.strip_prefix("/status-page/") {
             if let Some(id) = rest.strip_suffix("/rss") {
                 if !id.is_empty() && !id.contains('/') {
-                    return self.handle_rss(id, true, client_ip).await;
+                    return self
+                        .handle_rss(headers, uri, raw_host, id, true, client_ip)
+                        .await;
                 }
             }
             if let Some(id) = rest.strip_suffix("/maintenance.ics") {
                 if !id.is_empty() && !id.contains('/') {
-                    return self.handle_maintenance_ics(id, true).await;
+                    return self
+                        .handle_maintenance_ics(headers, uri, raw_host, id, true)
+                        .await;
                 }
             }
             if let Some(id) = rest.strip_suffix("/llms.txt") {
                 if !id.is_empty() && !id.contains('/') {
-                    return self.handle_status_page_llms_txt(id, true).await;
+                    return self
+                        .handle_status_page_llms_txt(headers, raw_host, id, true)
+                        .await;
                 }
             }
         }
         if let Some(rest) = path.strip_prefix("/public-dashboard/") {
             if let Some(id) = rest.strip_suffix("/llms.txt") {
                 if !id.is_empty() && !id.contains('/') {
-                    return self.handle_public_dashboard_llms_txt(id, true).await;
+                    return self
+                        .handle_public_dashboard_llms_txt(headers, raw_host, id, true)
+                        .await;
                 }
             }
         }
@@ -1149,10 +1369,43 @@ impl SpaHostState {
                 self.render_form_domain_document(&title)
             }
             _ => {
-                self.render_status_page_document(hostname, path, false)
+                self.render_status_page_document(raw_host, hostname, path, false)
                     .await
             }
         }
+    }
+
+    fn request_protocol(&self, headers: &HeaderMap) -> &str {
+        match headers
+            .get("x-forwarded-proto")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.split(',').next())
+            .map(str::trim)
+        {
+            Some(p) if p.eq_ignore_ascii_case("https") => "https",
+            Some(p) if p.eq_ignore_ascii_case("http") => "http",
+            _ => self.config.http_protocol.as_str(),
+        }
+    }
+
+    fn request_host_authority<'a>(&'a self, raw_host: &'a str) -> &'a str {
+        let trimmed = raw_host.trim();
+        if trimmed.is_empty() {
+            self.config.primary_host.as_str()
+        } else {
+            trimmed
+        }
+    }
+
+    async fn current_product_name(&self) -> String {
+        let branding = self.branding.current_branding().await;
+        branding
+            .as_ref()
+            .map_or(
+                DEFAULT_PRODUCT_NAME,
+                ProductBranding::effective_product_name,
+            )
+            .to_string()
     }
 
     /// `env.js` (`sendFrontendEnvironmentResponse`): JavaScript, kept by no browser or cache.
@@ -1232,91 +1485,307 @@ impl SpaHostState {
             .into_response()
     }
 
-    async fn handle_rss(&self, id_or_host: &str, is_preview: bool, client_ip: IpAddr) -> Response {
+    async fn handle_rss(
+        &self,
+        headers: &HeaderMap,
+        uri: &Uri,
+        raw_host: &str,
+        id_or_host: &str,
+        is_preview: bool,
+        client_ip: IpAddr,
+    ) -> Response {
         if !self.rss_limiter.check(client_ip, Instant::now()) {
             return EdgeRateLimiter::too_many_requests_response();
         }
-        let Some(meta) = self
+        let Some(data) = self
             .resolver
-            .resolve_status_page(id_or_host, is_preview)
+            .load_status_page_rss_data(id_or_host, is_preview)
             .await
         else {
-            return StatusCode::NOT_FOUND.into_response();
+            return public_text_error_response(
+                StatusCode::NOT_FOUND,
+                "Status page not found",
+                "noindex, nofollow",
+            );
         };
-        if meta.is_archived_or_missing {
-            return StatusCode::NOT_FOUND.into_response();
-        }
-        let title = escape_html(&meta.title);
-        let desc = escape_html(&meta.description);
-        let xml = format!(
-            r#"<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>{title}</title><description>{desc}</description></channel></rss>"#
-        );
-        (
-            StatusCode::OK,
-            [(header::CONTENT_TYPE, "application/rss+xml; charset=utf-8")],
-            xml,
-        )
-            .into_response()
-    }
 
-    async fn handle_maintenance_ics(&self, id_or_host: &str, is_preview: bool) -> Response {
-        let Some(meta) = self
-            .resolver
-            .resolve_status_page(id_or_host, is_preview)
-            .await
-        else {
-            return StatusCode::NOT_FOUND.into_response();
+        let protocol = self.request_protocol(headers);
+        let host = self.request_host_authority(raw_host);
+        let status_page_id = if is_preview {
+            id_or_host
+        } else if !data.status_page_id.is_empty() {
+            data.status_page_id.as_str()
+        } else {
+            id_or_host
         };
-        if meta.is_archived_or_missing {
-            return StatusCode::NOT_FOUND.into_response();
-        }
-        let ics = format!(
-            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//OneUptime//StatusPage//EN\r\nX-WR-CALNAME:{}\r\nEND:VCALENDAR\r\n",
-            meta.title.replace(['\r', '\n'], " ")
-        );
-        (
-            StatusCode::OK,
-            [(header::CONTENT_TYPE, "text/calendar; charset=utf-8")],
-            ics,
-        )
-            .into_response()
-    }
+        let base_url = if is_preview {
+            format!("{protocol}://{host}/status-page/{status_page_id}")
+        } else {
+            format!("{protocol}://{host}")
+        };
+        let feed_url = format!("{protocol}://{host}{}", uri.path());
+        let built_at = data.deterministic_build_date();
+        let xml = render_status_page_rss_xml(&data, &base_url, &feed_url, built_at);
+        let etag = rss_etag(&xml);
 
-    async fn handle_root_llms_txt(&self, raw_host: &str) -> Response {
-        let hostname = crate::public_pages::request_hostname(raw_host);
-        match self.resolver.resolve_custom_domain(raw_host).await {
-            Some(CustomDomainKind::DashboardDomain { .. }) => {
-                self.handle_public_dashboard_llms_txt(hostname, false).await
+        let mut resp_headers = HeaderMap::new();
+        if !data.is_search_engine_indexing_enabled || is_preview {
+            resp_headers.insert(
+                HeaderName::from_static("x-robots-tag"),
+                HeaderValue::from_static("noindex, nofollow"),
+            );
+        }
+
+        if data.is_open_to_everyone {
+            resp_headers.insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static(PUBLIC_STATUS_PAGE_RSS_CACHE_CONTROL),
+            );
+            if let Ok(etag_val) = HeaderValue::from_str(&etag) {
+                resp_headers.insert(header::ETAG, etag_val);
             }
-            _ => self.handle_status_page_llms_txt(hostname, false).await,
+            if if_none_match_matches(headers, &etag) {
+                return (StatusCode::NOT_MODIFIED, resp_headers, Body::empty()).into_response();
+            }
+        } else {
+            resp_headers.insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static(PRIVATE_FEED_CACHE_CONTROL),
+            );
         }
+
+        resp_headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/rss+xml; charset=utf-8"),
+        );
+        (StatusCode::OK, resp_headers, xml).into_response()
     }
 
-    async fn handle_status_page_llms_txt(&self, id_or_host: &str, is_preview: bool) -> Response {
+    async fn handle_maintenance_ics(
+        &self,
+        headers: &HeaderMap,
+        uri: &Uri,
+        raw_host: &str,
+        id_or_host: &str,
+        is_preview: bool,
+    ) -> Response {
+        let requested_event = match parse_maintenance_event_query(uri) {
+            MaintenanceEventQuery::All => None,
+            MaintenanceEventQuery::Event(id) => Some(id),
+            MaintenanceEventQuery::Invalid => {
+                return public_text_error_response(
+                    StatusCode::NOT_FOUND,
+                    STATUS_PAGE_CALENDAR_EVENT_NOT_FOUND_MESSAGE,
+                    "noindex",
+                );
+            }
+        };
+
+        let Some(mut data) = self
+            .resolver
+            .load_status_page_maintenance_calendar_data(
+                id_or_host,
+                is_preview,
+                requested_event.as_deref(),
+            )
+            .await
+        else {
+            return public_text_error_response(
+                StatusCode::NOT_FOUND,
+                STATUS_PAGE_CALENDAR_NOT_FOUND_MESSAGE,
+                "noindex, nofollow",
+            );
+        };
+
+        let disposition = if let Some(ref event_id) = requested_event {
+            if !data.is_open_to_everyone {
+                return public_text_error_response(
+                    StatusCode::UNAUTHORIZED,
+                    STATUS_PAGE_CALENDAR_SIGN_IN_MESSAGE,
+                    "noindex",
+                );
+            }
+            if !data.shows_maintenance {
+                return public_text_error_response(
+                    StatusCode::NOT_FOUND,
+                    STATUS_PAGE_CALENDAR_EVENT_NOT_FOUND_MESSAGE,
+                    "noindex",
+                );
+            }
+            let matched = data
+                .events
+                .iter()
+                .find(|ev| ev.id.trim().eq_ignore_ascii_case(event_id))
+                .cloned();
+            let Some(event) = matched else {
+                return public_text_error_response(
+                    StatusCode::NOT_FOUND,
+                    STATUS_PAGE_CALENDAR_EVENT_NOT_FOUND_MESSAGE,
+                    "noindex",
+                );
+            };
+            data.events = vec![event];
+            data.is_truncated = false;
+            data.empty_reason = None;
+            format!("attachment; filename=\"scheduled-maintenance-{event_id}.ics\"")
+        } else {
+            format!("inline; filename=\"{MAINTENANCE_CALENDAR_FILE_NAME}\"")
+        };
+
+        let protocol = self.request_protocol(headers);
+        let host = self.request_host_authority(raw_host);
+        let status_page_id = if is_preview {
+            id_or_host
+        } else if !data.status_page_id.is_empty() {
+            data.status_page_id.as_str()
+        } else {
+            id_or_host
+        };
+        let base_url = if is_preview {
+            format!("{protocol}://{host}/status-page/{status_page_id}")
+        } else {
+            format!("{protocol}://{host}")
+        };
+        let product_name = self.current_product_name().await;
+        let last_modified = data.deterministic_last_modified();
+        let ics =
+            render_status_page_maintenance_ics(&data, &base_url, &product_name, last_modified);
+        let etag = calendar_etag(&ics);
+        let expires_at =
+            Utc::now() + Duration::seconds(MAINTENANCE_CALENDAR_RESPONSE_MAX_AGE_SECONDS);
+
+        let mut resp_headers = HeaderMap::new();
+        if let Ok(disp_val) = HeaderValue::from_str(&disposition) {
+            resp_headers.insert(header::CONTENT_DISPOSITION, disp_val);
+        }
+        resp_headers.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static(MAINTENANCE_CALENDAR_CACHE_CONTROL),
+        );
+        if let Ok(exp_val) = HeaderValue::from_str(&format_rfc2822_utc(expires_at)) {
+            resp_headers.insert(header::EXPIRES, exp_val);
+        }
+        if let Ok(etag_val) = HeaderValue::from_str(&etag) {
+            resp_headers.insert(header::ETAG, etag_val);
+        }
+        if let Ok(lm_val) = HeaderValue::from_str(&format_rfc2822_utc(last_modified)) {
+            resp_headers.insert(header::LAST_MODIFIED, lm_val);
+        }
+        resp_headers.insert(
+            header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        );
+        resp_headers.insert(
+            HeaderName::from_static("x-robots-tag"),
+            HeaderValue::from_static("noindex"),
+        );
+
+        if if_none_match_matches(headers, &etag) {
+            return (StatusCode::NOT_MODIFIED, resp_headers, Body::empty()).into_response();
+        }
+
+        resp_headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/calendar; charset=utf-8"),
+        );
+        (StatusCode::OK, resp_headers, ics).into_response()
+    }
+
+    async fn handle_root_llms_txt(
+        &self,
+        headers: &HeaderMap,
+        raw_host: &str,
+        is_primary: bool,
+    ) -> Response {
+        let hostname = crate::public_pages::request_hostname(raw_host);
+        if !hostname.is_empty()
+            && !is_primary
+            && matches!(
+                self.resolver.resolve_custom_domain(raw_host).await,
+                Some(CustomDomainKind::DashboardDomain { .. })
+            )
+        {
+            return self
+                .handle_public_dashboard_llms_txt(headers, raw_host, hostname, false)
+                .await;
+        }
+        self.handle_status_page_llms_txt(headers, raw_host, hostname, false)
+            .await
+    }
+
+    async fn handle_status_page_llms_txt(
+        &self,
+        headers: &HeaderMap,
+        raw_host: &str,
+        id_or_host: &str,
+        is_preview: bool,
+    ) -> Response {
         let Some(meta) = self
             .resolver
             .resolve_status_page(id_or_host, is_preview)
             .await
         else {
-            return StatusCode::NOT_FOUND.into_response();
+            return public_text_error_response(
+                StatusCode::NOT_FOUND,
+                "Status page not found",
+                "noindex, nofollow",
+            );
         };
         if meta.is_archived_or_missing {
-            return StatusCode::NOT_FOUND.into_response();
+            return public_text_error_response(
+                StatusCode::NOT_FOUND,
+                "Status page not found",
+                "noindex, nofollow",
+            );
         }
-        let body = format!("# {}\n\n{}\n", meta.title, meta.description);
-        (
-            StatusCode::OK,
-            [
-                (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
-                (header::CACHE_CONTROL, "public, max-age=300"),
-            ],
-            body,
-        )
-            .into_response()
+
+        let protocol = self.request_protocol(headers);
+        let host = self.request_host_authority(raw_host);
+        let status_page_id = if is_preview {
+            id_or_host
+        } else if !meta.id.is_empty() {
+            meta.id.as_str()
+        } else {
+            id_or_host
+        };
+        let base_url = if is_preview {
+            format!("{protocol}://{host}/status-page/{status_page_id}")
+        } else {
+            format!("{protocol}://{host}")
+        };
+        let rss_feed_url = format!("{base_url}/rss");
+        let overview_api_url =
+            format!("{protocol}://{host}/status-page-api/overview/{status_page_id}");
+        let product_name = self.current_product_name().await;
+        let body = render_status_page_llms_txt(
+            &meta.title,
+            &product_name,
+            &rss_feed_url,
+            &overview_api_url,
+        );
+
+        let mut resp_headers = HeaderMap::new();
+        resp_headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/plain; charset=utf-8"),
+        );
+        resp_headers.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static(LLMS_TXT_CACHE_CONTROL),
+        );
+        if !meta.allow_search_engine_indexing || is_preview {
+            resp_headers.insert(
+                HeaderName::from_static("x-robots-tag"),
+                HeaderValue::from_static("noindex, nofollow"),
+            );
+        }
+        (StatusCode::OK, resp_headers, body).into_response()
     }
 
     async fn handle_public_dashboard_llms_txt(
         &self,
+        headers: &HeaderMap,
+        raw_host: &str,
         id_or_host: &str,
         is_preview: bool,
     ) -> Response {
@@ -1325,21 +1794,44 @@ impl SpaHostState {
             .resolve_public_dashboard(id_or_host, is_preview)
             .await
         else {
-            return StatusCode::NOT_FOUND.into_response();
+            return public_text_error_response(
+                StatusCode::NOT_FOUND,
+                "Dashboard not found",
+                "noindex, nofollow",
+            );
         };
         if meta.is_private_or_missing {
-            return StatusCode::NOT_FOUND.into_response();
+            return public_text_error_response(
+                StatusCode::NOT_FOUND,
+                "Dashboard not found",
+                "noindex, nofollow",
+            );
         }
-        let body = format!("# {}\n\n{}\n", meta.title, meta.description);
-        (
-            StatusCode::OK,
-            [
-                (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
-                (header::CACHE_CONTROL, "public, max-age=300"),
-            ],
-            body,
-        )
-            .into_response()
+
+        let protocol = self.request_protocol(headers);
+        let host = self.request_host_authority(raw_host);
+        let dashboard_id = if is_preview {
+            id_or_host
+        } else if !meta.id.is_empty() {
+            meta.id.as_str()
+        } else {
+            id_or_host
+        };
+        let overview_api_url =
+            format!("{protocol}://{host}/public-dashboard-api/overview/{dashboard_id}");
+        let product_name = self.current_product_name().await;
+        let body = render_public_dashboard_llms_txt(&meta.title, &product_name, &overview_api_url);
+
+        let mut resp_headers = HeaderMap::new();
+        resp_headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/plain; charset=utf-8"),
+        );
+        resp_headers.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static(LLMS_TXT_CACHE_CONTROL),
+        );
+        (StatusCode::OK, resp_headers, body).into_response()
     }
 
     async fn handle_spa_document(
@@ -1431,7 +1923,7 @@ impl SpaHostState {
                     Some(rest) => (rest.split('/').next().unwrap_or_default(), true),
                     None => (crate::public_pages::request_hostname(raw_host), false),
                 };
-                self.render_status_page_document(id_or_host, path, is_preview)
+                self.render_status_page_document(raw_host, id_or_host, path, is_preview)
                     .await
             }
             SpaApp::PublicDashboard => {
@@ -1447,6 +1939,7 @@ impl SpaHostState {
 
     async fn render_status_page_document(
         &self,
+        raw_host: &str,
         id_or_host: &str,
         request_path: &str,
         is_preview_path: bool,
@@ -1469,13 +1962,39 @@ impl SpaHostState {
             );
         }
 
-        // No page data - nothing names a page, or it could not be read - renders Node's
-        // defaults: a 200, kept out of search results only on a preview link.
-        let meta = self
+        let resolved = self
             .resolver
             .resolve_status_page(id_or_host, is_preview_path)
+            .await;
+
+        let dist_dir = self
+            .config
+            .app_public_dirs
+            .get(&SpaApp::StatusPage)
+            .map(|public| public.join("dist"));
+        let force_runtime = if dist_dir
+            .as_deref()
+            .and_then(|d| tailwind_stylesheet_href(d, SpaApp::StatusPage.route_prefix()))
+            .is_some()
+        {
+            let sheet_classes = dist_dir.as_deref().and_then(read_frontend_tailwind_classes);
+            status_page_loads_tailwind_runtime(
+                self.resolver.as_ref(),
+                (!raw_host.is_empty()).then_some(raw_host),
+                &self.config.primary_host,
+                is_preview_path,
+                resolved.as_ref(),
+                sheet_classes.as_ref(),
+            )
             .await
-            .unwrap_or_else(|| StatusPageDocumentMeta {
+        } else {
+            false
+        };
+
+        // No page data - nothing names a page, or it could not be read - renders Node's
+        // defaults: a 200, kept out of search results only on a preview link.
+        let meta =
+            resolved.unwrap_or_else(|| StatusPageDocumentMeta {
                 allow_search_engine_indexing:
                     crate::public_pages::is_search_engine_indexing_allowed(is_preview_path, None),
                 is_archived_or_missing: false,
@@ -1487,13 +2006,14 @@ impl SpaHostState {
                 HeaderName::from_static("x-robots-tag"),
                 HeaderValue::from_static("noindex, nofollow"),
             );
-            let html = self.render_spa_html(
+            let html = self.render_spa_html_with_runtime(
                 SpaApp::StatusPage,
                 "status-page",
                 "Status Page Not Found",
                 ("en", "ltr"),
                 "",
                 "",
+                force_runtime,
             );
             return (StatusCode::NOT_FOUND, resp_headers, html).into_response();
         }
@@ -1518,13 +2038,14 @@ impl SpaHostState {
         );
         let extra_script =
             format!(r#"<script>window.STATUS_PAGE_BOOTSTRAP = {safe_bootstrap};</script>"#);
-        let html = self.render_spa_html(
+        let html = self.render_spa_html_with_runtime(
             SpaApp::StatusPage,
             "status-page",
             &meta.title,
             (&meta.lang, &meta.dir),
             &extra_head,
             &extra_script,
+            force_runtime,
         );
         (StatusCode::OK, resp_headers, html).into_response()
     }
@@ -1613,6 +2134,49 @@ fn missing_static_file_response() -> Response {
         "Not Found",
     )
         .into_response()
+}
+
+fn public_text_error_response(
+    status: StatusCode,
+    message: &'static str,
+    robots_directive: &'static str,
+) -> Response {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/plain; charset=utf-8"),
+    );
+    headers.insert(
+        HeaderName::from_static("x-robots-tag"),
+        HeaderValue::from_static(robots_directive),
+    );
+    (status, headers, message).into_response()
+}
+
+enum MaintenanceEventQuery {
+    All,
+    Event(String),
+    Invalid,
+}
+
+fn parse_maintenance_event_query(uri: &Uri) -> MaintenanceEventQuery {
+    let Some(query) = uri.query() else {
+        return MaintenanceEventQuery::All;
+    };
+    let Some((_, raw_val)) =
+        url::form_urlencoded::parse(query.as_bytes()).find(|(k, _)| k == "event")
+    else {
+        return MaintenanceEventQuery::All;
+    };
+    let trimmed = raw_val.trim();
+    if trimmed.is_empty() {
+        return MaintenanceEventQuery::All;
+    }
+    if is_uuid(trimmed) {
+        MaintenanceEventQuery::Event(trimmed.to_ascii_lowercase())
+    } else {
+        MaintenanceEventQuery::Invalid
+    }
 }
 
 /// `rel` under `root`, decoded as express.static decodes a file's address (`send`'s

@@ -1755,7 +1755,16 @@ async fn feeds_and_llms_txt_answer_only_for_a_page_that_answers(store: Store) ->
     ] {
         let answer = get(&host, on, &uri, &[]).await?;
         assert_eq!(answer.status(), StatusCode::NOT_FOUND, "{on}{uri}");
-        assert_eq!(header_of(&answer, "content-type"), None, "{on}{uri}");
+        assert_eq!(
+            header_of(&answer, "content-type").as_deref(),
+            Some("text/plain; charset=utf-8"),
+            "{on}{uri}"
+        );
+        assert_eq!(
+            header_of(&answer, "x-robots-tag").as_deref(),
+            Some("noindex, nofollow"),
+            "{on}{uri}"
+        );
     }
 
     // A feed's address with more than an id in it is a page of the app, not a feed.
@@ -1796,7 +1805,9 @@ async fn a_custom_domain_serves_only_its_own_pages(store: Store) -> TestResult {
     // Its feeds are the page's the host names, its port aside (`req.hostname`).
     let rss = get(&host, "status.acme.test:8443", "/rss", &[]).await?;
     assert_eq!(rss.status(), StatusCode::OK);
-    assert!(body_text(rss).await?.contains("<title>Acme Status</title>"));
+    assert!(body_text(rss)
+        .await?
+        .contains("<title>Acme Status Updates</title>"));
     let ics = get(&host, "status.acme.test:8443", "/maintenance.ics", &[]).await?;
     assert_eq!(ics.status(), StatusCode::OK);
     // A form's page is served at a Host `getRequestHost` reads; at any other, the status
