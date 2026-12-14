@@ -4,22 +4,23 @@
 # workflow built, what the service needs before it can serve. A library, a
 # binary or a module that did not come across from the release, or that Iron
 # Bank's base image lacks, then fails here instead of in a DoD installation.
-# The App is booted with its datastores by Tests/Ops/AppImageRuntime.test.js
-# instead, so it has nothing here.
 #
+#   App      the Rust `oneuptime` binary runs, `oneuptime-healthcheck` is
+#            present, every bundled PostgreSQL 16/17/18 `pg_dump` and
+#            `pg_restore` links cleanly against PGDG `libpq.so.5` (with
+#            `LD_BIND_NOW=1`), and it runs as nonroot (65532). Full boot
+#            against datastores is also run by Tests/Ops/AppImageRuntime.test.js.
 #   Ingress  nginx loads nginx.conf and its modules (njs links libxml2, which
 #            Iron Bank's nginx image does not install). nginx.conf includes
 #            conf.d/default.conf, which run.sh renders from a template and the
 #            deployment's settings at start, so an empty one stands in for it.
 #            And the certificate sidecar, oneuptime-ingress, runs, and bash,
 #            envsubst and openssl run: run.sh needs them.
-#   Runner   the runner's compiled JavaScript is there and its stack-trace
-#            support loads, kubectl, git, ssh and tini run, and it is the
-#            node user.
-#   Probe    the checks the release's own Dockerfile ends with (the SQL Server
-#            driver and its ODBC registration, isolated-vm, the memory
-#            helper), Playwright's Chromium and Firefox render a page, and the
-#            network tools run.
+#   Runner   the Rust `oneuptime-runner` binary, kubectl, git, ssh and tini
+#            run, and it runs as nonroot (65532).
+#   Probe    the Rust `oneuptime` binary, `oneuptime-healthcheck`, and the
+#            network tools (`ping`, `traceroute`, `dig`) run, and it runs as
+#            nonroot (65532).
 #
 # Usage:
 #   bash Scripts/IronBank/smoke_test.sh <App|Ingress|Runner|Probe> <image>
@@ -35,37 +36,12 @@ run() {
 	docker run --rm --entrypoint "$1" "$IMAGE" "${@:2}"
 }
 
-# Renders a page in each of Playwright's browsers.
-BROWSERS_CHECK='
-const { chromium, firefox } = require("playwright");
-(async () => {
-  for (const type of [chromium, firefox]) {
-    const browser = await type.launch();
-    const page = await browser.newPage();
-    await page.setContent("<p>ok</p>");
-    const text = await page.textContent("p");
-    await browser.close();
-    if (text !== "ok") {
-      throw new Error(`${type.name()} rendered ${JSON.stringify(text)}`);
-    }
-    console.log(`${type.name()} renders`);
-  }
-})().catch((error) => {
-  console.error(error);
-  process.exit(1);
-});'
-
-# What the start script loads first, and the JavaScript it runs: the
-# release compiled its TypeScript when it was built
-# (Common/Server/Utils/TsNode/Precompile.js), and runs no TypeScript.
-COMPILED_START_CHECK='
-require("Common/Server/Utils/TsNode/PrecompiledSourceMaps.js");
-require.resolve("./Index.js");
-console.log("the compiled start and its stack-trace support load");'
-
 case "$PROJECT" in
 App)
-	echo "The App is booted with its datastores by Tests/Ops/AppImageRuntime.test.js."
+	run /usr/local/bin/oneuptime --version
+	run sh -c 'test -x /usr/local/bin/oneuptime-healthcheck'
+	run sh -c 'set -eu; for major in 16 17 18; do for tool in pg_dump pg_restore; do LD_BIND_NOW=1 "/usr/lib/postgresql/${major}/bin/${tool}" --version; done; done'
+	run sh -c 'test "$(id -u)" = 65532 && echo "runs as nonroot (65532)"'
 	;;
 Ingress)
 	run sh -c 'touch /etc/nginx/conf.d/default.conf && nginx -t'

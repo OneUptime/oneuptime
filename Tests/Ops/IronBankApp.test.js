@@ -122,20 +122,23 @@ describe("IronBank/App runs the Rust Enterprise image the release runs", () => {
 
     expect(runCommands).toEqual(
       expect.arrayContaining([
-        "DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates liblz4-1 libpq5 libzstd1",
+        "DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates libgssapi-krb5-2 libldap-2.5-0 liblz4-1 libzstd1",
         "update-ca-certificates",
         "groupadd --gid 65532 --system nonroot",
         "useradd --uid 65532 --gid 65532 --system --no-create-home --shell /usr/sbin/nologin nonroot",
       ]),
     );
+    // Debian 12's libpq5 is PG 15 and lacks PG 17/18 symbols; PGDG libpq.so.5 comes from release.
+    expect(runCommands.join(" ")).not.toMatch(/\blibpq5\b/);
     expect(runCommands.join(" ")).not.toMatch(/\b(node|npm|ts-node)\b/);
   });
 
-  test("copies the Rust binaries, PostgreSQL client tools, and /usr/src out of the release image", () => {
+  test("copies the Rust binaries, PostgreSQL client tools with PGDG libpq.so.5, and /usr/src out of the release image", () => {
     expect(all(finalInstructions, "COPY")).toEqual([
       "COPY --from=release /usr/local/bin/oneuptime /usr/local/bin/oneuptime",
       "COPY --from=release /usr/local/bin/oneuptime-healthcheck /usr/local/bin/oneuptime-healthcheck",
       "COPY --from=release /usr/lib/postgresql /usr/lib/postgresql",
+      "COPY --from=release /lib/*-linux-gnu/libpq.so.5 /usr/lib/",
       "COPY --from=release /usr/src /usr/src",
     ]);
   });
