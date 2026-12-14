@@ -3,7 +3,8 @@
 //! file `NODE_EXTRA_CA_CERTS` names, which every client of Node's app trusted:
 //! a webhook, a mail API, an internal identity provider or ACME server, or
 //! anything behind a proxy that inspects TLS, would be refused. So a client
-//! made with `Client::builder()` is the argument of `trusting_process_roots`,
+//! made with `Client::builder()` is the argument of `trusting_process_roots`
+//! (or of `trusting_only`, given roots of its own to trust in their place),
 //! or turns reqwest's roots off at once to trust only the ones it adds,
 //! unless its TLS is set up apart, and is made no other way.
 
@@ -80,7 +81,9 @@ fn untrusting_clients(place: &str, text: &str) -> Vec<String> {
         .into_iter()
         .filter(|&at| {
             let before = code[..at].trim_end_matches("reqwest::").trim_end();
-            let wrapped = before.ends_with("trusting_process_roots(");
+            let wrapped = ["trusting_process_roots(", "trusting_only("]
+                .iter()
+                .any(|wrap| before.ends_with(wrap));
             // Its own roots alone: reqwest's are turned off at once.
             let after = code[at + "Client::builder()".len()..].trim_start();
             let own_roots = after.starts_with(".tls_built_in_root_certs(false)");
@@ -141,6 +144,8 @@ fn a_client_trusting_reqwests_roots_alone_is_found() {
     assert!(untrusting_clients("x/src/a.rs", trusting).is_empty());
     let split = "    let client = trusting_process_roots(\n        Client::builder(),\n    )\n";
     assert!(untrusting_clients("x/src/a.rs", split).is_empty());
+    let own = "Some(path) => trusting_only(Client::builder(), &bundle),\n";
+    assert!(untrusting_clients("x/src/a.rs", own).is_empty());
     let alone = "Some(_) => reqwest::Client::builder()\n        .tls_built_in_root_certs(false),\n";
     assert!(untrusting_clients("x/src/a.rs", alone).is_empty());
     let later = "reqwest::Client::builder().timeout(t).tls_built_in_root_certs(false)\n";

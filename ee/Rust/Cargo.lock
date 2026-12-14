@@ -2584,6 +2584,7 @@ dependencies = [
  "rand 0.8.8",
  "regex-automata",
  "reqwest",
+ "rustix",
  "rustls",
  "rustls-pki-types",
  "serde",

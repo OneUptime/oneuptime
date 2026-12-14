@@ -30,6 +30,8 @@ percent-encoding.workspace = true
 rand.workspace = true
 regex-automata.workspace = true
 reqwest.workspace = true
+# Node's words for a TWILIO_CA_BUNDLE file that cannot be read.
+rustix.workspace = true
 rustls.workspace = true
 rustls-pki-types.workspace = true
 serde.workspace = true

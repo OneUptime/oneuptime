@@ -28,8 +28,8 @@ pub use ssrf::{
 };
 pub use tls::{
     node_tls_config, node_tls_config_trusting, node_tls_config_with,
-    process_extra_certificates_pem, trusting_process_roots, CertificateCheck, CertificateProblem,
-    NameMismatch, TrustRoots,
+    process_extra_certificates_pem, trusting_only, trusting_process_roots, CertificateCheck,
+    CertificateProblem, NameMismatch, TrustRoots,
 };
 pub use webhook::{
     sign_oneuptime_webhook, sign_timestamped_v1, verify_sha256_signature, verify_slack_signature,

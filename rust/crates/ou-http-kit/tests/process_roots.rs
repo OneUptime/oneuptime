@@ -13,8 +13,8 @@ use http::{HeaderMap, Method};
 use ou_http_kit::testing::{run_again, TestCa, TestError};
 use ou_http_kit::{
     node_tls_config, process_extra_certificates_pem, send_pinned_request,
-    send_pinned_request_direct, trusting_process_roots, AllowlistEntry, CertificateCheck,
-    PinnedRequest, RetryConfig, SsrfPolicy, TrustRoots,
+    send_pinned_request_direct, trusting_only, trusting_process_roots, AllowlistEntry,
+    CertificateCheck, PinnedRequest, RetryConfig, SsrfPolicy, TrustRoots,
 };
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::CertificateDer;
@@ -301,6 +301,55 @@ async fn without_node_extra_ca_certs_every_default_client_trusts_the_web_pki_alo
     assert_eq!(
         ended(&mut handshakes, DEFAULT_CLIENTS).await?,
         every_default_client_refused()
+    );
+    Ok(())
+}
+
+/// A client given a bundle of its own, in a process whose roots trust the
+/// server, trusts the bundle's certificates alone, read up to the first that
+/// cannot be, as a client of Node's given it as its `ca` does.
+#[tokio::test]
+async fn a_client_given_a_bundle_trusts_its_certificates_alone() -> TestResult {
+    if let Some((port, ca)) = child_settings()? {
+        let get = |bundle: String| async move {
+            let client = trusting_only(reqwest::Client::builder(), bundle.as_bytes())
+                .no_proxy()
+                .timeout(Duration::from_secs(10))
+                .build()?;
+            let answer = client.get(format!("https://localhost:{port}/")).send();
+            answer.await?.text().await
+        };
+        let other = TestCa::new("Other Root")?.pem();
+        let unreadable = "-----BEGIN CERTIFICATE-----\n!!!!\n-----END CERTIFICATE-----\n";
+        assert_eq!(get(ca.clone()).await?, "tls ok");
+        assert_eq!(get(format!("{other}{ca}")).await?, "tls ok");
+        assert_eq!(get(format!("{ca}{unreadable}")).await?, "tls ok");
+        let untrusting = [
+            other.clone(),
+            String::new(),
+            "not a certificate".to_string(),
+            format!("{other}{unreadable}{ca}"),
+        ];
+        for bundle in untrusting {
+            assert!(get(bundle.clone()).await.is_err(), "{bundle}");
+        }
+        return Ok(());
+    }
+    let ca = TestCa::new("Internal Root")?;
+    let file = ca.pem_file()?;
+    let (port, mut handshakes) = serve(&ca).await?;
+    in_a_child(
+        "a_client_given_a_bundle_trusts_its_certificates_alone",
+        &ca,
+        port,
+        &[("NODE_EXTRA_CA_CERTS", file.path().into())],
+        &[],
+    )
+    .await?;
+    // Those it refused, it refused for the server's certificate.
+    assert_eq!(
+        ended(&mut handshakes, 7).await?,
+        [[ACCEPTED; 3].as_slice(), &[UNKNOWN_CA; 4]].concat()
     );
     Ok(())
 }

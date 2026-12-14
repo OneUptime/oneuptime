@@ -184,6 +184,21 @@ pub fn trusting_process_roots(builder: reqwest::ClientBuilder) -> reqwest::Clien
         .fold(builder, reqwest::ClientBuilder::add_root_certificate)
 }
 
+/// `builder`, trusting the certificates of the PEM `bundle` alone, read up to
+/// the first that cannot be, as a client of Node's given `bundle` as its `ca`
+/// trusts them: in place of this process's roots, the web PKI's and
+/// `NODE_EXTRA_CA_CERTS`'s alike. A bundle that holds none trusts nothing.
+pub fn trusting_only(builder: reqwest::ClientBuilder, bundle: &[u8]) -> reqwest::ClientBuilder {
+    pem_certificates(bundle)
+        .0
+        .iter()
+        .filter_map(|certificate| reqwest::Certificate::from_der(certificate).ok())
+        .fold(
+            builder.tls_built_in_root_certs(false),
+            reqwest::ClientBuilder::add_root_certificate,
+        )
+}
+
 /// The certificates the file `NODE_EXTRA_CA_CERTS` names adds to this
 /// process's roots (see [`TrustRoots::of_process`]), as PEM, for a client that
 /// takes them so beside the web PKI's: sqlx's `ssl_root_cert_from_pem`. `None`

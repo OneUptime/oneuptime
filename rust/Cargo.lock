@@ -2926,6 +2926,7 @@ dependencies = [
  "rcgen",
  "regex-automata",
  "reqwest",
+ "rustix",
  "rustls",
  "rustls-pki-types",
  "serde",
