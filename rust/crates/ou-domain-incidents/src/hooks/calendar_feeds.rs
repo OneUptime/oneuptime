@@ -1,24 +1,34 @@
 //! The on-call calendar feeds: a person's subscription link to their shifts in a project
-//! (`UserOnCallCalendarFeedService`), its token (`CalendarFeedToken`) and the days it covers
-//! (`CalendarFeedWindow`).
+//! (`UserOnCallCalendarFeedService`), the links a schedule and a project share
+//! (`OnCallDutyPolicyScheduleCalendarFeedService`, `ProjectOnCallCalendarFeedService`), their
+//! token (`CalendarFeedToken`) and the days they cover (`CalendarFeedWindow`).
 
-use super::{is_set, now_text, project_of, refuse};
+use super::{is_set, now_text, object, project_of, refuse, whole_number};
 use async_trait::async_trait;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
+use ou_db_pg::relation_id::read_into_id_column;
 use ou_db_pg::{
-    CreateBy, DbError, HookContext, HookRegistryError, ModelHooks, OnCreate, OnUpdate,
-    PgHookRegistry, PgRow, UpdateBy,
+    CreateBy, DbError, HookContext, HookRegistryError, InteractionProps, ModelHooks, OnCreate,
+    OnUpdate, PgHookRegistry, PgRow, UpdateBy,
 };
 use ou_model_hooks::js;
 use rand::RngCore;
-use serde_json::Value;
+use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
 /// Registers the calendar feeds' hooks.
 pub(super) fn register(registry: &mut PgHookRegistry) -> Result<(), HookRegistryError> {
-    registry.register("UserOnCallCalendarFeed", Arc::new(UserCalendarFeedHooks))
+    registry.register("UserOnCallCalendarFeed", Arc::new(UserCalendarFeedHooks))?;
+    registry.register(
+        "OnCallDutyPolicyScheduleCalendarFeed",
+        Arc::new(ScheduleCalendarFeedHooks),
+    )?;
+    registry.register(
+        "ProjectOnCallCalendarFeed",
+        Arc::new(ProjectCalendarFeedHooks),
+    )
 }
 
 /// What a create of a person's feed by anyone but OneUptime is told (`NotAuthorizedException`):
@@ -42,6 +52,20 @@ const MAX_FUTURE_DAYS: f64 = 180.0;
 const MIN_FUTURE_DAYS: f64 = 7.0;
 /// How far a feed looks ahead when nothing says (`DEFAULT_FUTURE_DAYS`).
 const DEFAULT_FUTURE_DAYS: f64 = 90.0;
+
+/// The shortest gap in a shared feed's cover it shows, in minutes (`MIN_MINIMUM_GAP_MINUTES`).
+const MIN_MINIMUM_GAP_MINUTES: i64 = 1;
+/// The longest: a week (`MAX_MINIMUM_GAP_MINUTES`).
+const MAX_MINIMUM_GAP_MINUTES: i64 = 7 * 24 * 60;
+
+/// What a second feed for one schedule is told (`BadDataException`).
+const SCHEDULE_FEED_EXISTS_MESSAGE: &str =
+    "This schedule already has a shared calendar feed. Regenerate or edit the existing one instead.";
+/// What a second feed for one project is told (`BadDataException`).
+const PROJECT_FEED_EXISTS_MESSAGE: &str =
+    "This project already has a shared calendar feed. Regenerate or edit the existing one instead.";
+/// The names a write gives a feed's schedule by: its id column, then the relation a form posts.
+const SCHEDULE_KEYS: [&str; 2] = ["onCallDutyPolicyScheduleId", "onCallDutyPolicySchedule"];
 
 /// A new feed token: 32 random bytes in base64url (`CalendarFeedToken.mint`).
 fn mint_token() -> String {
@@ -74,14 +98,16 @@ fn is_token_shaped(token: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
 }
 
-/// A created feed's token columns, all of one token (`CalendarFeedToken.applyTokenColumnsOnCreate`,
-/// trusting a token the create supplies, as OneUptime's own create may): the supplied token when
-/// it is shaped as one, else a new one; its hash and hint; rotated now; and no previous token.
-fn apply_token_columns_on_create(data: &mut PgRow) {
+/// A created feed's token columns, all of one token
+/// (`CalendarFeedToken.applyTokenColumnsOnCreate`): the token the create supplies when it is
+/// trusted (`trust_supplied_token`: OneUptime's own create may mint it first, to answer with the
+/// link) and shaped as one, else a new one; its hash and hint; rotated now; and no previous
+/// token.
+fn apply_token_columns_on_create(data: &mut PgRow, trust_supplied_token: bool) {
     let supplied = data
         .get("token")
         .and_then(Value::as_str)
-        .filter(|token| is_token_shaped(token))
+        .filter(|token| trust_supplied_token && is_token_shaped(token))
         .map(str::to_string);
     let token = supplied.unwrap_or_else(mint_token);
     data.insert("tokenHash".to_string(), Value::String(token_hash(&token)));
@@ -119,6 +145,57 @@ fn clamp_future_days(value: Option<&Value>) -> Value {
     js::number_value(days)
 }
 
+/// The days a write names, kept to what a feed may cover (`CalendarFeedWindow.clampPastDays`
+/// and `clampFutureDays`): each one it names, and both, defaults included, on a create
+/// (`every_one`).
+fn clamp_days(data: &mut PgRow, every_one: bool) {
+    if every_one || data.contains_key("pastDays") {
+        let past_days = clamp_past_days(data.get("pastDays"));
+        data.insert("pastDays".to_string(), past_days);
+    }
+    if every_one || data.contains_key("futureDays") {
+        let future_days = clamp_future_days(data.get("futureDays"));
+        data.insert("futureDays".to_string(), future_days);
+    }
+}
+
+/// The gap in a shared feed's cover it shows, as a write names it (`validateMinimumGapMinutes`):
+/// whole minutes from 1 to a week, given as a number or as text holding one; anything else is
+/// refused.
+fn minimum_gap_minutes(value: &Value) -> Result<Value, DbError> {
+    whole_number(Some(value))
+        .filter(|minutes| (MIN_MINIMUM_GAP_MINUTES..=MAX_MINIMUM_GAP_MINUTES).contains(minutes))
+        .map(Value::from)
+        .ok_or_else(|| {
+            let (least, most) = (MIN_MINIMUM_GAP_MINUTES, MAX_MINIMUM_GAP_MINUTES);
+            let refusal = format!(
+                "Minimum gap must be a whole number of minutes between {least} and {most}."
+            );
+            DbError::BadData(refusal)
+        })
+}
+
+/// A shared feed's settings, as Node keeps them on every write: its days ([`clamp_days`]) and
+/// the gap it shows, when the write names one ([`minimum_gap_minutes`]).
+fn bound_shared_feed_settings(data: &mut PgRow, on_create: bool) -> Result<(), DbError> {
+    clamp_days(data, on_create);
+    if let Some(gap) = data.get("minimumGapMinutes") {
+        let minutes = minimum_gap_minutes(gap)?;
+        data.insert("minimumGapMinutes".to_string(), minutes);
+    }
+    Ok(())
+}
+
+/// How many feeds of the hook's table `query` names, as OneUptime counts them (`countBy` with
+/// `{ isRoot: true }`).
+async fn count_feeds(ctx: HookContext<'_>, query: Map<String, Value>) -> Result<u64, DbError> {
+    let counted = ctx
+        .service
+        .count_by(ctx.table, query, None, &InteractionProps::root(), false)
+        .await?;
+    Ok(counted.count)
+}
+
 /// A person's feed (`UserOnCallCalendarFeedService`): created by OneUptime alone, with a
 /// consistent token set, and never asked to cover more days than a feed may.
 struct UserCalendarFeedHooks;
@@ -144,11 +221,9 @@ impl ModelHooks for UserCalendarFeedHooks {
             return refuse("userId is required");
         }
         data.insert("projectId".to_string(), Value::String(project_id));
-        apply_token_columns_on_create(data);
-        let past_days = clamp_past_days(data.get("pastDays"));
-        data.insert("pastDays".to_string(), past_days);
-        let future_days = clamp_future_days(data.get("futureDays"));
-        data.insert("futureDays".to_string(), future_days);
+        // Only OneUptime gets here, so a token it minted first is trusted.
+        apply_token_columns_on_create(data, true);
+        clamp_days(data, true);
         Ok(OnCreate::new(create_by))
     }
 
@@ -157,15 +232,109 @@ impl ModelHooks for UserCalendarFeedHooks {
         _ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
-        let data = &mut update_by.data;
-        if data.contains_key("pastDays") {
-            let past_days = clamp_past_days(data.get("pastDays"));
-            data.insert("pastDays".to_string(), past_days);
+        clamp_days(&mut update_by.data, false);
+        Ok(OnUpdate::new(update_by))
+    }
+}
+
+/// A schedule's shared feed (`OnCallDutyPolicyScheduleCalendarFeedService`): of a schedule in
+/// its project, one per schedule, its token minted for it unless OneUptime minted it first, and
+/// its settings kept in bounds on every write.
+struct ScheduleCalendarFeedHooks;
+
+#[async_trait]
+impl ModelHooks for ScheduleCalendarFeedHooks {
+    async fn on_before_create(
+        &self,
+        ctx: HookContext<'_>,
+        mut create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        // The request's project, else the one the feed names.
+        let tenant_id = create_by
+            .props
+            .tenant_id
+            .clone()
+            .filter(|id| !id.is_empty());
+        let Some(project_id) = tenant_id.or_else(|| project_of(&create_by.data, None)) else {
+            return refuse("projectId is required");
+        };
+        let data = &mut create_by.data;
+        let Some(schedule_id) = read_into_id_column(data, &SCHEDULE_KEYS, "On-Call Schedule")?
+        else {
+            return refuse("onCallDutyPolicyScheduleId is required");
+        };
+        data.insert("projectId".to_string(), json!(project_id));
+        // The foreign key holds a schedule of any project: the feed's must be its project's.
+        let mut lookup = InteractionProps::root();
+        lookup.ignore_hooks = true;
+        let query = object([
+            ("_id", json!(schedule_id)),
+            ("projectId", json!(project_id)),
+        ]);
+        let schedules = ctx
+            .service
+            .count_by(
+                super::table("OnCallDutyPolicySchedule")?,
+                query,
+                None,
+                &lookup,
+                false,
+            )
+            .await?;
+        if schedules.count == 0 {
+            return refuse("On-call schedule not found in this project.");
         }
-        if data.contains_key("futureDays") {
-            let future_days = clamp_future_days(data.get("futureDays"));
-            data.insert("futureDays".to_string(), future_days);
+        let query = object([("onCallDutyPolicyScheduleId", json!(schedule_id))]);
+        if count_feeds(ctx, query).await? > 0 {
+            return refuse(SCHEDULE_FEED_EXISTS_MESSAGE);
         }
+        apply_token_columns_on_create(data, create_by.props.is_root);
+        bound_shared_feed_settings(data, true)?;
+        Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_before_update(
+        &self,
+        _ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        bound_shared_feed_settings(&mut update_by.data, false)?;
+        Ok(OnUpdate::new(update_by))
+    }
+}
+
+/// A project's shared feed (`ProjectOnCallCalendarFeedService`): one per project, its token
+/// minted for it unless OneUptime minted it first, and its settings kept in bounds on every
+/// write.
+struct ProjectCalendarFeedHooks;
+
+#[async_trait]
+impl ModelHooks for ProjectCalendarFeedHooks {
+    async fn on_before_create(
+        &self,
+        ctx: HookContext<'_>,
+        mut create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        let Some(project_id) = project_of(&create_by.data, create_by.props.tenant_id.as_deref())
+        else {
+            return refuse("projectId is required");
+        };
+        let data = &mut create_by.data;
+        data.insert("projectId".to_string(), json!(project_id));
+        if count_feeds(ctx, object([("projectId", json!(project_id))])).await? > 0 {
+            return refuse(PROJECT_FEED_EXISTS_MESSAGE);
+        }
+        apply_token_columns_on_create(data, create_by.props.is_root);
+        bound_shared_feed_settings(data, true)?;
+        Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_before_update(
+        &self,
+        _ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        bound_shared_feed_settings(&mut update_by.data, false)?;
         Ok(OnUpdate::new(update_by))
     }
 }
@@ -214,6 +383,41 @@ mod tests {
             assert_eq!(future(value), json!(days));
         }
         assert_eq!(clamp_future_days(None), json!(90));
+    }
+
+    #[test]
+    fn a_gap_is_whole_minutes_from_one_to_a_week_as_node_bounds_it() {
+        // Node's validateMinimumGapMinutes tests, value for value.
+        assert_eq!(
+            (MIN_MINIMUM_GAP_MINUTES, MAX_MINIMUM_GAP_MINUTES),
+            (1, 10_080)
+        );
+        for (value, minutes) in [
+            (json!(1), 1),
+            (json!(10_080), 10_080),
+            (json!(60), 60),
+            (json!("90"), 90),
+            (json!(" 45 "), 45),
+            (json!(30.0), 30),
+        ] {
+            assert_eq!(minimum_gap_minutes(&value), Ok(json!(minutes)));
+        }
+        let refusal = DbError::BadData(
+            "Minimum gap must be a whole number of minutes between 1 and 10080.".to_string(),
+        );
+        for value in [
+            json!(0),
+            json!(-1),
+            json!(10_081),
+            json!(1.5),
+            json!(""),
+            json!("abc"),
+            Value::Null,
+            json!(true),
+            json!({}),
+        ] {
+            assert_eq!(minimum_gap_minutes(&value), Err(refusal.clone()));
+        }
     }
 
     #[test]

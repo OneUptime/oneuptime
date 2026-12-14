@@ -1,5 +1,8 @@
 //! `UserOnCallCalendarFeedService`: a person's on-call calendar feed is created by OneUptime
 //! alone, with one consistent token set, and never covers more days than a feed may.
+//! `OnCallDutyPolicyScheduleCalendarFeedService` and `ProjectOnCallCalendarFeedService`: the feed
+//! a schedule or a project shares is its one feed, of a schedule in its project, with a token
+//! minted for it, and its settings in bounds.
 
 use crate::common::{member, row, service, TestResult, PROJECT, USER_A, USER_B};
 use chrono::{DateTime, Duration, Utc};
@@ -242,5 +245,474 @@ async fn a_feeds_days_are_clamped_on_every_update() -> TestResult {
         .update_one_by_id(feeds, id, update, None, &root)
         .await?;
     assert_eq!(days(stored(&pool, id).await?), (0, 12));
+    Ok(())
+}
+
+/// The project's schedules.
+const SCHEDULE: &str = "66666666-6666-4666-8666-666666666666";
+const SECOND_SCHEDULE: &str = "66666666-6666-4666-8666-666666666667";
+/// A schedule nobody made.
+const NO_SCHEDULE: &str = "66666666-6666-4666-8666-666666666669";
+/// Another project, and its schedule.
+const OTHER_PROJECT: &str = "22222222-2222-4222-8222-222222222222";
+const OTHER_SCHEDULE: &str = "77777777-7777-4777-8777-777777777777";
+
+const SCHEDULE_FEEDS: &str = "OnCallDutyPolicyScheduleCalendarFeed";
+const PROJECT_FEEDS: &str = "ProjectOnCallCalendarFeed";
+
+/// What a create whose gap is out of bounds is told.
+const GAP_REFUSAL: &str = "Minimum gap must be a whole number of minutes between 1 and 10080.";
+
+/// The project's two schedules, and another project with one of its own.
+async fn schedules(pool: &sqlx::PgPool) -> TestResult {
+    sqlx::query(&format!(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ('{OTHER_PROJECT}', 1, 'Globex', 'globex')"#
+    ))
+    .execute(pool)
+    .await?;
+    for (id, project, name) in [
+        (SCHEDULE, PROJECT, "primary"),
+        (SECOND_SCHEDULE, PROJECT, "secondary"),
+        (OTHER_SCHEDULE, OTHER_PROJECT, "theirs"),
+    ] {
+        sqlx::query(&format!(
+            r#"INSERT INTO "OnCallDutyPolicySchedule" ("_id", "projectId", "name", "slug", "timezone",
+                   "version", "createdByActorType", "createdAt", "updatedAt")
+               VALUES ('{id}', '{project}', '{name}', '{name}', 'UTC', 1, 'User', now(), now())"#
+        ))
+        .execute(pool)
+        .await?;
+    }
+    Ok(())
+}
+
+/// What a shared feed holds of its project, its token and its settings.
+#[derive(Debug, PartialEq)]
+struct SharedFeed {
+    project_id: String,
+    token_hash: Option<String>,
+    token_hint: Option<String>,
+    rotated_at: Option<DateTime<Utc>>,
+    past_days: i32,
+    future_days: i32,
+    minimum_gap_minutes: i32,
+}
+
+/// A shared feed's row, as read.
+type SharedFeedRow = (
+    Uuid,
+    Option<String>,
+    Option<String>,
+    Option<DateTime<Utc>>,
+    i32,
+    i32,
+    i32,
+);
+
+/// The feed `id` of the shared feeds' `table`, as stored.
+async fn stored_shared(
+    pool: &sqlx::PgPool,
+    table: &str,
+    id: Uuid,
+) -> Result<SharedFeed, Box<dyn std::error::Error>> {
+    let (
+        project_id,
+        token_hash,
+        token_hint,
+        rotated_at,
+        past_days,
+        future_days,
+        minimum_gap_minutes,
+    ): SharedFeedRow = sqlx::query_as(&format!(
+        r#"SELECT "projectId", "tokenHash", "tokenHint", "rotatedAt", "pastDays", "futureDays",
+                  "minimumGapMinutes"
+             FROM "{table}" WHERE "_id" = $1"#
+    ))
+    .bind(id)
+    .fetch_one(pool)
+    .await?;
+    Ok(SharedFeed {
+        project_id: project_id.to_string(),
+        token_hash,
+        token_hint,
+        rotated_at,
+        past_days,
+        future_days,
+        minimum_gap_minutes,
+    })
+}
+
+/// How many feeds `table` holds.
+async fn feeds_in(pool: &sqlx::PgPool, table: &str) -> Result<i64, sqlx::Error> {
+    let (count,): (i64,) = sqlx::query_as(&format!(r#"SELECT count(*) FROM "{table}""#))
+        .fetch_one(pool)
+        .await?;
+    Ok(count)
+}
+
+/// A master admin, in the project: past every permission, but not OneUptime.
+fn master_admin() -> InteractionProps {
+    let mut props = member(USER_A);
+    props.is_master_admin = true;
+    props
+}
+
+/// The shared feeds' `table`.
+fn shared(table: &str) -> Result<&'static ou_schema_ir::PgTableDescriptor, &'static str> {
+    find_table(table).ok_or("no table")
+}
+
+#[tokio::test]
+async fn a_schedules_feed_is_its_one_feed_with_a_token_minted_for_it() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(crate::common::database().await?);
+    schedules(&pool).await?;
+    let service = service(&pool)?;
+    let feeds = shared(SCHEDULE_FEEDS)?;
+    let before = Utc::now() - Duration::seconds(5);
+
+    // A member publishes the schedule's feed: a token minted for it, rotated now, in the
+    // request's project; the days asked for clamped, the gap read from text (Node's values).
+    let data = json!({
+        "onCallDutyPolicyScheduleId": SCHEDULE,
+        "pastDays": 400,
+        "futureDays": 2,
+        "minimumGapMinutes": "30",
+    });
+    let created = service
+        .create(feeds, row(data), &member(USER_A), vec![])
+        .await?;
+    let (id, token) = id_and_token(&created.record)?;
+    assert_eq!(token.len(), 43);
+    let feed = stored_shared(&pool, SCHEDULE_FEEDS, id).await?;
+    let rotated_at = feed.rotated_at.ok_or("not rotated")?;
+    assert!(rotated_at >= before && rotated_at <= Utc::now());
+    assert_eq!(
+        feed,
+        SharedFeed {
+            project_id: PROJECT.to_string(),
+            token_hash: Some(sha256(&token)),
+            token_hint: Some(token[39..].to_string()),
+            rotated_at: Some(rotated_at),
+            past_days: 60,
+            future_days: 7,
+            minimum_gap_minutes: 30,
+        }
+    );
+
+    // The schedule has its feed: a second is refused, in Node's words.
+    let again = service
+        .create(
+            feeds,
+            row(json!({"onCallDutyPolicyScheduleId": SCHEDULE})),
+            &member(USER_A),
+            vec![],
+        )
+        .await;
+    assert_eq!(
+        again.err(),
+        Some(DbError::BadData(
+            "This schedule already has a shared calendar feed. Regenerate or edit the existing one instead."
+                .to_string()
+        ))
+    );
+
+    // Another schedule, named by the relation a form posts: its own feed, with the days and
+    // the gap a feed has when nothing says.
+    let data = json!({"onCallDutyPolicySchedule": {"_id": SECOND_SCHEDULE}});
+    let created = service
+        .create(feeds, row(data), &member(USER_A), vec![])
+        .await?;
+    let (id, _) = id_and_token(&created.record)?;
+    let (schedule,): (Uuid,) = sqlx::query_as(
+        r#"SELECT "onCallDutyPolicyScheduleId" FROM "OnCallDutyPolicyScheduleCalendarFeed" WHERE "_id" = $1"#,
+    )
+    .bind(id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(schedule.to_string(), SECOND_SCHEDULE);
+    let feed = stored_shared(&pool, SCHEDULE_FEEDS, id).await?;
+    assert_eq!(
+        (feed.past_days, feed.future_days, feed.minimum_gap_minutes),
+        (2, 90, 60)
+    );
+    assert_eq!(feeds_in(&pool, SCHEDULE_FEEDS).await?, 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_schedules_feed_names_a_schedule_of_its_project() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(crate::common::database().await?);
+    schedules(&pool).await?;
+    let service = service(&pool)?;
+    let feeds = shared(SCHEDULE_FEEDS)?;
+    let create = |data: Value, props: InteractionProps| {
+        let service = &service;
+        async move { service.create(feeds, row(data), &props, vec![]).await.err() }
+    };
+    let refusal = |message: &str| Some(DbError::BadData(message.to_string()));
+
+    assert_eq!(
+        create(json!({}), member(USER_A)).await,
+        refusal("onCallDutyPolicyScheduleId is required")
+    );
+    // A schedule nobody made: no other project has it, so only this check refuses it.
+    assert_eq!(
+        create(
+            json!({"onCallDutyPolicyScheduleId": NO_SCHEDULE}),
+            member(USER_A)
+        )
+        .await,
+        refusal("On-call schedule not found in this project.")
+    );
+    // Another project's schedule is refused before, as a record that is not the project's.
+    let theirs = create(
+        json!({"onCallDutyPolicyScheduleId": OTHER_SCHEDULE}),
+        member(USER_A),
+    )
+    .await;
+    let message = match &theirs {
+        Some(DbError::BadData(message)) => message.as_str(),
+        _ => "",
+    };
+    assert!(
+        message.contains("references records that are not in this project"),
+        "{theirs:?}"
+    );
+    // Two names for the schedule that disagree.
+    let both = json!({
+        "onCallDutyPolicyScheduleId": SCHEDULE,
+        "onCallDutyPolicySchedule": {"_id": SECOND_SCHEDULE},
+    });
+    let conflicting = create(both, member(USER_A)).await;
+    assert!(
+        matches!(&conflicting, Some(DbError::BadData(_))),
+        "{conflicting:?}"
+    );
+    // OneUptime's own create names a project, or is made in one.
+    assert_eq!(
+        create(
+            json!({"onCallDutyPolicyScheduleId": SCHEDULE}),
+            InteractionProps::root()
+        )
+        .await,
+        refusal("projectId is required")
+    );
+    // A gap of no minutes (Node's value).
+    assert_eq!(
+        create(
+            json!({"onCallDutyPolicyScheduleId": SCHEDULE, "minimumGapMinutes": 0}),
+            member(USER_A)
+        )
+        .await,
+        refusal(GAP_REFUSAL)
+    );
+    assert_eq!(feeds_in(&pool, SCHEDULE_FEEDS).await?, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_token_oneuptime_minted_is_kept_and_one_anybody_else_chose_replaced() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(crate::common::database().await?);
+    schedules(&pool).await?;
+    let service = service(&pool)?;
+
+    // The calendar API mints the token first, to answer with the link: OneUptime's is kept.
+    let minted = format!("{}-_", "Ab3".repeat(13) + "xy");
+    let data =
+        json!({"projectId": PROJECT, "onCallDutyPolicyScheduleId": SCHEDULE, "token": minted});
+    let created = service
+        .create(
+            shared(SCHEDULE_FEEDS)?,
+            row(data),
+            &InteractionProps::root(),
+            vec![],
+        )
+        .await?;
+    let (id, token) = id_and_token(&created.record)?;
+    assert_eq!(token, minted);
+    let feed = stored_shared(&pool, SCHEDULE_FEEDS, id).await?;
+    assert_eq!(
+        (feed.token_hash, feed.token_hint.as_deref()),
+        (Some(sha256(&minted)), Some("xy-_"))
+    );
+
+    // A master admin passes every permission, but is not OneUptime: the token they chose is
+    // replaced. A member's never reaches the feed.
+    for (table, data, props) in [
+        (
+            SCHEDULE_FEEDS,
+            json!({"onCallDutyPolicyScheduleId": SECOND_SCHEDULE, "token": minted}),
+            master_admin(),
+        ),
+        (PROJECT_FEEDS, json!({"token": minted}), member(USER_A)),
+    ] {
+        let created = service
+            .create(shared(table)?, row(data), &props, vec![])
+            .await?;
+        let (id, token) = id_and_token(&created.record)?;
+        assert_ne!(token, minted);
+        assert_eq!(token.len(), 43);
+        assert_eq!(
+            stored_shared(&pool, table, id).await?.token_hash,
+            Some(sha256(&token))
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_projects_feed_is_its_one_feed() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(crate::common::database().await?);
+    schedules(&pool).await?;
+    let service = service(&pool)?;
+    let feeds = shared(PROJECT_FEEDS)?;
+
+    // A gap below a minute is refused (Node's value), and nothing is written.
+    let refused = service
+        .create(
+            feeds,
+            row(json!({"minimumGapMinutes": -1})),
+            &member(USER_A),
+            vec![],
+        )
+        .await;
+    assert_eq!(
+        refused.err(),
+        Some(DbError::BadData(GAP_REFUSAL.to_string()))
+    );
+
+    // A member publishes it, in the request's project; the days asked for clamped (Node's
+    // values).
+    let data = json!({"pastDays": 61, "futureDays": 181, "minimumGapMinutes": 120});
+    let created = service
+        .create(feeds, row(data), &member(USER_A), vec![])
+        .await?;
+    let (id, token) = id_and_token(&created.record)?;
+    let feed = stored_shared(&pool, PROJECT_FEEDS, id).await?;
+    assert_eq!(
+        (
+            feed.project_id.as_str(),
+            feed.token_hash,
+            feed.past_days,
+            feed.future_days,
+            feed.minimum_gap_minutes
+        ),
+        (PROJECT, Some(sha256(&token)), 60, 180, 120)
+    );
+
+    // The project has its feed: a second is refused, in Node's words.
+    let again = service
+        .create(feeds, row(json!({})), &member(USER_A), vec![])
+        .await;
+    assert_eq!(
+        again.err(),
+        Some(DbError::BadData(
+            "This project already has a shared calendar feed. Regenerate or edit the existing one instead."
+                .to_string()
+        ))
+    );
+
+    // OneUptime's own create names its project, or is made in one.
+    let root = InteractionProps::root();
+    let nowhere = service.create(feeds, row(json!({})), &root, vec![]).await;
+    assert_eq!(
+        nowhere.err(),
+        Some(DbError::BadData("projectId is required".to_string()))
+    );
+    let created = service
+        .create(
+            feeds,
+            row(json!({"projectId": OTHER_PROJECT})),
+            &root,
+            vec![],
+        )
+        .await?;
+    let (id, _) = id_and_token(&created.record)?;
+    let feed = stored_shared(&pool, PROJECT_FEEDS, id).await?;
+    assert_eq!(
+        (feed.project_id.as_str(), feed.past_days, feed.future_days),
+        (OTHER_PROJECT, 2, 90)
+    );
+    assert_eq!(feeds_in(&pool, PROJECT_FEEDS).await?, 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_shared_feeds_settings_are_kept_in_bounds_on_every_update() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(crate::common::database().await?);
+    schedules(&pool).await?;
+    let service = service(&pool)?;
+    let root = InteractionProps::root();
+    let schedule_feeds = shared(SCHEDULE_FEEDS)?;
+    let data = json!({"projectId": PROJECT, "onCallDutyPolicyScheduleId": SCHEDULE});
+    let created = service
+        .create(schedule_feeds, row(data), &root, vec![])
+        .await?;
+    let (schedule_feed, _) = id_and_token(&created.record)?;
+    let project_feeds = shared(PROJECT_FEEDS)?;
+    let created = service
+        .create(
+            project_feeds,
+            row(json!({"projectId": PROJECT})),
+            &root,
+            vec![],
+        )
+        .await?;
+    let (project_feed, _) = id_and_token(&created.record)?;
+    let settings = |feed: SharedFeed| (feed.past_days, feed.future_days, feed.minimum_gap_minutes);
+
+    // Node's values: the days clamped, the gap kept.
+    let update = row(json!({"pastDays": -1, "futureDays": 1000, "minimumGapMinutes": 15}));
+    service
+        .update_one_by_id(schedule_feeds, schedule_feed, update, None, &member(USER_A))
+        .await?;
+    assert_eq!(
+        settings(stored_shared(&pool, SCHEDULE_FEEDS, schedule_feed).await?),
+        (0, 180, 15)
+    );
+    // An update that names none of them leaves them.
+    let update = row(json!({"includeCoverageGaps": true}));
+    service
+        .update_one_by_id(schedule_feeds, schedule_feed, update, None, &member(USER_A))
+        .await?;
+    assert_eq!(
+        settings(stored_shared(&pool, SCHEDULE_FEEDS, schedule_feed).await?),
+        (0, 180, 15)
+    );
+    // A gap over a week, or of part of a minute, is refused.
+    for gap in [json!(10_081), json!(2.5)] {
+        let update = row(json!({"minimumGapMinutes": gap}));
+        let refused = service
+            .update_one_by_id(schedule_feeds, schedule_feed, update, None, &member(USER_A))
+            .await;
+        assert_eq!(
+            refused.err(),
+            Some(DbError::BadData(GAP_REFUSAL.to_string()))
+        );
+    }
+
+    // The project's feed: the days clamped, the gap read from text, the rest as written.
+    let update = row(json!({"futureDays": 5, "minimumGapMinutes": "45", "isEnabled": false}));
+    service
+        .update_one_by_id(project_feeds, project_feed, update, None, &member(USER_A))
+        .await?;
+    assert_eq!(
+        settings(stored_shared(&pool, PROJECT_FEEDS, project_feed).await?),
+        (2, 7, 45)
+    );
+    let (enabled,): (bool,) =
+        sqlx::query_as(r#"SELECT "isEnabled" FROM "ProjectOnCallCalendarFeed" WHERE "_id" = $1"#)
+            .bind(project_feed)
+            .fetch_one(&pool)
+            .await?;
+    assert!(!enabled);
+    let update = row(json!({"minimumGapMinutes": "x"}));
+    let refused = service
+        .update_one_by_id(project_feeds, project_feed, update, None, &member(USER_A))
+        .await;
+    assert_eq!(
+        refused.err(),
+        Some(DbError::BadData(GAP_REFUSAL.to_string()))
+    );
     Ok(())
 }
