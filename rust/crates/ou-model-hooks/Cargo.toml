@@ -15,12 +15,13 @@ ou-db-pg.workspace = true
 ou-schema-ir.workspace = true
 ou-wire.workspace = true
 serde_json.workspace = true
+sqlx.workspace = true
+tracing.workspace = true
 
 [dev-dependencies]
 # The PostgreSQL tests use the fixtures, which only the feature builds.
 ou-db-pg = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
 parking_lot.workspace = true
-sqlx.workspace = true
 tokio.workspace = true
 uuid.workspace = true

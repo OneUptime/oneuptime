@@ -2517,6 +2517,8 @@ dependencies = [
  "ou-schema-ir",
  "ou-wire",
  "serde_json",
+ "sqlx",
+ "tracing",
 ]
 
 [[package]]
