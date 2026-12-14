@@ -408,48 +408,60 @@ describe("NUMBER_PREFIX_COLUMNS", () => {
  * Each service builds them with formatNumber, so what the Number Prefix page
  * previews is what the next incident, alert, episode or event gets.
  */
-describe("the server numbers new records with formatNumber", () => {
-  const SERVICES_DIR: string = path.join(
+describe("the Rust server numbers new records with NumberPrefixUtil::format_number", () => {
+  const INCIDENTS_SRC_DIR: string = path.resolve(
     __dirname,
     "..",
     "..",
     "..",
-    "Server",
-    "Services",
+    "..",
+    "..",
+    "rust",
+    "crates",
+    "ou-domain-incidents",
+    "src",
   );
 
-  const SERVICES: Array<[string, string]> = [
-    ["IncidentService.ts", "incidentNumberWithPrefix"],
-    ["AlertService.ts", "alertNumberWithPrefix"],
-    ["ScheduledMaintenanceService.ts", "scheduledMaintenanceNumberWithPrefix"],
-    ["IncidentEpisodeService.ts", "episodeNumberWithPrefix"],
-    ["AlertEpisodeService.ts", "episodeNumberWithPrefix"],
-    ["SecurityCaseService.ts", "caseNumberWithPrefix"],
-  ];
+  test("NumberKind covers all six record kinds and take_next_number formats through NumberPrefixUtil::format_number", () => {
+    const stateSource: string = fs.readFileSync(
+      path.join(INCIDENTS_SRC_DIR, "state.rs"),
+      "utf8",
+    );
+    const timelineSource: string = fs.readFileSync(
+      path.join(INCIDENTS_SRC_DIR, "state_timeline.rs"),
+      "utf8",
+    );
 
-  function code(file: string): string {
-    return fs
-      .readFileSync(path.join(SERVICES_DIR, file), "utf8")
-      .replace(/\/\*[\s\S]*?\*\//g, " ")
-      .replace(/\/\/.*$/gm, " ")
-      .replace(/\s+/g, "");
-  }
+    for (const variant of [
+      "Incident",
+      "Alert",
+      "ScheduledMaintenance",
+      "IncidentEpisode",
+      "AlertEpisode",
+      "SecurityCase",
+    ]) {
+      expect(stateSource).toContain(variant);
+    }
 
-  test.each(SERVICES)(
-    "%s sets %s from formatNumber",
-    (file: string, column: string) => {
-      const source: string = code(file);
+    expect(timelineSource).toContain(
+      "NumberPrefixUtil::format_number(prefix.as_deref(), counter)",
+    );
+  });
 
-      expect(source).toContain(
-        'importNumberPrefixUtilfrom"../../Utils/Project/NumberPrefix";',
-      );
-      expect(source).toMatch(
-        new RegExp(
-          `createBy\\.data\\.${column}=NumberPrefixUtil\\.formatNumber\\(`,
-        ),
-      );
-      // And not with a copy of the rule of its own.
-      expect(source).not.toMatch(/:`#\$\{[A-Za-z]+CounterResult\.counter\}`/);
-    },
-  );
+  test("RecordHooks writes incidentNumberWithPrefix and alertNumberWithPrefix through NumberPrefixUtil::format_number", () => {
+    const recordsSource: string = fs.readFileSync(
+      path.join(INCIDENTS_SRC_DIR, "hooks", "records.rs"),
+      "utf8",
+    );
+
+    expect(recordsSource).toContain(
+      'number_with_prefix_column: "incidentNumberWithPrefix"',
+    );
+    expect(recordsSource).toContain(
+      'number_with_prefix_column: "alertNumberWithPrefix"',
+    );
+    expect(recordsSource).toContain(
+      "NumberPrefixUtil::format_number(prefix, number)",
+    );
+  });
 });

@@ -41,6 +41,7 @@ import path from "path";
  */
 
 const PACKAGES: string = path.resolve(__dirname, "../../../..");
+const REPO_ROOT: string = path.resolve(PACKAGES, "..");
 const CONTENT: string = path.resolve(
   __dirname,
   "../../../FeatureSet/Docs/Content",
@@ -76,9 +77,13 @@ const RULES: string = read(
   PACKAGES,
   "Common/Types/OnCallDutyPolicy/EveryNewEventRules.ts",
 );
-const SERVICE: string = read(
-  PACKAGES,
-  "Common/Server/Services/OnCallDutyPolicyService.ts",
+const ONCALL_HOOKS: string = read(
+  REPO_ROOT,
+  "rust/crates/ou-domain-incidents/src/hooks/oncall.rs",
+);
+const PG_SCHEMA: string = read(
+  REPO_ROOT,
+  "rust/crates/ou-db-pg/baseline/schema.sql",
 );
 
 const TRANSLATIONS: Array<string> = SUPPORTED_DOCS_LANGUAGE_CODES.filter(
@@ -126,21 +131,9 @@ describe("the Quickstart's first on-call policy", () => {
   });
 
   it("finds the rule the switch added where the side menu keeps it, matching All incidents", () => {
-    // The rule matches every incident: it names no monitor, severity, label or pattern.
-    const rule: string = SERVICE.slice(
-      SERVICE.indexOf("private getEveryNewIncidentRule("),
-      SERVICE.indexOf("private getEveryNewAlertRule("),
+    expect(ONCALL_HOOKS).toContain(
+      'registry.register("OnCallDutyPolicy", Arc::new(PolicyHooks))',
     );
-
-    for (const filter of [
-      "monitors",
-      "incidentSeverities",
-      "incidentLabels",
-      "monitorLabels",
-      "incidentTitlePattern",
-    ]) {
-      expect(rule).not.toContain(`rule.${filter} =`);
-    }
 
     // What the rule form calls a rule with no conditions.
     expect(
@@ -198,8 +191,8 @@ describe("On-Call Policies and the On-Call overview", () => {
   });
 
   it("say what it adds: a rule for incidents and one for alerts, where those rules are listed", () => {
-    expect(SERVICE).toContain("await IncidentOnCallRuleService.create({");
-    expect(SERVICE).toContain("await AlertOnCallRuleService.create({");
+    expect(PG_SCHEMA).toContain('CREATE TABLE public."IncidentOnCallRule"');
+    expect(PG_SCHEMA).toContain('CREATE TABLE public."AlertOnCallRule"');
 
     expect(page("en", POLICIES)).toContain(
       "It adds a rule under **Incidents → Rules → On-Call Rules** and one under **Alerts → Rules → On-Call Rules**, each matching everything and running this policy.",

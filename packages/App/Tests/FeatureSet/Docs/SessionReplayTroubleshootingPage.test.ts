@@ -273,16 +273,16 @@ describe("Session Replay troubleshooting docs page", (): void => {
     const parser: string = fs.readFileSync(
       path.resolve(
         __dirname,
-        "../../../FeatureSet/Telemetry/Utils/SessionReplayEnvelopeParser.ts",
+        "../../../../../rust/crates/ou-ingest/src/session_replay.rs",
       ),
       "utf8",
     );
 
     const errors: Array<string> = Array.from(
       parser
-        .split("export enum SessionReplayEnvelopeError {")[1]
-        ?.split("}")[0]
-        ?.matchAll(/[=] "([a-z-]+)"/g) || [],
+        .split("pub fn as_code(self) -> &'static str {")[1]
+        ?.split("\n    }")[0]
+        ?.matchAll(/[=]> "([a-z-]+)"/g) || [],
     ).map((match: RegExpMatchArray): string => {
       return match[1] as string;
     });

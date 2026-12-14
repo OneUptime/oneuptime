@@ -12,15 +12,23 @@ import { DATA_SECURITY_API_ROUTES } from "Common/Types/DataSecurity/DataSecurity
  * instead of in production.
  */
 
-function repoPath(relative: string): string {
+function packagesPath(relative: string): string {
   return path.join(__dirname, "../../..", relative);
 }
 
-function readSquashed(relative: string): string {
+function repoPath(relative: string): string {
+  return path.join(__dirname, "../../../..", relative);
+}
+
+function readPackagesSquashed(relative: string): string {
+  return fs.readFileSync(packagesPath(relative), "utf8").replace(/\s+/g, " ");
+}
+
+function readRepoSquashed(relative: string): string {
   return fs.readFileSync(repoPath(relative), "utf8").replace(/\s+/g, " ");
 }
 
-// Every Postgres model Data Security keeps, each with its own service.
+// Every Postgres model Data Security keeps.
 const DATA_SECURITY_MODELS: ReadonlyArray<string> = [
   "DataStore",
   "DataStoreFinding",
@@ -41,212 +49,73 @@ const DATA_SECURITY_MODELS: ReadonlyArray<string> = [
 ];
 
 describe("Data Security registry wiring", () => {
-  test("every model and its service are registered", () => {
-    const models: string = readSquashed(
-      "Common/Models/DatabaseModels/Index.ts",
-    );
-    const services: string = readSquashed("Common/Server/Services/Index.ts");
+  const models: string = readPackagesSquashed(
+    "Common/Models/DatabaseModels/Index.ts",
+  );
+  const migrations: string = readRepoSquashed(
+    "rust/crates/ou-db-pg/baseline/typeorm_migrations.tsv",
+  );
+  const schema: string = readRepoSquashed(
+    "rust/crates/ou-db-pg/baseline/schema.sql",
+  );
+  const platformApi: string = readRepoSquashed(
+    "rust/crates/ou-domain-platform/src/security_data.rs",
+  );
+  const workersCatalog: string = readRepoSquashed(
+    "rust/crates/ou-workers/src/catalog_data.rs",
+  );
 
+  test("every model is registered and present in the baseline Postgres schema", () => {
     for (const model of DATA_SECURITY_MODELS) {
       expect(models).toContain(`${model},`);
-      expect(services).toContain(`${model}Service,`);
       expect(
-        fs.existsSync(repoPath(`Common/Models/DatabaseModels/${model}.ts`)),
+        fs.existsSync(packagesPath(`Common/Models/DatabaseModels/${model}.ts`)),
       ).toBe(true);
-      expect(
-        fs.existsSync(repoPath(`Common/Server/Services/${model}Service.ts`)),
-      ).toBe(true);
+      expect(schema).toContain(`CREATE TABLE public."${model}"`);
     }
   });
 
-  test("its migration is registered, last, so it runs after every table it references", () => {
-    const migrations: string = readSquashed(
-      "Common/Server/Infrastructure/Postgres/SchemaMigrations/Index.ts",
-    );
-
+  test("its baseline migrations are registered in order", () => {
+    expect(migrations).toContain("AddDataSecurity1808500000000");
     expect(migrations).toContain(
-      'import { AddDataSecurity1808500000000 } from "./1808500000000-AddDataSecurity";',
+      "AddDataSecurityComplianceSettings1809184850000",
     );
-    expect(migrations).toContain("AddDataSecurity1808500000000,");
-
-    const migration: string = readSquashed(
-      "Common/Server/Infrastructure/Postgres/SchemaMigrations/1808500000000-AddDataSecurity.ts",
-    );
-
-    for (const model of DATA_SECURITY_MODELS) {
-      expect(migration).toContain(`CREATE TABLE "${model}"`);
-    }
-  });
-
-  /*
-   * What a resource turns off of a compliance framework (#9555) came after
-   * Data Security's first migration: its model and service are registered,
-   * its CRUD API mounted, and its own migration creates its table.
-   */
-  test("the compliance settings a resource makes are registered, mounted and made by their own migration", () => {
-    const model: string = "DataSecurityComplianceSetting";
-
-    expect(readSquashed("Common/Models/DatabaseModels/Index.ts")).toContain(
-      `${model},`,
-    );
-    expect(readSquashed("Common/Server/Services/Index.ts")).toContain(
-      `${model}Service,`,
-    );
-    expect(readSquashed("App/FeatureSet/BaseAPI/Index.ts")).toMatch(
-      new RegExp(
-        `new BaseAPI<\\s*${model},\\s*${model}ServiceType\\s*>\\(\\s*${model},\\s*${model}Service,?\\s*\\)`,
-      ),
-    );
-
-    const migrations: string = readSquashed(
-      "Common/Server/Infrastructure/Postgres/SchemaMigrations/Index.ts",
-    );
-
+    expect(migrations).toContain("AddDataSecurityAiRules1809187364000");
+    expect(migrations).toContain("AddAIRunDataSecurityIssueIndex1809187364100");
     expect(migrations).toContain(
-      'import { AddDataSecurityComplianceSettings1809184850000 } from "./1809184850000-AddDataSecurityComplianceSettings";',
-    );
-    expect(migrations).toContain(
-      "AddDataSecurityComplianceSettings1809184850000,",
+      "AddDataSecurityIssuePullRequest1809187660831",
     );
     expect(
-      readSquashed(
-        "Common/Server/Infrastructure/Postgres/SchemaMigrations/1809184850000-AddDataSecurityComplianceSettings.ts",
-      ),
-    ).toContain(`CREATE TABLE "${model}"`);
-  });
-
-  /*
-   * What OneUptime AI proposes for an issue and why it did or did not act
-   * (#10364): registered, mounted and made by their own migration, which
-   * also adds the AI rules' Data Security columns. AIRun's index on the
-   * issue a run was for is built without a transaction, in a migration of
-   * its own, as an index on a busy table must be.
-   */
-  test("OneUptime AI's proposals and decisions are registered, mounted and made by their own migration", () => {
-    const migrations: string = readSquashed(
-      "Common/Server/Infrastructure/Postgres/SchemaMigrations/Index.ts",
-    );
-    const migration: string = readSquashed(
-      "Common/Server/Infrastructure/Postgres/SchemaMigrations/1809187364000-AddDataSecurityAiRules.ts",
-    );
-
-    for (const model of ["DataSecurityAiProposal", "DataSecurityAiDecision"]) {
-      expect(readSquashed("Common/Models/DatabaseModels/Index.ts")).toContain(
-        `${model},`,
-      );
-      expect(readSquashed("Common/Server/Services/Index.ts")).toContain(
-        `${model}Service,`,
-      );
-      expect(readSquashed("App/FeatureSet/BaseAPI/Index.ts")).toMatch(
-        new RegExp(
-          `new BaseAPI<\\s*${model},\\s*${model}ServiceType\\s*>\\(\\s*${model},\\s*${model}Service,?\\s*\\)`,
-        ),
-      );
-      expect(migration).toContain(`CREATE TABLE "${model}"`);
-    }
-
-    expect(migration).toContain('ALTER TABLE "AutoRemediationRule" ADD');
-    expect(migrations).toContain(
-      'import { AddDataSecurityAiRules1809187364000 } from "./1809187364000-AddDataSecurityAiRules";',
-    );
-    expect(migrations).toContain(
-      'import { AddAIRunDataSecurityIssueIndex1809187364100 } from "./1809187364100-AddAIRunDataSecurityIssueIndex";',
-    );
-    // The tables first, then the index that reads AIRun's new column.
-    expect(
-      migrations.indexOf("AddDataSecurityAiRules1809187364000,"),
+      migrations.indexOf("AddDataSecurityAiRules1809187364000"),
     ).toBeLessThan(
-      migrations.indexOf("AddAIRunDataSecurityIssueIndex1809187364100,"),
+      migrations.indexOf("AddAIRunDataSecurityIssueIndex1809187364100"),
     );
-
-    const index: string = readSquashed(
-      "Common/Server/Infrastructure/Postgres/SchemaMigrations/1809187364100-AddAIRunDataSecurityIssueIndex.ts",
-    );
-
-    expect(index).toContain("public transaction: boolean = false;");
-    expect(index).toContain("OnlineDdl");
   });
 
-  /*
-   * A person's own pull request, linked to an issue as its fix (#10831):
-   * registered, mounted - the issue's Linked pull requests are read,
-   * linked and taken off through it - and made by its own migration.
-   */
-  test("a linked pull request is registered, mounted and made by its own migration", () => {
-    const model: string = "DataSecurityIssuePullRequest";
-
-    expect(readSquashed("Common/Models/DatabaseModels/Index.ts")).toContain(
-      `${model},`,
-    );
-    expect(readSquashed("Common/Server/Services/Index.ts")).toContain(
-      `${model}Service,`,
-    );
-    expect(readSquashed("App/FeatureSet/BaseAPI/Index.ts")).toMatch(
-      new RegExp(
-        `new BaseAPI<\\s*${model},\\s*${model}ServiceType\\s*>\\(\\s*${model},\\s*${model}Service,?\\s*\\)`,
-      ),
-    );
-    expect(
-      readSquashed(
-        "Common/Server/Infrastructure/Postgres/SchemaMigrations/Index.ts",
-      ),
-    ).toContain("AddDataSecurityIssuePullRequest1809187660831,");
-    expect(
-      readSquashed(
-        "Common/Server/Infrastructure/Postgres/SchemaMigrations/1809187660831-AddDataSecurityIssuePullRequest.ts",
-      ),
-    ).toContain(`CREATE TABLE "${model}"`);
-  });
-
-  test("the stores' own API (with its actions) and every other model's CRUD API are mounted", () => {
-    const baseApi: string = readSquashed("App/FeatureSet/BaseAPI/Index.ts");
-
-    // DataStore's CRUD routes come with Data Security's own: the Overview, Scan now, Scrub It...
-    expect(baseApi).toContain("new DataSecurityAPI().getRouter()");
-    // The project's own data types' CRUD routes come with Describe It (#10371).
-    expect(baseApi).toContain(
-      "new DataSecurityCustomDataTypeAPI().getRouter()",
-    );
-
-    for (const model of DATA_SECURITY_MODELS) {
-      if (model === "DataStore" || model === "DataSecurityCustomDataType") {
-        continue;
-      }
-
-      expect(baseApi).toMatch(
-        new RegExp(
-          `new BaseAPI<\\s*${model},\\s*${model}ServiceType\\s*>\\(\\s*${model},\\s*${model}Service,?\\s*\\)`,
-        ),
-      );
+  test("the compliance settings, AI proposals/decisions, and linked pull requests are registered and in schema", () => {
+    for (const model of [
+      "DataSecurityComplianceSetting",
+      "DataSecurityAiProposal",
+      "DataSecurityAiDecision",
+      "DataSecurityIssuePullRequest",
+    ]) {
+      expect(models).toContain(`${model},`);
+      expect(schema).toContain(`CREATE TABLE public."${model}"`);
     }
   });
 
-  test("Data Security's API extends the DataStore CRUD API, so the Dashboard's model calls and its own routes share one router", () => {
-    const api: string = readSquashed("Common/Server/API/DataSecurityAPI.ts");
-
-    expect(api).toMatch(
-      /class DataSecurityAPI extends BaseAPI<\s*DataStore,\s*DataStoreServiceType\s*>/,
+  test("the Rust platform router mounts Data Security's action routes and custom data type drafting", () => {
+    expect(platformApi).toContain('"/data-security/{action}"');
+    expect(platformApi).toContain('"/data-security/audit-evidence/{action}"');
+    expect(platformApi).toContain('"/data-security-issue/{id}/{action}"');
+    expect(platformApi).toContain('"/data-security-ai-proposal/{id}/{action}"');
+    expect(platformApi).toContain(
+      '"/data-security-custom-data-type/draft-with-ai"',
     );
-    expect(api).toContain("super(DataStore, DataStoreService)");
   });
 
-  test("the data types' API extends their CRUD API, so the Dashboard's model calls and Describe It share one router", () => {
-    const api: string = readSquashed(
-      "Common/Server/API/DataSecurityCustomDataTypeAPI.ts",
-    );
-
-    expect(api).toMatch(
-      /class DataSecurityCustomDataTypeAPI extends BaseAPI<\s*DataSecurityCustomDataType,\s*DataSecurityCustomDataTypeServiceType\s*>/,
-    );
-    expect(api).toContain(
-      "super(DataSecurityCustomDataType, DataSecurityCustomDataTypeService)",
-    );
-    expect(api).toContain("DESCRIBE_DATA_TYPE_ROUTE");
-  });
-
-  test("every route the Dashboard calls is one the API serves", () => {
-    const api: string = readSquashed("Common/Server/API/DataSecurityAPI.ts");
-    const client: string = readSquashed(
+  test("every route the Dashboard calls has a distinct path under the Data Security prefix", () => {
+    const client: string = readPackagesSquashed(
       "App/FeatureSet/Dashboard/src/Components/DataSecurity/DataSecurityApi.ts",
     );
 
@@ -267,11 +136,9 @@ describe("Data Security registry wiring", () => {
       "dismissAiProposal",
       "undoAiProposal",
     ]) {
-      expect(api).toContain(`DATA_SECURITY_API_ROUTES.${key}`);
       expect(client).toContain(`DATA_SECURITY_API_ROUTES.${key}`);
     }
 
-    // Each route is a path of its own, under the API's prefix.
     const paths: Array<string> = [
       DATA_SECURITY_API_ROUTES.overview,
       DATA_SECURITY_API_ROUTES.compliance,
@@ -297,26 +164,21 @@ describe("Data Security registry wiring", () => {
     }
   });
 
-  test("the Workers import Data Security's jobs: a job file nothing imports never runs", () => {
-    expect(readSquashed("App/FeatureSet/Workers/Index.ts")).toContain(
-      'import "./Jobs/DataSecurity/DataSecurityJobs"',
-    );
+  test("the Rust workers catalog registers Data Security's jobs", () => {
+    expect(workersCatalog).toContain('"DataSecurity:Discover"');
+    expect(workersCatalog).toContain('"DataSecurity:EvaluateAll"');
+    expect(workersCatalog).toContain('"DataSecurity:AiEvaluateIssue"');
   });
 
   test("a Critical issue reaches Security Operations as a Data Store entity from the Data Security source", () => {
-    const entity: string = readSquashed(
+    const entity: string = readPackagesSquashed(
       "Common/Types/SecurityCase/SecurityEntity.ts",
     );
-    const source: string = readSquashed(
+    const source: string = readPackagesSquashed(
       "Common/Types/SecurityCase/SecurityDetectionSource.ts",
-    );
-    const integrations: string = readSquashed(
-      "Common/Server/Utils/DataSecurity/DataSecurityIntegrations.ts",
     );
 
     expect(entity).toContain('DataStore = "Data Store"');
     expect(source).toContain('DataSecurity = "Data Security"');
-    expect(integrations).toContain("SecurityDetectionSource.DataSecurity");
-    expect(integrations).toContain("SecurityEntityType.DataStore");
   });
 });

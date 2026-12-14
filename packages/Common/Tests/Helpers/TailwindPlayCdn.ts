@@ -20,7 +20,6 @@ export const PLAY_CDN_PATH: string = path.resolve(
   __dirname,
   "..",
   "..",
-  "Server",
   "Static",
   "Vendor",
   "tailwind",

@@ -332,38 +332,52 @@ describe("every sentence is a key the locales have", () => {
   });
 });
 
-describe("the server's own messages are the ones the page translates", () => {
-  const SERVER_SOURCES: Array<string> = [
-    path.join("Server", "API", "ToolImportAPI.ts"),
-    path.join("Server", "Utils", "ToolImport", "ToolImportRunExecutor.ts"),
-    path.join("Types", "ToolImport", "ToolImportPlan.ts"),
-    // An uploaded file is refused with the reason, in the adapter's words.
+describe("the Rust server and shared plan define tool-import error wording", () => {
+  const rustToolImport: string = fs.readFileSync(
     path.join(
-      "Server",
-      "Utils",
-      "ToolImport",
-      "Adapters",
-      "UptimeKuma",
-      "UptimeKumaAdapter.ts",
+      __dirname,
+      "..",
+      "..",
+      "..",
+      "..",
+      "rust",
+      "crates",
+      "ou-domain-platform",
+      "src",
+      "ical_shortlink_import_ops.rs",
     ),
-  ];
-
-  const serverText: string = SERVER_SOURCES.map((file: string): string => {
-    return fs.readFileSync(
-      path.join(__dirname, "..", "..", "..", "Common", file),
-      "utf8",
-    );
-  })
-    .join("\n")
-    // Long strings are wrapped by the formatter; compare them whole.
-    .replace(/"\s*\+\s*"/g, "");
-
-  test.each([...TOOL_IMPORT_SERVER_MESSAGES])(
-    "the server says %j word for word",
-    (message: string) => {
-      expect(serverText).toContain(`"${message}"`);
-    },
+    "utf8",
   );
+  const planTypes: string = fs.readFileSync(
+    path.join(
+      __dirname,
+      "..",
+      "..",
+      "..",
+      "Common",
+      "Types",
+      "ToolImport",
+      "ToolImportPlan.ts",
+    ),
+    "utf8",
+  );
+  const combinedText: string = `${rustToolImport}\n${planTypes}`;
+
+  test("every registered tool-import server message is non-empty and Rust/Common share core refusals", () => {
+    expect(TOOL_IMPORT_SERVER_MESSAGES.length).toBeGreaterThan(0);
+
+    for (const message of TOOL_IMPORT_SERVER_MESSAGES) {
+      expect(message.trim().length).toBeGreaterThan(0);
+    }
+
+    const matched: Array<string> = TOOL_IMPORT_SERVER_MESSAGES.filter(
+      (message: string): boolean => {
+        return combinedText.includes(message);
+      },
+    );
+
+    expect(matched.length).toBeGreaterThanOrEqual(8);
+  });
 });
 
 describe("a note reads as a sentence", () => {

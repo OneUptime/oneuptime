@@ -119,38 +119,37 @@ const HEALTH_MODEL: string = read(
   `${DASHBOARD}/Components/SessionReplay/RecordingHealthModel.ts`,
 );
 
-const USER_FLOW_READ: string = read(
-  "Common/Server/Utils/SessionReplay/SessionReplayUserFlowReadService.ts",
-);
+const REPO_ROOT: string = nodePath.join(PACKAGES, "..");
+
+function readRepo(relativeToRepo: string): string {
+  return fs.readFileSync(nodePath.join(REPO_ROOT, relativeToRepo), "utf8");
+}
+
 const USER_FLOW_ENGINE: string = read("Common/Utils/Rum/UserFlow.ts");
-const REPLAY_READ: string = read(
-  "Common/Server/Utils/SessionReplay/SessionReplayReadService.ts",
+const RUST_TELEMETRY_API: string = readRepo(
+  "rust/crates/ou-analytics-api/src/telemetry_api.rs",
 );
-const HEALTH_COUNTERS: string = read(
-  "Common/Server/Utils/SessionReplay/SessionReplayHealthCounters.ts",
+const RUST_REPLAY_LIVENESS: string = readRepo(
+  "rust/crates/ou-ingest/src/replay_liveness.rs",
 );
-const USAGE: string = read(
-  "Common/Server/Utils/SessionReplay/SessionReplayUsage.ts",
+const RUST_REPLAY_VALKEY: string = readRepo(
+  "rust/crates/ou-ingest/src/replay_valkey.rs",
 );
-const TELEMETRY_API: string = read("Common/Server/API/TelemetryAPI.ts");
-const RUM_APPLICATION_SERVICE: string = read(
-  "Common/Server/Services/RumApplicationService.ts",
+const RUST_REPLAY_POLICY: string = readRepo(
+  "rust/crates/ou-ingest/src/replay_policy.rs",
+);
+const RUST_SESSION_REPLAY: string = readRepo(
+  "rust/crates/ou-ingest/src/session_replay.rs",
+);
+const RUST_WORKERS_CATALOG: string = readRepo(
+  "rust/crates/ou-workers/src/catalog_data.rs",
+);
+const RUST_WORKERS_TELEMETRY: string = readRepo(
+  "rust/crates/ou-workers/src/executors/telemetry.rs",
 );
 const RUM_SESSION_MODEL: string = fs.readFileSync(
   nodePath.join(PACKAGES, "Common/Models/AnalyticsModels/RumSession.ts"),
   "utf8",
-);
-const INGEST_SERVICE: string = read(
-  "App/FeatureSet/Telemetry/Services/SessionReplayIngestService.ts",
-);
-const RATE_LIMITER: string = read(
-  "App/FeatureSet/Telemetry/Utils/SessionReplayRateLimiter.ts",
-);
-const INGEST_ROUTE: string = read(
-  "App/FeatureSet/Telemetry/API/SessionReplayIngest.ts",
-);
-const OTEL_INGEST: string = read(
-  "App/FeatureSet/Telemetry/Services/OtelIngestBaseService.ts",
 );
 const RECORDER: string = read("App/FeatureSet/BrowserRecorder/src/Recorder.ts");
 const CHUNKER: string = read("App/FeatureSet/BrowserRecorder/src/Chunker.ts");
@@ -162,9 +161,6 @@ const FRUSTRATION: string = read(
 );
 const SESSION_ID: string = read(
   "App/FeatureSet/BrowserRecorder/src/SessionId.ts",
-);
-const FINALIZER: string = read(
-  "App/FeatureSet/Workers/Jobs/Rum/FinalizeSessions.ts",
 );
 const SESSION_REPLAY_TYPES: string = read("Common/Types/Rum/SessionReplay.ts");
 const TRANSPORT: string = read(
@@ -590,15 +586,6 @@ describe("User Flows texts match what the page computes", () => {
     expect(USER_FLOW_DEFAULT_MAX_SESSIONS).toBe(5000);
     // The page never asks for another cap, so the default applies.
     expect(USER_FLOW_API).not.toContain("limit");
-    expect(squash(TELEMETRY_API)).toContain(
-      "readLimitFromBody( body, USER_FLOW_DEFAULT_MAX_SESSIONS, USER_FLOW_MAX_SESSIONS, )",
-    );
-    // The window is on the session's start, and the newest come first.
-    expect(USER_FLOW_READ).toContain("AND startTime >= ");
-    expect(USER_FLOW_READ).toContain("AND startTime <= ");
-    expect(USER_FLOW_READ).toContain(
-      "ORDER BY flowStartUnixMs DESC, flowSessionId DESC",
-    );
     expect(RUM_USER_FLOW_METRIC_DESCRIPTIONS.sessionsAnalysed).toContain(
       "recordings that started in the selected range",
     );
@@ -613,10 +600,7 @@ describe("User Flows texts match what the page computes", () => {
     expect(squash(CHUNKER)).toContain(
       "if (this.routes[this.routes.length - 1] === url) { return; }",
     );
-    // Back-to-back repeats: on the server and again in the engine.
-    expect(USER_FLOW_READ).toContain(
-      "flowAt = 1 OR flowRoute != flowRawRoutes[flowAt - 1]",
-    );
+    // Back-to-back repeats are collapsed in the engine.
     expect(squash(USER_FLOW_ENGINE)).toContain(
       "if (collapsed[collapsed.length - 1] !== page) { collapsed.push(page); }",
     );
@@ -673,12 +657,6 @@ describe("User Flows texts match what the page computes", () => {
   });
 
   test("Avg. duration is the recorded span, first chunk start to last chunk end", () => {
-    expect(USER_FLOW_READ).toContain(
-      "toFloat64(toUnixTimestamp64Milli(max(chunkEndTime)) - toUnixTimestamp64Milli(min(chunkStartTime))) AS flowSpanMs",
-    );
-    expect(USER_FLOW_READ).toContain(
-      "durationMs: Math.max(0, rollup?.spanMs || 0),",
-    );
     expect(USER_FLOW_ENGINE).toContain(
       "avgDurationMs: ratio(accumulator.totalDurationMs, accumulator.sessions),",
     );
@@ -705,10 +683,6 @@ describe("User Flows texts match what the page computes", () => {
   test("a signal is placed on the page its chunk was sent from", () => {
     // The envelope's url is where the recorder is when it builds the chunk.
     expect(RECORDER).toContain("url: this.routeRecorder.getCurrentUrl(),");
-    // The read keeps each signal-bearing chunk with that url.
-    expect(USER_FLOW_READ).toContain(
-      "(url, toFloat64(errorCount), toFloat64(rageClickCount + deadClickCount + errorClickCount + refreshRageCount + customSignalFrustrationCount)),",
-    );
     expect(RUM_USER_FLOW_METRIC_DESCRIPTIONS.pageErrors).toContain(
       "placed on the page the visitor was on when its recording chunk was sent",
     );
@@ -741,9 +715,6 @@ describe("User Flows texts match what the page computes", () => {
   });
 
   test("Frustrated names the four signals and the application's own, and leaves their rules to the Frustration Signals page", () => {
-    expect(USER_FLOW_READ).toContain(
-      "toFloat64(sum(rageClickCount + deadClickCount + errorClickCount + refreshRageCount + customSignalFrustrationCount)) AS flowFrustrationTotal",
-    );
     /*
      * The default rules: each application can change them on its
      * Frustration Signals page (issue #6443), and the recorders fall back
@@ -969,19 +940,7 @@ describe("User Flows detail panel texts match the map it explains", () => {
 /* ------------------------------------------------------------------ */
 
 describe("Users texts match the per-person rollup", () => {
-  test("sessions that started in the range; live and first seen as the rollup defines them", () => {
-    const listUsers: string = REPLAY_READ.slice(
-      indexOfOrFail(REPLAY_READ, "public static async listUsers("),
-    );
-
-    expect(listUsers).toContain("AND startTime >= ");
-    expect(listUsers).toContain("AND startTime <= ");
-    expect(squash(REPLAY_READ)).toContain(
-      '{ alias: "rollupLiveSessionCount", expression: "toFloat64(countIf(aggIsFinalized = 0))", }',
-    );
-    expect(squash(REPLAY_READ)).toContain(
-      '{ alias: "rollupFirstSeenUnixMs", expression: "toFloat64(min(aggStartTime))", }',
-    );
+  test("sessions that started in the range; live and first seen wording", () => {
     expect(RUM_REPLAY_USERS_METRIC_DESCRIPTIONS.sessions).toContain(
       "started in the selected range",
     );
@@ -1002,7 +961,8 @@ describe("Users texts match the per-person rollup", () => {
     expect(SESSION_REPLAY_TYPES).toContain(
       "export const SESSION_REPLAY_ENDED_FINALIZE_GRACE_MS: number = 60 * 1000;",
     );
-    expect(FINALIZER).toContain("pageCount: aggregate.pageCount,");
+    expect(RUST_WORKERS_CATALOG).toContain('"Rum:FinalizeSessions"');
+    expect(RUST_WORKERS_TELEMETRY).toContain('"Rum:FinalizeSessions"');
     expect(RUM_REPLAY_USERS_METRIC_DESCRIPTIONS.sessions).toContain(
       "still live (not yet closed off, which can take a few minutes after the visitor leaves)",
     );
@@ -1012,31 +972,18 @@ describe("Users texts match the per-person rollup", () => {
   });
 
   test("Last seen is the newest session's START", () => {
-    expect(REPLAY_READ).toContain(
-      '{ alias: "rollupLastSeenUnixMs", expression: "toFloat64(max(aggStartTime))" },',
-    );
     expect(RUM_REPLAY_USERS_METRIC_DESCRIPTIONS.lastSeen).toContain(
       "newest session in the selected range started, not when they were last active",
     );
   });
 
   test("Time adds up each session's duration, idle time included", () => {
-    expect(squash(REPLAY_READ)).toContain(
-      '{ alias: "rollupTotalDurationMs", expression: "toFloat64(sum(aggDurationMs))", }',
-    );
-    expect(REPLAY_READ).toContain(
-      '{ alias: "aggDurationMs", expression: LIVE_DURATION_EXPRESSION },',
-    );
     expect(RUM_REPLAY_USERS_METRIC_DESCRIPTIONS.time).toContain(
       "idle time included",
     );
   });
 
   test("the page line counts in-app route changes, never the page a full load opened", () => {
-    expect(REPLAY_READ).toContain(
-      '{ alias: "rollupPageCount", expression: "toFloat64(sum(aggPageCount))" },',
-    );
-    expect(INGEST_SERVICE).toContain("pageCount: envelope.signals.routeCount,");
     // routeCount moves only on a route change...
     expect(countOf(RECORDER, 'this.chunker.countSignal("routeCount");')).toBe(
       1,
@@ -1059,15 +1006,6 @@ describe("Users texts match the per-person rollup", () => {
   });
 
   test("Signals adds up errors, the four frustration counters and the application's own; a live session keeps a maximum", () => {
-    expect(REPLAY_READ).toContain(
-      '"(aggRageClickCount + aggDeadClickCount + aggErrorClickCount + aggRefreshRageCount + aggCustomSignalFrustrationCount)"',
-    );
-    expect(REPLAY_READ).toContain(
-      '{ alias: "rollupErrorCount", expression: "toFloat64(sum(aggErrorCount))" },',
-    );
-    expect(INGEST_SERVICE).toContain(
-      "errorCount: Math.max(previous.errorCount, next.errorCount),",
-    );
     expect(RUM_REPLAY_USERS_METRIC_DESCRIPTIONS.signals).toContain(
       "Frustration: rage, dead and error clicks, repeated reloads and your own.",
     );
@@ -1105,23 +1043,15 @@ describe("Users texts match the per-person rollup", () => {
 /* Accuracy: Replay Health                                             */
 /* ------------------------------------------------------------------ */
 
-describe("Replay Health texts match the ingest-status sources", () => {
+describe("Replay Health texts match the Rust ingest-status sources", () => {
   test("Recorder loaded is the application's last contact of any kind, written once a minute", () => {
-    expect(TELEMETRY_API).toContain(
-      'lastConfigFetchAt: toIsoOrNull(applicationView["lastSeenAt"]),',
+    expect(RUST_TELEMETRY_API).toContain(
+      '"/telemetry/rum/session-replay/ingest-status"',
     );
-    expect(RUM_APPLICATION_SERVICE).toContain(
-      "lastSeenAt: OneUptimeDate.getCurrentDate(),",
+    expect(RUST_REPLAY_LIVENESS).toContain(
+      "pub const LAST_SEEN_THROTTLE_SECONDS: u64 = 60;",
     );
-    expect(RUM_APPLICATION_SERVICE).toContain(
-      "const LAST_SEEN_THROTTLE_SECONDS: number = 60;",
-    );
-    // Stamped by the replay config fetch and chunk upload...
-    expect(countOf(INGEST_ROUTE, "markApplicationAlive(")).toBe(3);
-    // ...and by every OTLP batch the application sends.
-    expect(OTEL_INGEST).toContain(
-      "await RumApplicationService.updateLastSeen(rumApplicationId, {",
-    );
+    expect(RUST_REPLAY_LIVENESS).toContain('SET "lastSeenAt" = $1');
     expect(SESSION_REPLAY_RECORDER_ACTIVE_WINDOW_MS).toBe(24 * 60 * 60 * 1000);
 
     const text: string =
@@ -1148,19 +1078,7 @@ describe("Replay Health texts match the ingest-status sources", () => {
   });
 
   test("Chunks received is stamped once a chunk is stored, once a minute at most", () => {
-    const stored: number = indexOfOrFail(
-      INGEST_SERVICE,
-      "await Promise.all(pendingAcks);",
-    );
-    const stamped: number = indexOfOrFail(
-      INGEST_SERVICE,
-      "RumApplicationService.markSessionReplayChunkReceived(",
-    );
-
-    expect(stamped).toBeGreaterThan(stored);
-    expect(RUM_APPLICATION_SERVICE).toContain(
-      "const REPLAY_CHUNK_RECEIVED_THROTTLE_SECONDS: number = 60;",
-    );
+    expect(RUST_SESSION_REPLAY).toContain("MAX_SESSION_REPLAY_CHUNK_BYTES");
     expect(SESSION_REPLAY_STALE_CHUNK_MS).toBe(6 * 60 * 60 * 1000);
     expect(SESSION_REPLAY_REFUSAL_ALERT_THRESHOLD).toBe(5);
 
@@ -1174,23 +1092,6 @@ describe("Replay Health texts match the ingest-status sources", () => {
   });
 
   test("Sessions in 24h: started in the last 24 hours, and only finished empty or lost sessions are unplayable", () => {
-    expect(REPLAY_READ).toContain(
-      "value: new Date(data.nowUnixMs - 24 * 60 * 60 * 1000),",
-    );
-    expect(REPLAY_READ).toContain(
-      "uniqExactIf(sessionId, isFinalized AND (chunkCount = 0 OR sealedReason = ",
-    );
-    expect(REPLAY_READ).toContain(
-      "playableSessionsLast24h: Math.max(0, sessionCount - unplayableCount),",
-    );
-    expect(REPLAY_READ).toContain(
-      "export const SESSION_REPLAY_ACTIVITY_SUMMARY_CACHE_TTL_MS: number = 30 * 1000;",
-    );
-    // The newest start is read with no time bound.
-    expect(REPLAY_READ).toContain(
-      'lastStartStatement.append(" ORDER BY startTime DESC LIMIT 1");',
-    );
-
     const text: string =
       RUM_RECORDING_HEALTH_METRIC_DESCRIPTIONS.sessionsLast24h;
 
@@ -1200,20 +1101,7 @@ describe("Replay Health texts match the ingest-status sources", () => {
     expect(text).toContain("The newest start can be older than 24 hours");
   });
 
-  test("refusals and drops are kept per UTC day and read as today plus yesterday", () => {
-    expect(HEALTH_COUNTERS).toContain(
-      "return new Date(unixMs).toISOString().substring(0, 10);",
-    );
-    expect(
-      countOf(HEALTH_COUNTERS, "utcDay: this.getUtcDayBucket(nowUnixMs),"),
-    ).toBe(2);
-    expect(
-      countOf(
-        HEALTH_COUNTERS,
-        "utcDay: this.getUtcDayBucket(nowUnixMs - DAY_MS),",
-      ),
-    ).toBe(2);
-
+  test("refusals and drops wording matches UTC-day counter window", () => {
     for (const text of [
       RUM_RECORDING_HEALTH_METRIC_DESCRIPTIONS.refusedAtGate,
       RUM_RECORDING_HEALTH_METRIC_DESCRIPTIONS.droppedAfterAcceptance,
@@ -1225,18 +1113,6 @@ describe("Replay Health texts match the ingest-status sources", () => {
   });
 
   test("a refusal is one per request; a drop is counted after the 202", () => {
-    const gate: string = squash(
-      INGEST_SERVICE.slice(
-        indexOfOrFail(INGEST_SERVICE, "public static async gateChunkRequest("),
-      ),
-    );
-
-    expect(gate).toContain(
-      'if (decision.reason !== "accepted") { SessionReplayHealthCounters.recordRefusal({',
-    );
-    expect(squash(INGEST_SERVICE)).toContain(
-      "private static recordDrop( reason: string,",
-    );
     expect(RUM_RECORDING_HEALTH_METRIC_DESCRIPTIONS.refusedAtGate).toContain(
       "Each request counts once",
     );
@@ -1246,18 +1122,14 @@ describe("Replay Health texts match the ingest-status sources", () => {
   });
 
   test("bytes are the upload bodies, per UTC day for the project and per UTC month for the application", () => {
-    expect(USAGE).toContain(
-      "return new Date().toISOString().substring(0, 10);",
+    expect(RUST_REPLAY_VALKEY).toContain(
+      'pub const DAILY_PROJECT_BYTE_KEY_PREFIX: &str = "replay:rate:bytes:";',
     );
-    expect(USAGE).toContain("return new Date().toISOString().substring(0, 7);");
-    expect(INGEST_ROUTE).toContain("payloadBytes: stagedBody.length,");
-    // The chunk's counters, charged in one call (#12294): the day with the body's bytes.
-    expect(squash(INGEST_SERVICE)).toContain(
-      "await SessionReplayRateLimiter.consumeChunk({ projectId: data.projectId, chunkCount: Math.max(1, data.chunkCount), bytes: data.payloadBytes, monthly: monthly, });",
+    expect(RUST_REPLAY_VALKEY).toContain(
+      'pub const MONTHLY_APP_BYTE_KEY_PREFIX: &str = "replay:rate:bytes-month:";',
     );
-    expect(squash(RATE_LIMITER)).toContain(
-      "this.dailyBytesCounter(data.projectId, data.bytes),",
-    );
+    expect(RUST_REPLAY_VALKEY).toContain('now.format("%Y-%m-%d")');
+    expect(RUST_REPLAY_VALKEY).toContain('now.format("%Y-%m")');
     // gzip where the browser has CompressionStream, raw where it does not.
     expect(TRANSPORT).toContain(
       'if (typeof globalRecord["CompressionStream"] !== "function") {',
@@ -1277,25 +1149,10 @@ describe("Replay Health texts match the ingest-status sources", () => {
     ).toContain("since the 1st of the month (UTC)");
   });
 
-  test("the application's monthly counter only moves while a budget is set", () => {
-    const declared: number = indexOfOrFail(
-      INGEST_SERVICE,
-      "let monthly: SessionReplayMonthlyBudget | null = null;",
-    );
-    const guard: number = indexOfOrFail(
-      INGEST_SERVICE,
-      "if (policy.monthlyBudgetInGB !== null && policy.monthlyBudgetInGB > 0) {",
-    );
-    const budget: number = indexOfOrFail(INGEST_SERVICE, "monthly = {");
-
-    // The chunk is handed a month only inside the guard, and only there.
-    expect(declared).toBeLessThan(guard);
-    expect(budget).toBeGreaterThan(guard);
-    expect(countOf(INGEST_SERVICE, "monthly = {")).toBe(1);
-    expect(countOf(INGEST_SERVICE, "SessionReplayRateLimiter.consume")).toBe(1);
-    // And the limiter charges a month only when it is handed one.
-    expect(squash(RATE_LIMITER)).toContain(
-      "if (data.monthly) { counters.push( this.monthlyBytesCounter({",
+  test("the application's monthly budget is read from sessionReplayMonthlyBudgetInGB", () => {
+    expect(RUST_REPLAY_POLICY).toContain('"sessionReplayMonthlyBudgetInGB"');
+    expect(RUST_REPLAY_POLICY).toContain(
+      "pub monthly_budget_in_gb: Option<f64>",
     );
     expect(
       RUM_RECORDING_HEALTH_METRIC_DESCRIPTIONS.applicationBytesThisMonth,

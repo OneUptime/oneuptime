@@ -191,12 +191,9 @@ describe("whether a probe can capture", () => {
     expect(JSON.stringify(TURN_ON_SETTINGS)).not.toContain("NET_ADMIN");
   });
 
-  test("the switch is the one the probe reads", () => {
+  test("the switch is the one the Rust probe reads", () => {
     const settings: string = fs.readFileSync(
-      path.resolve(
-        __dirname,
-        "../../../Probe/Utils/PacketCapture/PacketCaptureSettings.ts",
-      ),
+      path.resolve(__dirname, "../../../../rust/crates/ou-probe/src/config.rs"),
       "utf8",
     );
 

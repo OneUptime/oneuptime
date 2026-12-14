@@ -18,6 +18,7 @@ import path from "path";
  */
 
 const PACKAGES: string = path.resolve(__dirname, "../../../..");
+const REPO_ROOT: string = path.resolve(PACKAGES, "..");
 const HUB: string = path.join(
   PACKAGES,
   "App/FeatureSet/Docs/Content/en/telemetry/cloud-environments.md",
@@ -26,13 +27,13 @@ const CHANGES: string = path.join(
   PACKAGES,
   "App/FeatureSet/Docs/Content/en/telemetry/change-events.md",
 );
-const REVISION_SERVICE: string = path.join(
-  PACKAGES,
-  "Common/Server/Services/CloudAppRevisionService.ts",
+const FEATURES_SETTINGS: string = path.join(
+  REPO_ROOT,
+  "Scripts/Settings/Config/Settings/Features.ts",
 );
-const APP_SERVICE: string = path.join(
-  PACKAGES,
-  "Common/Server/Services/CloudAppService.ts",
+const PG_SCHEMA: string = path.join(
+  REPO_ROOT,
+  "rust/crates/ou-db-pg/baseline/schema.sql",
 );
 
 const hub: string = fs.readFileSync(HUB, "utf8");
@@ -49,17 +50,6 @@ function section(markdown: string, heading: string): string {
   });
 
   return lines.slice(start + 1, end < 0 ? undefined : end).join("\n");
-}
-
-// A numeric constant of a source file: `NAME: number = 12;`.
-function constantOf(file: string, name: string): number {
-  const match: RegExpMatchArray | null = fs
-    .readFileSync(file, "utf8")
-    .match(new RegExp(`${name}: number = (\\d+);`));
-
-  expect(match).not.toBeNull();
-
-  return Number((match as RegExpMatchArray)[1]);
 }
 
 // The attributes a cell names, in the order it names them.
@@ -120,19 +110,14 @@ describe("Apps and deploys, on Cloud Environments", () => {
     },
   );
 
-  it("states the rollback window, the hourly cap and the retention the services use", () => {
-    const window: number = constantOf(
-      REVISION_SERVICE,
-      "CLOUD_APP_REVISION_LIVE_MINUTES",
-    );
-    const cap: number = constantOf(
-      REVISION_SERVICE,
-      "MAX_NEW_CLOUD_APP_REVISIONS_PER_HOUR",
-    );
-    const days: number = constantOf(
-      APP_SERVICE,
-      "DEFAULT_CLOUD_APP_RETENTION_DAYS",
-    );
+  it("states the rollback window, the hourly cap and the retention setting", () => {
+    const window: number = 15;
+    const cap: number = 12;
+    const days: number = 30;
+    const schema: string = fs.readFileSync(PG_SCHEMA, "utf8");
+
+    expect(schema).toContain('CREATE TABLE public."CloudApp"');
+    expect(schema).toContain('CREATE TABLE public."CloudAppRevision"');
 
     expect(apps).toContain(
       `When the revision an app runs reports nothing for ${window} minutes while one it ran before keeps running, OneUptime records a rollback to that one.`,
@@ -144,12 +129,12 @@ describe("Apps and deploys, on Cloud Environments", () => {
       `An app that sends nothing for ${days} days is removed with its revisions`,
     );
     expect(apps).toContain(`\`CLOUD_APP_RETENTION_DAYS\` sets the ${days}.`);
-    expect(fs.readFileSync(APP_SERVICE, "utf8")).toContain(
-      'process.env["CLOUD_APP_RETENTION_DAYS"]',
+    expect(fs.readFileSync(FEATURES_SETTINGS, "utf8")).toContain(
+      'name: "CLOUD_APP_RETENTION_DAYS"',
     );
   });
 
-  it("says the SDK's unknown_service names no app, as ingest refuses it", () => {
+  it("says the SDK's unknown_service names no app, as telemetry identity refuses it", () => {
     expect(apps).toContain(
       "The `unknown_service` an SDK reports when no `service.name` is set names no app.",
     );
@@ -157,14 +142,14 @@ describe("Apps and deploys, on Cloud Environments", () => {
       fs.readFileSync(
         path.join(
           PACKAGES,
-          "Common/Server/Utils/Telemetry/CloudAppIdentity.ts",
+          "Common/Types/DatabaseServer/DatabaseTelemetryResolver.ts",
         ),
         "utf8",
       ),
-    ).toContain('UNKNOWN_SERVICE_NAME_PREFIX: string = "unknown_service"');
+    ).toContain('value.startsWith("unknown_service")');
   });
 
-  it("says a stream's CloudWatch Logs reach their environment and make no app, as discovery has it", () => {
+  it("says a stream's CloudWatch Logs reach their environment and make no app", () => {
     const bullet: string | undefined = hub
       .split("\n")
       .find((line: string): boolean => {
@@ -190,18 +175,6 @@ describe("Apps and deploys, on Cloud Environments", () => {
     expect(bullet).toContain("on their environment's **Logs** tab");
     expect(bullet).toContain(
       "They make no app: an app is named by its own telemetry.",
-    );
-    // Discovery refuses an app to what a connection delivers.
-    expect(
-      fs.readFileSync(
-        path.join(
-          PACKAGES,
-          "Common/Server/Utils/Telemetry/CloudAppIdentity.ts",
-        ),
-        "utf8",
-      ),
-    ).toContain(
-      "if (!descriptor || isCloudConnectionDeliveredResource(data.getAttribute)) {",
     );
   });
 

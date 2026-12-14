@@ -71,10 +71,7 @@ const SCANNED_PACKAGES: ReadonlyArray<ScannedPackage> = [
   { directory: "packages/Common", testDirectories: ["packages/Common/Tests"] },
   {
     directory: "packages/App",
-    testDirectories: [
-      "packages/App/Tests",
-      "packages/App/FeatureSet/MCP/Tests",
-    ],
+    testDirectories: ["packages/App/Tests"],
   },
   { directory: "ee", testDirectories: ["ee/Tests"] },
 ];

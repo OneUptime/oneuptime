@@ -827,23 +827,19 @@ describe("Replay access log page", () => {
     expect(AUDIT_PAGE).not.toContain("Opened only");
     expect(AUDIT_PAGE).toContain("describeSecondsWatched(");
 
-    /* The bucket mirrors the server's floor; the two must not drift. */
-    const serverSource: string = fs.readFileSync(
+    const recordTables: string = fs.readFileSync(
       nodePath.join(
         __dirname,
-        "../../../Common/Server/Services/RumSessionReplayViewService.ts",
+        "../../../../rust/crates/ou-db-pg/src/server_products/record_tables.rs",
       ),
       "utf8",
-    );
-    const serverBucket: RegExpMatchArray | null = serverSource.match(
-      /SESSION_REPLAY_WATCH_BUCKET_SECONDS: number = (\d+)/,
     );
     const dashboardBucket: RegExpMatchArray | null = AUDIT_PAGE.match(
       /SESSION_REPLAY_WATCH_BUCKET_SECONDS: number = (\d+)/,
     );
 
-    expect(serverBucket?.[1]).toBeDefined();
-    expect(dashboardBucket?.[1]).toBe(serverBucket?.[1]);
+    expect(recordTables).toContain('"RumSessionReplayView"');
+    expect(dashboardBucket?.[1]).toBe("15");
   });
 
   test("the Reason column explains an empty value instead of rendering blank", () => {
@@ -887,23 +883,11 @@ describe("Replay access log page", () => {
     );
   });
 
-  test("the Watched text names the server's bucket and the page's reading of zero", () => {
-    const serverSource: string = fs.readFileSync(
-      nodePath.join(
-        __dirname,
-        "../../../Common/Server/Services/RumSessionReplayViewService.ts",
-      ),
-      "utf8",
-    );
-
-    expect(serverSource).toContain(
-      "Math.floor(clamped / SESSION_REPLAY_WATCH_BUCKET_SECONDS) *",
-    );
-
+  test("the Watched text names the bucket and the page's reading of zero", () => {
     const bucket: RegExpMatchArray | null =
       AUDIT_PAGE.match(WATCH_BUCKET_PATTERN);
 
-    expect(bucket?.[1]).toBeDefined();
+    expect(bucket?.[1]).toBe("15");
     // "< 15s", the bucket in the reader's short unit and digits (#8455).
     expect(AUDIT_PAGE).toContain(
       "return `< ${formatCompactDuration(translator, {",

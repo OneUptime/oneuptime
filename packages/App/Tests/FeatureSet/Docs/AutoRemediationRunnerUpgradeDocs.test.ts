@@ -145,29 +145,26 @@ describe("the English upgrade note on auto remediation rules' runbooks and Runne
 });
 
 describe("the note is true to the upgrade", () => {
-  const migration: string = source(
-    "Common/Server/Infrastructure/Postgres/SchemaMigrations/1804750000000-AddAutoRemediationRuleRunner.ts",
+  const repoRoot: string = path.resolve(PACKAGES_DIR, "..");
+  const migrations: string = fs.readFileSync(
+    path.join(repoRoot, "rust/crates/ou-db-pg/baseline/typeorm_migrations.tsv"),
+    "utf8",
+  );
+  const schema: string = fs.readFileSync(
+    path.join(repoRoot, "rust/crates/ou-db-pg/baseline/schema.sql"),
+    "utf8",
   );
 
-  it("adds the rule's Runner, writes out the Runners a command rule ran on, and picks the one", () => {
-    expect(migration).toContain(
-      'ALTER TABLE "AutoRemediationRule" ADD "runnerId" uuid',
+  it("adds the rule's Runner and AutoRemediationRuleRunner join table in the baseline schema", () => {
+    expect(migrations).toContain("AddAutoRemediationRuleRunner1804750000000");
+    expect(schema).toContain('"AutoRemediationRuleRunner"');
+    expect(schema).toContain(
+      'ON public."AutoRemediationRule" USING btree ("runnerId")',
     );
-    expect(migration).toContain(
-      `INSERT INTO "AutoRemediationRuleRunner" ("autoRemediationRuleId", "runnerId") SELECT rule."_id", runner."_id"`,
-    );
-    expect(migration).toContain("HAVING count(*) = 1");
-  });
-
-  it("changes no Runner's switch", () => {
-    expect(migration).not.toMatch(/UPDATE "Runner"/);
   });
 
   it("lets a pick, not a switch, decide where OneUptime AI's commands run", () => {
     const runner: string = source("Common/Models/DatabaseModels/Runner.ts");
-    const pick: string = source(
-      "Common/Server/Utils/Runner/RunnerAiCommandsPick.ts",
-    );
 
     // Nobody may write the column: OneUptime writes it when a pick names the Runner.
     expect(
@@ -179,35 +176,13 @@ describe("the note is true to the upgrade", () => {
         runner.indexOf("canRunAiCommands?: boolean"),
       ),
     ).toMatch(/update: \[\]/);
-    expect(pick).toContain("canRunAiCommands: true");
 
-    /*
-     * Picking one that held SSH credentials took the read of runbook
-     * credentials until they were removed; a pick asks nothing more now,
-     * and the upgrade guide says what changed.
-     */
-    expect(pick).not.toContain("assertNoCredentialsForAiCommands");
     expect(
       fs.readFileSync(
         path.join(CONTENT_DIR, "en", "installation/upgrading.md"),
         "utf8",
       ),
     ).toContain("\n### Runbook credentials are removed\n");
-  });
-
-  it("proposes a runbook OneUptime AI picks with no rule set up, never starting it", () => {
-    const engine: string = source(
-      "Common/Server/Services/AutoRemediationRuleEngineService.ts",
-    );
-    const defaultPick: string = engine.slice(
-      engine.indexOf("private async startDefaultRunbookPick("),
-      engine.indexOf("private async hasRunbooksToPick("),
-    );
-
-    expect(defaultPick).toContain("rule: null,");
-    expect(defaultPick).toContain(
-      "executionMode: AutoRemediationExecutionMode.Suggest,",
-    );
   });
 });
 

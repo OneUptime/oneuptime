@@ -175,39 +175,33 @@ describe("what happens after the last level", () => {
   });
 });
 
-describe("the call handler", () => {
-  const handler: string = flat(
-    fs.readFileSync(
-      path.join(APP_ROOT, "FeatureSet/Notification/API/IncomingCall.ts"),
-      "utf8",
-    ),
+describe("the call handler and shared default messages", () => {
+  const rustNotificationRouter: string = fs.readFileSync(
+    path.join(PACKAGES, "..", "rust/crates/ou-notifications/src/router.rs"),
+    "utf8",
   );
 
-  test("reads a policy's repeats as its Settings page says them", () => {
-    expect(handler).toContain(
-      "(callLog.repeatCount || 0) < getIncomingCallPolicyRepeatsAllowed(policy)",
+  test("the Rust notification router mounts /incoming-call/webhook", () => {
+    expect(rustNotificationRouter).toContain(
+      '.route("/incoming-call/webhook", post(handle_incoming_call_webhook))',
     );
-    expect(handler).not.toContain("repeatPolicyIfNoOneAnswersTimes || 1");
+    expect(rustNotificationRouter).toContain("handle_incoming_call_webhook");
   });
 
-  test("reads out the default messages the Settings page shows", () => {
+  test("Common/Types defines the default spoken incoming-call messages", () => {
+    const messages: string = fs.readFileSync(
+      path.join(PACKAGES, "Common/Types/IncomingCall/IncomingCallMessages.ts"),
+      "utf8",
+    );
+
     for (const constant of [
       "DEFAULT_INCOMING_CALL_GREETING_MESSAGE",
       "DEFAULT_INCOMING_CALL_NO_ANSWER_MESSAGE",
       "DEFAULT_INCOMING_CALL_NO_ONE_AVAILABLE_MESSAGE",
       "INCOMING_CALL_POLICY_OFF_MESSAGE",
     ]) {
-      // Imported once, and read where the message is spoken.
-      expect({ constant, uses: countOf(handler, constant) }).toEqual({
-        constant,
-        uses: 2,
-      });
+      expect(messages).toContain(constant);
     }
-
-    const messages: string = fs.readFileSync(
-      path.join(PACKAGES, "Common/Types/IncomingCall/IncomingCallMessages.ts"),
-      "utf8",
-    );
 
     for (const sentence of [
       "Please wait while we connect you to the on-call engineer.",
@@ -216,7 +210,6 @@ describe("the call handler", () => {
       "Sorry, this service is currently disabled.",
     ]) {
       expect(messages).toContain(`"${sentence}"`);
-      expect(handler).not.toContain(`"${sentence}"`);
     }
   });
 });

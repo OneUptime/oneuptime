@@ -153,7 +153,7 @@ describe("the cluster Overview's AI agent card", () => {
     expect(request["data"]).toEqual({ clusterId: CLUSTER_ID.toString() });
   });
 
-  // The route the card names is the one the server serves.
+  // The route the card names is the one the Rust server serves.
   test("names the route the server serves the status on", () => {
     expect(KUBERNETES_AI_ACCESS_STATUS_ROUTE).toBe(
       "/kubernetes-cluster/ai-access/status",
@@ -162,7 +162,7 @@ describe("the cluster Overview's AI agent card", () => {
       fs.readFileSync(
         path.resolve(
           __dirname,
-          "../../../Server/API/KubernetesClusterAiAccessAPI.ts",
+          "../../../../../rust/crates/ou-domain-core/src/network_inventory.rs",
         ),
         "utf8",
       ),

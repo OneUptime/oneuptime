@@ -52,21 +52,23 @@ const documentedEvents: () => Set<string> = (): Set<string> => {
 };
 
 const SOURCE_ROOTS: Array<string> = [
-  path.join(REPOSITORY_ROOT, "packages/Common/Server"),
   path.join(REPOSITORY_ROOT, "packages/Common/UI"),
   path.join(REPOSITORY_ROOT, "packages/Common/Utils"),
   path.join(REPOSITORY_ROOT, "packages/App/FeatureSet"),
-  path.join(REPOSITORY_ROOT, "ee/Server"),
+  path.join(REPOSITORY_ROOT, "rust/crates"),
+  path.join(REPOSITORY_ROOT, "ee/Rust"),
 ];
 
-const TYPESCRIPT_FILE: RegExp = /\.(ts|tsx)$/;
+const SOURCE_FILE: RegExp = /\.(ts|tsx|rs)$/;
 const DECLARATION_FILE: RegExp = /\.d\.ts$/;
 
 const SKIPPED_DIRECTORIES: Set<string> = new Set<string>([
   "node_modules",
   "build",
   "dist",
+  "target",
   "Tests",
+  "tests",
   "public",
 ]);
 
@@ -86,7 +88,7 @@ const sourceFiles: (root: string) => Array<string> = (
           walk(path.join(directory, entry.name));
         }
       } else if (
-        TYPESCRIPT_FILE.test(entry.name) &&
+        SOURCE_FILE.test(entry.name) &&
         !DECLARATION_FILE.test(entry.name)
       ) {
         files.push(path.join(directory, entry.name));
@@ -185,9 +187,20 @@ const HELPERS: Array<{
     entryPoints: ["recordGlossaryDefinitionOpened"],
     events: [ProductEventName.GlossaryDefinitionOpened],
   },
+  // Docs server events recorded by the Rust docs host (ou-frontend-host).
+  {
+    file: "rust/crates/ou-frontend-host/src/docs.rs",
+    entryPoints: ["DocsFeedbackAnswer"],
+    events: [ProductEventName.DocsFeedbackGiven],
+  },
+  {
+    file: "rust/crates/ou-frontend-host/src/docs.rs",
+    entryPoints: ["DocsSearchFoundNothing"],
+    events: [ProductEventName.DocsSearchFoundNothing],
+  },
 ];
 
-// Where a page of the product sends the event, if anywhere.
+// Where a page or server handler of the product sends the event, if anywhere.
 const pagesSending: (name: ProductEventName) => Array<string> = (
   name: ProductEventName,
 ): Array<string> => {
@@ -202,6 +215,16 @@ const pagesSending: (name: ProductEventName) => Array<string> = (
     .filter((source: { file: string; text: string }): boolean => {
       if (source.file === CATALOG_FILE) {
         return false;
+      }
+
+      if (
+        helper &&
+        helper.file.startsWith("rust/") &&
+        source.file.endsWith(helper.file)
+      ) {
+        return helper.entryPoints.some((entryPoint: string): boolean => {
+          return source.text.includes(entryPoint);
+        });
       }
 
       if (helper && source.file.endsWith(helper.file)) {
@@ -254,11 +277,25 @@ describe("Docs/analytics/activation.md and the code", () => {
   });
 
   test("every event the page names exists in the code", () => {
+    const preRuleServerEvents: ReadonlyArray<string> = [
+      "server/user_created",
+      "server/project_created",
+      "server/monitor_created",
+      "server/status_page_created",
+      "server/on_call_policy_created",
+      "server/incident_created",
+      "server/team_member_invited",
+      "server/subscription_started",
+      "server/subscription_plan_changed",
+      "test_page/sent",
+      "test_page/acknowledged",
+    ];
     const known: Set<string> = new Set<string>([
       ...ALL_ACTIVATION_MILESTONES.map(getActivationMilestoneEventName),
       ...PRODUCT_EVENTS.map((event: ProductEventDefinition): string => {
         return event.name;
       }),
+      ...preRuleServerEvents,
     ]);
 
     const notInCode: Array<string> = [];

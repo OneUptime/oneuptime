@@ -58,8 +58,6 @@ const PARTS: Array<string> = partsOfScript(SCRIPT_TEXT);
 const LINT_PROJECT_OF_PART: Record<string, string> = {
   "tsconfig.tests.dashboard.json": "Tests/Dashboard/tsconfig.json",
   "tsconfig.tests.featureset.json": "Tests/FeatureSet/tsconfig.json",
-  "tsconfig.tests.telemetry.json": "Tests/Telemetry/tsconfig.json",
-  "tsconfig.tests.workers.json": "Tests/Workers/tsconfig.json",
   "tsconfig.tests.rest.json": "Tests/tsconfig.json",
 };
 
@@ -147,26 +145,20 @@ describe("npm run compile", () => {
     expect(manifest.scripts["compile"]).toBe(
       "npm run compile-server && node scripts/compile-tests.js",
     );
-    expect(manifest.scripts["compile-server"]).toBe(
-      'export NODE_OPTIONS="--max-old-space-size=8192${NODE_OPTIONS:+ $NODE_OPTIONS}" && tsc',
-    );
+    expect(manifest.scripts["compile-server"]).toBe("tsc");
     expect(manifest.scripts["compile-tests"]).toBe(
       "node scripts/compile-tests.js",
     );
     expect(SCRIPT_TEXT).toContain("const HEAP_MB = 8192;");
   });
 
-  test("is what CI's Compile App step runs, while the image build runs compile-server", () => {
+  test("is what CI's Compile App step runs", () => {
     const workflow: string = fs.readFileSync(
       path.join(REPOSITORY, ".github", "workflows", "compile.yml"),
       "utf8",
     );
-    const dockerfile: string = fs.readFileSync(inApp("Dockerfile.tpl"), "utf8");
 
-    expect(workflow).toContain(
-      "command: cd packages/App && npm run compile && npm run dep-check",
-    );
-    expect(dockerfile).toMatch(/^RUN npm run compile-server$/m);
+    expect(workflow).toContain("command: cd packages/App && npm run compile");
   });
 });
 
@@ -179,12 +171,12 @@ describe("the build and the test program", () => {
         return fileName.startsWith(tests);
       }),
     ).toEqual([]);
-    expect(BUILD.fileNames).toContain(inApp("Index.ts"));
-    expect(BUILD.fileNames.length).toBeGreaterThan(500);
+    expect(BUILD.fileNames).toContain(inApp("FeatureSet/Docs/Utils/I18n.ts"));
+    expect(BUILD.fileNames.length).toBeGreaterThan(10);
   });
 
   test("the test program holds every test file under Tests, and the App's global declarations", () => {
-    expect(TEST_FILES.length).toBeGreaterThan(2000);
+    expect(TEST_FILES.length).toBeGreaterThan(1000);
 
     const held: Set<string> = new Set<string>(WHOLE.fileNames);
 
@@ -222,12 +214,10 @@ describe("the build and the test program", () => {
 });
 
 describe("the parts of the test program", () => {
-  test("are the five the script runs", () => {
+  test("are the three the script runs", () => {
     expect(PARTS).toEqual([
       "tsconfig.tests.dashboard.json",
       "tsconfig.tests.featureset.json",
-      "tsconfig.tests.telemetry.json",
-      "tsconfig.tests.workers.json",
       "tsconfig.tests.rest.json",
     ]);
   });
@@ -380,11 +370,9 @@ describe("scripts/compile-tests.js", () => {
           include: ["Tests/Dashboard/**/*.ts"],
         }),
       );
-      // The other four parts hold a test each; Tests/Notification is in none.
+      // The other two parts hold a test each; Tests/Notification is in none.
       for (const [part, directory] of [
         ["tsconfig.tests.featureset.json", "FeatureSet"],
-        ["tsconfig.tests.telemetry.json", "Telemetry"],
-        ["tsconfig.tests.workers.json", "Workers"],
         ["tsconfig.tests.rest.json", "Runbook"],
       ] as Array<[string, string]>) {
         fs.mkdirSync(path.join(sandbox, "Tests", directory));

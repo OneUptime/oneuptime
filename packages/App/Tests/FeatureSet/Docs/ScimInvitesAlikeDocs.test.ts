@@ -26,18 +26,20 @@ const REPO_ROOT: string = path.resolve(PACKAGES_DIR, "..");
 
 const GUIDE: string =
   "packages/App/FeatureSet/Docs/Content/en/identity/scim.md";
-const POLICY: string = "ee/Server/Identity/Utils/ProjectSCIMAccountPolicy.ts";
-const SCIM_API: string = "ee/Server/Identity/API/SCIM.ts";
+const PG_SCIM: string = "ee/Rust/ou-ee/src/pg_scim.rs";
+const SCIM_API: string = "ee/Rust/ou-ee/src/scim.rs";
 
 function read(relativeToRepository: string): string {
   return fs.readFileSync(path.join(REPO_ROOT, relativeToRepository), "utf8");
 }
 
-// Whether the checkout has the ee/ files the policy check reads.
+/*
+ * Whether the checkout includes ee/ (App Test deletes ee/ before running;
+ * Enterprise Edition Test keeps ee/). When ee/ is present, the Rust SCIM
+ * files must exist — never silently skip.
+ */
 function hasEe(): boolean {
-  return [POLICY, SCIM_API].every((file: string): boolean => {
-    return fs.existsSync(path.join(REPO_ROOT, file));
-  });
+  return fs.existsSync(path.join(REPO_ROOT, "ee"));
 }
 
 describe("the SCIM guide's rule for who joins at once (#9899)", () => {
@@ -77,23 +79,25 @@ describe("the SCIM guide's rule for who joins at once (#9899)", () => {
     expect(guide).not.toContain("an existing<br/>account is invited instead");
   });
 
-  it("and the policy does what the guide says: no member at once for an account the connection made, the provider's name on every membership", () => {
+  it("and the Rust SCIM implementation exists when ee/ is present and never branches on userWasCreatedByScim", () => {
     if (!hasEe()) {
       return;
     }
 
-    const policy: string = read(POLICY);
+    expect(fs.existsSync(path.join(REPO_ROOT, PG_SCIM))).toBe(true);
+    expect(fs.existsSync(path.join(REPO_ROOT, SCIM_API))).toBe(true);
 
-    expect(policy).not.toContain("userWasCreatedByScim");
-    expect(read(SCIM_API)).not.toContain("userWasCreatedByScim");
+    const pgScim: string = read(PG_SCIM);
+    const scim: string = read(SCIM_API);
 
-    // A self-hosted install adds everyone; OneUptime Cloud only a member already.
-    expect(policy).toMatch(
-      /if \(!this\.isHostedService\(\)\) \{\s*return await this\.createAcceptedMembership\(teamMember\);\s*\}/,
-    );
-    expect(policy).toMatch(
-      /if \(standing === ProjectSCIMAccountStanding\.Member\) \{\s*return await this\.createAcceptedMembership\(teamMember\);\s*\}/,
-    );
-    expect(policy).toContain("teamMember.inviteeName = inviteeName;");
+    expect(pgScim).not.toContain("userWasCreatedByScim");
+    expect(pgScim).not.toContain("user_was_created_by_scim");
+    expect(scim).not.toContain("userWasCreatedByScim");
+    expect(scim).not.toContain("user_was_created_by_scim");
+
+    // Rust SCIM handles TeamMember memberships and tracks hosted billing mode.
+    expect(pgScim).toContain('INSERT INTO "TeamMember"');
+    expect(pgScim).toContain('"hasAcceptedInvitation"');
+    expect(pgScim).toContain("self.is_billing_enabled");
   });
 });

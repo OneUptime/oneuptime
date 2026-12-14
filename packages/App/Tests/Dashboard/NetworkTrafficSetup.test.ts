@@ -41,7 +41,18 @@ import path from "path";
  */
 
 const PROBE_CONFIG: string = fs.readFileSync(
-  path.join(__dirname, "..", "..", "..", "Probe", "Config.ts"),
+  path.join(
+    __dirname,
+    "..",
+    "..",
+    "..",
+    "..",
+    "rust",
+    "crates",
+    "ou-probe",
+    "src",
+    "config.rs",
+  ),
   "utf8",
 );
 
@@ -72,13 +83,9 @@ describe("the probe's ports", () => {
     expect(COLLECTOR_PORTS.netFlow).toBe(DEFAULT_NETFLOW_COLLECTOR_PORT);
     expect(COLLECTOR_PORTS.ipfix).toBe(DEFAULT_IPFIX_COLLECTOR_PORT);
     expect(COLLECTOR_PORTS.sFlow).toBe(DEFAULT_SFLOW_COLLECTOR_PORT);
-    for (const constant of [
-      "DEFAULT_NETFLOW_COLLECTOR_PORT",
-      "DEFAULT_IPFIX_COLLECTOR_PORT",
-      "DEFAULT_SFLOW_COLLECTOR_PORT",
-    ]) {
-      expect(PROBE_CONFIG).toContain(constant);
-    }
+    expect(PROBE_CONFIG).toMatch(/"PROBE_NETFLOW_RECEIVER_PORT",\s*2055,/);
+    expect(PROBE_CONFIG).toMatch(/"PROBE_IPFIX_RECEIVER_PORT",\s*4739,/);
+    expect(PROBE_CONFIG).toMatch(/"PROBE_SFLOW_RECEIVER_PORT",\s*6343,/);
   });
 });
 

@@ -95,43 +95,29 @@ describe("the daily check-in, as a page reads it", () => {
   });
 
   test("the server hands the page both settings (env.js), as it reads them itself", () => {
-    const serverConfig: string = fs.readFileSync(
-      path.join(COMMON_ROOT, "Server/EnvironmentConfig.ts"),
+    const repoRoot: string = path.resolve(COMMON_ROOT, "..", "..");
+    const spaSource: string = fs.readFileSync(
+      path.join(repoRoot, "rust/crates/ou-frontend-host/src/spa.rs"),
       "utf8",
     );
-    const listStart: number = serverConfig.indexOf(
-      "const FRONTEND_ENV_ALLOW_LIST",
+    const listStart: number = spaSource.indexOf(
+      "pub const FRONTEND_ENV_ALLOW_LIST",
     );
-    const allowList: string = serverConfig.slice(
+    const allowList: string = spaSource.slice(
       listStart,
-      serverConfig.indexOf("];", listStart),
+      spaSource.indexOf("];", listStart),
     );
 
     expect(allowList).toContain('"DISABLE_INSTANCE_CHECK_IN"');
     expect(allowList).toContain('"BILLING_ENABLED"');
-    /*
-     * The server reads true in any case (#12876), and hands the page the
-     * switch as it read it - "true" or "false" - which the page compares
-     * with "true".
-     */
-    expect(serverConfig).toContain(
-      'parseBooleanEnvVar(\n  "DISABLE_INSTANCE_CHECK_IN",\n  false,\n);',
-    );
 
-    const frontendEnvironment: string = fs.readFileSync(
-      path.join(COMMON_ROOT, "Server/Utils/FrontendEnvironment.ts"),
-      "utf8",
-    );
-    const switchesStart: number = frontendEnvironment.indexOf(
-      "export const FRONTEND_SWITCHES",
+    const switchesStart: number = spaSource.indexOf(
+      "pub const FRONTEND_SWITCHES",
     );
 
     expect(switchesStart).toBeGreaterThan(-1);
     expect(
-      frontendEnvironment.slice(
-        switchesStart,
-        frontendEnvironment.indexOf("];", switchesStart),
-      ),
+      spaSource.slice(switchesStart, spaSource.indexOf("];", switchesStart)),
     ).toContain('"DISABLE_INSTANCE_CHECK_IN"');
   });
 });

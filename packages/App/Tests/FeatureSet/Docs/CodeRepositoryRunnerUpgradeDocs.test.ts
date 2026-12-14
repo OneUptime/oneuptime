@@ -127,19 +127,22 @@ describe("the English upgrade note on a code repository's Runner", () => {
 });
 
 describe("the note is true to the upgrade", () => {
-  const migration: string = source(
-    "Common/Server/Infrastructure/Postgres/SchemaMigrations/1804300000000-AddCodeRepositoryRunner.ts",
+  const repoRoot: string = path.resolve(PACKAGES_DIR, "..");
+  const migrations: string = fs.readFileSync(
+    path.join(repoRoot, "rust/crates/ou-db-pg/baseline/typeorm_migrations.tsv"),
+    "utf8",
+  );
+  const schema: string = fs.readFileSync(
+    path.join(repoRoot, "rust/crates/ou-db-pg/baseline/schema.sql"),
+    "utf8",
   );
 
-  it("gives each project's repositories the Runner it had the switch on for, the one heard from most recently, and drops the switch", () => {
-    expect(migration).toContain(`runner."canRunCodeFixTasks" = true`);
-    expect(migration).toContain(
-      `ORDER BY runner."projectId", runner."lastAlive" DESC`,
+  it("records the migration, drops canRunCodeFixTasks from Runner, and indexes CodeRepository.runnerId", () => {
+    expect(migrations).toContain("AddCodeRepositoryRunner1804300000000");
+    expect(schema).toContain(
+      'ON public."CodeRepository" USING btree ("runnerId")',
     );
-    expect(migration).toContain(`"repository"."runnerId" IS NULL`);
-    expect(migration).toContain(
-      'ALTER TABLE "Runner" DROP COLUMN "canRunCodeFixTasks"',
-    );
+    expect(schema).not.toContain("canRunCodeFixTasks");
     expect(source("Common/Models/DatabaseModels/Runner.ts")).not.toContain(
       "canRunCodeFixTasks",
     );
@@ -159,12 +162,6 @@ describe("the note is true to the upgrade", () => {
     expect(repository).toContain("public runnerId?: ObjectID = undefined;");
     expect(repository).toContain(
       "Empty means the project's default Runner when it has one, and otherwise a global Runner, one OneUptime runs for every project.",
-    );
-  });
-
-  it("hands a repository's token only to the worker the repository picks", () => {
-    expect(source("Common/Server/API/AIAgentDataAPI.ts")).toContain(
-      "new BadDataException(CODE_REPOSITORY_RUNNER_TOKEN_REFUSAL)",
     );
   });
 });

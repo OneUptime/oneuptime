@@ -268,9 +268,19 @@ describe("the window a status page's lists cover", () => {
     expect(readHistoryInDays(null)).toBe(14);
   });
 
-  test("the server reads each list with it, and sends it with each list", () => {
-    const api: string = fs.readFileSync(
-      path.resolve(__dirname, "../../../Server/API/StatusPageAPI.ts"),
+  test("the Rust status page server reads each history window column and returns historyInDays", () => {
+    const pgStatusPage: string = fs.readFileSync(
+      path.resolve(
+        __dirname,
+        "../../../../../rust/crates/ou-domain-platform/src/pg_status_page.rs",
+      ),
+      "utf8",
+    );
+    const content: string = fs.readFileSync(
+      path.resolve(
+        __dirname,
+        "../../../../../rust/crates/ou-domain-platform/src/status_page_content.rs",
+      ),
       "utf8",
     );
 
@@ -280,15 +290,13 @@ describe("the window a status page's lists cover", () => {
       "showAnnouncementHistoryInDays",
       "showScheduledEventHistoryInDays",
     ]) {
-      expect(api).toContain(
-        `getStatusPageHistoryInDays(\n      statusPage.${field},\n    )`,
-      );
-      expect(api).not.toContain(`statusPage.${field} || 14`);
+      expect(pgStatusPage).toContain(`"${field}"`);
     }
 
-    expect(
-      api.split("[HISTORY_IN_DAYS_RESPONSE_KEY]: historyInDays,").length - 1,
-    ).toBe(4);
+    expect(content).toContain("fn history_in_days(");
+    expect(content).toContain(
+      `"${HISTORY_IN_DAYS_RESPONSE_KEY}": history_in_days`,
+    );
   });
 });
 

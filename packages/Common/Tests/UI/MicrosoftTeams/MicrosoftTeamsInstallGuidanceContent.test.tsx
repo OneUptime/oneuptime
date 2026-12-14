@@ -870,11 +870,8 @@ describe("Settings navigation path is stated consistently", () => {
       REPO_ROOT,
       "App/FeatureSet/Dashboard/src/Components/MicrosoftTeams/MicrosoftTeamsChatsCard.tsx",
     ),
-    path.join(
-      REPO_ROOT,
-      "Common/Server/Utils/Workspace/MicrosoftTeams/MicrosoftTeams.ts",
-    ),
-    path.join(REPO_ROOT, "Common/Server/API/MicrosoftTeamsAPI.ts"),
+    path.resolve(REPO_ROOT, "../rust/crates/ou-notifications/src/teams.rs"),
+    path.resolve(REPO_ROOT, "../rust/crates/ou-notifications/src/router.rs"),
   ];
 
   test("the settings side menu really does call the section 'Workspace'", () => {

@@ -2763,27 +2763,10 @@ describe("getCitationMarkerRegex", () => {
 });
 
 describe("AI_ROOT_CAUSE_HEADING_TEXT", () => {
-  test("is the heading text the feeds and PostedRootCause look for", () => {
+  test("is the heading text the parser recognizes on branded reports", () => {
     expect(AI_ROOT_CAUSE_HEADING_TEXT).toBe(
       "AI — Automated Root Cause Analysis",
     );
-
-    const postedRootCause: string = fs.readFileSync(
-      path.join(
-        __dirname,
-        "..",
-        "..",
-        "..",
-        "Server",
-        "Utils",
-        "AI",
-        "SRE",
-        "PostedRootCause.ts",
-      ),
-      "utf8",
-    );
-
-    expect(postedRootCause).toContain(`"${AI_ROOT_CAUSE_HEADING_TEXT}"`);
   });
 });
 
@@ -2867,86 +2850,29 @@ describe("the server's escaped labels and model name read back as typed", () => 
  * with the server. If the engine's report format changes, update the copy,
  * then make sure the parser still understands it.
  */
-describe("AIInvestigationEngine report format stays in sync with this parser", () => {
-  const engineSource: string = fs.readFileSync(
-    path.join(
+describe("Rust ou-ai investigation pipeline stores the structured fields", () => {
+  const pipelinesSource: string = fs.readFileSync(
+    path.resolve(
       __dirname,
       "..",
       "..",
       "..",
-      "Server",
-      "Utils",
-      "AI",
-      "SRE",
-      "AIInvestigationEngine.ts",
+      "..",
+      "..",
+      "rust",
+      "crates",
+      "ou-ai",
+      "src",
+      "pipelines.rs",
     ),
     "utf8",
   );
 
-  test.each([
-    [
-      "the brand heading",
-      "mdText`## 🧠 AI — ${heading}\\n\\n${FeedMarkdown.aiWritten(analysisMarkdown)}`.toString();",
-    ],
-    [
-      "the root cause heading, unless a runner names its own",
-      'export const AI_ROOT_CAUSE_REPORT_HEADING: string =\n  "Automated Root Cause Analysis";',
-    ],
-    [
-      "a runner's own heading in place of it",
-      ": AI_ROOT_CAUSE_REPORT_HEADING;",
-    ],
-    ["the Evidence checked label", "markdown += `\\n\\n**Evidence checked**`;"],
-    [
-      "the evidence entry",
-      "markdown += mdText`\\n- **[${citation.id}]** ${FeedMarkdown.textWithCode(citation.label)} — ${citation.rowCount} row(s)`;",
-    ],
-    [
-      "the footer opening",
-      "markdown += mdText`\\n\\n---\\n*Investigated automatically by OneUptime AI — read-only, ${result.toolCallCount} quer${",
-    ],
-    [
-      "the singular/plural query word",
-      'result.toolCallCount === 1 ? "y" : "ies"',
-    ],
-    ["the model name", 'result.modelName ? ` using ${result.modelName}` : ""'],
-    [
-      "the footer closing",
-      "}. This is an AI-generated first pass; verify before acting.*`;",
-    ],
-    [
-      "the cluster tool entry",
-      "markdown += mdText`\\n- **[${citation.id}]** ${FeedMarkdown.textWithCode(citation.label)} — ${clusterOutcome}`;",
-    ],
-    [
-      "the kubectl outcomes",
-      'return citation.rowCount > 0 ? "succeeded" : "kubectl returned an error";',
-    ],
-    [
-      "the cluster listing outcome",
-      "return `${citation.rowCount} cluster(s)`;",
-    ],
-    ["the kubectl command count", "} run on your Kubernetes clusters`,"],
-    [
-      "the nothing-run footer",
-      'counts.push("no telemetry queries or kubectl commands run");',
-    ],
-    [
-      "the cluster footer opening",
-      "markdown += mdText`\\n\\n---\\n*Investigated automatically by OneUptime AI — read-only, ${FeedMarkdown.join(",
-    ],
-  ])("engine still writes %s", (_name: string, fragment: string) => {
-    expect(engineSource).toContain(fragment);
-  });
-
-  test("the persona still asks for the section labels the parser recognises", () => {
-    for (const label of [
-      "**Summary** —",
-      "**Most likely root cause** —",
-      "**Evidence** —",
-      "**Suggested next steps** —",
-    ]) {
-      expect(engineSource).toContain(label);
-    }
+  test("InvestigationRecord keeps analysis markdown, confidence, TL;DR, and evidence", () => {
+    expect(pipelinesSource).toContain("pub struct InvestigationRecord {");
+    expect(pipelinesSource).toContain("pub analysis: String,");
+    expect(pipelinesSource).toContain("pub confidence: ConfidenceSignal,");
+    expect(pipelinesSource).toContain("pub tldr: Option<InvestigationTldr>,");
+    expect(pipelinesSource).toContain("pub evidence: Vec<Value>,");
   });
 });

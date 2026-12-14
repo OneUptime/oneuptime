@@ -68,7 +68,7 @@ function getDashboardRoutes(): Array<string> {
 
 describe("the Dashboard's calls reach the server's routes", () => {
   const api: string = read(
-    "packages/Common/Server/API/NetworkDeviceNamingAPI.ts",
+    "rust/crates/ou-domain-core/src/network_inventory.rs",
   );
 
   test("the Dashboard calls the preview, plan and apply routes", () => {
@@ -81,22 +81,17 @@ describe("the Dashboard's calls reach the server's routes", () => {
   });
 
   test.each(getDashboardRoutes())("%s is served", (route: string) => {
-    expect(api).toContain(`router.post(\n  "${route}",`);
+    expect(api).toContain(`"${route}"`);
   });
 
-  test("the router is mounted by the API", () => {
-    const baseApi: string = read("packages/App/FeatureSet/BaseAPI/Index.ts");
+  test("the NetworkDeviceNamingRule table is registered in Rust PostgreSQL metadata and permissions", () => {
+    const pgMetadata: string = read("rust/crates/ou-db-pg/src/metadata.rs");
+    const pgPerms: string = read(
+      "rust/crates/ou-db-pg/src/table_permission.rs",
+    );
 
-    expect(baseApi).toContain(
-      'import NetworkDeviceNamingAPI from "Common/Server/API/NetworkDeviceNamingAPI";',
-    );
-    expect(baseApi).toMatch(
-      /app\.use\(`\/\$\{APP_NAME\.toLocaleLowerCase\(\)\}`,\s*NetworkDeviceNamingAPI\)/,
-    );
-    // And the rules' own CRUD API, for the rules page.
-    expect(baseApi).toMatch(
-      /new BaseAPI<NetworkDeviceNamingRule, NetworkDeviceNamingRuleServiceType>\(/,
-    );
+    expect(pgMetadata).toContain('table_name: "NetworkDeviceNamingRule"');
+    expect(pgPerms).toContain('table_name: "NetworkDeviceNamingRule"');
   });
 });
 

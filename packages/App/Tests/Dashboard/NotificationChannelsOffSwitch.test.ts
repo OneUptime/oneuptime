@@ -86,14 +86,15 @@ const OTHER_LOCALES: Array<string> = [...DASHBOARD_LANGUAGES];
 
 // Without its comments, collapsed to one line.
 function readSource(file: string): string {
-  return fs
-    .readFileSync(file, "utf8")
-    .replace(/\/\*[\s\S]*?\*\//g, "")
-    .replace(/(^|[^:])\/\/.*$/gm, "$1")
-    .replace(/\s+/g, " ");
+  const raw: string = fs.readFileSync(file, "utf8");
+  const withoutComments: string = file.endsWith(".rs")
+    ? raw.replace(/(^|[^:])\/\/.*$/gm, "$1")
+    : raw.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
+
+  return withoutComments.replace(/\s+/g, " ");
 }
 
-const SOURCE_FILE: RegExp = /\.tsx?$/;
+const SOURCE_FILE: RegExp = /\.(?:tsx?|rs)$/;
 
 function listSources(directory: string): Array<string> {
   if (!fs.existsSync(directory)) {
@@ -110,7 +111,8 @@ function listSources(directory: string): Array<string> {
         entry.name === "node_modules" ||
         entry.name === "Locales" ||
         entry.name === "build" ||
-        entry.name === "dist"
+        entry.name === "dist" ||
+        entry.name === "target"
       ) {
         continue;
       }
@@ -537,9 +539,8 @@ describe("nothing tells a reader to ask a Project Admin, or to turn a channel on
   const SCANNED: Array<string> = [
     DASHBOARD_SRC,
     EE_DASHBOARD_SRC,
-    path.join(REPO_PACKAGES, "Common", "Server"),
-    path.join(REPO_PACKAGES, "App", "FeatureSet", "Notification"),
-    path.join(REPO_PACKAGES, "..", "ee", "Server"),
+    path.join(REPO_PACKAGES, "..", "rust", "crates"),
+    path.join(REPO_PACKAGES, "..", "ee", "Rust"),
   ];
 
   const FORBIDDEN: Array<[string, RegExp]> = [

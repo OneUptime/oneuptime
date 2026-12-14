@@ -776,22 +776,18 @@ describe("before a key is picked", () => {
  * explanation cannot outlive a change to it.
  */
 describe("what the guide says matches the product", () => {
-  test("the classification attributes are the ones ingest reads", () => {
-    const ingest: string = read(
-      "packages/App/FeatureSet/Telemetry/Services/OtelIngestBaseService.ts",
+  test("the classification attributes are the ones Rust ingest reads", () => {
+    const rustResolution: string = read(
+      "rust/crates/ou-telemetry/src/service_resolution.rs",
     );
-    const start: number = ingest.indexOf("protected static getRumClientType(");
-    const end: number = ingest.indexOf(
-      "protected static async autoDiscoverRum(",
+    const start: number = rustResolution.indexOf(
+      "pub fn rum_client_kind_of_resource(",
     );
     expect(start).toBeGreaterThan(-1);
+    const end: number = rustResolution.indexOf("\n}\n", start);
     expect(end).toBeGreaterThan(start);
+    const rustClassify: string = rustResolution.slice(start, end);
 
-    /*
-     * The ingest reads a resource with the RUM client classifier it shares
-     * with Inventory since #11257 (getRumClientKindOfResource), handing it
-     * what names a machine.
-     */
     const kinds: string = read("packages/Common/Types/Rum/RumClientKind.ts");
     const kindStart: number = kinds.indexOf(
       "export function getRumClientKindOfResource(",
@@ -799,12 +795,8 @@ describe("what the guide says matches the product", () => {
     expect(kindStart).toBeGreaterThan(-1);
     const kindEnd: number = kinds.indexOf("\n}\n", kindStart);
     expect(kindEnd).toBeGreaterThan(kindStart);
+    const tsClassify: string = kinds.slice(kindStart, kindEnd);
 
-    const classify: string = `${ingest.slice(start, end)}\n${kinds.slice(
-      kindStart,
-      kindEnd,
-    )}`;
-    expect(classify).toContain("return getRumClientKindOfResource({");
     for (const attribute of [
       "browser.platform",
       "browser.language",
@@ -814,8 +806,12 @@ describe("what the guide says matches the product", () => {
       "device.manufacturer",
       "host.id",
     ]) {
-      expect(classify).toContain(`"${attribute}"`);
+      expect(rustClassify).toContain(`"${attribute}"`);
+      if (attribute !== "host.id") {
+        expect(tsClassify).toContain(`"${attribute}"`);
+      }
     }
+    expect(tsClassify).toContain("reader.hasHostIdentity()");
 
     const browser: string = getSetupGuideMarkdown(guideFor("browser"));
     for (const attribute of [
@@ -836,22 +832,13 @@ describe("what the guide says matches the product", () => {
     }
   });
 
-  test("an application is named after service.name, and the Clients tab after the platform or model", () => {
-    const ingest: string = read(
-      "packages/App/FeatureSet/Telemetry/Services/OtelIngestBaseService.ts",
+  test("an application is named after service.name, and Rust resolution reads browser/device attributes", () => {
+    const rustResolution: string = read(
+      "rust/crates/ou-telemetry/src/service_resolution.rs",
     );
-    const discovery: string = ingest.slice(
-      ingest.indexOf("protected static async autoDiscoverRum("),
-      ingest.indexOf(
-        "protected static async promoteOneuptimeLabelsToRumApplication(",
-      ),
-    );
-    expect(discovery).toContain('"service.name"');
-    expect(discovery).toMatch(
-      /clientName[\s\S]*?"browser\.platform"[\s\S]*?"device\.model\.identifier"/,
-    );
-    expect(discovery).toContain('"telemetry.sdk.language"');
-    expect(discovery).toContain('"telemetry.sdk.version"');
+    expect(rustResolution).toContain('"service.name"');
+    expect(rustResolution).toContain('"browser.platform"');
+    expect(rustResolution).toContain('"device.model.identifier"');
   });
 
   test("a Browser key can write exactly traces, logs, metrics, session replays and Sentry reports", () => {
@@ -871,18 +858,12 @@ describe("what the guide says matches the product", () => {
     );
   });
 
-  test("the refusals the troubleshooting quotes are the ones ingest sends", () => {
-    const middleware: string = read(
-      "packages/Common/Server/Middleware/TelemetryIngest.ts",
-    );
-    expect(middleware).toContain(
-      "is not allowed for this browser ingestion key.",
-    );
-    expect(middleware).toContain(
-      "This telemetry ingestion key has been disabled.",
-    );
+  test("the refusals the troubleshooting quotes are the ones Rust ingest sends", () => {
+    const auth: string = read("rust/crates/ou-telemetry/src/auth.rs");
+    expect(auth).toContain("is not allowed for this browser ingestion key.");
+    expect(auth).toContain("This telemetry ingestion key has been disabled.");
     // What makes a Browser key useless from a mobile app.
-    expect(middleware).toContain("This request did not send an Origin header");
+    expect(auth).toContain("This request did not send an Origin header");
 
     const refused: string = topicNamed(
       guideFor("browser").troubleshooting,

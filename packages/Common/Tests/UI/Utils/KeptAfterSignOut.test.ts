@@ -46,9 +46,9 @@ const featureSet: (...parts: Array<string>) => string = (
 
 describe("every key on the list is the key its page reads", () => {
   test("the person's theme: the head script of every page of theirs", () => {
-    expect(
-      read("Common", "Server", "Views", "Partials", "Theme.ejs"),
-    ).toContain(`var storageKey = "${THEME_STORAGE_KEY}";`);
+    expect(read("Common", "Views", "Partials", "Theme.ejs")).toContain(
+      `var storageKey = "${THEME_STORAGE_KEY}";`,
+    );
     expect(featureSet("Dashboard", "public", "offline.html")).toContain(
       `window.localStorage.getItem("${THEME_STORAGE_KEY}")`,
     );
@@ -111,7 +111,7 @@ describe("every key on the list is the key its page reads", () => {
 
   test("the answer on the cookie banner, where it is given and where it is read", () => {
     expect(
-      read("Common", "Server", "Views", "Partials", "AnalyticsConsent.ejs"),
+      read("Common", "Views", "Partials", "AnalyticsConsent.ejs"),
     ).toContain(`var STORAGE_KEY = '${COOKIE_CONSENT_STORAGE_KEY}';`);
     expect(read("Home", "Views", "cookie-banner.ejs")).toContain(
       `localStorage.setItem('${COOKIE_CONSENT_STORAGE_KEY}'`,

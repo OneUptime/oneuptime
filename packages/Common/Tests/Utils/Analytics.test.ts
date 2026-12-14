@@ -751,7 +751,6 @@ describe("when product analytics may start", () => {
         __dirname,
         "..",
         "..",
-        "Server",
         "Views",
         "Partials",
         "AnalyticsConsent.ejs",

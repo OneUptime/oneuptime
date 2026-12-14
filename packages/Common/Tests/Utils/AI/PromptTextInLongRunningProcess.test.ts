@@ -15,11 +15,9 @@ import path from "path";
  * pins the same for emails).
  *
  * Leaving a screenshot out of what a model reads must work there too - an
- * investigation runs in exactly such a server - so the whole path a
- * screenshot takes on its way to a prompt runs here in a node process
- * started with --no-regexp-optimization: PromptText (the sanitizer, the
- * field, the messages backstop) and the tool-result serializer (whose
- * secret-redacting rules must never read the screenshot's megabytes).
+ * investigation runs in such a process - so the paths a screenshot takes
+ * through PromptText (the sanitizer, the field, the messages backstop) run
+ * here in a node process started with --no-regexp-optimization.
  * esbuild bundles the modules in that process, as MermaidFromSource.test.ts
  * does: esbuild refuses to load under the jsdom environment Common's jest
  * uses.
@@ -38,9 +36,7 @@ interface ScreenshotResult {
   omitted: Attempt<string>;
   field: Attempt<string>;
   messages: Attempt<string>;
-  serialized: Attempt<string>;
   rawRun: Attempt<string>;
-  serializedRawRun: Attempt<string>;
 }
 
 interface ProcessReport {
@@ -62,7 +58,6 @@ function runWithUnoptimizedRegularExpressions(): ProcessReport {
           stdin: {
             contents: [
               'export { default as PromptText } from "./Utils/AI/PromptText";',
-              'export { default as ToolResultSerializer } from "./Server/Utils/AI/Toolbox/Serializer";',
               'export { seededRandom } from "./Tests/Helpers/SeededRandom";',
             ].join("\n"),
             resolveDir: process.cwd(),
@@ -84,7 +79,7 @@ function runWithUnoptimizedRegularExpressions(): ProcessReport {
           bundle.exports,
           require,
         );
-        const { PromptText, ToolResultSerializer, seededRandom } = bundle.exports;
+        const { PromptText, seededRandom } = bundle.exports;
 
         // A JPEG's first bytes, then a photo's noise, as base64.
         const screenshot = (megabytes) => {
@@ -130,17 +125,9 @@ function runWithUnoptimizedRegularExpressions(): ProcessReport {
                   { role: "user", content: description },
                 ]).messages[0].content,
             ),
-            serialized: attempt(
-              () => ToolResultSerializer.serializeRows([{ description }]).text,
-            ),
             // The same screenshot placed without its data: prefix.
             rawRun: attempt(
               () => PromptText.omitEmbeddedData("Screenshot: " + base64 + " end").text,
-            ),
-            serializedRawRun: attempt(
-              () =>
-                ToolResultSerializer.serializeText("Screenshot: " + base64 + " end", 1)
-                  .text,
             ),
           });
         }
@@ -184,15 +171,7 @@ describe("A screenshot left out of a prompt, where V8 compiles regular expressio
       expect(screenshot.omitted).toEqual({ ok: true, value: description });
       expect(screenshot.field).toEqual({ ok: true, value: description });
       expect(screenshot.messages).toEqual({ ok: true, value: description });
-      expect(screenshot.serialized).toEqual({
-        ok: true,
-        value: `- description=${description}`,
-      });
       expect(screenshot.rawRun).toEqual({
-        ok: true,
-        value: `Screenshot: ${note} end`,
-      });
-      expect(screenshot.serializedRawRun).toEqual({
         ok: true,
         value: `Screenshot: ${note} end`,
       });

@@ -138,57 +138,47 @@ describe("validateBurnRateOutputs", () => {
  * defaults are pinned against the model's own columns rather than against a
  * second copy of the literals.
  */
-const SERVER_SERVICE_SOURCE: string = fs.readFileSync(
+const REPO_ROOT: string = path.join(__dirname, "..", "..", "..", "..");
+
+const RUST_PG_SCHEMA: string = fs.readFileSync(
+  path.join(REPO_ROOT, "rust", "crates", "ou-db-pg", "baseline", "schema.sql"),
+  "utf8",
+);
+
+const RUST_PG_SLO: string = fs.readFileSync(
   path.join(
-    __dirname,
-    "..",
-    "..",
-    "..",
-    "Common",
-    "Server",
-    "Services",
-    "ServiceLevelObjectiveBurnRateRuleService.ts",
+    REPO_ROOT,
+    "rust",
+    "crates",
+    "ou-domain-platform",
+    "src",
+    "pg_slo.rs",
   ),
   "utf8",
 );
 
-function squash(text: string): string {
-  return text.replace(/\s+/g, " ");
+function getBurnRateRuleTableSql(): string {
+  const start: number = RUST_PG_SCHEMA.indexOf(
+    'CREATE TABLE public."ServiceLevelObjectiveBurnRateRule"',
+  );
+  const end: number = RUST_PG_SCHEMA.indexOf(");", start);
+
+  expect(start).toBeGreaterThan(-1);
+  expect(end).toBeGreaterThan(start);
+
+  return RUST_PG_SCHEMA.slice(start, end);
 }
 
-const SERVER_CODE: string = squash(SERVER_SERVICE_SOURCE);
+describe("validateBurnRateOutputs mirrors the PostgreSQL baseline defaults", () => {
+  test("the Rust SLO store and PostgreSQL baseline define ServiceLevelObjectiveBurnRateRule", () => {
+    const tableSql: string = getBurnRateRuleTableSql();
 
-describe("validateBurnRateOutputs mirrors the server rule it stands in for", () => {
-  test("the server still enforces it, on both write paths", () => {
-    expect(SERVER_CODE).toContain(
-      squash(
-        'export const NO_OUTPUT_ERROR_MESSAGE: string = "A burn rate rule must create an alert, declare an incident, or both.";',
-      ),
+    expect(RUST_PG_SLO).toContain('FROM "ServiceLevelObjectiveBurnRateRule"');
+    expect(tableSql).toContain(
+      '"shouldCreateAlert" boolean DEFAULT true NOT NULL',
     );
-
-    /*
-     * Matched on the throw rather than on the whole `if (!a && !b)` body.
-     * Pinning the body made a rename of two locals — or hoisting the shared
-     * condition into a helper, the obvious cleanup — fail here while changing
-     * nothing at all.
-     */
-    expect(
-      SERVER_CODE.match(
-        /throw new BadDataException\(NO_OUTPUT_ERROR_MESSAGE\)/g,
-      ) || [],
-    ).not.toHaveLength(0);
-
-    /*
-     * And the UPDATE path specifically: a toggle in this form goes through
-     * onBeforeUpdate, not onBeforeCreate, so a suite that only pinned the
-     * create branch would stay green while the case it exists for went
-     * unenforced.
-     */
-    expect(SERVER_CODE).toContain(
-      squash("await this.validateOutputsOnUpdate(updateBy);"),
-    );
-    expect(SERVER_CODE).toContain(
-      squash("private async validateOutputsOnUpdate("),
+    expect(tableSql).toContain(
+      '"shouldCreateIncident" boolean DEFAULT false NOT NULL',
     );
   });
 
@@ -495,17 +485,17 @@ describe("the option defaults agree across the model, the server and the table",
     expect(columnDefault("addSloOwnersAsOwners")).toBe(false);
   });
 
-  test("the server's defaults for an absent flag are the model's column defaults", () => {
-    const block: RegExpMatchArray | null = SERVER_CODE.match(
-      /export const BURN_RATE_RULE_OPTION_FLAG_DEFAULTS: \{[^}]*\} = \{([^}]*)\};/,
-    );
+  test("the PostgreSQL baseline column defaults match the model's column defaults", () => {
+    const tableSql: string = getBurnRateRuleTableSql();
+    const sqlDefaults: Record<string, boolean> = {};
 
-    expect(block).not.toBeNull();
+    for (const flag of OPTION_FLAGS) {
+      const match: RegExpMatchArray | null = tableSql.match(
+        new RegExp(`"${flag}" boolean DEFAULT (true|false)`),
+      );
 
-    const serverDefaults: Record<string, boolean> = {};
-
-    for (const pair of block![1]!.matchAll(/(\w+): (true|false)/g)) {
-      serverDefaults[pair[1]!] = pair[2] === "true";
+      expect(match).not.toBeNull();
+      sqlDefaults[flag] = match![1] === "true";
     }
 
     const modelDefaults: Record<string, boolean> = {};
@@ -514,7 +504,7 @@ describe("the option defaults agree across the model, the server and the table",
       modelDefaults[flag] = columnDefault(flag) as boolean;
     }
 
-    expect(serverDefaults).toEqual(modelDefaults);
+    expect(sqlDefaults).toEqual(modelDefaults);
   });
 
   test("a row read with every option column missing describes no options", () => {

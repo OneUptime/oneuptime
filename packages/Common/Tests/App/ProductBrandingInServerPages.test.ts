@@ -23,12 +23,7 @@ import { JSONObject } from "../../Types/JSON";
 
 const PACKAGES_DIR: string = path.resolve(__dirname, "..", "..", "..");
 const FEATURE_SET_DIR: string = path.join(PACKAGES_DIR, "App", "FeatureSet");
-const SERVER_VIEWS_DIR: string = path.join(
-  PACKAGES_DIR,
-  "Common",
-  "Server",
-  "Views",
-);
+const SERVER_VIEWS_DIR: string = path.join(PACKAGES_DIR, "Common", "Views");
 
 const BRANDED: JSONObject = {
   productName: "Acme",
@@ -267,48 +262,16 @@ describe("the product logo on the server's own pages", () => {
     expect(nameOnly).toContain("&lt;b&gt;Acme&lt;/b&gt;");
   });
 
-  test.each([
-    ["Common/Server/Views/ViewMessage.ejs", "./Partials/ProductLogo.ejs"],
-    [
-      "Common/Server/Views/AcknowledgeUserOnCallNotification.ejs",
-      "./Partials/ProductLogo.ejs",
-    ],
-    [
-      "Common/Server/Views/PassOnUserOnCallNotification.ejs",
-      "./Partials/ProductLogo.ejs",
-    ],
-    [
-      "App/FeatureSet/Identity/Views/Message.ejs",
-      "../../../../Common/Server/Views/Partials/ProductLogo.ejs",
-    ],
-    [
-      "App/FeatureSet/Identity/Views/SsoSignInConfirmation.ejs",
-      "../../../../Common/Server/Views/Partials/ProductLogo.ejs",
-    ],
-  ])(
-    "%s draws it, and no OneUptime logo of its own",
-    (view: string, include: string) => {
-      const file: string = path.join(PACKAGES_DIR, view);
-      const source: string = fs.readFileSync(file, "utf8");
+  test("the partial itself renders the branding logo without hard-coding OneUptime when branded", () => {
+    const source: string = fs.readFileSync(partial, "utf8");
 
-      expect(source).toContain(`include('${include}')`);
-      expect(source).not.toContain("oneuptime-logo.svg");
-      expect(source).not.toContain('alt="OneUptime"');
-
-      // The include resolves from the page, as the server renders it.
-      expect(fs.existsSync(path.resolve(path.dirname(file), include))).toBe(
-        true,
-      );
-    },
-  );
+    expect(source).toContain("productLogoUrl");
+    expect(source).toContain("productName");
+  });
 });
 
 describe.each([
   ["the server's", path.join(SERVER_VIEWS_DIR, "Partials", "Head.ejs")],
-  [
-    "Identity's",
-    path.join(FEATURE_SET_DIR, "Identity", "Views", "Partials", "Head.ejs"),
-  ],
 ])("%s page head", (_name: string, file: string) => {
   test("is OneUptime's without branding: its icons and its social cards", () => {
     const html: string = renderTemplate(file, {});

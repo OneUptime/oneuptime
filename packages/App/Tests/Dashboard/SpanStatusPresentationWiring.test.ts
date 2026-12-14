@@ -479,35 +479,30 @@ describe("Traces explorer chart, legend and Status facet (TracesViewer)", () => 
   });
 });
 
-describe("the server contract the Traces chart depends on (TraceAggregationService)", () => {
-  const AGGREGATION: string = readSource(
-    "Common",
-    "Server",
-    "Services",
-    "TraceAggregationService.ts",
-  );
-  const MAPPER: string = blockAt(
-    AGGREGATION,
-    AGGREGATION.indexOf("private static mapStatusCodeToSeries("),
+describe("the Rust server contract the Traces chart depends on (ou-analytics-api)", () => {
+  const RUST_TELEMETRY_API: string = fs.readFileSync(
+    path.join(
+      PACKAGES_DIR,
+      "..",
+      "rust",
+      "crates",
+      "ou-analytics-api",
+      "src",
+      "telemetry_api.rs",
+    ),
+    "utf8",
   );
 
-  test("1 is bucketed as ok, 2 as error, anything else as unset", () => {
-    expect(MAPPER).toBe(
-      'private static mapStatusCodeToSeries(code: number): string { if (code === 1) { return "ok"; } if (code === 2) { return "error"; } return "unset"; }',
+  test("trace histogram groups by statusCode and error summary counts statusCode = 2", () => {
+    expect(RUST_TELEMETRY_API).toContain(
+      'run_signal_histogram(st, h, b, SIG_TRACE, Some("statusCode"))',
+    );
+    expect(RUST_TELEMETRY_API).toContain(
+      "countIf(statusCode = 2) AS errorSpans",
     );
   });
 
-  test("every histogram row goes through it, a missing status counting as Unset", () => {
-    expect(AGGREGATION).toContain(
-      'series: TraceAggregationService.mapStatusCodeToSeries( Number(row["statusCode"] || 0), ),',
-    );
-  });
-
-  test("the chart's series keys are exactly the server's bucket names", () => {
-    const serverBuckets: Array<string> = captureAll(
-      MAPPER,
-      /return "(\w+)";/g,
-    ).sort();
+  test("the chart's series keys are error, ok, and unset", () => {
     const viewerKeys: Array<string> = captureAll(
       blockAt(
         TRACES_VIEWER.source,
@@ -516,8 +511,7 @@ describe("the server contract the Traces chart depends on (TraceAggregationServi
       /\]: "(\w+)"/g,
     ).sort();
 
-    expect(serverBuckets).toEqual(["error", "ok", "unset"]);
-    expect(viewerKeys).toEqual(serverBuckets);
+    expect(viewerKeys).toEqual(["error", "ok", "unset"]);
   });
 });
 

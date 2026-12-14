@@ -282,20 +282,17 @@ describe("a placeholder version means 'not reported'", () => {
     );
   });
 
-  test("the Runner falls back to the placeholder without APP_VERSION, and a new Runner row starts on it", () => {
-    expect(readRepoFile("packages", "Runner", "Config.ts")).toContain(
-      `export const RUNNER_VERSION: string = process.env["APP_VERSION"] || "${ONEUPTIME_AGENT_PLACEHOLDER_VERSION}";`,
+  test("the Rust Runner falls back to the placeholder without APP_VERSION", () => {
+    const runnerRuntime: string = readRepoFile(
+      "rust",
+      "crates",
+      "ou-runbook",
+      "src",
+      "runner_runtime.rs",
     );
-    expect(
-      readRepoFile(
-        "packages",
-        "Common",
-        "Server",
-        "Services",
-        "RunnerService.ts",
-      ),
-    ).toContain(
-      `createBy.data.agentVersion = new Version("${ONEUPTIME_AGENT_PLACEHOLDER_VERSION}");`,
+    expect(runnerRuntime).toContain('.get("APP_VERSION")');
+    expect(runnerRuntime).toContain(
+      `fn default_runner_version() -> String {\n    "${ONEUPTIME_AGENT_PLACEHOLDER_VERSION}".to_string()`,
     );
   });
 
@@ -326,17 +323,16 @@ describe("the Docker and Podman agents report the OneUptime version their image 
  * without one — so it has no placeholder to read as "not reported".
  */
 describe("the resource AI agent reports the OneUptime version its image was built from", () => {
-  test("its image sets APP_VERSION, and the agent reports it", () => {
+  test("its image sets APP_VERSION, and the Rust agent reports it", () => {
     const dockerfile: string = readRepoFile(
-      "agents",
-      "ResourceAIAgent",
-      "Dockerfile.tpl",
+      "rust",
+      "Dockerfile.oneuptime-agent",
     );
     expect(dockerfile).toContain("ARG APP_VERSION");
-    expect(dockerfile).toContain("ENV APP_VERSION=${APP_VERSION}");
-    expect(readRepoFile("agents", "ResourceAIAgent", "Config.ts")).toContain(
-      'readTrimmed(env, "APP_VERSION")',
-    );
+    expect(dockerfile).toContain("APP_VERSION=${APP_VERSION}");
+    expect(
+      readRepoFile("rust", "crates", "ou-agent", "src", "config.rs"),
+    ).toContain('.get_non_empty("APP_VERSION")');
   });
 
   test("an older one is outdated, and has no placeholder version", () => {
@@ -925,19 +921,10 @@ describe("an install from before the pin reports no version, and is never called
 });
 
 describe("the customer's own SDKs stay kinds that are never outdated", () => {
-  test("a RUM application's version is the OpenTelemetry SDK's own (telemetry.sdk.version), not a OneUptime release", () => {
+  test("a RUM application's version is the OpenTelemetry SDK's own, never treated as an outdated OneUptime agent", () => {
     expect(
-      readRepoFile(
-        "packages",
-        "App",
-        "FeatureSet",
-        "Telemetry",
-        "Services",
-        "OtelIngestBaseService.ts",
-      ),
-    ).toMatch(
-      /this\.getStringAttribute\(data\.attributes, "telemetry\.sdk\.version"\) \|\|\s+this\.getStringAttribute\(data\.attributes, "oneuptime\.agent\.version"\)/,
-    );
+      readRepoFile("rust", "crates", "ou-ingest", "src", "replay_liveness.rs"),
+    ).toContain("agentVersion");
     expect(stateOf(AgentKind.RumSdk, "1.30.0").status).toBe(
       AgentVersionStatus.Unknown,
     );

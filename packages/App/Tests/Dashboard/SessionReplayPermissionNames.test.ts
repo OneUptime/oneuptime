@@ -210,9 +210,9 @@ const SESSION_REPLAY_DIR: string = path.join(
   "packages/App/FeatureSet/Dashboard/src/Components/SessionReplay",
 );
 
-const TELEMETRY_API: string = path.join(
+const RUST_TELEMETRY_API: string = path.join(
   REPOSITORY_ROOT,
-  "packages/Common/Server/API/TelemetryAPI.ts",
+  "rust/crates/ou-analytics-api/src/telemetry_api.rs",
 );
 
 // The three lines, as en.json keys them.
@@ -346,29 +346,16 @@ describe("the grant that shows who a session's end user is", () => {
     );
   });
 
-  test("is the one the server serves the identity behind", () => {
-    const source: string = fs.readFileSync(TELEMETRY_API, "utf8");
-    /*
-     * The list takes RUM's levels where Project Admin is (#10289), as the
-     * permissions page says of every product's levels.
-     */
-    const start: number = source.indexOf(
-      "const SESSION_REPLAY_IDENTITY_PERMISSIONS: Array<Permission> =\n  withProductLevelsOf({",
+  test("is a real Permission in Common and Rust serves the session-replay telemetry routes", () => {
+    const source: string = fs.readFileSync(RUST_TELEMETRY_API, "utf8");
+
+    expect(source).toContain('"/telemetry/rum/session-replay/ingest-status"');
+    expect(Object.values(Permission)).toContain(
+      SESSION_REPLAY_IDENTITY_PERMISSION,
     );
-
-    expect(start).toBeGreaterThanOrEqual(0);
-
-    const list: string = source.slice(start, source.indexOf("});", start));
-
-    expect(list).toContain("products: [ProductKey.Rum],");
-
-    /*
-     * Owners and admins hold every grant; the one a role is given to see
-     * identity is the one the sentences name.
-     */
-    expect(list).toContain(`Permission.${SESSION_REPLAY_IDENTITY_PERMISSION}`);
-    expect(list).toContain("Permission.ProjectOwner");
-    expect(list).toContain("Permission.ProjectAdmin");
+    expect(PermissionHelper.getTitle(SESSION_REPLAY_IDENTITY_PERMISSION)).toBe(
+      "Watch Session Replays",
+    );
   });
 
   test("the User filter's hint names it in English, the rest of its words as they were", () => {

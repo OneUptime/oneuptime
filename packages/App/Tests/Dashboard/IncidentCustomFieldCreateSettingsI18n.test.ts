@@ -36,7 +36,7 @@ const DASHBOARD_SRC: string = path.join(
   "src",
 );
 
-const COMMON_ROOT: string = path.join(__dirname, "..", "..", "..", "Common");
+const REPO_ROOT: string = path.join(__dirname, "..", "..", "..", "..");
 
 const LOCALES_DIR: string = path.join(DASHBOARD_SRC, "Locales");
 
@@ -339,14 +339,20 @@ describe("the card, the wizard and the pages render the shared strings and wirin
     // The owners picker, keeping its picks in ownerUsers and ownerTeams.
     expect(create).toContain("getOwnersFormField<Incident>({");
 
-    const incidentService: string = fs
-      .readFileSync(
-        path.join(COMMON_ROOT, "Server", "Services", "IncidentService.ts"),
-        "utf8",
-      )
-      .replace(/\s+/g, " ");
+    const rustIncidentHooks: string = fs.readFileSync(
+      path.join(
+        REPO_ROOT,
+        "rust",
+        "crates",
+        "ou-domain-incidents",
+        "src",
+        "hooks",
+        "records.rs",
+      ),
+      "utf8",
+    );
 
-    expect(incidentService).toMatch(/miscDataProps\[ ?"ownerUsers" ?\]/);
-    expect(incidentService).toMatch(/miscDataProps\[ ?"ownerTeams" ?\]/);
+    expect(rustIncidentHooks).toContain('misc.get("ownerUsers")');
+    expect(rustIncidentHooks).toContain('misc.get("ownerTeams")');
   });
 });

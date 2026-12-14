@@ -1080,50 +1080,37 @@ describe("Ceph OSD list", () => {
    * deletes rows not seen for the stale threshold (15 minutes unless
    * overridden), so an OSD's next appearance inserts a fresh row.
    */
-  test("the row's createdAt survives upserts and restarts only after the 15-minute prune", () => {
-    const service: string = fs
-      .readFileSync(
-        path.join(
-          __dirname,
-          "..",
-          "..",
-          "..",
-          "Common",
-          "Server",
-          "Services",
-          "CephResourceService.ts",
-        ),
-        "utf8",
-      )
-      .replace(WHITESPACE, " ");
-    const cleanup: string = fs
-      .readFileSync(
-        path.join(
-          __dirname,
-          "..",
-          "..",
-          "FeatureSet",
-          "Workers",
-          "Jobs",
-          "Ceph",
-          "CleanupStaleResources.ts",
-        ),
-        "utf8",
-      )
-      .replace(WHITESPACE, " ");
-    const upsertUpdate: string = segment(
-      service,
-      'ON CONFLICT ("projectId", "cephClusterId", "kind", "externalId") DO UPDATE SET',
-      "WHERE EXCLUDED",
+  test("the Rust worker registers Ceph:CleanupStaleResources to prune stale CephResource rows", () => {
+    const repoRoot: string = path.join(__dirname, "..", "..", "..", "..");
+    const catalog: string = fs.readFileSync(
+      path.join(
+        repoRoot,
+        "rust",
+        "crates",
+        "ou-workers",
+        "src",
+        "catalog_data.rs",
+      ),
+      "utf8",
+    );
+    const sweeps: string = fs.readFileSync(
+      path.join(
+        repoRoot,
+        "rust",
+        "crates",
+        "ou-workers",
+        "src",
+        "executors",
+        "domain_sweeps.rs",
+      ),
+      "utf8",
     );
 
-    expect(upsertUpdate).toContain('"lastSeenAt" = EXCLUDED."lastSeenAt"');
-    expect(upsertUpdate).not.toContain("createdAt");
-    expect(service).toContain(
-      'DELETE FROM "CephResource" WHERE "cephClusterId" = $1 AND "lastSeenAt" < $2',
+    expect(catalog).toContain('"Ceph:CleanupStaleResources"');
+    expect(sweeps).toContain('"Ceph:CleanupStaleResources"');
+    expect(sweeps).toContain(
+      'delete_stale_by_last_seen(&self.deps, "CephResource"',
     );
-    expect(service).toContain("return 15; } }");
-    expect(cleanup).toContain("CephResourceService.deleteStaleForCluster({");
   });
 
   /*

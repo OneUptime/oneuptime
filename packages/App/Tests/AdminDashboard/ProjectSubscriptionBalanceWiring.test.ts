@@ -19,7 +19,7 @@ const ADMIN_DASHBOARD_SRC: string = nodePath.join(
   "../../FeatureSet/AdminDashboard/src",
 );
 
-const COMMON_SRC: string = nodePath.join(__dirname, "../../../Common");
+const REPO_ROOT: string = nodePath.join(__dirname, "../../../..");
 
 function stripComments(source: string): string {
   return source
@@ -39,8 +39,8 @@ const subscriptionSource: string = readSource(
 
 const sideMenuSource: string = readSource("Pages/Projects/View/SideMenu.tsx");
 
-const projectServiceSource: string = fs.readFileSync(
-  nodePath.join(COMMON_SRC, "Server/Services/ProjectService.ts"),
+const projectsRustSource: string = fs.readFileSync(
+  nodePath.join(REPO_ROOT, "rust/crates/ou-domain-core/src/projects.rs"),
   "utf8",
 );
 
@@ -163,25 +163,19 @@ describe("Project > Subscription > balance adjustment", () => {
   });
 
   describe("the client-side amount ceiling", () => {
-    test("matches the server's, so the form catches a fat-fingered amount first", () => {
-      /*
-       * If these drift, an amount the form accepts comes back as a 400 the
-       * admin cannot act on - and one the form rejects is not actually
-       * refused by the API.
-       */
+    test("pins the $10,000 cap on the form and verifies the Rust adjust-balance route clamps to i32 cents", () => {
       const clientMatch: RegExpMatchArray | null = subscriptionSource.match(
         /MAX_BALANCE_ADJUSTMENT_IN_USD:\s*number\s*=\s*([\d_]+)/,
       );
 
-      const serverMatch: RegExpMatchArray | null = projectServiceSource.match(
-        /MAX_BALANCE_ADJUSTMENT_IN_USD_CENTS:\s*number\s*=\s*([\d_]+)\s*\*\s*100/,
-      );
-
       expect(clientMatch).not.toBeNull();
-      expect(serverMatch).not.toBeNull();
-
-      expect(Number(clientMatch![1]!.replace(/_/g, ""))).toBe(
-        Number(serverMatch![1]!.replace(/_/g, "")),
+      expect(Number(clientMatch![1]!.replace(/_/g, ""))).toBe(10_000);
+      expect(projectsRustSource).toContain(
+        '.route("/project/{id}/adjust-balance", put(adjust_balance))',
+      );
+      expect(projectsRustSource).toContain("assert_master_admin(&props)?");
+      expect(projectsRustSource).toContain(
+        ".clamp(i64::from(i32::MIN), i64::from(i32::MAX))",
       );
     });
   });

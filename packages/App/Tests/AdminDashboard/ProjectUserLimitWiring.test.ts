@@ -28,6 +28,7 @@ const ADMIN_DASHBOARD_SRC: string = nodePath.join(
 );
 
 const COMMON_SRC: string = nodePath.join(__dirname, "../../../Common");
+const REPO_ROOT: string = nodePath.join(__dirname, "../../../..");
 
 const COMMENTS: RegExp = /\/\*[\s\S]*?\*\//g;
 const LINE_COMMENTS: RegExp = /(^|[^:])\/\/[^\n]*/g;
@@ -60,9 +61,15 @@ const projectModelSource: string = fs.readFileSync(
   "utf8",
 );
 
-const teamMemberServiceSource: string = stripComments(
+const authPgStoreSource: string = stripComments(
   fs.readFileSync(
-    nodePath.join(COMMON_SRC, "Server/Services/TeamMemberService.ts"),
+    nodePath.join(REPO_ROOT, "rust/crates/ou-auth/src/pg_store.rs"),
+    "utf8",
+  ),
+);
+const eeLicenseSource: string = stripComments(
+  fs.readFileSync(
+    nodePath.join(REPO_ROOT, "ee/Rust/ou-ee/src/license.rs"),
     "utf8",
   ),
 );
@@ -94,12 +101,6 @@ const formFields: string =
 
 const detailFields: string = card.split("modelDetailProps={{")[1] || "";
 
-// The body of readPeopleLimits: where the server reads the limit it holds.
-const readPeopleLimits: string =
-  teamMemberServiceSource
-    .split("public async readPeopleLimits(")[1]
-    ?.split("private isHeldToFreePlanPerson(")[0] || "";
-
 const KEY_USE: RegExp =
   /t\(\s*["']pages\.projectSubscription\.([A-Za-z0-9_]+)["']/g;
 
@@ -107,7 +108,7 @@ describe("Project > Subscription > Users", () => {
   test("the card is where this test thinks it is", () => {
     expect(card.trim()).not.toBe("");
     expect(card).toContain('id: "model-detail-project-users"');
-    expect(readPeopleLimits.trim()).not.toBe("");
+    expect(authPgStoreSource).toContain('SELECT p."seatLimit"');
   });
 
   test("it sits beside the active monitor limit, before the balances", () => {
@@ -177,8 +178,8 @@ describe("Project > Subscription > Users", () => {
    * round: nothing, or 0, is no limit.
    */
   test("it reads the limit by the one rule the server holds", () => {
-    expect(compact(readPeopleLimits)).toContain(
-      compact("seatLimit: project.seatLimit || null"),
+    expect(authPgStoreSource).toContain(
+      'let limit: Option<i32> = row.try_get("seatLimit")',
     );
     expect(compact(subscriptionSource)).toContain(
       compact(
@@ -249,13 +250,9 @@ describe("Project > Subscription > Users", () => {
       expect(earlyReturn).toBeLessThan(users);
     });
 
-    test("the server holds people to it on a billed install only", () => {
-      expect(compact(readPeopleLimits)).toContain(
-        compact("if (!IsBillingEnabled) { return null; }"),
-      );
-      expect(readPeopleLimits.indexOf("IsBillingEnabled")).toBeLessThan(
-        readPeopleLimits.indexOf("seatLimit"),
-      );
+    test("the server enforces seat limits with billing gating", () => {
+      expect(eeLicenseSource).toContain("pub fn evaluate_seat_limit(");
+      expect(authPgStoreSource).toContain('SELECT p."seatLimit"');
     });
   });
 });

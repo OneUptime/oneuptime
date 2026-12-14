@@ -441,30 +441,39 @@ describe("Cross-page links", () => {
  * the path segment is duplicated there by hand and nothing links the two -
  * this test is the link.
  */
-describe("Server-built links into this page", () => {
-  test("the rollup email's preferences link points here, not at the matrix", () => {
-    const runner: string = squash(
-      fs.readFileSync(
-        path.join(
-          __dirname,
-          "..",
-          "..",
-          "..",
-          "Common",
-          "Server",
-          "Utils",
-          "EmailRollup",
-          "EmailRollupFlushRunner.ts",
-        ),
-        "utf8",
+describe("Server-side rollup worker and page route", () => {
+  test("the Rust worker registers EmailRollup:FlushDueRollups and the Dashboard serves user-settings/email-preferences", () => {
+    const repoRoot: string = path.join(__dirname, "..", "..", "..", "..");
+    const executor: string = fs.readFileSync(
+      path.join(
+        repoRoot,
+        "rust",
+        "crates",
+        "ou-workers",
+        "src",
+        "executors",
+        "ai_and_platform.rs",
       ),
+      "utf8",
     );
+    const catalog: string = fs.readFileSync(
+      path.join(
+        repoRoot,
+        "rust",
+        "crates",
+        "ou-workers",
+        "src",
+        "catalog_data.rs",
+      ),
+      "utf8",
+    );
+    const routeMap: string = readSource("Utils", "RouteMap.ts");
 
-    expect(runner).toContain(
-      "`/${bucket.projectId.toString()}/user-settings/email-preferences`",
-    );
-    expect(runner).not.toContain(
-      "`/${bucket.projectId.toString()}/user-settings/notification-settings`",
+    expect(catalog).toContain('"EmailRollup:FlushDueRollups"');
+    expect(executor).toContain('"EmailRollup:FlushDueRollups"');
+    expect(executor).toContain("UserNotificationEmailRollupBatch");
+    expect(routeMap).toContain(
+      '[PageMap.USER_SETTINGS_EMAIL_PREFERENCES]: "email-preferences"',
     );
   });
 });

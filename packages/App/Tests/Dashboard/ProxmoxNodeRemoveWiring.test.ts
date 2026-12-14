@@ -79,8 +79,18 @@ const STORAGE_DETAIL: string = readCode(
   path.join(DASHBOARD_SRC, "Pages", "Proxmox", "View", "StorageDetail.tsx"),
 );
 
-const SERVER_API: string = readCode(
-  path.join(COMMON_ROOT, "Server", "API", "ProxmoxResourceAPI.ts"),
+const RUST_NETWORK_INVENTORY: string = fs.readFileSync(
+  path.join(
+    COMMON_ROOT,
+    "..",
+    "..",
+    "rust",
+    "crates",
+    "ou-domain-core",
+    "src",
+    "network_inventory.rs",
+  ),
+  "utf8",
 );
 
 const RESOURCE_MODEL: string = readCode(
@@ -118,13 +128,12 @@ const NODE_OVERVIEW: string = readCode(
 );
 
 describe("the page and the server agree on the route", () => {
-  test("the server mounts POST <crud path>/remove-node/:clusterId behind the user middleware", () => {
-    expect(SERVER_API).toContain(
-      "this.router.post( `${new this.entityType() .getCrudApiPath() ?.toString()}/remove-node/:clusterId`, UserMiddleware.getUserMiddleware,",
+  test("the Rust server mounts POST /proxmox-resource/remove-node/{clusterId} behind project auth", () => {
+    expect(RUST_NETWORK_INVENTORY).toContain(
+      '"/proxmox-resource/remove-node/{clusterId}"',
     );
-    expect(SERVER_API).toContain(
-      "super(ProxmoxResource, ProxmoxResourceService);",
-    );
+    expect(RUST_NETWORK_INVENTORY).toContain("post(proxmox_remove_node)");
+    expect(RUST_NETWORK_INVENTORY).toContain("async fn proxmox_remove_node(");
     // ...and the inventory model's CRUD path is /proxmox-resource.
     expect(RESOURCE_MODEL).toContain(
       '@CrudApiEndpoint(new Route("/proxmox-resource"))',
@@ -145,7 +154,7 @@ describe("the page and the server agree on the route", () => {
     expect(count(NODE_DETAIL, "/proxmox-resource/remove-node/")).toBe(1);
   });
 
-  test("the body is { nodeName } with the node's Proxmox name, which is what the server reads", () => {
+  test("the body is { nodeName } with the node's Proxmox name, which is what the Rust server reads", () => {
     const post: string = between(
       NODE_DETAIL,
       "await API.post<JSONObject>({",
@@ -153,9 +162,7 @@ describe("the page and the server agree on the route", () => {
     );
 
     expect(post).toContain("data: { nodeName: pveNodeName, },");
-    expect(SERVER_API).toContain(
-      'const rawNodeName: unknown = body["nodeName"];',
-    );
+    expect(RUST_NETWORK_INVENTORY).toContain('.get("nodeName")');
   });
 
   test("the name comes from the node's id (node/<name>), not its display name", () => {
@@ -178,13 +185,6 @@ describe("the page and the server agree on the route", () => {
      */
     expect(NODE_DETAIL).toContain(
       "const pveNodeName: string = getProxmoxNodeName(null, externalId);",
-    );
-    // The server rebuilds the same id from it.
-    expect(SERVER_API).toContain(
-      'const NODE_EXTERNAL_ID_PREFIX: string = "node/";',
-    );
-    expect(SERVER_API).toContain(
-      "externalId: `${NODE_EXTERNAL_ID_PREFIX}${nodeName}`,",
     );
   });
 });

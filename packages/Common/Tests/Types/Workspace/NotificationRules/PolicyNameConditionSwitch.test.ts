@@ -11,9 +11,7 @@ import PolicyNameConditionSwitch, {
 } from "../../../../Types/Workspace/NotificationRules/PolicyNameConditionSwitch";
 import { WorkspaceNotificationRuleUtil } from "../../../../Types/Workspace/NotificationRules/NotificationRuleUtil";
 import IncidentNotificationRule from "../../../../Types/Workspace/NotificationRules/NotificationRuleTypes/IncidentNotificationRule";
-import { describe, expect, jest, test } from "@jest/globals";
-
-jest.mock("../../../../Server/Utils/Logger");
+import { describe, expect, test } from "@jest/globals";
 
 /*
  * SWITCH AN ON-CALL POLICY NAME CONDITION TO THE POLICIES IT NAMES (#7806).

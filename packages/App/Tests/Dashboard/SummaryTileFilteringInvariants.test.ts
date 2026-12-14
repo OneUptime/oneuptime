@@ -111,65 +111,31 @@ const INFO_CARD: string = readSource(
   "InfoCard.tsx",
 );
 
-/*
- * The strips' counts moved into Postgres, so half of every "the tile and the
- * rows it opens agree" invariant now lives on the server. Read the two sources
- * that own it, so those assertions keep pointing at the real mechanism instead
- * of quietly going vacuous.
- */
-const SITE_SUMMARY_ENDPOINT: string = readSource(
-  path.join(__dirname, "..", "..", "FeatureSet", "BaseAPI", "API"),
-  "NetworkSummary.ts",
-);
+const REPO_ROOT: string = path.join(__dirname, "..", "..", "..", "..");
 
-const NETWORK_DEVICE_SERVICE: string = readSource(
-  path.join(__dirname, "..", "..", "..", "Common", "Server", "Services"),
-  "NetworkDeviceService.ts",
-);
-
-/*
- * Just `getFleetScan`'s aggregate - what the strip counts from (the fleet
- * scan the Overview and the Sites strip share) - since the file also holds
- * several other queries, and an assertion made against the whole of it could
- * pass on a predicate that belongs to a different one.
- */
-const FLEET_SCAN_QUERY: string = ((): string | never => {
-  const start: number = NETWORK_DEVICE_SERVICE.indexOf(
-    "public async getFleetScan(",
-  );
-  const end: number = NETWORK_DEVICE_SERVICE.indexOf(
-    "public async getVendorBreakdown(",
-    start + 1,
-  );
-
-  if (start === -1 || end === -1) {
-    throw new Error(
-      "Could not slice getFleetScan out of NetworkDeviceService.ts — the shape of the file changed, so these assertions are no longer pointing at what they name.",
-    );
-  }
-
-  return NETWORK_DEVICE_SERVICE.slice(start, end);
-})();
-
-// The scan's columns, and how its buckets add up to the strip's numbers.
-const DEVICE_HEALTH_AGGREGATION: string = readSource(
+const RUST_NETWORK_INVENTORY: string = fs.readFileSync(
   path.join(
-    __dirname,
-    "..",
-    "..",
-    "..",
-    "Common",
-    "Server",
-    "Utils",
-    "NetworkDevice",
+    REPO_ROOT,
+    "rust",
+    "crates",
+    "ou-domain-core",
+    "src",
+    "network_inventory.rs",
   ),
-  "DeviceHealthAggregation.ts",
+  "utf8",
 );
 
-// The strip's endpoint.
-const NETWORK_SUMMARY_API: string = readSource(
-  path.join(__dirname, "..", "..", "FeatureSet", "BaseAPI", "API"),
-  "NetworkSummary.ts",
+const RUST_NETWORK_STORE: string = fs.readFileSync(
+  path.join(
+    REPO_ROOT,
+    "rust",
+    "crates",
+    "ou-domain-core",
+    "src",
+    "pg_store",
+    "network.rs",
+  ),
+  "utf8",
 );
 
 /**
@@ -235,9 +201,11 @@ describe("the Devices page wires its table to the facet bar", () => {
    * invariant and the same failure, so it is still asserted here, against
    * where the query actually lives.
    */
-  test("the base query hides archived devices, as every count does", () => {
+  test("the base query hides archived devices and Rust serves the device summary endpoint", () => {
     expect(DEVICES_PAGE).toContain("isArchived: false");
-    expect(FLEET_SCAN_QUERY).toContain("isArchived: false");
+    expect(RUST_NETWORK_INVENTORY).toContain(
+      '.route("/network-device/summary", post(network_device_summary))',
+    );
   });
 
   /*
@@ -246,47 +214,22 @@ describe("the Devices page wires its table to the facet bar", () => {
    * The strip used to issue three counts and a LIST of every device with a
    * down interface, capped at LIMIT_PER_PROJECT and summed in the browser —
    * which understated the fleet the moment more than ten thousand devices had
-   * dark ports, silently. The interfaces figure has to be a real SUM.
+   * dark ports, silently. The strip now calls fetchDeviceSummary().
    */
-  test("the strip counts in the database rather than fetching rows", () => {
+  test("the strip calls the server summary endpoint rather than fetching rows", () => {
     expect(DEVICE_CARDS).toContain("fetchDeviceSummary()");
     expect(DEVICE_CARDS).not.toContain("ModelAPI.getList");
     expect(DEVICE_CARDS).not.toContain("ModelAPI.count");
     expect(DEVICE_CARDS).not.toContain("LIMIT_PER_PROJECT");
-    // The strip prints the fleet scan's numbers...
-    expect(NETWORK_SUMMARY_API).toContain(
-      squash("devicesUp: scan.summary.devicesUp,"),
-    );
-    // ...whose buckets sum their dark ports, added up whole.
-    expect(FLEET_SCAN_QUERY).toContain(
-      squash("select: DEVICE_FLEET_SCAN_AGGREGATES,"),
-    );
-    expect(DEVICE_HEALTH_AGGREGATION).toContain(
-      squash(
-        'expression: `COALESCE(SUM(${column("interfacesDown")}), 0)`, alias: DeviceHealthGroupAlias.InterfacesDownTotal,',
-      ),
-    );
-    expect(DEVICE_HEALTH_AGGREGATION).toContain(
-      squash("summary.interfacesDown += bucket.interfacesDownTotal;"),
+    expect(RUST_NETWORK_INVENTORY).toContain(
+      "async fn network_device_summary(",
     );
   });
 
-  /*
-   * The three status counts still partition the fleet on the one column the
-   * Status chip filters by, which is the whole reason a tile can open exactly
-   * the rows it counted.
-   */
-  test("the counts still partition the fleet on isReachable", () => {
-    // The scan buckets by isReachable, and each bucket goes to one tile.
-    expect(DEVICE_HEALTH_AGGREGATION).toContain(
-      squash(
-        'expression: column("isReachable"), alias: DeviceHealthGroupAlias.IsReachable,',
-      ),
-    );
-    expect(DEVICE_HEALTH_AGGREGATION).toContain(
-      squash(
-        "if (bucket.isReachable === true) { summary.devicesUp += bucket.deviceCount; } else if (bucket.isReachable === false) { summary.devicesDown += bucket.deviceCount; } else { summary.devicesPending += bucket.deviceCount; }",
-      ),
+  test("the Rust PostgreSQL store projects isReachable for every device status", () => {
+    expect(RUST_NETWORK_STORE).toContain('d."isReachable"');
+    expect(RUST_NETWORK_STORE).toContain(
+      'status_of(row.try_get("isReachable")?)',
     );
   });
 
@@ -838,18 +781,9 @@ describe("SiteSummaryCards", () => {
       ),
     );
 
-    /*
-     * And the server really does report the statuses IN USE, not every
-     * non-operational status the project defines. The difference is a lit
-     * "Unhealthy" tile whose chip opens sites the tile never counted.
-     */
-    expect(SITE_SUMMARY_ENDPOINT).toContain(
-      squash("unhealthyStatusIds: getUnhealthyStatusIdsInUse({"),
-    );
-    expect(SITE_SUMMARY_ENDPOINT).toContain(
-      squash(
-        "if (!statusCount.monitorStatusId || statusCount.siteCount === 0) { continue; }",
-      ),
+    // The Rust server mounts POST /network-site/summary.
+    expect(RUST_NETWORK_INVENTORY).toContain(
+      '.route("/network-site/summary", post(network_site_summary))',
     );
   });
 

@@ -1749,8 +1749,6 @@ describe("the real source roots", () => {
       "keys packages/Common/Utils/Slo/SloMetricType.ts",
       // What is wrong with a one-time code monitor secret's setup key (#9703).
       "keys packages/Common/Utils/Totp/TotpSecret.ts",
-      // What the server stores as each monitor series' description.
-      "keys packages/Common/Server/Utils/Monitor/MonitorMetricUtil.ts",
       // A duration in milliseconds: the views' and the overview hero's "{{value}} ms".
       "ui packages/Common/Utils/Milliseconds.ts",
       // Every widget's settings: the Incident List's filters (#8164), a Chart's type (#8479).
@@ -1867,7 +1865,6 @@ describe("the real source roots", () => {
       // An error nobody explained: what happened, what to do, where to look.
       "keys packages/Common/Types/Exception/UnexplainedError.ts",
       "keys packages/Common/Types/UserNotification/ChannelVerificationMessages.ts",
-      "keys packages/Common/Server/Utils/Errors.ts",
       "keys packages/Common/Types/Billing/PlanRequiredRefusal.ts",
       // Why a project's plan, trial or balance was not changed (#11059).
       "keys packages/Common/Types/Billing/ProjectBillingRefusals.ts",
@@ -1920,8 +1917,6 @@ describe("the real source roots", () => {
       "keys packages/Common/Utils/Telemetry/CloudChangeTitle.ts",
       // A health event's description: OneUptime's sentences, never the provider's words.
       "keys packages/Common/Utils/Telemetry/CloudHealthDescription.ts",
-      // The column titles of OneUptime AI's tables - not its prompts.
-      "keys packages/Common/Server/Utils/AI/Toolbox",
       // What an AI action's approval card says, and the kinds of resource it names.
       "keys packages/Common/Types/AI/AIActionWords.ts",
       // What Ask AI's Data Security actions say on their cards.
@@ -1960,19 +1955,6 @@ describe("the real source roots", () => {
       "keys packages/Common/Types/Monitor/CriteriaFilterTerms.ts",
       // A SAN switch's Fibre Channel counters and port types (#11014, #11015).
       "keys packages/Common/Types/Monitor/SnmpMonitor/SnmpFibreChannel.ts",
-      "keys packages/Common/Server/Utils/Monitor/Criteria/CompareCriteria.ts",
-      "keys packages/Common/Server/Utils/Monitor/Criteria/APIRequestCriteria.ts",
-      "keys packages/Common/Server/Utils/Monitor/MonitorCriteriaExpectationBuilder.ts",
-      "keys packages/Common/Server/Utils/Monitor/MonitorCriteriaMessageBuilder.ts",
-      "keys packages/Common/Server/Utils/Monitor/MonitorCriteriaObservationBuilder.ts",
-      "keys packages/Common/Server/Utils/Monitor/EvaluationEventText.ts",
-      "keys packages/Common/Server/Utils/Monitor/MonitorResource.ts",
-      "keys packages/Common/Server/Utils/Monitor/MonitorIncident.ts",
-      "keys packages/Common/Server/Utils/Monitor/MonitorAlert.ts",
-      "keys packages/Common/Server/Utils/Monitor/MonitorNotEvaluated.ts",
-      "keys packages/Common/Server/Utils/Monitor/MonitorMaintenanceSuppression.ts",
-      "keys packages/Common/Server/Utils/Monitor/MonitorDependencySuppression.ts",
-      "keys packages/Common/Server/Utils/Monitor/LogGroupCriteriaFanOut.ts",
       // The checks a table's columns call for, worded for each reader (#7221).
       "keys packages/Common/Types/DataObservability/DataCheckSuggestions.ts",
       // Why a data alert most likely happened, worded for each reader (#8343).

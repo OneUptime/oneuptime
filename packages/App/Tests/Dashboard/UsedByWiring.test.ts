@@ -275,30 +275,24 @@ describe("where a record is removed, it says what still uses it", () => {
   });
 });
 
-describe("the server answers", () => {
+describe("the client request and Rust incidents API", () => {
   test("a list's selection is counted with one request, a POST of its ids", () => {
-    const api: string = fs.readFileSync(
-      path.join(__dirname, "../../../Common/Server/API/UsedByAPI.ts"),
-      "utf8",
-    );
     const client: string = read("Components/UsedBy/UsedByApi.ts");
 
-    expect(api).toContain("router.post(\n  `${USED_BY_API_PATH}/:recordKind`,");
     expect(client).toContain("await API.post<JSONObject>({");
     expect(client).toContain("url: getUsedBySummariesUrl(data),");
   });
 
-  test("the Used by router is mounted beside Who is told", () => {
+  test("the Rust incidents API mounts Who is told", () => {
     const source: string = fs.readFileSync(
-      path.join(__dirname, "../../FeatureSet/BaseAPI/Index.ts"),
+      path.join(
+        __dirname,
+        "../../../../rust/crates/ou-domain-incidents/src/incidents_api.rs",
+      ),
       "utf8",
     );
 
-    expect(source).toContain(
-      'import UsedByAPI from "Common/Server/API/UsedByAPI";',
-    );
-    expect(source).toContain(
-      "app.use(`/${APP_NAME.toLocaleLowerCase()}`, UsedByAPI);",
-    );
+    expect(source).toContain('"/who-is-told/draft"');
+    expect(source).toContain('"/who-is-told/monitor/{monitorId}"');
   });
 });

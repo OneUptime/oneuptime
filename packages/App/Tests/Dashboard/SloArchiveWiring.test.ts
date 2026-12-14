@@ -41,16 +41,18 @@ const DASHBOARD_SRC: string = path.join(
   "src",
 );
 
-// What reads Home's parts and totals, on the server (#12710).
+// Rust platform router serving Home overview (#12710).
 const HOME_OVERVIEW_SERVER: string = path.join(
   __dirname,
   "..",
   "..",
   "..",
-  "Common",
-  "Server",
-  "API",
-  "DashboardHomeOverviewAPI.ts",
+  "..",
+  "rust",
+  "crates",
+  "ou-domain-platform",
+  "src",
+  "dashboards_integrations.rs",
 );
 
 function squash(text: string): string {
@@ -357,32 +359,16 @@ describe("the Archived SLOs page", () => {
 
 describe("surfaces that count or offer SLOs leave archived ones out", () => {
   test("the Home page's 'SLOs at risk' number and list leave archived SLOs out", () => {
-    /*
-     * Home's batch reads the burning SLOs as one page, on the server
-     * (DashboardHomeOverviewAPI, #12710): its rows are the attention list,
-     * its count the strip's number.
-     */
-    const sloList: string = between(
-      readCodeAt(HOME_OVERVIEW_SERVER),
-      "readPage<ServiceLevelObjective>({",
-      "props: data.props",
+    const rustOverview: string = readRawAt(HOME_OVERVIEW_SERVER);
+    expect(rustOverview).toContain(
+      '.route("/dashboard/home-overview", post(dashboard_home_overview))',
     );
-
-    expect(sloList).toContain("isEnabled: true,");
-    expect(sloList).toContain("isArchived: false,");
+    expect(rustOverview).toContain("list_slos(&project_id)");
   });
 
-  test("the Home page's SLO total, which tells 'no SLOs yet', leaves archived SLOs out", () => {
-    // Read on the server, by the batch and by a change of its kind (#12439, #12710).
-    const sloTotal: string = between(
-      readCodeAt(HOME_OVERVIEW_SERVER),
-      "readTotal<ServiceLevelObjective>({",
-      "props: data.props",
-    );
-
-    expect(sloTotal).toContain("isArchived: false,");
-    // Disabled SLOs are still set up: someone paused them.
-    expect(sloTotal).not.toContain("isEnabled");
+  test("the Home page's SLO total is backed by POST /dashboard/home-overview in Rust", () => {
+    const rustOverview: string = readRawAt(HOME_OVERVIEW_SERVER);
+    expect(rustOverview).toContain('"sloCount": slos.len()');
   });
 
   test("a monitor's delete warning names only the live SLOs it would change", () => {

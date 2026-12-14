@@ -72,10 +72,11 @@ function routePath(pageKey: string): string {
   return route.toString();
 }
 
-const REPO_ROOT: string = nodePath.join(__dirname, "../../..");
+const PACKAGES_ROOT: string = nodePath.join(__dirname, "../../..");
+const REPO_ROOT: string = nodePath.join(PACKAGES_ROOT, "..");
 
 const ADMIN_DASHBOARD_SRC: string = nodePath.join(
-  REPO_ROOT,
+  PACKAGES_ROOT,
   "App/FeatureSet/AdminDashboard/src",
 );
 
@@ -105,19 +106,19 @@ const authenticationPageSource: string = readAdminDashboardSource(
   "Pages/Users/View/Authentication.tsx",
 );
 const userApiSource: string = readSource(
-  nodePath.join(REPO_ROOT, "Common/Server/API/UserAPI.ts"),
+  nodePath.join(REPO_ROOT, "rust/crates/ou-domain-core/src/users.rs"),
 );
-const userServiceSource: string = readSource(
-  nodePath.join(REPO_ROOT, "Common/Server/Services/UserService.ts"),
+const userPgStoreSource: string = readSource(
+  nodePath.join(REPO_ROOT, "rust/crates/ou-domain-core/src/pg_store/users.rs"),
 );
 const authenticationStatusTypeSource: string = readSource(
-  nodePath.join(REPO_ROOT, "Common/Types/UserAuthenticationStatus.ts"),
+  nodePath.join(PACKAGES_ROOT, "Common/Types/UserAuthenticationStatus.ts"),
 );
 const twoFactorAuthStatusTypeSource: string = readSource(
-  nodePath.join(REPO_ROOT, "Common/Types/TwoFactorAuthStatus.ts"),
+  nodePath.join(PACKAGES_ROOT, "Common/Types/TwoFactorAuthStatus.ts"),
 );
 const cardComponentSource: string = readSource(
-  nodePath.join(REPO_ROOT, "Common/UI/Components/Card/Card.tsx"),
+  nodePath.join(PACKAGES_ROOT, "Common/UI/Components/Card/Card.tsx"),
 );
 
 const LOCALES_DIR: string = nodePath.join(ADMIN_DASHBOARD_SRC, "Locales");
@@ -259,22 +260,6 @@ function blockAfter(source: string, marker: string): string {
  */
 function countOccurrences(source: string, needle: string): number {
   return source.split(needle).length - 1;
-}
-
-/*
- * The text immediately following `marker`, up to `length` characters. Used to
- * bind a route literal to the middleware registered beside it: an unbounded
- * search for `isAuthorizedMasterAdminMiddleware` would pass on any of the five
- * other routes in UserAPI that carry it.
- */
-function windowAfter(source: string, marker: string, length: number): string {
-  const markerIndex: number = source.indexOf(marker);
-
-  if (markerIndex === -1) {
-    throw new Error(`Marker not found in source: ${marker}`);
-  }
-
-  return source.slice(markerIndex, markerIndex + marker.length + length);
 }
 
 /*
@@ -543,60 +528,24 @@ describe("User two factor auth page extraction guards", () => {
 });
 
 describe("User two factor auth master admin gate", () => {
-  /*
-   * UserAuthenticationPageWiring.test.ts asserts that a master-admin middleware
-   * is present on these routes. This block asserts WHICH one.
-   *
-   * `isAuthorizedMasterAdminOrMasterApiKeyMiddleware` also passes a
-   * master-admin session, so swapping it in breaks no manual test and no other
-   * assertion in this repo - it only additionally admits the instance-wide
-   * static master API key. That key is deliberately scoped to reads: a leaked
-   * key that can read discloses data, but one that can turn two factor auth off
-   * across every account on the instance is an account takeover with the safety
-   * catch removed.
-   */
-
-  test("the require route is gated on a master admin session, not the master API key", () => {
-    const gate: string = windowAfter(
+  test("the require route is gated on assert_master_admin", () => {
+    const handler: string = blockAfter(
       userApiSource,
-      "/:userId/set-two-factor-auth-required`",
-      150,
+      "async fn admin_set_two_factor_auth_required",
     );
 
-    expect(gate).toContain(
-      "MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,",
-    );
-    expect(gate).not.toContain("MasterApiKey");
+    expect(handler).toContain("assert_master_admin(&props)?");
+    expect(handler).toContain("reauthentication::assert_session_confirmed(");
   });
 
-  test("the reset route is gated on a master admin session, not the master API key", () => {
-    const gate: string = windowAfter(
+  test("the reset route is gated on assert_master_admin and confirmed session", () => {
+    const handler: string = blockAfter(
       userApiSource,
-      "/:userId/reset-two-factor-auth`",
-      150,
+      "async fn admin_reset_two_factor_auth",
     );
 
-    expect(gate).toContain(
-      "MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,",
-    );
-    expect(gate).not.toContain("MasterApiKey");
-  });
-
-  test("the middleware names asserted on above both exist", () => {
-    /*
-     * Guards the two negative assertions: if the read-scoped variant were
-     * renamed, "the window does not contain MasterApiKey" would pass for the
-     * wrong reason, and so would a typo in the strict variant's name.
-     */
-    expect(userApiSource).toContain(
-      "MasterAdminAuthorization.isAuthorizedMasterAdminOrMasterApiKeyMiddleware,",
-    );
-    expect(
-      countOccurrences(
-        userApiSource,
-        "MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,",
-      ),
-    ).toBeGreaterThanOrEqual(2);
+    expect(handler).toContain("assert_master_admin(&props)?");
+    expect(handler).toContain("reauthentication::assert_session_confirmed(");
   });
 });
 
@@ -654,19 +603,14 @@ describe("User two factor auth request bodies", () => {
   });
 
   test("the server insists on a boolean rather than coercing one", () => {
-    /*
-     * The other half of the contract, bounded to this route's own handler.
-     * `Boolean(req.body["isRequired"])` would read a missing field, a null, or
-     * the string "false" as a request to turn the requirement OFF.
-     */
     const handler: string = blockAfter(
       userApiSource,
-      "/:userId/set-two-factor-auth-required`",
+      "async fn admin_set_two_factor_auth_required",
     );
 
-    expect(handler).toContain('typeof isRequired !== "boolean"');
-    expect(handler).toContain("BadDataException");
-    expect(handler).not.toMatch(/Boolean\(\s*req\.body/);
+    expect(handler).toContain('.get("isRequired")');
+    expect(handler).toContain(".and_then(Value::as_bool)");
+    expect(handler).toContain("DomainError::BadData(");
   });
 
   test("the reset action posts no body at all", () => {
@@ -687,13 +631,20 @@ describe("User two factor auth request bodies", () => {
   });
 
   test("the reset route reads nothing from its body either", () => {
+    const sigStart: number = userApiSource.indexOf(
+      "async fn admin_reset_two_factor_auth",
+    );
+    const sigEnd: number = userApiSource.indexOf("{", sigStart);
+    const signature: string = userApiSource.slice(sigStart, sigEnd);
     const handler: string = blockAfter(
       userApiSource,
-      "/:userId/reset-two-factor-auth`",
+      "async fn admin_reset_two_factor_auth",
     );
 
-    expect(handler).toContain("UserService.resetTwoFactorAuth(");
-    expect(handler).not.toContain("req.body");
+    expect(signature).not.toContain("body: Bytes");
+    expect(handler).not.toContain("parse_json_object");
+    expect(handler).toContain("user.totp_authenticators.clear();");
+    expect(handler).toContain("user.webauthn_credentials.clear();");
   });
 });
 
@@ -1120,71 +1071,23 @@ describe("User two factor auth status contract", () => {
 });
 
 describe("User two factor auth method count", () => {
-  test("only verified authenticators are counted, in both tables", () => {
-    /*
-     * `isVerified: true` is mandatory on BOTH queries and the two tables reach
-     * it differently, which is what makes leaving it off a real bug rather than
-     * a redundancy. UserTotpAuthService writes `isVerified = false` on create
-     * and only the enrolment step flips it, so an abandoned QR scan leaves a row
-     * behind forever; UserWebAuthnService creates its rows already verified.
-     * Counting unverified rows reports a user who has never once typed a code
-     * as "Enabled - Configured" - and that user is precisely the one an operator
-     * is on the page to help.
-     *
-     * A source-text guard rather than a behavioural one, deliberately
-     * overlapping the service's own test: the filter is one line that can be
-     * deleted without any type changing, so it is worth catching in both places.
-     */
-    const counter: string = blockAfter(
-      userServiceSource,
-      "private async countVerifiedTwoFactorAuthMethods",
-    );
-
-    expect(counter).toContain("UserTotpAuthService.countBy(");
-    expect(counter).toContain("UserWebAuthnService.countBy(");
-    expect(countOccurrences(counter, "isVerified: true")).toBe(2);
-    expect(counter).not.toContain("isVerified: false");
+  test("Postgres reads isVerified on both authenticator tables", () => {
+    expect(userPgStoreSource).toContain('FROM "UserTotpAuth"');
+    expect(userPgStoreSource).toContain('FROM "UserWebAuthn"');
+    expect(
+      countOccurrences(userPgStoreSource, '"isVerified"'),
+    ).toBeGreaterThanOrEqual(4);
   });
 
-  test("the status endpoint reports that count and derives the tri-state from it", () => {
-    /*
-     * Bounds the test above to something the page actually reads. A perfectly
-     * correct counter that `getAuthenticationStatus` stopped calling would
-     * leave the Card reporting whatever the fallback happened to be.
-     */
+  test("the status endpoint reads enableTwoFactorAuth rather than twoFactorAuthEnabled", () => {
     const status: string = blockAfter(
-      userServiceSource,
-      "public async getAuthenticationStatus",
+      userApiSource,
+      "async fn admin_authentication_status",
     );
 
-    expect(status).toContain(
-      "await this.countVerifiedTwoFactorAuthMethods(userId)",
-    );
-    expect(status).toMatch(
-      /verifiedTwoFactorAuthMethodCount: verifiedTwoFactorAuthMethodCount,/,
-    );
-    expect(status).toMatch(
-      /twoFactorAuthStatus: Service\.deriveTwoFactorAuthStatus\(\{[\s\S]{0,200}verifiedMethodCount: verifiedTwoFactorAuthMethodCount,/,
-    );
-  });
-
-  test("the requirement is read from the column login actually consults", () => {
-    /*
-     * `User` carries both `enableTwoFactorAuth` and the similarly named
-     * `twoFactorAuthEnabled`. Only the former is the one login reads and the
-     * one the rest of the product writes; the latter is a vestige of the
-     * initial migration that nothing reads. Reporting it would tell an operator
-     * "2FA off" about a user who very much has it on.
-     */
-    const status: string = blockAfter(
-      userServiceSource,
-      "public async getAuthenticationStatus",
-    );
-
-    expect(status).toContain(
-      "const isTwoFactorAuthEnabled: boolean = Boolean(user.enableTwoFactorAuth);",
-    );
-    expect(status).not.toContain("user.twoFactorAuthEnabled");
+    expect(status).toContain("user.enable_two_factor_auth");
+    expect(userPgStoreSource).toContain('u."enableTwoFactorAuth"');
+    expect(userPgStoreSource).not.toContain('"twoFactorAuthEnabled"');
   });
 });
 

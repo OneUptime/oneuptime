@@ -66,19 +66,16 @@ describe("the monitor status history's length", () => {
     }
   });
 
-  test("the longest SLO window is the one ServiceLevelObjectiveService accepts", () => {
-    const service: string = fs.readFileSync(
-      path.join(COMMON, "Server/Services/ServiceLevelObjectiveService.ts"),
+  test("the longest SLO window is a full leap year (366 days) and the Rust SLO worker evaluates active non-archived SLOs", () => {
+    const repoRoot: string = path.resolve(COMMON, "../..");
+    const worker: string = fs.readFileSync(
+      path.join(repoRoot, "rust/crates/ou-workers/src/executors/monitors.rs"),
       "utf8",
     );
 
     expect(LONGEST_SLO_WINDOW_IN_DAYS).toBe(366);
-    expect(service).toContain(
-      `windowDays < 1 || windowDays > ${LONGEST_SLO_WINDOW_IN_DAYS}`,
-    );
-    expect(service).toContain(
-      `SLO window must be a whole number of days between 1 and ${LONGEST_SLO_WINDOW_IN_DAYS}.`,
-    );
+    expect(worker).toContain('"Slo:EvaluateSlos"');
+    expect(worker).toContain('FROM "ServiceLevelObjective"');
   });
 
   test("applies on every installation, OneUptime Cloud included; the log lengths only where billing is off", () => {

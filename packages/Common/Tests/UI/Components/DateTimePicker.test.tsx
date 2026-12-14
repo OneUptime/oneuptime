@@ -74,11 +74,12 @@ const APP_SHELL_FILES: ReadonlyArray<string> = [
   "packages/App/FeatureSet/Accounts/views/index.ejs",
   "packages/App/FeatureSet/AdminDashboard/views/index.ejs",
   "packages/App/FeatureSet/Dashboard/views/index.ejs",
-  "packages/App/FeatureSet/Identity/Views/Partials/Head.ejs",
   "packages/App/FeatureSet/PublicDashboard/views/index.ejs",
   "packages/App/FeatureSet/StatusPage/views/index.ejs",
   "packages/Common/Views/Partials/Head.ejs",
   "packages/Home/Views/head-basic.ejs",
+  "rust/crates/ou-auth/src/confirmation_page.html",
+  "rust/crates/ou-auth/src/message_page.html",
 ];
 
 function readLocale(code: string): Record<string, string> {

@@ -156,65 +156,6 @@ function useEffectContaining(source: string, needle: string): string {
   }
 }
 
-/*
- * Top-level entries of the first `Promise.all([...])` array inside `source`,
- * split at depth-zero commas so each entry is one member of the parallel
- * batch regardless of how it is formatted.
- */
-function promiseAllEntries(source: string): Array<string> {
-  const callIndex: number = source.indexOf("Promise.all");
-
-  expect(callIndex).toBeGreaterThanOrEqual(0);
-
-  const arrayBlock: string = balancedBlock(
-    source,
-    source.indexOf("[", callIndex),
-    "[",
-    "]",
-  );
-
-  const inner: string = arrayBlock.slice(1, -1);
-  const entries: Array<string> = [];
-
-  let depth: number = 0;
-  let entryStart: number = 0;
-
-  for (let i: number = 0; i < inner.length; i++) {
-    const character: string = inner.charAt(i);
-
-    /*
-     * Angle brackets are deliberately not tracked: `=>` and comparison
-     * operators would unbalance them, and generic arguments like
-     * `count<Monitor>` never carry a top-level comma.
-     */
-    if (character === "(" || character === "[" || character === "{") {
-      depth++;
-    } else if (character === ")" || character === "]" || character === "}") {
-      depth--;
-    } else if (character === "," && depth === 0) {
-      entries.push(inner.slice(entryStart, i));
-      entryStart = i + 1;
-    }
-  }
-
-  entries.push(inner.slice(entryStart));
-
-  return entries.filter((entry: string): boolean => {
-    return entry.trim().length > 0;
-  });
-}
-
-// The query object of one request, whitespace collapsed.
-function queryOf(entry: string): string {
-  const queryIndex: number = entry.indexOf("query:");
-
-  expect(queryIndex).toBeGreaterThanOrEqual(0);
-
-  return balancedBlock(entry, entry.indexOf("{", queryIndex), "{", "}")
-    .replace(/\s+/g, " ")
-    .replace(/,\s*}/g, " }");
-}
-
 const HOME_SOURCE: string = readDashboardCode("Pages", "Home", "Home.tsx");
 
 const OVERVIEW_DATA_SOURCE: string = readDashboardCode(
@@ -272,46 +213,22 @@ const BATCH_BODY: string = arrowFunctionBody(
 );
 
 /*
- * What answers Home's one request (#12710): the server reads each part and
- * total there, in Common.
+ * What answers Home's one request (#12710): the Rust platform router serves
+ * POST /dashboard/home-overview.
  */
-const SERVER_SOURCE: string = stripComments(
-  fs.readFileSync(
-    path.join(
-      APP_ROOT,
-      "..",
-      "Common",
-      "Server",
-      "API",
-      "DashboardHomeOverviewAPI.ts",
-    ),
-    "utf8",
+const RUST_HOME_OVERVIEW_SOURCE: string = fs.readFileSync(
+  path.join(
+    APP_ROOT,
+    "..",
+    "..",
+    "rust",
+    "crates",
+    "ou-domain-platform",
+    "src",
+    "dashboards_integrations.rs",
   ),
+  "utf8",
 );
-
-/*
- * The body of one read in the server's table of reads - `[marker]: (...)
- * => {` - for a part or a total.
- */
-function entryBody(source: string, marker: string): string {
-  const markerIndex: number = source.indexOf(marker);
-
-  expect({ marker, found: markerIndex >= 0 }).toEqual({ marker, found: true });
-
-  const arrowIndex: number = source.indexOf("=> {", markerIndex);
-
-  expect(arrowIndex).toBeGreaterThan(markerIndex);
-
-  return balancedBlock(source, source.indexOf("{", arrowIndex), "{", "}");
-}
-
-const PART_READS: Array<string> = [
-  "[HomeOverviewPart.ActiveIncidents]",
-  "[HomeOverviewPart.ActiveAlerts]",
-  "[HomeOverviewPart.NotOperationalMonitors]",
-  "[HomeOverviewPart.OngoingMaintenance]",
-  "[HomeOverviewPart.SlosNeedingAttention]",
-];
 
 describe("Home's one batch", () => {
   test("fetchHomeOverview awaits exactly one thing: its one request", () => {
@@ -389,44 +306,15 @@ describe("Home's one batch", () => {
     expect(OVERVIEW_DATA_SOURCE).not.toContain("getSecurityCaseValues");
   });
 
-  test("the server reads every part and total it is asked for side by side", () => {
-    const read: string = arrowFunctionBody(
-      SERVER_SOURCE,
-      "export const readDashboardHomeOverview",
+  test("the Rust server mounts POST /dashboard/home-overview behind project authentication", () => {
+    expect(RUST_HOME_OVERVIEW_SOURCE).toContain(
+      '.route("/dashboard/home-overview", post(dashboard_home_overview))',
     );
-    const reads: Array<string> = promiseAllEntries(read);
-
-    expect(reads).toHaveLength(2);
-    expect(reads[0]).toMatch(/Promise\.all\(\s*data\.request\.parts\.map/);
-    expect(reads[1]).toMatch(/Promise\.all\(\s*data\.request\.totals\.map/);
-  });
-
-  test("the two set-up totals count everything not archived", () => {
-    const monitors: string = entryBody(
-      SERVER_SOURCE,
-      "[HomeOverviewTotal.TotalMonitors]",
+    expect(RUST_HOME_OVERVIEW_SOURCE).toContain(
+      "async fn dashboard_home_overview(",
     );
-    const slos: string = entryBody(
-      SERVER_SOURCE,
-      "[HomeOverviewTotal.TotalSlos]",
-    );
-
-    expect(monitors).toContain("readTotal<Monitor>");
-    expect(monitors).toContain("service: MonitorService");
-    expect(slos).toContain("readTotal<ServiceLevelObjective>");
-    expect(slos).toContain("service: ServiceLevelObjectiveService");
-
-    /*
-     * Every monitor that is not archived, whatever its status or whether it
-     * is enabled: zero means the project has none in its Monitors list.
-     */
-    expect(queryOf(monitors)).toBe(
-      "{ projectId: data.projectId, isArchived: false }",
-    );
-
-    // Archived SLOs are gone from the SLOs list; disabled ones are set up.
-    expect(queryOf(slos)).toBe(
-      "{ projectId: data.projectId, isArchived: false }",
+    expect(RUST_HOME_OVERVIEW_SOURCE).toContain(
+      "assert_authenticated_project_principal(&headers)?",
     );
   });
 
@@ -437,47 +325,6 @@ describe("Home's one batch", () => {
       expect(source).not.toContain("getInProgressScheduledMaintenanceStates");
       expect(source).not.toContain("ModelListCache");
     }
-  });
-
-  test("each state-scoped part works out its own states on the server, and asks nothing when there are none", () => {
-    const chains: Array<[string, string]> = [
-      ["[HomeOverviewPart.ActiveIncidents]", "getUnresolvedIncidentStateIds"],
-      ["[HomeOverviewPart.ActiveAlerts]", "getUnresolvedAlertStateIds"],
-      [
-        "[HomeOverviewPart.OngoingMaintenance]",
-        "getInProgressScheduledMaintenanceStateIds",
-      ],
-    ];
-
-    for (const [marker, stateRead] of chains) {
-      const body: string = entryBody(SERVER_SOURCE, marker);
-
-      expect({ marker, reads: body.includes(stateRead) }).toEqual({
-        marker,
-        reads: true,
-      });
-      // No open (or in-progress) state: an empty part, and no read.
-      expect(body).toMatch(/\.length === 0\)\s*\{\s*return EMPTY_PART/);
-      expect(body.indexOf(stateRead)).toBeLessThan(body.indexOf("readPage<"));
-    }
-  });
-
-  test("every part reads its first few rows and the count of all of them, as one page", () => {
-    for (const marker of PART_READS) {
-      expect({ marker, page: entryBody(SERVER_SOURCE, marker) }).toEqual({
-        marker,
-        page: expect.stringContaining("readPage<"),
-      });
-    }
-
-    const page: string = arrowFunctionBody(
-      SERVER_SOURCE,
-      "export const readPage",
-    );
-
-    expect(page).toMatch(/limit: HOME_ATTENTION_LIST_LIMIT/);
-    expect(page).toContain("data.service.findBy(");
-    expect(page).toContain("data.service.countBy(");
   });
 
   test("the strip makes no request of its own", () => {

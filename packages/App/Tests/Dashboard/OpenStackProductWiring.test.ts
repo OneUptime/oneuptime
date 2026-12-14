@@ -1245,11 +1245,11 @@ describe("the inventory lists read on the server", () => {
       const api: string = fs.readFileSync(
         path.join(
           REPO_ROOT,
-          "packages",
-          "Common",
-          "Server",
-          "API",
-          "OpenStackResourceAPI.ts",
+          "rust",
+          "crates",
+          "ou-domain-core",
+          "src",
+          "network_inventory.rs",
         ),
         "utf8",
       );
@@ -1257,10 +1257,8 @@ describe("the inventory lists read on the server", () => {
       expect(readSource("Pages", "OpenStack", "Utils", reader)).toContain(
         `/openstack-resource/${route}/`,
       );
-      // Registered by name, or at the head of a path of its own.
-      expect(stripComments(api)).toMatch(
-        new RegExp(`"${route}"|/${route}/:cloudId`),
-      );
+      expect(api).toContain(`"${route}"`);
+      expect(api).toContain('"/openstack-resource/{action}/{{cloudId}}"');
     },
   );
 

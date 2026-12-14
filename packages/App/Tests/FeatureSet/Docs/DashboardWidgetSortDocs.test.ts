@@ -471,15 +471,26 @@ describe("Your own sort and the order everyone sees, against the product", () =>
 
 describe("the sharing guide's line on a public dashboard's sorts", () => {
   it("says visitors sort too, each in their own browser, by the widget's own columns", () => {
-    const route: string = readSource("Common/Server/API/DashboardAPI.ts");
-
-    // The public route reads only the viewer's pick, held to the widget's columns.
-    expect(route).toContain("req.body[DASHBOARD_WIDGET_SORT_REQUEST_FIELD]");
-    expect(
-      readSource(
-        "Common/Server/Utils/Dashboard/PublicDashboardResourceListPolicy.ts",
+    const route: string = fs.readFileSync(
+      path.join(
+        REPO_ROOT,
+        "../rust/crates/ou-domain-platform/src/dashboards_integrations.rs",
       ),
-    ).toContain("getDashboardWidgetSortColumns");
+      "utf8",
+    );
+    const ingress: string = fs.readFileSync(
+      path.join(REPO_ROOT, "../rust/crates/ou-frontend-host/src/ingress.rs"),
+      "utf8",
+    );
+
+    // Public dashboard requests route to the dashboard resource-list handler.
+    expect(ingress).toContain('("/public-dashboard-api/", "/api/dashboard/")');
+    expect(route).toContain(
+      '"/dashboard/resource-list/{dashboardId}/{resourceType}"',
+    );
+    expect(
+      readSource("Common/Utils/Dashboard/DashboardWidgetSorts.ts"),
+    ).toContain("export function getDashboardWidgetSortColumns(");
 
     expect(readPage("en/dashboards/sharing.md")).toContain(
       "- Lets visitors [sort its lists and tables](/docs/dashboards/widgets#sorting-lists-and-tables) by clicking a column header, as your team does. Each visitor's browser remembers their own sort, and OneUptime sorts the whole list itself, only ever by one of the widget's own columns.",

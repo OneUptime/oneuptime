@@ -257,125 +257,44 @@ describe("getRunnerLiveStatusLabel", () => {
 });
 
 describe("the alive window is shared with the server", () => {
-  const RUNNER_SERVICE: string = path.join(
+  const RUNBOOK_ENGINE: string = path.join(
     __dirname,
     "..",
     "..",
     "..",
-    "Server",
-    "Services",
-    "RunnerService.ts",
+    "..",
+    "..",
+    "rust",
+    "crates",
+    "ou-runbook",
+    "src",
+    "engine.rs",
   );
 
-  test("the window is five minutes", () => {
+  test("the UI alive window is five minutes", () => {
     expect(RUNNER_ALIVE_WINDOW_IN_MINUTES).toBe(5);
   });
 
-  /*
-   * The point of moving this constant into Types was that the dashboard and
-   * the server answer "is this Runner alive" identically. A server that hands
-   * work to a Runner the dashboard is drawing as Disconnected — or refuses
-   * work to one drawn as Connected — is worse than either answer alone, and
-   * that drift is invisible until someone is debugging a runbook that never
-   * ran. So: RunnerService must IMPORT the constant, not redeclare it.
-   */
-  test("RunnerService imports the constant instead of declaring its own", () => {
-    const source: string = fs.readFileSync(RUNNER_SERVICE, "utf8");
+  test("the Rust runbook engine defines RUNNER_ALIVE_WINDOW_MS and uses it in Runner:UpdateLiveStatus", () => {
+    const source: string = fs.readFileSync(RUNBOOK_ENGINE, "utf8");
 
-    expect(source).toContain('from "../../Types/Runner/RunnerLiveStatus"');
-    expect(source).toContain("RUNNER_ALIVE_WINDOW_IN_MINUTES");
-
-    // No local redeclaration may shadow the shared one.
-    expect(source).not.toMatch(/const\s+RUNNER_ALIVE_WINDOW_IN_MINUTES\s*:/);
+    expect(source).toContain("pub const RUNNER_ALIVE_WINDOW_MS: i64 =");
+    expect(source).toContain("pub fn sweep_update_live_status(");
+    expect(source).toContain(
+      "let cutoff = now - ChronoDuration::milliseconds(RUNNER_ALIVE_WINDOW_MS);",
+    );
   });
 
-  test("RunnerService still gates its queries on the shared window", () => {
-    const source: string = fs.readFileSync(RUNNER_SERVICE, "utf8");
+  test("Runner:UpdateLiveStatus only transitions stale Connected runners to Disconnected", () => {
+    const source: string = fs.readFileSync(RUNBOOK_ENGINE, "utf8");
+    const fnStart: number = source.indexOf("pub fn sweep_update_live_status(");
+    const fnEnd: number = source.indexOf("\n    }", fnStart);
+    const body: string = source.slice(fnStart, fnEnd);
 
-    const usages: number = (
-      source.match(
-        /OneUptimeDate\.getSomeMinutesAgo\(\s*RUNNER_ALIVE_WINDOW_IN_MINUTES,?\s*\)/g,
-      ) || []
-    ).length;
-
-    /*
-     * getOnlineAiCommandRunnersForProject, and
-     * getGlobalRunnerCodeFixAvailability - what a repository on the Global
-     * Runner waits for, now that global Runners take its AI work: the
-     * online global Runners, read with what says whether each takes code
-     * fixes (Types/Runner/RunnerCodeFixes). (Whether a repository's own
-     * Runner is online for code work is read with getRunnerLiveStatus, on
-     * the same window: CodeRepositoryRunnerChoice.)
-     */
-    expect(usages).toBe(2);
-    expect(source).toMatch(
-      /public async getGlobalRunnerCodeFixAvailability\(\): Promise<GlobalRunnerCodeFixAvailability> \{\s*const onlineGlobalRunners: Array<Model> = await this\.findBy\(\{\s*query: \{\s*isGlobalRunner: true,\s*lastAlive: QueryHelper\.greaterThan\(\s*OneUptimeDate\.getSomeMinutesAgo\(RUNNER_ALIVE_WINDOW_IN_MINUTES\),\s*\),\s*\},\s*select: GLOBAL_RUNNER_CODE_FIX_SELECT,/,
+    expect(body).toContain(
+      "if *status == RunnerConnectionStatus::Connected && *last_alive < cutoff",
     );
-    expect(source).not.toMatch(/public async hasOnlineGlobalRunner\(/);
-  });
-
-  /*
-   * Guards the reason the UI stopped trusting the column at all: a job that
-   * ages connectionStatus out lives outside RunnerService (Workers
-   * Runner:UpdateLiveStatus, #12963, pinned below), and the derived status
-   * stays, since the column trails lastAlive by up to a minute.
-   *
-   * Two writers are legitimate and neither is an ageing-out job: the
-   * onBeforeCreate default, and markDisconnected — the Runner's own explicit
-   * sign-off on a clean shutdown, which a kubernetes-agent registration reads
-   * to admit a replacement pod at once instead of waiting for the alive window
-   * to lapse. The dashboard keeps deriving liveness from lastAlive; a sign-off
-   * never ages anything out on its own.
-   */
-  test("only the create default and the Runner's own sign-off write connectionStatus to Disconnected", () => {
-    const source: string = fs.readFileSync(RUNNER_SERVICE, "utf8");
-
-    const disconnectedWrites: number = (
-      source.match(
-        /connectionStatus\s*[:=]\s*RunnerConnectionStatus\.Disconnected/g,
-      ) || []
-    ).length;
-
-    // Exactly two: the onBeforeCreate default and markDisconnected.
-    expect(disconnectedWrites).toBe(2);
-    expect(source).toMatch(/public async markDisconnected\(/);
-
-    // Still no timer, cron or ageing-out job touches the column here.
-    expect(source).not.toMatch(/setInterval|cron|ageOut|markStale/i);
-  });
-
-  /*
-   * The one job that ages the column out (#12963): it reads this same
-   * window, and writes only Disconnected - a heartbeat writes Connected,
-   * and a Runner that signed off stays signed off until it heartbeats.
-   */
-  test("Workers Runner:UpdateLiveStatus ages connectionStatus out on the shared window, writing only Disconnected", () => {
-    const job: string = fs.readFileSync(
-      path.join(
-        __dirname,
-        "..",
-        "..",
-        "..",
-        "..",
-        "App",
-        "FeatureSet",
-        "Workers",
-        "Jobs",
-        "Runner",
-        "UpdateLiveStatus.ts",
-      ),
-      "utf8",
-    );
-
-    expect(job).toContain(
-      'import { RUNNER_ALIVE_WINDOW_IN_MINUTES } from "Common/Types/Runner/RunnerLiveStatus";',
-    );
-    expect(job).not.toMatch(/const\s+RUNNER_ALIVE_WINDOW_IN_MINUTES\s*:/);
-    expect(job).toMatch(
-      /data: \{\s*connectionStatus: RunnerConnectionStatus\.Disconnected,\s*\}/,
-    );
-    expect(job).not.toMatch(
-      /data: \{\s*connectionStatus: RunnerConnectionStatus\.Connected/,
-    );
+    expect(body).toContain("*status = RunnerConnectionStatus::Disconnected;");
+    expect(body).not.toContain("*status = RunnerConnectionStatus::Connected;");
   });
 });

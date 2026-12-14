@@ -40,7 +40,7 @@ const DASHBOARD_SRC: string = path.join(
   "Dashboard",
   "src",
 );
-const COMMON_ROOT: string = path.join(APP_ROOT, "..", "Common");
+const REPO_ROOT: string = path.join(APP_ROOT, "..", "..");
 const LOCALES_DIR: string = path.join(DASHBOARD_SRC, "Locales");
 
 const OTHER_LOCALES: Array<string> = [...STATUS_PAGE_LANGUAGES];
@@ -253,20 +253,36 @@ describe("one place for the choice", () => {
     );
   });
 
-  test("the server asks for the password by the same rule, in the read check and in the master-page answer", () => {
-    const service: string = readSource(
-      path.join(COMMON_ROOT, "Server", "Services", "StatusPageService.ts"),
+  test("the Rust server checks master password access and serves the master-password route", () => {
+    const rustStatusPages: string = fs.readFileSync(
+      path.join(
+        REPO_ROOT,
+        "rust",
+        "crates",
+        "ou-domain-platform",
+        "src",
+        "status_pages_forms.rs",
+      ),
+      "utf8",
     );
-    const api: string = readSource(
-      path.join(COMMON_ROOT, "Server", "API", "StatusPageAPI.ts"),
+    const rustPgStore: string = fs.readFileSync(
+      path.join(
+        REPO_ROOT,
+        "rust",
+        "crates",
+        "ou-domain-platform",
+        "src",
+        "pg_store.rs",
+      ),
+      "utf8",
     );
 
-    expect(service).toContain("isStatusPageMasterPasswordRequired({");
-    expect(api).toContain(
-      "item.enableMasterPassword = isStatusPageMasterPasswordRequired({",
+    expect(rustStatusPages).toContain("post(status_page_master_password)");
+    expect(rustStatusPages).toContain("async fn status_page_master_password(");
+    expect(rustStatusPages).toContain(
+      "ou_crypto::verify_password_with_rotation(",
     );
-    expect(api).toContain("delete item.masterPassword;");
-    expect(api).toContain("delete item.masterPasswordSalt;");
+    expect(rustPgStore).toContain('sp."enableMasterPassword"');
   });
 });
 

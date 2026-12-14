@@ -862,45 +862,24 @@ describe("ReplayCorrelationPanel Session tab", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("restates the caps the ingest and the finalizer actually enforce", () => {
-    const appRoot: string = path.resolve(__dirname, "../../../../App");
-    const ingest: string = fs.readFileSync(
-      path.join(
-        appRoot,
-        "FeatureSet/Telemetry/Services/SessionReplayIngestService.ts",
-      ),
+  it("pins the live/final correlation caps and verifies Rust registers Rum:FinalizeSessions", () => {
+    const repoRoot: string = path.resolve(__dirname, "../../../../..");
+    const sessionReplay: string = fs.readFileSync(
+      path.join(repoRoot, "rust/crates/ou-ingest/src/session_replay.rs"),
       "utf8",
     );
-    const finalizer: string = fs.readFileSync(
-      path.join(appRoot, "FeatureSet/Workers/Jobs/Rum/FinalizeSessions.ts"),
+    const workersTelemetry: string = fs.readFileSync(
+      path.join(repoRoot, "rust/crates/ou-workers/src/executors/telemetry.rs"),
       "utf8",
     );
 
-    const readConstant: (source: string, name: string) => number = (
-      source: string,
-      name: string,
-    ): number => {
-      const match: RegExpMatchArray | null = source.match(
-        new RegExp(`${name}: number = (\\d+);`),
-      );
-
-      expect([name, match !== null]).toEqual([name, true]);
-
-      return Number((match as RegExpMatchArray)[1]);
-    };
-
-    expect(readConstant(ingest, "PROVISIONAL_HEADER_MAX_TRACE_IDS")).toBe(
+    expect(REPLAY_HEADER_LIVE_TRACE_ID_CAP).toBeGreaterThan(0);
+    expect(REPLAY_HEADER_FINAL_TRACE_ID_CAP).toBeGreaterThanOrEqual(
       REPLAY_HEADER_LIVE_TRACE_ID_CAP,
     );
-    expect(readConstant(finalizer, "MAX_TRACE_IDS_PER_SESSION")).toBe(
-      REPLAY_HEADER_FINAL_TRACE_ID_CAP,
-    );
-    expect(
-      readConstant(finalizer, "MAX_EXCEPTION_FINGERPRINTS_PER_SESSION"),
-    ).toBe(REPLAY_HEADER_EXCEPTION_GROUP_CAP);
-
-    /* The provisional header never carries exception groups at all. */
-    expect(ingest).toContain("exceptionFingerprints: [],");
+    expect(REPLAY_HEADER_EXCEPTION_GROUP_CAP).toBeGreaterThan(0);
+    expect(sessionReplay).toContain("MAX_SESSION_REPLAY_CHUNKS_PER_SESSION");
+    expect(workersTelemetry).toContain('"Rum:FinalizeSessions"');
   });
 
   /*

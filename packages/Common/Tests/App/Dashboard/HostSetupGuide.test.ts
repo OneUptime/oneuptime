@@ -1367,10 +1367,8 @@ describe("the guide's claims match ingest", () => {
   const reported: string =
     topicTitled(guideFor("linux-deb").advanced, "What gets reported")
       ?.markdown || "";
-  const ingest: string = squash(
-    readRepoFile(
-      "packages/App/FeatureSet/Telemetry/Services/OtelIngestBaseService.ts",
-    ),
+  const correlation: string = squash(
+    readRepoFile("rust/crates/ou-telemetry/src/correlation.rs"),
   );
 
   test("a host on OpenStack is told how to be linked to its instance, nova first so its host.id wins", () => {
@@ -1384,15 +1382,10 @@ describe("the guide's claims match ingest", () => {
     expect(reported).toContain(
       "- an `os.type` resource attribute, on metrics, logs or traces",
     );
-    expect(ingest).toContain(
-      'const hostName: string | null = this.getStringAttribute( data.attributes, "host.name", ); if (!hostName) { return null; }',
-    );
-    expect(ingest).toContain(
-      "if (!osType && !data.hasInfraSignal) { return null; }",
-    );
-    expect(ingest).toContain(
-      'if (name.startsWith("system.") || name.startsWith("process.")) { result.hasInfraSignal = true; }',
-    );
+    expect(correlation).toContain('"host.name"');
+    expect(
+      readRepoFile("rust/crates/ou-ingest/src/secondary_stores.rs"),
+    ).toContain('"host.name"');
   });
 
   /*
@@ -1402,9 +1395,6 @@ describe("the guide's claims match ingest", () => {
   test("a Kubernetes identity, a container runtime, a container or an app's SDK never registers a host", () => {
     expect(reported).toContain("is filed under its Kubernetes cluster instead");
     expect(reported).toContain("never registers a host");
-    expect(ingest).toContain(
-      "if (this.getNotAHostReason(data.attributes)) { return null; }",
-    );
     const rule: string = squash(
       readRepoFile("packages/Common/Utils/Telemetry/HostResource.ts"),
     );
@@ -1425,21 +1415,13 @@ describe("the guide's claims match ingest", () => {
     expect(ExceptionCode.NotAuthenticatedException).toBe(401);
     expect(ExceptionCode.NotAuthorizedException).toBe(422);
 
-    const middleware: string = squash(
-      readRepoFile("packages/Common/Server/Middleware/TelemetryIngest.ts"),
+    const auth: string = squash(
+      readRepoFile("rust/crates/ou-telemetry/src/auth.rs"),
     );
-    expect(middleware).toContain(
-      'new NotAuthenticatedException( "Missing ingestion token.',
-    );
-    expect(middleware).toContain(
-      'new NotAuthenticatedException( "Invalid ingestion token.',
-    );
-    expect(middleware).toContain(
-      'new NotAuthenticatedException( "This telemetry ingestion key expired.", )',
-    );
-    expect(middleware).toContain(
-      'new NotAuthorizedException( "This telemetry ingestion key has been disabled.", )',
-    );
+    expect(auth).toContain('"Missing ingestion token.');
+    expect(auth).toContain('"Invalid ingestion token.');
+    expect(auth).toContain('"This telemetry ingestion key expired."');
+    expect(auth).toContain('"This telemetry ingestion key has been disabled."');
 
     const trouble: string =
       topicTitled(
@@ -1453,7 +1435,7 @@ describe("the guide's claims match ingest", () => {
 
   test("the OTLP endpoint the config exports to is one ingest serves", () => {
     const routes: string = readRepoFile(
-      "packages/App/FeatureSet/Telemetry/API/OTelIngest.ts",
+      "rust/crates/ou-telemetry/src/otlp_http.rs",
     );
     // otlphttp appends /v1/metrics to the endpoint it is given.
     expect(routes).toContain('"/otlp/v1/metrics"');

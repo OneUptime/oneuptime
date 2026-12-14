@@ -13,7 +13,6 @@ const SOURCE: string = fs.readFileSync(SCRIPT, "utf8");
 
 const COMMON: string = "packages/Common";
 const RECORDER: string = "packages/App/FeatureSet/MobileRecorder";
-const CLI: string = "packages/CLI";
 
 /*
  * What npm publishes as @oneuptime/common: the package Common's
@@ -213,16 +212,14 @@ function publishCalls(run: ReleaseRun): Array<string> {
 }
 
 describe("PublishAllPackages", () => {
-  it("publishes Common, then the React Native recorder, then the CLI", () => {
+  it("publishes Common, then the React Native recorder", () => {
     const commonPublish: number = SOURCE.indexOf(`publish_to_npm "${COMMON}"`);
     const recorderPublish: number = SOURCE.indexOf(
       `publish_to_npm "${RECORDER}"`,
     );
-    const cliPublish: number = SOURCE.indexOf(`publish_to_npm "${CLI}"`);
 
     expect(commonPublish).toBeGreaterThan(-1);
     expect(recorderPublish).toBeGreaterThan(commonPublish);
-    expect(cliPublish).toBeGreaterThan(recorderPublish);
   });
 
   /*
@@ -293,20 +290,11 @@ describe("PublishAllPackages", () => {
     const mobilePublish: number = SOURCE.indexOf(
       'publish_to_npm "packages/App/FeatureSet/MobileRecorder"',
     );
-    const cliPublish: number = SOURCE.indexOf('publish_to_npm "packages/CLI"');
 
     expect(commonInstall).toBeGreaterThan(-1);
     expect(mobilePublish).toBeGreaterThan(commonInstall);
-    expect(cliPublish).toBeGreaterThan(commonInstall);
   });
 
-  /*
-   * #4872: the CLI was published depending on @oneuptime/common, which
-   * cannot answer its require("Common/...") calls (TypeScript at those
-   * paths, ES modules under build/dist), so every published CLI died at
-   * start. A package published here carries what it runs: the CLI bundles
-   * Common when npm packs it.
-   */
   it("publishes no package that needs Common when it runs", () => {
     const published: Array<string> = publishToNpmCalls().map(
       (call: PublishCall): string => {
@@ -317,7 +305,6 @@ describe("PublishAllPackages", () => {
     expect(published).toEqual([
       "packages/Common",
       "packages/App/FeatureSet/MobileRecorder",
-      "packages/CLI",
     ]);
 
     for (const directory of published.slice(1)) {
@@ -402,7 +389,6 @@ describe("PublishAllPackages", () => {
     expect(publishToNpmCalls()).toEqual([
       { directory: COMMON, publishes: COMMON_PACKAGE },
       { directory: RECORDER, publishes: undefined },
-      { directory: CLI, publishes: undefined },
     ]);
 
     /*
@@ -450,20 +436,6 @@ describe("PublishAllPackages", () => {
         return !line.trim().startsWith("#") && IGNORE_SCRIPTS.test(line);
       }),
     ).toEqual([]);
-
-    const cli: {
-      scripts: Record<string, string>;
-      bin: Record<string, string>;
-    } = JSON.parse(
-      fs.readFileSync(
-        path.join(REPO_ROOT, "packages/CLI/package.json"),
-        "utf8",
-      ),
-    ) as { scripts: Record<string, string>; bin: Record<string, string> };
-
-    expect(cli.scripts["prepack"]).toBe("npm run build");
-    expect(cli.scripts["build"]).toBe("node esbuild.config.js");
-    expect(cli.bin["oneuptime"]).toBe("build/dist/Index.js");
   });
 
   it("isolates each nested package publish so the next path starts at the repo root", () => {
@@ -596,7 +568,7 @@ describe("PublishAllPackages, run with a fake npm", () => {
 
   const COMMON_INSTALL: string = `${COMMON}: npm install`;
 
-  it("publishes Common, the recorder and the CLI one straight after another, polling and sleeping for nothing", () => {
+  it("publishes Common and the recorder one straight after another, polling and sleeping for nothing", () => {
     const run: ReleaseRun = runRelease({});
 
     expect(run.status).toBe(0);
@@ -605,7 +577,6 @@ describe("PublishAllPackages, run with a fake npm", () => {
       // Common's dependencies, for the dependents' builds (see below).
       COMMON_INSTALL,
       ...publishes(RECORDER, "@oneuptime/react-native-replay"),
-      ...publishes(CLI, "@oneuptime/cli"),
     ]);
     // Common was asked about once: by its own already-published check.
     expect(
@@ -615,11 +586,6 @@ describe("PublishAllPackages, run with a fake npm", () => {
     ).toHaveLength(1);
   });
 
-  /*
-   * 13.0.7's re-run: Common was already on the registry, so its publish
-   * (and the install that came with it) was skipped, and the CLI then failed
-   * with "Cannot find module 'typeorm'" against ../Common.
-   */
   it("on a re-run after Common was published, installs Common's dependencies anyway and publishes the rest", () => {
     const run: ReleaseRun = runRelease({
       published: [`@oneuptime/common@${VERSION}`],
@@ -630,29 +596,10 @@ describe("PublishAllPackages, run with a fake npm", () => {
       ...skips("@oneuptime/common"),
       COMMON_INSTALL,
       ...publishes(RECORDER, "@oneuptime/react-native-replay"),
-      ...publishes(CLI, "@oneuptime/cli"),
     ]);
     expect(run.output).toContain(
       `@oneuptime/common@${VERSION} is already published on npm. Skipping.`,
     );
-  });
-
-  it("on a re-run with only the CLI left, publishes the CLI alone", () => {
-    const run: ReleaseRun = runRelease({
-      published: [
-        `@oneuptime/common@${VERSION}`,
-        `@oneuptime/react-native-replay@${VERSION}`,
-      ],
-    });
-
-    expect(run.status).toBe(0);
-    expect(publishCalls(run)).toEqual([CLI]);
-    expect(callLines(run)).toEqual([
-      ...skips("@oneuptime/common"),
-      COMMON_INSTALL,
-      ...skips("@oneuptime/react-native-replay"),
-      ...publishes(CLI, "@oneuptime/cli"),
-    ]);
   });
 
   it("on a re-run with everything published, publishes nothing and succeeds", () => {
@@ -660,7 +607,6 @@ describe("PublishAllPackages, run with a fake npm", () => {
       published: [
         `@oneuptime/common@${VERSION}`,
         `@oneuptime/react-native-replay@${VERSION}`,
-        `@oneuptime/cli@${VERSION}`,
       ],
     });
 
@@ -670,17 +616,19 @@ describe("PublishAllPackages, run with a fake npm", () => {
       ...skips("@oneuptime/common"),
       COMMON_INSTALL,
       ...skips("@oneuptime/react-native-replay"),
-      ...skips("@oneuptime/cli"),
     ]);
   });
 
   it("another version of a package on the registry does not count as published", () => {
     const run: ReleaseRun = runRelease({
-      published: ["@oneuptime/common@9.9.8", "@oneuptime/cli@9.9.8"],
+      published: [
+        "@oneuptime/common@9.9.8",
+        "@oneuptime/react-native-replay@9.9.8",
+      ],
     });
 
     expect(run.status).toBe(0);
-    expect(publishCalls(run)).toEqual([COMMON, RECORDER, CLI]);
+    expect(publishCalls(run)).toEqual([COMMON, RECORDER]);
   });
 
   it("stops at a failed publish of Common, before anything else is published", () => {
@@ -720,19 +668,17 @@ describe("PublishAllPackages, run with a fake npm", () => {
     expect(common.indexOf(`${COMMON}: npm run build-npm-package`)).toBeLessThan(
       common.indexOf(COMMON_PUBLISH),
     );
-    // The recorder and the CLI still compile, and publish their own directory.
-    for (const directory of [RECORDER, CLI]) {
-      expect(callLines(run)).toContain(`${directory}: npm run compile`);
-      expect(callLines(run)).toContain(
-        `${directory}: npm publish --access public`,
-      );
-      expect(callLines(run)).not.toContain(
-        `${directory}: npm run build-npm-package`,
-      );
-    }
+    // The recorder still compiles and publishes its own directory.
+    expect(callLines(run)).toContain(`${RECORDER}: npm run compile`);
+    expect(callLines(run)).toContain(
+      `${RECORDER}: npm publish --access public`,
+    );
+    expect(callLines(run)).not.toContain(
+      `${RECORDER}: npm run build-npm-package`,
+    );
   });
 
-  it("stops at a failed publish of the recorder, before the CLI is published", () => {
+  it("fails when the recorder publish fails", () => {
     const run: ReleaseRun = runRelease({
       fail: `${RECORDER}: npm publish --access public`,
     });

@@ -43,6 +43,7 @@ import path from "path";
  */
 
 const PACKAGES_DIR: string = path.resolve(__dirname, "../../../..");
+const REPO_ROOT: string = path.resolve(PACKAGES_DIR, "..");
 const CONTENT_DIR: string = path.resolve(
   __dirname,
   "../../../FeatureSet/Docs/Content",
@@ -73,8 +74,8 @@ const TRANSLATIONS: Array<string> = SUPPORTED_DOCS_LANGUAGE_CODES.filter(
   },
 );
 
-function source(relativePath: string): string {
-  return fs.readFileSync(path.join(PACKAGES_DIR, relativePath), "utf8");
+function repoSource(relativePath: string): string {
+  return fs.readFileSync(path.join(REPO_ROOT, relativePath), "utf8");
 }
 
 // The anchor of the authoring page's section on approvals, per language.
@@ -199,26 +200,19 @@ describe("the note is true to the upgrade", () => {
     ]);
   });
 
-  it("writes every stored runbook once, and reads every run's steps the same way", () => {
-    const migrations: string = source(
-      "App/FeatureSet/Workers/DataMigrations/Index.ts",
+  it("registers the one-time data migration and pauses on manual steps in the Rust runbook engine", () => {
+    const migrations: string = repoSource(
+      "rust/crates/ou-db-pg/baseline/data_migrations.txt",
     );
-    const starter: string = source(
-      "Common/Server/Utils/Runbook/RunbookStarter.ts",
-    );
+    const engine: string = repoSource("rust/crates/ou-runbook/src/engine.rs");
 
-    expect(migrations).toContain("new MoveRunbookApprovalsBeforeTheirSteps(),");
-    expect(starter).toContain("moveApprovalsBeforeTheirSteps(steps)");
-  });
-
-  it("lets a run that started before the upgrade stop after the step, as it started", () => {
-    expect(source("App/FeatureSet/Runbook/Services/RunRunbook.ts")).toContain(
-      "if (hasApprovalAfterStep(stepExec.step)) {",
-    );
+    expect(migrations).toContain("MoveRunbookApprovalsBeforeTheirSteps");
+    expect(engine).toContain("RunbookStepType::Manual");
+    expect(engine).toContain("RunbookExecutionStatus::WaitingForManualStep");
   });
 
   it("stores a save as it was sent, so Terraform reads back what it wrote", () => {
-    expect(source("Common/Server/Services/RunbookService.ts")).not.toMatch(
+    expect(repoSource("rust/crates/ou-db-pg/src/service.rs")).not.toMatch(
       /requireApproval|moveApprovalsBeforeTheirSteps/,
     );
   });

@@ -284,8 +284,6 @@ describe("the descriptions load only where one is shown", () => {
    * loads it lazily (Common/Scripts/first-load-budgets.js).
    */
   const SHOWN_BY: Array<string> = [
-    "packages/App/FeatureSet/APIReference/Service/Model.ts",
-    "packages/App/FeatureSet/APIReference/Service/Permissions.ts",
     "packages/App/FeatureSet/Dashboard/src/Components/CustomRole/BuiltInRolesCard.tsx",
     "packages/App/FeatureSet/Dashboard/src/Components/Permission/RoleCardSelectOptions.ts",
     "packages/App/FeatureSet/Dashboard/src/Components/Permission/RolePickerOptions.ts",

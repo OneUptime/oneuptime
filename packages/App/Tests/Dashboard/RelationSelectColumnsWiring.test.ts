@@ -181,10 +181,7 @@ describe("relation selects only name columns the permission layer allows", () =>
           site.relation === "dataStore" &&
           site.column === "sensitivity" &&
           (site.file.endsWith("Pages/DataSecurity/IssueView/Layout.tsx") ||
-            site.file.endsWith(
-              "Components/DataSecurity/IdentityReachList.tsx",
-            ) ||
-            site.file.endsWith("Utils/AI/Toolbox/DataSecurityTools.ts"))
+            site.file.endsWith("Components/DataSecurity/IdentityReachList.tsx"))
         );
       },
     ).map((site: RelationSelectSite): string => {
@@ -192,7 +189,6 @@ describe("relation selects only name columns the permission layer allows", () =>
     });
 
     expect(perReader.sort()).toEqual([
-      "DataSecurityTools.ts DataSecurityIssue true",
       "IdentityReachList.tsx DataStoreAccess true",
       "Layout.tsx DataSecurityIssue true",
     ]);
@@ -262,7 +258,6 @@ describe("relation selects only name columns the permission layer allows", () =>
      */
     expect(perReader.sort()).toEqual(
       [
-        "DashboardHomeOverviewAPI.ts SecurityPlaybookRun.securityCase.title true",
         "Logs.tsx CloudResource.cloudConnection.streamKeyCreatedAt true",
         "Metrics.tsx CloudResource.cloudConnection.addedMetrics true",
         "Metrics.tsx CloudResource.cloudConnection.config true",

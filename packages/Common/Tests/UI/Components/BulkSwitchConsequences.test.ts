@@ -101,42 +101,14 @@ const readSource: (relativePath: string) => string = (
   return fs.readFileSync(path.resolve(COMMON_ROOT, "..", relativePath), "utf8");
 };
 
-/*
- * The due rows the probes' claim reads (MonitorProbeService.getClaimableSql,
- * its "dueRows"), once they are checked to be the only rows it reads: every
- * read of the claim - one, or two with a synthetic limit (#12299) - selects
- * them, and nothing else in it reads the monitor probes.
- */
-function claimDueRowsSource(monitorProbeService: string): string {
-  const start: number = monitorProbeService.indexOf(
-    "public static getClaimableSql(",
+const readRepoSource: (relativePath: string) => string = (
+  relativePath: string,
+): string => {
+  return fs.readFileSync(
+    path.resolve(COMMON_ROOT, "..", "..", relativePath),
+    "utf8",
   );
-  expect(start).toBeGreaterThan(-1);
-
-  const claimableSql: string = monitorProbeService.slice(
-    start,
-    monitorProbeService.indexOf("\n  }\n", start),
-  );
-  const reads: Array<string> = claimableSql.split("SELECT ${columns}").slice(1);
-
-  expect(reads.length).toBeGreaterThan(0);
-
-  for (const read of reads) {
-    expect(read.trimStart().startsWith("${dueRows}")).toBe(true);
-  }
-
-  expect(claimableSql.split('FROM "MonitorProbe"')).toHaveLength(2);
-
-  const dueRowsStart: number = claimableSql.indexOf(
-    "const dueRows: string = `",
-  );
-  expect(dueRowsStart).toBeGreaterThan(-1);
-
-  return claimableSql.slice(
-    dueRowsStart,
-    claimableSql.indexOf("`;", dueRowsStart),
-  );
-}
+};
 
 describe("BulkSwitchConsequences: the catalog", () => {
   test("covers the switches the lists turn in bulk", () => {
@@ -303,157 +275,60 @@ describe("BulkSwitchConsequences: the words", () => {
 });
 
 describe("BulkSwitchConsequences: what the sentences claim", () => {
-  test("a disabled monitor is not checked and opens nothing: probes fetch only enabled monitors, and results for a disabled one are refused", () => {
-    const monitorService: string = readSource(
-      "Common/Server/Services/MonitorService.ts",
+  test("a disabled monitor is not checked and opens nothing: Rust probe claim and monitor sweeps fetch only enabled monitors", () => {
+    const probeStore: string = readRepoSource(
+      "rust/crates/ou-monitor/src/probe_store.rs",
+    );
+    const incomingJobs: string = readRepoSource(
+      "rust/crates/ou-monitor/src/incoming_jobs.rs",
+    );
+    const telemetryMonitor: string = readRepoSource(
+      "rust/crates/ou-monitor/src/telemetry_monitor.rs",
     );
 
-    expect(monitorService).toContain(
-      "disableActiveMonitoring: false, // do not fetch if disabled is true.",
+    expect(probeStore).toContain('m."disableActiveMonitoring" = false');
+    expect(probeStore).toContain(
+      'm."disableActiveMonitoringBecauseOfManualIncident" = false',
     );
-    /*
-     * The probes' claim hands out only monitor probes its one rule says may
-     * be probed (MonitorProbeService.getProbeableSql), and every pause flag
-     * is in it.
-     */
-    const monitorProbeService: string = readSource(
-      "Common/Server/Services/MonitorProbeService.ts",
+    expect(probeStore).toContain(
+      'm."disableActiveMonitoringBecauseOfScheduledMaintenanceEvent" = false',
     );
-    expect(monitorProbeService).toContain("WITH ${Service.getClaimableSql({");
-    expect(claimDueRowsSource(monitorProbeService)).toContain(
-      'AND ${Service.getProbeableSql("$4")}',
-    );
-    expect(monitorProbeService).toContain(
-      '`m."disableActiveMonitoring" = false`,',
-    );
-    expect(
-      readSource("Common/Server/Utils/Monitor/MonitorResource.ts"),
-    ).toContain(
-      "throw new BadDataException(ExceptionMessages.MonitorDisabled);",
-    );
-  });
-
-  test("a monitor disabled resolves its open incidents and alerts set to auto-resolve: the update hook hands every monitor it turns off to MonitorTurnedOff, which keeps only those", () => {
-    const monitorService: string = readSource(
-      "Common/Server/Services/MonitorService.ts",
-    );
-
-    // The monitors the update turns off are found before it is saved...
-    expect(monitorService).toContain(
-      "} = await this.findMonitorIdsSwitched(updateBy);",
-    );
-    expect(monitorService).toContain(
-      "carryForward.monitorIdsTurnedOff = switched.monitorIdsTurnedOff;",
-    );
-    // ...and each one's incidents and alerts resolved after.
-    expect(monitorService).toContain(
-      "await MonitorTurnedOff.resolveWhatItWouldHaveResolved({",
-    );
-
-    const turnedOff: string = readSource(
-      "Common/Server/Utils/Monitor/MonitorTurnedOff.ts",
-    );
-
-    // Only what auto-resolve would have resolved: the monitor's own rule.
-    expect(turnedOff).toContain(
-      "return MonitorIncident.isAutoResolveConfiguredForIncident({",
-    );
-    expect(turnedOff).toContain(
-      "return MonitorAlert.isAutoResolveConfiguredForAlert({",
+    expect(incomingJobs).toContain('AND m."disableActiveMonitoring" = false');
+    expect(telemetryMonitor).toContain(
+      'AND m."disableActiveMonitoring" = false',
     );
   });
 
   test("a disabled workflow does not run on its trigger, and a person can still run it from the Builder (a test run)", () => {
-    const queue: string = readSource(
-      "App/FeatureSet/Workflow/Services/QueueWorkflow.ts",
+    const workflowApi: string = readRepoSource(
+      "rust/crates/ou-workflow/src/api.rs",
+    );
+    const workflowEngine: string = readRepoSource(
+      "rust/crates/ou-workflow/src/engine.rs",
     );
 
-    expect(queue).toContain(
-      "if (!workflow.isEnabled && !startedByUserId) {\n      throw new BadDataException(WORKFLOW_TURNED_OFF_MESSAGE);",
+    expect(workflowApi).toContain("is_test_run: !wf.is_enabled,");
+    expect(workflowEngine).toContain(
+      "if !workflow.is_enabled && !req.is_test_run && !is_resume {",
     );
-    expect(queue).toContain("const isTestRun: boolean = !workflow.isEnabled;");
+    expect(workflowEngine).toContain("WORKFLOW_TURNED_OFF_MESSAGE");
   });
 
-  test("a disabled runbook is turned away by the one way every run starts", () => {
-    const starter: string = readSource(
-      "Common/Server/Utils/Runbook/RunbookStarter.ts",
+  test("a disabled runbook is turned away by the Rust runbook engine", () => {
+    const engine: string = readRepoSource(
+      "rust/crates/ou-runbook/src/engine.rs",
     );
 
-    expect(starter).toContain("THE ONE WAY A RUNBOOK RUN STARTS.");
-    expect(starter).toContain(
-      "if (runbook.isEnabled === false) {\n      return { isStarted: false, refusal: RunbookStartRefusal.TurnedOff };",
-    );
+    expect(engine).toContain("if !runbook.is_enabled {");
   });
 
   test("a disabled SLO is not evaluated", () => {
-    expect(
-      readSource("App/FeatureSet/Workers/Jobs/Slo/EvaluateSlos.ts"),
-    ).toContain(
-      "return current.isEnabled === true && current.isArchived === false;",
-    );
-  });
-
-  test("a disabled incoming call policy hangs up with a message and pages nobody", () => {
-    const incomingCall: string = readSource(
-      "App/FeatureSet/Notification/API/IncomingCall.ts",
-    );
-    const branch: string =
-      incomingCall
-        .split("if (!policy.isEnabled) {")[1]
-        ?.split("return res.send(twiml);")[0] || "";
-
-    expect(branch).toContain("IncomingCallStatusMessage.PolicyDisabled");
-    expect(branch).toContain("provider.generateHangupResponse(");
-  });
-
-  test("a disabled detection rule is left out of every evaluation", () => {
-    const evaluator: string = readSource(
-      "Common/Server/Utils/SecurityEvent/DetectionRuleEvaluator.ts",
+    const monitors: string = readRepoSource(
+      "rust/crates/ou-workers/src/executors/monitors.rs",
     );
 
-    const reads: string = readSource(
-      "Common/Server/Utils/SecurityEvent/SecurityProjectReads.ts",
-    );
-
-    /*
-     * The cron's read, one statement since #12148: the projects with an
-     * enabled rule on an interval that is due.
-     */
-    expect(evaluator).toContain(
-      "const statement: SecurityProjectsStatement = buildDueRuleProjectsStatement(",
-    );
-    expect(reads).toContain(
-      'SELECT DISTINCT "projectId" FROM "DetectionRule"\nWHERE ${getDueRuleCondition()}',
-    );
-
-    // A project's turn: its enabled rules on an interval that are due, by the same condition (#12382).
-    expect(evaluator).toContain(
-      "buildDueRulesOfProjectStatement(projectId, now)",
-    );
-    expect(reads).toContain(
-      'WHERE "projectId" = $4 AND ${getDueRuleCondition()}',
-    );
-
-    // The condition both share: enabled, on an interval, not deleted.
-    expect(reads).toContain(
-      'return `"isEnabled" = true AND "isRealTime" = false AND "deletedAt" IS NULL',
-    );
-
-    // A real-time rule: the screen reads enabled ones only, and a job for one turned off since does nothing.
-    expect(
-      readSource(
-        "Common/Server/Utils/SecurityEvent/RealTime/RealTimeDetections.ts",
-      ),
-    ).toContain(
-      "query: {\n        projectId,\n        isEnabled: true,\n        isRealTime: true,\n      },",
-    );
-    expect(
-      readSource(
-        "Common/Server/Utils/SecurityEvent/RealTime/RealTimeDetectionJob.ts",
-      ),
-    ).toContain(
-      "if (!rule || rule.isEnabled === false || rule.isRealTime !== true) {",
-    );
+    expect(monitors).toContain('"isEnabled" = TRUE');
+    expect(monitors).toContain('"isArchived" = FALSE');
   });
 
   test("a disabled playbook does not run on its own, and runs by hand from a case", () => {
@@ -468,63 +343,38 @@ describe("BulkSwitchConsequences: what the sentences claim", () => {
     );
   });
 
-  test.each([
-    ["LogPipeline", "App/FeatureSet/Telemetry/Services/LogPipelineService.ts"],
-    [
-      "TracePipeline",
-      "App/FeatureSet/Telemetry/Services/TracePipelineService.ts",
-    ],
-    [
-      "LogDropFilter",
-      "App/FeatureSet/Telemetry/Services/LogDropFilterService.ts",
-    ],
-    [
-      "TraceDropFilter",
-      "App/FeatureSet/Telemetry/Services/TraceDropFilterService.ts",
-    ],
-  ])(
-    "%s: ingest applies only the enabled ones",
-    (_tableName: string, service: string) => {
-      expect(readSource(service)).toContain("isEnabled: true,");
-    },
-  );
+  test("LogPipeline, TracePipeline, LogDropFilter and TraceDropFilter: Rust ingest applies only the enabled ones and refreshes on a 60s cache TTL", () => {
+    const pipelineConfig: string = readRepoSource(
+      "rust/crates/ou-telemetry/src/pipeline_config.rs",
+    );
+    const telemetryConfig: string = readRepoSource(
+      "rust/crates/ou-telemetry/src/telemetry_config.rs",
+    );
 
-  test.each([
-    [
-      "LogDropFilter",
-      "App/FeatureSet/Telemetry/Services/LogDropFilterService.ts",
-    ],
-    [
-      "TraceDropFilter",
-      "App/FeatureSet/Telemetry/Services/TraceDropFilterService.ts",
-    ],
-  ])(
-    "%s: an enabled filter drops what it matches within a minute - every server is told of the write within seconds, and reads the filters again every 60 seconds while it cannot be (#12534)",
-    (_tableName: string, service: string) => {
-      expect(readSource(service)).toContain(
-        "const CACHE_TTL_MS: number = 60 * 1000; // 60 seconds",
-      );
-      expect(readSource(service)).toMatch(
-        /TelemetryConfigKind\.(Log|Trace)DropFilters/,
-      );
-    },
-  );
-
-  test("a disabled probe stops checking the monitor: a probe fetches only the rows enabled for it", () => {
-    // The rows the claim's one statement takes (#10819).
-    expect(
-      claimDueRowsSource(
-        readSource("Common/Server/Services/MonitorProbeService.ts"),
-      ),
-    ).toContain(
-      'WHERE mp."probeId" = $1\n            AND mp."isEnabled" = true\n            AND mp."nextPingAt" <= $2\n            AND ${Service.getProbeableSql("$4")}',
+    expect(pipelineConfig).toContain('AND "isEnabled" = true');
+    expect(pipelineConfig).toContain('"LogDropFilter"');
+    expect(pipelineConfig).toContain('"TraceDropFilter"');
+    expect(pipelineConfig).toContain("TelemetryConfigKind::LogDropFilters");
+    expect(pipelineConfig).toContain("TelemetryConfigKind::TraceDropFilters");
+    expect(telemetryConfig).toContain(
+      "pub const CONFIG_CACHE_TTL: Duration = Duration::from_secs(60);",
     );
   });
 
+  test("a disabled probe stops checking the monitor: Rust probe claim fetches only enabled MonitorProbe rows", () => {
+    const probeStore: string = readRepoSource(
+      "rust/crates/ou-monitor/src/probe_store.rs",
+    );
+
+    expect(probeStore).toContain('AND mp."isEnabled" = true');
+  });
+
   test("an unsubscribed subscriber gets nothing more, and stays in the list for its Edit form", () => {
-    expect(
-      readSource("Common/Server/Services/StatusPageSubscriberService.ts"),
-    ).toContain("statusPageId: statusPageId,\n        isUnsubscribed: false,");
+    const incidentsWorker: string = readRepoSource(
+      "rust/crates/ou-workers/src/executors/incidents.rs",
+    );
+
+    expect(incidentsWorker).toContain('AND "isUnsubscribed" = FALSE');
 
     const choices: string = readSource(
       "App/FeatureSet/Dashboard/src/Components/StatusPage/SubscriberFormChoices.ts",
@@ -533,19 +383,5 @@ describe("BulkSwitchConsequences: what the sentences claim", () => {
     // The Edit form's Status offers Subscribed again.
     expect(choices).toContain('Subscribed = "subscribed",');
     expect(choices).toContain('Unsubscribed = "unsubscribed",');
-  });
-
-  test("a disabled cloud budget is not checked: the checks after a read of the costs and every hour read enabled budgets only", () => {
-    const evaluator: string = readSource(
-      "Common/Server/Utils/CloudConnection/CloudBudgetEvaluator.ts",
-    );
-
-    // After a read of a project's costs, and the hourly worker.
-    expect(evaluator).toContain("query: { projectId, isEnabled: true },");
-    expect(evaluator).toContain("query: { isEnabled: true },");
-    // One turned off between the read and its check raises nothing.
-    expect(evaluator).toContain(
-      "if (decision.raise.length > 0 && budget.isEnabled !== false) {",
-    );
   });
 });

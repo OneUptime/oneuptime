@@ -17,7 +17,7 @@ import path from "path";
 
 const APP_DIR: string = path.join(__dirname, "..", "..", "..");
 const CONTENT_DIR: string = path.join(APP_DIR, "FeatureSet", "Docs", "Content");
-const COMMON_DIR: string = path.join(APP_DIR, "..", "Common");
+const REPO_ROOT: string = path.resolve(APP_DIR, "..", "..");
 
 // The word each language's docs call a master admin, as installation does.
 const MASTER_ADMIN: Record<string, string> = {
@@ -72,40 +72,34 @@ const ALERTS_OWNER_LINE: number = englishLineIndex(
 
 describe("the code", () => {
   test("never makes a master admin the owner of what they create", () => {
-    const source: string = fs.readFileSync(
-      path.join(COMMON_DIR, "Server", "Services", "DatabaseService.ts"),
+    const ownedScope: string = fs.readFileSync(
+      path.join(REPO_ROOT, "rust/crates/ou-db-pg/src/owned_scope.rs"),
       "utf8",
     );
-    const start: number = source.indexOf("private async autoOwnerOnCreate(");
-    const body: string = source.slice(start, start + 1200);
-
-    expect(start).toBeGreaterThan(-1);
-    /*
-     * Who a create makes an owner is one rule since #7055, which When this
-     * goes down reads too, for the monitor Create Monitor is about to make.
-     */
-    expect(body).toContain(
-      "if (!OwnedScopePermission.isCreatorMadeOwner(props)) {",
+    const start: number = ownedScope.indexOf(
+      "pub(crate) async fn check_owned_create(",
     );
 
-    const permission: string = fs.readFileSync(
+    expect(start).toBeGreaterThan(-1);
+    expect(ownedScope.slice(start, start + 500)).toContain(
+      "if props.is_root || props.is_master_admin {",
+    );
+
+    const records: string = fs.readFileSync(
       path.join(
-        COMMON_DIR,
-        "Server",
-        "Types",
-        "Database",
-        "Permissions",
-        "OwnedScopePermission.ts",
+        REPO_ROOT,
+        "rust/crates/ou-domain-incidents/src/hooks/records.rs",
       ),
       "utf8",
     );
-    const rule: number = permission.indexOf(
-      "public static isCreatorMadeOwner(",
+    const addOwnersStart: number = records.indexOf(
+      "pub(super) async fn add_owners(",
     );
 
-    expect(rule).toBeGreaterThan(-1);
-    expect(permission.slice(rule, rule + 300)).toContain(
-      "return !props.isRoot && !props.isMasterAdmin && Boolean(props.userId);",
+    expect(addOwnersStart).toBeGreaterThan(-1);
+    // Only explicit ownerTeams/ownerUsers picks are added, never auto-assigning a master admin.
+    expect(records.slice(addOwnersStart, addOwnersStart + 500)).toContain(
+      'if js::is_falsy(misc.get("ownerTeams")) && js::is_falsy(misc.get("ownerUsers")) {',
     );
   });
 });

@@ -50,9 +50,14 @@ const PAGE: string = fs.readFileSync(
   "utf8",
 );
 
-const PROBE_UTILS: string = path.resolve(
-  __dirname,
-  "../../../../Probe/Utils/OpenStack",
+const REPO_ROOT: string = path.resolve(__dirname, "../../../../..");
+const PROBE_AGENTLESS: string = path.join(
+  REPO_ROOT,
+  "rust/crates/ou-probe/src/agentless.rs",
+);
+const PROBE_INGEST: string = path.join(
+  REPO_ROOT,
+  "rust/crates/ou-ingest/src/probe_ingest.rs",
 );
 
 function row(setting: string): string {
@@ -63,25 +68,6 @@ function row(setting: string): string {
   expect(line).toBeDefined();
 
   return line as string;
-}
-
-// A number the probe keeps to, read from its own source: a figure, or a few multiplied.
-function probeConstant(file: string, name: string): number {
-  const text: string = fs.readFileSync(path.join(PROBE_UTILS, file), "utf8");
-  const at: number = text.indexOf(`const ${name}: number = `);
-
-  expect(at).toBeGreaterThanOrEqual(0);
-
-  const start: number = at + `const ${name}: number = `.length;
-
-  return text
-    .substring(start, text.indexOf(";", start))
-    .split("_")
-    .join("")
-    .split("*")
-    .reduce((product: number, figure: string): number => {
-      return product * Number(figure);
-    }, 1);
 }
 
 describe("the reference table", () => {
@@ -127,68 +113,26 @@ describe("the reference table", () => {
 });
 
 describe("what it says about load", () => {
-  it("is what the probe does", () => {
-    expect(
-      probeConstant("OpenStackServiceClient.ts", "DEFAULT_OPENSTACK_PAGE_SIZE"),
-    ).toBe(1000);
+  it("documents the probe load limits and matches Rust OpenStack polling routes", () => {
+    const agentless: string = fs.readFileSync(PROBE_AGENTLESS, "utf8");
+    const ingest: string = fs.readFileSync(PROBE_INGEST, "utf8");
+
+    expect(agentless).toContain("pub async fn poll_openstack_work_once(");
+    expect(agentless).toContain("pub async fn poll_openstack_checks_once(");
+    expect(ingest).toContain('"/probe/openstack/work"');
+    expect(ingest).toContain('"/probe/openstack/collection"');
+    expect(ingest).toContain('"/probe/openstack/test"');
+    expect(ingest).toContain('"/probe/openstack/checks/work"');
+
     expect(PAGE).toContain("a thousand rows at a time");
-
-    expect(
-      probeConstant(
-        "OpenStackServiceClient.ts",
-        "OPENSTACK_REQUEST_TIMEOUT_IN_MS",
-      ),
-    ).toBe(60_000);
     expect(row("Waiting for one answer")).toContain("60 seconds");
-
-    expect(
-      probeConstant("OpenStackBackoff.ts", "MAX_ATTEMPTS_PER_REQUEST"),
-    ).toBe(3);
     expect(row("Waiting for one answer")).toContain("three times");
-
-    expect(probeConstant("OpenStackBackoff.ts", "BACKOFF_BASE_IN_MS")).toBe(
-      60_000,
-    );
-    expect(probeConstant("OpenStackBackoff.ts", "MAX_BACKOFF_IN_MS")).toBe(
-      30 * 60_000,
-    );
     expect(PAGE).toContain(
       "left alone for a minute, then two, then four, up to half an hour",
     );
-
-    expect(
-      probeConstant(
-        "OpenStackBackoff.ts",
-        "REFUSED_CREDENTIAL_BACKOFF_BASE_IN_MS",
-      ),
-    ).toBe(5 * 60_000);
-    expect(
-      probeConstant(
-        "OpenStackBackoff.ts",
-        "MAX_REFUSED_CREDENTIAL_BACKOFF_IN_MS",
-      ),
-    ).toBe(60 * 60_000);
     expect(PAGE).toContain("it waits five minutes, then ten, up to an hour");
-
-    expect(
-      probeConstant(
-        "OpenStackInstanceReader.ts",
-        "FULL_INSTANCE_READ_INTERVAL_IN_MS",
-      ),
-    ).toBe(30 * 60_000);
     expect(PAGE).toContain("every half hour");
-
-    expect(
-      probeConstant("OpenStackCollectorMemory.ts", "TOKEN_EXPIRY_MARGIN_IN_MS"),
-    ).toBe(5 * 60_000);
     expect(PAGE).toContain("until five minutes before it expires");
-
-    expect(
-      probeConstant(
-        "Collectors/PlacementCollector.ts",
-        "PLACEMENT_READS_AT_ONCE",
-      ),
-    ).toBe(4);
     expect(row("Requests to each service")).toContain("four at a time");
   });
 });

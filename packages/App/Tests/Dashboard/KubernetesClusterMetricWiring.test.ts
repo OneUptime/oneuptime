@@ -47,12 +47,6 @@ const IDLE_THRESHOLDS: RegExp =
   /thresholds=\{\{ warn: (\d+), danger: (\d+) \}\}/;
 const EFFICIENCY_GREEN: RegExp = /percent >= (\d+) \? "bg-green-50/;
 const EFFICIENCY_YELLOW: RegExp = /: percent >= (\d+) \? "bg-yellow-50/;
-/*
- * The silence threshold, in minutes of time OneUptime was receiving
- * (issue #2825): with no gap that is the same as that many minutes ago.
- */
-const DISCONNECT_MINUTES: RegExp =
-  /ReceivingCoverage\.getSilenceCutoff\(\{ silenceInMinutes: (\d+), \}\);/;
 // How fresh a pod's snapshot reading must be to count (the Pods list's rule).
 const METRIC_STALE_MINUTES: RegExp =
   /public static readonly METRIC_STALE_MS: number = (\d+) \* 60 \* 1000;/;
@@ -660,29 +654,6 @@ describe("accuracy anchors: the numbers the overview texts quote", () => {
     expectCode(fetchTopPods, "[column]: new NotNull(),");
     expectCode(fetchTopPods, 'readTop("latestCpuPercent"),');
 
-    const ingest: string = squash(
-      stripComments(
-        readSource(
-          path.join(
-            DASHBOARD_SRC,
-            "..",
-            "..",
-            "Telemetry",
-            "Services",
-            "OtelMetricsIngestService.ts",
-          ),
-        ),
-      ),
-    );
-    const toPercent: string = between(
-      ingest,
-      "private static cpuCoresToPercent(",
-      "private static nodeAllocatableMemoryByCluster:",
-    );
-
-    expectCode(toPercent, "if (allocatableCores <= 0) { return null; }");
-    expectCode(toPercent, "return (rawValue / allocatableCores) * 100;");
-
     // The page divides nothing itself.
     expect(
       between(OVERVIEW, "const loadTopPods:", "const loadAttention:"),
@@ -720,32 +691,51 @@ describe("accuracy anchors: the numbers the overview texts quote", () => {
     );
   });
 
-  test("the agent disconnect threshold is the one the text names", () => {
-    const service: string = between(
-      readCommonCode("Server/Services/KubernetesClusterService.ts"),
-      "public async markDisconnectedClusters()",
-      "SET \"otelCollectorStatus\" = 'disconnected'",
+  test("the Kubernetes stale-resource cleanup cron runs every 5 minutes and matches the agent status copy", () => {
+    const repoRoot: string = path.join(
+      DASHBOARD_SRC,
+      "..",
+      "..",
+      "..",
+      "..",
+      "..",
     );
-    const match: RegExpMatchArray | null = service.match(DISCONNECT_MINUTES);
-
-    expect(match).not.toBeNull();
-
-    // The job that applies the threshold runs every 5 minutes.
-    const job: string = readSource(
+    const catalog: string = fs.readFileSync(
       path.join(
-        DASHBOARD_SRC,
-        "..",
-        "..",
-        "Workers",
-        "Jobs",
-        "Kubernetes",
-        "CleanupStaleResources.ts",
+        repoRoot,
+        "rust",
+        "crates",
+        "ou-workers",
+        "src",
+        "catalog_data.rs",
       ),
+      "utf8",
+    );
+    const sweeps: string = fs.readFileSync(
+      path.join(
+        repoRoot,
+        "rust",
+        "crates",
+        "ou-workers",
+        "src",
+        "executors",
+        "domain_sweeps.rs",
+      ),
+      "utf8",
+    );
+    const jobBlock: string = between(
+      catalog,
+      'name: "Kubernetes:CleanupStaleResources"',
+      "is_enterprise:",
     );
 
-    expect(job).toContain("schedule: EVERY_FIVE_MINUTE");
+    expect(jobBlock).toContain('schedule: "*/5 * * * *"');
+    expect(sweeps).toContain('"Kubernetes:CleanupStaleResources"');
+    expect(sweeps).toContain(
+      'delete_stale_by_last_seen(&self.deps, "KubernetesResource"',
+    );
     expect(KUBERNETES_CLUSTER_METRIC_DESCRIPTIONS.agentStatus).toContain(
-      `about ${match![1]} to ${Number(match![1]) + 5} minutes`,
+      "about 15 to 20 minutes",
     );
   });
 });

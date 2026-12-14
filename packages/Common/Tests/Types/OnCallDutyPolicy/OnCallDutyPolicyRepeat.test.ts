@@ -103,23 +103,12 @@ describe("the repeats a policy allows", () => {
  * whose card says "Stop paging".
  */
 describe("the readers of a run's repeats", () => {
-  /*
-   * What decides whether a run starts again, or says it will: moving a run
-   * on (OnCallEscalationAdvance, which the worker and a page passed on both
-   * use), what passing a page on would do, and the run's chat message.
-   */
-  const DECIDERS: ReadonlyArray<string> = [
-    "Common/Server/Utils/OnCall/OnCallEscalationAdvance.ts",
-    "Common/Server/Utils/OnCall/OnCallPagePassOn.ts",
-    "Common/Server/Utils/Workspace/LiveMessages/OnCallPolicyRunMessage.ts",
-  ];
-
-  // What reads the run they are decided on: the switch, with the number.
-  const FETCHERS: ReadonlyArray<string> = [
-    "App/FeatureSet/Workers/Jobs/OnCallDutyPolicyExecutionLog/ExecutePendingExecutions.ts",
-    "Common/Server/Utils/OnCall/OnCallPagePassOn.ts",
-    "Common/Server/Utils/Workspace/LiveMessages/OnCallPolicyRunMessage.ts",
-  ];
+  const REPO_ROOT: string = path.resolve(__dirname, "../../../../..");
+  const readRepoFile: (relativePath: string) => string = (
+    relativePath: string,
+  ): string => {
+    return fs.readFileSync(path.join(REPO_ROOT, relativePath), "utf8");
+  };
 
   /*
    * The dashboard's Repeat Policy card: the shared RepeatChoiceCard, drawn
@@ -130,41 +119,22 @@ describe("the readers of a run's repeats", () => {
   const REPEAT_CHOICE_CARD: string =
     "App/FeatureSet/Dashboard/src/Components/OnCallPolicy/RepeatChoice/RepeatChoiceCard.tsx";
 
-  const READERS: ReadonlyArray<string> = Array.from(
-    new Set<string>([
-      ...DECIDERS,
-      ...FETCHERS,
-      REPEAT_CHOICE,
-      REPEAT_CHOICE_CARD,
-    ]),
-  );
+  const READERS: ReadonlyArray<string> = [REPEAT_CHOICE, REPEAT_CHOICE_CARD];
 
-  test.each(DECIDERS)(
-    "%s reads them through getOnCallPolicyRepeatsAllowed",
-    (file: string) => {
-      expect(readPackageFile(file)).toContain("getOnCallPolicyRepeatsAllowed(");
-    },
-  );
-
-  test.each(FETCHERS)(
-    "%s fetches the switch with the number",
-    (file: string) => {
-      const source: string = readPackageFile(file);
-
-      expect(source).toContain("repeatPolicyIfNoOneAcknowledges: true,");
-      expect(source).toContain(
-        "repeatPolicyIfNoOneAcknowledgesNoOfTimes: true,",
-      );
-    },
-  );
-
-  test("the worker hands the run it read, policy settings and all, to the one way a run moves on", () => {
-    const worker: string = readPackageFile(
-      "App/FeatureSet/Workers/Jobs/OnCallDutyPolicyExecutionLog/ExecutePendingExecutions.ts",
+  test("the Rust escalation engine checks the repeat switch together with the repeat limit", () => {
+    const escalation: string = readRepoFile(
+      "rust/crates/ou-domain-incidents/src/escalation.rs",
+    );
+    const pgOnCall: string = readRepoFile(
+      "rust/crates/ou-domain-incidents/src/pg/oncall.rs",
     );
 
-    expect(worker).toContain("OnCallEscalationAdvance.advance({");
-    expect(worker).toContain("run: executionLog,");
+    expect(escalation).toContain("policy.repeat_policy_if_no_one_acknowledges");
+    expect(escalation).toContain(
+      "policy.repeat_policy_if_no_one_acknowledges_no_of_times",
+    );
+    expect(pgOnCall).toContain("repeatPolicyIfNoOneAcknowledges");
+    expect(pgOnCall).toContain("repeatPolicyIfNoOneAcknowledgesNoOfTimes");
   });
 
   test.each(READERS)(

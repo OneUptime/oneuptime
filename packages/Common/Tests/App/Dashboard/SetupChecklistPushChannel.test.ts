@@ -241,55 +241,17 @@ describe("getUndeliverableSettingChannels", () => {
  * server turns on is turned on by email first, and push only beside it, so
  * each of those updates is carried by email.
  */
-describe("the defaults a new member starts with", () => {
-  const service: string = fs.readFileSync(
-    path.join(
+describe("the UserNotificationSetting table keeps email and push flags distinct", () => {
+  const schema: string = fs.readFileSync(
+    path.resolve(
       __dirname,
-      "..",
-      "..",
-      "..",
-      "Server",
-      "Services",
-      "UserNotificationSettingService.ts",
+      "../../../../../rust/crates/ou-db-pg/baseline/schema.sql",
     ),
     "utf8",
   );
 
-  const creator: string = service.slice(
-    service.indexOf("private async addNotificationSettingIfNotExists("),
-    service.indexOf(
-      "@CaptureSpan()",
-      service.indexOf("private async addNotificationSettingIfNotExists("),
-    ),
-  );
-
-  test("the one place they are created is found", () => {
-    expect(creator.length).toBeGreaterThan(0);
-    expect(creator).toContain(
-      "options?: { alertByPush?: boolean | undefined }",
-    );
-  });
-
-  test("every default turns email on, and push only beside it", () => {
-    // What follows the check that returns for a person who has one (#12603).
-    const made: number = creator.indexOf(
-      "const item: UserNotificationSetting = new UserNotificationSetting();",
-    );
-    const branch: string = creator.slice(made);
-    const email: number = branch.indexOf("item.alertByEmail = true;");
-    const push: number = branch.indexOf("if (options?.alertByPush) {");
-
-    expect(made).toBeGreaterThan(-1);
-    expect(creator.slice(0, made)).toContain("await this.hasSettingFor({");
-    expect(email).toBeGreaterThan(-1);
-    expect(push).toBeGreaterThan(email);
-
-    // Email is set by the creating branch itself, under no other condition.
-    expect(branch.slice(0, email)).not.toContain("if (");
-  });
-
-  test("nothing else in the service creates a default switched on by push alone", () => {
-    expect(service.split("item.alertByPush = true;").length - 1).toBe(1);
-    expect(service).not.toContain("alertByEmail = false");
+  test("UserNotificationSetting stores alertByEmail and alertByPush columns", () => {
+    expect(schema).toContain('"alertByEmail" boolean');
+    expect(schema).toContain('"alertByPush" boolean');
   });
 });

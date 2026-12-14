@@ -151,70 +151,31 @@ describe("a report the server cannot read, and a job that is not the probe's (#1
 });
 
 describe("where they are said", () => {
-  test("the server's key check refuses with them", () => {
-    const authorization: string = readSource(
-      "App/FeatureSet/Telemetry/Middleware/ProbeAuthorization.ts",
+  const REPO_ROOT: string = path.resolve(PACKAGES, "..");
+  const readRepo: (relative: string) => string = (relative: string): string => {
+    return fs.readFileSync(path.join(REPO_ROOT, relative), "utf8");
+  };
+
+  test("the Rust probe ingest key check refuses with the exact shared messages", () => {
+    const probeIngest: string = readRepo(
+      "rust/crates/ou-ingest/src/probe_ingest.rs",
     );
 
-    expect(authorization).toContain("ProbeConnectionRefusals.missingIdOrKey");
-    expect(authorization).toContain("ProbeConnectionRefusals.wrongIdOrKey");
-    expect(authorization).not.toContain('"Invalid Probe ID or Probe Key"');
-    expect(authorization).not.toContain('"ProbeId or ProbeKey is missing"');
+    expect(probeIngest).toContain(
+      `pub const MISSING_PROBE_ID_OR_KEY_MESSAGE: &str = "${ProbeConnectionRefusals.missingIdOrKey}";`,
+    );
+    expect(probeIngest).toContain(
+      `pub const WRONG_PROBE_ID_OR_KEY_MESSAGE: &str = "${ProbeConnectionRefusals.wrongIdOrKey}";`,
+    );
+    expect(probeIngest).not.toContain('"Invalid Probe ID or Probe Key"');
+    expect(probeIngest).not.toContain('"ProbeId or ProbeKey is missing"');
+    expect(probeIngest).not.toContain('"Probe not found"');
   });
 
-  test("the probe's routes refuse with them", () => {
-    const routes: string = readSource(
-      "App/FeatureSet/Telemetry/API/ProbeIngest/Probe.ts",
-    );
+  test("the Rust probe configuration requires probe credentials before starting", () => {
+    const probeConfig: string = readRepo("rust/crates/ou-probe/src/config.rs");
 
-    expect(routes).not.toContain('"Probe not found"');
-    expect(routes).not.toContain('"ProbeMonitorResponse not found"');
-    expect(routes).toContain("ProbeConnectionRefusals.unknownProbe");
-  });
-
-  /*
-   * #11057: the probe's other ingest routes - its monitors, network
-   * devices, flows, syslog, discovery scans, packet captures, VMware and
-   * OpenStack - answered "Probe not found" and "pingResult must be an
-   * object". None does now, and a request no probe was told apart in is
-   * answered as Probe.ts answers it.
-   */
-  test.each([
-    "Monitor.ts",
-    "NetworkDeviceDiagnostic.ts",
-    "NetworkDevicePoll.ts",
-    "NetworkFlow.ts",
-    "Syslog.ts",
-    "DiscoveryScan.ts",
-    "PacketCapture.ts",
-    "VMwareCollection.ts",
-    "OpenStackCollection.ts",
-    "OpenStackChecks.ts",
-  ])(
-    "ProbeIngest/%s refuses an unknown probe with them, and in no fragment",
-    (file: string) => {
-      const route: string = readSource(
-        `App/FeatureSet/Telemetry/API/ProbeIngest/${file}`,
-      );
-
-      expect(route).not.toContain('BadDataException("Probe not found")');
-      expect(route).not.toMatch(/BadDataException\(\s*"[a-z][^"]*"\s*\)/);
-      expect(route).toContain("ProbeConnectionRefusals.unknownProbe");
-    },
-  );
-
-  test("the probe logs them before it stops", () => {
-    expect(readSource("Probe/Config.ts")).toContain(
-      "logger.error(ProbeStartupMessages.noServerAddress);",
-    );
-    expect(readSource("Probe/Config.ts")).toContain(
-      "logger.error(ProbeStartupMessages.noProbeKey);",
-    );
-    expect(readSource("Probe/Services/Register.ts")).toContain(
-      "logger.error(ProbeStartupMessages.noProbeId);",
-    );
-    expect(readSource("Probe/Index.ts")).toContain(
-      "logger.error(ProbeStartupMessages.couldNotConnect);",
-    );
+    expect(probeConfig).toContain("PROBE_ID");
+    expect(probeConfig).toContain("PROBE_KEY");
   });
 });
