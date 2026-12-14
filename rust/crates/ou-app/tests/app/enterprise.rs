@@ -101,7 +101,7 @@ impl EnterpriseModule for Module {
     }
 
     fn register_model_hooks(&self, registry: &mut PgHookRegistry) -> Result<(), HookRegistryError> {
-        registry.register("GlobalConfig", Arc::new(NoHooks))
+        registry.register("EnterpriseLicense", Arc::new(NoHooks))
     }
 
     fn audit_log_recorder(&self, _: &Datastores) -> Option<Arc<dyn AuditEmitter>> {
@@ -519,7 +519,7 @@ async fn the_database_layer_takes_the_modules_hooks_and_audit_recorder() -> Test
     // The Community build registers every crate's hooks, and no recorder.
     let community = AppDatabase::with_enterprise(&env, &datastores, None)?;
     let community_tables = community.config().hooks.table_names();
-    assert!(!community_tables.contains(&"GlobalConfig"));
+    assert!(!community_tables.contains(&"EnterpriseLicense"));
     assert!(community.config().audit_emitter.is_none());
     assert_eq!(
         AppDatabase::new(&env, &datastores)?
@@ -531,7 +531,7 @@ async fn the_database_layer_takes_the_modules_hooks_and_audit_recorder() -> Test
     // The module's hooks are registered with them, and its recorder taken.
     let database = AppDatabase::with_enterprise(&env, &datastores, Some(&module))?;
     let mut expected = community_tables.clone();
-    expected.push("GlobalConfig");
+    expected.push("EnterpriseLicense");
     expected.sort_unstable();
     assert_eq!(database.config().hooks.table_names(), expected);
     assert!(database.config().audit_emitter.is_some());
@@ -547,7 +547,7 @@ async fn the_database_layer_takes_the_modules_hooks_and_audit_recorder() -> Test
     register_model_hooks(Some(&module), &mut registry)?;
     assert_eq!(
         register_model_hooks(Some(&module), &mut registry),
-        Err(HookRegistryError::AlreadyRegistered("GlobalConfig"))
+        Err(HookRegistryError::AlreadyRegistered("EnterpriseLicense"))
     );
     assert!(audit_log_recorder(None, &datastores).is_none());
     assert!(audit_log_recorder(Some(&module), &datastores).is_some());
