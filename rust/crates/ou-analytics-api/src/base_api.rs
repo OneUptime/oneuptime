@@ -17,8 +17,8 @@ use chrono::{DateTime, Datelike, Duration as ChronoDuration, TimeZone, Utc};
 use ou_db_ch::{
     format_clickhouse_datetime, parse_datetime_value, AggregateRequest, AggregationInterval,
     AggregationType, ChParamType, CountRequest, FindRequest, LogProjectionRouter,
-    MetricRollupRouter, MetricRoutingHints, QuerySettings, SortOrder, SpanProjectionRouter,
-    Statement, StatementGenerator, TopKConfig,
+    MetricRollupRouter, MetricRoutingHints, ParamOptions, QuerySettings, SortOrder,
+    SpanProjectionRouter, Statement, StatementGenerator, TopKConfig,
 };
 use ou_schema_ir::{ch_tables, find_ch_table, ChTableDescriptor};
 use ou_wire::{copy_safe_json_value, ListData, DEFAULT_LIMIT, LIMIT_PER_PROJECT};
@@ -843,18 +843,23 @@ async fn handle_cloud_cost_breakdown(
         .trim()
         .to_lowercase();
 
-    let group_expr = match by {
-        "service" => "service".to_string(),
-        "region" => "region".to_string(),
-        "account" | "cloudAccountId" => "cloudAccountId".to_string(),
-        "resource" | "resourceId" => "resourceId".to_string(),
+    enum BreakdownGroup<'a> {
+        Column(&'static str),
+        Tag(&'a str),
+    }
+
+    let group = match by {
+        "service" => BreakdownGroup::Column("service"),
+        "region" => BreakdownGroup::Column("region"),
+        "account" | "cloudAccountId" => BreakdownGroup::Column("cloudAccountId"),
+        "resource" | "resourceId" => BreakdownGroup::Column("resourceId"),
         "tag" => {
             let Some(tk) = tag_key.filter(|s| !s.is_empty()) else {
                 return Err(RouteError::from(AnalyticsApiError::BadData(
                     "tagKey is required when breaking down cloud costs by tag.".to_string(),
                 )));
             };
-            format!("tags['{}']", tk.replace('\'', ""))
+            BreakdownGroup::Tag(tk)
         }
         other => {
             return Err(RouteError::from(AnalyticsApiError::BadData(format!(
@@ -875,9 +880,21 @@ async fn handle_cloud_cost_breakdown(
     let gen = StatementGenerator::new(table, state.client.database());
     let where_stmt = gen.to_where_statement(&scope_query, None)?;
 
-    let mut stmt = Statement::from_sql(format!(
-        "SELECT {group_expr} AS groupKey, sum(billedCost) AS billedCost, sum(effectiveCost) AS effectiveCost FROM "
-    ));
+    let mut stmt = Statement::new();
+    stmt.push_sql("SELECT ");
+    match group {
+        BreakdownGroup::Column(col) => {
+            stmt.push_sql(col);
+        }
+        BreakdownGroup::Tag(tk) => {
+            stmt.push_sql("tags[");
+            stmt.push_text_param(tk, ParamOptions::plain());
+            stmt.push_sql("]");
+        }
+    }
+    stmt.push_sql(
+        " AS groupKey, sum(billedCost) AS billedCost, sum(effectiveCost) AS effectiveCost FROM ",
+    );
     stmt.push_identifier(state.client.database());
     stmt.push_sql(".CloudCostV1 WHERE TRUE");
     stmt.append(&where_stmt);
