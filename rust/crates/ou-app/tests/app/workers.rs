@@ -53,12 +53,13 @@ async fn the_background_jobs_work_node_s_queues_until_the_server_shuts_down() ->
     );
     assert!(info["unportedJobs"].is_array(), "{info}");
     // The on-call policy runs' jobs, the packet capture sweeps, every kind's connection test
-    // expiry and the discovered devices' age-out run here.
+    // expiry, the discovered devices' age-out and the telemetry retention sweeps run here.
     let mut ported = vec![
         ou_domain_incidents::policy_runs::stuck::TIMEOUT_STUCK_EXECUTIONS,
         ou_domain_core::infra_jobs::packet_capture::FAIL_STALE_CAPTURES,
         ou_domain_core::infra_jobs::packet_capture::DELETE_EXPIRED_CAPTURES,
         ou_domain_core::infra_jobs::discovered_device_age_out::AGE_OUT_DISCOVERED_DEVICES,
+        ou_telemetry_jobs::telemetry_usage::jobs::DELETE_OLD_TELEMETRY_USAGE,
     ];
     ported.extend(
         ou_domain_core::infra_jobs::connection_tests::KINDS

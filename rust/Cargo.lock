@@ -2152,6 +2152,7 @@ dependencies = [
  "ou-schema-ir",
  "ou-security",
  "ou-telemetry",
+ "ou-telemetry-jobs",
  "ou-testkit",
  "ou-wire",
  "ou-workers",
@@ -3238,6 +3239,23 @@ dependencies = [
  "tower",
  "tracing",
  "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
+name = "ou-telemetry-jobs"
+version = "18.7.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "ou-cache",
+ "ou-db-pg",
+ "ou-testkit",
+ "ou-workers",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "tracing",
  "uuid",
 ]
 
