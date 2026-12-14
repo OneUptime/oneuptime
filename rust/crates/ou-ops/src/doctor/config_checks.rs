@@ -2,7 +2,10 @@
 //! `configFindings`, `sslConfigFindings`, `day2ConfigFindings`) and the safe
 //! fixes `--fix` makes to it (`applySafeConfigFixes`).
 
-use super::finding::Finding;
+use std::net::{Ipv4Addr, Ipv6Addr};
+
+use super::finding::{Finding, Level};
+use crate::console::listed;
 use crate::secrets::{
     datastore_password_decisions, replace_placeholder_secrets, Decision, GENERATED_SECRETS,
 };
@@ -387,14 +390,897 @@ fn day2_config_findings(settings: &Settings) -> Vec<Finding> {
     findings
 }
 
-/// Doctor.js's `configFindings`, but Preflight's host, port, PROXY protocol
-/// and image registry checks, HTTP/2's, the log level's and the setting
-/// registry's (not ported yet).
+const PROXY_PROTOCOL_DOCS_URL: &str =
+    "https://oneuptime.com/docs/installation/docker-compose#behind-a-load-balancer-that-sends-the-proxy-protocol";
+const IMAGE_REGISTRY_DOCS_URL: &str =
+    "https://oneuptime.com/docs/installation/air-gapped#use-your-own-registry";
+
+const EVERY_ADDRESS: [&str; 4] = ["", "0.0.0.0", "::", "[::]"];
+const LOOPBACK_HOSTS: [&str; 4] = ["localhost", "127.0.0.1", "::1", "[::1]"];
+
+fn is_port_str(text: &str) -> bool {
+    (1..=5).contains(&text.len())
+        && is_digits(text)
+        && text
+            .parse::<u32>()
+            .is_ok_and(|port| (1..=65535).contains(&port))
+}
+
+fn is_ipv4_exact(text: &str) -> bool {
+    text.parse::<Ipv4Addr>().is_ok()
+}
+
+fn is_ipv6_exact(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() || b == b':' || b == b'.')
+        && text.parse::<Ipv6Addr>().is_ok()
+}
+
+fn parse_port_setting(value: &str) -> Option<(String, u32)> {
+    let text = value.trim();
+    if (1..=5).contains(&text.len()) && is_digits(text) {
+        return Some((String::new(), text.parse().ok()?));
+    }
+    let colon = text.rfind(':')?;
+    let port_str = &text[colon + 1..];
+    if !(1..=5).contains(&port_str.len()) || !is_digits(port_str) {
+        return None;
+    }
+    Some((text[..colon].to_string(), port_str.parse().ok()?))
+}
+
+fn is_valid_domain_name(name: &str) -> bool {
+    let without_trailing_dot = name.strip_suffix('.').unwrap_or(name);
+    if without_trailing_dot.is_empty() {
+        return false;
+    }
+    without_trailing_dot.split('.').all(|part| {
+        !part.is_empty()
+            && part.len() <= 63
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            && !part.starts_with('-')
+            && !part.ends_with('-')
+    })
+}
+
+fn name_problem_of(name: &str) -> Option<String> {
+    if is_valid_domain_name(name) {
+        return None;
+    }
+    let mut strangers: Vec<char> = Vec::new();
+    for ch in name.chars() {
+        if ch != '.'
+            && !(ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
+            && !strangers.contains(&ch)
+        {
+            strangers.push(ch);
+        }
+    }
+    if !strangers.is_empty() {
+        let quoted: Vec<String> = strangers.iter().map(|c| format!("\"{c}\"")).collect();
+        let verb = if strangers.len() == 1 { "is" } else { "are" };
+        return Some(format!(
+            "a domain name has the letters a to z, digits, hyphens and dots only, and {} {verb} none of them",
+            listed(&quoted)
+        ));
+    }
+    if name.starts_with('.') {
+        return Some("it starts with a dot".to_string());
+    }
+    if name.contains("..") {
+        return Some("it has two dots in a row".to_string());
+    }
+    let stripped = name.strip_suffix('.').unwrap_or(name);
+    for part in stripped.split('.') {
+        if part.starts_with('-') || part.ends_with('-') {
+            return Some(format!(
+                "no part of a domain name starts or ends with a hyphen, and \"{part}\" does"
+            ));
+        }
+    }
+    for part in stripped.split('.') {
+        if part.len() > 63 {
+            return Some(format!(
+                "a part of a domain name between its dots is 63 characters at most, and \"{part}\" has {}",
+                part.len()
+            ));
+        }
+    }
+    Some("it is not one by the rule the app reads HOST by".to_string())
+}
+
+fn cleaned_host(host: &str) -> String {
+    let mut text = host.trim();
+    if let Some((_, after)) = text.split_once("://") {
+        text = after;
+    }
+    if let Some(pos) = text.find(['/', '?', '#']) {
+        text = &text[..pos];
+    }
+    text.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+fn bracketed_readings_of(text: &str) -> Vec<(String, Option<String>)> {
+    let mut readings = Vec::new();
+    if is_ipv6_exact(text) {
+        readings.push((format!("[{text}]"), None));
+    }
+    if let Some((addr, port)) = text.rsplit_once(':') {
+        if !addr.is_empty() && is_port_str(port) && is_ipv6_exact(addr) {
+            readings.push((format!("[{addr}]:{port}"), Some(port.to_string())));
+        }
+    }
+    readings
+}
+
+fn host_lines_for(text: &str) -> String {
+    let colons = text.bytes().filter(|&b| b == b':').count();
+    let readings = if !text.starts_with('[') && colons >= 2 {
+        bracketed_readings_of(text)
+    } else {
+        Vec::new()
+    };
+    if readings.is_empty() {
+        return format!("HOST={text}");
+    }
+    let multiple = readings.len() > 1;
+    readings
+        .into_iter()
+        .map(|(host, port)| match port {
+            Some(port) if multiple => {
+                format!("HOST={host} if {port} is the port people open it on")
+            }
+            _ => format!("HOST={host}"),
+        })
+        .collect::<Vec<_>>()
+        .join(", or ")
+}
+
+fn host_shape_finding(host: &str) -> Option<Finding> {
+    let from_line = format!("HOST in {CONFIG_FILE} is {host}");
+    if host.starts_with('[') {
+        if let Some(close) = host.find(']') {
+            let inside = &host[1..close];
+            let rest = &host[close + 1..];
+            if is_ipv6_exact(inside) {
+                if rest.is_empty() {
+                    return None;
+                }
+                if let Some(port) = rest.strip_prefix(':') {
+                    if !port.contains(':') && is_port_str(port) {
+                        return None;
+                    }
+                    if !port.contains(':') {
+                        let why = if port.is_empty() {
+                            "no port follows its last colon".to_string()
+                        } else {
+                            format!("{port} is not a port")
+                        };
+                        return Some(Finding::new(
+                            "host-invalid",
+                            Level::Fix,
+                            format!("{from_line}, but {why}. A port is a number from 1 to 65535, such as HOST=[{inside}]:8080; without one, write HOST=[{inside}]."),
+                            None,
+                        ));
+                    }
+                }
+            }
+        }
+        return Some(Finding::new(
+            "host-invalid",
+            Level::Fix,
+            format!("{from_line}. Brackets hold an IPv6 address and nothing else, with any port after the closing one, such as HOST=[2001:db8::1] or HOST=[2001:db8::1]:8080. A domain name or an IPv4 address goes without them."),
+            None,
+        ));
+    }
+
+    let colons = host.bytes().filter(|&b| b == b':').count();
+    if colons >= 2 {
+        let readings = bracketed_readings_of(host);
+        if readings.is_empty() {
+            return Some(Finding::new(
+                "host-invalid",
+                Level::Fix,
+                format!("{from_line}, which is not an address: a domain name or an IPv4 address has one colon at most, before its port, and an IPv6 address goes in brackets, such as HOST=[2001:db8::1]."),
+                None,
+            ));
+        }
+        let what = if readings.len() == 1 && readings[0].1.is_some() {
+            "an IPv6 address and a port, without the brackets a web address needs around the address"
+        } else {
+            "an IPv6 address without the brackets a web address needs around one"
+        };
+        return Some(Finding::new(
+            "host-invalid",
+            Level::Fix,
+            format!(
+                "{from_line}, {what}, so no browser can open OneUptime at it. Write {}.",
+                host_lines_for(host)
+            ),
+            None,
+        ));
+    }
+
+    let (name, port) = match host.split_once(':') {
+        Some((name, port)) => (name, Some(port)),
+        None => (host, None),
+    };
+    if let Some(port) = port {
+        if name.is_empty() {
+            let example_port = if is_port_str(port) { port } else { "8080" };
+            return Some(Finding::new(
+                "host-invalid",
+                Level::Fix,
+                format!("{from_line}, a port with no address before it. Write the domain name or IP address people open OneUptime at before the colon, such as HOST=oneuptime.example.com:{example_port}."),
+                None,
+            ));
+        }
+        if !is_port_str(port) {
+            let why = if port.is_empty() {
+                "no port follows its colon".to_string()
+            } else {
+                format!("{port} is not a port")
+            };
+            return Some(Finding::new(
+                "host-invalid",
+                Level::Fix,
+                format!("{from_line}, but {why}. A port is a number from 1 to 65535, such as HOST={name}:8080; without one, write HOST={name}."),
+                None,
+            ));
+        }
+    }
+
+    let problem = name_problem_of(name)?;
+    if !name.is_ascii() {
+        if let Ok(url::Host::Domain(ascii)) = url::Host::parse(name) {
+            if is_valid_domain_name(&ascii) {
+                let port_suffix = port.map(|p| format!(":{p}")).unwrap_or_default();
+                return Some(Finding::new(
+                    "host-invalid",
+                    Level::Fix,
+                    format!("{from_line}, a domain name with letters beyond a to z, which OneUptime takes only in the ASCII form DNS writes it in. Write HOST={ascii}{port_suffix}."),
+                    None,
+                ));
+            }
+        }
+    }
+    let prefix = if port.is_none() {
+        format!("{from_line}, which")
+    } else {
+        format!("{from_line}, and {name}")
+    };
+    Some(Finding::new(
+        "host-invalid",
+        Level::Fix,
+        format!("{prefix} is not a domain name: {problem}."),
+        None,
+    ))
+}
+
+/// Preflight.js's `pickedPortFindings`: ingress ports left to Docker to pick
+/// (`127.0.0.1:` or port `0`).
+pub fn picked_port_findings(settings: &Settings) -> Vec<Finding> {
+    const PICKED: [(&str, u16, &str, &str); 3] = [
+        ("ONEUPTIME_HTTP_PORT", 80, "OneUptime's ingress", ""),
+        ("STATUS_PAGE_HTTPS_PORT", 443, "OneUptime's HTTPS", ""),
+        (
+            "ONEUPTIME_OTLP_GRPC_PORT",
+            4317,
+            "OneUptime's OTLP over gRPC",
+            ", or leave it empty to close it",
+        ),
+    ];
+    let mut findings = Vec::new();
+    for (setting, default_port, what, or_else) in PICKED {
+        let value = settings.trimmed(setting);
+        if value.is_empty() {
+            continue;
+        }
+        let (bare, port, has_colon) = match value.rfind(':') {
+            Some(colon) => {
+                let raw_addr = &value[..colon];
+                let bare = raw_addr
+                    .strip_prefix('[')
+                    .and_then(|s| s.strip_suffix(']'))
+                    .unwrap_or(raw_addr);
+                (bare, &value[colon + 1..], true)
+            }
+            None => ("", value.as_str(), false),
+        };
+        let names_no_port = has_colon && port.is_empty();
+        let is_port_zero =
+            (1..=5).contains(&port.len()) && is_digits(port) && port.parse::<u32>() == Ok(0);
+        if !(names_no_port || is_port_zero) {
+            continue;
+        }
+        if !bare.is_empty() && !is_ipv4_exact(bare) && !is_ipv6_exact(bare) {
+            continue;
+        }
+        let address = if is_ipv6_exact(bare) {
+            format!("[{bare}]:")
+        } else if !bare.is_empty() {
+            format!("{bare}:")
+        } else {
+            String::new()
+        };
+        let mut entry = Finding::new(
+            "port-left-to-docker",
+            Level::Fix,
+            format!("{setting} in {CONFIG_FILE} is {value}, which leaves the port to Docker: it would publish {what} on a port it picks as it starts, and nothing on this server would know which. Name the port, such as {setting}={address}{default_port}{or_else}."),
+            None,
+        );
+        entry.component = Some(setting.to_string());
+        findings.push(entry);
+    }
+    findings
+}
+
+/// Preflight.js's `hostFindings`: HOST, HTTP_PROTOCOL, PROVISION_SSL, and
+/// missing ingress port in HOST.
+pub fn host_findings(settings: &Settings) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    let host = settings.trimmed("HOST");
+    let protocol = settings.trimmed("HTTP_PROTOCOL");
+    let provision_ssl_value = settings.trimmed("PROVISION_SSL");
+    let provision_ssl = provision_ssl_value == "true";
+    let example_host = "oneuptime.example.com";
+
+    if host.is_empty() {
+        findings.push(Finding::new(
+            "host-empty",
+            Level::Fix,
+            format!("HOST in {CONFIG_FILE} is empty. Set it to the domain name or IP address people will use to reach OneUptime, without http://, such as HOST={example_host}."),
+            None,
+        ));
+        return findings;
+    }
+    if host.contains('<') || host.contains('>') {
+        findings.push(Finding::new(
+            "host-placeholder",
+            Level::Fix,
+            format!("HOST in {CONFIG_FILE} is {host}, which is not an address yet. Replace it with the domain name or IP address people will use to reach OneUptime, without http://, such as HOST={example_host}."),
+            None,
+        ));
+        return findings;
+    }
+    let cleaned = cleaned_host(&host);
+    if cleaned != host {
+        let suggested = if cleaned.is_empty() {
+            example_host
+        } else {
+            &cleaned
+        };
+        findings.push(Finding::new(
+            "host-has-scheme-or-path",
+            Level::Fix,
+            format!("HOST in {CONFIG_FILE} is {host}. Write the address alone, without http:// or a path: {}. HTTP_PROTOCOL says whether people use http or https.", host_lines_for(suggested)),
+            None,
+        ));
+        return findings;
+    }
+    let (hostname, port) = split_host(&host);
+    if EVERY_ADDRESS.contains(&hostname.as_str()) {
+        let port_suffix = port.map(|p| format!(":{p}")).unwrap_or_default();
+        findings.push(Finding::new(
+            "host-listen-address",
+            Level::Fix,
+            format!("HOST in {CONFIG_FILE} is {host}, an address servers listen on rather than one people open. Set it to this server's domain name or IP address, such as HOST={example_host}{port_suffix}."),
+            None,
+        ));
+        return findings;
+    }
+    if let Some(shape) = host_shape_finding(&host) {
+        findings.push(shape);
+        return findings;
+    }
+    if protocol != "http" && protocol != "https" {
+        let shown = if protocol.is_empty() {
+            "empty"
+        } else {
+            &protocol
+        };
+        findings.push(Finding::new(
+            "http-protocol-invalid",
+            Level::Warn,
+            format!("HTTP_PROTOCOL in {CONFIG_FILE} is {shown}, which OneUptime reads as http. It takes http or https, in lowercase: set HTTP_PROTOCOL=https once people reach OneUptime over HTTPS, and HTTP_PROTOCOL=http until then."),
+            None,
+        ));
+    }
+    if !provision_ssl_value.is_empty()
+        && provision_ssl_value != "true"
+        && provision_ssl_value != "false"
+    {
+        findings.push(Finding::new(
+            "provision-ssl-invalid",
+            Level::Warn,
+            format!("PROVISION_SSL in {CONFIG_FILE} is {provision_ssl_value}, which OneUptime reads as false, so it orders no certificate for HOST. It takes true or false, in lowercase: set PROVISION_SSL=true to have OneUptime serve HTTPS for HOST."),
+            None,
+        ));
+    }
+    let is_loopback = LOOPBACK_HOSTS.contains(&hostname.to_lowercase().as_str());
+    if is_loopback {
+        findings.push(Finding::new(
+            "host-loopback",
+            Level::Warn,
+            format!("HOST is {host}, so only this computer can open OneUptime. To open it from other computers, set HOST in {CONFIG_FILE} to this server's domain name or IP address, then run npm start again."),
+            None,
+        ));
+    }
+    if provision_ssl && (is_loopback || is_ip_address(&hostname)) {
+        findings.push(Finding::new(
+            "provision-ssl-without-domain",
+            Level::Warn,
+            format!("PROVISION_SSL=true, but HOST is {host}: Let's Encrypt issues certificates for domain names only. Set HOST to a domain name that points at this server, or PROVISION_SSL=false."),
+            None,
+        ));
+    }
+    if provision_ssl && protocol == "http" {
+        findings.push(Finding::new(
+            "provision-ssl-with-http",
+            Level::Warn,
+            "PROVISION_SSL=true, but HTTP_PROTOCOL=http: set HTTP_PROTOCOL=https too, so OneUptime's links, sign-in and status pages use the certificate.",
+            None,
+        ));
+    }
+    let http_port_raw = settings.trimmed("ONEUPTIME_HTTP_PORT");
+    let hops = settings
+        .trimmed("TRUSTED_PROXY_HOPS")
+        .parse::<i64>()
+        .unwrap_or(1);
+    if let Some((addr, ingress_port)) = parse_port_setting(&http_port_raw) {
+        if ingress_port != 80
+            && EVERY_ADDRESS.contains(&addr.as_str())
+            && hops < 2
+            && port.is_none()
+        {
+            findings.push(Finding::new(
+                "host-missing-ingress-port",
+                Level::Warn,
+                format!("OneUptime's ingress is on port {ingress_port} (ONEUPTIME_HTTP_PORT={http_port_raw}), but HOST has no port, so its pages call port 80 and signing in fails. If people open it at http://{hostname}:{ingress_port}, set HOST={hostname}:{ingress_port}. If a proxy of yours on port 80 or 443 is in front of it, see {DOCS_URL}#use-your-own-reverse-proxy."),
+                None,
+            ));
+        }
+    }
+    findings
+}
+
+fn is_ip_or_cidr(entry: &str) -> bool {
+    let parts: Vec<&str> = entry.split('/').collect();
+    if parts.len() > 2 {
+        return false;
+    }
+    let address = parts[0];
+    let is_v6 = address.contains(':');
+    if let Some(prefix) = parts.get(1) {
+        if !(1..=3).contains(&prefix.len()) || !is_digits(prefix) {
+            return false;
+        }
+        let max_bits = if is_v6 { 128u32 } else { 32u32 };
+        if prefix.parse::<u32>().is_err_and(|_| true)
+            || prefix.parse::<u32>().is_ok_and(|p| p > max_bits)
+        {
+            return false;
+        }
+    }
+    if is_v6 {
+        is_ipv6_exact(address)
+    } else {
+        is_ipv4_exact(address)
+    }
+}
+
+/// ProxyProtocolCheck.js's `proxyProtocolFindings`.
+pub fn proxy_protocol_findings(settings: &Settings) -> Vec<Finding> {
+    let switch_value = settings.trimmed("INGRESS_PROXY_PROTOCOL");
+    if switch_value != "true" {
+        if !switch_value.is_empty() && switch_value != "false" {
+            return vec![Finding::new(
+                "proxy-protocol-setting-invalid",
+                Level::Warn,
+                format!("INGRESS_PROXY_PROTOCOL in {CONFIG_FILE} is \"{switch_value}\", and only true turns the PROXY protocol on, so it stays off. Write INGRESS_PROXY_PROTOCOL=true to turn it on, or leave it empty. See {PROXY_PROTOCOL_DOCS_URL}"),
+                None,
+            )];
+        }
+        return Vec::new();
+    }
+    let raw = settings.trimmed("INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES");
+    let entries: Vec<&str> = raw
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .filter(|e| !e.is_empty())
+        .collect();
+    let valid: Vec<&str> = entries
+        .iter()
+        .copied()
+        .filter(|e| is_ip_or_cidr(e))
+        .collect();
+    let invalid: Vec<&str> = entries
+        .iter()
+        .copied()
+        .filter(|e| !is_ip_or_cidr(e))
+        .collect();
+    let mut findings = Vec::new();
+    if !invalid.is_empty() {
+        let quoted = invalid
+            .iter()
+            .map(|e| format!("\"{e}\""))
+            .collect::<Vec<_>>()
+            .join(", ");
+        findings.push(Finding::new(
+            "proxy-protocol-trusted-address-invalid",
+            Level::Fix,
+            format!("INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES in {CONFIG_FILE} names {quoted}, which is no IP address or CIDR range. Name your load balancer's addresses alone, separated by commas, such as INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES=10.0.0.0/8,192.0.2.10. See {PROXY_PROTOCOL_DOCS_URL}"),
+            None,
+        ));
+    } else if valid.is_empty() {
+        findings.push(Finding::new(
+            "proxy-protocol-trusted-addresses-empty",
+            Level::Fix,
+            format!("INGRESS_PROXY_PROTOCOL=true in {CONFIG_FILE}, but INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES names no address to take visitors' addresses from, so every visitor would keep the load balancer's. Set it to the addresses your load balancer connects to this server from, such as INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES=10.0.0.0/8. See {PROXY_PROTOCOL_DOCS_URL}"),
+            None,
+        ));
+    }
+    let every_address: Vec<&str> = valid
+        .iter()
+        .copied()
+        .filter(|entry| {
+            entry
+                .split_once('/')
+                .is_some_and(|(_, prefix)| !prefix.is_empty() && prefix.bytes().all(|b| b == b'0'))
+        })
+        .collect();
+    if !every_address.is_empty() {
+        findings.push(Finding::new(
+            "proxy-protocol-trusts-every-address",
+            Level::Warn,
+            format!("INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES in {CONFIG_FILE} trusts every address ({}): anyone who reaches this server's ports without going through the load balancer can name any address as theirs, and so get past sign-in limits and IP allowlists. Name the load balancer's addresses instead, or let nothing but the load balancer reach those ports. See {PROXY_PROTOCOL_DOCS_URL}", every_address.join(", ")),
+            None,
+        ));
+    }
+    findings
+}
+
+fn is_valid_registry_name(value: &str) -> bool {
+    let mut segments = value.split('/');
+    let Some(host_port) = segments.next().filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let host = if host_port.starts_with('[') {
+        let Some(close) = host_port.find(']') else {
+            return false;
+        };
+        let rest = &host_port[close + 1..];
+        if !rest.is_empty() {
+            let Some(port) = rest.strip_prefix(':') else {
+                return false;
+            };
+            if port.is_empty() || !is_digits(port) {
+                return false;
+            }
+        }
+        &host_port[1..close]
+    } else {
+        match host_port.rsplit_once(':') {
+            Some((h, port)) => {
+                if port.is_empty() || !is_digits(port) {
+                    return false;
+                }
+                h
+            }
+            None => host_port,
+        }
+    };
+    let host_ok = if host_port.starts_with('[') {
+        !host.is_empty()
+            && host
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() || b == b':' || b == b'.')
+    } else {
+        !host.is_empty()
+            && host.split('.').all(|part| {
+                !part.is_empty()
+                    && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                    && !part.starts_with('-')
+                    && !part.ends_with('-')
+            })
+    };
+    if !host_ok {
+        return false;
+    }
+    segments.all(|seg| {
+        !seg.is_empty()
+            && seg
+                .bytes()
+                .next()
+                .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+            && seg
+                .bytes()
+                .last()
+                .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+            && seg.bytes().all(|b| {
+                b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
+            })
+    })
+}
+
+/// ImageRegistry.js's `imageRegistryFindings`.
+pub fn image_registry_findings(settings: &Settings) -> Vec<Finding> {
+    let value = settings.trimmed("IMAGE_REGISTRY");
+    if value.is_empty() {
+        return Vec::new();
+    }
+    if let Some((scheme, rest)) = value.split_once("://") {
+        let valid_scheme = scheme
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_alphabetic())
+            && scheme
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'.' | b'-'));
+        if valid_scheme {
+            let bare = rest.trim_end_matches('/');
+            let suggested = if bare.is_empty() {
+                "registry.example.com"
+            } else {
+                bare
+            };
+            return vec![Finding::new(
+                "image-registry-invalid",
+                Level::Fix,
+                format!("IMAGE_REGISTRY in {CONFIG_FILE} is {value}. Write the registry alone, without {scheme}://, as images name it: IMAGE_REGISTRY={suggested}. {IMAGE_REGISTRY_DOCS_URL}"),
+                None,
+            )];
+        }
+    }
+    if value.ends_with('/') {
+        let bare = value.trim_end_matches('/');
+        let suggested = if bare.is_empty() {
+            "registry.example.com"
+        } else {
+            bare
+        };
+        return vec![Finding::new(
+            "image-registry-invalid",
+            Level::Fix,
+            format!("IMAGE_REGISTRY in {CONFIG_FILE} ends with a /, which would put two in front of every image's name. Write it without: IMAGE_REGISTRY={suggested}."),
+            None,
+        )];
+    }
+    if !is_valid_registry_name(&value) {
+        return vec![Finding::new(
+            "image-registry-invalid",
+            Level::Fix,
+            format!("IMAGE_REGISTRY in {CONFIG_FILE} is {value}, which no image's name can start with. Write the registry's name, with its port and a lowercase path if it has them, such as IMAGE_REGISTRY=registry.example.com:5000/oneuptime. {IMAGE_REGISTRY_DOCS_URL}"),
+            None,
+        )];
+    }
+    let first = value.split('/').next().unwrap_or_default();
+    let names_registry = first.contains('.')
+        || first.contains(':')
+        || first == "localhost"
+        || first != first.to_lowercase()
+        || first.starts_with('[');
+    if !names_registry {
+        return vec![Finding::new(
+            "image-registry-docker-hub-account",
+            Level::Warn,
+            format!("IMAGE_REGISTRY in {CONFIG_FILE} is {value}, which Docker reads as an account on Docker Hub, not as a registry: the images would come from docker.io/{value}/. Write the registry's full name, such as IMAGE_REGISTRY={first}.example.com, or its port ({first}:5000); for a Docker Hub account, write docker.io/{value}."),
+            None,
+        )];
+    }
+    Vec::new()
+}
+
+/// Doctor.js's `http2Findings`: `NGINX_HTTP2=off` reminder or unknown value warning.
+pub fn http2_findings(settings: &Settings) -> Vec<Finding> {
+    let (host, _) = split_host(&settings.trimmed("HOST"));
+    if settings.trimmed("PROVISION_SSL") != "true" || host.is_empty() {
+        return Vec::new();
+    }
+    let raw = settings.trimmed("NGINX_HTTP2");
+    let normalized: String = raw
+        .chars()
+        .filter(|c| !matches!(c, ' ' | '\t' | '\n' | '\x0B' | '\x0C' | '\r'))
+        .collect::<String>()
+        .to_ascii_lowercase();
+    match normalized.as_str() {
+        "" | "on" | "true" | "yes" | "1" => Vec::new(),
+        "off" | "false" | "no" | "0" => vec![Finding::note(
+            "http2-off",
+            format!("HTTP/2 is off for {host} (NGINX_HTTP2={raw} in {CONFIG_FILE}), so OTLP over gRPC to it is refused. Restarts and upgrades keep it off: once OneUptime's ingress runs a fixed nginx, set NGINX_HTTP2=on and run npm start."),
+        )],
+        _ => vec![Finding::warn(
+            "http2-setting-unknown",
+            format!("NGINX_HTTP2 in {CONFIG_FILE} is {raw}, which the ingress reads as neither on nor off, so HTTP/2 stays on for {host}."),
+            "To turn it off, set NGINX_HTTP2=off, then run npm start. To keep it on, set NGINX_HTTP2=on.",
+        )],
+    }
+}
+
+fn parse_log_level(value: &str) -> Option<&'static str> {
+    match value.trim().to_ascii_uppercase().as_str() {
+        "" => Some("INFO"),
+        "DEBUG" => Some("DEBUG"),
+        "INFO" => Some("INFO"),
+        "WARN" | "WARNING" => Some("WARN"),
+        "ERROR" => Some("ERROR"),
+        "OFF" => Some("OFF"),
+        _ => None,
+    }
+}
+
+/// LogLevel.js's `logLevelFindings`: notes when `LOG_LEVEL` or per-service
+/// `*_LOG_LEVEL` is set to `OFF` or `ERROR`.
+pub fn log_level_findings(settings: &Settings) -> Vec<Finding> {
+    const SERVICES: [(&str, Option<&str>, bool, Option<&str>); 8] = [
+        ("app", Some("APP_LOG_LEVEL"), true, None),
+        ("probe-1", Some("GLOBAL_PROBE_1_LOG_LEVEL"), true, None),
+        ("probe-2", Some("GLOBAL_PROBE_2_LOG_LEVEL"), false, None),
+        ("global-runner", Some("GLOBAL_RUNNER_LOG_LEVEL"), true, None),
+        ("ingress", None, true, None),
+        ("worker", Some("WORKER_LOG_LEVEL"), false, Some("worker")),
+        (
+            "critical-worker",
+            Some("CRITICAL_WORKER_LOG_LEVEL"),
+            false,
+            Some("critical-worker"),
+        ),
+        (
+            "telemetry-writer",
+            Some("TELEMETRY_WRITER_LOG_LEVEL"),
+            false,
+            Some("telemetry-writer"),
+        ),
+    ];
+    let sep = {
+        let s = settings.trimmed("COMPOSE_PATH_SEPARATOR");
+        if s.is_empty() {
+            ":".to_string()
+        } else {
+            s
+        }
+    };
+    let has_scale = settings.trimmed("COMPOSE_FILE").split(&sep).any(|file| {
+        file.trim().replace('\\', "/").rsplit('/').next() == Some("docker-compose.scale.yml")
+    });
+    let profiles: Vec<String> = settings
+        .trimmed("COMPOSE_PROFILES")
+        .split(',')
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty())
+        .collect();
+
+    let active: Vec<(&str, Option<&str>)> = SERVICES
+        .iter()
+        .filter(|(_, _, in_base, scale_profile)| {
+            *in_base
+                || (has_scale
+                    && scale_profile.is_some_and(|p| profiles.iter().any(|active_p| active_p == p)))
+        })
+        .map(|(service, setting, _, _)| (*service, *setting))
+        .collect();
+
+    let raw_global = settings.trimmed("LOG_LEVEL");
+    let global_level = parse_log_level(&raw_global);
+    let mut off_entries: Vec<(&str, &str, String, bool)> = Vec::new();
+    let mut err_entries: Vec<(&str, &str, String, bool)> = Vec::new();
+    for &(service, own_setting) in &active {
+        let raw_own = own_setting
+            .map(|name| settings.trimmed(name))
+            .unwrap_or_default();
+        let (source, value, level, is_own) = if !raw_own.is_empty() {
+            (
+                own_setting.unwrap_or("LOG_LEVEL"),
+                raw_own.clone(),
+                parse_log_level(&raw_own),
+                true,
+            )
+        } else {
+            ("LOG_LEVEL", raw_global.clone(), global_level, false)
+        };
+        match level {
+            Some("OFF") => off_entries.push((service, source, value, is_own)),
+            Some("ERROR") => err_entries.push((service, source, value, is_own)),
+            _ => {}
+        }
+    }
+
+    let make_note = |id: &str, level: &str, entries: &[(&str, &str, String, bool)]| -> Finding {
+        let uses_global = entries.iter().any(|e| !e.3);
+        let own_names: Vec<String> = entries
+            .iter()
+            .filter(|e| e.3)
+            .map(|e| e.1.to_string())
+            .collect();
+        let all_via_global = entries.len() == active.len() && uses_global;
+        let subject = if all_via_global {
+            "OneUptime".to_string()
+        } else {
+            let names: Vec<String> = entries.iter().map(|e| e.0.to_string()).collect();
+            listed(&names)
+        };
+        let one = all_via_global || entries.len() == 1;
+        let mut assignments = Vec::new();
+        if uses_global {
+            assignments.push(format!("LOG_LEVEL={raw_global}"));
+        }
+        for (_, source, value, is_own) in entries {
+            if *is_own {
+                assignments.push(format!("{source}={value}"));
+            }
+        }
+        let where_text = format!("{} in {CONFIG_FILE}", listed(&assignments));
+        let global_shows_warnings = matches!(global_level, Some("DEBUG" | "INFO" | "WARN"));
+        let warn_clause = if level == "ERROR" {
+            ", or WARN for warnings without the routine lines"
+        } else {
+            ""
+        };
+        let warn_paren = if level == "ERROR" {
+            " (or WARN for warnings without the routine lines)"
+        } else {
+            ""
+        };
+        let fix_clause = if uses_global {
+            let own_clause = if own_names.is_empty() {
+                String::new()
+            } else {
+                format!(", and empty or raise {}", listed(&own_names))
+            };
+            format!("set LOG_LEVEL=INFO, as config.example.env and the Helm chart do{warn_clause}{own_clause}, then run npm start.")
+        } else if global_shows_warnings {
+            let names = listed(&own_names);
+            if own_names.len() == 1 {
+                format!("empty {names} in {CONFIG_FILE} so it follows LOG_LEVEL, or set {names}=INFO{warn_paren}, then run npm start.")
+            } else {
+                format!("empty {names} in {CONFIG_FILE} so they follow LOG_LEVEL, or set them to INFO{warn_paren}, then run npm start.")
+            }
+        } else {
+            let names = listed(&own_names);
+            if own_names.len() == 1 {
+                format!("set {names}=INFO in {CONFIG_FILE}{warn_clause}, then run npm start.")
+            } else {
+                format!("set {names} to INFO in {CONFIG_FILE}{warn_clause}, then run npm start.")
+            }
+        };
+        let message = if level == "OFF" {
+            let verb = if one { "logs" } else { "log" };
+            let pronoun = if one { "it does" } else { "they do" };
+            format!("{subject} {verb} nothing at all ({where_text}), not even a crash. To see what {pronoun}, {fix_clause}")
+        } else {
+            let verb = if one { "logs" } else { "log" };
+            format!("{subject} {verb} errors only ({where_text}), so warnings are left out of the logs. To see them, {fix_clause}")
+        };
+        Finding::note(id, message)
+    };
+
+    let mut findings = Vec::new();
+    if !off_entries.is_empty() {
+        findings.push(make_note("log-level-off", "OFF", &off_entries));
+    }
+    if !err_entries.is_empty() {
+        findings.push(make_note("log-level-errors-only", "ERROR", &err_entries));
+    }
+    findings
+}
+
+/// Doctor.js's `configFindings`: Preflight's port, host, PROXY protocol, and
+/// image registry checks; SSL, placeholder secret, CNAME/backup, day-2,
+/// HTTP/2, and log-level checks.
 pub fn config_findings(settings: &Settings) -> Vec<Finding> {
-    let mut findings = ssl_config_findings(settings);
+    let mut findings = picked_port_findings(settings);
+    findings.extend(host_findings(settings));
+    findings.extend(proxy_protocol_findings(settings));
+    findings.extend(image_registry_findings(settings));
+    findings.extend(ssl_config_findings(settings));
     findings.extend(placeholder_findings(settings));
     findings.extend(cname_and_backup_findings(settings));
     findings.extend(day2_config_findings(settings));
+    findings.extend(http2_findings(settings));
+    findings.extend(log_level_findings(settings));
     findings
 }
 

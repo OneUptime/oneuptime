@@ -129,3 +129,38 @@ fn what_the_chart_runs_in_the_app_image_runs() -> Result<(), Box<dyn std::error:
     ));
     Ok(())
 }
+
+#[test]
+fn lifecycle_ops_commands_run_from_oneuptime_binary() -> Result<(), Box<dyn std::error::Error>> {
+    let bin = env!("CARGO_BIN_EXE_oneuptime");
+    let folder = tempfile::tempdir()?;
+    for sub in [
+        "update",
+        "upgrade-postgres",
+        "rollback",
+        "rotate-encryption-secret",
+        "adopt-encryption-secret",
+    ] {
+        let out = Command::new(bin)
+            .args([sub, "--folder"])
+            .arg(folder.path())
+            .output()?;
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "{sub} stdout={} stderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let combined = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            combined.contains("config.env"),
+            "{sub} expected missing config.env message, got: {combined}"
+        );
+    }
+    Ok(())
+}

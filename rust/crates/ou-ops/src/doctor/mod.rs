@@ -6,6 +6,7 @@
 
 pub mod config_checks;
 pub mod finding;
+pub mod kubernetes;
 pub mod server;
 
 use std::path::{Path, PathBuf};

@@ -11,8 +11,9 @@ use std::path::{Path, PathBuf};
 use clap::Args;
 
 use crate::clickhouse::{
-    databases_there, drop_database, export_holds_tables, is_name, restore_export, switch,
-    switch_back, ClickHouse, Switched,
+    databases_there, drop_database, export_holds_tables, is_name, is_native_destination,
+    native_restore, record_value, resolve_restore_destination, restore_export,
+    shown_native_destination, switch, switch_back, ClickHouse, Switched,
 };
 use crate::compose::{compose, words};
 use crate::console::Console;
@@ -61,7 +62,7 @@ pub struct RestoreArgs {
     /// Restore ClickHouse too, from the export beside the backup.
     #[arg(long)]
     pub with_clickhouse: bool,
-    /// ClickHouse's native backup, which oneuptime restore does not restore yet.
+    /// Restore ClickHouse from a native backup (`RESTORE DATABASE ... FROM ...`), using DESTINATION, native-backup.txt, or CLICKHOUSE_BACKUP_DESTINATION.
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "", value_name = "DESTINATION")]
     pub clickhouse_native_restore: Option<String>,
     /// Keep the backup's schema, and leave OneUptime stopped for the release that made it.
@@ -125,9 +126,20 @@ struct Restore<'a, 'c> {
     clickhouse_database: Option<String>,
 }
 
+/// Where ClickHouse's restored tables come from: an export directory or a native backup.
+#[derive(Debug, Clone)]
+enum ClickHouseSource {
+    Export(PathBuf),
+    Native {
+        destination: String,
+        source_database: String,
+    },
+}
+
 /// ClickHouse's part of a restore.
 struct ClickHouseRestore {
     ch: ClickHouse,
+    source: ClickHouseSource,
     live: String,
     restored: String,
     aside: String,
@@ -567,14 +579,46 @@ pub async fn run(args: &RestoreArgs, context: &Context<'_>, console: &mut Consol
             return r.fail(&format!("CLICKHOUSE_DATABASE is \"{ch_db}\" in config.env, and restore.sh takes a name of letters, digits and _ only."), 1, console).await;
         }
         let holds = export_holds_tables(&export_dir);
-        if args.clickhouse_native_restore.is_some()
-            || !holds && export_dir.join("native-backup.txt").is_file()
-        {
-            return r.fail("The backup's ClickHouse part is a native ClickHouse backup, which oneuptime restore does not restore yet: restore it with npm run restore -- --with-clickhouse, or restore the backup without ClickHouse.", 1, console).await;
-        }
-        if !holds {
-            return r.fail(&format!("There is no ClickHouse export beside the backup: {} holds none. npm run backup -- --with-clickhouse writes it with the dump. To restore the backup without ClickHouse, run the restore without --with-clickhouse.", export_dir.display()), 1, console).await;
-        }
+        let record_path = export_dir.join("native-backup.txt");
+        let use_native =
+            args.clickhouse_native_restore.is_some() || (!holds && record_path.is_file());
+        let ch_source = if use_native {
+            let given = args
+                .clickhouse_native_restore
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or_default();
+            let template = env.or("CLICKHOUSE_BACKUP_DESTINATION", "");
+            let destination =
+                match resolve_restore_destination(given, template.trim(), &record_path, &dump) {
+                    Ok(dest) => dest,
+                    Err(error) => return r.fail(&error, 1, console).await,
+                };
+            if !is_native_destination(&destination) {
+                return r
+                    .fail(
+                        &format!(
+                            "ClickHouse native restore destination is not valid: {}.",
+                            shown_native_destination(&destination)
+                        ),
+                        1,
+                        console,
+                    )
+                    .await;
+            }
+            let source_database = record_value(&record_path, "database")
+                .filter(|name| is_name(name))
+                .unwrap_or_else(|| ch_db.clone());
+            ClickHouseSource::Native {
+                destination,
+                source_database,
+            }
+        } else {
+            if !holds {
+                return r.fail(&format!("There is no ClickHouse export beside the backup: {} holds none. npm run backup -- --with-clickhouse writes it with the dump. To restore the backup without ClickHouse, run the restore without --with-clickhouse.", export_dir.display()), 1, console).await;
+            }
+            ClickHouseSource::Export(export_dir.clone())
+        };
         let ch = match ClickHouse::of(env, &install.folder, args.clickhouse_url.as_deref()) {
             Ok(ch) => ch,
             Err(error) => return r.fail(&error, 1, console).await,
@@ -590,16 +634,23 @@ pub async fn run(args: &RestoreArgs, context: &Context<'_>, console: &mut Consol
             return r.fail(&format!("A ClickHouse database named {part_restored} or {part_aside} is there already. Run the restore again."), 1, console).await;
         }
         ch_live_exists = there == 1;
-        console.say(&format!(
-            "ClickHouse answers, and {} holds its export.",
-            export_dir.display()
-        ));
+        match &ch_source {
+            ClickHouseSource::Export(dir) => console.say(&format!(
+                "ClickHouse answers, and {} holds its export.",
+                dir.display()
+            )),
+            ClickHouseSource::Native { destination, .. } => console.say(&format!(
+                "ClickHouse answers, and its native backup is at {}.",
+                shown_native_destination(destination)
+            )),
+        }
         let views = std::env::temp_dir().join(format!(
             "oneuptime-clickhouse-views.{time}.{}",
             std::process::id()
         ));
         r.clickhouse = Some(ClickHouseRestore {
             ch,
+            source: ch_source,
             live: ch_db.clone(),
             restored: part_restored,
             aside: part_aside,
@@ -628,7 +679,10 @@ pub async fn run(args: &RestoreArgs, context: &Context<'_>, console: &mut Consol
         "  - The backup is restored into a new database, {restored}."
     ));
     if let Some(part) = &r.clickhouse {
-        console.say(&format!("  - ClickHouse's tables are restored from the export beside the backup into a new ClickHouse database, {}, each table that holds rows once.", part.restored));
+        match &part.source {
+            ClickHouseSource::Export(_) => console.say(&format!("  - ClickHouse's tables are restored from the export beside the backup into a new ClickHouse database, {}, each table that holds rows once.", part.restored)),
+            ClickHouseSource::Native { destination, .. } => console.say(&format!("  - ClickHouse's tables are restored from the native backup {} into a new ClickHouse database, {}, each table that holds rows once.", shown_native_destination(destination), part.restored)),
+        }
         if ch_live_exists {
             console.say(&format!("  - That takes the place of ClickHouse's {ch_db}, which is kept as {}, without its materialized views.", part.aside));
         } else {
@@ -798,8 +852,9 @@ pub async fn run(args: &RestoreArgs, context: &Context<'_>, console: &mut Consol
             ),
             console,
         );
-        let (ch, part_restored, part_aside, views) = (
+        let (ch, source, part_restored, part_aside, views) = (
             part.ch.clone(),
+            part.source.clone(),
             part.restored.clone(),
             part.aside.clone(),
             part.views.clone(),
@@ -808,17 +863,48 @@ pub async fn run(args: &RestoreArgs, context: &Context<'_>, console: &mut Consol
             state: "restoring",
             ..part
         });
-        if !restore_export(&ch, context.runner, &export_dir, &part_restored, console).await {
-            return r
-                .fail(
-                    &format!(
-                        "ClickHouse did not restore the export in {}: its error is above.",
-                        export_dir.display()
-                    ),
-                    1,
+        match &source {
+            ClickHouseSource::Export(dir) => {
+                if !restore_export(&ch, context.runner, dir, &part_restored, console).await {
+                    return r
+                        .fail(
+                            &format!(
+                                "ClickHouse did not restore the export in {}: its error is above.",
+                                dir.display()
+                            ),
+                            1,
+                            console,
+                        )
+                        .await;
+                }
+            }
+            ClickHouseSource::Native {
+                destination,
+                source_database,
+            } => {
+                if !native_restore(
+                    &ch,
+                    context.runner,
+                    context.pause,
+                    destination,
+                    source_database,
+                    &part_restored,
                     console,
                 )
-                .await;
+                .await
+                {
+                    return r
+                        .fail(
+                            &format!(
+                                "ClickHouse did not restore the native backup {}: its error is above.",
+                                shown_native_destination(destination)
+                            ),
+                            1,
+                            console,
+                        )
+                        .await;
+                }
+            }
         }
         r.step(
             &format!("Switching ClickHouse's {ch_db} to the restored database"),
@@ -971,13 +1057,20 @@ pub async fn run(args: &RestoreArgs, context: &Context<'_>, console: &mut Consol
         .filter(|part| part.state == "switched")
     {
         let _ = fs::remove_file(&part.views);
-        let from = format!(
-            "the export {}",
-            export_dir
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_default()
-        );
+        let from = match &part.source {
+            ClickHouseSource::Export(dir) => format!(
+                "the export {}",
+                dir.file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            ),
+            ClickHouseSource::Native { destination, .. } => {
+                format!(
+                    "the native backup {}",
+                    shown_native_destination(destination)
+                )
+            }
+        };
         if ch_live_exists {
             console.say(&format!("ClickHouse's {ch_db} holds {from}. Its database from before the restore is kept as {}, without its materialized views. Once you are satisfied with the restored data, drop it:", part.aside));
             console.say(&format!(

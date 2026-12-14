@@ -177,23 +177,30 @@ async fn a_scheduled_backup_waits_for_postgresql_and_logs() -> TestResult {
 }
 
 #[tokio::test]
-async fn it_exports_clickhouse_and_says_what_it_does_not_do() -> TestResult {
-    let folder = install("BACKUP_OFFSITE_DESTINATION=s3://bucket\n")?;
+async fn it_exports_clickhouse_and_copies_offsite_and_native_backups() -> TestResult {
+    let offsite_dir = tempfile::tempdir()?;
+    let folder = install(&format!(
+        "BACKUP_OFFSITE_DESTINATION={}\n",
+        offsite_dir.path().display()
+    ))?;
     let with = BackupArgs {
         with_clickhouse: true,
         ..args(folder.path())
     };
     let world = World::with(&[]);
     let (code, terminal) = backup(&with, &world, &[]).await;
-    assert_eq!(code, 1);
+    assert_eq!(code, 0, "{}{}", terminal.said(), terminal.warned());
     let said = terminal.said();
     assert!(
         said.contains("ClickHouse backup completed successfully: "),
         "{said}"
     );
-    assert!(said.contains(
-        "Offsite copy failed: oneuptime backup does not copy backups off this server yet"
-    ));
+    assert!(said.contains("Copied off this server: "), "{said}");
+    assert!(offsite_dir.path().join(NAME).is_file());
+    assert!(offsite_dir
+        .path()
+        .join("clickhouse-2026-12-12T1200Z-v18.7.0/Monitor.ddl")
+        .is_file());
     let export = folder
         .path()
         .join("Backups/clickhouse-2026-12-12T1200Z-v18.7.0");
@@ -202,9 +209,10 @@ async fn it_exports_clickhouse_and_says_what_it_does_not_do() -> TestResult {
         vec!["Log.ddl", "Log.native", "Monitor.ddl", "Monitor.native"]
     );
     assert!(world.seen.borrow().iter().any(|shown| shown == "docker compose exec -T -e CLICKHOUSE_PASSWORD clickhouse clickhouse-client --host=127.0.0.1 --user=default --query=SELECT * FROM `oneuptime`.`Monitor` FORMAT Native"));
+    // Native ClickHouse backup error cases + invalid database/URL
     let cases: [(&str, Process<'_>, &str); 4] = [
-        ("", &[("CLICKHOUSE_NATIVE_BACKUP", "true")], "ClickHouse native backup failed: oneuptime backup does not make ClickHouse's native backups yet."),
-        ("", &[("BACKUP_CLICKHOUSE", "true"), ("CLICKHOUSE_BACKUP_DESTINATION", "Null")], "ClickHouse native backup failed"),
+        ("", &[("CLICKHOUSE_NATIVE_BACKUP", "true")], "CLICKHOUSE_BACKUP_DESTINATION is empty"),
+        ("", &[("BACKUP_CLICKHOUSE", "true"), ("CLICKHOUSE_BACKUP_DESTINATION", "BadEngine('x')")], "destination is not one BACKUP DATABASE takes"),
         ("", &[("BACKUP_CLICKHOUSE", "true"), ("CLICKHOUSE_DATABASE", "bad-name")], "ClickHouse backup failed: CLICKHOUSE_DATABASE is \"bad-name\" in config.env, and backup.sh takes a name of letters, digits and _ only."),
         ("http://[bad", &[("BACKUP_CLICKHOUSE", "true")], "ClickHouse backup failed: --clickhouse-url http://[bad is not a URL."),
     ];
@@ -223,13 +231,33 @@ async fn it_exports_clickhouse_and_says_what_it_does_not_do() -> TestResult {
             terminal.warned()
         );
     }
+    // Native ClickHouse backup happy path via File(...)
     let folder = install("")?;
     let native = BackupArgs {
-        clickhouse_native_backup: Some(String::new()),
+        clickhouse_native_backup: Some("File('clickhouse-{BACKUP}/')".to_string()),
         ..args(folder.path())
     };
-    let (code, _) = backup(&native, &World::with(&[]), &[]).await;
-    assert_eq!(code, 1);
+    let native_world = World::with(&[
+        ("sum(bytes_on_disk)", ok("1000\n")),
+        ("system.disks", ok("1000000\n")),
+        (
+            "BACKUP DATABASE",
+            ok("11111111-2222-3333-4444-555555555555\tCREATING_BACKUP\n"),
+        ),
+        ("system.backups", ok("BACKUP_CREATED\t\n")),
+    ]);
+    let (code, terminal) = backup(&native, &native_world, &[]).await;
+    assert_eq!(code, 0, "{}{}", terminal.said(), terminal.warned());
+    assert!(terminal
+        .said()
+        .contains("ClickHouse native backup completed successfully (File)."));
+    let record = fs::read_to_string(
+        folder
+            .path()
+            .join("Backups/clickhouse-2026-12-12T1200Z-v18.7.0/native-backup.txt"),
+    )?;
+    assert!(record.contains("destination=File('clickhouse-2026-12-12T1200Z-v18.7.0/')\n"));
+
     let (code, terminal) = backup(
         &with,
         &World::with(&[("system.tables", failed(1, "down"))]),

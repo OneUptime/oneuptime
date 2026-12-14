@@ -12,4 +12,5 @@ mod restore;
 mod roundtrip;
 mod shared;
 mod trust_roots;
+mod wave2f;
 mod world;

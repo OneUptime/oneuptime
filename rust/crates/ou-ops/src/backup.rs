@@ -13,12 +13,14 @@ use std::time::Duration;
 
 use clap::Args;
 
-use crate::clickhouse::{export, is_name, ClickHouse};
+use crate::clickhouse::{export, is_name, native_backup, native_backup_stays_message, ClickHouse};
 use crate::console::Console;
 use crate::dumps::{
-    clickhouse_folder, dump_name, have_room, newest_first, prune, reserve_bytes, stamp_of,
+    clickhouse_folder, day_of_month, dump_name, have_room, newest_first, prune, reserve_bytes,
+    stamp_of,
 };
 use crate::install::{Context, Install};
+use crate::offsite;
 use crate::postgres::{PgTarget, PgTools};
 use crate::report::{tell, Ran};
 use crate::verify::{is_due, mark_passed, verify_dump};
@@ -38,7 +40,7 @@ pub struct BackupArgs {
     /// Export ClickHouse beside the dump.
     #[arg(long)]
     pub with_clickhouse: bool,
-    /// ClickHouse's native backup, which oneuptime backup does not make yet.
+    /// Make ClickHouse's native backup (`BACKUP DATABASE ... TO ...`), using DESTINATION or CLICKHOUSE_BACKUP_DESTINATION.
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "", value_name = "DESTINATION")]
     pub clickhouse_native_backup: Option<String>,
     /// Run pg_dump and psql from this folder, not from the postgres image in Docker.
@@ -197,14 +199,61 @@ async fn backup(
         keep_days(&env.or("BACKUP_KEEP_DAYS", "14"), folder, &name, console);
     }
     let mut clickhouse = "skipped";
+    let mut native_destination: Option<String> = None;
+    let mut ch_folder_written: Option<String> = None;
     if exit == 0 && with_clickhouse {
         clickhouse = "failed";
         exit = 1;
         let database = env.or("CLICKHOUSE_DATABASE", "oneuptime");
-        if native {
-            console.warn("ClickHouse native backup failed: oneuptime backup does not make ClickHouse's native backups yet. Make it with npm run backup -- --clickhouse-native-backup, or export ClickHouse with oneuptime backup --with-clickhouse, with CLICKHOUSE_NATIVE_BACKUP and CLICKHOUSE_BACKUP_DESTINATION unset in config.env.");
-        } else if !is_name(&database) {
+        let ch_name = clickhouse_folder(&name);
+        if !is_name(&database) {
             console.say(&format!("ClickHouse backup failed: CLICKHOUSE_DATABASE is \"{database}\" in config.env, and backup.sh takes a name of letters, digits and _ only."));
+        } else if native {
+            let cli_dest = args
+                .clickhouse_native_backup
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or_default();
+            let template = if !cli_dest.is_empty() {
+                cli_dest.to_string()
+            } else {
+                env.or("CLICKHOUSE_BACKUP_DESTINATION", "")
+            };
+            if template.trim().is_empty() {
+                console.warn("ClickHouse native backup failed: CLICKHOUSE_BACKUP_DESTINATION is empty in config.env and no destination was passed to --clickhouse-native-backup=<destination>.");
+            } else {
+                match ClickHouse::of(env, &install.folder, args.clickhouse_url.as_deref()) {
+                    Ok(ch) => {
+                        let backup_stem = name
+                            .strip_prefix("db-")
+                            .unwrap_or(&name)
+                            .strip_suffix(".backup")
+                            .unwrap_or(&name);
+                        let day = day_of_month(&name).unwrap_or_default();
+                        if let Some(resolved) = native_backup(
+                            &ch,
+                            context.runner,
+                            context.pause,
+                            &database,
+                            &folder.join(&ch_name),
+                            backup_stem,
+                            template.trim(),
+                            &day,
+                            context.now,
+                            console,
+                        )
+                        .await
+                        {
+                            (clickhouse, exit) = ("ok", 0);
+                            native_destination = Some(resolved);
+                            if folder.join(&ch_name).is_dir() {
+                                ch_folder_written = Some(ch_name);
+                            }
+                        }
+                    }
+                    Err(error) => console.say(&format!("ClickHouse backup failed: {error}")),
+                }
+            }
         } else {
             match ClickHouse::of(env, &install.folder, args.clickhouse_url.as_deref()) {
                 Ok(ch)
@@ -213,13 +262,14 @@ async fn backup(
                         context.runner,
                         &database,
                         folder,
-                        &clickhouse_folder(&name),
+                        &ch_name,
                         reserve,
                         console,
                     )
                     .await =>
                 {
-                    (clickhouse, exit) = ("ok", 0)
+                    (clickhouse, exit) = ("ok", 0);
+                    ch_folder_written = Some(ch_name);
                 }
                 Ok(_) => {}
                 Err(error) => console.say(&format!("ClickHouse backup failed: {error}")),
@@ -227,9 +277,38 @@ async fn backup(
         }
     }
     let mut offsite = "skipped";
-    if dumped && !env.or("BACKUP_OFFSITE_DESTINATION", "").is_empty() {
-        (offsite, exit) = ("failed", 1);
-        console.say("Offsite copy failed: oneuptime backup does not copy backups off this server yet (BACKUP_OFFSITE_DESTINATION in config.env). The backup is kept here; npm run backup copies it.");
+    if dumped && !env.or("BACKUP_OFFSITE_DESTINATION", "").trim().is_empty() {
+        let days_raw = env.or("BACKUP_KEEP_DAYS", "14");
+        let keep_days_num =
+            if (1..=5).contains(&days_raw.len()) && days_raw.chars().all(|c| c.is_ascii_digit()) {
+                days_raw.parse::<i64>().unwrap_or(0)
+            } else {
+                0
+            };
+        let copied = offsite::copy_backup(
+            env,
+            context.runner,
+            &install.folder,
+            folder,
+            &name,
+            keep_days_num,
+            ch_folder_written.as_deref(),
+            console,
+        )
+        .await;
+        if copied {
+            if let Some(stay_msg) = native_destination
+                .as_deref()
+                .and_then(native_backup_stays_message)
+            {
+                console.say(&stay_msg);
+                offsite = "clickhouse-not-copied";
+            } else {
+                offsite = "ok";
+            }
+        } else {
+            (offsite, exit) = ("failed", 1);
+        }
     }
     let weekly = match env
         .get("BACKUP_VERIFY")

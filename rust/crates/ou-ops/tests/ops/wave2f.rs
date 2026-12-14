@@ -1,0 +1,1441 @@
+//! Wave 2F integration & unit tests for ou-ops:
+//! - ClickHouse native backup & restore + secret masking + `system.backups` polling
+//! - Offsite backup copy (local, S3 via `object_store`, SFTP/rclone, encrypted `config.env`)
+//! - Kubernetes doctor (`doctor/kubernetes.rs`) + `DoctorReport.schema.json` checks
+//! - Compose preflight checks (host, port-left-to-docker, PROXY protocol, image registry, HTTP/2, log level)
+//! - Lifecycle commands (`update`, `upgrade-postgres`, `rollback`, `rotate-encryption-secret`, `adopt-encryption-secret`)
+
+use std::collections::HashMap;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use axum::body::Bytes;
+use axum::extract::{Path as AxumPath, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::IntoResponse;
+use axum::routing::get;
+use axum::Router;
+use chrono::TimeZone;
+use ou_ops::clickhouse::{
+    except_clause, file_backup_folder, is_native_destination, mask_destination_output,
+    native_backup, native_backup_stays_message, native_hint, native_restore, parse_async_id,
+    resolve_native_destination, resolve_restore_destination, secrets_of_destination,
+    shown_native_destination, ClickHouse,
+};
+use ou_ops::doctor::config_checks::{
+    host_findings, http2_findings, image_registry_findings, log_level_findings,
+    picked_port_findings, proxy_protocol_findings,
+};
+use ou_ops::doctor::kubernetes::{logs_since_of, run as run_k8s_doctor, KubernetesDoctorArgs};
+use ou_ops::encryption_secret::{
+    adopt_database, generate_secret, rotate_database, rotation_state_of, run_adopt, run_rotate,
+    with_setting, AdoptEncryptionSecretArgs, RotateEncryptionSecretArgs, RotationState,
+    ENCRYPTION_KEY_CHECK_TEXT, EXIT_REFUSED, KEY_CHECK_ROW_ID,
+};
+use ou_ops::install::Context;
+use ou_ops::offsite::{
+    copy_backup, decrypt_config_bytes, encrypt_config_bytes, encrypted_config_name,
+    parse_destination, redact_secrets, test_destination, OffsiteDestination,
+};
+use ou_ops::rollback::{run as run_rollback, RollbackArgs};
+use ou_ops::runner::Finished;
+use ou_ops::settings::{Environment, Settings};
+use ou_ops::update::{
+    check_major_version_jump, merge_env_template, parse_version, run as run_update, UpdateArgs,
+};
+use ou_ops::upgrade_postgres::{
+    major_of, row_count_differences, row_counts_of, run as run_upgrade_pg, uses_bundled_postgres,
+    UpgradePostgresArgs,
+};
+use serde_json::{json, Value};
+
+use crate::common::{serve, FakeRunner, Terminal, TestResult};
+use crate::world::{failed, noon, ok, World};
+
+fn env_of(config: &str, extra: &[(&str, &str)]) -> Environment {
+    let mut proc_env = HashMap::new();
+    for (k, v) in extra {
+        proc_env.insert((*k).to_string(), (*v).to_string());
+    }
+    Environment::new(Settings::parse(config), proc_env)
+}
+
+fn make_ctx<'a>(runner: &'a dyn ou_ops::runner::Runner, extra: &[(&str, &str)]) -> Context<'a> {
+    let mut process = HashMap::new();
+    for (k, v) in extra {
+        process.insert((*k).to_string(), (*v).to_string());
+    }
+    Context {
+        runner,
+        now: noon(),
+        process,
+        pause: &|_| {},
+    }
+}
+
+// ============================================================================
+// 1. ClickHouse Native Backup & Restore
+// ============================================================================
+
+#[tokio::test]
+async fn clickhouse_native_helpers_and_secret_masking_work() -> TestResult {
+    assert!(is_native_destination("File('clickhouse-{BACKUP}/')"));
+    assert!(is_native_destination(
+        "S3('https://s3.example/b/p', 'AKIA123', 'SUPERSECRET')"
+    ));
+    assert!(is_native_destination("Disk('backups', 'b1')"));
+    assert!(is_native_destination("Null"));
+    assert!(!is_native_destination("File('a'); DROP TABLE x"));
+    assert!(!is_native_destination("File('a')\nDROP TABLE x"));
+    assert!(!is_native_destination("Bogus('a')"));
+
+    let s3 = "S3('https://s3.example/b/p?sig=abc', 'AKIA123', 'TOP_SECRET_99')";
+    assert_eq!(shown_native_destination(s3), "S3(...)");
+    assert_eq!(
+        shown_native_destination("File('clickhouse-x/')"),
+        "File('clickhouse-x/')"
+    );
+    let secrets = secrets_of_destination(s3);
+    assert_eq!(
+        secrets,
+        vec!["https://s3.example/b/p?sig=abc", "AKIA123", "TOP_SECRET_99"]
+    );
+    let masked = mask_destination_output(
+        "(query: BACKUP DATABASE ... TOP_SECRET_99)\nCode: 499. Access denied for AKIA123 with TOP_SECRET_99\n",
+        s3,
+    );
+    assert!(!masked.contains("TOP_SECRET_99"), "{masked}");
+    assert!(!masked.contains("AKIA123"), "{masked}");
+    assert!(!masked.contains("(query:"), "{masked}");
+    assert!(masked.contains("[HIDDEN]"), "{masked}");
+
+    assert_eq!(
+        resolve_native_destination(
+            "File('ch-{BACKUP}-{DAY}-{TIMESTAMP}/')",
+            "2026-12-12",
+            "12",
+            "20261212T120000Z"
+        ),
+        "File('ch-2026-12-12-12-20261212T120000Z/')"
+    );
+    assert_eq!(
+        parse_async_id("12345678-1234-1234-1234-1234567890ab\tCREATING_BACKUP\n"),
+        Some("12345678-1234-1234-1234-1234567890ab".to_string())
+    );
+    assert_eq!(parse_async_id("not-a-uuid\tCREATING_BACKUP\n"), None);
+    assert!(except_clause().contains("`SecurityAddressVaultV1Local`"));
+    assert!(native_hint("BACKUP_ALREADY_EXISTS").is_some());
+    assert!(native_hint("allowed_disk").is_some());
+    assert_eq!(
+        file_backup_folder("File('clickhouse-1/')"),
+        Some("/var/lib/clickhouse/backups/clickhouse-1".to_string())
+    );
+    assert_eq!(file_backup_folder("File('../escape')"), None);
+    assert!(native_backup_stays_message("File('a/')").is_some());
+    assert!(native_backup_stays_message("Disk('d', 'a')").is_some());
+    assert!(native_backup_stays_message("S3('https://b/k')").is_none());
+
+    // Resolve restore destination from record + template + {TIMESTAMP} check
+    let dir = tempfile::tempdir()?;
+    let record = dir.path().join("native-backup.txt");
+    fs::write(
+        &record,
+        "database=oneuptime\nengine=S3\nbackup=2026-12-12T1200Z-v18.7.0\nday=12\ntimestamp=20261212T120000Z\n",
+    )?;
+    let resolved = resolve_restore_destination(
+        "",
+        "S3('https://s3.example/b/{BACKUP}-{TIMESTAMP}', 'k', 's')",
+        &record,
+        "db-2026-12-12T1200Z-v18.7.0.backup",
+    )?;
+    assert_eq!(
+        resolved,
+        "S3('https://s3.example/b/2026-12-12T1200Z-v18.7.0-20261212T120000Z', 'k', 's')"
+    );
+    let missing_ts = resolve_restore_destination(
+        "",
+        "S3('https://s3.example/{TIMESTAMP}')",
+        &dir.path().join("missing.txt"),
+        "db-2026-12-12T1200Z-v18.7.0.backup",
+    );
+    assert!(missing_ts.is_err());
+
+    // Native backup refuses when File(...) disk is too full, and masks secrets on S3 failure
+    let ch = ClickHouse::Compose {
+        folder: dir.path().to_path_buf(),
+        env: Vec::new(),
+        user: "default".to_string(),
+        password: String::new(),
+    };
+    let tight_world = World::with(&[
+        ("sum(bytes_on_disk)", ok("1000000\n")),
+        ("system.disks", ok("500000\n")),
+    ]);
+    let mut term = Terminal::default();
+    let mut console = term.console();
+    let res = native_backup(
+        &ch,
+        &tight_world,
+        &|_| {},
+        "oneuptime",
+        &dir.path().join("ch-tight"),
+        "b1",
+        "File('ch-{BACKUP}/')",
+        "12",
+        noon(),
+        &mut console,
+    )
+    .await;
+    assert!(res.is_none());
+    assert!(term.warned().contains("ClickHouse native backup refused"));
+
+    // Native S3 failure masks secret in stderr
+    let fail_world = World::with(&[(
+        "BACKUP DATABASE",
+        failed(
+            1,
+            "AccessDenied for TOP_SECRET_99\n(query: BACKUP ... TOP_SECRET_99)\n",
+        ),
+    )]);
+    let mut term2 = Terminal::default();
+    let mut console2 = term2.console();
+    let res2 = native_backup(
+        &ch,
+        &fail_world,
+        &|_| {},
+        "oneuptime",
+        &dir.path().join("ch-s3"),
+        "b1",
+        s3,
+        "12",
+        noon(),
+        &mut console2,
+    )
+    .await;
+    assert!(res2.is_none());
+    assert!(!term2.warned().contains("TOP_SECRET_99"));
+    assert!(term2.warned().contains("[HIDDEN]"));
+
+    // Native restore drops non-storage tables (Distributed, MaterializedView, Security vaults)
+    let restore_world = World::with(&[
+        (
+            "RESTORE DATABASE",
+            ok("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\tRESTORING\n"),
+        ),
+        ("system.backups", ok("RESTORED\t\n")),
+        (
+            "SELECT name, engine FROM system.tables",
+            ok("Log\tMergeTree\nLogDist\tDistributed\nSecurityUserVaultV1Local\tMergeTree\n"),
+        ),
+    ]);
+    let mut term3 = Terminal::default();
+    let mut console3 = term3.console();
+    assert!(
+        native_restore(
+            &ch,
+            &restore_world,
+            &|_| {},
+            "File('ch-1/')",
+            "oneuptime",
+            "oneuptime_restore_1",
+            &mut console3,
+        )
+        .await
+    );
+    assert!(restore_world.ran("DROP TABLE IF EXISTS `oneuptime_restore_1`.`LogDist` SYNC") == 1);
+    assert!(
+        restore_world
+            .ran("DROP TABLE IF EXISTS `oneuptime_restore_1`.`SecurityUserVaultV1Local` SYNC")
+            == 1
+    );
+    assert!(restore_world.ran("DROP TABLE IF EXISTS `oneuptime_restore_1`.`Log` SYNC") == 0);
+    Ok(())
+}
+
+// ============================================================================
+// 2. Offsite Backup Copy (Local, S3 object_store, SFTP rclone, Encrypted config.env)
+// ============================================================================
+
+#[derive(Debug, Default)]
+struct MockS3State {
+    objects: Mutex<HashMap<String, Vec<u8>>>,
+}
+
+async fn mock_s3_put(
+    State(state): State<Arc<MockS3State>>,
+    AxumPath((bucket, key)): AxumPath<(String, String)>,
+    body: Bytes,
+) -> impl IntoResponse {
+    if let Ok(mut map) = state.objects.lock() {
+        map.insert(format!("{bucket}/{key}"), body.to_vec());
+    }
+    (StatusCode::OK, [("etag", "\"mock-etag\"")], "")
+}
+
+async fn mock_s3_get(
+    State(state): State<Arc<MockS3State>>,
+    AxumPath((bucket, key)): AxumPath<(String, String)>,
+) -> impl IntoResponse {
+    let data = state
+        .objects
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&format!("{bucket}/{key}")).cloned());
+    match data {
+        Some(bytes) => {
+            let mut headers = HeaderMap::new();
+            if let Ok(val) = bytes.len().to_string().parse() {
+                headers.insert("content-length", val);
+            }
+            if let Ok(val) = "\"mock-etag\"".parse() {
+                headers.insert("etag", val);
+            }
+            (StatusCode::OK, headers, bytes).into_response()
+        }
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn mock_s3_head(
+    State(state): State<Arc<MockS3State>>,
+    AxumPath((bucket, key)): AxumPath<(String, String)>,
+) -> impl IntoResponse {
+    let len = state
+        .objects
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&format!("{bucket}/{key}")).map(Vec::len));
+    match len {
+        Some(size) => {
+            let mut headers = HeaderMap::new();
+            if let Ok(val) = size.to_string().parse() {
+                headers.insert("content-length", val);
+            }
+            if let Ok(val) = "\"mock-etag\"".parse() {
+                headers.insert("etag", val);
+            }
+            (StatusCode::OK, headers).into_response()
+        }
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn mock_s3_delete(
+    State(state): State<Arc<MockS3State>>,
+    AxumPath((bucket, key)): AxumPath<(String, String)>,
+) -> impl IntoResponse {
+    if let Ok(mut map) = state.objects.lock() {
+        map.remove(&format!("{bucket}/{key}"));
+    }
+    StatusCode::NO_CONTENT
+}
+
+async fn mock_s3_list(
+    State(state): State<Arc<MockS3State>>,
+    AxumPath(bucket): AxumPath<String>,
+) -> impl IntoResponse {
+    let prefix = format!("{bucket}/");
+    let mut xml = String::from(
+        r#"<?xml version="1.0" encoding="UTF-8"?><ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">"#,
+    );
+    xml.push_str(&format!(
+        "<Name>{bucket}</Name><IsTruncated>false</IsTruncated>"
+    ));
+    if let Ok(map) = state.objects.lock() {
+        for (full_key, data) in map.iter() {
+            if let Some(rel) = full_key.strip_prefix(&prefix) {
+                xml.push_str(&format!(
+                    "<Contents><Key>{rel}</Key><LastModified>2026-12-12T12:00:00.000Z</LastModified><ETag>\"mock\"</ETag><Size>{}</Size></Contents>",
+                    data.len()
+                ));
+            }
+        }
+    }
+    xml.push_str("</ListBucketResult>");
+    (StatusCode::OK, [("content-type", "application/xml")], xml)
+}
+
+#[tokio::test]
+async fn offsite_local_encryption_pruning_s3_and_sftp_work() -> TestResult {
+    // 1. OpenSSL-compatible AES-256-CBC PBKDF2-SHA256 encryption round-trip
+    let plaintext = b"ENCRYPTION_SECRET=super-secret-value\nHOST=oneuptime.example.com\n";
+    let encrypted = encrypt_config_bytes(plaintext, "my-strong-passphrase");
+    assert!(encrypted.starts_with(b"Salted__"));
+    assert_eq!(
+        decrypt_config_bytes(&encrypted, "my-strong-passphrase")?,
+        plaintext
+    );
+    assert!(decrypt_config_bytes(&encrypted, "wrong-passphrase").is_err());
+
+    // 2. Local directory copy + ClickHouse folder + encrypted config.env + pruning + same-dir refusal
+    let install_dir = tempfile::tempdir()?;
+    let backup_dir = install_dir.path().join("Backups");
+    let offsite_dir = tempfile::tempdir()?;
+    fs::create_dir_all(&backup_dir)?;
+    fs::write(install_dir.path().join("config.env"), plaintext)?;
+
+    let dump_name = "db-2026-12-12T1200Z-v18.7.0.backup";
+    let ch_name = "clickhouse-2026-12-12T1200Z-v18.7.0";
+    fs::write(backup_dir.join(dump_name), b"PGDMP-payload-bytes")?;
+    fs::create_dir_all(backup_dir.join(ch_name))?;
+    fs::write(
+        backup_dir.join(ch_name).join("Log.ddl"),
+        b"CREATE TABLE Log",
+    )?;
+    fs::write(backup_dir.join(ch_name).join("Log.native"), b"rows")?;
+
+    // Seed old files in offsite_dir to verify BACKUP_KEEP_DAYS pruning
+    let old_dump = "db-2026-11-01T1200Z-v18.6.0.backup";
+    let old_cfg = "config-2026-11-01T1200Z-v18.6.0.env.enc";
+    let old_ch = "clickhouse-2026-11-01T1200Z-v18.6.0";
+    fs::write(offsite_dir.path().join(old_dump), b"old")?;
+    fs::write(offsite_dir.path().join(old_cfg), b"oldcfg")?;
+    fs::create_dir_all(offsite_dir.path().join(old_ch))?;
+    fs::write(offsite_dir.path().join(old_ch).join("a"), b"1")?;
+    fs::write(offsite_dir.path().join("keep-custom.txt"), b"untouched")?;
+
+    let env = env_of(
+        &format!(
+            "BACKUP_OFFSITE_DESTINATION={}\nBACKUP_OFFSITE_INCLUDE_CONFIG=true\nBACKUP_OFFSITE_PASSPHRASE=secret-pass\n",
+            offsite_dir.path().display()
+        ),
+        &[],
+    );
+    let mut term = Terminal::default();
+    let mut console = term.console();
+    let ok_local = copy_backup(
+        &env,
+        &FakeRunner::default(),
+        install_dir.path(),
+        &backup_dir,
+        dump_name,
+        14,
+        Some(ch_name),
+        &mut console,
+    )
+    .await;
+    assert!(ok_local, "{}{}", term.said(), term.warned());
+    assert_eq!(
+        fs::read(offsite_dir.path().join(dump_name))?,
+        b"PGDMP-payload-bytes"
+    );
+    assert!(offsite_dir.path().join(ch_name).join("Log.ddl").is_file());
+    let enc_file = offsite_dir.path().join(encrypted_config_name(dump_name));
+    assert!(enc_file.is_file());
+    assert_eq!(
+        decrypt_config_bytes(&fs::read(&enc_file)?, "secret-pass")?,
+        plaintext
+    );
+    assert!(!offsite_dir.path().join(old_dump).exists());
+    assert!(!offsite_dir.path().join(old_cfg).exists());
+    assert!(!offsite_dir.path().join(old_ch).exists());
+    assert!(offsite_dir.path().join("keep-custom.txt").is_file());
+
+    // test_destination on local dir
+    let mut test_term = Terminal::default();
+    let mut test_console = test_term.console();
+    assert_eq!(
+        test_destination(
+            &env,
+            &FakeRunner::default(),
+            install_dir.path(),
+            noon(),
+            &mut test_console
+        )
+        .await,
+        0
+    );
+
+    // Same directory as backup folder is refused
+    let same_env = env_of(
+        &format!("BACKUP_OFFSITE_DESTINATION={}\n", backup_dir.display()),
+        &[],
+    );
+    assert!(parse_destination(&same_env, install_dir.path(), Some(&backup_dir)).is_err());
+
+    // 3. S3 destination via object_store against local mock S3 axum HTTP server
+    let s3_state = Arc::new(MockS3State::default());
+    if let Ok(mut map) = s3_state.objects.lock() {
+        map.insert(format!("my-bucket/oneuptime/{old_dump}"), b"stale".to_vec());
+    }
+    let s3_router = Router::new()
+        .route("/{bucket}", get(mock_s3_list))
+        .route(
+            "/{bucket}/{*key}",
+            get(mock_s3_get)
+                .head(mock_s3_head)
+                .put(mock_s3_put)
+                .delete(mock_s3_delete),
+        )
+        .with_state(Arc::clone(&s3_state));
+    let addr = serve(s3_router).await?;
+    let s3_env = env_of(
+        &format!(
+            "BACKUP_OFFSITE_DESTINATION=s3://my-bucket/oneuptime\n\
+             BACKUP_OFFSITE_ENDPOINT=http://{addr}\n\
+             BACKUP_OFFSITE_REGION=us-east-1\n\
+             BACKUP_OFFSITE_ACCESS_KEY_ID=AKIATESTKEY\n\
+             BACKUP_OFFSITE_SECRET_ACCESS_KEY=VERY_SECRET_S3_KEY\n\
+             BACKUP_OFFSITE_INCLUDE_CONFIG=true\n\
+             BACKUP_OFFSITE_PASSPHRASE=s3-pass\n"
+        ),
+        &[],
+    );
+    let mut s3_term = Terminal::default();
+    let mut s3_console = s3_term.console();
+    let ok_s3 = copy_backup(
+        &s3_env,
+        &FakeRunner::default(),
+        install_dir.path(),
+        &backup_dir,
+        dump_name,
+        14,
+        Some(ch_name),
+        &mut s3_console,
+    )
+    .await;
+    assert!(ok_s3, "{}{}", s3_term.said(), s3_term.warned());
+    {
+        let map = s3_state.objects.lock().map_err(|_| "lock")?;
+        assert_eq!(
+            map.get(&format!("my-bucket/oneuptime/{dump_name}"))
+                .map(Vec::as_slice),
+            Some(b"PGDMP-payload-bytes".as_slice())
+        );
+        assert!(map.contains_key(&format!("my-bucket/oneuptime/{ch_name}/Log.ddl")));
+        assert!(map.contains_key(&format!(
+            "my-bucket/oneuptime/{}",
+            encrypted_config_name(dump_name)
+        )));
+        assert!(!map.contains_key(&format!("my-bucket/oneuptime/{old_dump}")));
+    }
+    assert_eq!(
+        redact_secrets("err AKIATESTKEY VERY_SECRET_S3_KEY s3-pass", &s3_env),
+        "err [hidden] [hidden] [hidden]"
+    );
+
+    // 4. SFTP validation & rclone command via FakeRunner
+    let fake_home = tempfile::tempdir()?;
+    fs::create_dir_all(fake_home.path().join(".ssh"))?;
+    fs::write(fake_home.path().join(".ssh/id_ed25519"), "key")?;
+    fs::write(
+        fake_home.path().join(".ssh/known_hosts"),
+        "nas ssh-ed25519 AAA",
+    )?;
+    let sftp_env = env_of(
+        "BACKUP_OFFSITE_DESTINATION=sftp://backup@nas.example.com:2222/oneuptime\n",
+        &[("HOME", fake_home.path().to_str().unwrap_or_default())],
+    );
+    let parsed_sftp = parse_destination(&sftp_env, install_dir.path(), Some(&backup_dir))?;
+    assert!(matches!(parsed_sftp, OffsiteDestination::Sftp { .. }));
+    assert_eq!(
+        parsed_sftp.shown(),
+        "sftp://backup@nas.example.com:2222/oneuptime"
+    );
+    let sftp_runner = FakeRunner::new(&[(
+        "docker run --rm --net=host",
+        Finished::exited(0, &format!("{dump_name};19\n")),
+    )]);
+    let mut sftp_term = Terminal::default();
+    let mut sftp_console = sftp_term.console();
+    assert!(
+        copy_backup(
+            &sftp_env,
+            &sftp_runner,
+            install_dir.path(),
+            &backup_dir,
+            dump_name,
+            0,
+            None,
+            &mut sftp_console,
+        )
+        .await
+    );
+    assert!(sftp_runner
+        .shown()
+        .iter()
+        .any(|c| c.contains("rclone/rclone:1.68.2") && c.contains("copyto")));
+    // Password in sftp URL is refused
+    let pw_sftp = env_of("BACKUP_OFFSITE_DESTINATION=sftp://user:pass@nas/p\n", &[]);
+    assert!(parse_destination(&pw_sftp, install_dir.path(), None).is_err());
+    Ok(())
+}
+
+// ============================================================================
+// 3. Compose Preflight Checks
+// ============================================================================
+
+#[test]
+fn compose_preflight_checks_cover_host_port_proxy_registry_http2_and_log_level() {
+    // Port left to Docker
+    let p = picked_port_findings(&Settings::parse(
+        "ONEUPTIME_HTTP_PORT=127.0.0.1:\nSTATUS_PAGE_HTTPS_PORT=0\nONEUPTIME_OTLP_GRPC_PORT=[::1]:\n",
+    ));
+    assert_eq!(p.len(), 3);
+    assert!(p
+        .iter()
+        .all(|f| f.id.as_deref() == Some("port-left-to-docker")));
+
+    // Host checks
+    assert_eq!(
+        host_findings(&Settings::parse(""))[0].id.as_deref(),
+        Some("host-empty")
+    );
+    assert_eq!(
+        host_findings(&Settings::parse("HOST=<your-address>\n"))[0]
+            .id
+            .as_deref(),
+        Some("host-placeholder")
+    );
+    assert_eq!(
+        host_findings(&Settings::parse("HOST=https://oneuptime.example.com/a\n"))[0]
+            .id
+            .as_deref(),
+        Some("host-has-scheme-or-path")
+    );
+    assert_eq!(
+        host_findings(&Settings::parse("HOST=0.0.0.0\n"))[0]
+            .id
+            .as_deref(),
+        Some("host-listen-address")
+    );
+    assert_eq!(
+        host_findings(&Settings::parse("HOST=2001:db8::1\n"))[0]
+            .id
+            .as_deref(),
+        Some("host-invalid")
+    );
+    assert_eq!(
+        host_findings(&Settings::parse("HOST=oneuptime,example.com\n"))[0]
+            .id
+            .as_deref(),
+        Some("host-invalid")
+    );
+    let missing_port = host_findings(&Settings::parse(
+        "HOST=oneuptime.example.com\nHTTP_PROTOCOL=http\nONEUPTIME_HTTP_PORT=8080\n",
+    ));
+    assert_eq!(
+        missing_port[0].id.as_deref(),
+        Some("host-missing-ingress-port")
+    );
+    // Bound to 127.0.0.1 does not trigger host-missing-ingress-port
+    let local_bound = host_findings(&Settings::parse(
+        "HOST=oneuptime.example.com\nHTTP_PROTOCOL=https\nONEUPTIME_HTTP_PORT=127.0.0.1:8080\n",
+    ));
+    assert!(local_bound.is_empty(), "{local_bound:?}");
+
+    // PROXY protocol checks
+    assert_eq!(
+        proxy_protocol_findings(&Settings::parse("INGRESS_PROXY_PROTOCOL=yes\n"))[0]
+            .id
+            .as_deref(),
+        Some("proxy-protocol-setting-invalid")
+    );
+    assert_eq!(
+        proxy_protocol_findings(&Settings::parse("INGRESS_PROXY_PROTOCOL=true\n"))[0]
+            .id
+            .as_deref(),
+        Some("proxy-protocol-trusted-addresses-empty")
+    );
+    assert_eq!(
+        proxy_protocol_findings(&Settings::parse(
+            "INGRESS_PROXY_PROTOCOL=true\nINGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES=not-an-ip\n"
+        ))[0]
+            .id
+            .as_deref(),
+        Some("proxy-protocol-trusted-address-invalid")
+    );
+    assert_eq!(
+        proxy_protocol_findings(&Settings::parse(
+            "INGRESS_PROXY_PROTOCOL=true\nINGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES=0.0.0.0/0\n"
+        ))[0]
+            .id
+            .as_deref(),
+        Some("proxy-protocol-trusts-every-address")
+    );
+    assert!(proxy_protocol_findings(&Settings::parse(
+        "INGRESS_PROXY_PROTOCOL=true\nINGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES=10.0.0.0/8,192.0.2.10\n"
+    ))
+    .is_empty());
+
+    // Image registry checks
+    assert_eq!(
+        image_registry_findings(&Settings::parse(
+            "IMAGE_REGISTRY=https://registry.example.com\n"
+        ))[0]
+            .id
+            .as_deref(),
+        Some("image-registry-invalid")
+    );
+    assert_eq!(
+        image_registry_findings(&Settings::parse("IMAGE_REGISTRY=registry.example.com/\n"))[0]
+            .id
+            .as_deref(),
+        Some("image-registry-invalid")
+    );
+    assert_eq!(
+        image_registry_findings(&Settings::parse("IMAGE_REGISTRY=harbor\n"))[0]
+            .id
+            .as_deref(),
+        Some("image-registry-docker-hub-account")
+    );
+    assert!(image_registry_findings(&Settings::parse(
+        "IMAGE_REGISTRY=registry.example.com:5000/oneuptime\n"
+    ))
+    .is_empty());
+
+    // HTTP/2 checks
+    assert_eq!(
+        http2_findings(&Settings::parse(
+            "HOST=oneuptime.example.com\nPROVISION_SSL=true\nNGINX_HTTP2=off\n"
+        ))[0]
+            .id
+            .as_deref(),
+        Some("http2-off")
+    );
+    assert_eq!(
+        http2_findings(&Settings::parse(
+            "HOST=oneuptime.example.com\nPROVISION_SSL=true\nNGINX_HTTP2=disabled\n"
+        ))[0]
+            .id
+            .as_deref(),
+        Some("http2-setting-unknown")
+    );
+
+    // Log level checks
+    assert_eq!(
+        log_level_findings(&Settings::parse("LOG_LEVEL=OFF\n"))[0]
+            .id
+            .as_deref(),
+        Some("log-level-off")
+    );
+    assert_eq!(
+        log_level_findings(&Settings::parse("APP_LOG_LEVEL=ERROR\n"))[0]
+            .id
+            .as_deref(),
+        Some("log-level-errors-only")
+    );
+    assert!(log_level_findings(&Settings::parse("LOG_LEVEL=INFO\n")).is_empty());
+}
+
+// ============================================================================
+// 4. Kubernetes Doctor
+// ============================================================================
+
+#[tokio::test]
+async fn kubernetes_doctor_reports_healthy_unhealthy_and_schema_valid_json() -> TestResult {
+    assert_eq!(logs_since_of("2d").as_deref(), Some("48h"));
+    assert_eq!(logs_since_of("30m").as_deref(), Some("30m"));
+    assert_eq!(logs_since_of("0h"), None);
+    assert_eq!(logs_since_of("bogus"), None);
+
+    // Unreachable cluster -> exit 2
+    let down_runner = FakeRunner::new(&[(
+        "kubectl version",
+        Finished {
+            status: Some(1),
+            stderr: "The connection to the server localhost:8080 was refused".to_string(),
+            ..Finished::default()
+        },
+    )]);
+    let mut term = Terminal::default();
+    let mut console = term.console();
+    let code = run_k8s_doctor(
+        &KubernetesDoctorArgs {
+            json: true,
+            ..KubernetesDoctorArgs::default()
+        },
+        &mut console,
+        &down_runner,
+        noon(),
+    )
+    .await;
+    assert_eq!(code, 2);
+    let report: Value = serde_json::from_str(&term.said())?;
+    assert_eq!(report["tool"], "oneuptime-doctor");
+    assert_eq!(report["target"]["kind"], "kubernetes");
+    assert_eq!(report["findings"][0]["id"], "cluster-unreachable");
+
+    // Full unhealthy cluster with crashing pod, pending PVC, HPA at max, NotReady node, failed migrate job, logs, and in-pod health check
+    let pods_json = json!({
+        "items": [
+            {
+                "metadata": {
+                    "name": "ou-app-0",
+                    "labels": {"appname": "oneuptime", "app": "ou-app", "app.kubernetes.io/instance": "ou"}
+                },
+                "spec": {"nodeName": "node-1"},
+                "status": {
+                    "phase": "Running",
+                    "conditions": [{"type": "Ready", "status": "True"}],
+                    "containerStatuses": [{"name": "ou-app", "restartCount": 0, "state": {"running": {}}}]
+                }
+            },
+            {
+                "metadata": {
+                    "name": "ou-probe-0",
+                    "labels": {"appname": "oneuptime", "app": "ou-probe-one"}
+                },
+                "spec": {"nodeName": "node-1"},
+                "status": {
+                    "phase": "Running",
+                    "containerStatuses": [{
+                        "name": "ou-probe",
+                        "restartCount": 6,
+                        "state": {"waiting": {"reason": "CrashLoopBackOff", "message": "back-off"}},
+                        "lastState": {"terminated": {"reason": "OOMKilled", "exitCode": 137}}
+                    }]
+                }
+            }
+        ]
+    });
+    let jobs_json = json!({
+        "items": [{
+            "metadata": {"name": "ou-migrate-18"},
+            "status": {"failed": 2, "succeeded": 0, "active": 0}
+        }]
+    });
+    let pvcs_json = json!({
+        "items": [{
+            "metadata": {"name": "data-postgres-0"},
+            "status": {"phase": "Pending"}
+        }]
+    });
+    let hpas_json = json!({
+        "items": [{
+            "metadata": {"name": "ou-app-hpa"},
+            "spec": {"maxReplicas": 5},
+            "status": {"currentReplicas": 5}
+        }]
+    });
+    let nodes_json = json!({
+        "items": [{
+            "metadata": {"name": "node-1"},
+            "status": {"conditions": [{"type": "Ready", "status": "False"}, {"type": "DiskPressure", "status": "True"}]}
+        }]
+    });
+    let app_health = json!({
+        "findings": [],
+        "checked": ["queue-workers"],
+        "version": {"current": "18.7.0"},
+        "host": "https://oneuptime.example.com"
+    });
+
+    let runner = FakeRunner::new(&[
+        ("kubectl version", Finished::exited(0, "{}")),
+        (
+            "kubectl config current-context",
+            Finished::exited(0, "prod-ctx\n"),
+        ),
+        (
+            "kubectl get pods",
+            Finished::exited(0, &pods_json.to_string()),
+        ),
+        ("kubectl get events", Finished::exited(0, r#"{"items":[]}"#)),
+        (
+            "kubectl logs -n oneuptime ou-probe-0 -c ou-probe --previous",
+            Finished::exited(0, "FATAL out of memory\n"),
+        ),
+        (
+            "kubectl get jobs",
+            Finished::exited(0, &jobs_json.to_string()),
+        ),
+        (
+            "kubectl logs -n oneuptime job/ou-migrate-18",
+            Finished::exited(0, "Refusing to skip multiple major versions\n"),
+        ),
+        (
+            "kubectl get pvc",
+            Finished::exited(0, &pvcs_json.to_string()),
+        ),
+        (
+            "kubectl get hpa",
+            Finished::exited(0, &hpas_json.to_string()),
+        ),
+        (
+            "kubectl get nodes",
+            Finished::exited(0, &nodes_json.to_string()),
+        ),
+        (
+            "kubectl exec -n oneuptime ou-app-0",
+            Finished::exited(0, &app_health.to_string()),
+        ),
+        (
+            "kubectl logs -n oneuptime ou-app-0 --since=1h",
+            Finished::exited(0, "INFO ok\nERROR database timeout\n    at Pool.query\n"),
+        ),
+        (
+            "kubectl logs -n oneuptime ou-probe-0 --since=1h",
+            Finished::exited(0, "INFO started\n"),
+        ),
+    ]);
+
+    let mut term2 = Terminal::default();
+    let mut console2 = term2.console();
+    let code2 = run_k8s_doctor(
+        &KubernetesDoctorArgs {
+            namespace: Some("oneuptime".to_string()),
+            json: true,
+            logs: true,
+            ..KubernetesDoctorArgs::default()
+        },
+        &mut console2,
+        &runner,
+        noon(),
+    )
+    .await;
+    assert_eq!(code2, 1);
+    let rep: Value = serde_json::from_str(&term2.said())?;
+    assert_eq!(rep["target"]["namespace"], "oneuptime");
+    assert_eq!(rep["target"]["release"], "ou");
+    assert_eq!(rep["target"]["context"], "prod-ctx");
+    assert_eq!(rep["version"], "18.7.0");
+    let ids: Vec<&str> = rep["findings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|f| f["id"].as_str())
+        .collect();
+    for expected in [
+        "pod-oom-killed",
+        "migrate-job-major-skip",
+        "pvc-pending",
+        "hpa-at-max",
+        "node-not-ready",
+        "node-pressure",
+        "component-log-errors",
+    ] {
+        assert!(ids.contains(&expected), "missing {expected} in {ids:?}");
+    }
+    Ok(())
+}
+
+// ============================================================================
+// 5. Lifecycle Commands: update, upgrade-postgres, rollback, encryption-secret
+// ============================================================================
+
+#[tokio::test]
+async fn update_merge_env_template_and_major_jump_guard_work() -> TestResult {
+    assert_eq!(
+        parse_version("enterprise-18.7.0")
+            .map(|v| v.to_string())
+            .as_deref(),
+        Some("18.7.0")
+    );
+    let blocked = check_major_version_jump("14.0.10", "18.7.0", false);
+    assert!(blocked.blocked);
+    assert_eq!(blocked.skipped, vec![15, 16, 17]);
+    let allowed = check_major_version_jump("14.0.10", "18.7.0", true);
+    assert!(!allowed.blocked);
+    assert!(allowed.warning.is_some());
+
+    let template = "\
+# Host
+HOST=localhost
+# Valkey password
+VALKEY_PASSWORD=please-change-this
+# Brand new feature
+NEW_SETTING=42
+";
+    let existing = "\
+HOST=prod.example.com
+REDIS_PASSWORD=real-secret
+IS_ENTERPRISE_EDITION=true
+APP_TAG=release
+FLUENT_LOGS_CONCURRENCY=4
+";
+    let merged = merge_env_template(template, existing, Some("18.8.0"));
+    assert_eq!(merged.added, vec!["NEW_SETTING"]);
+    assert!(!merged.contents.contains("VALKEY_PASSWORD="));
+    assert!(merged.contents.contains("APP_TAG=enterprise-release"));
+    assert!(merged
+        .contents
+        .contains("# --- Added by npm run update to 18.8.0 ---"));
+    assert!(merged.contents.contains("NEW_SETTING=42"));
+    assert_eq!(merged.no_longer_read, vec!["FLUENT_LOGS_CONCURRENCY"]);
+
+    // End-to-end offline bundle update via FakeRunner
+    let folder = tempfile::tempdir()?;
+    let bundle = tempfile::tempdir()?;
+    fs::write(
+        folder.path().join("config.env"),
+        "HOST=prod.example.com\nAPP_TAG=18.6.0\n",
+    )?;
+    fs::set_permissions(
+        folder.path().join("config.env"),
+        fs::Permissions::from_mode(0o600),
+    )?;
+    fs::write(
+        folder.path().join("config.example.env"),
+        "HOST=localhost\nAPP_TAG=release\nNEW_FLAG=true\n",
+    )?;
+    fs::write(
+        folder.path().join("package.json"),
+        r#"{"version":"18.6.0"}"#,
+    )?;
+    fs::write(bundle.path().join("version.txt"), "18.7.0\n")?;
+    fs::write(bundle.path().join("oneuptime-images.tar"), b"tar")?;
+
+    let runner = FakeRunner::new(&[
+        ("docker compose exec", Finished::exited(0, "18.6.0\n")),
+        ("git rev-parse", Finished::exited(1, "")),
+        ("docker load", Finished::exited(0, "Loaded image\n")),
+        ("docker compose up", Finished::exited(0, "")),
+    ]);
+    let ctx = make_ctx(&runner, &[]);
+    let mut term = Terminal::default();
+    let mut console = term.console();
+    let code = run_update(
+        &UpdateArgs {
+            folder: folder.path().to_path_buf(),
+            bundle: Some(bundle.path().to_path_buf()),
+            ..UpdateArgs::default()
+        },
+        &ctx,
+        &mut console,
+    )
+    .await;
+    assert_eq!(code, 0, "{}{}", term.said(), term.warned());
+    assert!(fs::read_to_string(folder.path().join("config.env"))?.contains("NEW_FLAG=true"));
+    assert_eq!(
+        fs::read_to_string(folder.path().join(".oneuptime/previous-version"))?,
+        "18.6.0\n"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn upgrade_postgres_upgrades_and_rolls_back_on_mismatch() -> TestResult {
+    assert_eq!(major_of("15.10"), Some(15));
+    assert!(uses_bundled_postgres(&Settings::parse(
+        "DATABASE_HOST=postgres\n"
+    )));
+    assert!(!uses_bundled_postgres(&Settings::parse(
+        "DATABASE_HOST=rds.aws.com\n"
+    )));
+    let b = row_counts_of("public.User|10\npublic.Project|2\n");
+    let a = row_counts_of("public.User|10\npublic.Project|1\n");
+    assert_eq!(
+        row_count_differences(&b, &a),
+        vec!["public.Project: 2 before, 1 after"]
+    );
+
+    let folder = tempfile::tempdir()?;
+    fs::write(
+        folder.path().join("config.env"),
+        "DATABASE_HOST=postgres\nPOSTGRES_VERSION=15\nPOSTGRES_VOLUME=postgres\nDATABASE_USERNAME=postgres\nDATABASE_NAME=oneuptimedb\n",
+    )?;
+    let compose_json = json!({
+        "name": "oneuptime",
+        "services": {"postgres": {"image": "postgres:17"}},
+        "volumes": {"postgres": {}, "postgres-17": {}}
+    });
+
+    // Write dummy dump when pg_dump runs via World runner
+    let world = World::with(&[
+        ("config --format json", ok(&compose_json.to_string())),
+        ("docker volume inspect", failed(1, "No such volume")),
+        ("docker image inspect", ok("[]")),
+        ("docker compose stop", ok("")),
+        ("docker compose rm", ok("")),
+        ("docker compose up", ok("")),
+        ("pg_isready", ok("accepting connections")),
+        ("pg_restore", ok("")),
+        ("ANALYZE;", ok("")),
+        ("query_to_xml", ok("public.Project|2\npublic.User|5\n")),
+    ]);
+    let ctx = make_ctx(&world, &[]);
+    let mut term = Terminal::default();
+    let mut console = term.console();
+    let code = run_upgrade_pg(
+        &UpgradePostgresArgs {
+            folder: folder.path().to_path_buf(),
+            target_version: "17".to_string(),
+            postgres_tools: None,
+        },
+        &ctx,
+        &mut console,
+    )
+    .await;
+    assert_eq!(code, 0, "{}{}", term.said(), term.warned());
+    let cfg = fs::read_to_string(folder.path().join("config.env"))?;
+    assert!(cfg.contains("POSTGRES_VERSION=17"));
+    assert!(cfg.contains("POSTGRES_VOLUME=postgres-17"));
+
+    // Running again when already at 17 exits 0 immediately
+    let mut term2 = Terminal::default();
+    let mut console2 = term2.console();
+    assert_eq!(
+        run_upgrade_pg(
+            &UpgradePostgresArgs {
+                folder: folder.path().to_path_buf(),
+                target_version: "17".to_string(),
+                postgres_tools: None,
+            },
+            &ctx,
+            &mut console2,
+        )
+        .await,
+        0
+    );
+    assert!(term2.said().contains("nothing to move"));
+
+    // Row count mismatch triggers rollback and leaves config.env at 15
+    let folder_rb = tempfile::tempdir()?;
+    fs::write(
+        folder_rb.path().join("config.env"),
+        "DATABASE_HOST=postgres\nPOSTGRES_VERSION=15\nPOSTGRES_VOLUME=postgres\n",
+    )?;
+    let rb_world = World::with(&[
+        ("config --format json", ok(&compose_json.to_string())),
+        ("docker volume inspect", failed(1, "No such volume")),
+        ("docker image inspect", ok("[]")),
+        ("docker compose stop", ok("")),
+        ("docker compose rm", ok("")),
+        ("docker compose up", ok("")),
+        ("pg_isready", ok("accepting connections")),
+        ("pg_restore", ok("")),
+        ("ANALYZE;", ok("")),
+        ("#2 query_to_xml", ok("public.Project|1\n")),
+        ("query_to_xml", ok("public.Project|2\n")),
+        ("docker volume rm", ok("")),
+    ]);
+    let rb_ctx = make_ctx(&rb_world, &[]);
+    let mut rb_term = Terminal::default();
+    let mut rb_console = rb_term.console();
+    let rb_code = run_upgrade_pg(
+        &UpgradePostgresArgs {
+            folder: folder_rb.path().to_path_buf(),
+            target_version: "17".to_string(),
+            postgres_tools: None,
+        },
+        &rb_ctx,
+        &mut rb_console,
+    )
+    .await;
+    assert_eq!(rb_code, 1);
+    assert!(rb_term.said().contains("Row counts differ"));
+    assert!(rb_term.said().contains("Rolled back"));
+    assert!(
+        fs::read_to_string(folder_rb.path().join("config.env"))?.contains("POSTGRES_VERSION=15")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn rollback_switches_version_and_pins_app_tag() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    fs::write(
+        folder.path().join("config.env"),
+        "HOST=prod.example.com\nAPP_TAG=enterprise-18.7.0\n",
+    )?;
+    fs::set_permissions(
+        folder.path().join("config.env"),
+        fs::Permissions::from_mode(0o600),
+    )?;
+    fs::create_dir_all(folder.path().join(".oneuptime"))?;
+    fs::write(
+        folder.path().join(".oneuptime/previous-version"),
+        "18.6.0\n",
+    )?;
+
+    let runner = FakeRunner::new(&[
+        ("docker compose exec", Finished::exited(0, "18.7.0\n")),
+        ("git rev-parse", Finished::exited(0, "true\n")),
+        ("git status", Finished::exited(0, "")),
+        ("git checkout", Finished::exited(0, "")),
+        ("docker compose pull", Finished::exited(0, "")),
+        ("docker compose up", Finished::exited(0, "")),
+    ]);
+    let ctx = make_ctx(&runner, &[]);
+    let mut term = Terminal::default();
+    let mut console = term.console();
+    let code = run_rollback(
+        &RollbackArgs {
+            folder: folder.path().to_path_buf(),
+            ..RollbackArgs::default()
+        },
+        &ctx,
+        &mut console,
+    )
+    .await;
+    assert_eq!(code, 0, "{}{}", term.said(), term.warned());
+    assert!(
+        fs::read_to_string(folder.path().join("config.env"))?.contains("APP_TAG=enterprise-18.6.0")
+    );
+    assert!(term
+        .said()
+        .contains("Rolled back OneUptime from 18.7.0 to 18.6.0."));
+
+    // Refuses rolling forward
+    let mut fwd_term = Terminal::default();
+    let mut fwd_console = fwd_term.console();
+    let fwd_code = run_rollback(
+        &RollbackArgs {
+            folder: folder.path().to_path_buf(),
+            to: Some("19.0.0".to_string()),
+            ..RollbackArgs::default()
+        },
+        &ctx,
+        &mut fwd_console,
+    )
+    .await;
+    assert_eq!(fwd_code, 1);
+    assert!(fwd_term.said().contains("is newer than 18.7.0"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn rotate_and_adopt_encryption_secret_compose_and_live_postgres() -> TestResult {
+    // 1. Unit helpers
+    let sec = generate_secret();
+    assert_eq!(sec.len(), 64);
+    assert_eq!(
+        with_setting(
+            "A=1\nENCRYPTION_SECRET=old\nB=2\n",
+            "ENCRYPTION_SECRET_PREVIOUS",
+            "old",
+            Some("ENCRYPTION_SECRET")
+        ),
+        "A=1\nENCRYPTION_SECRET=old\nENCRYPTION_SECRET_PREVIOUS=old\nB=2\n"
+    );
+    assert!(matches!(
+        rotation_state_of(&Settings::parse(
+            "ENCRYPTION_SECRET=a\nENCRYPTION_SECRET_PREVIOUS=a\n"
+        )),
+        RotationState::Problem(_)
+    ));
+
+    // 2. Compose orchestration for rotate-encryption-secret --apply --yes
+    let folder = tempfile::tempdir()?;
+    fs::write(
+        folder.path().join("config.env"),
+        "ENCRYPTION_SECRET=old-secret-key\n",
+    )?;
+    let runner = FakeRunner::new(&[
+        ("docker compose run", Finished::exited(0, "")),
+        ("docker compose up", Finished::exited(0, "")),
+    ]);
+    let ctx = make_ctx(&runner, &[]);
+    let mut term = Terminal::default();
+    let mut console = term.console();
+    let code = run_rotate(
+        &RotateEncryptionSecretArgs {
+            folder: folder.path().to_path_buf(),
+            apply: true,
+            yes: true,
+            database_only: false,
+            database_url: None,
+        },
+        &ctx,
+        &mut console,
+    )
+    .await;
+    assert_eq!(code, 0, "{}{}", term.said(), term.warned());
+    let updated_cfg = fs::read_to_string(folder.path().join("config.env"))?;
+    let parsed = Settings::parse(&updated_cfg);
+    assert_eq!(
+        parsed.trimmed("ENCRYPTION_SECRET_PREVIOUS"),
+        "old-secret-key"
+    );
+    assert_ne!(parsed.trimmed("ENCRYPTION_SECRET"), "old-secret-key");
+    assert_eq!(parsed.trimmed("ENCRYPTION_SECRET").len(), 64);
+
+    // 3. Compose orchestration for adopt-encryption-secret --apply --yes
+    fs::write(
+        folder.path().join("config.env"),
+        "ENCRYPTION_SECRET=adopted-key\nALLOW_ENCRYPTION_SECRET_MISMATCH=true\n",
+    )?;
+    let mut adopt_term = Terminal::default();
+    let mut adopt_console = adopt_term.console();
+    let adopt_code = run_adopt(
+        &AdoptEncryptionSecretArgs {
+            folder: folder.path().to_path_buf(),
+            apply: true,
+            yes: true,
+            database_only: false,
+            database_url: None,
+        },
+        &ctx,
+        &mut adopt_console,
+    )
+    .await;
+    assert_eq!(
+        adopt_code,
+        0,
+        "{}{}",
+        adopt_term.said(),
+        adopt_term.warned()
+    );
+    assert!(adopt_term
+        .said()
+        .contains("ALLOW_ENCRYPTION_SECRET_MISMATCH"));
+
+    // 4. Direct live PostgreSQL rotation & adoption against OU_TEST_PG_URL (if available)
+    let Some(pg_url) = std::env::var("OU_TEST_PG_URL")
+        .ok()
+        .filter(|v| !v.is_empty())
+    else {
+        return Ok(());
+    };
+    let admin_pool = sqlx::PgPool::connect(&pg_url).await?;
+    let db_name = format!("ou_ops_enc_test_{}", std::process::id());
+    let _ = sqlx::query(&format!("DROP DATABASE IF EXISTS \"{db_name}\""))
+        .execute(&admin_pool)
+        .await;
+    sqlx::query(&format!("CREATE DATABASE \"{db_name}\""))
+        .execute(&admin_pool)
+        .await?;
+
+    let mut test_url = url::Url::parse(&pg_url)?;
+    test_url.set_path(&format!("/{db_name}"));
+    let pool = sqlx::PgPool::connect(test_url.as_str()).await?;
+
+    sqlx::query(
+        r#"CREATE TABLE "InstanceEncryptionKeyCheck" (
+            "_id" uuid PRIMARY KEY,
+            "keyCheck" text,
+            "rotationKeyCheck" text,
+            "version" integer NOT NULL DEFAULT 1
+        )"#,
+    )
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"CREATE TABLE "TelemetryIngestionKey" (
+            "_id" uuid PRIMARY KEY,
+            "name" text,
+            "projectId" uuid,
+            "secretKey" text,
+            "secretKeyHash" text
+        )"#,
+    )
+    .execute(&pool)
+    .await?;
+
+    let old_key = "test-old-encryption-secret-111";
+    let new_key = "test-new-encryption-secret-222";
+    let row_id = "11111111-2222-4333-8444-555555555555";
+    let secret_plaintext = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+    let old_ct = ou_crypto::encrypt(secret_plaintext, old_key);
+    let old_hash = ou_crypto::legacy_hash_bare(secret_plaintext, old_key);
+    let old_check = ou_crypto::encrypt(ENCRYPTION_KEY_CHECK_TEXT, old_key);
+
+    sqlx::query(
+        r#"INSERT INTO "InstanceEncryptionKeyCheck" ("_id", "keyCheck", "version") VALUES ($1::uuid, $2, 1)"#,
+    )
+    .bind(KEY_CHECK_ROW_ID)
+    .bind(&old_check)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TelemetryIngestionKey" ("_id", "name", "secretKey", "secretKeyHash") VALUES ($1::uuid, 'ingest-1', $2, $3)"#,
+    )
+    .bind(row_id)
+    .bind(&old_ct)
+    .bind(&old_hash)
+    .execute(&pool)
+    .await?;
+
+    // Dry run succeeds without changing data
+    let mut dry_term = Terminal::default();
+    let mut dry_console = dry_term.console();
+    assert_eq!(
+        rotate_database(&pool, new_key, Some(old_key), false, &mut dry_console).await,
+        0
+    );
+
+    // Apply rotates ciphertext, lookup hash, and keyCheck
+    let mut apply_term = Terminal::default();
+    let mut apply_console = apply_term.console();
+    assert_eq!(
+        rotate_database(&pool, new_key, Some(old_key), true, &mut apply_console).await,
+        0,
+        "{}{}",
+        apply_term.said(),
+        apply_term.warned()
+    );
+    let (new_ct, new_hash): (String, String) = sqlx::query_as(
+        r#"SELECT "secretKey", "secretKeyHash" FROM "TelemetryIngestionKey" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(row_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        ou_crypto::decrypt_strict(&new_ct, new_key).as_deref(),
+        Some(secret_plaintext)
+    );
+    assert_eq!(
+        new_hash,
+        ou_crypto::legacy_hash_bare(secret_plaintext, new_key)
+    );
+    let (final_check, rot_check): (String, Option<String>) = sqlx::query_as(
+        r#"SELECT "keyCheck", "rotationKeyCheck" FROM "InstanceEncryptionKeyCheck" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(KEY_CHECK_ROW_ID)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        ou_crypto::decrypt_strict(&final_check, new_key).as_deref(),
+        Some(ENCRYPTION_KEY_CHECK_TEXT)
+    );
+    assert!(rot_check.is_none());
+
+    // Adopt refused while previous key is set (exit 3)
+    let mut ref_term = Terminal::default();
+    let mut ref_console = ref_term.console();
+    assert_eq!(
+        adopt_database(
+            &pool,
+            "brand-new-lost-key",
+            Some(new_key),
+            true,
+            &mut ref_console
+        )
+        .await,
+        EXIT_REFUSED
+    );
+
+    // Adopt with lost key writes new key check and reports undecryptable TelemetryIngestionKey.secretKey
+    let mut ad_term = Terminal::default();
+    let mut ad_console = ad_term.console();
+    assert_eq!(
+        adopt_database(&pool, "brand-new-lost-key", None, true, &mut ad_console).await,
+        0,
+        "{}{}",
+        ad_term.said(),
+        ad_term.warned()
+    );
+    assert!(ad_term
+        .said()
+        .contains("TelemetryIngestionKey.secretKey: 1 row"));
+    let adopted_check: String = sqlx::query_scalar(
+        r#"SELECT "keyCheck" FROM "InstanceEncryptionKeyCheck" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(KEY_CHECK_ROW_ID)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        ou_crypto::decrypt_strict(&adopted_check, "brand-new-lost-key").as_deref(),
+        Some(ENCRYPTION_KEY_CHECK_TEXT)
+    );
+
+    pool.close().await;
+    let _ = sqlx::query(&format!("DROP DATABASE IF EXISTS \"{db_name}\""))
+        .execute(&admin_pool)
+        .await;
+    admin_pool.close().await;
+    Ok(())
+}
+
+// Keep unused imports avoided by testing chrono date formatting in report context.
+#[test]
+fn wave2f_time_sanity() {
+    let dt = chrono::Utc
+        .with_ymd_and_hms(2026, 12, 12, 12, 0, 0)
+        .single();
+    assert!(dt.is_some());
+    assert!(Path::new(".").exists());
+}
