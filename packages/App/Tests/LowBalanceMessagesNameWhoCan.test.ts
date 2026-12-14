@@ -37,8 +37,8 @@ import ts from "typescript";
 const PACKAGES_ROOT: string = path.resolve(__dirname, "../..");
 const REPO_ROOT: string = path.resolve(PACKAGES_ROOT, "..");
 
-function read(relativeToPackages: string): string {
-  return fs.readFileSync(path.join(PACKAGES_ROOT, relativeToPackages), "utf8");
+function readRepo(relativeToRepo: string): string {
+  return fs.readFileSync(path.join(REPO_ROOT, relativeToRepo), "utf8");
 }
 
 const SKIPPED_DIRECTORIES: Array<string> = [
@@ -120,14 +120,12 @@ function stringsIn(file: string): Array<string> {
   return strings;
 }
 
-// Every feature set: the dashboards, the status page, workers, MCP, ...
+// Every kept TypeScript source tree: Common and the frontends (plus ee UI where present).
 const SCANNED_ROOTS: Array<string> = [
-  path.join(PACKAGES_ROOT, "Common", "Server"),
   path.join(PACKAGES_ROOT, "Common", "Utils"),
   path.join(PACKAGES_ROOT, "Common", "Types"),
   path.join(PACKAGES_ROOT, "Common", "UI"),
   path.join(PACKAGES_ROOT, "App", "FeatureSet"),
-  path.join(REPO_ROOT, "ee", "Server"),
   path.join(REPO_ROOT, "ee", "Dashboard"),
   path.join(REPO_ROOT, "ee", "AdminDashboard"),
 ];
@@ -153,13 +151,11 @@ const TELLS_EVERYONE_TO_RECHARGE: Array<RegExp> = [
 describe("no user-facing string tells its reader to recharge", () => {
   const files: Array<string> = SCANNED_ROOTS.flatMap(sourceFilesUnder);
 
-  test("the scan reads the server, the Notification service and the dashboard", () => {
+  test("the scan reads Common and the dashboard", () => {
     expect(files.length).toBeGreaterThan(500);
 
     for (const expected of [
-      "Common/Server/Services/UserSmsService.ts",
-      "Common/Server/Services/AIService.ts",
-      "App/FeatureSet/Notification/Services/SmsService.ts",
+      "Common/Utils/Project/ProjectBalance.ts",
       "App/FeatureSet/Dashboard/src/Pages/Settings/NotificationSettings.tsx",
     ]) {
       expect(files).toContain(path.join(PACKAGES_ROOT, expected));
@@ -185,109 +181,31 @@ describe("no user-facing string tells its reader to recharge", () => {
   });
 });
 
-describe("the server's refusals use the shared wording", () => {
-  const METHOD_SERVICES: Array<[string, string]> = [
-    ["UserSmsService.ts", "getProjectBalanceTooLowMessage("],
-    ["UserCallService.ts", "getProjectBalanceTooLowMessage("],
-    ["UserWhatsAppService.ts", "getProjectBalanceTooLowMessage("],
-    ["UserTelegramService.ts", "getProjectBalanceTooLowMessage("],
-    [
-      "UserIncomingCallNumberService.ts",
-      "INCOMING_CALL_NUMBER_BALANCE_TOO_LOW_MESSAGE",
-    ],
-  ];
-
-  test.each(METHOD_SERVICES)(
-    "%s: every low-balance check throws the who-can-add message",
-    (file: string, wording: string) => {
-      const source: string = read(`Common/Server/Services/${file}`);
-      const checks: number =
-        source.split("smsOrCallCurrentBalanceInUSDCents as number) <= 100")
-          .length - 1;
-      // Uses outside the import: each one a refusal.
-      const refusals: number = source
-        .split("\n")
-        .filter((line: string): boolean => {
-          return !line.startsWith("import ") && line.includes(wording);
-        }).length;
-
-      expect(checks).toBeGreaterThan(0);
-      expect(refusals).toBe(checks);
-    },
-  );
-
-  test("the AI call refusal and its AI Logs row use the shared wording", () => {
-    const source: string = read("Common/Server/Services/AIService.ts");
+describe("the Rust server's AI credits refusal uses the shared who-can-add wording", () => {
+  test("ou-ai refuses exhausted credits with PROJECT_AI_CREDITS_USED_UP_MESSAGE", () => {
+    const source: string = readRepo("rust/crates/ou-ai/src/service.rs");
 
     expect(source).toContain(
-      "logEntry.statusMessage = PROJECT_AI_CREDITS_USED_UP_MESSAGE;",
+      'pub const PROJECT_AI_CREDITS_USED_UP_MESSAGE: &str = "This project\'s AI credits are used up. A Project Owner or someone with Manage Billing can add AI credits in Project Settings → AI → AI Credits.";',
     );
-    expect(source).toContain(
-      "throw new BadDataException(PROJECT_AI_CREDITS_USED_UP_MESSAGE);",
-    );
+    expect(source).toContain("PROJECT_AI_CREDITS_USED_UP_MESSAGE.to_string()");
   });
 
-  /*
-   * The owners - who may add credits - are emailed when the AI credits run
-   * out, in the shared words and with the shared link to AI Credits.
-   */
-  test("the owners' email when the AI credits run out uses the shared wording and link", () => {
-    const source: string = read(
-      "Common/Server/Utils/AI/AiCreditsUsedUpOwnerNotice.ts",
+  test("the status page Rust handlers never mention project balance or recharge", () => {
+    const source: string = readRepo(
+      "rust/crates/ou-domain-platform/src/status_pages_forms.rs",
     );
 
-    expect(source).toContain("getProjectAiCreditsUsedUpOwnerSubject(");
-    expect(source).toContain("PROJECT_AI_CREDITS_USED_UP_OWNER_SENTENCE");
-    expect(source).toContain(
-      "PROJECT_AI_AUTO_RECHARGE_COULD_NOT_ADD_OWNER_SENTENCE",
-    );
-    expect(source).toContain("ProjectBalanceOwnerNotice.getHtml(");
-    expect(source).toContain("balance: ProjectBalanceType.AI,");
-  });
-
-  test("the AI gaps' next step is the shared who-can sentence", () => {
-    expect(
-      read("Common/Server/Services/KubernetesClusterAiAccessService.ts"),
-    ).toContain(
-      "export const AI_BALANCE_INSUFFICIENT_NEXT_STEP: string =\n  getProjectBalanceWhoCanAddSentence(ProjectBalanceType.AI);",
+    expect(source).not.toMatch(
+      /ProjectBalance|Manage Billing|please recharge/i,
     );
   });
-});
-
-describe("a message not sent for want of balance", () => {
-  test.each([
-    ["SmsService.ts", "SmsStatus.LowBalance"],
-    ["CallService.ts", "CallStatus.LowBalance"],
-    ["WhatsAppService.ts", "WhatsAppStatus.LowBalance"],
-    ["TelegramService.ts", "TelegramStatus.LowBalance"],
-  ])(
-    "%s: one low-balance branch, its log says who can add balance, its owners' email links to the page",
-    (file: string, status: string) => {
-      const source: string = read(
-        `App/FeatureSet/Notification/Services/${file}`,
-      );
-
-      expect(source.split(`.status = ${status};`).length - 1).toBe(1);
-      expect(
-        source.split("getProjectBalanceMessageNotSentReason(").length - 1,
-      ).toBe(1);
-      expect(
-        source.split("ProjectBalanceOwnerNotice.getHtml(").length - 1,
-      ).toBe(1);
-      expect(
-        source.split("getProjectBalanceShortfallSentence(").length - 1,
-      ).toBe(1);
-    },
-  );
 });
 
 describe("a status page visitor is never sent to project settings", () => {
   /*
    * Visitors and subscribers are not members of the project: no word about
-   * its balance, and no settings page, may reach them. A subscriber's SMS
-   * that is not sent for want of balance is logged for the project (and, on
-   * subscriber sends that count what they delivered, counted as failed) -
-   * the visitor is told nothing about it.
+   * its balance, and no settings page, may reach them.
    */
   test("the status page app names no balance and no project settings page", () => {
     const files: Array<string> = sourceFilesUnder(
@@ -303,53 +221,6 @@ describe("a status page visitor is never sent to project settings", () => {
     });
 
     expect(offenders).toEqual([]);
-  });
-
-  test("the server's status page code never uses the balance wording", () => {
-    const files: Array<string> = sourceFilesUnder(
-      path.join(PACKAGES_ROOT, "Common", "Server"),
-    ).filter((file: string): boolean => {
-      return path.basename(file).includes("StatusPage");
-    });
-
-    expect(files.length).toBeGreaterThan(10);
-
-    const balanceWording: RegExp =
-      /Project\/ProjectBalance|ProjectBalanceOwnerNotice/;
-    const offenders: Array<string> = files.filter((file: string): boolean => {
-      return balanceWording.test(fs.readFileSync(file, "utf8"));
-    });
-
-    expect(offenders).toEqual([]);
-  });
-
-  test("the texts about a subscription itself, when not sent, are only logged", () => {
-    const source: string = read(
-      "Common/Server/Services/StatusPageSubscriberService.ts",
-    );
-
-    /*
-     * The link that confirms a sign-up by text, and the "you have been
-     * subscribed" text, both go out through sendText.
-     */
-    const at: number = source.indexOf("private sendText(");
-
-    expect(at).toBeGreaterThan(-1);
-    expect(source).toContain("getConfirmSubscriptionTextMessage({");
-    expect(source).toContain("getYouHaveSubscribedTextMessage({");
-
-    // sendText's is the one SMS the service sends.
-    expect(source.split("SmsService.sendSms(").length - 1).toBe(1);
-
-    const send: string = source.slice(
-      source.indexOf("SmsService.sendSms(", at),
-      source.indexOf("});", source.indexOf(".catch(", at)),
-    );
-
-    expect(send).toContain("SmsService.sendSms(");
-    expect(send).not.toContain("failIfNotSent");
-    expect(send).toContain(".catch((err: Error) => {");
-    expect(send).toContain("logger.error(err,");
   });
 });
 

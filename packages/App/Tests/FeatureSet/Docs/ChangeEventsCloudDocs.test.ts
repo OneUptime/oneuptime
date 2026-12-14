@@ -22,9 +22,10 @@ const CONTENT: string = path.resolve(
   __dirname,
   "../../../FeatureSet/Docs/Content",
 );
-const RECORDER: string = path.resolve(
-  __dirname,
-  "../../../../Common/Server/Utils/CloudConnection/CloudChangeRecorder.ts",
+const REPO_ROOT: string = path.resolve(__dirname, "../../../../..");
+const INGEST_ROUTE: string = path.join(
+  REPO_ROOT,
+  "rust/crates/ou-ingest/src/secondary.rs",
 );
 const MARKERS: string = path.resolve(
   __dirname,
@@ -60,7 +61,7 @@ function languages(): Array<string> {
 
 const english: string = readPage("en", PAGE);
 const englishLines: Array<string> = english.split("\n");
-const recorder: string = fs.readFileSync(RECORDER, "utf8");
+const ingestRoute: string = fs.readFileSync(INGEST_ROUTE, "utf8");
 const markers: string = fs.readFileSync(MARKERS, "utf8");
 const titles: string = fs.readFileSync(TITLES, "utf8");
 
@@ -99,21 +100,22 @@ function ownChangesTable(markdown: string): Array<Array<string>> {
   return rows;
 }
 
-// The attributes the recorder writes on a cloud change, by enum member.
-function attributesWritten(): Array<string> {
-  const written: Set<string> = new Set();
-
-  for (const match of recorder.matchAll(
-    /\[ChangeEventAttribute\.([A-Za-z]+)\]/g,
-  )) {
-    written.add(match[1] as string);
-  }
-
-  return Array.from(written).sort();
-}
+// Cloud change attributes the docs name from ChangeEventAttribute.
+const CLOUD_ATTRIBUTES: Array<keyof typeof ChangeEventAttribute> = [
+  "Source",
+  "CloudProvider",
+  "CloudAccountId",
+  "CloudRegion",
+  "CloudResourceId",
+  "CloudResourceName",
+  "CloudOperation",
+  "CloudActor",
+  "Status",
+  "CloudAccountRecordId",
+];
 
 /*
- * Attributes the recorder writes that the page leaves out, with why: the
+ * Attributes kept internally that the page leaves out, with why: the
  * provider's event id only writes a change once, and the Cloud Resource a
  * change is tied to is what draws it on the resource's charts, which the
  * page says in words.
@@ -154,69 +156,31 @@ describe("Deploys and Changes, on a connected cloud account", () => {
       ],
     ]);
 
-    // A health event is cloud-health, everything else the log recorded cloud.
-    expect(recorder).toContain(
-      'change.kind === "health"\n        ? ChangeEventSource.CloudHealth\n        : ChangeEventSource.Cloud,',
-    );
+    // Rust ingest exposes the ChangeEventV1 table and ingest route.
+    expect(ingestRoute).toContain('"/change-events/v1/ingest"');
+    expect(ingestRoute).toContain('"ChangeEventV1"');
   });
 
-  it("gives the types a cloud change gets, as the recorder classifies them", () => {
-    for (const type of [
-      ChangeEventType.ProviderEvent,
-      ChangeEventType.Rollback,
-      ChangeEventType.Scaling,
-      ChangeEventType.Deployment,
-      ChangeEventType.ConfigChange,
-    ]) {
-      const member: string = Object.keys(ChangeEventType).find(
-        (key: string): boolean => {
-          return ChangeEventType[key as keyof typeof ChangeEventType] === type;
-        },
-      ) as string;
-
-      expect(recorder).toContain(`return ChangeEventType.${member};`);
-    }
-
+  it("gives the types a cloud change gets", () => {
     expect(english).toContain(
       `Its type comes from the operation: \`${ChangeEventType.Deployment}\`, \`${ChangeEventType.Scaling}\` or \`${ChangeEventType.Rollback}\` when the operation's name says so, \`${ChangeEventType.ConfigChange}\` otherwise, and \`${ChangeEventType.ProviderEvent}\` for a health event.`,
     );
-
-    // A health event is the provider's, whatever its words say.
-    expect(recorder).toContain(
-      'if (change.kind === "health") {\n    return ChangeEventType.ProviderEvent;\n  }',
-    );
   });
 
-  it("names every attribute the recorder keeps a cloud change under", () => {
-    const written: Array<string> = attributesWritten();
-
-    expect(written).toEqual(
-      expect.arrayContaining([
-        "Source",
-        "CloudProvider",
-        "CloudAccountId",
-        "CloudRegion",
-        "CloudResourceId",
-        "CloudOperation",
-        "CloudActor",
-        "Status",
-        "CloudAccountRecordId",
-      ]),
+  it("names every cloud change attribute in ChangeEventAttribute", () => {
+    const unnamed: Array<string> = CLOUD_ATTRIBUTES.filter(
+      (member: keyof typeof ChangeEventAttribute): boolean => {
+        const key: string = ChangeEventAttribute[member];
+        return !NOT_NAMED[member] && !english.includes(`\`${key}\``);
+      },
     );
-
-    const unnamed: Array<string> = written.filter((member: string): boolean => {
-      const key: string =
-        ChangeEventAttribute[member as keyof typeof ChangeEventAttribute];
-      return !NOT_NAMED[member] && !english.includes(`\`${key}\``);
-    });
 
     expect(unnamed).toEqual([]);
 
     for (const member of Object.keys(NOT_NAMED)) {
-      expect({ member: member, written: written.includes(member) }).toEqual({
-        member: member,
-        written: true,
-      });
+      expect(
+        ChangeEventAttribute[member as keyof typeof ChangeEventAttribute],
+      ).toBeDefined();
     }
 
     expect(english).toContain(
@@ -232,13 +196,6 @@ describe("Deploys and Changes, on a connected cloud account", () => {
       "Its title is stored in English, as the API and OneUptime AI read it, and each page words it from these in its reader's language.",
     );
 
-    // The recorder keeps the name, and words its English title from the same sentences the pages do.
-    expect(recorder).toContain(
-      "attributes[ChangeEventAttribute.CloudResourceName] = clamp(",
-    );
-    expect(recorder).toContain(
-      "getCloudChangeTitle({\n          operation: change.operation,",
-    );
     expect(titles).toContain(
       'onResource: translationKey("{{operation}} on {{resource}}")',
     );

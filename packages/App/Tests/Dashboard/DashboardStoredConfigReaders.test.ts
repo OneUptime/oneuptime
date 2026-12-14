@@ -35,7 +35,6 @@ const REPO_ROOT: string = path.join(PACKAGES_ROOT, "..");
 
 const SCAN_ROOTS: Array<string> = [
   path.join(PACKAGES_ROOT, "App", "FeatureSet"),
-  path.join(PACKAGES_ROOT, "Common", "Server"),
   path.join(PACKAGES_ROOT, "Common", "Utils"),
   path.join(PACKAGES_ROOT, "Common", "UI"),
   path.join(PACKAGES_ROOT, "Common", "Types"),
@@ -91,42 +90,13 @@ const KNOWN_FILES: Record<string, KnownFile> = {
       role: "reader",
       why: "reads a dashboard to append a telemetry widget to it",
     },
-  "Common/Server/Services/DashboardService.ts": {
-    role: "reader",
-    why: "decides on create whether the config sent has any widget; gives a create its template's widgets (applyTemplate); and answers the query for the dashboards whose stored layout names a record (getQueryForLayoutsNaming, for Used By)",
-  },
-  "Common/Server/API/DashboardAPI.ts": {
-    role: "reader",
-    why: "every public dashboard route reads the stored config: /view-config through the sanitizer, every route that serves what the page draws - the metric routes and the routes that select one list or SLO widget - as the public page draws it, and /promql-query the Data Source widgets the page is served, with the queries they store",
-  },
-  "Common/Server/Utils/Dashboard/PublicDashboardViewConfig.ts": {
-    role: "reader",
-    why: "strips Data Source widgets from what anonymous visitors get, and reads the config their page then draws",
-  },
   "Common/Utils/Metrics/RetiredCloudMetricChartMoves.ts": {
     role: "reader",
     why: "finds, and moves, the widgets' queries of a metric its cloud deprecates (#9980) in a stored config its callers take out of storage, with the widgets every board reads",
   },
-  "Common/Server/Utils/CloudConnection/CloudRetiredMetricReads.ts": {
-    role: "reader",
-    why: "takes the dashboards that name a deprecated cloud metric out of storage, so a connection keeps reading it for the charts still on it; RetiredCloudMetricChartMoves reads each",
-  },
-  "App/FeatureSet/Workers/DataMigrations/MoveChartsAndSlosOffRetiredCloudMetrics.ts":
-    {
-      role: "reader",
-      why: "takes the dashboards that name a deprecated cloud metric out of storage, has RetiredCloudMetricChartMoves read and move each, and writes back what moved",
-    },
-  "Common/Server/Utils/Telemetry/MetricReaders.ts": {
-    role: "reader",
-    why: "reads a project's dashboards to name the ones, and the widgets on them, that read a metric something would take away, such as the metrics Data Security would drop (#9757, #9946)",
-  },
   "Common/Utils/Telemetry/TelemetryFieldReferences.ts": {
     role: "reader",
     why: "reads a dashboard's stored layout to name the widgets that read a log or span field, and the queries they run, so a scrub rule or a drop filter says which charts it would change (#10601, #10694), as MetricReaders reads it for a metric",
-  },
-  "Common/Server/Utils/Telemetry/TelemetryFieldReaders.ts": {
-    role: "reader",
-    why: "takes a project's dashboards out of storage to name the ones that read a log or span field (#10601, #10694); TelemetryFieldReferences reads each",
   },
   "Common/Utils/Dashboard/PublicDashboardCompatibility.ts": {
     role: "reader",
@@ -169,11 +139,6 @@ const KNOWN_FILES: Record<string, KnownFile> = {
     role: "other",
     why: "the column itself",
   },
-  "Common/Server/Infrastructure/Postgres/SchemaMigrations/1729682875503-MigrationName.ts":
-    {
-      role: "other",
-      why: "the migration that created the column",
-    },
   "Common/Types/DataSource/DataSourceQueryConfig.ts": {
     role: "other",
     why: "names where its queries are stored",
@@ -181,10 +146,6 @@ const KNOWN_FILES: Record<string, KnownFile> = {
   "App/FeatureSet/Dashboard/src/Pages/Dashboards/Dashboards.tsx": {
     role: "other",
     why: "passes dashboardViewConfig: true to DuplicateModelModal's fieldsToDuplicate without reading the config",
-  },
-  "Common/Server/Utils/Dashboard/DashboardReadCache.ts": {
-    role: "other",
-    why: "caches the raw dashboardViewConfig snapshot in Redis for DashboardAPI to read through its sanitizer",
   },
   "Common/Types/Dashboard/DashboardTimeRange.ts": {
     role: "other",
@@ -203,27 +164,13 @@ const KNOWN_FILES: Record<string, KnownFile> = {
       role: "other",
       why: "writes the board an import from Grafana or Datadog builds into the dashboard it creates; the server's create reads it",
     },
-  "App/FeatureSet/Workers/DataMigrations/RepairKubernetesDashboardClusterCpuTile.ts":
-    {
-      role: "other",
-      why: "a data migration matching one template tile's exact stored JSON",
-    },
   "Common/Utils/Dashboard/KubernetesClusterCpuTileRepair.ts": {
     role: "other",
     why: "that migration's repair, on the template's own stored shape",
   },
-  "App/FeatureSet/Workers/DataMigrations/ScopeTemplateDashboardVariablesToTheirResources.ts":
-    {
-      role: "other",
-      why: "a data migration finding the template variables by their exact stored JSON (#11258)",
-    },
   "Common/Utils/Dashboard/TemplateVariableResourceScopeRepair.ts": {
     role: "other",
     why: "that migration's repair, on the templates' own stored variables and widgets",
-  },
-  "App/FeatureSet/Workers/DataMigrations/GroupHostsDashboardChartsByHost.ts": {
-    role: "other",
-    why: "a data migration finding the Hosts template's charts by their exact stored JSON (#11258)",
   },
   "Common/Utils/Dashboard/HostsDashboardChartGroupingRepair.ts": {
     role: "other",
@@ -290,21 +237,10 @@ const PUBLIC_DASHBOARD_PAGE: string =
   "App/FeatureSet/PublicDashboard/src/Pages/DashboardView/DashboardViewPage.tsx";
 const ADD_TO_DASHBOARD: string =
   "App/FeatureSet/Dashboard/src/Components/Metrics/AddToDashboardModal.tsx";
-const DASHBOARD_SERVICE: string = "Common/Server/Services/DashboardService.ts";
-const DASHBOARD_API: string = "Common/Server/API/DashboardAPI.ts";
-const PUBLIC_SANITIZER: string =
-  "Common/Server/Utils/Dashboard/PublicDashboardViewConfig.ts";
 const RETIRED_METRIC_CHART_MOVES: string =
   "Common/Utils/Metrics/RetiredCloudMetricChartMoves.ts";
-const RETIRED_METRIC_READS: string =
-  "Common/Server/Utils/CloudConnection/CloudRetiredMetricReads.ts";
-const RETIRED_METRIC_CHART_MIGRATION: string =
-  "App/FeatureSet/Workers/DataMigrations/MoveChartsAndSlosOffRetiredCloudMetrics.ts";
-const METRIC_READERS: string = "Common/Server/Utils/Telemetry/MetricReaders.ts";
 const TELEMETRY_FIELD_REFERENCES: string =
   "Common/Utils/Telemetry/TelemetryFieldReferences.ts";
-const TELEMETRY_FIELD_READERS: string =
-  "Common/Server/Utils/Telemetry/TelemetryFieldReaders.ts";
 const PUBLIC_COMPATIBILITY: string =
   "Common/Utils/Dashboard/PublicDashboardCompatibility.ts";
 const SHARING_CARD: string =
@@ -361,36 +297,8 @@ describe("every reader of a dashboard's stored config goes through StoredDashboa
       ],
       "App/FeatureSet/Dashboard/src/Components/Telemetry/AddTelemetryToDashboardModal.tsx":
         ["StoredDashboardViewConfig.read(fullDashboard.dashboardViewConfig"],
-      [DASHBOARD_SERVICE]: [
-        "StoredDashboardViewConfig.read(createBy.data.dashboardViewConfig)",
-      ],
-      [DASHBOARD_API]: [
-        "PublicDashboardViewConfig.sanitize(dashboard.dashboardViewConfig)",
-        "PublicDashboardViewConfig.getDrawnConfig(dashboard.dashboardViewConfig",
-        "PublicDashboardViewConfig.getDrawnDataSourceWidgets(dashboard.dashboardViewConfig",
-      ],
-      [PUBLIC_SANITIZER]: [
-        "StoredDashboardViewConfig.unwrap(dashboardViewConfig)",
-        "StoredDashboardViewConfig.getComponentEntries(storedConfig)",
-        "StoredDashboardViewConfig.read(PublicDashboardViewConfig.sanitize(",
-        // The Data Source widgets the page is served, with their stored queries.
-        "PublicDashboardViewConfig.getServedEntries(StoredDashboardViewConfig.getComponentEntries(StoredDashboardViewConfig.unwrap(dashboardViewConfig),),)",
-      ],
       [RETIRED_METRIC_CHART_MOVES]: [
         "StoredDashboardViewConfig.unwrap(dashboardViewConfigJSON)",
-        "StoredDashboardViewConfig.getComponentEntries(config)",
-        "StoredDashboardViewConfig.withArgumentsRead(entry)",
-      ],
-      // These two hand the stored config to RetiredCloudMetricChartMoves, which reads it.
-      [RETIRED_METRIC_READS]: [
-        "findRetiredCloudMetricQueriesOfDashboard(readJSON(row.dashboardViewConfig)",
-      ],
-      [RETIRED_METRIC_CHART_MIGRATION]: [
-        "findRetiredCloudMetricQueriesOfDashboard(stored)",
-        "moveRetiredCloudMetricQueriesOfDashboard({dashboardViewConfigJSON:viewConfig,",
-      ],
-      [METRIC_READERS]: [
-        "StoredDashboardViewConfig.unwrap(asStored(dashboardViewConfig)",
         "StoredDashboardViewConfig.getComponentEntries(config)",
         "StoredDashboardViewConfig.withArgumentsRead(entry)",
       ],
@@ -398,11 +306,6 @@ describe("every reader of a dashboard's stored config goes through StoredDashboa
         "StoredDashboardViewConfig.unwrap(asStored(dashboardViewConfig)",
         "StoredDashboardViewConfig.getComponentEntries(config)",
         "StoredDashboardViewConfig.withArgumentsRead(entry)",
-      ],
-      // It hands each stored config to TelemetryFieldReferences, which reads it.
-      [TELEMETRY_FIELD_READERS]: [
-        "findDashboardFieldReferences(dashboard.dashboardViewConfig",
-        "findDashboardTelemetryQueries(dashboard.dashboardViewConfig",
       ],
       [PUBLIC_COMPATIBILITY]: [
         "StoredDashboardViewConfig.read(dashboardViewConfig)",
@@ -452,52 +355,6 @@ describe("every reader of a dashboard's stored config goes through StoredDashboa
         });
       }
     }
-  });
-
-  test("the public routes read the stored config only through the sanitizer, or what the public page draws", () => {
-    const code: string = codeOf(DASHBOARD_API)
-      .split(
-        "PublicDashboardViewConfig.sanitize(dashboard.dashboardViewConfig)",
-      )
-      .join("")
-      .split(
-        "PublicDashboardViewConfig.sanitize(dashboard.dashboardViewConfig,)",
-      )
-      .join("")
-      .split(
-        "PublicDashboardViewConfig.getDrawnConfig(dashboard.dashboardViewConfig",
-      )
-      .join("")
-      /*
-       * /promql-query runs the queries a Data Source widget stores, which
-       * what the page is served leaves out (#10478): it reads the widgets
-       * the page is served, from the stored config through the reader.
-       */
-      .split(
-        "PublicDashboardViewConfig.getDrawnDataSourceWidgets(dashboard.dashboardViewConfig",
-      )
-      .join("");
-
-    expect(code.includes("dashboard.dashboardViewConfig")).toBe(false);
-
-    /*
-     * And every route that serves what the page draws reads the config the
-     * page draws (getDrawnViewConfig): the routes that serve what its metric
-     * widgets and toolbar ask for (overview, attribute-values, metric-types,
-     * metrics-aggregate; issue #6297), and the routes that serve one list or
-     * SLO widget (resource-list, SLO history; issue #6315). None reads the
-     * stored config on its own any more - read as stored, a list or SLO
-     * widget refused its variables and its settings in shapes the page
-     * draws.
-     */
-    expect(
-      codeOf(DASHBOARD_API).split("DashboardAPI.getDrawnViewConfig(dashboard)")
-        .length - 1,
-    ).toBeGreaterThanOrEqual(6);
-    expect(codeOf(DASHBOARD_API)).not.toContain("getStoredViewConfig");
-    expect(codeOf(DASHBOARD_API)).not.toContain(
-      "StoredDashboardViewConfig.unwrap(dashboard.dashboardViewConfig)",
-    );
   });
 });
 

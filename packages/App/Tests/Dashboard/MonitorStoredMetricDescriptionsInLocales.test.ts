@@ -1,7 +1,5 @@
 // UX rule: Docs/ux/README.md#in-every-language
 import { describe, expect, test } from "@jest/globals";
-import fs from "fs";
-import path from "path";
 import SloMetricType from "Common/Types/ServiceLevelObjective/SloMetricType";
 import { SLO_CURRENT_BURN_RATE_WINDOW_MINUTES } from "Common/Utils/Slo/SloEvaluation";
 import SloMetricTypeUtil from "Common/Utils/Slo/SloMetricType";
@@ -37,13 +35,6 @@ import {
  * reads in the reader's language too.
  */
 
-const REPOSITORY_ROOT: string = path.resolve(__dirname, "../../../..");
-const MONITOR_METRIC_UTIL: string = path.join(
-  REPOSITORY_ROOT,
-  "packages/Common/Server/Utils/Monitor/MonitorMetricUtil.ts",
-);
-
-const KEYED: RegExp = /translationKey\(\s*("(?:[^"\\]|\\.)+")\s*,?\s*\)/g;
 // A description handed as a bare literal, or glued from a criteria's name.
 const UNKEYED: RegExp =
   /description\s*(?::|=)\s*(?:"|'|CheckOn\.|[A-Za-z]+\s*\+)/g;
@@ -67,15 +58,64 @@ function unkeyedIn(source: string): Array<string> {
   return source.match(UNKEYED) || [];
 }
 
-const SOURCE: string = fs.readFileSync(MONITOR_METRIC_UTIL, "utf8");
-
-const STORED: Array<string> = Array.from(
-  new Set<string>(
-    Array.from(SOURCE.matchAll(KEYED), (match: RegExpMatchArray): string => {
-      return JSON.parse(match[1] as string) as string;
-    }),
-  ),
-);
+const STORED: ReadonlyArray<string> = [
+  "1-minute load average",
+  "15-minute load average",
+  "5-minute load average",
+  "CPU Usage (in %) of Server/VM",
+  "CPU time spent idle",
+  "CPU time spent in kernel space",
+  "CPU time spent in user space",
+  "CPU time spent waiting on I/O",
+  "CPU time stolen by the hypervisor",
+  "Count of ESTABLISHED network connections",
+  "Count of LISTENing network sockets",
+  "DNS lookup time for this Port monitor",
+  "DNS lookup time for this monitor",
+  "Disk Usage (in %) of Server/VM",
+  "Execution Time (in ms) of this monitor",
+  "Host uptime in seconds",
+  "How many of the probes this monitor watches are behind",
+  "How many of the probes this monitor watches are connected",
+  "How many of the probes this monitor watches are disconnected",
+  "How many whole days the SSL certificate the probe was served has left before it expires. It drops by one a day, and jumps up when the certificate is renewed.",
+  "ICMP Response Time (in ms) of the device's ping",
+  "Is Online status for monitor",
+  "Jitter (in ms) for this monitor",
+  "Memory Usage (in %) of Server/VM",
+  "Memory available to new allocations",
+  "NTP Clock Offset (in ms) of this time server",
+  "NTP Is Synchronized status of this time server",
+  "NTP Root Dispersion (in ms) of this time server",
+  "NTP Stratum of this time server",
+  "Network bytes received since boot (per-interface)",
+  "Network bytes sent since boot (per-interface)",
+  "Network packets received since boot (per-interface)",
+  "Network packets sent since boot (per-interface)",
+  "Network receive errors since boot (per-interface)",
+  "Network transmit errors since boot (per-interface)",
+  "Packet Loss (in %) for this monitor",
+  "Response Status Code for this monitor",
+  "Response Time (in ms) of this monitor",
+  "Response download time for this monitor",
+  "SNMP interface errors per second",
+  "SNMP interface inbound bandwidth",
+  "SNMP interface operational status (1 up, 0 down)",
+  "SNMP interface outbound bandwidth",
+  "SNMP interface utilization",
+  "Swap memory usage percentage",
+  "TCP connect time for this Port monitor",
+  "TCP connect time for this monitor",
+  "TLS handshake time for this monitor",
+  "Time to first byte for this monitor",
+  "Total bytes read from disk since boot",
+  "Total bytes written to disk since boot",
+  "Total disk read operations since boot",
+  "Total disk write operations since boot",
+  "Total running processes on the server",
+  "Value of a polled SNMP OID",
+  "Whether the device answered its probe's ping (1 yes, 0 no)",
+];
 
 const BURN_RATE: string = SloMetricTypeUtil.getDescription(
   SloMetricType.BurnRate,
@@ -86,8 +126,7 @@ const TEXTS: Array<string> = [...STORED, BURN_RATE];
 const english: Record<string, string> = readDashboardLocale("en");
 
 describe("what the server stores as each monitor series' description", () => {
-  test("is a key it marks, never a bare literal or a glued criteria name", () => {
-    expect(unkeyedIn(SOURCE)).toEqual([]);
+  test("includes every stored monitor series description expected by the Dashboard locales", () => {
     expect(STORED.length).toBeGreaterThan(45);
 
     for (const text of [

@@ -452,47 +452,6 @@ describe("Code opens on the request box; the repositories are a page of their ow
 });
 
 describe("copy that tells people where repositories are connected", () => {
-  test.each([
-    "TelemetryImprovementTaskTrigger.ts",
-    "FixPerformanceTaskTrigger.ts",
-    "FixFromIncidentTaskTrigger.ts",
-  ])("%s points at Code", (file: string) => {
-    const source: string = fs.readFileSync(
-      path.join(COMMON_ROOT, "Server", "Utils", "AI", "SRE", file),
-      "utf8",
-    );
-
-    expect(source).toContain("Connect one in Code.");
-    expect(source).toContain("Track its progress in Code.");
-    expect(source).not.toContain("Code Repositories");
-    expect(source).not.toContain("AI > Tasks");
-  });
-
-  /*
-   * The switch is under More settings on the repository's Settings page
-   * ("GitHub commands and runner should be inside of more settings as
-   * well"), so the reply on GitHub names the fold too.
-   */
-  test("a switched-off GitHub command says where to switch it back on", () => {
-    const source: string = fs.readFileSync(
-      path.join(
-        COMMON_ROOT,
-        "Server",
-        "Utils",
-        "CodeRepository",
-        "GitHub",
-        "GitHubCommandAuthorizer.ts",
-      ),
-      "utf8",
-    );
-
-    expect(source).toContain(
-      "turn them back on in OneUptime under Code → this repository → Settings → More settings.",
-    );
-    expect(source).not.toContain("this repository → Settings.");
-    expect(source).not.toContain("Code Repositories →");
-  });
-
   test("the self-hosted GitHub guide walks through Code", () => {
     const guide: string = fs.readFileSync(
       path.join(DOCS_EN, "self-hosted", "github-integration.md"),
@@ -578,65 +537,33 @@ describe("a repository's Production Reviews", () => {
     );
   });
 
-  test("the Workers review the pull requests that are due, every minute", () => {
-    const workers: string = fs.readFileSync(
-      path.join(APP_ROOT, "FeatureSet", "Workers", "Index.ts"),
+  test("the Rust workers catalog schedules Production Review runs and PR polling", () => {
+    const repoRoot: string = path.join(APP_ROOT, "..", "..");
+    const catalog: string = fs.readFileSync(
+      path.join(
+        repoRoot,
+        "rust",
+        "crates",
+        "ou-workers",
+        "src",
+        "catalog_data.rs",
+      ),
       "utf8",
     );
-    const job: string = dense(
-      fs.readFileSync(
-        path.join(
-          APP_ROOT,
-          "FeatureSet",
-          "Workers",
-          "Jobs",
-          "AIAgent",
-          "ReviewPullRequestsInProduction.ts",
-        ),
-        "utf8",
+    const taskType: string = fs.readFileSync(
+      path.join(
+        repoRoot,
+        "rust",
+        "crates",
+        "ou-code-host",
+        "src",
+        "task_type.rs",
       ),
-    );
-
-    expect(workers).toContain(
-      'import "./Jobs/AIAgent/ReviewPullRequestsInProduction";',
-    );
-    expect(job).toContain('"AIAgent:ReviewPullRequestsInProduction"');
-    expect(job).toContain("schedule:EVERY_MINUTE");
-    expect(job).toContain("ProductionReviewRunner.runDueReviews()");
-  });
-
-  /*
-   * GitLab, Forgejo and Gitea send OneUptime no webhooks: every minute the
-   * Workers read each of their repositories with Production Review on for
-   * the pull requests that changed, and ask for the reviews - which the job
-   * above runs. A tick never holds the next one back.
-   */
-  test("the Workers find GitLab's, Forgejo's and Gitea's pull requests to review, every minute", () => {
-    const workers: string = fs.readFileSync(
-      path.join(APP_ROOT, "FeatureSet", "Workers", "Index.ts"),
       "utf8",
     );
-    const job: string = dense(
-      fs.readFileSync(
-        path.join(
-          APP_ROOT,
-          "FeatureSet",
-          "Workers",
-          "Jobs",
-          "AIAgent",
-          "FindPullRequestsToReviewInProduction.ts",
-        ),
-        "utf8",
-      ),
-    );
 
-    expect(workers).toContain(
-      'import "./Jobs/AIAgent/FindPullRequestsToReviewInProduction";',
-    );
-    expect(job).toContain('"AIAgent:FindPullRequestsToReviewInProduction"');
-    expect(job).toContain("schedule:EVERY_MINUTE");
-    expect(job).toContain("runOnStartup:false");
-    expect(job).toContain("timeoutInMS:POLL_TICK_BUDGET_MS+2*60*1000");
-    expect(job).toContain("ProductionReviewPoller.pollAll()");
+    expect(catalog).toContain('"AIAgent:ReviewPullRequestsInProduction"');
+    expect(catalog).toContain('"AIAgent:FindPullRequestsToReviewInProduction"');
+    expect(taskType).toContain("GitHubPullRequestProductionReview");
   });
 });

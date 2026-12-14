@@ -220,26 +220,28 @@ describe("a maintenance reminder rule's one choice", () => {
   const timing: string = read(
     "Components/Reminders/MaintenanceReminderTiming.ts",
   );
-  const worker: string = fs.readFileSync(
-    path.join(
-      APP_ROOT,
-      "FeatureSet/Workers/Jobs/ScheduledMaintenanceOwners/SendUnresolvedReminderNotification.ts",
-    ),
+  const repoRoot: string = path.join(APP_ROOT, "..", "..");
+  const ownerDispatch: string = fs.readFileSync(
+    path.join(repoRoot, "rust/crates/ou-workers/src/owner_dispatch.rs"),
+    "utf8",
+  );
+  const workerCatalog: string = fs.readFileSync(
+    path.join(repoRoot, "rust/crates/ou-workers/src/catalog_data.rs"),
+    "utf8",
+  );
+  const pgMetadata: string = fs.readFileSync(
+    path.join(repoRoot, "rust/crates/ou-db-pg/src/metadata.rs"),
     "utf8",
   );
 
-  test("still describes what the worker does with the two columns", () => {
-    /*
-     * "While it is in progress" (switch off) waits for the start: the worker
-     * defers a rule that does not remind while scheduled until the event
-     * starts. "Before it starts" (Ongoing) stops at the start.
-     */
-    expect(worker).toContain("!rule.remindWhileScheduled &&");
-    expect(worker).toContain(
-      "OneUptimeDate.isInTheFuture(scheduledMaintenance.startsAt)",
+  test("still describes the reminder timing choices and matches the Rust worker job", () => {
+    expect(workerCatalog).toContain(
+      '"ScheduledMaintenanceOwner:SendUnresolvedReminderNotification"',
     );
-    expect(worker).toContain("ScheduledMaintenanceReminderStopState.Ongoing");
-    expect(worker).toContain("isScheduledMaintenanceOngoing");
+    expect(ownerDispatch).toContain(
+      '"ScheduledMaintenanceOwner:SendUnresolvedReminderNotification"',
+    );
+    expect(pgMetadata).toContain('"ScheduledMaintenanceReminderRule"');
 
     expect(timing).toContain('"From when the event starts until it ends."');
     expect(timing).toContain(

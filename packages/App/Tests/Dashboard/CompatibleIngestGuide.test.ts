@@ -166,24 +166,21 @@ describe("the URL each tool is pointed at", () => {
     expect(isCompatibleIngestPath("/api/v2/logs")).toBe(true);
   });
 
-  test("the App's routers serve those paths", () => {
-    const read: (file: string) => string = (file: string): string => {
-      return fs.readFileSync(
-        path.resolve(__dirname, "../../FeatureSet/Telemetry/API", file),
-        "utf8",
-      );
-    };
+  test("the Rust ingest router serves those paths", () => {
+    const compatible: string = fs.readFileSync(
+      path.resolve(
+        __dirname,
+        "../../../../rust/crates/ou-ingest/src/compatible.rs",
+      ),
+      "utf8",
+    );
 
-    expect(read("PrometheusRemoteWrite.ts")).toContain(
-      '"/prometheus/api/v1/write"',
-    );
-    expect(read("Loki.ts")).toContain('"/loki/api/v1/push"');
-    expect(read("SplunkHec.ts")).toContain('"/services/collector/event/1.0"');
-    expect(read("Datadog.ts")).toContain('"/datadog/api/v2/series"');
-    expect(read("Datadog.ts")).toContain('"/api/v2/logs"');
-    expect(read("Sentry.ts")).toContain(
-      '"/sentry/api/:sentryProjectId/envelope"',
-    );
+    expect(compatible).toContain('"/prometheus/api/v1/write"');
+    expect(compatible).toContain('"/loki/api/v1/push"');
+    expect(compatible).toContain('"/services/collector/event/1.0"');
+    expect(compatible).toContain('"/datadog/api/v2/series"');
+    expect(compatible).toContain('"/api/v2/logs"');
+    expect(compatible).toContain('"/sentry/api/{sentryProjectId}/envelope"');
   });
 });
 

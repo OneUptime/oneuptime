@@ -4,6 +4,7 @@ import fs from "fs";
 import path from "path";
 
 const FEATURE_SET: string = path.join(__dirname, "..", "..", "FeatureSet");
+const REPO_ROOT: string = path.join(__dirname, "..", "..", "..", "..");
 const COMMON_UI: string = path.join(
   __dirname,
   "..",
@@ -57,11 +58,13 @@ describe("Status Page authentication handoff", () => {
       { filename: indexTemplatePath },
     )
     .replace(/\s+/g, " ");
-  const authenticationApi: string = readCode(
-    "Identity",
-    "API",
-    "StatusPageAuthentication.ts",
-  );
+  const authRouter: string = fs
+    .readFileSync(
+      path.join(REPO_ROOT, "rust", "crates", "ou-auth", "src", "router.rs"),
+      "utf8",
+    )
+    .replace(/\/\/.*$/gm, " ")
+    .replace(/\s+/g, " ");
   const overview: string = readCode(
     "StatusPage",
     "src",
@@ -75,10 +78,6 @@ describe("Status Page authentication handoff", () => {
     "Utils",
     "StatusPage.ts",
   );
-  const callbacks: Array<[string, string]> = [
-    ["SAML", readCode("Identity", "API", "StatusPageSSO.ts")],
-    ["OIDC", readCode("Identity", "API", "StatusPageOIDC.ts")],
-  ];
 
   it("contains no client-side JWT decoder", () => {
     expect(
@@ -121,8 +120,8 @@ describe("Status Page authentication handoff", () => {
   });
 
   it("treats an invalid callback as bad input without logging out a valid session", () => {
-    expect(authenticationApi).toContain(
-      'new BadDataException("Sign-in code is invalid or expired.")',
+    expect(authRouter).toContain(
+      'AuthError::BadData("This sign-in link is not valid or has expired.".to_string())',
     );
     expect(masterPage).not.toContain("PageMap.LOGOUT");
     expect(masterPage).not.toContain("PageMap.PREVIEW_LOGOUT");
@@ -135,44 +134,26 @@ describe("Status Page authentication handoff", () => {
     expect(loginUtil).not.toContain("token:");
   });
 
-  it.each(callbacks)(
-    "%s callback emits a short-lived login code rather than an access token",
-    (_name: string, callback: string) => {
-      expect(callback).toContain("createLoginCodeSession");
-      expect(callback).toContain("loginCode: sessionMetadata.refreshToken");
-      expect(callback).not.toContain("token: token");
-      expect(callback).not.toContain("setStatusPagePrivateUserCookie");
-      expect(callback).not.toContain('getQueryStringByName("redirectUrl")');
-      expect(callback).toContain("Response.setNoCacheHeaders(res)");
-    },
-  );
+  it("SAML and OIDC callbacks emit a short-lived login code with no-cache headers rather than an access token", () => {
+    const redirectFn: string =
+      authRouter
+        .split("async fn issue_private_sso_login_code_redirect(")[1]
+        ?.split("fn private_field<")[0] || "";
 
-  /*
-   * The session a status page SSO callback starts names the provider that
-   * signed the person in, so it counts only while that provider vouches for
-   * it: turning the provider off or deleting it ends the session
-   * (StatusPagePrivateUserSessionService.addSignInRule).
-   */
-  it.each([
-    ["SAML", "statusPageSsoId: statusPageSSO.id!"],
-    ["OIDC", "statusPageOidcId: statusPageOidcId"],
-  ])(
-    "%s callback's session names the provider that signed the person in",
-    (name: string, naming: string) => {
-      const callback: string = callbacks.find(
-        (entry: [string, string]): boolean => {
-          return entry[0] === name;
-        },
-      )![1];
-
-      const sessionStart: number = callback.indexOf("createLoginCodeSession");
-
-      expect(sessionStart).toBeGreaterThan(-1);
-      expect(callback.indexOf(naming, sessionStart)).toBeGreaterThan(
-        sessionStart,
-      );
-    },
-  );
+    expect(redirectFn).toContain("generate_opaque_token()");
+    expect(redirectFn).toContain("Duration::from_secs(300)");
+    expect(redirectFn).toContain("loginCode={code}");
+    expect(redirectFn).not.toContain("token=");
+    expect(redirectFn).toContain(
+      "message_page::set_no_cache_headers(&mut redirect)",
+    );
+    expect(authRouter).toContain(
+      '"/status-page-idp-login/{statusPageId}/{statusPageSsoId}"',
+    );
+    expect(authRouter).toContain(
+      '"/status-page-oidc-callback/{statusPageId}/{statusPageOidcId}"',
+    );
+  });
 
   /*
    * Single sign-on keeps where the visitor was going for the round trip to

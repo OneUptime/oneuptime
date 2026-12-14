@@ -54,7 +54,7 @@ const DASHBOARD_SRC: string = path.join(
   "Dashboard",
   "src",
 );
-const COMMON_DIR: string = path.join(APP_DIR, "..", "Common");
+const REPO_ROOT: string = path.join(APP_DIR, "..", "..");
 
 const PAGE_ID: string = "SETTINGS_IMPORT_FROM_TOOL";
 const PAGE_TITLE: string = "Import from another tool";
@@ -643,20 +643,30 @@ describe("the page is reachable", () => {
   });
 });
 
-describe("the page and the server agree", () => {
+describe("the page and the Rust server agree", () => {
   const api: string = readCode(
-    path.join(COMMON_DIR, "Server", "API", "ToolImportAPI.ts"),
+    path.join(
+      REPO_ROOT,
+      "rust",
+      "crates",
+      "ou-domain-platform",
+      "src",
+      "ical_shortlink_import_ops.rs",
+    ),
   );
 
   function serves(method: "get" | "post", route: string): boolean {
-    return api.includes(`router.${method}( "${route}",`);
+    return (
+      api.includes(`.route( "${route}", ${method}(`) ||
+      api.includes(`.route("${route}", ${method}(`)
+    );
   }
 
-  test("every call the page makes is a route the import API serves, by the same method", () => {
+  test("every call the page makes is a route the Rust import API serves, by the same method", () => {
     const toServerRoute: (route: string) => string = (
       route: string,
     ): string => {
-      return route.replace(RUN_ID, ":runId");
+      return route.replace(RUN_ID, "{runId}");
     };
 
     expect(serves("get", TOOL_IMPORT_ROUTES.runs)).toBe(true);
@@ -682,23 +692,32 @@ describe("the page and the server agree", () => {
     );
   });
 
-  test("the API is mounted, and the worker runs the import and sweeps stale ones", () => {
-    const baseApi: string = readCode(
-      path.join(APP_DIR, "FeatureSet", "BaseAPI", "Index.ts"),
+  test("the Rust workers register both ToolImport jobs", () => {
+    const catalog: string = readCode(
+      path.join(
+        REPO_ROOT,
+        "rust",
+        "crates",
+        "ou-workers",
+        "src",
+        "catalog_data.rs",
+      ),
     );
-    const workers: string = readCode(
-      path.join(APP_DIR, "FeatureSet", "Workers", "Index.ts"),
+    const executor: string = readCode(
+      path.join(
+        REPO_ROOT,
+        "rust",
+        "crates",
+        "ou-workers",
+        "src",
+        "executors",
+        "ai_and_platform.rs",
+      ),
     );
 
-    expect(baseApi).toContain(
-      'import ToolImportAPI from "Common/Server/API/ToolImportAPI";',
-    );
-    expect(baseApi).toContain(
-      "app.use(`/${APP_NAME.toLocaleLowerCase()}`, ToolImportAPI);",
-    );
-    expect(workers).toContain('import "./Jobs/ToolImport/RunToolImport";');
-    expect(workers).toContain(
-      'import "./Jobs/ToolImport/SweepStaleToolImports";',
-    );
+    expect(catalog).toContain('"ToolImport:RunToolImport"');
+    expect(catalog).toContain('"ToolImport:SweepStaleToolImports"');
+    expect(executor).toContain('"ToolImport:RunToolImport"');
+    expect(executor).toContain('"ToolImport:SweepStaleToolImports"');
   });
 });

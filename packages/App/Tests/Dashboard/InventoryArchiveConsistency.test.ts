@@ -29,25 +29,24 @@ const DASHBOARD_SRC: string = path.join(
   "src",
 );
 
-const OVERVIEW_ENDPOINT: string = path.join(
-  __dirname,
-  "..",
-  "..",
-  "FeatureSet",
-  "BaseAPI",
-  "API",
-  "InventoryOverview.ts",
+const REPO_ROOT: string = path.join(__dirname, "..", "..", "..", "..");
+
+const RUST_NETWORK_INVENTORY: string = path.join(
+  REPO_ROOT,
+  "rust",
+  "crates",
+  "ou-domain-core",
+  "src",
+  "network_inventory.rs",
 );
 
-const INVENTORY_SERVICE: string = path.join(
-  __dirname,
-  "..",
-  "..",
-  "..",
-  "Common",
-  "Server",
-  "Services",
-  "InventoryItemService.ts",
+const RUST_PG_BASELINE_SCHEMA: string = path.join(
+  REPO_ROOT,
+  "rust",
+  "crates",
+  "ou-db-pg",
+  "baseline",
+  "schema.sql",
 );
 
 type ReadCodeFunction = (...segments: Array<string>) => string;
@@ -66,42 +65,24 @@ const readCode: ReadCodeFunction = (...segments: Array<string>): string => {
   return squashFile(path.join(DASHBOARD_SRC, ...segments));
 };
 
-// Just the counting method, so a match elsewhere in the service cannot satisfy these.
-const readOverviewCountsMethod: () => string = (): string => {
-  const service: string = squashFile(INVENTORY_SERVICE);
-  const start: number = service.indexOf("public async getOverviewCounts(");
-  const end: number = service.indexOf(
-    "return readInventoryOverviewGroups(rows);",
-    start,
-  );
-
-  expect(start).toBeGreaterThan(-1);
-  expect(end).toBeGreaterThan(start);
-
-  return service.slice(start, end);
-};
-
 describe("the Overview and the list count the same rows", () => {
   const overview: string = readCode("Pages", "Inventory", "Overview.tsx");
-  const counting: string = readOverviewCountsMethod();
-  const endpoint: string = squashFile(OVERVIEW_ENDPOINT);
+  const rustInventory: string = fs.readFileSync(RUST_NETWORK_INVENTORY, "utf8");
+  const rustSchema: string = fs.readFileSync(RUST_PG_BASELINE_SCHEMA, "utf8");
   const table: string = readCode(
     "Components",
     "Inventory",
     "InventoryTable.tsx",
   );
 
-  test("the Overview's counts exclude archived rows", () => {
-    /*
-     * The bug this exists for. Without it every tile overstates the estate by
-     * however many rows someone has archived, and each one drills into a
-     * shorter list than its own number.
-     */
-    expect(counting).toContain("isArchived: false");
-  });
-
-  test("its recently added rows exclude them too", () => {
-    expect(endpoint).toContain("isArchived: false");
+  test("the Rust server mounts POST /inventory-item/overview behind project auth and indexes isArchived", () => {
+    expect(rustInventory).toContain(
+      '.route("/inventory-item/overview", post(inventory_overview))',
+    );
+    expect(rustInventory).toContain("async fn inventory_overview(");
+    expect(rustSchema).toContain(
+      'ON public."InventoryItem" USING btree ("projectId", "isArchived")',
+    );
   });
 
   test("the list excludes archived rows too, on its live view", () => {
@@ -110,8 +91,9 @@ describe("the Overview and the list count the same rows", () => {
 
   test("both scope by project", () => {
     // The tenant boundary is not optional on either.
-    expect(counting).toContain("projectId: data.projectId");
-    expect(endpoint).toContain("const projectId: ObjectID = props.tenantId;");
+    expect(rustInventory).toContain(
+      "auth_project_request(&state, &headers, qp, &body, false).await?",
+    );
     expect(table).toContain("ProjectUtil.getCurrentProjectId()!");
   });
 

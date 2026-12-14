@@ -495,7 +495,7 @@ describe("what the server sends never uses a retired name", () => {
     const found: Array<Sighting> = Object.entries(english).flatMap(
       ([key, value]: [string, unknown]): Array<Sighting> => {
         return typeof value === "string"
-          ? sightings(`Common/Server/Locales/en.json ${key}`, value)
+          ? sightings(`rust/locales/en.json ${key}`, value)
           : [];
       },
     );

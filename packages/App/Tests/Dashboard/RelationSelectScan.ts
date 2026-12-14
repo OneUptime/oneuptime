@@ -79,7 +79,6 @@ export const EXCLUDED_COLUMN_NAMES: Array<string> = [
 export const SCAN_DIRECTORIES: Array<string> = [
   path.join(REPO_ROOT, "App"),
   path.join(REPO_ROOT, "Common", "UI"),
-  path.join(REPO_ROOT, "Common", "Server"),
   path.join(REPO_ROOT, "Common", "Utils"),
 ];
 

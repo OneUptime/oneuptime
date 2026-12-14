@@ -270,22 +270,27 @@ describe("the trace table's headers", () => {
 });
 
 describe("one registry for the browser and the public route", () => {
-  test("the public route builds its order and select from the stored widget, and reads only the viewer's pick", () => {
-    const policy: string = readCode(
-      "Common/Server/Utils/Dashboard/PublicDashboardResourceListPolicy.ts",
+  test("the shared widget sort registry and Rust public dashboard resource-list route are wired", () => {
+    const registry: string = readCode(
+      "Common/Utils/Dashboard/DashboardWidgetSorts.ts",
     );
-    const route: string = readCode("Common/Server/API/DashboardAPI.ts");
+    const rustDashboard: string = fs.readFileSync(
+      path.resolve(
+        __dirname,
+        "../../../../rust/crates/ou-domain-platform/src/dashboards_integrations.rs",
+      ),
+      "utf8",
+    );
 
-    expect(policy).toContain("getDashboardWidgetListSort(");
-    expect(policy).toContain("withDashboardWidgetListSortSelect(");
-    expect(route).toContain("req.body[DASHBOARD_WIDGET_SORT_REQUEST_FIELD]");
-    expect(route).toContain("getDashboardWidgetListReadSteps({");
-    expect(route).toContain("readDashboardWidgetListInSteps<");
-  });
-
-  test("a dashboard write is held to every widget's sort", () => {
-    expect(readCode("Common/Server/Services/DashboardService.ts")).toContain(
-      "getDashboardWidgetSortsProblem(",
+    expect(registry).toContain("export function getDashboardWidgetListSort(");
+    expect(registry).toContain(
+      "export function withDashboardWidgetListSortSelect(",
+    );
+    expect(registry).toContain(
+      "export function getDashboardWidgetSortsProblem(",
+    );
+    expect(rustDashboard).toContain(
+      '"/dashboard/resource-list/{dashboardId}/{resourceType}"',
     );
   });
 

@@ -118,16 +118,14 @@ function sourcesUnder(directory: string): Array<string> {
   return files;
 }
 
-// The product's sources that could link a page or draw a list. Tests are not sources.
+// The product's TypeScript sources that could link a page or draw a list. Tests are not sources.
 function productSources(): Array<string> {
   return [
     ...sourcesUnder(path.join(PACKAGES, "App", "FeatureSet")),
-    ...sourcesUnder(path.join(PACKAGES, "Common", "Server")),
     ...sourcesUnder(path.join(PACKAGES, "Common", "UI")),
     ...sourcesUnder(path.join(PACKAGES, "Common", "Types")),
     ...sourcesUnder(path.join(PACKAGES, "Common", "Utils")),
     ...sourcesUnder(path.join(REPO_ROOT, "ee", "Dashboard")),
-    ...sourcesUnder(path.join(REPO_ROOT, "ee", "Server")),
   ];
 }
 

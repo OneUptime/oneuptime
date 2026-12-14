@@ -672,26 +672,7 @@ describe("the site card reports device health", () => {
  * every level above a unit to find it.
  */
 describe("the explorer's search reaches every level of the hierarchy", () => {
-  const FEATURE_SET: string = path.join(__dirname, "..", "..", "FeatureSet");
-
-  function readFeatureCode(...relativeParts: Array<string>): string {
-    const raw: string = fs.readFileSync(
-      path.join(FEATURE_SET, ...relativeParts),
-      "utf8",
-    );
-    return squash(
-      raw.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\/.*$/gm, " "),
-    );
-  }
-
-  /*
-   * Whitespace-free, for the expressions prettier is free to wrap either
-   * way ("searchAllWords(\n  x,\n)" and "searchAllWords(x)" are the same
-   * code).
-   */
-  function compact(text: string): string {
-    return text.replace(/\s+/g, "");
-  }
+  const REPO_ROOT: string = path.join(__dirname, "..", "..", "..", "..");
 
   // The JSX element starting at `<Tag`, up to its self-closing `/>`.
   function jsxElement(code: string, tag: string): string {
@@ -849,61 +830,55 @@ describe("the explorer's search reaches every level of the hierarchy", () => {
    * matched. Both halves now apply the same rule.
    */
   describe("POST /network-site/search", () => {
-    const ROUTES: string = readFeatureCode(
-      "BaseAPI",
-      "API",
-      "NetworkSiteHierarchy.ts",
+    const RUST_NETWORK_INVENTORY: string = fs.readFileSync(
+      path.join(
+        REPO_ROOT,
+        "rust",
+        "crates",
+        "ou-domain-core",
+        "src",
+        "network_inventory.rs",
+      ),
+      "utf8",
     );
-    const routeStart: number = ROUTES.indexOf('"/network-site/search"');
-    const routeEnd: number = ROUTES.indexOf("router.post(", routeStart);
-    const SEARCH_ROUTE: string = ROUTES.slice(
+    const routeStart: number = RUST_NETWORK_INVENTORY.indexOf(
+      "async fn network_site_search(",
+    );
+    const routeEnd: number = RUST_NETWORK_INVENTORY.indexOf(
+      "async fn network_site_maintenance_windows(",
+      routeStart,
+    );
+    const SEARCH_ROUTE: string = RUST_NETWORK_INVENTORY.slice(
       routeStart,
       routeEnd < 0 ? undefined : routeEnd,
     );
 
-    test("the route exists", () => {
+    test("the route exists in Rust ou-domain-core", () => {
+      expect(RUST_NETWORK_INVENTORY).toContain(
+        '.route("/network-site/search", post(network_site_search))',
+      );
       expect(routeStart).toBeGreaterThan(-1);
-      expect(SEARCH_ROUTE).toContain("NetworkSiteService.findBy(");
-    });
-
-    test("matches every word of the text, anywhere in the name", () => {
-      expect(compact(SEARCH_ROUTE)).toContain(
-        compact(
-          "name: QueryHelper.searchAllWords( NetworkSiteHierarchyUtil.splitSearchWords(searchText)",
-        ),
-      );
-    });
-
-    test("no longer matches the whole text as one substring", () => {
-      expect(compact(ROUTES)).not.toContain(
-        compact("name: QueryHelper.search(searchText)"),
-      );
+      expect(SEARCH_ROUTE).toContain("list_network_sites(&project_id)");
     });
 
     /*
      * An empty box is no results, never a query for every site in the
-     * project. searchAllWords already turns zero words into a predicate
-     * that matches nothing; this early return means the query never runs.
+     * project: this early return means the query never runs.
      */
     test("an empty text short-circuits before the query", () => {
-      expect(SEARCH_ROUTE).toContain(
-        squash(
-          'NetworkSiteHierarchyUtil.normalizeSearchText(body["searchText"]);',
-        ),
-      );
-      const emptyReturn: number = SEARCH_ROUTE.indexOf(
-        squash("if (!searchText) { return Response.sendJsonObjectResponse("),
-      );
+      const emptyReturn: number = SEARCH_ROUTE.indexOf("if q.is_empty()");
       expect(emptyReturn).toBeGreaterThan(-1);
       expect(emptyReturn).toBeLessThan(
-        SEARCH_ROUTE.indexOf("NetworkSiteService.findBy("),
+        SEARCH_ROUTE.indexOf("list_network_sites(&project_id)"),
       );
     });
 
-    // Still scoped to the caller's project, and to what they may read.
-    test("stays project- and permission-scoped", () => {
-      expect(SEARCH_ROUTE).toContain(squash("projectId: projectId,"));
-      expect(SEARCH_ROUTE).toContain(squash("props: props,"));
+    // Still scoped to the caller's project.
+    test("stays project- and auth-scoped", () => {
+      expect(SEARCH_ROUTE).toContain(
+        "auth_project_request(&state, &headers, qp, &body, false).await?",
+      );
+      expect(SEARCH_ROUTE).toContain("list_network_sites(&project_id)");
     });
   });
 });

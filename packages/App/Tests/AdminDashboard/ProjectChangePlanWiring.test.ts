@@ -28,7 +28,7 @@ const ADMIN_DASHBOARD_SRC: string = nodePath.join(
   "../../FeatureSet/AdminDashboard/src",
 );
 
-const COMMON_SRC: string = nodePath.join(__dirname, "../../../Common");
+const REPO_ROOT: string = nodePath.join(__dirname, "../../../..");
 
 const COMMENTS: RegExp = /\/\*[\s\S]*?\*\//g;
 const LINE_COMMENTS: RegExp = /(^|[^:])\/\/[^\n]*/g;
@@ -58,7 +58,7 @@ const subscriptionSource: string = stripComments(
 
 const projectApiSource: string = stripComments(
   fs.readFileSync(
-    nodePath.join(COMMON_SRC, "Server/API/ProjectAPI.ts"),
+    nodePath.join(REPO_ROOT, "rust/crates/ou-domain-core/src/projects.rs"),
     "utf8",
   ),
 );
@@ -157,12 +157,18 @@ describe("Project > Subscription > Change Plan", () => {
       ),
     );
 
-    // The route it calls, behind the master admin middleware alone.
+    // The route it calls, registered as PUT and gated on assert_master_admin.
     expect(compact(projectApiSource)).toContain(
       compact(
-        "`${new this.entityType().getCrudApiPath()?.toString()}/:id/admin-change-plan`, MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware, async",
+        '.route("/project/{id}/admin-change-plan", put(admin_change_plan))',
       ),
     );
+    const handler: string =
+      projectApiSource
+        .split("async fn admin_change_plan(")[1]
+        ?.split("async fn adjust_balance(")[0] || "";
+
+    expect(handler).toContain("assert_master_admin(&props)?");
   });
 
   test("a change that went through says so, and the card reads the project again", () => {

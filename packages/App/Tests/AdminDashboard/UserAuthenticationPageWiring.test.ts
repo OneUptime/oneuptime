@@ -65,10 +65,11 @@ function routePath(pageKey: string): string {
   return route.toString();
 }
 
-const REPO_ROOT: string = nodePath.join(__dirname, "../../..");
+const PACKAGES_ROOT: string = nodePath.join(__dirname, "../../..");
+const REPO_ROOT: string = nodePath.join(PACKAGES_ROOT, "..");
 
 const ADMIN_DASHBOARD_SRC: string = nodePath.join(
-  REPO_ROOT,
+  PACKAGES_ROOT,
   "App/FeatureSet/AdminDashboard/src",
 );
 
@@ -106,10 +107,10 @@ const authenticationPageSource: string = readAdminDashboardSource(
   "Pages/Users/View/Authentication.tsx",
 );
 const userApiSource: string = readSource(
-  nodePath.join(REPO_ROOT, "Common/Server/API/UserAPI.ts"),
+  nodePath.join(REPO_ROOT, "rust/crates/ou-domain-core/src/users.rs"),
 );
 const userModelSource: string = readSource(
-  nodePath.join(REPO_ROOT, "Common/Models/DatabaseModels/User.ts"),
+  nodePath.join(PACKAGES_ROOT, "Common/Models/DatabaseModels/User.ts"),
 );
 
 const LOCALES_DIR: string = nodePath.join(ADMIN_DASHBOARD_SRC, "Locales");
@@ -394,7 +395,9 @@ describe("User > Authentication server contract", () => {
   test("every action the page calls is a route UserAPI registers", () => {
     const unregistered: Array<string> = apiCallsMadeByPage()
       .filter((call: PageApiCall) => {
-        return !new RegExp(`/:userId/${call.action}\``).test(userApiSource);
+        return !new RegExp(`"/user/\\{userId\\}/${call.action}"`).test(
+          userApiSource,
+        );
       })
       .map((call: PageApiCall) => {
         return call.action;
@@ -404,16 +407,10 @@ describe("User > Authentication server contract", () => {
   });
 
   test("each action is registered on the method the page calls it with", () => {
-    /*
-     * A route registered on the wrong verb is the same 404 as a route that is
-     * not registered at all - and express reports it identically, so the only
-     * clue is the network tab. `set-password` in particular carries its
-     * payload in the body, which a GET would silently drop.
-     */
     const mismatched: Array<string> = apiCallsMadeByPage()
       .filter((call: PageApiCall) => {
         return !new RegExp(
-          `this\\.router\\.${call.verb}\\(\\s*\`[^\`]*?/:userId/${call.action}\``,
+          `\\.route\\(\\s*"/user/\\{userId\\}/${call.action}",\\s*${call.verb}\\(`,
         ).test(userApiSource);
       })
       .map((call: PageApiCall) => {
@@ -451,35 +448,21 @@ describe("User > Authentication server contract", () => {
   });
 
   test("Clear Sign-In Settings posts to the route UserAPI registers, both named by one constant (#9762)", () => {
-    /*
-     * The one action the page names by a shared constant rather than a
-     * literal (Types/SSO/LocalSignInClearing), so the extraction above does
-     * not see it: pinned here instead. Both files take its name from the
-     * same export, so neither can be renamed alone, and it is a POST on
-     * both sides - it deletes how somebody signs in.
-     */
     expect(CLEAR_LOCAL_SIGN_IN_ACTION).toBe("clear-local-sign-in");
     expect(authenticationPageSource).toMatch(
       /API\.post<JSONObject>\(\{\s*url:\s*userAuthenticationRoute\(modelId,\s*CLEAR_LOCAL_SIGN_IN_ACTION\)/,
     );
     expect(userApiSource).toMatch(
-      /this\.router\.post\(\s*`\$\{new this\.entityType\(\)\.getCrudApiPath\(\)\?\.toString\(\)\}\/:userId\/\$\{CLEAR_LOCAL_SIGN_IN_ACTION\}`,\s*MasterAdminAuthorization\.isAuthorizedMasterAdminMiddleware,/,
+      /\.route\(\s*"\/user\/\{userId\}\/clear-local-sign-in",\s*post\(admin_clear_local_sign_in\)/,
     );
   });
 
   test("the prefix the page hard-codes is the User model's CRUD path", () => {
-    /*
-     * UserAPI builds these routes from getCrudApiPath(); the page writes
-     * "/user/" out by hand. The decorator below is what makes those the same
-     * string, and it is editable without either file noticing.
-     */
     expect(authenticationPageSource).toContain(
       "`/user/${modelId.toString()}/${action}`",
     );
     expect(userModelSource).toContain('@CrudApiEndpoint(new Route("/user"))');
-    expect(userApiSource).toContain(
-      "`${new this.entityType().getCrudApiPath()?.toString()}/:userId/set-password`",
-    );
+    expect(userApiSource).toContain('"/user/{userId}/set-password"');
   });
 });
 

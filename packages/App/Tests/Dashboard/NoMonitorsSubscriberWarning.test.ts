@@ -517,24 +517,23 @@ describe("picking status pages without a monitor is still caught, under the pick
     );
   });
 
-  test("the server names every picked page when the incident is on no monitor", () => {
-    const source: string = fs
-      .readFileSync(
-        path.join(
-          PACKAGES,
-          "Common",
-          "Server",
-          "Utils",
-          "StatusPage",
-          "IncidentSubscriberAudienceBuilder.ts",
-        ),
-        "utf8",
-      )
-      .replace(/\s+/g, " ");
-
-    expect(source).toContain(
-      "const selectedNotListingMonitorIds: Array<string> = data.inputs.scopedStatusPageIds.filter((id: string): boolean => { return !reachedIds.includes(id); });",
+  test("the Rust server reads statusPageIds for status-page audience scoping", () => {
+    const rustStatusPages: string = fs.readFileSync(
+      path.join(
+        PACKAGES,
+        "..",
+        "rust",
+        "crates",
+        "ou-domain-platform",
+        "src",
+        "status_pages_forms.rs",
+      ),
+      "utf8",
     );
-    expect(source).not.toContain("data.inputs.hasMonitors ?");
+
+    expect(rustStatusPages).toContain(
+      'extract_string_array(&body, "statusPageIds")',
+    );
+    expect(rustStatusPages).toContain("status_page_ids");
   });
 });

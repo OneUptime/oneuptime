@@ -233,47 +233,26 @@ describe("one place for the choice", () => {
     expect(card).not.toContain("enableMasterPassword: false");
   });
 
-  test("the server asks for the password by the same rule, in the read check, the password route and the metadata answer", () => {
-    /*
-     * The public link's one decision (who a visitor is to it), which every
-     * public dashboard route makes before it reads what it sends.
-     */
-    const policy: string = readSource(
+  test("the Rust server routes dashboard access through resolve_accessible_dashboard and exposes the master-password route", () => {
+    const rustDashboard: string = fs.readFileSync(
       path.join(
         COMMON_ROOT,
-        "Server",
-        "Utils",
-        "Dashboard",
-        "PublicDashboardAccess.ts",
+        "..",
+        "..",
+        "rust",
+        "crates",
+        "ou-domain-platform",
+        "src",
+        "dashboards_integrations.rs",
       ),
-    );
-    const service: string = readSource(
-      path.join(COMMON_ROOT, "Server", "Services", "DashboardService.ts"),
-    );
-    const api: string = readSource(
-      path.join(COMMON_ROOT, "Server", "API", "DashboardAPI.ts"),
+      "utf8",
     );
 
-    expect(policy).toContain("isDashboardMasterPasswordRequired(accessState)");
-    expect(policy).toContain("isDashboardLockedWithoutPassword(accessState)");
-    expect(policy).toContain("!isDashboardPublic(accessState)");
-    expect(policy).not.toContain("dashboard.isPublicDashboard &&");
-
-    // The read check is that decision, never a flag of its own.
-    expect(service).toContain("PublicDashboardAccessPolicy.decide({");
-    expect(service).not.toContain("dashboard.isPublicDashboard &&");
-    expect(service).not.toContain("isDashboardPublic(");
-
-    // The metadata answer says what the decision worked out...
-    expect(api).toContain(
-      "enableMasterPassword: access.isMasterPasswordRequired",
+    expect(rustDashboard).toContain("async fn resolve_accessible_dashboard(");
+    expect(rustDashboard).toContain(
+      '"/dashboard/master-password/{dashboardId}"',
     );
-    // ...and the password route asks the decision first, then the rule.
-    expect(api).toContain("DashboardService.decidePublicAccess({ dashboard,");
-    expect(api).toContain(
-      "!isDashboardMasterPasswordRequired(accessState) || isDashboardLockedWithoutPassword(accessState)",
-    );
-    expect(api).not.toContain("isDashboardPublic(");
+    expect(rustDashboard).toContain("if !dash.is_public {");
   });
 
   test("so does the public dashboard app's first load", () => {

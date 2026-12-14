@@ -142,24 +142,39 @@ describe("Subscribers & Announcements (English): Email reports", () => {
    * built-in email draws.
    */
   it("says what a resource nothing was measured for reads in the report, as the report builds it (#9030)", () => {
-    const service: string = fs.readFileSync(
+    const reportTypes: string = fs.readFileSync(
       path.resolve(
         __dirname,
-        "../../../../Common/Server/Services/StatusPageService.ts",
+        "../../../../Common/Types/StatusPage/StatusPageReport.ts",
+      ),
+      "utf8",
+    );
+    const frozenResources: string = fs.readFileSync(
+      path.resolve(
+        __dirname,
+        "../../../../Common/Utils/StatusPage/FrozenMonitorResources.ts",
+      ),
+      "utf8",
+    );
+    const worker: string = fs.readFileSync(
+      path.resolve(
+        __dirname,
+        "../../../../../rust/crates/ou-workers/src/executors/status_pages.rs",
       ),
       "utf8",
     );
     const template: string = fs.readFileSync(
       path.resolve(
         __dirname,
-        "../../../../rust/crates/ou-notifications/templates/StatusPageSubscriberReport.hbs",
+        "../../../../../rust/crates/ou-notifications/templates/StatusPageSubscriberReport.hbs",
       ),
       "utf8",
     );
 
-    expect(service).toContain("EMPTY_VALUE_MARK");
-    expect(service).toContain("StatusPageReportUptimeText.notMonitoredYet");
-    expect(service).toContain("StatusPageReportUptimeText.notMonitored");
+    expect(reportTypes).toContain("notMonitoredText?: string | undefined;");
+    expect(frozenResources).toContain("overview.notMonitoredYet");
+    expect(frozenResources).toContain("overview.notMonitored");
+    expect(worker).toContain("async fn send_status_page_reports(");
     expect(template).toContain("{{this.notMonitoredText}}");
 
     expect(section).toContain(

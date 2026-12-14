@@ -196,11 +196,11 @@ describe("asking for the group fingerprints of exceptions held by id", () => {
     ).toEqual(ids);
   });
 
-  test("the route is the one the server serves", () => {
-    const api: string = fs.readFileSync(
+  test("the route matches TelemetryException CRUD path and Rust model hooks bump the cache generation token", () => {
+    const hookSource: string = fs.readFileSync(
       path.resolve(
         __dirname,
-        "../../../Common/Server/API/TelemetryExceptionAPI.ts",
+        "../../../../rust/crates/ou-model-hooks/src/telemetry_exception.rs",
       ),
       "utf8",
     );
@@ -208,8 +208,8 @@ describe("asking for the group fingerprints of exceptions held by id", () => {
     expect(EXCEPTION_GROUP_FINGERPRINTS_ROUTE).toBe(
       `${new TelemetryException().getCrudApiPath()?.toString()}/group-fingerprints`,
     );
-    expect(api).toContain(
-      "`${new this.entityType().getCrudApiPath()?.toString()}/group-fingerprints`",
+    expect(hookSource).toContain(
+      '"telemetry-exception-group-fingerprints-generation"',
     );
   });
 });

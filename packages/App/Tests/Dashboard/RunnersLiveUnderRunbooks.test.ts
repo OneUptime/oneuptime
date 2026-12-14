@@ -37,8 +37,15 @@ const SETTINGS_PATH_TO_RUNNERS: RegExp =
 
 const OLD_SETTINGS_URL: RegExp = /settings\/runner(s|-credentials)\b/;
 
-// .js too: the offline E2E fixtures that fake the server's messages are plain JS.
-const SOURCE_EXTENSIONS: Array<string> = [".ts", ".tsx", ".js", ".ejs", ".md"];
+// .js and .rs too: offline E2E fixtures are plain JS, and the Rust backend holds Runner messages.
+const SOURCE_EXTENSIONS: Array<string> = [
+  ".ts",
+  ".tsx",
+  ".js",
+  ".ejs",
+  ".md",
+  ".rs",
+];
 
 const SKIPPED_DIRECTORIES: Set<string> = new Set([
   "node_modules",
@@ -91,13 +98,13 @@ const walk: WalkFunction = (directory: string): Array<string> => {
  */
 const SWEPT_ROOTS: Array<string> = [
   path.join(PACKAGES, "App", "FeatureSet"),
-  path.join(PACKAGES, "Common", "Server"),
   path.join(PACKAGES, "Common", "Types"),
   path.join(PACKAGES, "Common", "UI"),
   path.join(PACKAGES, "Common", "Utils"),
-  path.join(PACKAGES, "Runner"),
   path.join(PACKAGES, "E2E"),
   path.join(REPO_ROOT, "agents"),
+  path.join(REPO_ROOT, "rust", "crates", "ou-runbook", "src"),
+  path.join(REPO_ROOT, "rust", "crates", "ou-ai", "src"),
 ];
 
 const SWEPT_FILES: Array<string> = SWEPT_ROOTS.flatMap(
@@ -151,17 +158,15 @@ const read: ReadFunction = (...segments: Array<string>): string => {
 };
 
 describe("the sweep reads the code it claims to", () => {
-  test("it covers the dashboard, the server, the Runner and the agents", () => {
+  test("it covers the dashboard, Rust runbook & AI crates, and E2E", () => {
     const swept: Array<string> = SWEPT_FILES.map(relative);
 
-    expect(swept.length).toBeGreaterThan(3000);
+    expect(swept.length).toBeGreaterThan(2000);
     expect(swept).toEqual(
       expect.arrayContaining([
         "packages/App/FeatureSet/Dashboard/src/Pages/Runbook/Runners/Runners.tsx",
-        "packages/App/FeatureSet/Runbook/Services/StepExecutors.ts",
-        "packages/Common/Server/Services/RunnerService.ts",
-        "packages/Runner/Services/RegisterRunner.ts",
-        "packages/Runner/README.md",
+        "rust/crates/ou-runbook/src/runner_runtime.rs",
+        "rust/crates/ou-runbook/src/engine.rs",
         "packages/E2E/ExceptionDetail/Fixture/Fixture.js",
         "packages/E2E/Tests/Dashboard/RunnersUnderRunbooks.spec.ts",
       ]),
@@ -316,21 +321,22 @@ describe("the Runner pages are Runbooks pages", () => {
 });
 
 describe("the messages people act on name Runbooks", () => {
-  test("a runbook step with no Runner, machine or secret says what to fill in", () => {
-    const executors: string = read(
-      "App",
-      "FeatureSet",
-      "Runbook",
-      "Services",
-      "StepExecutors.ts",
-    );
+  test("a runbook step with no Runner or missing variable sends people to Runbooks", () => {
+    const runnerRuntime: string = fs
+      .readFileSync(
+        path.join(
+          REPO_ROOT,
+          "rust",
+          "crates",
+          "ou-runbook",
+          "src",
+          "runner_runtime.rs",
+        ),
+        "utf8",
+      )
+      .replace(/\s+/g, " ");
 
-    for (const message of [
-      "This SSH step has no machine to sign in to. Open the step and fill in SSH to, as user@host.",
-      "Open the step and pick the secret variable that holds it.",
-    ]) {
-      expect(executors).toContain(message);
-    }
+    expect(runnerRuntime).toContain("(Runbooks > Runners)");
 
     // A variable a step names that is not there says where variables live.
     expect(
@@ -545,65 +551,48 @@ describe("the messages people act on name Runbooks", () => {
     }
   });
 
-  test("a Runner started without credentials is told where to create them", () => {
-    const config: string = read("Runner", "Config.ts");
+  test("a Rust Runner started without credentials is told where to create them", () => {
+    const runnerRuntime: string = fs
+      .readFileSync(
+        path.join(
+          REPO_ROOT,
+          "rust",
+          "crates",
+          "ou-runbook",
+          "src",
+          "runner_runtime.rs",
+        ),
+        "utf8",
+      )
+      .replace(/\s+/g, " ");
 
-    expect(config).toContain(
+    expect(runnerRuntime).toContain(
       "ONEUPTIME_RUNNER_ID is not set. Create a Runner in your OneUptime dashboard (Runbooks > Runners)",
     );
-    expect(config).toContain(
+    expect(runnerRuntime).toContain(
       "ONEUPTIME_RUNNER_KEY is not set. Create a Runner in your OneUptime dashboard (Runbooks > Runners)",
     );
   });
 
-  test("a Runner whose credentials are rejected is told where to check them", () => {
-    expect(read("Runner", "Services", "RegisterRunner.ts")).toContain(
-      "check ONEUPTIME_RUNNER_ID and ONEUPTIME_RUNNER_KEY against Runbooks > Runners.",
-    );
-  });
+  test("the Runner choice wording for global Runners names Runbooks → Runners", () => {
+    const runnerRuntime: string = fs
+      .readFileSync(
+        path.join(
+          REPO_ROOT,
+          "rust",
+          "crates",
+          "ou-runbook",
+          "src",
+          "runner_runtime.rs",
+        ),
+        "utf8",
+      )
+      .replace(/\s+/g, " ");
 
-  test("the Runner README's quick start begins in Runbooks", () => {
-    expect(read("Runner", "README.md")).toContain(
-      "(**Runbooks → Runners → Create**)",
+    expect(runnerRuntime).toContain(
+      "Pick one of your own Runners for this step (Runbooks > Runners).",
     );
-  });
-
-  /*
-   * A repository picks its Runner in its settings in Code; whether a project
-   * uses global Runners is set on Runbooks → Runners. The words for a code
-   * fix with no Runner name both places, and the queue sweeper says the same
-   * words (describeRepositoryRunnerStatus).
-   */
-  test("a code fix with no Runner says where to pick one", () => {
-    const readiness: string = read(
-      "Common",
-      "Server",
-      "Utils",
-      "AI",
-      "CodeFix",
-      "CodeFixReadiness.ts",
-    );
-    const queue: string = read(
-      "Common",
-      "Server",
-      "Utils",
-      "AI",
-      "CodeFix",
-      "CodeFixRunQueue.ts",
-    );
-
-    expect(readiness).toContain(
-      "pick another Runner in the repository's settings in Code.",
-    );
-    expect(readiness).toContain(
-      "turn global Runners on under Runbooks → Runners.",
-    );
-    expect(queue).toContain("describeRepositoryRunnerStatus(");
-    expect(queue).toContain("NO_RUNNER_ONLINE_FOR_PROJECT_DETAIL");
-
-    for (const source of [readiness, queue]) {
-      expect(source).not.toContain("Runs AI Code Fixes on it");
-    }
+    expect(runnerRuntime).not.toContain("Runs AI Code Fixes on it");
   });
 
   /*

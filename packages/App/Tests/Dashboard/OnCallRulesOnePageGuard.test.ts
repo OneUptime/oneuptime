@@ -121,19 +121,17 @@ function sourcesUnder(directory: string): Array<string> {
 }
 
 /*
- * The product's sources that could link a page or draw a table: every
- * frontend and server in App, Common's server, UI, types and utils, and the
- * Enterprise Edition's dashboard and server. Tests are not sources.
+ * The product's TypeScript sources that could link a page or draw a table:
+ * every frontend in App, Common's UI, types and utils, and the Enterprise
+ * Edition's dashboard. Tests are not sources.
  */
 function productSources(): Array<string> {
   return [
     ...sourcesUnder(path.join(PACKAGES, "App", "FeatureSet")),
-    ...sourcesUnder(path.join(PACKAGES, "Common", "Server")),
     ...sourcesUnder(path.join(PACKAGES, "Common", "UI")),
     ...sourcesUnder(path.join(PACKAGES, "Common", "Types")),
     ...sourcesUnder(path.join(PACKAGES, "Common", "Utils")),
     ...sourcesUnder(path.join(REPO_ROOT, "ee", "Dashboard")),
-    ...sourcesUnder(path.join(REPO_ROOT, "ee", "Server")),
   ];
 }
 

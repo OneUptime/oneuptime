@@ -15,7 +15,7 @@ import { WorkspaceChannelRecordType } from "Common/Types/Workspace/WorkspaceChan
 
 const APP_ROOT: string = path.join(__dirname, "../..");
 const DASHBOARD_SRC: string = path.join(APP_ROOT, "FeatureSet/Dashboard/src");
-const COMMON_ROOT: string = path.join(APP_ROOT, "../Common");
+const REPO_ROOT: string = path.join(APP_ROOT, "../..");
 
 const BLOCK_COMMENT: RegExp = /\/\*[\s\S]*?\*\//g;
 const LINE_COMMENT: RegExp = /(^|\s)\/\/.*$/gm;
@@ -319,22 +319,20 @@ describe("the client asks where the server answers", () => {
     expect(hook).toContain("headers: ModelAPI.getCommonHeaders(),");
   });
 
-  test("the server serves the same route, for signed-in users, and the API mounts it", () => {
-    const api: string = read(
-      path.join(COMMON_ROOT, "Server/API/WorkspaceChannelLinkAPI.ts"),
+  test("the Rust server records workspace notification channels in WorkspaceNotificationLog", () => {
+    const rustIncidentsPg: string = fs.readFileSync(
+      path.join(
+        REPO_ROOT,
+        "rust/crates/ou-domain-incidents/src/pg/incidents.rs",
+      ),
+      "utf8",
     );
-    const baseApi: string = read(
-      path.join(APP_ROOT, "FeatureSet/BaseAPI/Index.ts"),
+    const rustPrivacy: string = fs.readFileSync(
+      path.join(REPO_ROOT, "rust/crates/ou-db-pg/src/record_privacy.rs"),
+      "utf8",
     );
 
-    expect(api).toContain(
-      "`${WORKSPACE_CHANNEL_LINK_ROUTE}/:recordType/:recordId`, UserMiddleware.getUserMiddleware, UserMiddleware.requireUserAuthentication,",
-    );
-    expect(baseApi).toContain(
-      'import WorkspaceChannelLinkAPI from "Common/Server/API/WorkspaceChannelLinkAPI";',
-    );
-    expect(baseApi).toContain(
-      "app.use(`/${APP_NAME.toLocaleLowerCase()}`, WorkspaceChannelLinkAPI);",
-    );
+    expect(rustIncidentsPg).toContain('"WorkspaceNotificationLog"');
+    expect(rustPrivacy).toContain('"WorkspaceNotificationLog"');
   });
 });

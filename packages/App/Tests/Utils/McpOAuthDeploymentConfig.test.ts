@@ -393,35 +393,31 @@ describe("Helm chart", () => {
 });
 
 describe("the names are the ones the code reads", () => {
-  const WHITESPACE: RegExp = /\s+/g;
+  const rustFeatures: string = readRepoFile(
+    "rust/crates/ou-app/src/features.rs",
+  );
+  const rustAuth: string = readRepoFile("rust/crates/ou-app/src/auth.rs");
+  const rustMcpOAuth: string = readRepoFile("rust/crates/ou-mcp/src/oauth.rs");
+  const rustHomeCatalog: string = readRepoFile(
+    "rust/crates/ou-home/src/catalog.rs",
+  );
+  const featuresSettings: string = readRepoFile(
+    "Scripts/Settings/Config/Settings/Features.ts",
+  );
 
-  const environmentConfig: string = readRepoFile(
-    "packages/Common/Server/EnvironmentConfig.ts",
-  ).replace(WHITESPACE, "");
-
-  // Read by the shared parser since #12876: on for true in any case, off by default.
-  test("the kill switch is read from DISABLE_MCP_OAUTH, on only for true", () => {
-    expect(environmentConfig).toMatch(
-      new RegExp(
-        `exportconstDisableMcpOAuth:boolean=parseBooleanEnvVar\\("${KILL_SWITCH}",false,?\\);`,
-      ),
+  test("the kill switch is read from DISABLE_MCP_OAUTH via parse_switch, off by default", () => {
+    expect(rustFeatures).toContain(
+      `oauth_config.disabled = env.parse_switch("${KILL_SWITCH}", false, false, &mut warnings);`,
     );
+    expect(rustAuth).toContain(
+      `mcp_oauth_enabled: !env.parse_switch("${KILL_SWITCH}", false, false, &mut warnings),`,
+    );
+    expect(rustMcpOAuth).toContain("pub disabled: bool,");
   });
 
-  test("the metadata document switch is read from DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS, on only for true", () => {
-    expect(environmentConfig).toMatch(
-      new RegExp(
-        `exportconstDisableMcpOAuthClientIdMetadataDocuments:boolean=parseBooleanEnvVar\\("${METADATA_DOCUMENT_SWITCH}",false,?\\);`,
-      ),
-    );
-  });
-
-  test.each(SWITCHES)("%s is read in exactly one place", (name: string) => {
-    expect(
-      environmentConfig.split(`process.env["${name}"]`).length -
-        1 +
-        (environmentConfig.split(`EnvVar("${name}"`).length - 1),
-    ).toBe(1);
+  test("the metadata document switch is declared in settings and modeled on McpOAuthConfig", () => {
+    expect(featuresSettings).toContain(`name: "${METADATA_DOCUMENT_SWITCH}"`);
+    expect(rustMcpOAuth).toContain("pub cimd_enabled: bool,");
   });
 
   test("what Helm renders is what the code compares with", () => {
@@ -447,12 +443,10 @@ describe("the names are the ones the code reads", () => {
     expect(isSwitchedOn("false")).toBe(false);
   });
 
-  test("Home, which only describes the server, reads the same switch", () => {
-    const routes: string = readRepoFile("packages/Home/Routes.ts").replace(
-      WHITESPACE,
-      "",
+  test("Home, which only describes the server, honours is_oauth_enabled for its manifest", () => {
+    expect(rustHomeCatalog).toContain(
+      "pub fn mcp_manifest(&self, home_url: &str, is_oauth_enabled: bool)",
     );
-
-    expect(routes).toContain("isOAuthEnabled:!DisableMcpOAuth");
+    expect(rustHomeCatalog).toContain("if !is_oauth_enabled {");
   });
 });

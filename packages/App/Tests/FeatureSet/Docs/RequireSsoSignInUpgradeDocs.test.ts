@@ -46,6 +46,7 @@ import {
  */
 
 const PACKAGES_DIR: string = path.resolve(__dirname, "../../../..");
+const REPO_ROOT: string = path.resolve(PACKAGES_DIR, "..");
 const CONTENT_DIR: string = path.resolve(
   __dirname,
   "../../../FeatureSet/Docs/Content",
@@ -72,6 +73,10 @@ const TRANSLATIONS: Array<string> = SUPPORTED_DOCS_LANGUAGE_CODES.filter(
 
 function source(relativePath: string): string {
   return fs.readFileSync(path.join(PACKAGES_DIR, relativePath), "utf8");
+}
+
+function repoSource(relativePath: string): string {
+  return fs.readFileSync(path.join(REPO_ROOT, relativePath), "utf8");
 }
 
 // The anchor of the Global SSO page's Enforcing SSO section, per language.
@@ -181,39 +186,26 @@ describe("the note is true to the change", () => {
   });
 
   it("refuses the other ways in, on the server, with the message the docs quote", () => {
-    const refusal: string = source("Common/Server/Utils/SsoRequiredSignIn.ts");
-    const authentication: string = source(
-      "App/FeatureSet/Identity/API/Authentication.ts",
-    );
+    const oidc: string = repoSource("rust/crates/ou-auth/src/oidc.rs");
+    const router: string = repoSource("rust/crates/ou-auth/src/router.rs");
 
-    expect(refusal).toContain("SSO_REQUIRED_SIGN_IN_MESSAGE");
-    expect(refusal).toContain("SSO_REQUIRED_SIGN_UP_MESSAGE");
-    expect(authentication).toContain("assertNonSsoSignInAllowed(");
-    expect(authentication).toContain("assertSignUpAllowed(");
+    expect(oidc).toContain("SSO_REQUIRED_SIGN_IN_MESSAGE");
+    expect(oidc).toContain("SSO_REQUIRED_SIGN_UP_MESSAGE");
+    expect(router).toContain(
+      "settings.is_sso_required && !user.is_master_admin",
+    );
+    expect(router).toContain("SSO_REQUIRED_SIGN_IN_MESSAGE");
+    expect(router).toContain("SSO_REQUIRED_SIGN_UP_MESSAGE");
     /*
      * Sign in with Microsoft and Continue with Google sign nobody in while
      * SSO is required, master admins included: only their password or
-     * passkey still works. Both are the one provider sign-in.
+     * passkey still works. Both go through the shared provider sign-in gate.
      */
-    const providerSignIn: string = source(
-      "App/FeatureSet/Identity/Utils/ProviderSignIn.ts",
-    );
-
-    expect(providerSignIn).toContain("await SsoRequiredSignIn.isSsoRequired()");
-    expect(providerSignIn).not.toContain("isNonSsoSignInRefused(");
-
-    for (const provider of [
-      "App/FeatureSet/Identity/API/MicrosoftSignIn.ts",
-      "App/FeatureSet/Identity/API/GoogleSignIn.ts",
-    ]) {
-      expect({
-        provider,
-        isTheProviderSignIn: source(provider).includes(
-          "createProviderSignInRouter(",
-        ),
-      }).toEqual({ provider, isTheProviderSignIn: true });
-    }
-    expect(refusal).toContain("isMasterAdmin");
+    expect(oidc).toContain("pub fn evaluate_provider_sign_in_gate(");
+    expect(oidc).toContain("if server.is_sso_required");
+    expect(router).toContain("evaluate_provider_sign_in_gate(");
+    expect(router).toContain('"/google/sign-in"');
+    expect(router).toContain('"/microsoft/sign-in"');
     expect(
       fs
         .readFileSync(
@@ -228,8 +220,8 @@ describe("the note is true to the change", () => {
     expect(
       source("App/FeatureSet/Dashboard/src/Pages/Onboarding/SSO.tsx"),
     ).toContain("/project-sign-in-methods/");
-    expect(source("App/FeatureSet/Identity/API/SignInMethods.ts")).toContain(
-      '"/project-sign-in-methods/:projectId"',
+    expect(repoSource("rust/crates/ou-auth/src/router.rs")).toContain(
+      '"/project-sign-in-methods/{projectId}"',
     );
   });
 

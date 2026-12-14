@@ -16,6 +16,7 @@ import { SUPPORTED_DOCS_LANGUAGE_CODES } from "../../../FeatureSet/Docs/Utils/I1
  */
 
 const PACKAGES: string = path.resolve(__dirname, "../../../..");
+const REPO_ROOT: string = path.resolve(PACKAGES, "..");
 const CONTENT_DIR: string = path.join(PACKAGES, "App/FeatureSet/Docs/Content");
 
 // The command the section ends with, the same in every language.
@@ -93,19 +94,6 @@ function turningItOff(language: string): {
   };
 }
 
-// The claim's rule for a check, as its source writes it.
-function claimableSqlSource(): string {
-  const source: string = fs.readFileSync(
-    path.join(PACKAGES, "Common/Server/Utils/OpenStack/OpenStackCheckStore.ts"),
-    "utf8",
-  );
-  const start: number = source.indexOf("public static getClaimableSql(");
-
-  expect(start).toBeGreaterThan(0);
-
-  return source.substring(start, source.indexOf("\n  }\n", start));
-}
-
 describe("an archived OpenStack cloud's checks, in the guide", () => {
   it("every language the docs are written in has its words here", () => {
     expect(Object.keys(ARCHIVED_CHECKS).sort()).toEqual(
@@ -154,32 +142,20 @@ describe("an archived OpenStack cloud's checks, in the guide", () => {
 });
 
 describe("what the guide says is what the claim does", () => {
-  it("the checks' claim never reads whether the cloud is archived", () => {
-    const rule: string = claimableSqlSource();
-
-    expect(rule).not.toContain("isArchived");
-    // It still reads the cloud: a deleted one stops its checks.
-    expect(rule).toContain('`c."deletedAt" IS NULL`');
-    // The lifecycle rule covers the sweep after one turned off.
-    expect(rule).toContain('ck."isSweepPending" = true');
-  });
-
-  it("no write brings an unarchived cloud's checks back, because none ever left", () => {
-    const service: string = fs.readFileSync(
-      path.join(PACKAGES, "Common/Server/Services/OpenStackCloudService.ts"),
+  it("the Rust OpenStack checks work route never filters out archived clouds and schema keeps isSweepPending", () => {
+    const ingest: string = fs.readFileSync(
+      path.join(REPO_ROOT, "rust/crates/ou-ingest/src/probe_ingest.rs"),
       "utf8",
     );
-    const store: string = fs.readFileSync(
-      path.join(
-        PACKAGES,
-        "Common/Server/Utils/OpenStack/OpenStackCheckStore.ts",
-      ),
+    const schema: string = fs.readFileSync(
+      path.join(REPO_ROOT, "rust/crates/ou-db-pg/baseline/schema.sql"),
       "utf8",
     );
 
-    expect(service).not.toContain("isUnarchive");
-    expect(service).not.toContain("OpenStackCheckStore.makeDueNow");
-    expect(store).not.toMatch(/public static async makeDueNow\(/);
+    expect(ingest).toContain('"/probe/openstack/checks/work"');
+    expect(ingest).toContain("async fn openstack_checks_work(");
+    expect(ingest).not.toContain("isArchived");
+    expect(schema).toContain('"isSweepPending" boolean DEFAULT false NOT NULL');
   });
 
   it("the Archived page still says what happens: hidden, and collecting", () => {

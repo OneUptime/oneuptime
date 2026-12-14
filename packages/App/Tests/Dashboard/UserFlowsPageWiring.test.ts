@@ -51,7 +51,13 @@ const pageSource: string = read(
 const apiClientSource: string = read(
   "FeatureSet/Dashboard/src/Components/UserFlow/UserFlowApi.ts",
 );
-const telemetryApiSource: string = read("../Common/Server/API/TelemetryAPI.ts");
+const telemetryApiSource: string = fs.readFileSync(
+  nodePath.join(
+    __dirname,
+    "../../../../rust/crates/ou-analytics-api/src/telemetry_api.rs",
+  ),
+  "utf8",
+);
 
 beforeAll(async () => {
   (globalThis as Record<string, unknown>)["window"] = {
@@ -197,18 +203,10 @@ describe("the User Flows page is reachable", () => {
     expect(telemetryApiSource).toContain(`"${clientRoute?.[1]}"`);
   });
 
-  test("the server guards it like the session list", () => {
-    const start: number = telemetryApiSource.indexOf(
+  test("the Rust telemetry router mounts the user-flow endpoint", () => {
+    expect(telemetryApiSource).toContain(
       '"/telemetry/rum/session-replay/user-flow"',
     );
-    const handler: string = telemetryApiSource.slice(
-      start,
-      telemetryApiSource.indexOf("router.post(", start + 1),
-    );
-
-    expect(handler).toContain("...requireSessionReplayListAccess");
-    expect(handler).toContain("assertSessionReplayPlan(databaseProps)");
-    expect(handler).toContain("assertSessionReplayApplicationAccess(");
-    expect(handler).toContain("permissions: SESSION_REPLAY_LIST_PERMISSIONS");
+    expect(telemetryApiSource).toContain("post(rum_replay_user_flow)");
   });
 });

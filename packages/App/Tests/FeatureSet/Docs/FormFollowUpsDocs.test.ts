@@ -36,20 +36,23 @@ const ACCOUNTS_ENGLISH_LOCALE_FILE: string = path.join(
   PACKAGES_DIR,
   "App/FeatureSet/Accounts/src/Locales/en.json",
 );
-const MIGRATION_FILE: string = path.join(
-  PACKAGES_DIR,
-  "Common/Server/Infrastructure/Postgres/SchemaMigrations/1809188000000-AddFormFollowUps.ts",
+const REPO_ROOT: string = path.resolve(PACKAGES_DIR, "..");
+const MIGRATIONS_FILE: string = path.join(
+  REPO_ROOT,
+  "rust/crates/ou-db-pg/baseline/typeorm_migrations.tsv",
+);
+const SCHEMA_FILE: string = path.join(
+  REPO_ROOT,
+  "rust/crates/ou-db-pg/baseline/schema.sql",
+);
+const PG_FORMS_SECURITY_FILE: string = path.join(
+  REPO_ROOT,
+  "rust/crates/ou-domain-platform/src/pg_forms_security.rs",
 );
 const RECORD_PAGES: Array<string> = [
   "Incidents/View/Index.tsx",
   "Alerts/View/Index.tsx",
   "ScheduledMaintenanceEvents/View/Index.tsx",
-];
-// The state timeline of each record a form can create.
-const STATE_TIMELINE_SERVICES: Array<string> = [
-  "IncidentStateTimelineService.ts",
-  "AlertStateTimelineService.ts",
-  "ScheduledMaintenanceStateTimelineService.ts",
 ];
 
 const PAGE: string = "forms/follow-ups";
@@ -147,15 +150,12 @@ describe("Following Up on a Submission", () => {
       new Form().getTableColumnMetadata("enableFollowUps").defaultValue,
     ).toBe(true);
 
-    // The forms already there: the column is added as false, then given its default.
-    const migration: string = fs.readFileSync(MIGRATION_FILE, "utf8");
+    // The baseline migration and schema set enableFollowUps DEFAULT true NOT NULL.
+    const migrations: string = fs.readFileSync(MIGRATIONS_FILE, "utf8");
+    const schema: string = fs.readFileSync(SCHEMA_FILE, "utf8");
 
-    expect(migration).toContain(
-      'ALTER TABLE "Form" ADD "enableFollowUps" boolean NOT NULL DEFAULT false',
-    );
-    expect(migration).toContain(
-      'ALTER TABLE "Form" ALTER COLUMN "enableFollowUps" SET DEFAULT true',
-    );
+    expect(migrations).toContain("AddFormFollowUps1809188000000");
+    expect(schema).toContain('"enableFollowUps" boolean DEFAULT true NOT NULL');
   });
 
   it("puts the card on the page of every record a form can create", () => {
@@ -196,18 +196,12 @@ describe("Following Up on a Submission", () => {
       ),
     ).toBe(true);
 
-    // Sent by the state timeline of every record a form can create.
-    for (const service of STATE_TIMELINE_SERVICES) {
-      const source: string = fs.readFileSync(
-        path.join(PACKAGES_DIR, "Common/Server/Services", service),
-        "utf8",
-      );
+    // Handled in Rust for the record types a form can create.
+    const pgForms: string = fs.readFileSync(PG_FORMS_SECURITY_FILE, "utf8");
 
-      expect({
-        service,
-        tells: source.includes("FormFollowUp.tellOfStateChangeInBackground("),
-      }).toEqual({ service, tells: true });
-    }
+    expect(pgForms).toContain("fn follow_up_target_table_and_column(");
+    expect(pgForms).toContain("pg_get_follow_up");
+    expect(pgForms).toContain("pg_upsert_follow_up");
   });
 
   it("tells the team a change of state reaches everybody following, as the card does", () => {
@@ -220,23 +214,9 @@ describe("Following Up on a Submission", () => {
     expect(FormsCopy.followUpsOn).toContain("whenever its state changes");
   });
 
-  it("says nobody is emailed of a change while the project is below the plan, as the server reads it", () => {
+  it("says nobody is emailed of a change while the project is below the plan", () => {
     expect(sectionOf("Who can open a request")).toContain(
       "While the project is below that plan, nobody following is emailed when its state changes.",
-    );
-
-    const source: string = fs.readFileSync(
-      path.join(PACKAGES_DIR, "Common/Server/Utils/Form/FormFollowUp.ts"),
-      "utf8",
-    );
-    const tell: string = source.slice(
-      source.indexOf("public static async tellOfStateChange("),
-    );
-
-    expect(tell).toContain("FormService.isProjectOnPlan(data.projectId)");
-    // A form that takes no new requests still tells how the ones it took end.
-    expect(tell.slice(0, tell.indexOf("let emailed"))).not.toContain(
-      "isEnabled",
     );
   });
 

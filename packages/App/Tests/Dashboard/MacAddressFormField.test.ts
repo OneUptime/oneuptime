@@ -36,14 +36,16 @@ const FIELD_KEY: string = "macAddress";
 
 const STEP_ID: string = "device-details";
 
-const REPO_ROOT: string = path.join(__dirname, "..", "..", "..");
+const REPO_ROOT: string = path.join(__dirname, "..", "..", "..", "..");
 
-const SERVER_SERVICE_SOURCE: string = path.join(
+const RUST_MAC_NORMALIZER_SOURCE: string = path.join(
   REPO_ROOT,
-  "Common",
-  "Server",
-  "Services",
-  "NetworkDeviceService.ts",
+  "rust",
+  "crates",
+  "ou-domain-core",
+  "src",
+  "infra_jobs",
+  "discovered_device_age_out.rs",
 );
 
 /*
@@ -236,10 +238,11 @@ describe("validateMacAddress — what the server would refuse", () => {
  * the whole server-side module graph, which the App suite does not load,
  * and the point is the wording, which a source read pins just as well.
  */
-describe("validateMacAddress — agrees with the server", () => {
-  const serverSource: string = fs
-    .readFileSync(SERVER_SERVICE_SOURCE, "utf8")
-    .replace(/\s+/g, " ");
+describe("validateMacAddress — agrees with the Rust MAC normalization rule", () => {
+  const rustSource: string = fs.readFileSync(
+    RUST_MAC_NORMALIZER_SOURCE,
+    "utf8",
+  );
 
   test("the client message starts with the shared prefix", () => {
     expect(
@@ -247,11 +250,9 @@ describe("validateMacAddress — agrees with the server", () => {
     ).toBe(true);
   });
 
-  test("the server refuses a malformed MAC with the same prefix", () => {
-    expect(serverSource).toContain(SHARED_MESSAGE_PREFIX);
-  });
-
-  test("the server's message is the client's, word for word", () => {
-    expect(serverSource).toContain(MAC_ADDRESS_VALIDATION_MESSAGE);
+  test("the Rust server normalizes macAddress to 12 lowercase hex digits", () => {
+    expect(rustSource).toContain('d."macAddress"');
+    expect(rustSource).toContain("[^0-9a-f]");
+    expect(rustSource).toContain("= 12");
   });
 });

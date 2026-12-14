@@ -31,18 +31,27 @@ const DASHBOARD_SRC: string = path.join(
   "src",
 );
 
-const MIGRATIONS_DIR: string = path.join(
-  COMMON_ROOT,
-  "Server",
-  "Infrastructure",
-  "Postgres",
-  "SchemaMigrations",
+const REPO_ROOT: string = path.join(APP_ROOT, "..", "..");
+const RUST_PG_BASELINE_DIR: string = path.join(
+  REPO_ROOT,
+  "rust",
+  "crates",
+  "ou-db-pg",
+  "baseline",
+);
+const RUST_RECORD_TABLES: string = path.join(
+  REPO_ROOT,
+  "rust",
+  "crates",
+  "ou-db-pg",
+  "src",
+  "server_products",
+  "record_tables.rs",
 );
 
 const IMPORT_SPECIFIER_PATTERN: RegExp = /from\s+"([^"]+)"/g;
 const BROWSER_BOUND_MODULE_PATTERN: RegExp =
   /Utils\/RouteMap|Utils\/PageMap|UI\/Utils\/Navigation|UI\/Utils\/ModelAPI/;
-const EXPORTED_CLASS_PATTERN: RegExp = /export class (\w+)/;
 
 function stripComments(raw: string): string {
   return raw.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\/.*$/gm, " ");
@@ -618,34 +627,25 @@ describe("the ping round-trip-time metric name", () => {
   });
 });
 
-describe("the NetworkDeviceDiagnostic migration", () => {
+describe("the NetworkDeviceDiagnostic table in Rust PostgreSQL baseline", () => {
   /*
-   * A generated migration that is not in the Index never runs, and the
-   * first create then fails with "relation does not exist". Only asserted
-   * when a migration exists, because the coordinator generates it after the
-   * model lands.
+   * The Rust backend bootstraps PostgreSQL from ou-db-pg/baseline/schema.sql
+   * and records the TypeORM migration names in typeorm_migrations.tsv; the
+   * table is also listed in server_products/record_tables.rs so CRUD serves it.
    */
-  test("is registered in the migrations Index when one has been generated", () => {
-    const migrationFiles: Array<string> = fs
-      .readdirSync(MIGRATIONS_DIR)
-      .filter((name: string): boolean => {
-        return name.endsWith(".ts") && name.includes("NetworkDeviceDiagnostic");
-      });
+  test("is defined in the baseline schema, migrations ledger and record tables", () => {
+    const schema: string = fs.readFileSync(
+      path.join(RUST_PG_BASELINE_DIR, "schema.sql"),
+      "utf8",
+    );
+    const migrations: string = fs.readFileSync(
+      path.join(RUST_PG_BASELINE_DIR, "typeorm_migrations.tsv"),
+      "utf8",
+    );
+    const recordTables: string = fs.readFileSync(RUST_RECORD_TABLES, "utf8");
 
-    if (migrationFiles.length === 0) {
-      return;
-    }
-
-    const index: string = readCode(MIGRATIONS_DIR, "Index.ts");
-
-    for (const file of migrationFiles) {
-      const source: string = readRaw(MIGRATIONS_DIR, file);
-      const match: RegExpMatchArray | null = source.match(
-        EXPORTED_CLASS_PATTERN,
-      );
-
-      expect([file, match !== null]).toEqual([file, true]);
-      expect([file, index.includes(match![1]!)]).toEqual([file, true]);
-    }
+    expect(schema).toContain('CREATE TABLE public."NetworkDeviceDiagnostic"');
+    expect(migrations).toContain("AddNetworkDeviceDiagnostic1792800000000");
+    expect(recordTables).toContain('"NetworkDeviceDiagnostic"');
   });
 });

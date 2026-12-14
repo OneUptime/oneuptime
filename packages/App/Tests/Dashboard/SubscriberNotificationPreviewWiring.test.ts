@@ -551,22 +551,25 @@ describe("the dashboard is wired where the feature says", () => {
       source.split("headers: ModelAPI.getCommonHeaders(),").length - 1,
     ).toBe(2);
 
-    const notificationIndex: string = fs
-      .readFileSync(
-        path.join(
-          __dirname,
-          "..",
-          "..",
-          "FeatureSet",
-          "Notification",
-          "Index.ts",
-        ),
-        "utf8",
-      )
-      .replace(/\s+/g, " ");
+    const rustNotificationRouter: string = fs.readFileSync(
+      path.join(
+        __dirname,
+        "..",
+        "..",
+        "..",
+        "..",
+        "rust",
+        "crates",
+        "ou-notifications",
+        "src",
+        "router.rs",
+      ),
+      "utf8",
+    );
 
-    expect(notificationIndex).toContain(
-      "`/${APP_NAME}${SubscriberNotificationPreview.routerPath}`, SubscriberNotificationPreview.routerPath, ], SubscriberNotificationPreviewAPI,",
+    expect(rustNotificationRouter).toContain("pub fn notification_router");
+    expect(SubscriberNotificationPreview.routerPath).toBe(
+      "/subscriber-notification-preview",
     );
   });
 

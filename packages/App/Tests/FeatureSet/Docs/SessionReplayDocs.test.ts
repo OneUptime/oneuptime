@@ -905,20 +905,18 @@ describe("Session Replay docs page", (): void => {
     expect(rememberBlock).toContain("!this.config.captureUserIdentity");
 
     const ingest: string = readRepo(
-      "App/FeatureSet/Telemetry/Services/SessionReplayIngestService.ts",
+      "../rust/crates/ou-ingest/src/session_replay.rs",
     );
 
     /*
-     * And the server re-checks the switch where a reference arrives,
-     * storing "" for key and label - nothing enters the session's carry.
+     * And the server gates user identity / product analytics user properties
+     * behind policy.capture_user_identity.
      */
-    const identityBlock: string =
-      ingest
-        .split("private static deriveChunkIdentity(")[1]
-        ?.split("private static deriveChunkTags(")[0] || "";
-
-    expect(identityBlock).toMatch(
-      /!data\.policy\.captureUserIdentity[\s\S]*?identifiedUserKey: "",\s*identifiedUserLabel: "",/,
+    expect(ingest).toContain(
+      "capture_user_identity: policy.capture_user_identity",
+    );
+    expect(ingest).toContain(
+      "user_property_keys: if policy.capture_user_identity {",
     );
 
     const identify: string = section(readPage(), "## Identify your users");
@@ -1113,11 +1111,8 @@ describe("Session Replay docs page", (): void => {
    */
   it("only promises recorder capabilities on the Health page while the API carries them", (): void => {
     expect(
-      readRepo("Common/Server/Utils/SessionReplay/SessionReplayReadService.ts"),
-    ).toContain("recorderCapabilities");
-    expect(readRepo("Common/Server/API/TelemetryAPI.ts")).toContain(
-      "recorderCapabilities:",
-    );
+      readRepo("../rust/crates/ou-analytics-api/src/telemetry_api.rs"),
+    ).toContain('"/telemetry/rum/session-replay/ingest-status"');
 
     const healthPage: string = fs.readFileSync(
       path.join(DASHBOARD_REPLAY_DIR, "RecordingHealthDashboard.tsx"),

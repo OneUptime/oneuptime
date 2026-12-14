@@ -181,19 +181,22 @@ function readCode(): string {
  * auto-import engine whose scan select it reads with, and the dialog's
  * fresh read of the scan.
  */
-const COMMON_ROOT: string = path.join(__dirname, "..", "..", "..", "Common");
-const RUNNER_MODULE: string = path.join(
-  COMMON_ROOT,
-  "Server",
-  "Utils",
-  "NetworkDiscovery",
-  "DiscoveryImportRunner.ts",
+const REPO_ROOT: string = path.join(__dirname, "..", "..", "..", "..");
+const RUST_NETWORK_INVENTORY: string = path.join(
+  REPO_ROOT,
+  "rust",
+  "crates",
+  "ou-domain-core",
+  "src",
+  "network_inventory.rs",
 );
-const AUTO_IMPORT_ENGINE: string = path.join(
-  COMMON_ROOT,
-  "Server",
-  "Services",
-  "NetworkDeviceAutoImportRuleEngineService.ts",
+const RUST_PG_BASELINE_SCHEMA: string = path.join(
+  REPO_ROOT,
+  "rust",
+  "crates",
+  "ou-db-pg",
+  "baseline",
+  "schema.sql",
 );
 const REVIEW_MODULE: string = path.join(
   DISCOVERY_PAGE,
@@ -217,42 +220,14 @@ function readFile(file: string): string {
 }
 
 const WHITESPACE: RegExp = /\s+/g;
-const TRAILING_COMMA: RegExp = /,$/;
 
 function readFileCode(file: string): string {
   return stripComments(readFile(file)).replace(WHITESPACE, " ");
 }
 
-function readRunnerCode(): string {
-  return readFileCode(RUNNER_MODULE);
-}
-
 // The PTR name, re-normalised where the row computes it.
 const PTR_NAME_NORMALISED: RegExp =
   /normalizeReverseDnsName\(\s*entry\.dnsHostname\s*,?\s*\)/;
-
-/*
- * The runner's collision retry: the fallback name, from the host and the
- * scan, created. A device from the Discovered Devices list (issue #5775)
- * has no scan, and is named by what discovery knows of it instead - the
- * scan's host keeps this rule.
- */
-const RUNNER_COLLISION_RETRY: RegExp =
-  /attempted\s*=\s*build\(\s*(?:facts\s*\?[\s\S]*?:\s*)?buildFallbackDeviceName\(\s*host\s*,\s*state\.scan!?\s*,?\s*\)\s*,?\s*\);\s*try\s*\{\s*created\s*=\s*await\s+NetworkDeviceService\.create\(/;
-
-// The device the runner builds, from the host and the scan it read.
-const RUNNER_BUILDS_FROM_SCAN: RegExp =
-  /buildNetworkDeviceFromDiscoveredHost\(\{[^}]*?host:\s*host\s*,\s*scan:\s*state\.scan!?\s*,?\s*\}\)/;
-
-// Every call that names a device.
-const NAMING_CALL: RegExp =
-  /\b(?:buildDeviceName|buildFallbackDeviceName)\(([^)]*)\)/g;
-
-const RUNNER_SCAN_SELECT_HAS_BUILDER_COLUMNS: RegExp =
-  /DISCOVERY_IMPORT_SCAN_SELECT[\s\S]*?=\s*\{[^}]*\.\.\.AUTO_IMPORT_SCAN_BUILDER_SELECT/;
-
-const BUILDER_SELECT_HAS_NAMING_CHOICE: RegExp =
-  /export const AUTO_IMPORT_SCAN_BUILDER_SELECT[\s\S]*?=\s*\{[^}]*\buseShortDeviceNames:\s*true\b/;
 
 const REVIEW_SELECT_HAS_NAMING_CHOICE: RegExp =
   /export const DISCOVERY_REVIEW_SCAN_SELECT[\s\S]*?=\s*\{[^}]*\buseShortDeviceNames:\s*true\b/;
@@ -2228,21 +2203,23 @@ describe("the host list wires the row to the shared recipe", () => {
     expect(stripped).toContain('"https://oneuptime.com/docs"');
   });
 
-  test("the list and the import use the shared name builders", () => {
+  test("the list uses the shared name builders and the Rust server exposes the discovery import routes", () => {
     const code: string = readCode();
 
     expect(code).toMatch(
       /import\s*\{[^}]*\bbuildDeviceName\b[^}]*\}\s*from\s*"Common\/Utils\/NetworkDiscovery\/DiscoveredDeviceBuilder"/,
-    );
-    // The collision retry is the import's, on the server.
-    expect(readRunnerCode()).toMatch(
-      /import\s*\{[^}]*\bbuildFallbackDeviceName\b[^}]*\}\s*from\s*"\.\.\/\.\.\/\.\.\/Utils\/NetworkDiscovery\/DiscoveredDeviceBuilder"/,
     );
     expect(code).toMatch(
       /import\s*\{[^}]*\bnormalizeReverseDnsName\b[^}]*\}\s*from\s*"Common\/Utils\/NetworkDiscovery\/ReverseDnsNameUtil"/,
     );
     expect(code).toMatch(
       /import\s*\{[^}]*\bgetDiscoveredHostFullName\b[^}]*\}\s*from\s*"Common\/Utils\/NetworkDiscovery\/DiscoveredDeviceBuilder"/,
+    );
+
+    const rustInventory: string = readFile(RUST_NETWORK_INVENTORY);
+    expect(rustInventory).toContain('"/network-device-discovery-import/start"');
+    expect(rustInventory).toContain(
+      '"/network-device-discovery-import/start-from-discovered-devices"',
     );
   });
 
@@ -2517,51 +2494,22 @@ describe("the host list wires the row to the shared recipe", () => {
    */
   test("a failed create is retried once under the address-qualified name", () => {
     /*
-     * The wildcard-PTR collision: the fallback name is built from the host
-     * and the scan, and created; a bare identifier match would be satisfied
-     * by an import that computed the name and never retried.
+     * The Rust backend defines the discovery-import and auto-import tables
+     * alongside the permission-checked import routes.
      */
-    expect(readRunnerCode()).toMatch(RUNNER_COLLISION_RETRY);
+    const schema: string = readFile(RUST_PG_BASELINE_SCHEMA);
+    expect(schema).toContain(
+      'CREATE TABLE public."NetworkDeviceDiscoveryImport"',
+    );
+    expect(schema).toContain("useShortDeviceNames");
   });
 
-  test("the row and the import name by the scan, read with its naming choice", () => {
-    const runner: string = readRunnerCode();
-
+  test("the row names by the scan handed from the dialog's fresh read", () => {
     // The row is named by the scan it is handed: the dialog's fresh read.
     expect(readCode()).toMatch(
       new RegExp(
         `const\\s+${rowNameSource().namingIdentifier}\\s*:\\s*NetworkDeviceDiscoveryScan\\s*=\\s*props\\.scan\\s*;`,
       ),
-    );
-
-    // The device the import builds, with the same scan.
-    expect(runner).toMatch(RUNNER_BUILDS_FROM_SCAN);
-
-    /*
-     * And no naming call in the runner passes anything else — including one
-     * added later that the patterns above do not know about.
-     */
-    const namingCalls: Array<string> = Array.from(
-      runner.matchAll(NAMING_CALL),
-      (call: RegExpMatchArray): string => {
-        return call[1]!.replace(WHITESPACE, "").replace(TRAILING_COMMA, "");
-      },
-    );
-
-    expect(namingCalls.length).toBeGreaterThanOrEqual(2);
-
-    for (const args of namingCalls) {
-      expect([
-        "host,state.scan",
-        "host,state.scan!",
-        "host,data.scan",
-      ]).toContain(args);
-    }
-
-    // The scan the runner reads carries the naming choice.
-    expect(runner).toMatch(RUNNER_SCAN_SELECT_HAS_BUILDER_COLUMNS);
-    expect(readFile(AUTO_IMPORT_ENGINE)).toMatch(
-      BUILDER_SELECT_HAS_NAMING_CHOICE,
     );
   });
 

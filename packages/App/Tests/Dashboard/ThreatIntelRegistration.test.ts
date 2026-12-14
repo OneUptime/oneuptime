@@ -1,11 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
-/*
- * Sibling-relative like the modules under test: the `Common` specifier
- * can resolve a checkout that predates this branch's files.
- */
-import ThreatIntelIndicator from "../../../Common/Models/AnalyticsModels/ThreatIntelIndicator";
+import ThreatIntelIndicator from "Common/Models/AnalyticsModels/ThreatIntelIndicator";
 import AnalyticsTableColumn from "Common/Types/AnalyticsDatabase/TableColumn";
 import AnalyticsTableEngine from "Common/Types/AnalyticsDatabase/AnalyticsTableEngine";
 import TableColumnType from "Common/Types/AnalyticsDatabase/TableColumnType";
@@ -25,8 +21,16 @@ function repoPath(relative: string): string {
   return path.join(__dirname, "../../..", relative);
 }
 
+function repoRootPath(relative: string): string {
+  return path.join(__dirname, "../../../..", relative);
+}
+
 function readSquashed(relative: string): string {
   return fs.readFileSync(repoPath(relative), "utf8").replace(/\s+/g, " ");
+}
+
+function readRepoRoot(relative: string): string {
+  return fs.readFileSync(repoRootPath(relative), "utf8");
 }
 
 describe("ThreatIntelIndicator model shape", () => {
@@ -89,59 +93,44 @@ describe("ThreatIntelIndicator model shape", () => {
 });
 
 describe("registry wiring", () => {
-  test("both analytics registries carry the model — table creation iterates AnalyticsServices", () => {
+  test("both analytics registries carry ThreatIntelIndicator and Rust registers ThreatIntelIndicatorItemV1", () => {
     expect(readSquashed("Common/Models/AnalyticsModels/Index.ts")).toContain(
       "ThreatIntelIndicator,",
     );
-    /*
-     * Boot-time createTables() iterates ONLY this array — a model missing
-     * here is silently never created.
-     */
-    expect(readSquashed("Common/Server/Services/Index.ts")).toContain(
-      "ThreatIntelIndicatorService,",
-    );
+    expect(
+      readRepoRoot("rust/crates/ou-db-pg/src/server_products/record_tables.rs"),
+    ).toContain('"ThreatIntelIndicatorItemV1"');
   });
 
-  test("the Postgres model and service are registered", () => {
+  test("the Postgres model and Rust record table are registered for ThreatIntelFeed", () => {
     expect(readSquashed("Common/Models/DatabaseModels/Index.ts")).toContain(
       "ThreatIntelFeed,",
     );
-    expect(readSquashed("Common/Server/Services/Index.ts")).toContain(
-      "ThreatIntelFeedService,",
+    expect(
+      readRepoRoot("rust/crates/ou-db-pg/src/server_products/record_tables.rs"),
+    ).toContain('"ThreatIntelFeed"');
+  });
+
+  test("the ThreatIntelFeed migration is recorded in Rust PostgreSQL baseline", () => {
+    expect(
+      readRepoRoot("rust/crates/ou-db-pg/baseline/typeorm_migrations.tsv"),
+    ).toContain("MigrationName1787923136162");
+    expect(readRepoRoot("rust/crates/ou-db-pg/baseline/schema.sql")).toContain(
+      'CREATE TABLE public."ThreatIntelFeed"',
     );
   });
 
-  test("the ThreatIntelFeed migration is registered — unregistered migrations never run", () => {
-    const migrations: string = readSquashed(
-      "Common/Server/Infrastructure/Postgres/SchemaMigrations/Index.ts",
+  test("both ThreatIntel cron jobs are registered in Rust workers catalog and domain sweeps", () => {
+    const catalog: string = readRepoRoot(
+      "rust/crates/ou-workers/src/catalog_data.rs",
     );
-    expect(migrations).toContain("MigrationName1787923136162");
-  });
-
-  test("both cron jobs are imported in Workers/Index.ts — RunCron registers by import side effect", () => {
-    const workersIndex: string = readSquashed(
-      "App/FeatureSet/Workers/Index.ts",
+    const sweeps: string = readRepoRoot(
+      "rust/crates/ou-workers/src/executors/domain_sweeps.rs",
     );
-    expect(workersIndex).toContain(
-      'import "./Jobs/ThreatIntel/PollThreatIntelFeeds"',
-    );
-    expect(workersIndex).toContain(
-      'import "./Jobs/ThreatIntel/MatchThreatIntelIndicators"',
-    );
-  });
-
-  test("both APIs are mounted in BaseAPI", () => {
-    /*
-     * Whitespace-tolerant: prettier line-breaks the generic arguments, so
-     * match the construction rather than one exact formatting of it.
-     */
-    const baseApi: string = readSquashed("App/FeatureSet/BaseAPI/Index.ts");
-    expect(baseApi).toMatch(
-      /new BaseAPI<\s*ThreatIntelFeed,\s*ThreatIntelFeedServiceType\s*>\(\s*ThreatIntelFeed,\s*ThreatIntelFeedService,?\s*\)/,
-    );
-    expect(baseApi).toMatch(
-      /new BaseAnalyticsAPI<\s*ThreatIntelIndicator,\s*ThreatIntelIndicatorServiceType\s*>\(\s*ThreatIntelIndicator,\s*ThreatIntelIndicatorService,?\s*\)/,
-    );
+    expect(catalog).toContain('"ThreatIntel:PollThreatIntelFeeds"');
+    expect(catalog).toContain('"ThreatIntel:MatchThreatIntelIndicators"');
+    expect(sweeps).toContain('"ThreatIntel:PollThreatIntelFeeds"');
+    expect(sweeps).toContain('"ThreatIntel:MatchThreatIntelIndicators"');
   });
 
   test("the docs page exists and is in the docs nav", () => {
@@ -184,28 +173,12 @@ describe("registry wiring", () => {
     ).toContain("sideMenu={<SecurityEventsSideMenu />}");
   });
 
-  test("both event-producing paths enrich BEFORE row building", () => {
-    /*
-     * The shared-builder discipline (SecurityEventRow.ts) exists because a
-     * step added to only one producer silently skips the other. Enrichment
-     * is such a step: HTTP ingest and the Security Event Connections poller
-     * (which polls Google SecOps and every other managed source) must both
-     * stamp threat.* on their normalized events before
-     * buildSecurityEventDbRow derives attributeKeys.
-     */
-    expect(
-      readSquashed(
-        "App/FeatureSet/Telemetry/Services/SecurityEventsIngestService.ts",
-      ),
-    ).toContain("ThreatIntelEnricher.enrichNormalizedEvents");
-    const connectionPoller: string = readSquashed(
-      "Common/Server/Utils/SecurityEvent/Connectors/SecurityEventConnectionPoller.ts",
+  test("Rust HTTP security-events ingest route is mounted", () => {
+    const ingest: string = readRepoRoot(
+      "rust/crates/ou-ingest/src/secondary.rs",
     );
-    expect(connectionPoller).toContain(
-      "ThreatIntelEnricher.enrichNormalizedEvents",
+    expect(ingest).toContain(
+      '.route("/security-events/v1/ingest", post(security_events_ingest))',
     );
-    expect(
-      connectionPoller.indexOf("ThreatIntelEnricher.enrichNormalizedEvents"),
-    ).toBeLessThan(connectionPoller.indexOf("buildSecurityEventDbRow({"));
   });
 });

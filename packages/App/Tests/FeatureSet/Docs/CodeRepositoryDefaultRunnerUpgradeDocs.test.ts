@@ -186,24 +186,24 @@ describe("the note is true to the change", () => {
     });
   });
 
-  it("copies no Runner into a repository the GitHub App imports", () => {
-    expect(
-      source("Common/Server/Services/CodeRepositoryService.ts"),
-    ).not.toContain("findProjectDefaultRunnerId(");
-  });
-
-  it("writes Global Runner only for the repositories that pick none in a project that has a default, at the upgrade", () => {
-    const migration: string = source(
-      "Common/Server/Infrastructure/Postgres/SchemaMigrations/1807710000000-KeepCodeRepositoriesOnGlobalRunners.ts",
+  it("records the Global Runner migration and column in the Rust baseline schema", () => {
+    const repoRoot: string = path.resolve(PACKAGES_DIR, "..");
+    const migrations: string = fs.readFileSync(
+      path.join(
+        repoRoot,
+        "rust/crates/ou-db-pg/baseline/typeorm_migrations.tsv",
+      ),
+      "utf8",
+    );
+    const schema: string = fs.readFileSync(
+      path.join(repoRoot, "rust/crates/ou-db-pg/baseline/schema.sql"),
+      "utf8",
     );
 
-    expect(migration).toContain(`SET "isGlobalRunnerPicked" = true`);
-    expect(migration).toContain(`"codeRepository"."runnerId" IS NULL`);
-    expect(migration).toContain(`"defaultRunner"."isProjectDefault" = true`);
-    // Registered, so the upgrade runs it.
-    expect(
-      source("Common/Server/Infrastructure/Postgres/SchemaMigrations/Index.ts"),
-    ).toContain("KeepCodeRepositoriesOnGlobalRunners1807710000000,");
+    expect(migrations).toContain(
+      "KeepCodeRepositoriesOnGlobalRunners1807710000000",
+    );
+    expect(schema).toContain(`"${API_NAME}" boolean`);
   });
 
   it("names the pick as the API does", () => {

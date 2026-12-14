@@ -264,51 +264,47 @@ describe("Side menus", () => {
 });
 
 describe("API", () => {
-  test("BaseAPI mounts the timeline router under the app prefix", () => {
-    const baseApi: string = compact(
-      stripComments(
-        fs.readFileSync(
-          path.join(APP_ROOT, "FeatureSet", "BaseAPI", "Index.ts"),
-          "utf8",
-        ),
+  test("the Rust on-call router mounts GET /on-call-schedule-timeline", () => {
+    const repoRoot: string = path.join(APP_ROOT, "..", "..");
+    const rustOnCallApi: string = fs.readFileSync(
+      path.join(
+        repoRoot,
+        "rust",
+        "crates",
+        "ou-domain-incidents",
+        "src",
+        "oncall_api.rs",
       ),
+      "utf8",
     );
 
-    expect(baseApi).toContain(
-      compact(
-        'import OnCallScheduleTimelineAPI from "Common/Server/API/OnCallScheduleTimelineAPI";',
-      ),
+    expect(rustOnCallApi).toContain(
+      '.route("/on-call-schedule-timeline", get(get_schedule_timeline))',
     );
-    expect(baseApi).toContain(
-      compact(
-        "app.use(`/${APP_NAME.toLocaleLowerCase()}`, OnCallScheduleTimelineAPI);",
-      ),
-    );
+    expect(rustOnCallApi).toContain("async fn get_schedule_timeline(");
   });
 
-  test("the dashboard calls the route the server registers", () => {
+  test("the dashboard calls the route the Rust server registers", () => {
     const client: string = readDashboardCode(
       "Components",
       "OnCallPolicy",
       "ScheduleTimeline",
       "ScheduleTimelineAPI.ts",
     );
-    const server: string = compact(
-      fs.readFileSync(
-        path.join(
-          APP_ROOT,
-          "..",
-          "Common",
-          "Server",
-          "API",
-          "OnCallScheduleTimelineAPI.ts",
-        ),
-        "utf8",
+    const types: string = fs.readFileSync(
+      path.join(
+        APP_ROOT,
+        "..",
+        "Common",
+        "Types",
+        "OnCallDutyPolicy",
+        "ScheduleTimeline.ts",
       ),
+      "utf8",
     );
 
     expect(client).toContain(".addRoute(SCHEDULE_TIMELINE_ROUTE)");
-    expect(server).toContain("router.get(SCHEDULE_TIMELINE_ROUTE,");
+    expect(types).toContain('"/on-call-schedule-timeline"');
   });
 });
 

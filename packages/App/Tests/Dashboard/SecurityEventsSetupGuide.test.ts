@@ -60,7 +60,8 @@ let setNavigationLocation: (pathname: string) => void;
  * an inline regex parenthesised and prettier wants the parentheses gone,
  * and the two rules fight forever over the same line.
  */
-const INGEST_ROUTE_PATTERN: RegExp = /router\.post\(\s*"([^"]+)"/;
+const INGEST_ROUTE_PATTERN: RegExp =
+  /\.route\(\s*"(\/security-events\/v1\/ingest)"/;
 const SAMPLE_PATTERN: RegExp = /format: "([^"]*)",\s*body: `([\s\S]*?)`,/g;
 const DIALECT_PATTERN: RegExp = /\?format=([a-z-]+)/g;
 // A run of spaces and line breaks, read as one space.
@@ -113,15 +114,12 @@ const eventsEmptyStateSource: string = readDashboardSource(
 const ingestApiSource: string = fs.readFileSync(
   nodePath.join(
     __dirname,
-    "../../FeatureSet/Telemetry/API/SecurityEventsIngest.ts",
+    "../../../../rust/crates/ou-ingest/src/secondary.rs",
   ),
   "utf8",
 );
 const ingestMiddlewareSource: string = fs.readFileSync(
-  nodePath.join(
-    __dirname,
-    "../../../Common/Server/Middleware/TelemetryIngest.ts",
-  ),
+  nodePath.join(__dirname, "../../../../rust/crates/ou-telemetry/src/auth.rs"),
   "utf8",
 );
 
@@ -344,19 +342,12 @@ describe("Security events setup guide content", () => {
    * SecurityEventsIngestService, so it is only safe to print while the
    * service still unwraps all three.
    */
-  test("the body shapes the guide promises are the ones ingest unwraps", () => {
-    const serviceSource: string = fs.readFileSync(
-      nodePath.join(
-        __dirname,
-        "../../FeatureSet/Telemetry/Services/SecurityEventsIngestService.ts",
-      ),
-      "utf8",
+  test("the body shapes the guide promises are the ones Rust ingest unwraps", () => {
+    expect(ingestApiSource).toContain("Value::Array(arr) => arr,");
+    expect(ingestApiSource).toContain(
+      'obj.get("events").is_some_and(Value::is_array)',
     );
-
-    expect(serviceSource).toContain(
-      'for (const key of ["events", "entries", "logs"])',
-    );
-    expect(serviceSource).toContain("if (Array.isArray(body))");
+    expect(ingestApiSource).toContain("Value::Object(_) => vec![val],");
     expect(setupGuideSource).toContain('"events": [');
   });
 

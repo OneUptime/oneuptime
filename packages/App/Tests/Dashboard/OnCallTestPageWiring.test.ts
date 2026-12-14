@@ -42,31 +42,46 @@ function read(...parts: Array<string>): string {
 }
 
 /*
- * The server's side, read as source: importing its service here would load
- * the whole server for two constants.
+ * The Rust server's side, read as source: ou-domain-incidents mounts every
+ * /on-call-test-page/* route and enforces ACT_ON_MEMBER_PERMS.
  */
-const COMMON_SERVER: string = path.join(APP_ROOT, "..", "Common", "Server");
+const REPO_ROOT: string = path.join(APP_ROOT, "..", "..");
 
-const SERVER_API: string = fs.readFileSync(
-  path.join(COMMON_SERVER, "API", "OnCallTestPageAPI.ts"),
+const RUST_ONCALL_API: string = fs.readFileSync(
+  path.join(
+    REPO_ROOT,
+    "rust",
+    "crates",
+    "ou-domain-incidents",
+    "src",
+    "oncall_api.rs",
+  ),
   "utf8",
 );
 
-const SERVER_SERVICE: string = fs.readFileSync(
-  path.join(COMMON_SERVER, "Services", "OnCallTestPageService.ts"),
-  "utf8",
-);
+const ON_CALL_TEST_PAGE_API_PATH: string = "/on-call-test-page";
 
-const ON_CALL_TEST_PAGE_API_PATH: string = (SERVER_API.match(
-  /export const ON_CALL_TEST_PAGE_API_PATH: string = "([^"]+)";/,
-) || [])[1]!;
-
-// The permission members a constant of `source` lists.
+// The permission members a TS constant of `source` lists.
 function permissionsListed(source: string, constant: string): Array<string> {
   const start: number = source.indexOf(`export const ${constant}`);
   const body: string = source.slice(start, source.indexOf("];", start));
 
   return Array.from(body.matchAll(/Permission\.(\w+)/g)).map(
+    (match: RegExpMatchArray): string => {
+      return match[1]!;
+    },
+  );
+}
+
+// The permission members a Rust `&[&str]` slice constant lists.
+function rustPermissionsListed(
+  source: string,
+  constant: string,
+): Array<string> {
+  const start: number = source.indexOf(`const ${constant}:`);
+  const body: string = source.slice(start, source.indexOf("];", start));
+
+  return Array.from(body.matchAll(/"(\w+)"/g)).map(
     (match: RegExpMatchArray): string => {
       return match[1]!;
     },
@@ -177,9 +192,11 @@ describe("what the Dashboard and the server agree on", () => {
       "/preview",
       "/page-person",
       "/page-policy",
-      "/result/:executionLogId",
+      "/result/{executionLogId}",
     ]) {
-      expect(SERVER_API).toContain(`\${ON_CALL_TEST_PAGE_API_PATH}${route}`);
+      expect(RUST_ONCALL_API).toContain(
+        `"${ON_CALL_TEST_PAGE_API_PATH}${route}"`,
+      );
     }
 
     const api: string = fs.readFileSync(
@@ -202,21 +219,9 @@ describe("what the Dashboard and the server agree on", () => {
         called: true,
       });
     }
-
-    const baseApi: string = fs.readFileSync(
-      path.join(APP_ROOT, "FeatureSet", "BaseAPI", "Index.ts"),
-      "utf8",
-    );
-
-    expect(baseApi).toContain(
-      'import OnCallTestPageAPI from "Common/Server/API/OnCallTestPageAPI";',
-    );
-    expect(baseApi).toMatch(
-      /app\.use\(\s*`\/\$\{APP_NAME\.toLocaleLowerCase\(\)\}`,\s*OnCallTestPageAPI,?\s*\)/,
-    );
   });
 
-  test("a member's test is offered to the roles the server lets send one", () => {
+  test("a member's test is offered to the roles the Rust server lets send one", () => {
     const access: string = fs.readFileSync(
       path.join(TEST_PAGE_DIR, "OnCallTestPageAccess.ts"),
       "utf8",
@@ -226,9 +231,9 @@ describe("what the Dashboard and the server agree on", () => {
       access,
       "TEST_PAGE_FOR_MEMBER_PERMISSIONS",
     );
-    const allowed: Array<string> = permissionsListed(
-      SERVER_SERVICE,
-      "ON_CALL_TEST_PAGE_FOR_MEMBER_PERMISSIONS",
+    const allowed: Array<string> = rustPermissionsListed(
+      RUST_ONCALL_API,
+      "ACT_ON_MEMBER_PERMS",
     );
 
     expect(offered.length).toBeGreaterThan(0);

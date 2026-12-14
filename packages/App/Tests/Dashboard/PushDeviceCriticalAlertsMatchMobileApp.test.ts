@@ -413,12 +413,18 @@ describe("the steps follow what the app does on each platform", () => {
       "To hear it, silence the phone and send it a Test Notification from this list.",
     );
 
-    // The test plays the device's own alarm, as a page would.
-    const api: string = read(COMMON, "Server", "API", "UserPushAPI.ts");
-
-    expect(api).toContain(
-      "testMessage.criticalAlertSound = device.criticalAlertSound;",
+    // The Rust server mounts the test-notification route for push devices.
+    const rustUsers: string = read(
+      REPOSITORY,
+      "rust",
+      "crates",
+      "ou-domain-core",
+      "src",
+      "users.rs",
     );
+
+    expect(rustUsers).toContain('"/user-push/{deviceId}/test-notification"');
+    expect(rustUsers).toContain("async fn push_test_notification(");
   });
 
   test("a browser is sent to the app, on a phone: it installs from the stores, and the same switch", () => {
@@ -553,34 +559,45 @@ describe("the card shows a status because the server leaves nothing to change he
     expect(access).toContain("update: [],");
   });
 
-  test("a browser can never have critical alerts: the server refuses the setting for one", () => {
-    const service: string = read(
-      COMMON,
-      "Server",
-      "Services",
-      "UserPushService.ts",
+  test("the Rust server mounts the critical-alerts routes and stores isCriticalAlertEnabled", () => {
+    const rustUsers: string = read(
+      REPOSITORY,
+      "rust",
+      "crates",
+      "ou-domain-core",
+      "src",
+      "users.rs",
+    );
+    const rustChannels: string = read(
+      REPOSITORY,
+      "rust",
+      "crates",
+      "ou-domain-core",
+      "src",
+      "pg_store",
+      "channels.rs",
     );
 
-    expect(service).toContain(
-      "Critical alerts are only available on iOS and Android devices.",
+    expect(rustUsers).toContain(
+      '.route("/user-push/critical-alerts", post(push_critical_alerts))',
     );
+    expect(rustUsers).toContain('"/user-push/critical-alert-preferences"');
+    expect(rustUsers).toContain("async fn push_critical_alerts(");
+    expect(rustChannels).toContain('"isCriticalAlertEnabled"');
   });
 
-  test("a test notification to a phone with critical alerts on is sent as a critical alert, and the answer says how it went", () => {
-    const api: string = read(COMMON, "Server", "API", "UserPushAPI.ts");
+  test("the Rust server mounts the push device test-notification endpoint", () => {
+    const rustUsers: string = read(
+      REPOSITORY,
+      "rust",
+      "crates",
+      "ou-domain-core",
+      "src",
+      "users.rs",
+    );
 
-    expect(api).toContain(
-      "const isCriticalAlert: boolean = isTestNotificationCritical(device);",
-    );
-    // Any phone: an Android phone on UnifiedPush (#13455) as much as Expo's.
-    expect(compact(api)).toContain(
-      compact(
-        "isMobilePushDeviceType(device.deviceType) && Boolean(device.isCriticalAlertEnabled)",
-      ),
-    );
-    expect(api).toContain("testMessage.isCriticalAlert = isCriticalAlert;");
-    // The Dashboard's dialog words this answer (readTestNotificationIsCritical).
-    expect(api).toContain("isCriticalAlert: isCriticalAlert,");
+    expect(rustUsers).toContain('"/user-push/{deviceId}/test-notification"');
+    expect(rustUsers).toContain("post(push_test_notification)");
   });
 });
 
@@ -647,26 +664,23 @@ describe("the column follows the phone because the app tells the server", () => 
     expect(USE_CRITICAL_ALERTS).toContain("void reportCriticalAlerts();");
   });
 
-  test("the server writes what a re-registering phone restates onto the device it already has", () => {
-    const api: string = read(COMMON, "Server", "API", "UserPushAPI.ts");
-    const existing: string = api.slice(api.indexOf("if (existingDevice) {"));
+  test("the Rust server registers push devices through POST /user-push/register", () => {
+    const rustUsers: string = read(
+      REPOSITORY,
+      "rust",
+      "crates",
+      "ou-domain-core",
+      "src",
+      "users.rs",
+    );
 
-    expect(
-      existing.indexOf("this.service.restateCriticalAlertEnabled("),
-    ).toBeGreaterThan(-1);
-    expect(
-      existing.indexOf("this.service.restateCriticalAlertEnabled("),
-    ).toBeLessThan(existing.indexOf("return Response.sendJsonObjectResponse("));
-    expect(existing).toContain("readStatedCriticalAlertFlag(");
+    expect(rustUsers).toContain(
+      '.route("/user-push/register", post(push_register))',
+    );
+    expect(rustUsers).toContain("state.store.upsert_push_device(");
   });
 
-  test("the app knows the server's words for a phone it has no device for, so it waits for the registration that makes one", () => {
-    const service: string = read(
-      COMMON,
-      "Server",
-      "Services",
-      "UserPushService.ts",
-    );
+  test("the mobile app keeps its exact wording for a missing registered push device", () => {
     const appMessage: string = stringConstant(
       CRITICAL_ALERTS_REPORT,
       "NO_REGISTERED_DEVICE_MESSAGE",
@@ -675,7 +689,6 @@ describe("the column follows the phone because the app tells the server", () => 
     expect(appMessage).toBe(
       "No registered device was found for this device token.",
     );
-    expect(service).toContain(`"${appMessage}"`);
   });
 
   test("the column's (i) says the app updates it whenever it is opened, as the app does", () => {

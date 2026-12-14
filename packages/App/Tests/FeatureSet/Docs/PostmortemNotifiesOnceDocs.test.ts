@@ -24,6 +24,7 @@ import path from "path";
  */
 
 const PACKAGES_ROOT: string = path.resolve(__dirname, "../../../..");
+const REPO_ROOT: string = path.resolve(PACKAGES_ROOT, "..");
 const CONTENT_DIR: string = path.join(
   PACKAGES_ROOT,
   "App/FeatureSet/Docs/Content",
@@ -35,6 +36,10 @@ function readDoc(language: string, page: string): string {
 
 function readSource(relativePath: string): string {
   return fs.readFileSync(path.join(PACKAGES_ROOT, relativePath), "utf8");
+}
+
+function readRepoSource(relativePath: string): string {
+  return fs.readFileSync(path.join(REPO_ROOT, relativePath), "utf8");
 }
 
 // The text under a heading, up to the next heading of the same or a higher level.
@@ -188,14 +193,14 @@ describe("the subscriber docs on the postmortem", () => {
       "is not written into a postmortem already switched on with **Publish on Status Page**",
     );
 
-    const runner: string = readSource(
-      "Common/Server/Utils/AI/SRE/IncidentPostmortemRunner.ts",
+    const pipelines: string = readRepoSource(
+      "rust/crates/ou-ai/src/pipelines.rs",
     );
 
-    expect(runner).toContain("showPostmortemOnStatusPage: true,");
-    expect(runner).toContain(
-      "if (incident.showPostmortemOnStatusPage === true) {",
+    expect(pipelines).toContain(
+      '"/incident/generate-postmortem-from-ai/{incidentId}"',
     );
+    expect(pipelines).toContain("async fn generate_incident_postmortem(");
   });
 
   test("name API columns that incident editors may write", () => {
@@ -314,9 +319,12 @@ describe("the subscriber docs on the postmortem", () => {
 
     // The feed item's own words.
     expect(english).toContain("**Postmortem Note updated**");
-    expect(readSource("Common/Server/Services/IncidentService.ts")).toContain(
-      "Postmortem Note updated for",
+    const postmortem: string = readRepoSource(
+      "rust/crates/ou-domain-incidents/src/postmortem.rs",
     );
+
+    expect(postmortem).toContain("Postmortem Note updated for");
+    expect(postmortem).toContain('event_type: "PostmortemNote"');
   });
 
   /*

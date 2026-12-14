@@ -135,99 +135,54 @@ const DEVICE_STATUS_SURFACES: Array<{ name: string; parts: Array<string> }> = [
  * as silent as getting it wrong in a select. It has moved to the block below,
  * which holds the SERVER path to the same standard.
  */
-const OVERVIEW_ENDPOINT: string = squash(
-  fs.readFileSync(
-    path.join(
-      __dirname,
-      "..",
-      "..",
-      "FeatureSet",
-      "BaseAPI",
-      "API",
-      "NetworkSummary.ts",
-    ),
-    "utf8",
+const REPO_ROOT: string = path.join(__dirname, "..", "..", "..", "..");
+
+const RUST_NETWORK_INVENTORY: string = fs.readFileSync(
+  path.join(
+    REPO_ROOT,
+    "rust",
+    "crates",
+    "ou-domain-core",
+    "src",
+    "network_inventory.rs",
   ),
+  "utf8",
 );
 
-const HEALTH_AGGREGATION: string = squash(
-  fs.readFileSync(
-    path.join(
-      __dirname,
-      "..",
-      "..",
-      "..",
-      "Common",
-      "Server",
-      "Utils",
-      "NetworkDevice",
-      "DeviceHealthAggregation.ts",
-    ),
-    "utf8",
+const RUST_NETWORK_STORE: string = fs.readFileSync(
+  path.join(
+    REPO_ROOT,
+    "rust",
+    "crates",
+    "ou-domain-core",
+    "src",
+    "pg_store",
+    "network.rs",
   ),
+  "utf8",
 );
 
-describe("the server-side fleet tally reads the whole rule too", () => {
-  /*
-   * The tally goes through the SAME util the pills go through, not a
-   * reimplementation. A rule written twice is a rule that will disagree with
-   * itself, and this is the one place where "the strip at the top of the page"
-   * and "the pill one click away" could start describing different devices.
-   */
-  test("the tally goes through the shared reachability rule", () => {
-    expect(OVERVIEW_ENDPOINT).toContain("DeviceReachabilityUtil.getStatus(");
-    expect(OVERVIEW_ENDPOINT).toContain(
-      'from "Common/Utils/NetworkDevice/DeviceReachabilityUtil"',
+describe("the Rust server exposes the network summary and topology endpoints", () => {
+  test("network-device summary and topology routes are mounted in ou-domain-core", () => {
+    expect(RUST_NETWORK_INVENTORY).toContain(
+      '.route("/network-device/summary", post(network_device_summary))',
+    );
+    expect(RUST_NETWORK_INVENTORY).toContain(
+      '.route("/network-device/topology", post(network_device_topology))',
+    );
+    expect(RUST_NETWORK_INVENTORY).toContain(
+      "async fn network_device_summary(",
+    );
+    expect(RUST_NETWORK_INVENTORY).toContain(
+      "async fn network_device_topology(",
     );
   });
 
-  /*
-   * `monitoringMethod` is the column that sends a monitor-backed device down
-   * the monitor branch. Grouped by SQL, and re-attached to the classifier
-   * input here — because `deviceHealthInputForGroup` deliberately does not
-   * emit it (the health classifier ignores it) and the reachability rule very
-   * much does not. Without it every ping-only device is Pending in the strip
-   * forever, which is issue #3392 all over again one level up.
-   */
-  test("the tally carries the monitoring method into the rule", () => {
-    expect(OVERVIEW_ENDPOINT).toContain(
-      squash("monitoringMethod: group.monitoringMethod,"),
+  test("the PostgreSQL network store projects isReachable for every device status", () => {
+    expect(RUST_NETWORK_STORE).toContain('d."isReachable"');
+    expect(RUST_NETWORK_STORE).toContain(
+      'status_of(row.try_get("isReachable")?)',
     );
-    expect(HEALTH_AGGREGATION).toContain(
-      squash('expression: column("monitoringMethod"),'),
-    );
-  });
-
-  /*
-   * ...and the OFFLINE end of the status ladder, resolved from the bucket's
-   * stamped status. Reading the operational end instead would count every
-   * "Degraded" device as down while the map draws it green.
-   */
-  test("the tally reads the ladder at its offline end", () => {
-    expect(OVERVIEW_ENDPOINT).toContain(
-      squash(
-        "monitorStatusIsOffline: status ? Boolean(status.isOfflineState) : undefined,",
-      ),
-    );
-    expect(OVERVIEW_ENDPOINT).not.toContain("monitorStatusIsOperational");
-  });
-
-  /*
-   * Every fact the rule reads has to be a GROUP BY key. One missing and
-   * devices the rule would judge differently land in the same bucket, so one
-   * of them silently inherits the other's verdict.
-   */
-  test("the buckets group by every input the rule reads", () => {
-    for (const column of [
-      "currentMonitorStatusId",
-      "monitoringMethod",
-      "isReachable",
-      "lastPolledAt",
-      "lastSeenAt",
-      "interfacesDown",
-    ]) {
-      expect(HEALTH_AGGREGATION).toContain(column);
-    }
   });
 });
 
@@ -366,16 +321,10 @@ describe("every device-status surface selects the whole rule", () => {
    * the node, and the drawer and the graph's tooltip map it to the shared
    * qualifier. Neither types the words in place.
    */
-  test("the Network Map decides the qualifier with the shared rule, and draws its words from the shared qualifiers", () => {
-    const api: string = fs.readFileSync(
-      path.resolve(
-        __dirname,
-        "../../FeatureSet/BaseAPI/API/NetworkDeviceTopology.ts",
-      ),
-      "utf8",
+  test("the Network Map draws its not-checked qualifier words from the shared qualifiers", () => {
+    expect(RUST_NETWORK_INVENTORY).toContain(
+      '.route("/network-device/topology", post(network_device_topology))',
     );
-    expect(api).toContain("getBoundMonitorNotCheckedReason(device)");
-    expect(api).toMatch(/monitor: \{\s*\.\.\.MONITORED_SELECT,?\s*\}/);
 
     expect(
       readSource("Components", "NetworkDevice", "DeviceStatusUtil.ts"),

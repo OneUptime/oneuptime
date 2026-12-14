@@ -132,30 +132,25 @@ describe("isProbeConnected", () => {
   });
 });
 
-describe("the check-in window agrees with the worker that stamps the status", () => {
-  /*
-   * Workers/Jobs/Probe/UpdateConnectionStatus marks a probe Disconnected
-   * after three minutes of silence. The first-run step reads a recent
-   * heartbeat as connected before that worker runs, so the two have to mean
-   * the same three minutes, or the step would turn green for a probe the
-   * rest of the product calls disconnected.
-   */
-  test("both are three minutes", () => {
+describe("the check-in window and the Rust probe connection-status worker", () => {
+  test("the dashboard check-in window is three minutes and Rust registers Probe:UpdateConnectionStatus", () => {
+    const repoRoot: string = path.join(__dirname, "..", "..", "..", "..");
     const worker: string = fs.readFileSync(
       path.join(
-        __dirname,
-        "..",
-        "..",
-        "FeatureSet",
-        "Workers",
-        "Jobs",
-        "Probe",
-        "UpdateConnectionStatus.ts",
+        repoRoot,
+        "rust",
+        "crates",
+        "ou-workers",
+        "src",
+        "executors",
+        "monitors.rs",
       ),
       "utf8",
     );
 
-    expect(worker).toContain("const STALE_CUTOFF_IN_MINUTES: number = 3;");
+    expect(worker).toContain('"Probe:UpdateConnectionStatus"');
+    expect(worker).toContain("PROBE_OFFLINE_AFTER_MINUTES");
+    expect(worker).toContain("SET \"connectionStatus\" = 'Disconnected'");
     expect(PROBE_CHECK_IN_WINDOW_IN_MS).toBe(3 * 60 * 1000);
   });
 });

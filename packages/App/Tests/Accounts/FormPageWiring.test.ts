@@ -189,7 +189,6 @@ describe("the routes", () => {
       nodePath.join(
         PACKAGES_DIR,
         "Common",
-        "Server",
         "Views",
         "Partials",
         "SensitiveUrlToken.ejs",
@@ -296,14 +295,20 @@ describe("the page talks to the server through its own client only", () => {
       ),
     );
     const serverApiSource: string = readCode(
-      nodePath.join(PACKAGES_DIR, "Common", "Server", "API", "FormAPI.ts"),
+      nodePath.join(
+        PACKAGES_DIR,
+        "..",
+        "rust",
+        "crates",
+        "ou-domain-platform",
+        "src",
+        "status_pages_forms.rs",
+      ),
     );
 
     expect(modelSource).toContain('@CrudApiEndpoint(new Route("/form"))');
-    expect(serverApiSource).toContain("?.toString()}/public/:shareKey`,");
-    expect(serverApiSource).toContain(
-      "?.toString()}/public/:shareKey/submit`,",
-    );
+    expect(serverApiSource).toContain('"/form/public/{shareKey}"');
+    expect(serverApiSource).toContain('"/form/public/{shareKey}/submit"');
 
     expect(utilsSource).toContain("`/${encodeURIComponent(shareKey)}`");
     expect(utilsSource).toContain("`/${encodeURIComponent(shareKey)}/submit`");
