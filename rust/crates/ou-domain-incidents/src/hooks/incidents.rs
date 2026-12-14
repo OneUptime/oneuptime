@@ -1,7 +1,7 @@
 //! The hooks of incidents' models.
 
 use super::{
-    id_of, is_project_member, is_set, moment_of, object, project_of, read, refuse,
+    columns, id_of, is_project_member, is_set, moment_of, object, project_of, read, refuse,
     IncidentsHookDeps,
 };
 use crate::sla::IncidentSlaEngine;
@@ -10,11 +10,11 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_db_pg::relation_id::{read as read_id, read_consistent};
 use ou_db_pg::{
-    CreateBy, DbError, HookContext, HookRegistryError, InteractionProps, ModelHooks, OnCreate,
-    PgHookRegistry, PgRow,
+    CreateBy, DbError, DeleteBy, HookContext, HookRegistryError, InteractionProps, ModelHooks,
+    OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, UpdateBy,
 };
-use ou_model_hooks::js;
-use serde_json::json;
+use ou_model_hooks::{archivable_value_guard, archivable_values, js};
+use serde_json::{json, Value};
 use std::sync::Arc;
 
 /// Registers the hooks of incidents' models.
@@ -119,10 +119,11 @@ struct RoleHooks;
 
 #[async_trait]
 impl ModelHooks for RoleHooks {
-    /// A primary role - the one person who leads an incident - takes one person.
+    /// A primary role - the one person who leads an incident - takes one person, and is
+    /// never created archived.
     async fn on_before_create(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
         let says = |column: &str| {
@@ -134,9 +135,59 @@ impl ModelHooks for RoleHooks {
         if says("isPrimaryRole") && says("canAssignMultipleUsers") {
             return refuse(PRIMARY_ROLE_TAKES_ONE_MESSAGE);
         }
-        // guard: ArchivableValueGuard.beforeCreate - the primary role is never created
-        // archived - with the shared guards (ou-model-hooks).
+        let roles = &archivable_values::INCIDENT_ROLE;
+        archivable_value_guard::before_create(ctx, roles, &create_by).await?;
         Ok(OnCreate::new(create_by))
+    }
+
+    /// A role made to take several people is no primary role, read for every role the update
+    /// writes, and the update held to them; the primary role is never archived.
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        if update_by.data.get("canAssignMultipleUsers") == Some(&Value::Bool(true)) {
+            let select = columns(&["_id", "isPrimaryRole"]);
+            let roles = ctx
+                .service
+                .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
+                .await?;
+            if roles.iter().any(|role| is_set(role, "isPrimaryRole")) {
+                return refuse(PRIMARY_ROLE_TAKES_ONE_MESSAGE);
+            }
+        }
+        let roles = &archivable_values::INCIDENT_ROLE;
+        archivable_value_guard::before_update(ctx, roles, &mut update_by).await?;
+        Ok(OnUpdate::new(update_by))
+    }
+
+    /// A role incident management requires is never deleted: read for every role the delete
+    /// removes, and the delete held to them.
+    async fn on_before_delete(
+        &self,
+        ctx: HookContext<'_>,
+        mut delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        let select = columns(&["_id", "name", "isDeleteable"]);
+        let roles = ctx
+            .service
+            .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
+            .await?;
+        let required = roles
+            .iter()
+            .find(|role| role.get("isDeleteable") == Some(&Value::Bool(false)));
+        if let Some(role) = required {
+            let name = role
+                .get("name")
+                .filter(|name| !js::is_falsy(Some(name)))
+                .and_then(Value::as_str)
+                .unwrap_or("This");
+            return refuse(format!(
+                "{name} role cannot be deleted because it is a required role for incident management."
+            ));
+        }
+        Ok(OnDelete::new(delete_by))
     }
 }
 
