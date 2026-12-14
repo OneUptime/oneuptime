@@ -793,13 +793,13 @@ impl ExpoPushClient {
 }
 
 // ============================================================================
-// 5. Web Push (Strict 5-Host WHATWG Allowlist + VAPID ES256 + 404/410 Unverify)
+// 5. Web Push (Strict 6-Host WHATWG Allowlist + VAPID ES256 + 404/410 Unverify)
 // ============================================================================
 
-/// Validates a browser Web Push subscription endpoint strictly against the 5-host
+/// Validates a browser Web Push subscription endpoint strictly against the 6-host
 /// WHATWG allowlist (`push.services.mozilla.com`, `fcm.googleapis.com`,
-/// `android.googleapis.com`, `notify.windows.com`, `push.apple.com`), HTTPS only,
-/// no embedded credentials, no custom port.
+/// `android.googleapis.com`, `jmt17.google.com`, `notify.windows.com`,
+/// `push.apple.com`), HTTPS only, no embedded credentials, no custom port.
 pub fn is_allowed_web_push_endpoint(raw_url: &str) -> bool {
     let Ok(parsed) = Url::parse(raw_url.trim()) else {
         return false;
@@ -867,7 +867,7 @@ pub enum PushEndpointOutcome {
 }
 
 /// Sends an RFC 8291 encrypted Web Push notification with VAPID ES256 auth and
-/// strict 5-host allowlist enforcement.
+/// strict 6-host allowlist enforcement.
 #[allow(clippy::too_many_arguments)]
 pub async fn send_web_push(
     endpoint: &str,
