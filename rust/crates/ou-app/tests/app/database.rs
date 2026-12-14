@@ -96,11 +96,11 @@ async fn every_service_is_built_from_one_config_on_the_apps_pool() -> TestResult
     let config = database.config();
     assert_eq!(config.encryption_secret, secret);
     assert_eq!(config.previous_encryption_secret.as_deref(), Some(previous));
-    // Model changes are published on Valkey; the audit log and the workflow
-    // triggers wait for their ports.
+    // Model changes are published on Valkey and trigger enabled workflows; the
+    // audit log belongs to the Enterprise module.
     assert!(config.realtime_emitter.is_some());
     assert!(config.audit_emitter.is_none());
-    assert!(config.workflow_emitter.is_none());
+    assert!(config.workflow_emitter.is_some());
     // An install that does not bill its projects, as BILLING_ENABLED says.
     assert!(!config.rbac.is_billing_enabled);
     let mut hooks = PgHookRegistry::new();
@@ -292,5 +292,76 @@ async fn mounting_the_routes_fills_the_relay_with_the_session_checks() -> TestRe
     let (_routes, _mounts) = tokio::time::timeout(LIMIT, composition.mount()).await??;
     assert!(relay.is_filled());
     composition.gate.begin_shutdown();
+    Ok(())
+}
+
+/// Creating a workflow-enabled record through the app's shared service starts
+/// enabled workflows listening for it, writing `WorkflowLog` and queueing a
+/// `Workflow` job on PostgreSQL's job queue.
+#[tokio::test]
+async fn creating_a_record_triggers_listening_workflows_on_the_apps_pool() -> TestResult {
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let env = services.env(&[]);
+    let datastores = Datastores::connect(&env, LIMIT).await?;
+    ou_app::workers::ensure_queue(&datastores.postgres).await?;
+    let project = "7d1e2f30-0000-4000-8000-000000000010";
+    let workflow = "7d1e2f30-0000-4000-8000-000000000011";
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1::uuid, 1, 'WF', 'wf')"#,
+    )
+    .bind(project)
+    .execute(&datastores.postgres)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Workflow" ("_id", "version", "projectId", "name", "slug", "isEnabled", "isArchived", "triggerId")
+           VALUES ($1::uuid, 1, $2::uuid, 'On label create', 'on-label-create', true, false, 'label-on-create')"#,
+    )
+    .bind(workflow)
+    .bind(project)
+    .execute(&datastores.postgres)
+    .await?;
+
+    let database = AppDatabase::new(&env, &datastores)?;
+    let label = find_table("Label").ok_or("the Label table")?;
+    let data = json!({
+        "projectId": project,
+        "name": "Production",
+        "slug": "production",
+        "color": "#ff0000",
+    });
+    let props = InteractionProps {
+        tenant_id: Some(project.to_string()),
+        ..InteractionProps::root()
+    };
+    database
+        .service()
+        .create(
+            label,
+            data.as_object().cloned().unwrap_or_default(),
+            &props,
+            vec![],
+        )
+        .await?;
+
+    let logs: Vec<(String, String)> = sqlx::query_as(
+        r#"SELECT "workflowId"::text, "workflowStatus" FROM "WorkflowLog" WHERE "projectId" = $1::uuid"#,
+    )
+    .bind(project)
+    .fetch_all(&datastores.postgres)
+    .await?;
+    assert_eq!(logs, vec![(workflow.to_string(), "Scheduled".to_string())]);
+
+    let queue = ou_workers::PgQueueBackend::new(datastores.postgres.clone());
+    let claimed = ou_workers::WorkerQueueBackend::claim_next(
+        &queue,
+        ou_workers::queues::QueueName::Workflow,
+        "test-worker",
+        std::time::Duration::from_secs(30),
+    )
+    .await?
+    .ok_or("expected queued Workflow job")?;
+    assert_eq!(claimed.payload["data"]["workflowId"], json!(workflow));
     Ok(())
 }
