@@ -102,6 +102,39 @@ const RUST_CLUSTER_KEY_PRESENTERS: Array<string> = [
   // The ingress asks the app for its TLS certificates (CertificateFetch.js's port, #12140).
   "rust/crates/ou-ingress/src/from_app.rs",
 ];
+/*
+ * Every Rust product file outside the HTTP kit that names the header or its
+ * encoder (RUST_CLUSTER_KEY_NAMES), by what it does with the key. A checker
+ * reads it from a request sent to it, and sends none of its own.
+ */
+const RUST_CLUSTER_KEY_CHECKERS: Array<string> = [
+  // The Enterprise server's custom channel sends.
+  "ee/Rust/ou-ee/src/governance.rs",
+  "rust/crates/ou-ingest/src/monitor_ingest.rs",
+  "rust/crates/ou-ingest/src/secondary.rs",
+  "rust/crates/ou-security/src/auth_middleware.rs",
+  "rust/crates/ou-workflow/src/api.rs",
+];
+/*
+ * A sender presents it, on a client that follows no redirect, as Node's
+ * senders do: its own, or the install tools' (RUST_INSTALL_TOOLS_HTTP).
+ */
+const RUST_CLUSTER_KEY_SENDERS: Array<string> = [
+  // The frontend host asks the app for its certificate feed.
+  "rust/crates/ou-frontend-host/src/tls.rs",
+  // oneuptime backup-check-in reports a backup to the app (backup-check-in.js's port).
+  "rust/crates/ou-ops/src/backup_check_in.rs",
+  // oneuptime doctor and the support report ask the app (Doctor.js's port).
+  "rust/crates/ou-ops/src/doctor/mod.rs",
+  "rust/crates/ou-ops/src/report.rs",
+];
+// The install tools' requests, whose client follows no redirect.
+const RUST_INSTALL_TOOLS_HTTP: string = "rust/crates/ou-ops/src/http.rs";
+const RUST_CLUSTER_KEY_NAMES: RegExp =
+  /\b(?:CLUSTER_KEY_HEADER|encode_cluster_key_header_value)\b/;
+const RUST_NO_REDIRECT: string = "Policy::none()";
+const RUST_HTTP_CLIENT: RegExp = /\breqwest\b/;
+const RUST_INSTALL_TOOLS_USE: RegExp = /\buse crate::http::/;
 const RUNNER_REGISTRATION: string =
   "packages/Runner/Services/RegisterRunner.ts";
 const LOG_REDACTION: string = "packages/Common/Server/Utils/LogRedaction.ts";
@@ -3074,17 +3107,19 @@ describe("the key an installation derives for itself is made nowhere else", () =
   });
 });
 
+// A Rust file of the product's: rust/'s or ee/Rust's, not a test.
+function isRustProductFile(relativePath: string): boolean {
+  return (
+    (relativePath.startsWith("rust/") || relativePath.startsWith("ee/Rust/")) &&
+    relativePath.endsWith(".rs") &&
+    !isTestFile(relativePath)
+  );
+}
+
 describe("the Rust codebase presents the cluster key through one module alone, refusing shipped secrets and redirects", () => {
   test("only the centralized Rust cluster-key module names the header, and enforces shipped-secret refusal, URI encoding, and no redirects", () => {
-    const rustFiles: Array<string> = filesBesidesTheProductTypeScript().filter(
-      (relativePath: string): boolean => {
-        return (
-          relativePath.startsWith("rust/") &&
-          relativePath.endsWith(".rs") &&
-          !isTestFile(relativePath)
-        );
-      },
-    );
+    const rustFiles: Array<string> =
+      filesBesidesTheProductTypeScript().filter(isRustProductFile);
 
     const rustFilesNamingHeader: Array<string> = rustFiles.filter(
       (relativePath: string): boolean => {
@@ -3107,9 +3142,7 @@ describe("the Rust codebase presents the cluster key through one module alone, r
     const rustCallers: Array<string> = filesBesidesTheProductTypeScript()
       .filter((relativePath: string): boolean => {
         return (
-          relativePath.startsWith("rust/") &&
-          relativePath.endsWith(".rs") &&
-          !isTestFile(relativePath) &&
+          isRustProductFile(relativePath) &&
           relativePath !== RUST_CLUSTER_KEY_MODULE &&
           relativePath !== "rust/crates/ou-http-kit/src/lib.rs"
         );
@@ -3120,5 +3153,143 @@ describe("the Rust codebase presents the cluster key through one module alone, r
       .sort();
 
     expect(rustCallers).toEqual([...RUST_CLUSTER_KEY_PRESENTERS].sort());
+  });
+});
+
+/*
+ * What is wrong with the Rust files `texts` holds, by path, that name the
+ * header or its encoder: each must be a listed checker, which builds no HTTP
+ * client, or a listed sender, which builds its own with no redirect
+ * followed or, among the install tools, sends through theirs.
+ */
+function rustClusterKeyRefusals(texts: Map<string, string>): Array<string> {
+  const refusals: Array<string> = [];
+  const toolsFollowNoRedirect: boolean = (
+    texts.get(RUST_INSTALL_TOOLS_HTTP) || ""
+  ).includes(RUST_NO_REDIRECT);
+
+  for (const [relativePath, text] of texts) {
+    if (!RUST_CLUSTER_KEY_NAMES.test(text)) {
+      continue;
+    }
+
+    if (RUST_CLUSTER_KEY_CHECKERS.includes(relativePath)) {
+      if (RUST_HTTP_CLIENT.test(text)) {
+        refusals.push(
+          `${relativePath} is a checker that makes requests: list it as a sender`,
+        );
+      }
+    } else if (RUST_CLUSTER_KEY_SENDERS.includes(relativePath)) {
+      const throughTheTools: boolean =
+        relativePath.startsWith("rust/crates/ou-ops/src/") &&
+        RUST_INSTALL_TOOLS_USE.test(text) &&
+        toolsFollowNoRedirect;
+
+      if (!text.includes(RUST_NO_REDIRECT) && !throughTheTools) {
+        refusals.push(
+          `${relativePath} is a sender whose client may follow a redirect`,
+        );
+      }
+    } else {
+      refusals.push(
+        `${relativePath} names the header or its encoder, and is neither a listed checker nor a listed sender`,
+      );
+    }
+  }
+
+  return refusals;
+}
+
+describe("every Rust sender of the cluster key is listed and refuses redirects, as Node's do", () => {
+  test("each Rust file outside the HTTP kit that names the header or its encoder is a listed checker or a listed sender, and keeps to what it is", () => {
+    const texts: Map<string, string> = new Map<string, string>(
+      filesBesidesTheProductTypeScript()
+        .filter((relativePath: string): boolean => {
+          return (
+            isRustProductFile(relativePath) &&
+            !relativePath.startsWith("rust/crates/ou-http-kit/")
+          );
+        })
+        .map((relativePath: string): [string, string] => {
+          return [relativePath, textOf(relativePath)];
+        }),
+    );
+
+    expect(rustClusterKeyRefusals(texts)).toEqual([]);
+
+    // Each listed file still names one: the lists hold no file that left.
+    for (const listed of [
+      ...RUST_CLUSTER_KEY_CHECKERS,
+      ...RUST_CLUSTER_KEY_SENDERS,
+    ]) {
+      expect([
+        listed,
+        RUST_CLUSTER_KEY_NAMES.test(texts.get(listed) || ""),
+      ]).toEqual([listed, true]);
+    }
+  });
+
+  test("a Rust file that breaks those rules fails them", () => {
+    const naming: string = "use ou_http_kit::CLUSTER_KEY_HEADER;\n";
+    const ownClient: string =
+      "let client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build()?;\n";
+    const tools: Map<string, string> = new Map<string, string>([
+      [
+        RUST_INSTALL_TOOLS_HTTP,
+        "reqwest::Client::builder().redirect(Policy::none())",
+      ],
+    ]);
+
+    // A file of none of the lists.
+    expect(
+      rustClusterKeyRefusals(
+        new Map<string, string>([["rust/crates/ou-new/src/lib.rs", naming]]),
+      ),
+    ).toEqual([
+      "rust/crates/ou-new/src/lib.rs names the header or its encoder, and is neither a listed checker nor a listed sender",
+    ]);
+
+    // A sender whose client follows redirects.
+    const sender: string = RUST_CLUSTER_KEY_SENDERS[0]!;
+    expect(
+      rustClusterKeyRefusals(
+        new Map<string, string>([[sender, naming + ownClient]]),
+      ),
+    ).toEqual([]);
+    expect(
+      rustClusterKeyRefusals(
+        new Map<string, string>([
+          [sender, naming + "let client = reqwest::Client::new();\n"],
+        ]),
+      ),
+    ).toEqual([`${sender} is a sender whose client may follow a redirect`]);
+
+    // An install tool sends through the tools' client, while it follows no redirect.
+    const tool: string = "rust/crates/ou-ops/src/report.rs";
+    const throughTheTools: string =
+      naming + "use crate::http::{ask, Request};\n";
+    expect(
+      rustClusterKeyRefusals(
+        new Map<string, string>([...tools, [tool, throughTheTools]]),
+      ),
+    ).toEqual([]);
+    expect(
+      rustClusterKeyRefusals(
+        new Map<string, string>([
+          [RUST_INSTALL_TOOLS_HTTP, "reqwest::Client::builder()"],
+          [tool, throughTheTools],
+        ]),
+      ),
+    ).toEqual([`${tool} is a sender whose client may follow a redirect`]);
+
+    // A checker that makes requests.
+    const checker: string = RUST_CLUSTER_KEY_CHECKERS[0]!;
+    expect(
+      rustClusterKeyRefusals(
+        new Map<string, string>([[checker, naming + ownClient]]),
+      ),
+    ).toEqual([
+      `${checker} is a checker that makes requests: list it as a sender`,
+    ]);
   });
 });
