@@ -2326,6 +2326,7 @@ dependencies = [
  "flate2",
  "http",
  "ou-config",
+ "ou-ops",
  "ou-schema-ir",
  "reqwest",
  "serde",
