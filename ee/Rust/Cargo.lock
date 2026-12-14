@@ -2045,13 +2045,13 @@ dependencies = [
  "fred",
  "moka",
  "ou-config",
+ "ou-http-kit",
  "parking_lot",
  "percent-encoding",
  "rustls",
  "thiserror",
  "tokio",
  "uuid",
- "webpki-roots 0.26.11",
 ]
 
 [[package]]

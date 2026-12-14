@@ -10,6 +10,7 @@ use fred::types::config::TlsConnector;
 use moka::future::Cache;
 use moka::ops::compute::{CompResult, Op};
 use ou_config::{ConfigError, ConfigWarning, EnvSource};
+use ou_http_kit::TrustRoots;
 use parking_lot::Mutex;
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use rustls::pki_types::pem::PemObject;
@@ -601,19 +602,19 @@ fn tls_client_config(tls: &ValkeyTls) -> Result<rustls::ClientConfig, fred::erro
     }
 }
 
-/// The certificates `ca` holds when it is set, else the web PKI roots.
-fn trusted_roots(ca: Option<&str>) -> Result<rustls::RootCertStore, fred::error::Error> {
+/// The certificates `ca` holds when it is set, else this process's roots (the web
+/// PKI's and those of the file `NODE_EXTRA_CA_CERTS` names), as Node's `tls.connect`
+/// trusts them without a `ca`.
+fn trusted_roots(ca: Option<&str>) -> Result<Arc<rustls::RootCertStore>, fred::error::Error> {
+    let Some(pem) = ca else {
+        return Ok(TrustRoots::of_process().store());
+    };
     let mut roots = rustls::RootCertStore::empty();
-    match ca {
-        Some(pem) => {
-            roots.add_parsable_certificates(pem_certificates(pem));
-        }
-        None => roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned()),
-    }
+    roots.add_parsable_certificates(pem_certificates(pem));
     if roots.is_empty() {
         return Err(tls_setting_error("VALKEY_TLS_CA holds no PEM certificate"));
     }
-    Ok(roots)
+    Ok(Arc::new(roots))
 }
 
 /// The client certificate chain in `pem`, leaf first.
