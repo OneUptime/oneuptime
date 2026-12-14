@@ -1462,6 +1462,7 @@ async fn governance_stealth_branding_audit_export_compliance_and_16_area_assembl
         "/clickhouse-telemetry-ingestion",
         "/clickhouse-telemetry-ingestion-by-project",
         "/postgres-cluster",
+        "/postgres-activity",
     ] {
         assert_eq!(
             health_app

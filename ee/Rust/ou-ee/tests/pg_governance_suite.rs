@@ -31,9 +31,11 @@ use ou_ee::governance::{
     build_pg_custom_channel_router, build_pg_help_and_support_router,
     build_pg_session_length_router, build_pg_team_compliance_router, build_pg_white_label_router,
     build_postgres_tool_env, candidate_postgres_bin_dirs, find_postgres_tool_sets,
-    get_postgres_major, parse_postgres_tool_version, pick_postgres_tool_set, run_postgres_tool,
-    summarize_tool_error, PgAuditLogRecorder, PgGovernanceApiState, PgGovernanceStore,
-    AUDIT_LOG_CH_TABLE, BACKUP_POSTGRES_BIN_DIR_ENV,
+    format_pg_active_query, format_pg_blocked_session, format_pg_vacuum_progress,
+    get_postgres_major, map_pg_statements_result, parse_postgres_tool_version,
+    pick_postgres_tool_set, run_postgres_tool, summarize_tool_error, PgAuditLogRecorder,
+    PgGovernanceApiState, PgGovernanceStore, ACTIVITY_QUERY_TEXT_LENGTH, AUDIT_LOG_CH_TABLE,
+    BACKUP_POSTGRES_BIN_DIR_ENV,
 };
 use ou_ee::license::{
     compute_ed25519_jwk_thumbprint, issue_license_token, InMemoryLicenseInputsLoader,
@@ -1309,12 +1311,148 @@ async fn pg_governance_store_and_all_8_routers() -> TestResult {
         "/clickhouse-telemetry-ingestion",
         "/clickhouse-telemetry-ingestion-by-project",
         "/postgres-cluster",
+        "/postgres-activity",
     ] {
         assert_eq!(
             send(&ah, "GET", path, &[admin], None).await?.0,
             StatusCode::OK
         );
     }
+    // /postgres-activity is JWT-only (refuses static master API key and non-admins) and requires InstanceHealth.
+    assert_eq!(
+        send(
+            &ah,
+            "GET",
+            "/postgres-activity",
+            &[ids.master_api_key()],
+            None
+        )
+        .await?
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        send(&ah, "GET", "/postgres-activity", &[user], None)
+            .await?
+            .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    // Exercise live activeQueries + blockedSessions on real PostgreSQL!
+    sqlx::query(
+        r#"CREATE TABLE IF NOT EXISTS _test_pg_activity_lock (id INT PRIMARY KEY, val INT)"#,
+    )
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO _test_pg_activity_lock (id, val) VALUES (1, 1) ON CONFLICT (id) DO NOTHING"#,
+    )
+    .execute(&pool)
+    .await?;
+    let mut blocker_tx = pool.begin().await?;
+    sqlx::query("SELECT val FROM _test_pg_activity_lock WHERE id = 1 FOR UPDATE")
+        .fetch_one(&mut *blocker_tx)
+        .await?;
+    let pool_for_blocked = pool.clone();
+    let blocked_task = tokio::spawn(async move {
+        let _ = sqlx::query("UPDATE _test_pg_activity_lock SET val = 2 WHERE id = 1")
+            .execute(&pool_for_blocked)
+            .await;
+    });
+    // Wait briefly until PostgreSQL records the blocked UPDATE in pg_stat_activity.
+    let mut observed_activity = json!({});
+    for _ in 0..30 {
+        let (act_status, act_body) = send(&ah, "GET", "/postgres-activity", &[admin], None).await?;
+        assert_eq!(act_status, StatusCode::OK);
+        assert_eq!(act_body["connected"], true);
+        if act_body["blockedSessions"]
+            .as_array()
+            .is_some_and(|rows| !rows.is_empty())
+        {
+            observed_activity = act_body;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    blocker_tx.rollback().await?;
+    let _ = blocked_task.await;
+    sqlx::query("DROP TABLE IF EXISTS _test_pg_activity_lock")
+        .execute(&pool)
+        .await?;
+    assert_eq!(observed_activity["connected"], true);
+    assert!(observed_activity["activeQueries"]
+        .as_array()
+        .is_some_and(|rows| !rows.is_empty()));
+    let blocked_rows = observed_activity["blockedSessions"]
+        .as_array()
+        .ok_or("blockedSessions missing")?;
+    assert!(!blocked_rows.is_empty());
+    assert!(blocked_rows[0]["blockedPid"].is_i64());
+    assert!(blocked_rows[0]["blockingPid"].is_i64());
+    assert!(blocked_rows[0]["blockedQuery"]
+        .as_str()
+        .is_some_and(|q| q.contains("_test_pg_activity_lock")));
+    assert!(observed_activity["statementsAvailable"].is_boolean());
+    assert!(observed_activity["topStatements"].is_array());
+    assert!(observed_activity["vacuumProgress"].is_array());
+
+    // Unit-verify all row formatters and pg_stat_statements available/unavailable mapping.
+    assert_eq!(ACTIVITY_QUERY_TEXT_LENGTH, 500);
+    let formatted_active = format_pg_active_query((
+        10,
+        Some("app".to_string()),
+        Some(String::new()),
+        Some("10.0.0.1".to_string()),
+        Some("active".to_string()),
+        None,
+        None,
+        Some(5),
+        Some(6),
+        Some("SELECT pg_sleep(10)".to_string()),
+    ));
+    assert_eq!(formatted_active["pid"], 10);
+    assert!(formatted_active["applicationName"].is_null());
+    assert_eq!(formatted_active["query"], "SELECT pg_sleep(10)");
+    let formatted_blocked = format_pg_blocked_session((
+        11,
+        Some("app".to_string()),
+        Some(30),
+        Some("UPDATE a SET b = 1".to_string()),
+        12,
+        None,
+        Some("idle in transaction".to_string()),
+        None,
+    ));
+    assert_eq!(formatted_blocked["blockedPid"], 11);
+    assert_eq!(formatted_blocked["blockingPid"], 12);
+    assert!(formatted_blocked["blockingUser"].is_null());
+    let (avail_ok, top_ok) = map_pg_statements_result(Ok(vec![(
+        Some("SELECT * FROM x WHERE id = $1".to_string()),
+        10,
+        Some(150),
+        Some(15.5),
+        Some(40),
+        10,
+        Some(99.5),
+    )]));
+    assert!(avail_ok);
+    assert_eq!(top_ok.len(), 1);
+    assert_eq!(top_ok[0]["totalMilliseconds"], 150);
+    assert_eq!(top_ok[0]["meanMilliseconds"], 15.5);
+    assert_eq!(top_ok[0]["cacheHitRatio"], 99.5);
+    let (avail_err, top_err) = map_pg_statements_result(Err(sqlx::Error::RowNotFound));
+    assert!(!avail_err);
+    assert!(top_err.is_empty());
+    let formatted_vac = format_pg_vacuum_progress((
+        13,
+        Some("Log".to_string()),
+        Some("scanning heap".to_string()),
+        Some(100),
+        Some(50),
+        Some(50.0),
+    ));
+    assert_eq!(formatted_vac["pid"], 13);
+    assert_eq!(formatted_vac["tableName"], "Log");
+    assert_eq!(formatted_vac["percentScanned"], 50.0);
     // Read-only query console: SELECT works on postgres (bigint, int, bool, text, null) & clickhouse; writes & invalid SQL refused!
     let (st, qres) = send(
         &ah,
@@ -1503,7 +1641,7 @@ async fn pg_governance_store_and_all_8_routers() -> TestResult {
     );
     assert_eq!(
         send(
-            &build_pg_admin_health_router(unlic_state, ids.auth()),
+            &build_pg_admin_health_router(unlic_state.clone(), ids.auth()),
             "GET",
             "/overview",
             &[admin],
@@ -1562,6 +1700,33 @@ async fn pg_governance_store_and_all_8_routers() -> TestResult {
             .await?
             .0,
         StatusCode::INTERNAL_SERVER_ERROR
+    );
+    let (closed_act_status, closed_act_body) =
+        send(&closed_ah, "GET", "/postgres-activity", &[admin], None).await?;
+    assert_eq!(closed_act_status, StatusCode::OK);
+    assert_eq!(
+        closed_act_body,
+        json!({
+            "connected": false,
+            "activeQueries": [],
+            "blockedSessions": [],
+            "statementsAvailable": false,
+            "topStatements": [],
+            "vacuumProgress": [],
+        })
+    );
+    // Unlicensed /postgres-activity returns 403 Forbidden.
+    assert_eq!(
+        send(
+            &build_pg_admin_health_router(unlic_state.clone(), ids.auth()),
+            "GET",
+            "/postgres-activity",
+            &[admin],
+            None,
+        )
+        .await?
+        .0,
+        StatusCode::FORBIDDEN
     );
 
     // Empty GlobalConfig fallback in load_branding().

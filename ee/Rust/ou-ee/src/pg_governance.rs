@@ -54,6 +54,152 @@ pub const MAX_AUDIT_RETENTION_DAYS: i64 = 180;
 /// Environment variable naming a custom PostgreSQL client tools directory.
 pub const BACKUP_POSTGRES_BIN_DIR_ENV: &str = "BACKUP_POSTGRES_BIN_DIR";
 
+/// Maximum statement text length returned per query by `GET /admin/health/postgres-activity`.
+pub const ACTIVITY_QUERY_TEXT_LENGTH: i32 = 500;
+
+/// Row returned from `pg_stat_activity` for `activeQueries`.
+pub type PgActiveQueryRow = (
+    i32,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<i64>,
+    Option<i64>,
+    Option<String>,
+);
+
+/// Row returned from `pg_stat_activity` + `pg_blocking_pids()` for `blockedSessions`.
+pub type PgBlockedSessionRow = (
+    i32,
+    Option<String>,
+    Option<i64>,
+    Option<String>,
+    i32,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
+
+/// Row returned from `pg_stat_statements` for `topStatements`.
+pub type PgTopStatementRow = (
+    Option<String>,
+    i64,
+    Option<i64>,
+    Option<f64>,
+    Option<i64>,
+    i64,
+    Option<f64>,
+);
+
+/// Row returned from `pg_stat_progress_vacuum` for `vacuumProgress`.
+pub type PgVacuumProgressRow = (
+    i32,
+    Option<String>,
+    Option<String>,
+    Option<i64>,
+    Option<i64>,
+    Option<f64>,
+);
+
+fn non_empty_opt(value: Option<String>) -> Option<String> {
+    value.filter(|s| !s.is_empty())
+}
+
+/// Maps one `pg_stat_activity` row into the `activeQueries` JSON object expected by `PostgresCluster.tsx`.
+pub fn format_pg_active_query(row: PgActiveQueryRow) -> serde_json::Value {
+    let (
+        pid,
+        username,
+        application_name,
+        client_addr,
+        state,
+        wait_event_type,
+        wait_event,
+        query_age_seconds,
+        transaction_age_seconds,
+        query,
+    ) = row;
+    serde_json::json!({
+        "pid": pid,
+        "username": non_empty_opt(username),
+        "applicationName": non_empty_opt(application_name),
+        "clientAddr": non_empty_opt(client_addr),
+        "state": non_empty_opt(state),
+        "waitEventType": non_empty_opt(wait_event_type),
+        "waitEvent": non_empty_opt(wait_event),
+        "queryAgeSeconds": query_age_seconds,
+        "transactionAgeSeconds": transaction_age_seconds,
+        "query": non_empty_opt(query),
+    })
+}
+
+/// Maps one lock-blocking pair row into the `blockedSessions` JSON object expected by `PostgresCluster.tsx`.
+pub fn format_pg_blocked_session(row: PgBlockedSessionRow) -> serde_json::Value {
+    let (
+        blocked_pid,
+        blocked_user,
+        blocked_for_seconds,
+        blocked_query,
+        blocking_pid,
+        blocking_user,
+        blocking_state,
+        blocking_query,
+    ) = row;
+    serde_json::json!({
+        "blockedPid": blocked_pid,
+        "blockedUser": non_empty_opt(blocked_user),
+        "blockedForSeconds": blocked_for_seconds,
+        "blockedQuery": non_empty_opt(blocked_query),
+        "blockingPid": blocking_pid,
+        "blockingUser": non_empty_opt(blocking_user),
+        "blockingState": non_empty_opt(blocking_state),
+        "blockingQuery": non_empty_opt(blocking_query),
+    })
+}
+
+/// Maps one `pg_stat_statements` row into the `topStatements` JSON object expected by `PostgresCluster.tsx`.
+pub fn format_pg_top_statement(row: PgTopStatementRow) -> serde_json::Value {
+    let (query, calls, total_ms, mean_ms, max_ms, rows, cache_hit_ratio) = row;
+    serde_json::json!({
+        "query": non_empty_opt(query),
+        "calls": calls,
+        "totalMilliseconds": total_ms,
+        "meanMilliseconds": mean_ms,
+        "maxMilliseconds": max_ms,
+        "rows": rows,
+        "cacheHitRatio": cache_hit_ratio,
+    })
+}
+
+/// Maps one `pg_stat_progress_vacuum` row into the `vacuumProgress` JSON object expected by `PostgresCluster.tsx`.
+pub fn format_pg_vacuum_progress(row: PgVacuumProgressRow) -> serde_json::Value {
+    let (pid, table_name, phase, heap_blks_total, heap_blks_scanned, percent_scanned) = row;
+    serde_json::json!({
+        "pid": pid,
+        "tableName": non_empty_opt(table_name),
+        "phase": non_empty_opt(phase),
+        "heapBlocksTotal": heap_blks_total,
+        "heapBlocksScanned": heap_blks_scanned,
+        "percentScanned": percent_scanned,
+    })
+}
+
+/// Converts a `pg_stat_statements` query outcome into `(statementsAvailable, topStatements)`.
+pub fn map_pg_statements_result(
+    result: Result<Vec<PgTopStatementRow>, sqlx::Error>,
+) -> (bool, Vec<serde_json::Value>) {
+    match result {
+        Ok(rows) => (
+            true,
+            rows.into_iter().map(format_pg_top_statement).collect(),
+        ),
+        Err(_) => (false, Vec::new()),
+    }
+}
+
 /// PostgreSQL major versions probed in `/usr/libexec/postgresql<N>` and
 /// `/usr/lib/postgresql/<N>/bin` (`PostgresTools.ts`).
 const SEARCHED_PG_MAJORS: &[u32] = &[12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22];
@@ -1219,6 +1365,136 @@ impl PgGovernanceStore {
         }))
     }
 
+    /// Reads live PostgreSQL activity for `GET /admin/health/postgres-activity`
+    /// (`ee/Server/AdminHealth/HealthDashboards.ts`: `getPostgresActivity`):
+    /// running queries, lock blocking pairs, `pg_stat_statements` (when installed),
+    /// and vacuum progress. Statement text is truncated in SQL to
+    /// [`ACTIVITY_QUERY_TEXT_LENGTH`] characters and this probe's own backend is
+    /// excluded via `a.pid <> pg_backend_pid()`.
+    pub async fn postgres_activity_snapshot(&self) -> serde_json::Value {
+        if sqlx::query_scalar::<_, i32>("SELECT 1")
+            .fetch_one(&self.pool)
+            .await
+            .is_err()
+        {
+            return serde_json::json!({
+                "connected": false,
+                "activeQueries": [],
+                "blockedSessions": [],
+                "statementsAvailable": false,
+                "topStatements": [],
+                "vacuumProgress": [],
+            });
+        }
+
+        let active_rows: Vec<PgActiveQueryRow> = sqlx::query_as(
+            r#"SELECT
+                 a.pid,
+                 a.usename::text AS username,
+                 a.application_name,
+                 host(a.client_addr) AS client_addr,
+                 a.state,
+                 a.wait_event_type,
+                 a.wait_event,
+                 ROUND(EXTRACT(EPOCH FROM (now() - a.query_start)))::bigint AS query_age_seconds,
+                 ROUND(EXTRACT(EPOCH FROM (now() - a.xact_start)))::bigint AS transaction_age_seconds,
+                 LEFT(a.query, $1) AS query
+               FROM pg_stat_activity a
+               WHERE a.backend_type = 'client backend'
+                 AND a.state IS NOT NULL
+                 AND a.state <> 'idle'
+                 AND a.pid <> pg_backend_pid()
+               ORDER BY a.query_start ASC NULLS LAST
+               LIMIT 20"#,
+        )
+        .bind(ACTIVITY_QUERY_TEXT_LENGTH)
+        .fetch_all(&self.pool)
+        .await
+        .unwrap_or_default();
+        let active_queries: Vec<serde_json::Value> = active_rows
+            .into_iter()
+            .map(format_pg_active_query)
+            .collect();
+
+        let blocked_rows: Vec<PgBlockedSessionRow> = sqlx::query_as(
+            r#"SELECT
+                 blocked.pid AS blocked_pid,
+                 blocked.usename::text AS blocked_user,
+                 ROUND(EXTRACT(EPOCH FROM (now() - blocked.query_start)))::bigint AS blocked_for_seconds,
+                 LEFT(blocked.query, $1) AS blocked_query,
+                 blocker.pid AS blocking_pid,
+                 blocker.usename::text AS blocking_user,
+                 blocker.state AS blocking_state,
+                 LEFT(blocker.query, $1) AS blocking_query
+               FROM pg_stat_activity blocked
+               JOIN LATERAL unnest(pg_blocking_pids(blocked.pid)) AS b(pid) ON true
+               JOIN pg_stat_activity blocker ON blocker.pid = b.pid
+               ORDER BY blocked_for_seconds DESC NULLS LAST
+               LIMIT 10"#,
+        )
+        .bind(ACTIVITY_QUERY_TEXT_LENGTH)
+        .fetch_all(&self.pool)
+        .await
+        .unwrap_or_default();
+        let blocked_sessions: Vec<serde_json::Value> = blocked_rows
+            .into_iter()
+            .map(format_pg_blocked_session)
+            .collect();
+
+        let statements_res: Result<Vec<PgTopStatementRow>, sqlx::Error> = sqlx::query_as(
+            r#"SELECT
+                 LEFT(s.query, $1) AS query,
+                 s.calls,
+                 ROUND(s.total_exec_time::numeric)::bigint AS total_ms,
+                 ROUND(s.mean_exec_time::numeric, 2)::double precision AS mean_ms,
+                 ROUND(s.max_exec_time::numeric)::bigint AS max_ms,
+                 s.rows,
+                 CASE WHEN (s.shared_blks_hit + s.shared_blks_read) > 0
+                      THEN ROUND(s.shared_blks_hit::numeric / (s.shared_blks_hit + s.shared_blks_read) * 100, 1)::double precision
+                      ELSE NULL END AS cache_hit_ratio
+               FROM pg_stat_statements s
+               JOIN pg_database d ON d.oid = s.dbid
+               WHERE d.datname = current_database()
+               ORDER BY s.total_exec_time DESC
+               LIMIT 10"#,
+        )
+        .bind(ACTIVITY_QUERY_TEXT_LENGTH)
+        .fetch_all(&self.pool)
+        .await;
+        let (statements_available, top_statements) = map_pg_statements_result(statements_res);
+
+        let vacuum_rows: Vec<PgVacuumProgressRow> = sqlx::query_as(
+            r#"SELECT
+                 p.pid,
+                 c.relname::text AS table_name,
+                 p.phase,
+                 p.heap_blks_total,
+                 p.heap_blks_scanned,
+                 CASE WHEN p.heap_blks_total > 0
+                      THEN ROUND(p.heap_blks_scanned::numeric / p.heap_blks_total * 100, 1)::double precision
+                      ELSE NULL END AS percent_scanned
+               FROM pg_stat_progress_vacuum p
+               LEFT JOIN pg_class c ON c.oid = p.relid
+               WHERE p.datname = current_database()"#,
+        )
+        .fetch_all(&self.pool)
+        .await
+        .unwrap_or_default();
+        let vacuum_progress: Vec<serde_json::Value> = vacuum_rows
+            .into_iter()
+            .map(format_pg_vacuum_progress)
+            .collect();
+
+        serde_json::json!({
+            "connected": true,
+            "activeQueries": active_queries,
+            "blockedSessions": blocked_sessions,
+            "statementsAvailable": statements_available,
+            "topStatements": top_statements,
+            "vacuumProgress": vacuum_progress,
+        })
+    }
+
     /// Probes Valkey/Redis connectivity.
     pub async fn redis_health_snapshot(&self) -> serde_json::Value {
         let connected = match &self.cache {
@@ -1420,6 +1696,7 @@ pub fn build_pg_admin_health_router(state: Arc<PgGovernanceApiState>, auth: EeAu
             get(pg_admin_health_ch_ingestion_by_project),
         )
         .route("/postgres-cluster", get(pg_admin_health_pg_cluster))
+        .route("/postgres-activity", get(pg_admin_health_pg_activity))
         .route("/query/{engine}", post(pg_admin_health_query))
         .with_state(state);
     with_callers(router, auth)
@@ -2028,6 +2305,18 @@ async fn pg_admin_health_pg_cluster(
         .postgres_health_snapshot()
         .await
         .map_err(gov_db_error)?;
+    Ok((StatusCode::OK, Json(snap)).into_response())
+}
+
+/// `GET /postgres-activity` (`HealthDashboards.ts`): JWT-only master admin
+/// (no static master API key) because it returns live statement text.
+async fn pg_admin_health_pg_activity(
+    State(state): State<Arc<PgGovernanceApiState>>,
+    Extension(caller): Extension<Caller>,
+) -> Result<Response, Response> {
+    caller.master_admin().await?;
+    pg_require_instance_health(&state).await?;
+    let snap = state.store.postgres_activity_snapshot().await;
     Ok((StatusCode::OK, Json(snap)).into_response())
 }
 

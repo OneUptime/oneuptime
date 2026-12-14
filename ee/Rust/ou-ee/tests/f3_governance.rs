@@ -1262,6 +1262,7 @@ async fn admin_health_routes_need_an_admin_and_the_feature() -> TestResult {
             true,
         ),
         (Method::GET, "/postgres-cluster", true),
+        (Method::GET, "/postgres-activity", false),
         (Method::POST, "/query/postgres", false),
     ] {
         let key_answer = if takes_the_key {

@@ -860,6 +860,7 @@ pub fn build_admin_health_router(state: Arc<GovernanceApiState>, auth: EeAuth) -
             get(admin_health_clickhouse_ingestion_by_project),
         )
         .route("/postgres-cluster", get(admin_health_postgres_cluster))
+        .route("/postgres-activity", get(admin_health_postgres_activity))
         .route("/query/{engine}", post(admin_health_query_engine))
         .with_state(state);
     with_callers(router, auth)
@@ -1497,6 +1498,32 @@ async fn admin_health_postgres_cluster(
     (
         StatusCode::OK,
         Json(serde_json::json!({ "connections": 0 })),
+    )
+        .into_response()
+}
+
+/// `GET /postgres-activity` (`HealthDashboards.ts`): JWT-only master admin
+/// (never a static master API key) because the live handler returns statement text.
+async fn admin_health_postgres_activity(
+    State(state): State<Arc<GovernanceApiState>>,
+    Extension(caller): Extension<Caller>,
+) -> Response {
+    if let Err(refusal) = caller.master_admin().await {
+        return refusal;
+    }
+    if let Err(resp) = require_instance_health(&state).await {
+        return resp;
+    }
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "connected": false,
+            "activeQueries": [],
+            "blockedSessions": [],
+            "statementsAvailable": false,
+            "topStatements": [],
+            "vacuumProgress": [],
+        })),
     )
         .into_response()
 }
