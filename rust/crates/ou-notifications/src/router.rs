@@ -251,6 +251,27 @@ pub fn notification_router(state: Arc<NotificationRouterState>) -> Router {
         .merge(core.clone())
         .nest("/api/notification", core)
         .merge(workspace_routes(&state))
+        .merge(admin_email_routes())
+        .with_state(state)
+}
+
+/// The notification routes a server mounts (#13848): those of [`notification_router`]
+/// that answer as Node's notification routes do and keep nothing in memory that Node
+/// keeps in its tables - `/email/send`, the master admin's broadcast emails and the
+/// push relay. The rest join it as each is ported. Node's core routes are served at
+/// the root and under `/api/notification`, as Node mounts them.
+pub fn server_notification_router(state: Arc<NotificationRouterState>) -> Router {
+    let core = server_core_routes(&state);
+    Router::new()
+        .merge(core.clone())
+        .nest("/api/notification", core)
+        .merge(admin_email_routes())
+        .with_state(state)
+}
+
+/// The master admin's email routes, where Node's AdminAPI serves them.
+fn admin_email_routes() -> Router<Arc<NotificationRouterState>> {
+    Router::new()
         .route(
             "/api/admin/email/send-test",
             post(admin_email::handle_send_test),
@@ -259,15 +280,13 @@ pub fn notification_router(state: Arc<NotificationRouterState>) -> Router {
             "/api/admin/email/send-to-all-users",
             post(admin_email::handle_send_to_all_users),
         )
-        .with_state(state)
 }
 
-fn core_notification_routes(
+/// The core routes a server mounts (see [`server_notification_router`]).
+fn server_core_routes(
     state: &Arc<NotificationRouterState>,
 ) -> Router<Arc<NotificationRouterState>> {
-    // Signed by the provider that calls them, or open by design (the push relay).
     let open = Router::new()
-        .route("/email/events/{provider}", post(handle_email_events))
         // Behind MasterAdminAuthorization, as Node mounts BroadcastEmailAPI.
         .route(
             "/broadcast-email/send-test",
@@ -277,6 +296,23 @@ fn core_notification_routes(
             "/broadcast-email/send-to-all-users",
             post(admin_email::handle_send_to_all_users),
         )
+        // Open by design, as Node's PushRelayAPI is.
+        .nest_service("/push-relay", push_relay_routes(Arc::clone(state)));
+    let internal = Router::new()
+        .route("/email/send", post(handle_email_send))
+        .route_layer(axum::middleware::from_fn_with_state(
+            Arc::clone(state),
+            require_cluster_key,
+        ));
+    open.merge(internal)
+}
+
+fn core_notification_routes(
+    state: &Arc<NotificationRouterState>,
+) -> Router<Arc<NotificationRouterState>> {
+    // Signed by the provider that calls them.
+    let open = Router::new()
+        .route("/email/events/{provider}", post(handle_email_events))
         .route(
             "/sms/status-callback/{token}",
             post(handle_twilio_status_callback),
@@ -295,12 +331,10 @@ fn core_notification_routes(
         .route(
             "/whatsapp/webhook",
             get(handle_whatsapp_webhook_verify).post(handle_whatsapp_webhook_event),
-        )
-        .nest_service("/push-relay", push_relay_routes(Arc::clone(state)));
+        );
     // Each of these sends with this server's credentials, or buys and releases its
     // phone numbers: only OneUptime's own services may ask, with the cluster-key header.
     let internal = Router::new()
-        .route("/email/send", post(handle_email_send))
         .route("/smtp-config/test", post(handle_smtp_config_test))
         .route("/sms/send", post(handle_sms_send))
         .route("/call/make-call", post(handle_call_make))
@@ -324,7 +358,7 @@ fn core_notification_routes(
             Arc::clone(state),
             require_cluster_key,
         ));
-    open.merge(internal)
+    server_core_routes(state).merge(open).merge(internal)
 }
 
 /// Node's `ClusterKeyAuthorization.isAuthorizedServiceMiddleware`: the request names

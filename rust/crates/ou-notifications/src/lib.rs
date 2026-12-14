@@ -45,7 +45,9 @@ pub use messaging_push::{
     WhatsAppDeliveryStatus, WhatsAppSendOnItsWay, WhatsAppSending, WhatsAppSendsOnTheirWay,
     WHATSAPP_AUTHENTICATION_TEMPLATES,
 };
-pub use router::{notification_router, EmailEventSecrets, NotificationRouterState};
+pub use router::{
+    notification_router, server_notification_router, EmailEventSecrets, NotificationRouterState,
+};
 pub use rules::{
     does_condition_match, does_condition_value_match, evaluate_merged_page_standing,
     find_cover_page, get_due_repeat_number, get_due_rule_execution, get_first_owed_rule_execution,
