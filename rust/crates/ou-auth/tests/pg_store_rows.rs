@@ -9,16 +9,21 @@
 //! `UserSession` with `UserSessionService.createSession`,
 //! `renewSessionWithNewRefreshToken` and `revokeSessionById`, and
 //! `EmailVerificationToken`), and what Node reads is the query it reads with
-//! (`findActiveSessionByRefreshToken`).
+//! (`findActiveSessionByRefreshToken`). The sessions a write ends are
+//! announced as `UserSessionService`'s `onUpdateSuccess` announces them.
 
+use async_trait::async_trait;
 use chrono::{Duration, Utc};
 use ou_auth::account_links::hash_link_token;
 use ou_auth::crypto_tokens::PasswordHash;
 use ou_auth::pg_store::PgIdentityStore;
 use ou_auth::router::{EmailVerificationTokenRecord, IdentityStore, SessionRenewal, UserRecord};
 use ou_auth::{AuthConfig, HttpProtocol};
+use ou_db_pg::{AccessChange, AccessChangeAnnouncer};
+use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
+use std::sync::Arc;
 use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -352,5 +357,94 @@ async fn rows_rust_writes_are_read_by_node() -> TestResult {
     let expires: chrono::DateTime<Utc> = link.try_get("expires")?;
     assert!(expires > Utc::now() + Duration::days(2));
     assert_eq!(link.try_get::<i32, _>("version")?, 1);
+    Ok(())
+}
+
+/// The changes announced, in order.
+#[derive(Debug, Default)]
+struct Announced(Mutex<Vec<AccessChange>>);
+
+impl Announced {
+    fn take(&self) -> Vec<AccessChange> {
+        std::mem::take(&mut *self.0.lock())
+    }
+}
+
+#[async_trait]
+impl AccessChangeAnnouncer for Announced {
+    async fn announce(&self, change: AccessChange) {
+        self.0.lock().push(change);
+    }
+}
+
+/// `endSessionsEverywhere`'s change for `sessions`.
+fn ended(sessions: &[&str]) -> AccessChange {
+    AccessChange::SessionsEnded {
+        user_id: None,
+        session_ids: Some(sessions.iter().map(|id| id.to_string()).collect()),
+    }
+}
+
+/// Every write that ends sessions announces the ones it ended, in one change,
+/// in the order Node's `updateBy` read them for its `onUpdateSuccess`
+/// (`createdAt` newest first, then `_id`), as `endSessionsEverywhere` does;
+/// one that ends none says nothing. Ending a session that had ended already
+/// (`revokeSessionById`, which reads no `isRevoked`) writes it again, and
+/// announces it again.
+#[tokio::test]
+async fn the_sessions_a_write_ends_are_announced_as_node_announces_them() -> TestResult {
+    let Some((_database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    node_writes_ada(&pool).await?;
+    // Ada's sessions, oldest first: two signed in in the same second.
+    let sessions = [
+        ("1a000000-0000-4000-8000-000000000001", 40),
+        ("1a000000-0000-4000-8000-000000000003", 30),
+        ("1a000000-0000-4000-8000-000000000002", 30),
+        ("1a000000-0000-4000-8000-000000000004", 20),
+        ("1a000000-0000-4000-8000-000000000005", 10),
+    ];
+    for (id, minutes_ago) in sessions {
+        sqlx::query(
+            r#"INSERT INTO "UserSession" ("_id", "userId", "refreshToken",
+               "refreshTokenExpiresAt", "lastActiveAt", "version", "createdByActorType",
+               "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, now() + interval '30 days', now(), 1, 'System',
+               date_trunc('second', now()) - make_interval(mins => $4), now())"#,
+        )
+        .bind(Uuid::parse_str(id)?)
+        .bind(Uuid::parse_str(ADA)?)
+        .bind(id)
+        .bind(minutes_ago)
+        .execute(&pool)
+        .await?;
+    }
+    let [(oldest, _), (third, _), (second, _), (fourth, _), (newest, _)] = sessions;
+    let announced = Arc::new(Announced::default());
+    let store = store(&pool).with_access_changes(announced.clone());
+
+    assert!(store.revoke_session(oldest, Some(ADA)).await?);
+    assert_eq!(announced.take(), [ended(&[oldest])]);
+    assert!(!store.revoke_session(oldest, Some(ADA)).await?);
+    assert_eq!(announced.take(), Vec::<AccessChange>::new());
+
+    assert_eq!(store.revoke_other_sessions(ADA, newest).await?, 3);
+    assert_eq!(announced.take(), [ended(&[fourth, second, third])]);
+
+    assert_eq!(store.revoke_all_sessions(ADA).await?, 1);
+    assert_eq!(announced.take(), [ended(&[newest])]);
+    assert_eq!(store.revoke_all_sessions(ADA).await?, 0);
+    assert_eq!(announced.take(), Vec::<AccessChange>::new());
+
+    store
+        .end_session(oldest, "Refresh token expired", None)
+        .await?;
+    assert_eq!(announced.take(), [ended(&[oldest])]);
+    let nobody = Uuid::new_v4().to_string();
+    store
+        .end_session(&nobody, "Refresh token expired", None)
+        .await?;
+    assert_eq!(announced.take(), Vec::<AccessChange>::new());
     Ok(())
 }

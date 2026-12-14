@@ -656,6 +656,7 @@ fn identity(context: &Context<'_>, builder: &mut Builder) {
                     context.edition.module(),
                     &EnterpriseContext::of(context),
                 ),
+                Arc::clone(context.auth),
             ),
             "a HOST a passkey's relying party can be named for",
         ),

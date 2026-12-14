@@ -20,6 +20,7 @@ use ou_auth::pg_store::PgIdentityStore;
 use ou_auth::router::{build_identity_router, IdentityAppState};
 use ou_auth::session_length::SessionLengthSource;
 use ou_auth::{exposes_verification_code_for_e2e, AuthConfig, HttpProtocol};
+use ou_base_api::PgAuthResolver;
 use ou_cache::ValkeyCacheBackend;
 use ou_config::{AppConfig, EnvSource};
 use ou_security::{
@@ -106,7 +107,8 @@ pub fn first_account_setup_token(env: &EnvSource, auth: &AuthConfig) -> Option<S
 
 /// The identity routers, on `postgres` and `valkey`, signing with
 /// `signing_key` and holding sign-ins to `session_lengths` (the Enterprise
-/// module's, where it holds some).
+/// module's, where it holds some). `resolver` is told of the sessions they
+/// end, for every server.
 pub fn router(
     config: &AppConfig,
     env: &EnvSource,
@@ -114,11 +116,13 @@ pub fn router(
     postgres: PgPool,
     valkey: Arc<ValkeyCacheBackend>,
     session_lengths: Option<Arc<dyn SessionLengthSource>>,
+    resolver: Arc<PgAuthResolver>,
 ) -> Result<Router, String> {
     let auth = auth_config(config, env, signing_key);
     let store = PgIdentityStore::new(postgres, &auth)
         .with_first_account_setup_token(first_account_setup_token(env, &auth))
-        .with_free_custom_domain_certificates(issues_free_custom_domain_certificates(env));
+        .with_free_custom_domain_certificates(issues_free_custom_domain_certificates(env))
+        .with_access_changes(resolver);
     let attempt_limits = AttemptLimits::new(
         Arc::new(IdentityRateLimit::new(
             Arc::new(CacheRateLimitStore::new(Arc::clone(&valkey))),
