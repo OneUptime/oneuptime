@@ -15,5 +15,5 @@ COPY --from=builder /src/rust/target/release/oneuptime-agent /usr/local/bin/oneu
 ENV HEALTH_HOST=0.0.0.0 \
     HEALTH_PORT=13133
 EXPOSE 13133
-USER nonroot:nonroot
+USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/oneuptime-agent"]

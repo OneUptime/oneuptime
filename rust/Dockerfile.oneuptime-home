@@ -22,5 +22,5 @@ COPY packages/Common/Server/Static/Brand/ /usr/src/Common/Server/Static/Brand/
 ENV PORT=1444 \
     PRODUCTION=true
 EXPOSE 1444
-USER nonroot:nonroot
+USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/oneuptime-home"]

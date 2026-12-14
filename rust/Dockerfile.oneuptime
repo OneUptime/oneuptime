@@ -42,5 +42,5 @@ COPY --from=builder /src/rust/target/release/oneuptime /usr/local/bin/oneuptime
 ENV PORT=3002 \
     APP_ROLE=all
 EXPOSE 3002
-USER nonroot:nonroot
+USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/oneuptime"]

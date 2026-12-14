@@ -1,0 +1,64 @@
+# syntax=docker/dockerfile:1.7
+# Multi-arch image for the Rust OneUptime Probe (`oneuptime --role probe`).
+# Runs as numeric nonroot 65532:65532 for Kubernetes Pod Security `restricted`
+# (`runAsNonRoot: true`), with iputils-ping (`cap_net_raw+p`), dnsutils (`dig`),
+# traceroute, and ca-certificates.
+ARG RUST_IMAGE=mirror.gcr.io/library/rust:1.100-bookworm
+ARG DEBIAN_IMAGE=mirror.gcr.io/library/debian:bookworm-slim
+
+FROM ${RUST_IMAGE} AS builder
+WORKDIR /src
+RUN apt-get update -qq \
+    && apt-get install -y -qq --no-install-recommends pkg-config libssl-dev \
+    && rm -rf /var/lib/apt/lists/*
+COPY rust/ ./rust/
+# ou-i18n compiles the server's locale files in, and ou-notifications Node's email templates.
+COPY packages/Common/Server/Locales/ ./packages/Common/Server/Locales/
+COPY packages/App/FeatureSet/Notification/Templates/ ./packages/App/FeatureSet/Notification/Templates/
+WORKDIR /src/rust
+RUN cargo build --release --bin oneuptime
+
+FROM ${DEBIAN_IMAGE} AS runtime
+
+LABEL org.opencontainers.image.title="OneUptime Probe"
+LABEL org.opencontainers.image.description="OneUptime monitoring probe — runs HTTP, TCP, ping, SSL, SNMP, and agentless monitors from any location."
+LABEL org.opencontainers.image.source="https://github.com/OneUptime/oneuptime"
+LABEL org.opencontainers.image.url="https://oneuptime.com"
+LABEL org.opencontainers.image.documentation="https://oneuptime.com/docs/probe/custom-probe"
+LABEL org.opencontainers.image.vendor="OneUptime"
+LABEL org.opencontainers.image.licenses="Apache-2.0"
+
+COPY ./packages/Common/SslCertificates /usr/local/share/ca-certificates
+
+# iputils-ping carries cap_net_raw+p (permitted, not effective) so ping works
+# both with unprivileged ICMP sockets and raw sockets without failing under
+# Kubernetes Pod Security `restricted` where effective file capabilities are rejected.
+RUN apt-get update -qq \
+    && apt-get upgrade -y -qq \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+        ca-certificates \
+        dnsutils \
+        iputils-ping \
+        libcap2-bin \
+        traceroute \
+    && update-ca-certificates \
+    && setcap cap_net_raw+p /usr/bin/ping \
+    && groupadd --gid 65532 --system nonroot \
+    && useradd --uid 65532 --gid 65532 --system --no-create-home --shell /usr/sbin/nologin nonroot \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+COPY --from=builder /src/rust/target/release/oneuptime /usr/local/bin/oneuptime
+
+ARG GIT_SHA=unknown
+ARG APP_VERSION=unknown
+ENV GIT_SHA=${GIT_SHA} \
+    APP_VERSION=${APP_VERSION} \
+    PORT=3874
+LABEL org.opencontainers.image.revision="${GIT_SHA}"
+LABEL org.opencontainers.image.version="${APP_VERSION}"
+
+EXPOSE 3874
+USER 65532:65532
+ENTRYPOINT ["/usr/local/bin/oneuptime"]
+CMD ["--role", "probe"]

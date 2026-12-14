@@ -319,7 +319,7 @@ ENV GIT_SHA=${GIT_SHA} \
     PORT=3002 \
     APP_ROLE=all
 EXPOSE 3002
-USER nonroot:nonroot
+USER 65532:65532
 # Docker's health check (the image has no shell or curl): exits 0 when
 # /status/ready answers 2xx on PORT.
 HEALTHCHECK --interval=15s --timeout=10s --start-period=20m --retries=10 \
