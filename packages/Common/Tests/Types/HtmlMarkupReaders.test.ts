@@ -58,46 +58,10 @@ const MARKUP_READERS: Array<MarkupReader> = [
     readsThrough: "removeHtmlMarkup",
   },
   {
-    file: "packages/Common/Server/Types/MarkdownDocsExtensions.ts",
-    what: "a docs tab's key",
-    readsThrough: "removeHtmlMarkup",
-  },
-  {
-    file: "packages/App/FeatureSet/Docs/Utils/SearchIndex.ts",
-    what: "the docs search index and page descriptions",
-    readsThrough: "removeHtmlMarkup",
-  },
-  {
-    file: "packages/Common/Server/Utils/Workspace/MicrosoftTeams/MicrosoftTeamsMessageReader.ts",
-    what: "a Teams message saved as a note",
-    // The same walk, with what each tag means in a message (a list, a link).
-    readsThrough: "replaceHtmlMarkup",
-  },
-  {
-    file: "packages/Common/Server/Utils/Workspace/MicrosoftTeams/MicrosoftTeams.ts",
-    what: "a Teams message read by AI Ops and from a channel",
-    readsThrough: "removeHtmlMarkup",
-  },
-  {
     file: "Scripts/Docs/FixAnchors.ts",
     what: "a heading's anchor under the old ASCII rule",
     // Through the one slugify, which reads markup with removeHtmlMarkup.
     readsThrough: "slugifyMarkdownHeading",
-  },
-  {
-    file: "packages/Common/Server/Utils/Workflow/OAuth2TokenClient.ts",
-    what: "a token endpoint's answer quoted in an OAuth error",
-    // Each tag and comment becomes a space, so words stay apart.
-    readsThrough: "replaceHtmlMarkup",
-  },
-  {
-    file: "packages/Common/Server/Types/Markdown.ts",
-    what: "Markdown read as plain text, for custom SMS and email subjects",
-    /*
-     * The narrow reading that keeps a "<" typed as text, taken out until no
-     * markup is left (convertToPlainText).
-     */
-    readsThrough: "removeMarkupFromText",
   },
 ];
 

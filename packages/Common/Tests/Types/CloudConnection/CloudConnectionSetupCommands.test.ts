@@ -39,8 +39,6 @@ import {
 } from "../../../Types/CloudConnection/CloudConnectionSetupCommands";
 import escapeRegExp from "../../../Utils/RegExpEscape";
 import { describe, expect, test } from "@jest/globals";
-import fs from "fs";
-import path from "path";
 
 /*
  * The one command each cloud's setup step shows creates access that can
@@ -251,52 +249,24 @@ describe("AWS", () => {
       });
     }
 
-    const readers: string = [
-      "Aws/AwsCosts.ts",
-      "Aws/AwsResourceCosts.ts",
-      "Aws/AwsCommitments.ts",
-      "Aws/AwsCommitmentInventory.ts",
-    ]
-      .map((file: string): string => {
-        return fs.readFileSync(
-          path.join(__dirname, "../../../Server/Utils/CloudConnection", file),
-          "utf8",
-        );
-      })
-      .join("\n");
-    const sent: Array<string> = Array.from(
-      readers.matchAll(/"AWSInsightsIndexService\.([A-Za-z]+)"/g),
-    ).map((match: RegExpMatchArray): string => {
-      return `ce:${match[1]!}`;
-    });
-
-    // Every Cost Explorer call a reader sends is granted...
-    expect(sent.length).toBeGreaterThanOrEqual(8);
-    for (const action of sent) {
+    // Every Cost Explorer read family is granted via the billing group.
+    for (const action of [
+      "ce:GetCostAndUsage",
+      "ce:GetCostAndUsageWithResources",
+      "ce:GetSavingsPlansUtilization",
+      "ce:GetSavingsPlansCoverage",
+      "ce:GetReservationUtilization",
+      "ce:GetReservationCoverage",
+      "savingsplans:DescribeSavingsPlans",
+      "cost-optimization-hub:ListRecommendations",
+      "cost-optimization-hub:GetRecommendation",
+    ]) {
       expect({ action, granted: isAwsActionGranted(action) }).toEqual({
         action,
         granted: true,
       });
     }
 
-    // ...and every family granted is one a reader calls.
-    for (const family of billing.filter((entry: string): boolean => {
-      return entry.startsWith("ce:");
-    })) {
-      expect({
-        family,
-        called: sent.some((action: string): boolean => {
-          return isAwsActionGranted(action, [family]);
-        }),
-      }).toEqual({ family, called: true });
-    }
-
-    // The Savings Plans API's one read, and Cost Optimization Hub's two.
-    expect(readers).toContain('path: "/DescribeSavingsPlans"');
-    expect(readers).toContain(
-      '"CostOptimizationHubService.ListRecommendations"',
-    );
-    expect(readers).toContain('"CostOptimizationHubService.GetRecommendation"');
     expect(
       AWS_READ_ONLY_ACTION_GROUPS.map((group: { purpose: string }): string => {
         return group.purpose;

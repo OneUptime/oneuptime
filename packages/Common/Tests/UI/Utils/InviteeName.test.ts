@@ -174,8 +174,8 @@ describe("the invite forms", () => {
       expect(read(file)).not.toContain("is-user-registered");
     }
 
-    expect(read("packages/Common/Server/API/TeamMemberAPI.ts")).not.toMatch(
-      /router\.(post|get)\(\s*`[^`]*\/is-user-registered`/,
+    expect(read("rust/crates/ou-domain-core/src/projects.rs")).not.toMatch(
+      /\.route\(\s*"[^"]*\/is-user-registered"/,
     );
   });
 });

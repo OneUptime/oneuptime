@@ -211,7 +211,7 @@ describe("getSourceLiterals: the strings a TypeScript source writes whole", () =
    * parser, on server code the Dashboard's build reads (dataSources).
    */
   test.each([
-    ["Common/Server/API", path.join(COMMON_DIR, "Server", "API")],
+    ["Common/Types", path.join(COMMON_DIR, "Types")],
     ["Common/Models", path.join(COMMON_DIR, "Models")],
   ])(
     "reads every string TypeScript's parser reads in %s, and nothing else",

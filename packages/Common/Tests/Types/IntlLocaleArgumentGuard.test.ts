@@ -31,7 +31,6 @@ const DIRECTORIES: Array<string> = [
   "Common/UI",
   "Common/Types",
   "Common/Utils",
-  "Common/Server",
   "App/FeatureSet",
 ];
 

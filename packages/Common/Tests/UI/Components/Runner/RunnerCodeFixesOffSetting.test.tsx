@@ -38,13 +38,11 @@ describe("the setting", () => {
     );
 
     const config: string = fs.readFileSync(
-      path.join(REPOSITORY, "packages/Runner/Config.ts"),
+      path.join(REPOSITORY, "rust/crates/ou-runbook/src/runner_runtime.rs"),
       "utf8",
     );
 
-    expect(config).toContain(
-      `process.env["${RUNNER_CODE_FIXES_SETTING_NAME}"]`,
-    );
+    expect(config).toContain(`"${RUNNER_CODE_FIXES_SETTING_NAME}"`);
   });
 });
 

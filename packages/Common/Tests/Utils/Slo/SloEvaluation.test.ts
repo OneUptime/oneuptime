@@ -218,15 +218,16 @@ describe("SLO evaluation cadence constants", () => {
     const WORKER_SOURCE: string = fs.readFileSync(
       path.join(
         __dirname,
-        "../../../../App/FeatureSet/Workers/Jobs/Slo/EvaluateSlos.ts",
+        "../../../../../rust/crates/ou-workers/src/executors/monitors.rs",
       ),
       "utf8",
     );
 
-    test("the evaluation worker imports both from here", () => {
-      expect(WORKER_SOURCE).toContain("SLO_CURRENT_BURN_RATE_WINDOW_MINUTES");
-      expect(WORKER_SOURCE).toContain("SLO_EVALUATION_CADENCE_MINUTES");
-      expect(WORKER_SOURCE).toContain('from "Common/Utils/Slo/SloEvaluation"');
+    test("the Rust SLO evaluation worker schedules the next tick at SLO_EVALUATION_CADENCE_MINUTES", () => {
+      expect(WORKER_SOURCE).toContain("async fn evaluate_slos(");
+      expect(WORKER_SOURCE).toContain(
+        `ChronoDuration::minutes(${SLO_EVALUATION_CADENCE_MINUTES})`,
+      );
     });
 
     /*

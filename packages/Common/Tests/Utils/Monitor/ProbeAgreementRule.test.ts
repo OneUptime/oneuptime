@@ -73,24 +73,17 @@ describe("how many probes must agree", () => {
     ).toBe(3);
   });
 
-  test("is what the server decides with", () => {
-    const resource: string = source(
-      "packages/Common/Server/Utils/Monitor/MonitorResource.ts",
-    );
-    const check: string = resource.slice(
-      resource.indexOf("private static async checkProbeAgreement("),
+  test("is what the Rust monitor evaluator decides with", () => {
+    const evaluator: string = source("rust/crates/ou-monitor/src/evaluator.rs");
+    const agreement: string = source(
+      "rust/crates/ou-monitor/src/probe_agreement.rs",
     );
 
-    expect(check).toContain(
-      "const effectiveThreshold: number = getProbeAgreementRequiredCount({",
-    );
-    expect(check).toContain(
-      "minimumProbeAgreement: monitor.minimumProbeAgreement,",
-    );
-    expect(check).toContain("activeProbeCount: activeProbes.length,");
-    // The rule's own copy is gone from the server.
-    expect(resource).not.toContain(
-      "monitor.minimumProbeAgreement ?? activeProbes.length",
+    expect(evaluator).toContain("check_probe_agreement(");
+    expect(evaluator).toContain("monitor.minimum_probe_agreement");
+    expect(agreement).toContain("pub fn required_probe_agreement_count(");
+    expect(agreement).toContain(
+      "required_probe_agreement_count(minimum_probe_agreement, active_probes.len())",
     );
   });
 

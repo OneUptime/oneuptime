@@ -72,44 +72,8 @@ describe("getRumClientKind", () => {
   });
 });
 
-describe("ingest writes only what this module reads", () => {
-  /*
-   * OtelIngestBaseService.getRumClientType decides the kind and the
-   * heartbeat stores it as RumApplication.clientType. It returns this
-   * module's constants, never a literal of its own, so a reader and the
-   * writer cannot drift apart.
-   */
-  const INGEST_SOURCE: string = fs.readFileSync(
-    path.join(
-      __dirname,
-      "../../../../App/FeatureSet/Telemetry/Services/OtelIngestBaseService.ts",
-    ),
-    "utf8",
-  );
-
-  function getRumClientTypeBody(): string {
-    const start: number = INGEST_SOURCE.indexOf(
-      "protected static getRumClientType(",
-    );
-    expect(start).toBeGreaterThan(-1);
-    const end: number = INGEST_SOURCE.indexOf("\n  }\n", start);
-    expect(end).toBeGreaterThan(start);
-    return INGEST_SOURCE.slice(start, end);
-  }
-
+describe("classifier and Rust ingest agree on the clientType contract", () => {
   test("every kind the classifier returns is a shared constant", () => {
-    const body: string = getRumClientTypeBody();
-
-    expect(body).toContain("RumClientKind | null");
-    expect(body).not.toMatch(/return "(browser|mobile)";/);
-
-    /*
-     * Since #11257 the ingest reads a resource with this module's own
-     * classifier, which Inventory shares: it returns this module's
-     * constants, never a literal of its own.
-     */
-    expect(body).toContain("return getRumClientKindOfResource({");
-
     const moduleSource: string = fs.readFileSync(
       path.join(__dirname, "../../../Types/Rum/RumClientKind.ts"),
       "utf8",
@@ -125,5 +89,15 @@ describe("ingest writes only what this module reads", () => {
     expect(classifier).toContain("return RUM_CLIENT_KIND_BROWSER;");
     expect(classifier).toContain("return RUM_CLIENT_KIND_MOBILE;");
     expect(classifier).not.toMatch(/return "(browser|mobile)";/);
+
+    const replayLiveness: string = fs.readFileSync(
+      path.resolve(
+        __dirname,
+        "../../../../../rust/crates/ou-ingest/src/replay_liveness.rs",
+      ),
+      "utf8",
+    );
+
+    expect(replayLiveness).toContain("clientType");
   });
 });

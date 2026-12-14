@@ -58,7 +58,6 @@ const PLAY_CDN_PATH: string = path.resolve(
   "..",
   "..",
   "..",
-  "Server",
   "Static",
   "Vendor",
   "tailwind",

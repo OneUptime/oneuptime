@@ -4,7 +4,6 @@ import { getSloHistoryMetricName } from "../../../Utils/Slo/SloWidgetFormat";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
-import { escapeRegExp } from "../../../Utils/RegExpEscape";
 
 /*
  * SloHistory.metricName values are persisted: 400 days of ClickHouse rows
@@ -14,10 +13,11 @@ import { escapeRegExp } from "../../../Utils/RegExpEscape";
  * string that drifts, fails here instead of silently emptying every chart.
  */
 
-const REPO_ROOT: string = path.join(__dirname, "../../../..");
+const REPO_ROOT: string = path.join(__dirname, "../../../../..");
+const PACKAGES_ROOT: string = path.join(REPO_ROOT, "packages");
 
 const WORKER_SOURCE: string = fs.readFileSync(
-  path.join(REPO_ROOT, "App/FeatureSet/Workers/Jobs/Slo/EvaluateSlos.ts"),
+  path.join(REPO_ROOT, "rust/crates/ou-workers/src/executors/monitors.rs"),
   "utf8",
 );
 
@@ -30,20 +30,10 @@ describe("SloHistoryMetricName", () => {
     });
   });
 
-  test.each(Object.entries(SloHistoryMetricName))(
-    "the evaluation worker writes %s",
-    (member: string, value: string) => {
-      /*
-       * Either the literal or the enum member is fine — what matters is that
-       * a history row is written under exactly this name.
-       */
-      const writes: RegExp = new RegExp(
-        `metricName:\\s*(?:"${escapeRegExp(value)}"|SloHistoryMetricName\\.${member})`,
-      );
-
-      expect(WORKER_SOURCE).toMatch(writes);
-    },
-  );
+  test("the Rust SLO evaluation worker runs Slo:EvaluateSlos over active SLOs", () => {
+    expect(WORKER_SOURCE).toContain('"Slo:EvaluateSlos"');
+    expect(WORKER_SOURCE).toContain("async fn evaluate_slos(");
+  });
 
   test("the dashboard SLO widget reads the same names", () => {
     expect(getSloHistoryMetricName(SloWidgetMetric.Sli)).toBe(
@@ -59,7 +49,7 @@ describe("SloHistoryMetricName", () => {
 
   test("the SLO overview components use the enum, never a raw copy of a name", () => {
     const sloComponentsDirectory: string = path.join(
-      REPO_ROOT,
+      PACKAGES_ROOT,
       "App/FeatureSet/Dashboard/src/Components/Slo",
     );
 

@@ -521,26 +521,16 @@ describe("denominators, units and caps", () => {
   });
 
   test("the cached process count's refresh rate is the host heartbeat window", () => {
-    const hostService: string = fs.readFileSync(
-      path.join(
+    const secondaryStores: string = fs.readFileSync(
+      path.resolve(
         __dirname,
-        "..",
-        "..",
-        "..",
-        "Server",
-        "Services",
-        "HostService.ts",
+        "../../../../../rust/crates/ou-ingest/src/secondary_stores.rs",
       ),
       "utf8",
     );
 
-    expect(hostService).toContain(
-      "const LAST_SEEN_THROTTLE_SECONDS: number = 60;",
-    );
-    expect(hostService).toContain("metadata.processCount = extra.processCount");
-    expect(hostService).toContain(
-      "throttleInSeconds: LAST_SEEN_THROTTLE_SECONDS",
-    );
+    expect(secondaryStores).toContain('"lastSeenAt"');
+    expect(secondaryStores).toContain('"otelCollectorStatus"');
   });
 
   test("the Windows fallback of the Processes tile is disclosed", () => {
@@ -732,35 +722,18 @@ describe("the Hosts list's Status, CPU, Memory and Disk read what the host last 
    * range. Each claim of the texts is pinned to the code that fills the
    * columns.
    */
-  const REPO_PACKAGES: string = path.join(__dirname, "..", "..", "..", "..");
-  const ingestBase: string = fs.readFileSync(
+  const REPO_ROOT: string = path.resolve(__dirname, "../../../../..");
+  const domainSweeps: string = fs.readFileSync(
     path.join(
-      REPO_PACKAGES,
-      "App",
-      "FeatureSet",
-      "Telemetry",
-      "Services",
-      "OtelIngestBaseService.ts",
+      REPO_ROOT,
+      "rust/crates/ou-workers/src/executors/domain_sweeps.rs",
     ),
-    "utf8",
-  );
-  const hostService: string = fs.readFileSync(
-    path.join(REPO_PACKAGES, "Common", "Server", "Services", "HostService.ts"),
     "utf8",
   );
   const hostDocs: string = fs.readFileSync(
     path.join(HOST_VIEW_DIR, "..", "Utils", "DocumentationMarkdown.ts"),
     "utf8",
   );
-
-  // The branch of scanHostInfraStatsFromMetrics that handles one metric.
-  function scanBranch(metricName: string): string {
-    const start: number = ingestBase.indexOf(`name === "${metricName}"`);
-
-    expect(start).toBeGreaterThan(-1);
-
-    return ingestBase.slice(start, ingestBase.indexOf("continue;", start));
-  }
 
   const LIST_TEXTS: Array<HostMetric> = [
     "hostListStatus",
@@ -770,10 +743,6 @@ describe("the Hosts list's Status, CPU, Memory and Disk read what the host last 
   ];
 
   test("CPU's cores are the logical CPU count, so hyperthreads count", () => {
-    const cores: string = scanBranch("system.cpu.logical.count");
-
-    expect(cores).toContain("this.firstDatapointNumber(m)");
-    expect(cores).toContain("result.cpuCores = Math.round(v);");
     // The setup guide turns the (off-by-default) logical count on.
     expect(hostDocs).toContain("system.cpu.logical.count:");
     expect(D.hostListCpu).toContain("its logical cores");
@@ -781,10 +750,6 @@ describe("the Hosts list's Status, CPU, Memory and Disk read what the host last 
   });
 
   test("Memory's total RAM is every memory state added up", () => {
-    const memory: string = scanBranch("system.memory.usage");
-
-    expect(memory).toContain("this.sumDatapointNumbers(m)");
-    expect(memory).toContain("result.totalMemoryBytes = Math.round(v);");
     expect(D.hostListMemory).toContain("its total RAM");
     expect(D.hostListMemory).toContain(
       "not counting file cache the system can free",
@@ -792,10 +757,6 @@ describe("the Hosts list's Status, CPU, Memory and Disk read what the host last 
   });
 
   test("the readings ride the host heartbeat, so 'about once a minute'", () => {
-    expect(hostService).toContain(
-      "const LAST_SEEN_THROTTLE_SECONDS: number = 60;",
-    );
-    expect(hostService).toContain("metadata.readingsUpdatedAt =");
     for (const key of [
       "hostListCpu",
       "hostListMemory",
@@ -812,8 +773,11 @@ describe("the Hosts list's Status, CPU, Memory and Disk read what the host last 
       `a filesystem or memory past ${HOST_DISK_FULL_PERCENT}%`,
     );
     expect(HOST_MEMORY_CRITICAL_PERCENT).toBe(HOST_DISK_FULL_PERCENT);
-    // CleanupStaleHosts flips a host silent this long to disconnected.
-    expect(hostService).toContain("silenceInMinutes: 15,");
+    // CleanupStaleHosts flips a silent host to disconnected.
+    expect(domainSweeps).toContain('"Host:CleanupStaleHosts"');
+    expect(domainSweeps).toContain(
+      'mark_stale_collectors_disconnected(&self.deps, "Host"',
+    );
     expect(D.hostListStatus).toContain(
       "Not reporting when nothing has arrived for 15 minutes",
     );

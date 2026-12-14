@@ -37,9 +37,9 @@ const IN_PRODUCT_GUIDE_PATH: string = path.join(
   "App/FeatureSet/Dashboard/src/Components/MicrosoftTeams/MicrosoftTeamsIntegrationDocumentation.tsx",
 );
 
-const TEAMS_API_PATH: string = path.join(
+const TEAMS_API_PATH: string = path.resolve(
   REPO_ROOT,
-  "Common/Server/API/MicrosoftTeamsAPI.ts",
+  "../rust/crates/ou-notifications/src/router.rs",
 );
 
 const MESSAGING_ENDPOINT_PATH: string = "/api/microsoft-bot/messages";

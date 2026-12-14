@@ -1246,9 +1246,16 @@ describe("the agent's environment", () => {
     }
   });
 
-  test("names the variables the agent reads: the shared constants, and the agent's own Config", () => {
+  test("names the variables the agent reads: the shared constants, and the Rust agent's own config", () => {
     const config: string = fs.readFileSync(
-      path.join(REPOSITORY_DIRECTORY, "agents/ResourceAIAgent/Config.ts"),
+      path.join(REPOSITORY_DIRECTORY, "rust/crates/ou-agent/src/config.rs"),
+      "utf8",
+    );
+    const resourceAi: string = fs.readFileSync(
+      path.join(
+        REPOSITORY_DIRECTORY,
+        "rust/crates/ou-agent/src/resource_ai.rs",
+      ),
       "utf8",
     );
 
@@ -1256,16 +1263,15 @@ describe("the agent's environment", () => {
     expect(RESOURCE_AI_AGENT_API_KEY_ENVS[0]).toBe(CLOUD_AI_AGENT_KEY_ENV);
     expect(CLOUD_AI_AGENT_KEY_ENV).toBe(RESOURCE_AI_AGENT_KEY_ENV);
     expect(CLOUD_AI_AGENT_KEY_ENV).toBe("ONEUPTIME_AI_AGENT_KEY");
-    expect(config).toContain(
-      `export const ONEUPTIME_URL_ENV: string = "${CLOUD_AI_AGENT_ONEUPTIME_URL_ENV}";`,
+    expect(CLOUD_AI_AGENT_HEALTH_HOST_ENV).toBe(
+      "ONEUPTIME_AI_AGENT_HEALTH_HOST",
     );
-    expect(config).toContain(
-      `export const HEALTH_HOST_ENV: string = "${CLOUD_AI_AGENT_HEALTH_HOST_ENV}";`,
-    );
-    expect(config).toContain(
-      `export const PROTECTED_TARGETS_ENV: string = "${RESOURCE_AI_PROTECTED_TARGETS_ENV}";`,
-    );
-    expect(config).toContain('port: parsePort(env["PORT"])');
+    expect(config).toContain(`"${CLOUD_AI_AGENT_ONEUPTIME_URL_ENV}"`);
+    expect(config).toContain('"HEALTH_HOST"');
+    expect(config).toContain('"HEALTH_PORT"');
+    expect(resourceAi).toContain(`"${RESOURCE_AI_PROTECTED_TARGETS_ENV}"`);
+    expect(resourceAi).toContain('"ONEUPTIME_RESOURCE_TYPE"');
+    expect(resourceAi).toContain('"ONEUPTIME_AI_FIXES"');
   });
 });
 

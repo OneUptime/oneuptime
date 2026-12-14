@@ -84,59 +84,48 @@ describe("getNetworkSiteTypeName", () => {
  * none of them can go back to the old column on its own.
  */
 describe("the surfaces that name a site's type", () => {
-  const PACKAGES: string = path.join(__dirname, "..", "..", "..", "..");
+  const REPO_ROOT: string = path.resolve(
+    __dirname,
+    "..",
+    "..",
+    "..",
+    "..",
+    "..",
+  );
 
   function read(...parts: Array<string>): string {
     return fs
-      .readFileSync(path.join(PACKAGES, ...parts), "utf8")
+      .readFileSync(path.join(REPO_ROOT, ...parts), "utf8")
       .replace(/\s+/g, " ");
   }
 
-  test.each([
-    [
-      "the Overview's Sites needing attention",
-      ["App", "FeatureSet", "BaseAPI", "API", "NetworkSummary.ts"],
-    ],
-    [
-      "the Sites hierarchy",
-      ["App", "FeatureSet", "BaseAPI", "API", "NetworkSiteHierarchy.ts"],
-    ],
-    [
-      "the site page's header",
-      [
-        "App",
-        "FeatureSet",
-        "Dashboard",
-        "src",
-        "Components",
-        "NetworkSite",
-        "SiteStatusHero.tsx",
-      ],
-    ],
-  ])(
-    "%s reads it through getNetworkSiteTypeName",
-    (_surface: string, parts: Array<string>) => {
-      const code: string = read(...parts);
+  test("the site page's header reads it through getNetworkSiteTypeName", () => {
+    const code: string = read(
+      "packages",
+      "App",
+      "FeatureSet",
+      "Dashboard",
+      "src",
+      "Components",
+      "NetworkSite",
+      "SiteStatusHero.tsx",
+    );
 
-      expect(code).toContain("getNetworkSiteTypeName(");
-      expect(code).toContain('from "Common/Utils/NetworkSite/SiteTypeName"');
-    },
-  );
+    expect(code).toContain("getNetworkSiteTypeName(");
+    expect(code).toContain('from "Common/Utils/NetworkSite/SiteTypeName"');
+    expect(code).toMatch(/networkSiteType: \{ name: true,? \}/);
+  });
 
-  test("the site header and the Overview list read the relation's name with the site", () => {
-    expect(
-      read(
-        "App",
-        "FeatureSet",
-        "Dashboard",
-        "src",
-        "Components",
-        "NetworkSite",
-        "SiteStatusHero.tsx",
-      ),
-    ).toMatch(/networkSiteType: \{ name: true,? \}/);
-    expect(
-      read("App", "FeatureSet", "BaseAPI", "API", "NetworkSummary.ts"),
-    ).toMatch(/networkSiteType: \{ name: true,? \}/);
+  test("the Rust database schema metadata maps NetworkSite.networkSiteType to networkSiteTypeId", () => {
+    const tables: string = read(
+      "rust",
+      "crates",
+      "ou-db-pg",
+      "src",
+      "project_reference_tables.rs",
+    );
+
+    expect(tables).toContain('column: "networkSiteType"');
+    expect(tables).toContain('id_column: Some("networkSiteTypeId")');
   });
 });

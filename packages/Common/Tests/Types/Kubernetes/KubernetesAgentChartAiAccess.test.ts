@@ -91,15 +91,13 @@ const TELEMETRY_DOC_PATH: string = path.join(
 );
 const RUNNER_DOCKERFILE_PATH: string = path.join(
   REPO_ROOT,
-  "packages",
-  "Runner",
-  "Dockerfile.tpl",
+  "rust",
+  "Dockerfile.runner",
 );
 const AGENT_DOCKERFILE_PATH: string = path.join(
   REPO_ROOT,
-  "agents",
-  "KubernetesAIAgent",
-  "Dockerfile.tpl",
+  "rust",
+  "Dockerfile.oneuptime-agent",
 );
 
 // Where the values.yaml block for the agent starts, and where it ends.

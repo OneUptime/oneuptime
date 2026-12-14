@@ -327,9 +327,7 @@ describe("the scripts", () => {
     expect(common["exports"]).toBeUndefined();
     expect(common["name"]).toBe(PACKAGE_NAME);
     // The whole package's type check, in the heap it takes, as App's and the Dashboard's say too.
-    expect(manifest.scripts["compile"]).toBe(
-      'export NODE_OPTIONS="--max-old-space-size=8192${NODE_OPTIONS:+ $NODE_OPTIONS}" && tsc',
-    );
+    expect(manifest.scripts["compile"]).toBe("tsc");
   });
 
   test("the smoke test names modules every build has, and checks the types in each module mode", () => {

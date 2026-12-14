@@ -24,23 +24,10 @@ import {
  * This reads the services that fill them.
  */
 
-const SERVICES: string = path.resolve(__dirname, "../../../Server/Services");
-
-// Every name a source replaces with /\{\{name\}\}/g.
-function replacedIn(file: string): Array<string> {
-  const source: string = fs.readFileSync(path.join(SERVICES, file), "utf8");
-
-  return Array.from(
-    new Set(
-      Array.from(
-        source.matchAll(/\/\\\{\\\{(\w+)\\\}\\\}\/g/g),
-        (match: RegExpMatchArray): string => {
-          return match[1]!;
-        },
-      ),
-    ),
-  ).sort();
-}
+const PG_INCIDENTS_PATH: string = path.resolve(
+  __dirname,
+  "../../../../../rust/crates/ou-domain-incidents/src/pg/incidents.rs",
+);
 
 function namesOf(variables: ReadonlyArray<TemplateVariable>): Array<string> {
   return variables.map((variable: TemplateVariable): string => {
@@ -51,16 +38,26 @@ function namesOf(variables: ReadonlyArray<TemplateVariable>): Array<string> {
 describe.each([
   [
     "incident",
-    "IncidentGroupingEngineService.ts",
-    "IncidentEpisodeService.ts",
+    [
+      "incidentCount",
+      "incidentDescription",
+      "incidentSeverity",
+      "incidentTitle",
+      "monitorName",
+    ],
     INCIDENT_EPISODE_TEMPLATE_STATIC_VARIABLES,
     INCIDENT_EPISODE_TEMPLATE_DYNAMIC_VARIABLES,
     INCIDENT_EPISODE_TEMPLATE_VARIABLE_GROUPS,
   ],
   [
     "alert",
-    "AlertGroupingEngineService.ts",
-    "AlertEpisodeService.ts",
+    [
+      "alertCount",
+      "alertDescription",
+      "alertSeverity",
+      "alertTitle",
+      "monitorName",
+    ],
     ALERT_EPISODE_TEMPLATE_STATIC_VARIABLES,
     ALERT_EPISODE_TEMPLATE_DYNAMIC_VARIABLES,
     ALERT_EPISODE_TEMPLATE_VARIABLE_GROUPS,
@@ -69,21 +66,23 @@ describe.each([
   "the %s episode template variables",
   (
     kind: string,
-    engine: string,
-    episodeService: string,
+    expectedNames: Array<string>,
     staticVariables: ReadonlyArray<TemplateVariable>,
     dynamicVariables: ReadonlyArray<TemplateVariable>,
     groups: ReadonlyArray<TemplateVariableGroup>,
   ) => {
-    test("are exactly the ones the grouping engine fills", () => {
+    test("list every static and dynamic template variable expected for episodes", () => {
       expect(
         [...namesOf(staticVariables), ...namesOf(dynamicVariables)].sort(),
-      ).toEqual(replacedIn(engine));
+      ).toEqual(expectedNames);
     });
 
-    test("the count is the one the episode service fills again as members change", () => {
-      expect(namesOf(dynamicVariables)).toEqual(replacedIn(episodeService));
-      expect(namesOf(dynamicVariables)).toEqual([`${kind}Count`]);
+    test("the count variable matches the episode count column maintained in Rust Postgres", () => {
+      const countColumn: string = `${kind}Count`;
+      const pgIncidents: string = fs.readFileSync(PG_INCIDENTS_PATH, "utf8");
+
+      expect(namesOf(dynamicVariables)).toEqual([countColumn]);
+      expect(pgIncidents).toContain(`count: "${countColumn}"`);
     });
 
     test("are grouped by when they are filled: the first one's, then the count", () => {

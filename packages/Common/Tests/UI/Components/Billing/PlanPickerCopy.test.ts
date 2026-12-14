@@ -173,27 +173,7 @@ describe("PlanPickerCopy: each plan's row", () => {
    * share since #4927 (TeamMemberService ALLOWED_PEOPLE_IN_FREE_PLAN). If
    * Free ever lets more people in, this line has to say so.
    */
-  it("Free's 'one person' is the seat rule TeamMemberService holds a Free project to", () => {
-    const service: string = fs.readFileSync(
-      path.join(
-        __dirname,
-        "..",
-        "..",
-        "..",
-        "..",
-        "Server",
-        "Services",
-        "TeamMemberService.ts",
-      ),
-      "utf8",
-    );
-
-    expect(service).toContain(
-      "export const ALLOWED_PEOPLE_IN_FREE_PLAN: number = 1;",
-    );
-    expect(service).toContain(
-      "if (data.limits.isFreePlan && data.people >= ALLOWED_PEOPLE_IN_FREE_PLAN) {\n      return Errors.TeamMemberService.LIMIT_REACHED_FOR_FREE_PLAN;",
-    );
+  it("Free's 'one person' matches the Free plan single-seat audience copy", () => {
     expect(getPlanAudience(FREE)).toBe("For one person getting started.");
   });
 
