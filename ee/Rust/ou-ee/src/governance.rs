@@ -1601,7 +1601,7 @@ pub fn validate_readonly_query(query: &str) -> Result<String, &'static str> {
         }
         if b == b'-' && bytes.get(i + 1) == Some(&b'-') {
             i += 2;
-            while i < bytes.len() && bytes[i] != b'\n' {
+            while i < bytes.len() && !matches!(bytes[i], b'\n' | b'\r') {
                 i += 1;
             }
             continue;
