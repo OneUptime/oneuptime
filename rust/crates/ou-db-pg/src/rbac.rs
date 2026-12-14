@@ -32,6 +32,39 @@ const AUTO_GRANTED_TENANT_PERMISSIONS: &[&str] = &[
     "ProjectApiKey",
 ];
 
+/// `table`'s own labels: their join table, and its columns naming the record and the label.
+/// `None` for a model that carries no labels.
+fn label_join_of(table: &PgTableDescriptor) -> Option<(String, String, String)> {
+    let rel = table
+        .access_control_column
+        .and_then(|col| find_relation(table, col))?;
+    let join_table = rel.join_table?;
+    let (source_fk, target_fk) = join_table_columns(table, rel);
+    Some((join_table.to_string(), source_fk, target_fk))
+}
+
+/// The rows of a model without labels whose parent carries one of `label_ids` (Node's
+/// `ReadPermission.getGrantedLabelsCondition`, by the key naming the parent): what a grant on
+/// the model limited to those labels reaches. `None` for a model read through no parent, or
+/// through one that carries no labels.
+fn parent_labels_condition(
+    table: &PgTableDescriptor,
+    label_ids: Vec<Uuid>,
+) -> Option<ScopePredicate> {
+    let rule = parent_access_rule(table)?;
+    let (join_table, source_fk, target_fk) = label_join_of(find_table(&rule.parent_table)?)?;
+    Some(ScopePredicate::ParentReadable {
+        child_fk_column: rule.parent_fk_column,
+        parent_table: rule.parent_table,
+        parent_predicates: vec![ScopePredicate::HasAnyLabel {
+            join_table,
+            source_fk,
+            target_fk,
+            label_ids,
+        }],
+    })
+}
+
 /// The teams a block comes from, said after "is blocked": `" by team Ops, Sec"`, or nothing
 /// when no team is named.
 fn team_clause(teams: &[String]) -> String {
@@ -935,15 +968,7 @@ impl RbacEngine {
         let wildcard = operational_wildcard_for(table, op);
 
         // If table has an access_control_column (e.g. "labels"), resolve its join table
-        let label_join = table
-            .access_control_column
-            .and_then(|col| find_relation(table, col))
-            .and_then(|rel| {
-                rel.join_table.map(|jt| {
-                    let (src, dst) = join_table_columns(table, rel);
-                    (jt.to_string(), src, dst)
-                })
-            });
+        let label_join = label_join_of(table);
 
         // 1. Labelled Blocks ALWAYS override grants on records carrying blocked labels
         if let Some((ref jt, ref src, ref dst)) = label_join {
@@ -974,26 +999,25 @@ impl RbacEngine {
         if !has_project_wide && !matching_rows.is_empty() {
             let mut positive_branches = Vec::new();
 
-            // 2a. Label grants
-            if let Some((ref jt, ref src, ref dst)) = label_join {
-                let mut granted_labels = BTreeSet::new();
-                for row in &matching_rows {
-                    if row.is_limited_to_labels() {
-                        for lid in &row.label_ids {
-                            if let Ok(uuid) = Uuid::parse_str(lid.trim()) {
-                                granted_labels.insert(uuid);
-                            }
-                        }
-                    }
-                }
-                if !granted_labels.is_empty() {
-                    positive_branches.push(ScopePredicate::HasAnyLabel {
+            // 2a. Label grants: on the record's own labels, or - on a model without labels read
+            // through a parent that carries them - on its parent's.
+            let granted_labels: BTreeSet<Uuid> = matching_rows
+                .iter()
+                .filter(|row| row.is_limited_to_labels())
+                .flat_map(|row| &row.label_ids)
+                .filter_map(|lid| Uuid::parse_str(lid.trim()).ok())
+                .collect();
+            if !granted_labels.is_empty() {
+                let label_ids: Vec<Uuid> = granted_labels.into_iter().collect();
+                positive_branches.extend(match &label_join {
+                    Some((jt, src, dst)) => Some(ScopePredicate::HasAnyLabel {
                         join_table: jt.clone(),
                         source_fk: src.clone(),
                         target_fk: dst.clone(),
-                        label_ids: granted_labels.into_iter().collect(),
-                    });
-                }
+                        label_ids,
+                    }),
+                    None => parent_labels_condition(table, label_ids),
+                });
             }
 
             // 2b. Owned grants — STRICTLY using team_ids from the Owned grant rows themselves!
@@ -1024,15 +1048,11 @@ impl RbacEngine {
 
             match positive_branches.len() {
                 0 => {
-                    // Caller had only grants limited to labels on a table without labels, unless
-                    // parent inheritance applies below; check parent first!
-                    // This differs from Node, which also narrows a label-less model's grants
-                    // limited to labels through the labels of the records its rows name
-                    // (AccessControlPermission.addGrantToQuery). That narrowing is not ported:
-                    // a model read through a parent keeps only to the caller's read of the parent.
-                    if parent_access_rule(table).is_none() {
-                        predicates.push(ScopePredicate::False);
-                    }
+                    // Only grants limited to labels, on a model without labels read through no
+                    // parent that carries them. Node weighs the labels of the other records its
+                    // rows name (`ReadPermission.getGrantedLabelsCondition`); they are not
+                    // weighed here, so the grants reach no record.
+                    predicates.push(ScopePredicate::False);
                 }
                 1 => predicates.extend(positive_branches),
                 _ => {
@@ -2331,12 +2351,11 @@ mod tests {
         Ok(())
     }
 
-    /// A model read through its parent, whose own grant is narrower than the project but
-    /// cannot be narrowed on its own rows (no labels, no owner tables), is narrowed by the
-    /// caller's read of the parent alone. Node also narrows such a grant through the labels of
-    /// the records the rows name (AccessControlPermission, for a label-less model); that is not
-    /// ported, so a note grant limited to labels reads the notes of every incident the caller
-    /// reads.
+    /// A model without labels read through a parent that carries them: a grant on it limited
+    /// to labels reaches the rows whose parent carries one of them (Node's `ReadPermission
+    /// .getGrantedLabelsCondition`, by the key naming the parent), within the caller's read of
+    /// the parent. Through a parent that carries none, it reaches no row: the labels of the
+    /// other records the rows name are not weighed.
     #[test]
     fn a_narrow_grant_on_rows_read_through_a_parent_keeps_to_the_parents_read(
     ) -> Result<(), Box<dyn std::error::Error>> {
@@ -2344,6 +2363,18 @@ mod tests {
         let note = find_table("IncidentInternalNote").ok_or("IncidentInternalNote")?;
         let props = user_with_perms(P1, Vec::new());
         let read = DatabaseRequestType::Read;
+        let incidents_labelled = |label: &str| -> Result<ScopePredicate, uuid::Error> {
+            Ok(ScopePredicate::ParentReadable {
+                child_fk_column: "incidentId".to_string(),
+                parent_table: "Incident".to_string(),
+                parent_predicates: vec![ScopePredicate::HasAnyLabel {
+                    join_table: "IncidentLabel".to_string(),
+                    source_fk: "incidentId".to_string(),
+                    target_fk: "labelId".to_string(),
+                    label_ids: vec![uuid(label)?],
+                }],
+            })
+        };
         let notes = UserPermission::allow("ReadIncidentInternalNote").with_labels([L1]);
         let every_incident = HeldPermissions::from_rows(
             &[notes.clone(), UserPermission::allow("ReadProjectIncident")],
@@ -2351,22 +2382,29 @@ mod tests {
         );
         assert_eq!(
             rbac.build_record_scope_predicates(note, &props, read, &every_incident)?,
-            Vec::new()
+            vec![incidents_labelled(L1)?]
         );
         let labelled = UserPermission::allow("ReadProjectIncident").with_labels([L2]);
         let some_incidents = HeldPermissions::from_rows(&[notes, labelled], &[]);
         let scope = rbac.build_record_scope_predicates(note, &props, read, &some_incidents)?;
-        let expected = ScopePredicate::ParentReadable {
-            child_fk_column: "incidentId".to_string(),
-            parent_table: "Incident".to_string(),
-            parent_predicates: vec![ScopePredicate::HasAnyLabel {
-                join_table: "IncidentLabel".to_string(),
-                source_fk: "incidentId".to_string(),
-                target_fk: "labelId".to_string(),
-                label_ids: vec![uuid(L2)?],
-            }],
-        };
-        assert_eq!(scope, vec![expected]);
+        assert_eq!(
+            scope,
+            vec![incidents_labelled(L1)?, incidents_labelled(L2)?]
+        );
+
+        // The owning teams of a data asset: the asset carries no labels.
+        let owners = find_table("DataAssetOwnerTeam").ok_or("DataAssetOwnerTeam")?;
+        let assets = HeldPermissions::from_rows(
+            &[
+                UserPermission::allow("ReadDataAssetOwnerTeam").with_labels([L1]),
+                UserPermission::allow("ReadDataAsset"),
+            ],
+            &[],
+        );
+        assert_eq!(
+            rbac.build_record_scope_predicates(owners, &props, read, &assets)?,
+            vec![ScopePredicate::False]
+        );
         Ok(())
     }
 
