@@ -2020,6 +2020,7 @@ name = "ou-billing"
 version = "18.7.0"
 dependencies = [
  "async-trait",
+ "chrono",
  "serde",
  "thiserror",
 ]
@@ -2279,6 +2280,7 @@ dependencies = [
  "ou-testkit",
  "ou-wire",
  "parking_lot",
+ "rand 0.8.8",
  "reqwest",
  "serde",
  "serde_json",

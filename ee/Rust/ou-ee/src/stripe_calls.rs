@@ -1,0 +1,1075 @@
+//! The Stripe calls Node's billing services make through the contract
+//! (`ee/Server/Billing/StripeBillingProvider.ts`): customers, new
+//! subscriptions, promo codes, payment methods, subscriptions, seats,
+//! metered usage and invoices, each sending Node's requests and answering
+//! Node's answers. Reads Node wraps in `readPaymentProvider` go through
+//! [`StripeApi::read`], writes it wraps in `writePaymentProvider` through
+//! [`StripeApi::write`], and the rest hand Stripe's refusal on as Node's do.
+
+use chrono::{DateTime, TimeDelta, Utc};
+use serde_json::Value;
+
+use crate::billing::{
+    BillingError, BillingSubscription, Invoice, MeteredPlanPrice, MeteredUsageWriteOptions,
+    PaymentMethod, SubscriptionItemSpec, SubscriptionStatus, SubscriptionStatusEntry,
+    SubscriptionStatusPage, DEFAULT_STRIPE_INVOICE_FOOTER, RETIRED_LICENSED_METERED_PRICE_IDS,
+};
+use crate::stripe_api::{encode_path_segment, id_of, list_data, CallError, StripeApi};
+use ou_billing::{
+    MeteredPlanReportOptions, MeteredSubscription, NewCustomer, PlanSubscription,
+    SubscribeToMeteredPlan, SubscribeToPlan, Trial, MIN_REQUIRED_PAYMENT_METHOD_NOT_MET,
+    PAYMENT_METHOD_NOT_OWNED, PROMO_CODE_INVALID, SUBSCRIPTION_ITEM_NOT_FOUND,
+};
+
+/// The payment method types a customer's methods are listed by, in Node's
+/// order (`PAYMENT_METHOD_TYPES`).
+pub const PAYMENT_METHOD_TYPES: [&str; 4] = ["card", "sepa_debit", "us_bank_account", "bacs_debit"];
+/// Subscription statuses that are over: their payment method is never
+/// touched (`FINISHED_SUBSCRIPTION_STATUSES`).
+const FINISHED_SUBSCRIPTION_STATUSES: [&str; 2] = ["canceled", "incomplete_expired"];
+/// Subscription statuses Stripe refuses a payment method change in
+/// (`STATUSES_REFUSING_PAYMENT_METHOD_UPDATE`).
+const STATUSES_REFUSING_PAYMENT_METHOD_UPDATE: [&str; 1] = ["incomplete"];
+
+impl StripeApi<'_> {
+    // ------------------------------------------------------------------
+    // Customers and new subscriptions
+    // ------------------------------------------------------------------
+
+    /// Node's `createCustomer`.
+    pub(crate) async fn create_customer(
+        &self,
+        customer: NewCustomer<'_>,
+    ) -> Result<String, BillingError> {
+        let created = self
+            .post(
+                "/customers",
+                &[
+                    ("name", customer.name),
+                    ("email", customer.email),
+                    ("metadata[id]", customer.id),
+                    ("invoice_settings[footer]", DEFAULT_STRIPE_INVOICE_FOOTER),
+                ],
+                None,
+            )
+            .await?;
+        Ok(text(&created["id"]))
+    }
+
+    /// Node's `subscribeToPlan`: the flat-fee subscription, then the metered
+    /// one, with one trial, which is a trial only while it is still ahead.
+    pub(crate) async fn subscribe_to_plan(
+        &self,
+        request: SubscribeToPlan<'_>,
+    ) -> Result<PlanSubscription, BillingError> {
+        let trial_date = match request.trial {
+            Trial::None => None,
+            Trial::PlansTrial => plans_trial_end(request.plan.trial_period(), Utc::now())?,
+            Trial::Until(date) => Some(date),
+        };
+        let trial_date = trial_date.filter(|date| is_in_the_future(*date, Utc::now()));
+        let price = if request.is_yearly {
+            request.plan.yearly_plan_id()
+        } else {
+            request.plan.monthly_plan_id()
+        };
+        let quantity = request.quantity.to_string();
+        let trial_end = trial_end(trial_date, Utc::now());
+        let mut params = vec![("customer", request.customer_id)];
+        if let Some(price) = price {
+            params.push(("items[0][price]", price));
+        }
+        params.extend([
+            ("items[0][quantity]", quantity.as_str()),
+            ("proration_behavior", "always_invoice"),
+            ("trial_end", trial_end.as_str()),
+        ]);
+        push_given(&mut params, "coupon", request.promo_code);
+        push_given(
+            &mut params,
+            "default_payment_method",
+            request.default_payment_method_id,
+        );
+        let flat_fee = self.post("/subscriptions", &params, None).await?;
+        let metered = self
+            .subscribe_to_metered_plan(SubscribeToMeteredPlan {
+                project_id: request.project_id,
+                customer_id: request.customer_id,
+                server_metered_plans: request.server_metered_plans,
+                trial_date,
+                default_payment_method_id: request.default_payment_method_id,
+                promo_code: request.promo_code,
+                metadata: &[],
+            })
+            .await?;
+        Ok(PlanSubscription {
+            subscription_id: text(&flat_fee["id"]),
+            metered_subscription_id: metered.metered_subscription_id,
+            trial_ends_at: trial_date,
+        })
+    }
+
+    /// Node's `subscribeToMeteredPlan`: one item for each metered plan with a
+    /// price, and then each plan's report of the project's usage to it.
+    pub(crate) async fn subscribe_to_metered_plan(
+        &self,
+        request: SubscribeToMeteredPlan<'_>,
+    ) -> Result<MeteredSubscription, BillingError> {
+        let prices: Vec<MeteredPlanPrice> = request
+            .server_metered_plans
+            .iter()
+            .map(|plan| plan.price())
+            .filter(MeteredPlanPrice::has_price_id)
+            .collect();
+        let item_keys: Vec<String> = (0..prices.len())
+            .map(|at| format!("items[{at}][price]"))
+            .collect();
+        let metadata_keys: Vec<String> = request
+            .metadata
+            .iter()
+            .map(|(key, _)| format!("metadata[{key}]"))
+            .collect();
+        let trial_end = trial_end(request.trial_date, Utc::now());
+        let mut params = vec![
+            ("customer", request.customer_id),
+            ("proration_behavior", "always_invoice"),
+        ];
+        params.extend(
+            item_keys
+                .iter()
+                .zip(&prices)
+                .map(|(key, price)| (key.as_str(), price.price_id())),
+        );
+        params.push(("trial_end", trial_end.as_str()));
+        push_given(&mut params, "coupon", request.promo_code);
+        push_given(
+            &mut params,
+            "default_payment_method",
+            request.default_payment_method_id,
+        );
+        params.extend(
+            metadata_keys
+                .iter()
+                .zip(request.metadata)
+                .map(|(key, (_, value))| (key.as_str(), *value)),
+        );
+        let created = self.post("/subscriptions", &params, None).await?;
+        let metered_subscription_id = text(&created["id"]);
+        for plan in request.server_metered_plans {
+            let options = MeteredPlanReportOptions {
+                metered_plan_subscription_id: Some(&metered_subscription_id),
+                ..MeteredPlanReportOptions::default()
+            };
+            plan.report_quantity_to_billing_provider(request.project_id, options)
+                .await?;
+        }
+        Ok(MeteredSubscription {
+            metered_subscription_id,
+            trial_ends_at: request.trial_date,
+        })
+    }
+
+    /// Node's `isPromoCodeValid`: the coupon's `valid`, and any failure
+    /// Node's 400 in Stripe's words.
+    pub(crate) async fn is_promo_code_valid(&self, promo_code: &str) -> Result<bool, BillingError> {
+        let path = format!("/coupons/{}", encode_path_segment(promo_code));
+        match self.get(&path, &[]).await {
+            Ok(coupon) => Ok(coupon["valid"].as_bool().unwrap_or(false)),
+            Err(failure) if failure.message.is_empty() => {
+                Err(BillingError::BadData(PROMO_CODE_INVALID.to_string()))
+            }
+            Err(failure) => Err(BillingError::BadData(failure.message)),
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Subscriptions
+    // ------------------------------------------------------------------
+
+    /// Node's `getSubscription`, a read.
+    pub(crate) async fn get_subscription(
+        &self,
+        subscription_id: &str,
+    ) -> Result<BillingSubscription, BillingError> {
+        let path = subscription_path(subscription_id);
+        let subscription = self.read(|| self.get(&path, &[])).await?;
+        Ok(subscription_from(&subscription))
+    }
+
+    /// Node's `getSubscriptionStatus`.
+    pub(crate) async fn get_subscription_status(
+        &self,
+        subscription_id: &str,
+    ) -> Result<SubscriptionStatus, BillingError> {
+        let subscription = self.get_subscription(subscription_id).await?;
+        Ok(SubscriptionStatus::from_provider(&subscription.status))
+    }
+
+    /// Node's `getSubscriptionItems`: the subscription, read once.
+    pub(crate) async fn get_subscription_items(
+        &self,
+        subscription_id: &str,
+    ) -> Result<Vec<SubscriptionItemSpec>, BillingError> {
+        let subscription = self.get(&subscription_path(subscription_id), &[]).await?;
+        Ok(subscription_from(&subscription).items)
+    }
+
+    /// Node's `listSubscriptionStatuses`: `GET /subscriptions?status=all`.
+    pub(crate) async fn list_subscription_statuses(
+        &self,
+        starting_after: Option<&str>,
+        limit: u32,
+    ) -> Result<SubscriptionStatusPage, BillingError> {
+        let limit = limit.to_string();
+        let mut params = vec![("status", "all"), ("limit", limit.as_str())];
+        let starting_after = starting_after.filter(|after| !after.is_empty());
+        if let Some(after) = starting_after {
+            params.push(("starting_after", after));
+        }
+        let page = match self.read(|| self.get("/subscriptions", &params)).await {
+            Ok(page) => page,
+            Err(CallError::Stripe(failure)) if failure.is_missing_list_cursor() => {
+                return Err(match starting_after {
+                    Some(after) => BillingError::SubscriptionStatusCursorMissing {
+                        starting_after: after.to_string(),
+                    },
+                    None => failure.into(),
+                })
+            }
+            Err(error) => return Err(error.into()),
+        };
+        Ok(SubscriptionStatusPage {
+            subscriptions: list_data(&page)
+                .iter()
+                .map(|subscription| SubscriptionStatusEntry {
+                    id: text(&subscription["id"]),
+                    status: SubscriptionStatus::from_provider(
+                        subscription["status"].as_str().unwrap_or_default(),
+                    ),
+                })
+                .collect(),
+            has_more: page["has_more"].as_bool().unwrap_or(false),
+        })
+    }
+
+    /// Node's `changeQuantity`: the seats go on the item on `plan_price_id`
+    /// only, prorated unless the subscription is in its trial. A cancelled
+    /// subscription, one already at `quantity`, and one without that item (a
+    /// price set by hand) are left as they are.
+    pub(crate) async fn change_quantity(
+        &self,
+        subscription_id: &str,
+        quantity: u64,
+        plan_price_id: &str,
+    ) -> Result<(), BillingError> {
+        let path = subscription_path(subscription_id);
+        let subscription = self.get(&path, &[]).await?;
+        if subscription["status"].as_str() == Some("canceled") {
+            return Ok(());
+        }
+        let items = list_data(&subscription["items"]);
+        if items.is_empty() {
+            return Err(BillingError::BadData(
+                SUBSCRIPTION_ITEM_NOT_FOUND.to_string(),
+            ));
+        }
+        let on_plan = items.iter().find_map(|item| {
+            id_of(&item["id"])
+                .filter(|_| item["price"]["id"].as_str() == Some(plan_price_id))
+                .map(|id| (id, item["quantity"].as_u64()))
+        });
+        let Some((item_id, seats)) = on_plan else {
+            let on_subscription = items
+                .iter()
+                .map(|item| {
+                    format!(
+                        "{} x {}",
+                        id_of(&item["price"]["id"]).unwrap_or("no price"),
+                        item["quantity"]
+                            .as_u64()
+                            .map_or_else(|| "?".to_string(), |seats| seats.to_string())
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            tracing::warn!(
+                subscription_id,
+                plan_price_id,
+                seats = quantity,
+                "Seat sync skipped subscription {subscription_id}: none of its items ({on_subscription}) is on the plan price {plan_price_id}, so its price was set outside OneUptime. The project has {quantity} seats now; change the subscription by hand if its deal should follow them."
+            );
+            return Ok(());
+        };
+        if seats == Some(quantity) {
+            return Ok(());
+        }
+        let proration = if is_trialing(&subscription, Utc::now()) {
+            "none"
+        } else {
+            "always_invoice"
+        };
+        let quantity = quantity.to_string();
+        self.post(
+            &path,
+            &[
+                ("items[0][id]", item_id),
+                ("items[0][quantity]", &quantity),
+                ("proration_behavior", proration),
+            ],
+            None,
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Node's `addOrUpdateMeteredPricingOnSubscription`: `quantity` of usage
+    /// on the plan's item, which is added first when the subscription has
+    /// none. A quantity above zero is charged only once the payment check
+    /// passes, and the work before a write is done before each write.
+    pub(crate) async fn add_or_update_metered_pricing(
+        &self,
+        subscription_id: &str,
+        plan: &MeteredPlanPrice,
+        quantity: u64,
+        options: MeteredUsageWriteOptions<'_>,
+    ) -> Result<(), BillingError> {
+        if !plan.has_price_id() {
+            return Ok(());
+        }
+        let path = subscription_path(subscription_id);
+        let subscription = self.read(|| self.get(&path, &[])).await?;
+        if quantity > 0 {
+            options
+                .payment_check
+                .require_metered_subscription_payment(
+                    id_of(&subscription["customer"]).unwrap_or_default(),
+                    options.live_authorization,
+                )
+                .await?;
+        }
+        let items = list_data(&subscription["items"]);
+        let existing = items
+            .iter()
+            .find(|item| item["price"]["id"].as_str() == Some(plan.price_id()));
+        match existing {
+            Some(item) => {
+                let item_id = id_of(&item["id"]).ok_or_else(|| {
+                    BillingError::BadData(SUBSCRIPTION_ITEM_NOT_FOUND.to_string())
+                })?;
+                options.before_usage_write().await?;
+                self.create_usage_record(item_id, quantity, options.idempotency_key)
+                    .await?;
+            }
+            None => {
+                options.before_usage_write().await?;
+                let added = self
+                    .post(
+                        "/subscription_items",
+                        &[
+                            ("subscription", subscription_id),
+                            ("price", plan.price_id()),
+                        ],
+                        None,
+                    )
+                    .await?;
+                options.before_usage_write().await?;
+                self.create_usage_record(
+                    added["id"].as_str().unwrap_or_default(),
+                    quantity,
+                    options.idempotency_key,
+                )
+                .await?;
+            }
+        }
+        self.remove_retired_licensed_items(&subscription, existing.is_none(), &options)
+            .await;
+        Ok(())
+    }
+
+    /// Node's `createUsageRecord`: a record Stripe may or may not have
+    /// counted is `UsageWriteOutcomeUnknown`, to be looked up before it is
+    /// written again under another key.
+    async fn create_usage_record(
+        &self,
+        subscription_item_id: &str,
+        quantity: u64,
+        idempotency_key: Option<&str>,
+    ) -> Result<(), BillingError> {
+        let path = format!(
+            "/subscription_items/{}/usage_records",
+            encode_path_segment(subscription_item_id)
+        );
+        let written = self
+            .post(
+                &path,
+                &[("quantity", &quantity.to_string())],
+                idempotency_key,
+            )
+            .await;
+        match written {
+            Ok(_) => Ok(()),
+            Err(failure) if failure.is_usage_write_outcome_unknown() => {
+                tracing::error!(error = ?failure, "a usage record's outcome is unknown");
+                let key = idempotency_key
+                    .map(|key| format!(" (idempotency key {key})"))
+                    .unwrap_or_default();
+                Err(BillingError::UsageWriteOutcomeUnknown(format!(
+                    "Stripe may or may not have counted the usage record of {quantity} for subscription item {subscription_item_id}{key}. Look the record up at Stripe before writing it again under another key. {}",
+                    failure.message
+                )))
+            }
+            Err(failure) => Err(failure.into()),
+        }
+    }
+
+    /// Node's `removeRetiredLicensedItemsFromMeteredSubscription`: the
+    /// retired flat-rate Profiles prices come off without proration, never
+    /// leaving the subscription without an item. A failure is logged.
+    async fn remove_retired_licensed_items(
+        &self,
+        subscription: &Value,
+        added_new_item: bool,
+        options: &MeteredUsageWriteOptions<'_>,
+    ) {
+        let items = list_data(&subscription["items"]);
+        let mut remaining = items.len() + usize::from(added_new_item);
+        let retired = items.iter().filter(|item| {
+            item["price"]["id"]
+                .as_str()
+                .is_some_and(|price| RETIRED_LICENSED_METERED_PRICE_IDS.contains(&price))
+        });
+        for item in retired {
+            if remaining <= 1 {
+                break;
+            }
+            let item_id = item["id"].as_str().unwrap_or_default();
+            let path = format!("/subscription_items/{}", encode_path_segment(item_id));
+            let removed = match options.before_usage_write().await {
+                Ok(()) => self
+                    .delete(&path, &[("proration_behavior", "none")])
+                    .await
+                    .map_err(BillingError::from),
+                Err(error) => Err(error),
+            };
+            match removed {
+                Ok(_) => remaining -= 1,
+                Err(error) => tracing::warn!(
+                    "StripeBillingProvider: could not remove retired licensed item {item_id} ({}) from metered subscription {}: {error}",
+                    item["price"]["id"].as_str().unwrap_or_default(),
+                    subscription["id"].as_str().unwrap_or_default()
+                ),
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Payment methods
+    // ------------------------------------------------------------------
+
+    /// Node's `listPaymentMethods`, a read.
+    async fn list_payment_methods(
+        &self,
+        customer_id: &str,
+        payment_method_type: &str,
+        limit: Option<&str>,
+    ) -> Result<Value, CallError> {
+        let mut params = vec![("customer", customer_id), ("type", payment_method_type)];
+        if let Some(limit) = limit {
+            params.push(("limit", limit));
+        }
+        self.read(|| self.get("/payment_methods", &params)).await
+    }
+
+    /// Node's `getPaymentMethods`: cards, UK, US and EU bank accounts, the
+    /// customer's default first. With methods and no default, the first is
+    /// made the default and the subscriptions follow it.
+    pub(crate) async fn get_payment_methods(
+        &self,
+        customer_id: &str,
+    ) -> Result<Vec<PaymentMethod>, BillingError> {
+        let cards = self.list_payment_methods(customer_id, "card", None).await?;
+        let sepa = self
+            .list_payment_methods(customer_id, "sepa_debit", None)
+            .await?;
+        let us_bank = self
+            .list_payment_methods(customer_id, "us_bank_account", None)
+            .await?;
+        let bacs = self
+            .list_payment_methods(customer_id, "bacs_debit", None)
+            .await?;
+        let mut methods: Vec<PaymentMethod> = list_data(&cards)
+            .iter()
+            .map(|card| {
+                payment_method(
+                    card,
+                    id_of(&card["card"]["brand"]).unwrap_or("Card"),
+                    &card["card"],
+                )
+            })
+            .collect();
+        let accounts = [
+            (&bacs, "UK Bank Account", "bacs_debit"),
+            (&us_bank, "US Bank Account", "us_bank_account"),
+            (&sepa, "EU Bank Account", "sepa_debit"),
+        ];
+        for (list, kind, details) in accounts {
+            methods.extend(
+                list_data(list)
+                    .iter()
+                    .map(|account| payment_method(account, kind, &account[details])),
+            );
+        }
+
+        let customer_path = customer_path(customer_id);
+        let customer = self.read(|| self.get(&customer_path, &[])).await?;
+        let invoice_settings = &customer["invoice_settings"];
+        if let Some(default_id) = id_of(&invoice_settings["default_payment_method"]) {
+            for method in &mut methods {
+                method.is_default = method.id == default_id;
+            }
+            // The default first: it is charged first when invoices are paid.
+            methods.sort_by_key(|method| !method.is_default);
+            return Ok(methods);
+        }
+        let first = methods
+            .first_mut()
+            .filter(|method| invoice_settings.is_object() && !method.id.is_empty());
+        if let Some(method) = first {
+            let first = method.id.clone();
+            self.set_default_payment_method(customer_id, &first).await?;
+            method.is_default = true;
+            if let Err(error) = self
+                .sync_subscription_payment_methods_with_customer_default(customer_id)
+                .await
+            {
+                tracing::error!(
+                    customer_id,
+                    "Set {first} as the default payment method for customer {customer_id}, but could not sync the subscriptions' payment method: {error}"
+                );
+            }
+        }
+        Ok(methods)
+    }
+
+    /// Node's `hasPaymentMethods`: one method of any type, without reading
+    /// or changing the default.
+    pub(crate) async fn has_payment_methods(
+        &self,
+        customer_id: &str,
+    ) -> Result<bool, BillingError> {
+        for payment_method_type in PAYMENT_METHOD_TYPES {
+            let methods = self
+                .list_payment_methods(customer_id, payment_method_type, Some("1"))
+                .await?;
+            if !list_data(&methods).is_empty() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Node's `setDefaultPaymentMethod`, a write.
+    pub(crate) async fn set_default_payment_method(
+        &self,
+        customer_id: &str,
+        payment_method_id: &str,
+    ) -> Result<(), BillingError> {
+        self.write(
+            "update your default payment method",
+            self.post(
+                &customer_path(customer_id),
+                &[(
+                    "invoice_settings[default_payment_method]",
+                    payment_method_id,
+                )],
+                None,
+            ),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Node's `makePaymentMethodDefault`.
+    pub(crate) async fn make_payment_method_default(
+        &self,
+        customer_id: &str,
+        payment_method_id: &str,
+    ) -> Result<(), BillingError> {
+        self.assert_payment_method_belongs_to_customer(customer_id, payment_method_id)
+            .await?;
+        self.set_default_payment_method(customer_id, payment_method_id)
+            .await?;
+        self.sync_subscription_payment_methods_with_customer_default(customer_id)
+            .await?;
+        Ok(())
+    }
+
+    /// Node's `assertPaymentMethodBelongsToCustomer`: a method Stripe does
+    /// not have, or another customer holds, is refused alike.
+    async fn assert_payment_method_belongs_to_customer(
+        &self,
+        customer_id: &str,
+        payment_method_id: &str,
+    ) -> Result<(), BillingError> {
+        let not_owned = || BillingError::BadData(PAYMENT_METHOD_NOT_OWNED.to_string());
+        if payment_method_id.is_empty() || customer_id.is_empty() {
+            return Err(not_owned());
+        }
+        let path = format!(
+            "/payment_methods/{}",
+            encode_path_segment(payment_method_id)
+        );
+        let method = match self.read(|| self.get(&path, &[])).await {
+            Ok(method) => method,
+            Err(CallError::Stripe(failure)) if failure.is_resource_missing() => {
+                return Err(not_owned())
+            }
+            Err(error) => return Err(error.into()),
+        };
+        match id_of(&method["customer"]) {
+            Some(owner) if owner == customer_id => Ok(()),
+            _ => Err(not_owned()),
+        }
+    }
+
+    /// Node's `syncSubscriptionPaymentMethodsWithCustomerDefault`.
+    pub(crate) async fn sync_subscription_payment_methods_with_customer_default(
+        &self,
+        customer_id: &str,
+    ) -> Result<Vec<String>, BillingError> {
+        let customer_path = customer_path(customer_id);
+        let customer = self.read(|| self.get(&customer_path, &[])).await?;
+        if customer["deleted"].as_bool() == Some(true) {
+            return Ok(Vec::new());
+        }
+        let Some(default_id) = id_of(&customer["invoice_settings"]["default_payment_method"])
+        else {
+            return Ok(Vec::new());
+        };
+        let query = [
+            ("customer", customer_id),
+            ("status", "all"),
+            ("limit", "100"),
+        ];
+        let subscriptions = self.read(|| self.get("/subscriptions", &query)).await?;
+        let mut updated = Vec::new();
+        for subscription in list_data(&subscriptions) {
+            let status = subscription["status"].as_str().unwrap_or_default();
+            if FINISHED_SUBSCRIPTION_STATUSES.contains(&status) {
+                continue;
+            }
+            let id = subscription["id"].as_str().unwrap_or_default();
+            let stale_pin = id_of(&subscription["default_payment_method"])
+                .is_some_and(|pinned| pinned != default_id);
+            let can_update = !STATUSES_REFUSING_PAYMENT_METHOD_UPDATE.contains(&status);
+            let mut params = Vec::new();
+            if stale_pin && can_update {
+                // An empty value unsets it, so the customer's default pays.
+                params.push(("default_payment_method", ""));
+            }
+            if stale_pin && !can_update {
+                tracing::debug!(
+                    "Leaving the payment method of {status} subscription {id} pinned: the payment provider refuses that update in this state"
+                );
+            }
+            if id_of(&subscription["default_source"]).is_some() {
+                params.push(("default_source", ""));
+            }
+            if params.is_empty() {
+                continue;
+            }
+            self.write(
+                "move automatic payments to your default card",
+                self.post(&subscription_path(id), &params, None),
+            )
+            .await?;
+            updated.push(id.to_string());
+        }
+        if !updated.is_empty() {
+            tracing::info!(
+                "Cleared stale subscription-level payment methods for customer {customer_id} on subscriptions {}",
+                updated.join(", ")
+            );
+        }
+        Ok(updated)
+    }
+
+    /// Node's `deletePaymentMethod`: the customer's last method stays. Once
+    /// detached, a default is made of the first left when none is, and the
+    /// subscriptions follow it; a failure there is logged.
+    pub(crate) async fn delete_payment_method(
+        &self,
+        customer_id: &str,
+        payment_method_id: &str,
+    ) -> Result<(), BillingError> {
+        self.assert_payment_method_belongs_to_customer(customer_id, payment_method_id)
+            .await?;
+        let methods = self.get_payment_methods(customer_id).await?;
+        if methods.len() == 1 {
+            return Err(BillingError::BadData(
+                MIN_REQUIRED_PAYMENT_METHOD_NOT_MET.to_string(),
+            ));
+        }
+        let path = format!(
+            "/payment_methods/{}/detach",
+            encode_path_segment(payment_method_id)
+        );
+        self.post(&path, &[], None).await?;
+        let remaining: Vec<&PaymentMethod> = methods
+            .iter()
+            .filter(|method| method.id != payment_method_id)
+            .collect();
+        let repaired = self.repair_default(customer_id, &remaining).await;
+        if let Err(error) = repaired {
+            tracing::error!(
+                customer_id,
+                "Detached payment method {payment_method_id} for customer {customer_id}, but could not repair the default payment method or the subscriptions' payment method: {error}"
+            );
+        }
+        Ok(())
+    }
+
+    async fn repair_default(
+        &self,
+        customer_id: &str,
+        remaining: &[&PaymentMethod],
+    ) -> Result<(), BillingError> {
+        let first_without_default = remaining
+            .first()
+            .filter(|_| !remaining.iter().any(|method| method.is_default));
+        if let Some(first) = first_without_default {
+            self.set_default_payment_method(customer_id, &first.id)
+                .await?;
+        }
+        self.sync_subscription_payment_methods_with_customer_default(customer_id)
+            .await?;
+        Ok(())
+    }
+
+    /// Node's `getSetupIntentSecret`.
+    pub(crate) async fn get_setup_intent_secret(
+        &self,
+        customer_id: &str,
+    ) -> Result<String, BillingError> {
+        let intent = self
+            .post("/setup_intents", &[("customer", customer_id)], None)
+            .await?;
+        id_of(&intent["client_secret"])
+            .map(str::to_string)
+            .ok_or_else(|| BillingError::Api(ou_billing::CLIENT_SECRET_MISSING.to_string()))
+    }
+
+    // ------------------------------------------------------------------
+    // Invoices
+    // ------------------------------------------------------------------
+
+    /// Node's `getInvoices`: one page of 100, oldest first.
+    pub(crate) async fn get_invoices(
+        &self,
+        customer_id: &str,
+    ) -> Result<Vec<Invoice>, BillingError> {
+        let page = self
+            .get("/invoices", &[("customer", customer_id), ("limit", "100")])
+            .await?;
+        let now = Utc::now();
+        let mut invoices: Vec<Invoice> = list_data(&page)
+            .iter()
+            .map(|invoice| invoice_from(invoice, now, false))
+            .collect();
+        invoices.sort_by_key(|invoice| invoice.invoice_date);
+        Ok(invoices)
+    }
+
+    /// Node's `getInvoice`.
+    pub(crate) async fn get_invoice(&self, invoice_id: &str) -> Result<Invoice, BillingError> {
+        let invoice = self
+            .get(
+                &format!("/invoices/{}", encode_path_segment(invoice_id)),
+                &[],
+            )
+            .await?;
+        Ok(invoice_from(&invoice, Utc::now(), true))
+    }
+
+    /// Node's `voidInvoice`.
+    pub(crate) async fn void_invoice(&self, invoice_id: &str) -> Result<(), BillingError> {
+        let path = format!("/invoices/{}/void", encode_path_segment(invoice_id));
+        self.post(&path, &[], None).await?;
+        Ok(())
+    }
+}
+
+/// Node's `getSomeDaysAfter(plan.getTrialPeriod())`: the plan's trial days
+/// from `now`. A period that is not a number is no trial, as Node's `NaN`
+/// date is never ahead, nor is one past the dates JavaScript has; a
+/// negative one is `PositiveNumber`'s refusal.
+fn plans_trial_end(
+    days: Option<i64>,
+    now: DateTime<Utc>,
+) -> Result<Option<DateTime<Utc>>, BillingError> {
+    match days {
+        Some(days) if days < 0 => Err(BillingError::BadData(
+            "positiveNumber cannot be less than 0".to_string(),
+        )),
+        Some(days) => Ok(TimeDelta::try_days(days).and_then(|span| now.checked_add_signed(span))),
+        None => Ok(None),
+    }
+}
+
+/// `OneUptimeDate.isInTheFuture`: moment's `isAfter(now, "seconds")`, which
+/// takes `date` down to its second first.
+fn is_in_the_future(date: DateTime<Utc>, now: DateTime<Utc>) -> bool {
+    date.timestamp().saturating_mul(1000) > now.timestamp_millis()
+}
+
+/// A new subscription's `trial_end`: the trial's end, in seconds, while it
+/// is ahead, else `now`.
+fn trial_end(trial_date: Option<DateTime<Utc>>, now: DateTime<Utc>) -> String {
+    match trial_date.filter(|date| is_in_the_future(*date, now)) {
+        Some(date) => date.timestamp().to_string(),
+        None => "now".to_string(),
+    }
+}
+
+/// Adds `key` when `value` is given and not empty, as Node's `if (value)`.
+fn push_given<'a>(params: &mut Vec<(&'a str, &'a str)>, key: &'a str, value: Option<&'a str>) {
+    if let Some(value) = value.filter(|value| !value.is_empty()) {
+        params.push((key, value));
+    }
+}
+
+fn subscription_path(subscription_id: &str) -> String {
+    format!("/subscriptions/{}", encode_path_segment(subscription_id))
+}
+
+fn customer_path(customer_id: &str) -> String {
+    format!("/customers/{}", encode_path_segment(customer_id))
+}
+
+/// A string field, or empty.
+fn text(value: &Value) -> String {
+    value.as_str().unwrap_or_default().to_string()
+}
+
+/// A Stripe subscription, as the contract gives one.
+fn subscription_from(subscription: &Value) -> BillingSubscription {
+    BillingSubscription {
+        id: text(&subscription["id"]),
+        customer_id: id_of(&subscription["customer"])
+            .unwrap_or_default()
+            .to_string(),
+        status: text(&subscription["status"]),
+        items: list_data(&subscription["items"])
+            .iter()
+            .map(|item| SubscriptionItemSpec {
+                item_id: text(&item["id"]),
+                price_id: text(&item["price"]["id"]),
+                quantity: item["quantity"].as_u64(),
+            })
+            .collect(),
+        trial_end: subscription["trial_end"].as_i64(),
+        collection_method: subscription["collection_method"]
+            .as_str()
+            .map(str::to_string),
+    }
+}
+
+/// Node's `isSubscriptionTrialing`: in its trial, or with a trial end ahead.
+fn is_trialing(subscription: &Value, now: DateTime<Utc>) -> bool {
+    subscription["status"].as_str() == Some("trialing")
+        || subscription["trial_end"]
+            .as_i64()
+            .is_some_and(|end| end != 0 && end > now.timestamp())
+}
+
+/// A payment method, as Node's `getPaymentMethods` writes one.
+fn payment_method(method: &Value, kind: &str, details: &Value) -> PaymentMethod {
+    PaymentMethod {
+        id: text(&method["id"]),
+        payment_method_type: kind.to_string(),
+        last4_digits: id_of(&details["last4"]).unwrap_or("xxxx").to_string(),
+        is_default: false,
+    }
+}
+
+/// An invoice, as Node's `getInvoice` writes one, and `getInvoices` without
+/// its payment intent.
+fn invoice_from(invoice: &Value, now: DateTime<Utc>, with_payment_intent: bool) -> Invoice {
+    let present = |value: &Value| id_of(value).map(str::to_string);
+    Invoice {
+        id: text(&invoice["id"]),
+        amount: invoice["amount_due"].as_i64().unwrap_or(0),
+        currency_code: text(&invoice["currency"]),
+        subscription_id: present(&invoice["subscription"]),
+        status: id_of(&invoice["status"]).unwrap_or("Unknown").to_string(),
+        downloadable_link: text(&invoice["invoice_pdf"]),
+        customer_id: text(&invoice["customer"]),
+        invoice_date: invoice["created"]
+            .as_i64()
+            .filter(|created| *created != 0)
+            .and_then(|created| DateTime::from_timestamp(created, 0))
+            .unwrap_or(now),
+        invoice_number: present(&invoice["number"]),
+        payment_intent_id: present(&invoice["payment_intent"]).filter(|_| with_payment_intent),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn at(secs: i64, millis: u32) -> DateTime<Utc> {
+        DateTime::from_timestamp(secs, millis * 1_000_000).unwrap_or_default()
+    }
+
+    #[test]
+    fn a_plans_trial_runs_its_days_from_now() {
+        let now = at(1_700_000_000, 250);
+        assert_eq!(
+            plans_trial_end(Some(14), now),
+            Ok(Some(at(1_700_000_000 + 14 * 86_400, 250)))
+        );
+        assert_eq!(plans_trial_end(Some(0), now), Ok(Some(now)));
+        assert_eq!(plans_trial_end(None, now), Ok(None));
+        assert_eq!(plans_trial_end(Some(i64::MAX), now), Ok(None));
+        assert_eq!(
+            plans_trial_end(Some(-1), now),
+            Err(BillingError::BadData(
+                "positiveNumber cannot be less than 0".into()
+            ))
+        );
+    }
+
+    #[test]
+    fn a_trial_is_ahead_only_from_the_next_second_on() {
+        let now = at(1_700_000_000, 400);
+        assert!(!is_in_the_future(now, now));
+        // Within the same second, it is not ahead yet.
+        assert!(!is_in_the_future(at(1_700_000_000, 900), now));
+        assert!(is_in_the_future(at(1_700_000_001, 0), now));
+        assert!(!is_in_the_future(at(1_699_999_999, 0), now));
+        assert_eq!(trial_end(Some(at(1_700_000_001, 700)), now), "1700000001");
+        assert_eq!(trial_end(Some(at(1_700_000_000, 900)), now), "now");
+        assert_eq!(trial_end(None, now), "now");
+    }
+
+    #[test]
+    fn only_a_given_value_is_sent() {
+        let mut params = vec![("customer", "cus_1")];
+        push_given(&mut params, "coupon", None);
+        push_given(&mut params, "coupon", Some(""));
+        push_given(&mut params, "default_payment_method", Some("pm_1"));
+        assert_eq!(
+            params,
+            [("customer", "cus_1"), ("default_payment_method", "pm_1")]
+        );
+    }
+
+    #[test]
+    fn a_subscription_is_read_as_node_reads_it() {
+        let read = subscription_from(&json!({
+            "id": "sub_1",
+            "customer": {"id": "cus_1"},
+            "status": "past_due",
+            "items": {"data": [
+                {"id": "si_1", "price": {"id": "price_1"}, "quantity": 2},
+                {"id": "si_2", "price": null, "quantity": null},
+            ]},
+            "trial_end": null,
+            "collection_method": "send_invoice",
+        }));
+        assert_eq!(
+            read,
+            BillingSubscription {
+                id: "sub_1".into(),
+                customer_id: "cus_1".into(),
+                status: "past_due".into(),
+                items: vec![
+                    SubscriptionItemSpec {
+                        item_id: "si_1".into(),
+                        price_id: "price_1".into(),
+                        quantity: Some(2),
+                    },
+                    SubscriptionItemSpec {
+                        item_id: "si_2".into(),
+                        price_id: String::new(),
+                        quantity: None,
+                    },
+                ],
+                trial_end: None,
+                collection_method: Some("send_invoice".into()),
+            }
+        );
+        let bare = subscription_from(&json!({}));
+        assert_eq!(bare.customer_id, "");
+        assert!(bare.items.is_empty());
+    }
+
+    #[test]
+    fn a_trial_is_its_status_or_an_end_ahead() {
+        let now = Utc::now();
+        let ahead = now.timestamp() + 60;
+        let behind = now.timestamp() - 60;
+        assert!(is_trialing(&json!({"status": "trialing"}), now));
+        assert!(is_trialing(
+            &json!({"status": "active", "trial_end": ahead}),
+            now
+        ));
+        assert!(!is_trialing(
+            &json!({"status": "active", "trial_end": behind}),
+            now
+        ));
+        assert!(!is_trialing(
+            &json!({"status": "active", "trial_end": 0}),
+            now
+        ));
+        assert!(!is_trialing(&json!({"status": "active"}), now));
+    }
+
+    #[test]
+    fn invoices_are_written_as_node_writes_them() {
+        let now = Utc::now();
+        let invoice = json!({
+            "id": "in_1",
+            "amount_due": 1999,
+            "currency": "usd",
+            "subscription": "sub_1",
+            "status": "open",
+            "invoice_pdf": "https://pay.example/in_1.pdf",
+            "customer": "cus_1",
+            "created": 1_700_000_000,
+            "number": "A-1",
+            "payment_intent": "pi_1",
+        });
+        let read = invoice_from(&invoice, now, true);
+        assert_eq!(read.amount, 1999);
+        assert_eq!(read.subscription_id.as_deref(), Some("sub_1"));
+        assert_eq!(read.invoice_date.timestamp(), 1_700_000_000);
+        assert_eq!(read.invoice_number.as_deref(), Some("A-1"));
+        assert_eq!(read.payment_intent_id.as_deref(), Some("pi_1"));
+        assert_eq!(invoice_from(&invoice, now, false).payment_intent_id, None);
+
+        let bare = invoice_from(
+            &json!({"id": "in_2", "status": "", "created": 0}),
+            now,
+            true,
+        );
+        assert_eq!(bare.status, "Unknown");
+        assert_eq!(bare.invoice_date, now);
+        assert_eq!(bare.customer_id, "");
+        assert_eq!(bare.downloadable_link, "");
+        assert_eq!(bare.subscription_id, None);
+        assert_eq!(bare.invoice_number, None);
+        let unreadable = invoice_from(&json!({"created": i64::MAX}), now, false);
+        assert_eq!(unreadable.invoice_date, now);
+    }
+
+    #[test]
+    fn a_method_without_digits_is_xxxx() {
+        let method = payment_method(&json!({"id": "pm_1"}), "Card", &json!(null));
+        assert_eq!(method.last4_digits, "xxxx");
+        assert_eq!(method.payment_method_type, "Card");
+        assert!(!method.is_default);
+    }
+}

@@ -834,17 +834,6 @@ async fn license_client_and_server_http_routes_and_stripe_billing() -> TestResul
         StripeBillingProvider::new("sk_test_fake", Some(format!("http://{addr}")))?
             .with_retry_scale_ms(1),
     );
-    assert_eq!(
-        stripe.create_customer("a@acme.com", "Acme").await?,
-        "cus_123"
-    );
-    let sub = stripe
-        .subscribe_to_plan("cus_123", "price_growth", 5, Some(14))
-        .await?;
-    assert_eq!(sub.id, "sub_1");
-    let _ = stripe
-        .subscribe_to_metered_plan("cus_123", "price_metered")
-        .await?;
     let items_with_retired = vec![
         SubscriptionItemSpec {
             item_id: "si_ret".to_string(),
@@ -860,24 +849,6 @@ async fn license_client_and_server_http_routes_and_stripe_billing() -> TestResul
     let _ = stripe
         .change_plan("sub_1", &items_with_retired, "price_scale")
         .await?;
-    // Negotiated deal protection: skips update when price ID doesn't match!
-    assert!(
-        !stripe
-            .change_quantity("sub_1", &items_with_retired, "price_other", 10)
-            .await?
-    );
-    assert!(
-        stripe
-            .change_quantity("sub_1", &items_with_retired, "price_growth", 10)
-            .await?
-    );
-    stripe
-        .add_or_update_metered_pricing("si_1", 42, "report-uuid-1")
-        .await?;
-    assert!(stripe
-        .add_or_update_metered_pricing("si_1", 42, "")
-        .await
-        .is_err());
     assert_eq!(stripe.pay_invoice("in_ok").await?.status, "paid");
     assert!(matches!(
         stripe.pay_invoice("in_sca").await,

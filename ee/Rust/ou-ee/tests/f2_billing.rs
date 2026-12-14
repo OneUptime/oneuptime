@@ -16,9 +16,9 @@ use identity::{tenant, Header, Identities};
 use ou_ee::billing::{
     build_billing_router, sign_stripe_webhook_payload, verify_stripe_webhook_signature,
     BillingApiState, BillingError, BillingProvider, BillingSubscription, InvoicePaymentResult,
-    StripeBillingProvider, StripeWebhookEvent, SubscriptionItemSpec, DEFAULT_STRIPE_INVOICE_FOOTER,
-    MAX_TRIAL_LENGTH_IN_DAYS, PINNED_STRIPE_VERSION, RETIRED_LICENSED_METERED_PRICE_IDS,
-    STRIPE_MAX_NETWORK_RETRIES, STRIPE_READ_429_MAX_RETRIES, STRIPE_WEBHOOK_TOLERANCE_SECS,
+    StripeBillingProvider, StripeWebhookEvent, SubscriptionItemSpec, MAX_TRIAL_LENGTH_IN_DAYS,
+    PINNED_STRIPE_VERSION, RETIRED_LICENSED_METERED_PRICE_IDS, STRIPE_MAX_NETWORK_RETRIES,
+    STRIPE_READ_429_MAX_RETRIES, STRIPE_WEBHOOK_TOLERANCE_SECS,
 };
 use parking_lot::{Mutex, RwLock};
 use serde_json::{json, Value};
@@ -330,7 +330,10 @@ fn a_webhook_dated_ahead_of_our_clock_is_accepted_as_stripe_node_does() -> TestR
 
 #[test]
 fn billing_errors_say_what_failed() {
-    assert_eq!(BillingError::Disabled.to_string(), "billing is disabled");
+    assert_eq!(
+        BillingError::NotEnabled.to_string(),
+        "Billing is not enabled for this server."
+    );
     assert_eq!(
         BillingError::InvalidInput("x".to_string()).to_string(),
         "invalid billing input: x"
@@ -369,7 +372,7 @@ fn a_requires_action_error_never_prints_the_client_secret() {
         "RequiresAction { has_payment_intent_client_secret: false, .. }"
     );
     // The other errors print as they read.
-    assert_eq!(format!("{:?}", BillingError::Disabled), "Disabled");
+    assert_eq!(format!("{:?}", BillingError::NotEnabled), "NotEnabled");
     assert_eq!(
         format!("{:?}", BillingError::InvalidInput("x".to_string())),
         r#"InvalidInput("x")"#
@@ -408,14 +411,14 @@ async fn a_stripe_refusal_keeps_what_stripe_said_and_never_its_whole_answer() ->
         "payment_intent": {"id": "pi_1", "client_secret": CLIENT_SECRET},
     }});
     mock.on(
-        "POST /subscriptions",
+        "POST /subscriptions/sub_x",
         vec![
             reply(402, declined),
             reply(400, json!({"error": {"code": "x"}})),
         ],
     );
     let stripe = stripe_with(&mock).await?;
-    let err = match stripe.subscribe_to_plan("cus_x", "price_p", 3, None).await {
+    let err = match stripe.extend_trial("sub_x", 3, 0).await {
         Err(err) => err,
         Ok(other) => return Err(format!("expected a refusal, got {other:?}").into()),
     };
@@ -430,7 +433,7 @@ async fn a_stripe_refusal_keeps_what_stripe_said_and_never_its_whole_answer() ->
     assert!(!format!("{err:?}").contains(CLIENT_SECRET));
     // A refusal that gives no sentence says so.
     assert_eq!(
-        stripe.subscribe_to_plan("cus_x", "price_p", 3, None).await,
+        stripe.extend_trial("sub_x", 3, 0).await,
         Err(BillingError::StripeApi {
             status: 400,
             message: "Stripe gave no reason".to_string()
@@ -456,15 +459,16 @@ fn the_stripe_client_never_prints_its_secret_key() -> TestResult {
 #[tokio::test]
 async fn every_stripe_call_is_authenticated_and_pinned_to_the_api_version() -> TestResult {
     let mock = MockStripe::default();
-    mock.on("POST /customers", vec![reply(200, json!({"id": "cus_9"}))]);
-    let stripe = stripe_with(&mock).await?;
-    assert_eq!(
-        stripe.create_customer("ops@acme.com", "Acme").await?,
-        "cus_9"
+    mock.on(
+        "POST /subscriptions/sub_9",
+        vec![reply(200, json!({"id": "sub_9"}))],
     );
+    let stripe = stripe_with(&mock).await?;
+    assert_eq!(stripe.extend_trial("sub_9", 1, 100).await?, 100 + 86_400);
     let calls = mock.calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].method, "POST");
+    assert_eq!(calls[0].path, "/subscriptions/sub_9");
     assert_eq!(
         calls[0].header("authorization"),
         Some("Bearer sk_test_mock")
@@ -474,42 +478,7 @@ async fn every_stripe_call_is_authenticated_and_pinned_to_the_api_version() -> T
         Some(PINNED_STRIPE_VERSION)
     );
     assert_eq!(calls[0].header("idempotency-key"), None);
-    let form = calls[0].form();
-    assert_eq!(form_value(&form, "email"), Some("ops@acme.com"));
-    assert_eq!(form_value(&form, "name"), Some("Acme"));
-    // Every invoice says how telemetry is billed, in Node's words
-    // (DEFAULT_STRIPE_INVOICE_FOOTER in ee/Server/Billing/StripeBillingProvider.ts).
-    assert_eq!(
-        form_value(&form, "invoice_settings[footer]"),
-        Some(
-            "Telemetry ingest is billed in $0.01 units based on GB ingested and retention days \
-             (pro-rated from $0.10/GB for 15-day retention, 7-day minimum). View daily usage by \
-             service or host and set daily ingestion caps in Project Settings > Telemetry & APM \
-             > Usage."
-        )
-    );
-    assert_eq!(
-        form_value(&form, "invoice_settings[footer]"),
-        Some(DEFAULT_STRIPE_INVOICE_FOOTER)
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn a_customer_stripe_returns_without_an_id_is_an_error() -> TestResult {
-    let mock = MockStripe::default();
-    mock.on(
-        "POST /customers",
-        vec![reply(200, json!({"object": "customer"}))],
-    );
-    let stripe = stripe_with(&mock).await?;
-    assert_eq!(
-        stripe.create_customer("a@b.co", "B").await,
-        Err(BillingError::StripeApi {
-            status: 200,
-            message: "Stripe createCustomer missing id".to_string()
-        })
-    );
+    assert_eq!(form_value(&calls[0].form(), "trial_end"), Some("86500"));
     Ok(())
 }
 
@@ -517,17 +486,20 @@ async fn a_customer_stripe_returns_without_an_id_is_an_error() -> TestResult {
 async fn a_5xx_is_retried_with_backoff_until_it_succeeds() -> TestResult {
     let mock = MockStripe::default();
     mock.on(
-        "POST /customers",
+        "POST /invoices/in_1/pay",
         vec![
             raw_reply(500, "boom"),
             raw_reply(503, "busy"),
-            reply(200, json!({"id": "cus_after_retries"})),
+            reply(200, json!({"id": "in_1", "status": "paid"})),
         ],
     );
     let stripe = stripe_with(&mock).await?;
     assert_eq!(
-        stripe.create_customer("a@b.co", "B").await?,
-        "cus_after_retries"
+        stripe.pay_invoice("in_1").await?,
+        InvoicePaymentResult {
+            invoice_id: "in_1".to_string(),
+            status: "paid".to_string(),
+        }
     );
     assert_eq!(mock.calls().len(), 1 + STRIPE_MAX_NETWORK_RETRIES);
     Ok(())
@@ -537,7 +509,7 @@ async fn a_5xx_is_retried_with_backoff_until_it_succeeds() -> TestResult {
 async fn a_5xx_on_every_attempt_returns_the_last_answer() -> TestResult {
     let mock = MockStripe::default();
     mock.on(
-        "POST /subscriptions",
+        "POST /subscriptions/sub_1",
         vec![
             raw_reply(500, "first"),
             raw_reply(502, "second"),
@@ -546,7 +518,7 @@ async fn a_5xx_on_every_attempt_returns_the_last_answer() -> TestResult {
     );
     let stripe = stripe_with(&mock).await?;
     assert_eq!(
-        stripe.subscribe_to_metered_plan("cus_1", "price_m").await,
+        stripe.extend_trial("sub_1", 1, 0).await,
         Err(BillingError::StripeApi {
             status: 503,
             message: "Invalid JSON received from the Stripe API".to_string()
@@ -560,10 +532,13 @@ async fn a_5xx_on_every_attempt_returns_the_last_answer() -> TestResult {
 async fn a_4xx_is_final_and_never_retried() -> TestResult {
     let mock = MockStripe::default();
     let refusal = json!({"error": {"code": "resource_missing", "message": "No such customer"}});
-    mock.on("POST /subscriptions", vec![reply(400, refusal.clone())]);
+    mock.on(
+        "POST /subscriptions/sub_x",
+        vec![reply(400, refusal.clone())],
+    );
     let stripe = stripe_with(&mock).await?;
     assert_eq!(
-        stripe.subscribe_to_plan("cus_x", "price_p", 3, None).await,
+        stripe.extend_trial("sub_x", 3, 0).await,
         Err(BillingError::StripeApi {
             status: 400,
             message: "No such customer".to_string()
@@ -571,9 +546,12 @@ async fn a_4xx_is_final_and_never_retried() -> TestResult {
     );
     assert_eq!(mock.calls().len(), 1);
     // Not even a refusal Stripe words as plain text.
-    mock.on("POST /subscriptions", vec![raw_reply(402, "declined")]);
+    mock.on(
+        "POST /subscriptions/sub_x",
+        vec![raw_reply(402, "declined")],
+    );
     assert!(matches!(
-        stripe.subscribe_to_plan("cus_x", "price_p", 3, None).await,
+        stripe.extend_trial("sub_x", 3, 0).await,
         Err(BillingError::StripeApi { status: 402, .. })
     ));
     assert_eq!(mock.calls().len(), 2);
@@ -583,9 +561,9 @@ async fn a_4xx_is_final_and_never_retried() -> TestResult {
 #[tokio::test]
 async fn a_success_whose_body_is_not_json_is_an_error() -> TestResult {
     let mock = MockStripe::default();
-    mock.on("POST /customers", vec![raw_reply(200, "<html>")]);
+    mock.on("POST /invoices/in_1/pay", vec![raw_reply(200, "<html>")]);
     let stripe = stripe_with(&mock).await?;
-    match stripe.create_customer("a@b.co", "B").await {
+    match stripe.pay_invoice("in_1").await {
         Err(BillingError::StripeApi { status, message }) => {
             assert_eq!(status, 200);
             assert!(message.starts_with("invalid JSON: "), "{message}");
@@ -599,7 +577,7 @@ async fn a_success_whose_body_is_not_json_is_an_error() -> TestResult {
 async fn an_unreachable_stripe_is_retried_then_reported_as_status_0() -> TestResult {
     let stripe = unreachable_stripe()?;
     for result in [
-        stripe.create_customer("a@b.co", "B").await.map(|_| ()),
+        stripe.pay_invoice("in_1").await.map(|_| ()),
         stripe.get_customer_balance("cus_1").await.map(|_| ()),
         stripe.cancel_subscription("sub_1").await,
     ] {
@@ -608,105 +586,6 @@ async fn an_unreachable_stripe_is_retried_then_reported_as_status_0() -> TestRes
             "{result:?}"
         );
     }
-    Ok(())
-}
-
-#[tokio::test]
-async fn subscribing_sends_at_least_one_seat_and_caps_the_trial() -> TestResult {
-    let mock = MockStripe::default();
-    mock.on(
-        "POST /subscriptions",
-        vec![
-            reply(
-                200,
-                json!({
-                    "id": "sub_1",
-                    "customer": "cus_1",
-                    "status": "trialing",
-                    "trial_end": 1_800_000_000,
-                    "items": {"data": [
-                        {"id": "si_1", "price": {"id": "price_growth"}, "quantity": 1},
-                        {"id": "si_2", "price": {"id": "price_metered"}}
-                    ]}
-                }),
-            ),
-            reply(200, json!({})),
-        ],
-    );
-    let stripe = stripe_with(&mock).await?;
-    let sub = stripe
-        .subscribe_to_plan("cus_1", "price_growth", 0, Some(9_999))
-        .await?;
-    assert_eq!(
-        sub,
-        BillingSubscription {
-            id: "sub_1".to_string(),
-            customer_id: "cus_1".to_string(),
-            status: "trialing".to_string(),
-            items: vec![
-                SubscriptionItemSpec {
-                    item_id: "si_1".to_string(),
-                    price_id: "price_growth".to_string(),
-                    quantity: Some(1),
-                },
-                SubscriptionItemSpec {
-                    item_id: "si_2".to_string(),
-                    price_id: "price_metered".to_string(),
-                    quantity: None,
-                },
-            ],
-            trial_end: Some(1_800_000_000),
-        }
-    );
-    // An answer missing its fields falls back: the customer asked for,
-    // "active", no items, no trial.
-    let bare = stripe
-        .subscribe_to_plan("cus_2", "price_growth", 4, None)
-        .await?;
-    assert_eq!(
-        bare,
-        BillingSubscription {
-            id: String::new(),
-            customer_id: "cus_2".to_string(),
-            status: "active".to_string(),
-            items: Vec::new(),
-            trial_end: None,
-        }
-    );
-    let calls = mock.calls();
-    let first = calls[0].form();
-    assert_eq!(form_value(&first, "customer"), Some("cus_1"));
-    assert_eq!(form_value(&first, "items[0][price]"), Some("price_growth"));
-    assert_eq!(form_value(&first, "items[0][quantity]"), Some("1"));
-    assert_eq!(
-        form_value(&first, "trial_period_days"),
-        Some(MAX_TRIAL_LENGTH_IN_DAYS.to_string().as_str())
-    );
-    let second = calls[1].form();
-    assert_eq!(form_value(&second, "items[0][quantity]"), Some("4"));
-    assert_eq!(form_value(&second, "trial_period_days"), None);
-    Ok(())
-}
-
-#[tokio::test]
-async fn a_metered_plan_is_subscribed_without_a_quantity() -> TestResult {
-    let mock = MockStripe::default();
-    mock.on(
-        "POST /subscriptions",
-        vec![reply(200, json!({"id": "sub_m"}))],
-    );
-    let stripe = stripe_with(&mock).await?;
-    let sub = stripe.subscribe_to_metered_plan("cus_1", "price_m").await?;
-    assert_eq!(sub.id, "sub_m");
-    assert_eq!(sub.customer_id, "cus_1");
-    let form = mock.calls()[0].form();
-    assert_eq!(
-        form,
-        vec![
-            ("customer".to_string(), "cus_1".to_string()),
-            ("items[0][price]".to_string(), "price_m".to_string()),
-        ]
-    );
     Ok(())
 }
 
@@ -838,99 +717,6 @@ async fn a_plan_change_gives_every_item_an_index_of_its_own() -> TestResult {
     assert_eq!(form_value(&form, "items[2][deleted]"), Some("true"));
     assert_eq!(form_value(&form, "items[3][id]"), Some("si_plan"));
     assert_eq!(form_value(&form, "items[3][price]"), Some("price_scale"));
-    Ok(())
-}
-
-#[tokio::test]
-async fn a_quantity_change_touches_only_the_plans_own_item() -> TestResult {
-    let mock = MockStripe::default();
-    let stripe = stripe_with(&mock).await?;
-    let items = vec![
-        SubscriptionItemSpec {
-            item_id: "si_deal".to_string(),
-            price_id: "price_negotiated".to_string(),
-            quantity: Some(50),
-        },
-        SubscriptionItemSpec {
-            item_id: "si_plan".to_string(),
-            price_id: "price_growth".to_string(),
-            quantity: Some(5),
-        },
-    ];
-    // No item on the plan's price: nothing is sent.
-    assert!(
-        !stripe
-            .change_quantity("sub_1", &items, "price_scale", 9)
-            .await?
-    );
-    assert!(mock.calls().is_empty());
-    assert!(
-        stripe
-            .change_quantity("sub_1", &items, "price_growth", 0)
-            .await?
-    );
-    let calls = mock.calls();
-    assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].path, "/subscriptions/sub_1");
-    assert_eq!(
-        calls[0].form(),
-        vec![
-            ("items[0][id]".to_string(), "si_plan".to_string()),
-            ("items[0][quantity]".to_string(), "1".to_string()),
-        ]
-    );
-    // A refusal is the caller's error.
-    mock.on("POST /subscriptions/sub_1", vec![raw_reply(400, "no")]);
-    assert!(stripe
-        .change_quantity("sub_1", &items, "price_growth", 3)
-        .await
-        .is_err());
-    Ok(())
-}
-
-#[tokio::test]
-async fn metered_usage_is_set_under_the_reports_idempotency_key() -> TestResult {
-    let mock = MockStripe::default();
-    mock.on(
-        "POST /subscription_items/si_7/usage_records",
-        vec![
-            raw_reply(500, "retry me"),
-            reply(200, json!({"id": "mbur_1"})),
-        ],
-    );
-    let stripe = stripe_with(&mock).await?;
-    stripe
-        .add_or_update_metered_pricing("si_7", 42, "report-1")
-        .await?;
-    let calls = mock.calls();
-    // A retry is the same request again, under the same key.
-    assert_eq!(calls.len(), 2);
-    for call in &calls {
-        assert_eq!(call.header("idempotency-key"), Some("report-1"));
-        assert_eq!(
-            call.form(),
-            vec![
-                ("quantity".to_string(), "42".to_string()),
-                ("action".to_string(), "set".to_string()),
-            ]
-        );
-    }
-    // Without a report id nothing is sent.
-    assert_eq!(
-        stripe.add_or_update_metered_pricing("si_7", 1, "  ").await,
-        Err(BillingError::InvalidInput(
-            "billing_report_id is required as idempotency key".to_string()
-        ))
-    );
-    assert_eq!(mock.calls().len(), 2);
-    mock.on(
-        "POST /subscription_items/si_7/usage_records",
-        vec![raw_reply(404, "gone")],
-    );
-    assert!(stripe
-        .add_or_update_metered_pricing("si_7", 1, "report-2")
-        .await
-        .is_err());
     Ok(())
 }
 
@@ -1157,24 +943,26 @@ struct FixedBalance(Result<i64, BillingError>);
 
 #[async_trait]
 impl BillingProvider for FixedBalance {
-    async fn create_customer(&self, _: &str, _: &str) -> Result<String, BillingError> {
-        Err(BillingError::Disabled)
+    async fn create_customer(
+        &self,
+        _: ou_billing::NewCustomer<'_>,
+    ) -> Result<String, BillingError> {
+        Err(BillingError::NotEnabled)
     }
     async fn subscribe_to_plan(
         &self,
-        _: &str,
-        _: &str,
-        _: u64,
-        _: Option<u32>,
-    ) -> Result<BillingSubscription, BillingError> {
-        Err(BillingError::Disabled)
+        _: ou_billing::SubscribeToPlan<'_>,
+    ) -> Result<ou_billing::PlanSubscription, BillingError> {
+        Err(BillingError::NotEnabled)
     }
     async fn subscribe_to_metered_plan(
         &self,
-        _: &str,
-        _: &str,
-    ) -> Result<BillingSubscription, BillingError> {
-        Err(BillingError::Disabled)
+        _: ou_billing::SubscribeToMeteredPlan<'_>,
+    ) -> Result<ou_billing::MeteredSubscription, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn is_promo_code_valid(&self, _: &str) -> Result<bool, BillingError> {
+        Err(BillingError::NotEnabled)
     }
     async fn change_plan(
         &self,
@@ -1182,36 +970,89 @@ impl BillingProvider for FixedBalance {
         _: &[SubscriptionItemSpec],
         _: &str,
     ) -> Result<BillingSubscription, BillingError> {
-        Err(BillingError::Disabled)
+        Err(BillingError::NotEnabled)
     }
-    async fn change_quantity(
-        &self,
-        _: &str,
-        _: &[SubscriptionItemSpec],
-        _: &str,
-        _: u64,
-    ) -> Result<bool, BillingError> {
-        Err(BillingError::Disabled)
+    async fn change_quantity(&self, _: &str, _: u64, _: &str) -> Result<(), BillingError> {
+        Err(BillingError::NotEnabled)
     }
     async fn add_or_update_metered_pricing(
         &self,
         _: &str,
+        _: &ou_billing::MeteredPlanPrice,
         _: u64,
-        _: &str,
+        _: ou_billing::MeteredUsageWriteOptions<'_>,
     ) -> Result<(), BillingError> {
-        Err(BillingError::Disabled)
+        Err(BillingError::NotEnabled)
     }
     async fn pay_invoice(&self, _: &str) -> Result<InvoicePaymentResult, BillingError> {
-        Err(BillingError::Disabled)
+        Err(BillingError::NotEnabled)
     }
     async fn extend_trial(&self, _: &str, _: u32, _: i64) -> Result<i64, BillingError> {
-        Err(BillingError::Disabled)
+        Err(BillingError::NotEnabled)
     }
     async fn cancel_subscription(&self, _: &str) -> Result<(), BillingError> {
-        Err(BillingError::Disabled)
+        Err(BillingError::NotEnabled)
     }
     async fn get_customer_balance(&self, _: &str) -> Result<i64, BillingError> {
         self.0.clone()
+    }
+    async fn get_subscription_items(
+        &self,
+        _: &str,
+    ) -> Result<Vec<SubscriptionItemSpec>, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn get_subscription(&self, _: &str) -> Result<BillingSubscription, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn get_subscription_status(
+        &self,
+        _: &str,
+    ) -> Result<ou_billing::SubscriptionStatus, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn list_subscription_statuses(
+        &self,
+        _: Option<&str>,
+        _: u32,
+    ) -> Result<ou_billing::SubscriptionStatusPage, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn get_payment_methods(
+        &self,
+        _: &str,
+    ) -> Result<Vec<ou_billing::PaymentMethod>, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn has_payment_methods(&self, _: &str) -> Result<bool, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn set_default_payment_method(&self, _: &str, _: &str) -> Result<(), BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn make_payment_method_default(&self, _: &str, _: &str) -> Result<(), BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn sync_subscription_payment_methods_with_customer_default(
+        &self,
+        _: &str,
+    ) -> Result<Vec<String>, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn delete_payment_method(&self, _: &str, _: &str) -> Result<(), BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn get_setup_intent_secret(&self, _: &str) -> Result<String, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn get_invoices(&self, _: &str) -> Result<Vec<ou_billing::Invoice>, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn get_invoice(&self, _: &str, _: &str) -> Result<ou_billing::Invoice, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn void_invoice(&self, _: &str) -> Result<(), BillingError> {
+        Err(BillingError::NotEnabled)
     }
 }
 
