@@ -7,6 +7,8 @@
 //! (`PgHookRegistry::register_base`), so they run beneath whatever hooks each table's own
 //! crate registers.
 
+pub mod archivable_value_guard;
+pub mod archivable_values;
 pub mod budgets;
 pub mod js;
 pub mod label_and_owner_rules;
@@ -16,6 +18,8 @@ pub mod recommendation;
 pub mod required_tags;
 pub mod service_references;
 pub mod settings;
+pub mod state_order;
+pub mod state_order_guard;
 pub mod views;
 
 use ou_db_pg::{HookRegistryError, ModelHooks, PgHookRegistry};
