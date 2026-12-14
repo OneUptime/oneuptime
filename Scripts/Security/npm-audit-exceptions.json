@@ -208,24 +208,9 @@
   ],
   "packages/Common": [
     {
-      "advisory": "GHSA-g3hv-75wg-m249",
-      "expires": "2027-01-01",
-      "reason": "minimatch has no fixed release in the line its dependents ask for: GHSA-g3hv-75wg-m249 covers 7.0.0 up to 11.0.1, the first fixed release (published 2026-10-27), and the latest 9.x release (9.0.9) is still affected (checked on 2026-12-04). The affected copies are the ones that the glob 10.5.0 of archiver-utils and of typeorm asks for (^9.0.4): archiver-utils asks for glob ^10.0.0, in its latest release (5.0.2) too, typeorm 0.3 for ^10.5.0, and 11 is a new major that glob 10 does not take. Its globparts amplification needs a glob pattern somebody else writes. archiver-utils' glob matches patterns only for archive.glob() and archive.directory(), while Common only appends buffers (MicrosoftTeamsAPI's app package), and typeorm's loads entities and migrations given as path strings, while Common gives TypeORM classes: neither runs. The copies that ejs > jake > filelist and readdir-glob bring (5.1.9) and jest's (3.1.5) are outside the advisory's range."
-    },
-    {
-      "advisory": "GHSA-c859-jr93-m5j4",
-      "expires": "2026-12-29",
-      "reason": "minimatch has no fixed release in the 9.x line glob asks for: GHSA-c859-jr93-m5j4 covers 7.4.0 through 11.0.7 and is fixed in 11.0.8 (published 2026-11-11), while the latest 9.x release (9.0.9) is still affected (checked on 2026-12-01); 11 is a new major that glob 10.5.0 does not take. It makes minimatch.escape() produce patterns that can match more or less than the literal input, which matters only when untrusted text is passed to minimatch.escape() for path filtering or authorization. Here the affected copies (9.0.9) come in only through archiver-utils > glob 10.5.0, whose glob runs only for archive.glob() and archive.directory() while Common only appends buffers (MicrosoftTeamsAPI's app package), and through typeorm > glob 10.5.0, whose glob loads entities and migrations given as path strings while Common gives TypeORM classes: neither runs at runtime. filelist's and readdir-glob's 5.1.9 and jest's 3.1.5 are below 7.4.0 and unaffected."
-    },
-    {
-      "advisory": "GHSA-3g3m-2fjr-6pw4",
-      "expires": "2027-01-01",
-      "reason": "glob has no fixed release in the line its dependents ask for: GHSA-3g3m-2fjr-6pw4 covers 9.0.0 up to 13.0.7 and 14.0.0 to 14.0.1 (fixed in 13.0.7 and 14.0.2), and the latest 10.x release (10.5.0) is still affected (checked on 2026-12-04); archiver-utils asks for ^10.0.0, in its latest release (5.0.2) too, and typeorm 0.3 for ^10.5.0. It lets a walk aborted through an AbortSignal keep reading the file system, which matters only to code that relies on a signal to stop a glob walk. A production install has it only through archiver-utils, whose glob runs for archive.glob() and archive.directory(), while Common only appends buffers (MicrosoftTeamsAPI's app package), and through typeorm, whose glob loads entities and migrations given as path strings, while Common gives TypeORM classes: neither walk ever runs. jest's glob here (7.2.3) is outside the advisory's range."
-    },
-    {
       "advisory": "GHSA-c6wh-w8c3-cv3g",
       "expires": "2027-01-01",
-      "reason": "glob has no fixed release in the lines its dependents ask for: GHSA-c6wh-w8c3-cv3g (published 2026-12-04) covers every release up to 14.0.5 and is fixed in 14.0.6, while the latest 7.x and 10.x releases (7.2.3, 10.5.0) are still affected (checked on 2026-12-05); archiver-utils asks for ^10.0.0, in its latest release (5.0.2) too, typeorm 0.3 for ^10.5.0, jest 28 and its rimraf 3 for ^7.1.3 and test-exclude 6 for ^7.1.4, and 14 is a new major that none of them takes. It drops an absolute `ignore` pattern when the root or cwd path of a walk contains braces, which matters only when that path comes from data someone else supplies. A production install has it only through archiver-utils, whose glob runs for archive.glob() and archive.directory(), while Common only appends buffers (MicrosoftTeamsAPI's app package), and through typeorm, whose glob loads entities and migrations given as path strings, while Common gives TypeORM classes: neither walk ever runs. jest's copy (7.2.3) is development tooling that walks this repository's own paths."
+      "reason": "glob has no fixed release in the lines its dependents ask for: GHSA-c6wh-w8c3-cv3g (published 2026-12-04) covers every release up to 14.0.5 and is fixed in 14.0.6, while the latest 7.x release (7.2.3) is still affected (checked on 2026-12-05). The affected copy, 7.2.3, is the one jest 28's test lookup and coverage (@jest/reporters, jest-config, jest-runtime) and its rimraf 3 ask for (^7.1.3), and test-exclude 6 under its coverage (^7.1.4); the latest jest (30.5.2) and test-exclude (8.0.0) ask for ^13.0.6, still affected, and 14 is a new major that none of them takes. It drops an absolute `ignore` pattern when the root or cwd path of a walk contains braces, which matters only when that path comes from data someone else supplies. Here the affected copy is only reachable through devDependencies - jest - so no production install has it, and jest walks only this repository's own paths."
     }
   ],
   "packages/Home": [
@@ -299,6 +284,13 @@
       "advisory": "GHSA-c6wh-w8c3-cv3g",
       "expires": "2027-01-01",
       "reason": "glob has no fixed release in the lines its dependents ask for: GHSA-c6wh-w8c3-cv3g (published 2026-12-04) covers every release up to 14.0.5 and is fixed in 14.0.6, while the latest 7.x release (7.2.3) is still affected (checked on 2026-12-05). The affected copy, 7.2.3, is the one jest 28's test lookup and coverage (@jest/reporters, jest-config, jest-runtime) and its rimraf 3 ask for (^7.1.3), and test-exclude 6 under its coverage (^7.1.4); the latest jest (30.5.2) and test-exclude (8.0.0) ask for ^13.0.6, still affected, and 14 is a new major that none of them takes. It drops an absolute `ignore` pattern when the root or cwd path of a walk contains braces, which matters only when that path comes from data someone else supplies. Here the affected copy is only reachable through devDependencies - jest and ts-jest - so no production install has it, and jest walks only this repository's own paths."
+    }
+  ],
+  "packages/BrowserRunner": [
+    {
+      "advisory": "GHSA-c6wh-w8c3-cv3g",
+      "expires": "2027-01-01",
+      "reason": "glob has no fixed release in the lines its dependents ask for: GHSA-c6wh-w8c3-cv3g (published 2026-12-04) covers every release up to 14.0.5 and is fixed in 14.0.6, while the latest 7.x release (7.2.3) is still affected (checked on 2026-12-05). The affected copy, 7.2.3, is the one jest 29's test lookup and coverage (@jest/reporters, jest-config, jest-runtime) asks for (^7.1.3), and test-exclude 6 under its coverage (^7.1.4); the latest jest (30.5.2) and test-exclude (8.0.0) ask for ^13.0.6, still affected, and 14 is a new major that none of them takes. It drops an absolute `ignore` pattern when the root or cwd path of a walk contains braces, which matters only when that path comes from data someone else supplies. Here the affected copy is only reachable through devDependencies - jest and ts-jest - so no production image has it, and jest walks only this repository's own paths."
     }
   ],
   "packages/SDK": [
