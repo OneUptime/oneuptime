@@ -57,14 +57,14 @@ pub use sql_script::split_statements;
 
 pub use metadata::{
     find_column, find_link_table_relation, find_relation, find_table, has_markdown_columns,
-    is_count_by_group_column, is_excluded_for_read, is_owner_only_column, is_retired_column,
-    is_scope_exempt_permission, is_server_owned_on_create, is_server_owned_on_update,
-    join_table_columns, list_order_spec, list_relation_columns, operational_wildcard_for,
-    parent_access_rule, table_name_to_join_fk, target_table_of, BillingPlanGate,
-    BillingPlanGateRegistry, LinkTableRelation, ListOrderSpec, OwnerTableEntry, OwnerTableRegistry,
-    ParentAccessRule, COUNT_BY_GROUP_COLUMN_TYPES, EXCLUDED_COLUMNS_FOR_READ, LINK_TABLE_RELATIONS,
-    LIST_ORDER_SPECS, NUMBERED_LIST_TABLES, OPERATIONAL_RESOURCE_WILDCARDS, OWNER_ONLY_COLUMNS,
-    RETIRED_COLUMNS, SCOPE_EXEMPT_PERMISSIONS, SYSTEM_SERVER_OWNED_COLUMNS,
+    is_count_by_group_column, is_excluded_for_read, is_owner_only_column, is_parent_read_optional,
+    is_retired_column, is_scope_exempt_permission, is_server_owned_on_create,
+    is_server_owned_on_update, join_table_columns, list_order_spec, list_relation_columns,
+    operational_wildcard_for, parent_access_rule, table_name_to_join_fk, target_table_of,
+    BillingPlanGate, BillingPlanGateRegistry, LinkTableRelation, ListOrderSpec, OwnerTableEntry,
+    OwnerTableRegistry, ParentAccessRule, COUNT_BY_GROUP_COLUMN_TYPES, EXCLUDED_COLUMNS_FOR_READ,
+    LINK_TABLE_RELATIONS, LIST_ORDER_SPECS, NUMBERED_LIST_TABLES, OPERATIONAL_RESOURCE_WILDCARDS,
+    OWNER_ONLY_COLUMNS, RETIRED_COLUMNS, SCOPE_EXEMPT_PERMISSIONS, SYSTEM_SERVER_OWNED_COLUMNS,
 };
 pub use props::{
     DatabaseRequestType, DbError, InteractionProps, PermissionScope, PlanType,

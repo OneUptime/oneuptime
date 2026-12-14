@@ -438,7 +438,17 @@ async fn an_owned_grant_reaches_only_the_rows_of_owned_parents_on_every_model_ow
     }
     assert_eq!(
         parents_read_as_owned,
-        ["WorkflowVersion", "TeamOwnerTeam", "TeamOwnerUser"]
+        [
+            "DataAssetUsage",
+            "DataCheck",
+            "DataPipelineRun",
+            "WorkflowVersion",
+            "TeamOwnerTeam",
+            "TeamOwnerUser",
+            "OnCallDutyPolicyScheduleCalendarFeed",
+            "MonitorTest",
+            "DatabaseServerEndpoint",
+        ]
     );
     assert!(moved.contains(&"MetricPipelineRule"), "{moved:?}");
     assert_eq!(created_by_every_caller, ["StatusPageSubscriber"]);

@@ -1057,9 +1057,9 @@ pub struct ParentAccessRule {
     pub parent_table: String,
 }
 
-/// Static table of well-known `@CanAccessIfCanReadOn` child -> parent relation mappings,
-/// each as the Node model declares it (`@CanAccessIfCanReadOn("<relation>")`). Not yet every
-/// model Node declares one on: the rest give no parent rule here.
+/// Every model Node reads through another record but the owner tables (which
+/// `parent_access_rule` reads off `OwnerTableRegistry`), each with the relation its model names
+/// (`@CanAccessIfCanReadOn("<relation>")`). A test holds it to Node's model files.
 const CAN_ACCESS_IF_CAN_READ_ON: &[(&str, &str)] = &[
     ("IncidentFeed", "incident"),
     ("IncidentStateTimeline", "incident"),
@@ -1109,7 +1109,131 @@ const CAN_ACCESS_IF_CAN_READ_ON: &[(&str, &str)] = &[
     ("ServiceLevelObjectiveFeed", "serviceLevelObjective"),
     ("HostFeed", "host"),
     ("KubernetesClusterFeed", "kubernetesCluster"),
+    ("AlertEpisodeOnCallRuleOwningTeam", "alertEpisodeOnCallRule"),
+    ("AlertMeasurementValue", "alert"),
+    ("AlertOnCallRuleOwningTeam", "alertOnCallRule"),
+    ("CephClusterFeed", "cephCluster"),
+    ("CloudAccountFeed", "cloudAccount"),
+    ("CloudResourceFeed", "cloudResource"),
+    ("DashboardDomain", "dashboard"),
+    ("DashboardOIDC", "dashboard"),
+    ("DashboardPrivateUser", "dashboard"),
+    ("DashboardPrivateUserSession", "dashboard"),
+    ("DashboardSSO", "dashboard"),
+    ("DataAssetFeed", "dataAsset"),
+    ("DataAssetLineage", "downstreamDataAsset"),
+    ("DataAssetUsage", "dataAsset"),
+    ("DataCheck", "dataAsset"),
+    ("DataPipelineRun", "dataPipeline"),
+    ("DataSecurityAiDecision", "dataSecurityIssue"),
+    ("DataSecurityAiProposal", "dataSecurityIssue"),
+    ("DataSecurityIssueFeed", "dataSecurityIssue"),
+    ("DataSecurityIssuePullRequest", "dataSecurityIssue"),
+    ("DataStoreFeed", "dataStore"),
+    ("DatabaseServerEndpoint", "databaseServer"),
+    ("DatabaseServerFeed", "databaseServer"),
+    ("DockerHostFeed", "dockerHost"),
+    ("DockerSwarmClusterFeed", "dockerSwarmCluster"),
+    ("FormDomain", "form"),
+    ("FormOIDC", "form"),
+    ("FormPrivateUser", "form"),
+    ("FormPrivateUserSession", "form"),
+    ("FormSSO", "form"),
+    ("FormSubmissionFollower", "form"),
+    ("FormSubmissionMessage", "form"),
+    ("HostLogSession", "host"),
+    ("IncidentAlert", "incident"),
+    ("IncidentEpisodeMember", "incident"),
+    (
+        "IncidentEpisodeOnCallRuleOwningTeam",
+        "incidentEpisodeOnCallRule",
+    ),
+    ("IncidentEpisodeRoleMember", "incidentEpisode"),
+    ("IncidentMeasurementValue", "incident"),
+    ("IncidentMember", "incident"),
+    ("IncidentOnCallRuleOwningTeam", "incidentOnCallRule"),
+    ("IncidentOwnerRuleOwningTeam", "incidentOwnerRule"),
+    ("IncidentPostmortemComment", "incident"),
+    ("IncidentPostmortemVersion", "incident"),
+    ("IncidentSla", "incident"),
+    ("IncomingCallPolicyPhoneNumber", "incomingCallPolicy"),
+    ("MetricPipelineRule", "service"),
+    ("MonitorTest", "monitor"),
+    ("NetworkSiteStatusTimeline", "site"),
+    ("OnCallDutyPolicyEscalationRuleSchedule", "onCallDutyPolicy"),
+    ("OnCallDutyPolicyEscalationRuleTeam", "onCallDutyPolicy"),
+    ("OnCallDutyPolicyEscalationRuleUser", "onCallDutyPolicy"),
+    ("OnCallDutyPolicyExecutionLog", "onCallDutyPolicy"),
+    ("OnCallDutyPolicyExecutionLogTimeline", "onCallDutyPolicy"),
+    (
+        "OnCallDutyPolicyScheduleCalendarFeed",
+        "onCallDutyPolicySchedule",
+    ),
+    ("OnCallDutyPolicyUserOverride", "onCallDutyPolicy"),
+    ("OpenStackCloudFeed", "openStackCloud"),
+    ("PodmanHostFeed", "podmanHost"),
+    ("ProxmoxClusterFeed", "proxmoxCluster"),
+    (
+        "ScheduledMaintenanceMeasurementValue",
+        "scheduledMaintenance",
+    ),
+    ("SecurityCaseAiAction", "securityCase"),
+    ("SecurityCaseEvidence", "securityCase"),
+    ("SecurityCaseFeed", "securityCase"),
+    ("SecurityCaseNote", "securityCase"),
+    ("SecurityCasePullRequest", "securityCase"),
+    ("SecurityCaseStepCheck", "securityCase"),
+    ("SecurityCaseTask", "securityCase"),
+    ("SecurityDetection", "securityCase"),
+    ("SecurityPlaybookRun", "securityCase"),
+    ("ServiceAINote", "service"),
+    ("ServiceLevelObjectiveBurnRateRule", "serviceLevelObjective"),
+    (
+        "ServiceLevelObjectiveErrorBudgetPolicyTier",
+        "serviceLevelObjective",
+    ),
+    ("ServiceLevelObjectiveMonitorRule", "serviceLevelObjective"),
+    // A list of parents as well, as the announcement's: no rule yet.
+    ("StatusPageAnnouncementTemplate", "statusPages"),
+    ("StatusPageHistoryChartBarColorRule", "statusPage"),
+    ("StatusPageMonitorGroupRule", "statusPage"),
+    ("StatusPageMonitorRule", "statusPage"),
+    ("StatusPagePrivateUserSession", "statusPage"),
+    ("StatusPageSCIM", "statusPage"),
+    ("StatusPageSCIMLog", "statusPage"),
+    (
+        "StatusPageSubscriberNotificationTemplateStatusPage",
+        "statusPage",
+    ),
+    ("StorageArrayFeed", "storageArray"),
+    ("TelemetrySourceMap", "service"),
+    ("UserOnCallLog", "onCallDutyPolicy"),
+    ("UserOnCallLogTimeline", "onCallDutyPolicy"),
+    ("VMwareVCenterFeed", "vmwareVCenter"),
+    (
+        "WorkspaceNotificationRuleOwningTeam",
+        "workspaceNotificationRule",
+    ),
+    ("XcpNgPoolFeed", "xcpNgPool"),
 ];
+
+/// The models whose parent read is optional (Node's `@CanAccessIfCanReadOn(..., {
+/// isParentReadOptional: true })`): a caller who may read none of the parent's records reads
+/// their rows by the rows' own rule - an alert responder an incident's alerts, a telemetry reader
+/// the rules and source maps of services, a person the pages they were sent.
+const PARENT_READ_OPTIONAL: &[&str] = &[
+    "IncidentAlert",
+    "MetricPipelineRule",
+    "TelemetrySourceMap",
+    "UserOnCallLog",
+    "UserOnCallLogTimeline",
+];
+
+/// Whether reading the parent `table_name`'s rows are read through is optional
+/// (`isParentReadOptional`).
+pub fn is_parent_read_optional(table_name: &str) -> bool {
+    PARENT_READ_OPTIONAL.contains(&table_name)
+}
 
 /// Resolves the `@CanAccessIfCanReadOn` parent rule for `table`, checking both explicit mappings
 /// and `*OwnerUser` / `*OwnerTeam` tables derived from `OwnerTableRegistry`.

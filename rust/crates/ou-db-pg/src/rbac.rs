@@ -3,9 +3,10 @@
 
 use crate::metadata::{
     current_user_column, find_column, find_link_table_relation, find_relation, find_table,
-    is_excluded_for_read, is_owner_only_column, is_retired_column, is_server_owned_on_create,
-    is_server_owned_on_update, join_table_columns, operational_wildcard_for, parent_access_rule,
-    target_table_of, BillingPlanGateRegistry, OwnerTableRegistry,
+    is_excluded_for_read, is_owner_only_column, is_parent_read_optional, is_retired_column,
+    is_server_owned_on_create, is_server_owned_on_update, join_table_columns,
+    operational_wildcard_for, parent_access_rule, target_table_of, BillingPlanGateRegistry,
+    OwnerTableRegistry,
 };
 use crate::owned_scope::{narrows_records, owned_records_condition};
 use crate::props::{
@@ -902,13 +903,28 @@ impl RbacEngine {
         Ok(())
     }
 
-    /// Node's `BasePermission.isHeldToParentRead`: rows read through a parent record (a note
-    /// through its incident) are reached only by a caller who may read some of the parent's
-    /// records. A permission on the rows alone reaches none of them, and a block with no labels
-    /// on one of the parent's read permissions refuses as reading the parent's table would.
-    /// Every model the parent registry names reads its parent (none of Node's
-    /// `isParentReadOptional` models is in it). The words name permissions as this crate's
-    /// other refusals do: Node's permission titles are not ported.
+    /// Node's `BasePermission.isHeldToParentRead`: whether the caller is held to the read of
+    /// `parent`, the record `table`'s rows are read through (a note's incident), for `op`. Rows
+    /// read through a parent are reached only by a caller who may read some of the parent's
+    /// records: a permission on the rows alone reaches none of them, and a block with no labels
+    /// on one of the parent's read permissions refuses as reading the parent's table would. On a
+    /// model whose parent read is optional (`isParentReadOptional`), a caller who holds none of
+    /// the parent's read permissions reads the rows by their own rule: not held (false). Root
+    /// and master admin callers are left out by the callers, as Node's leave them out. The words
+    /// name permissions as this crate's other refusals do: Node's permission titles are not
+    /// ported.
+    pub fn is_held_to_parent_read(
+        &self,
+        table: &PgTableDescriptor,
+        parent: &PgTableDescriptor,
+        props: &InteractionProps,
+        op: DatabaseRequestType,
+    ) -> Result<bool, DbError> {
+        let held = Self::held_permissions_for(props, props.normalized_tenant_id().as_deref());
+        self.check_parent_read(table, parent, props, op, &held)
+    }
+
+    /// `is_held_to_parent_read`, of what the caller holds.
     fn check_parent_read(
         &self,
         table: &PgTableDescriptor,
@@ -916,7 +932,7 @@ impl RbacEngine {
         props: &InteractionProps,
         op: DatabaseRequestType,
         held: &HeldPermissions,
-    ) -> Result<(), DbError> {
+    ) -> Result<bool, DbError> {
         let parent_read = parent.read_permissions();
         if let Some((blocked, teams)) = held.find_table_wide_block(parent_read) {
             let team_clause = team_clause(&teams);
@@ -933,7 +949,10 @@ impl RbacEngine {
         }
         let wildcard = operational_wildcard_for(parent, DatabaseRequestType::Read);
         if held.is_granted_any(parent_read, wildcard) {
-            return Ok(());
+            return Ok(true);
+        }
+        if is_parent_read_optional(table.table_name) {
+            return Ok(false);
         }
         Err(self.deny(
             props,
@@ -3478,6 +3497,58 @@ mod tests {
             json!({"disableActiveMonitoring": true, "isEnabled": false}).as_object()
         ));
 
+        Ok(())
+    }
+
+    /// A model whose parent read is optional (Node's `isParentReadOptional`) is read by its own
+    /// rule by a caller who reads no parent, while a block on the parent's read still refuses;
+    /// any other model read through a parent refuses such a caller. `is_held_to_parent_read`
+    /// says which, as Node's `isHeldToParentRead` does.
+    #[test]
+    fn a_parent_read_is_optional_only_where_nodes_model_says_so(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let rbac = RbacEngine::new();
+        let read = DatabaseRequestType::Read;
+        let rules = find_table("MetricPipelineRule").ok_or("MetricPipelineRule")?;
+        let services = find_table("Service").ok_or("Service")?;
+        let reads_rules = UserPermission::allow("ReadProjectMetricPipelineRule");
+
+        // No service read: the rules by their own rule.
+        let rule_reader = user_with_perms(P1, vec![reads_rules.clone()]);
+        assert!(!rbac.is_held_to_parent_read(rules, services, &rule_reader, read)?);
+        let checked =
+            rbac.check_query_permissions(rules, &Map::new(), None, None, &rule_reader, read, None)?;
+        assert!(checked
+            .branches
+            .iter()
+            .all(|branch| branch.scope_predicates.is_empty()));
+
+        // A service read: held to it. A block on it: refused.
+        let both = vec![reads_rules.clone(), UserPermission::allow("ReadService")];
+        let service_reader = user_with_perms(P1, both);
+        assert!(rbac.is_held_to_parent_read(rules, services, &service_reader, read)?);
+        let mut block = UserPermission::allow("ReadService");
+        block.is_block_permission = true;
+        let blocked = user_with_perms(P1, vec![reads_rules, block]);
+        assert!(matches!(
+            rbac.is_held_to_parent_read(rules, services, &blocked, read),
+            Err(DbError::NotAuthorized(_))
+        ));
+
+        // A model whose parent read is not optional: refused without it.
+        let scim = find_table("StatusPageSCIM").ok_or("StatusPageSCIM")?;
+        let pages = find_table("StatusPage").ok_or("StatusPage")?;
+        let scim_reader = user_with_perms(P1, vec![UserPermission::allow("ReadStatusPageSSO")]);
+        let refusal = rbac.is_held_to_parent_read(scim, pages, &scim_reader, read);
+        assert!(
+            matches!(&refusal, Err(DbError::NotAuthorized(message))
+                if message.starts_with("You do not have permissions to read ")),
+            "{refusal:?}"
+        );
+        assert!(matches!(
+            rbac.check_query_permissions(scim, &Map::new(), None, None, &scim_reader, read, None),
+            Err(DbError::NotAuthorized(_))
+        ));
         Ok(())
     }
 }
