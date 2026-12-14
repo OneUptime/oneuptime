@@ -26,6 +26,7 @@ pub use users::{
 use crate::state::GitHubConnectStateRecord;
 use crate::DomainError;
 use chrono::{DateTime, Utc};
+use ou_cache::{AtomicCacheBackend, CacheBackend};
 use ou_db_pg::{AccessChangeAnnouncer, AuditEmitter, RehashOnUse};
 use parking_lot::Mutex;
 use sqlx::postgres::PgRow;
@@ -34,6 +35,9 @@ use std::collections::HashMap;
 use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 use uuid::Uuid;
+
+/// Key prefix for GitHub connect states stored in Valkey (`CacheBackend`).
+pub const GITHUB_CONNECT_STATE_KEY_PREFIX: &str = "ou-domain-core:github-connect-state:";
 
 /// What a caller is told when the database cannot be read or written: the
 /// words ou-auth's identity store answers with.
@@ -80,8 +84,14 @@ pub struct PgCoreStore {
     /// Where the sessions this store ends are announced to every server
     /// (Node's `RealtimeAccessChanges`): none, and none is announced.
     access_changes: Option<Arc<dyn AccessChangeAnnouncer>>,
-    /// The GitHub connections started on this server and not yet finished,
-    /// by the hash of their state (Node keeps them in its cache).
+    /// Shared cache (Valkey) where GitHub connect states are kept across
+    /// replicas with TTL. When `None`, falls back to the in-process map below.
+    cache: Option<Arc<dyn CacheBackend>>,
+    /// Atomic cache view (`GETDEL`) paired with `cache` when the backend
+    /// supports single-use atomic consumption.
+    atomic_cache: Option<Arc<dyn AtomicCacheBackend>>,
+    /// Fallback in-process store for GitHub connect states when no shared
+    /// cache is configured (unit tests).
     github_connect_states: Arc<Mutex<HashMap<String, GitHubConnectStateRecord>>>,
 }
 
@@ -103,8 +113,34 @@ impl PgCoreStore {
             previous_encryption_secret: None,
             rehash_on_use: None,
             access_changes: None,
+            cache: None,
+            atomic_cache: None,
             github_connect_states: Arc::default(),
         }
+    }
+
+    /// This store, keeping GitHub connect states in `cache` (Valkey) with TTL
+    /// so every replica sees states started on any other.
+    #[must_use]
+    pub fn with_cache(mut self, cache: Arc<dyn CacheBackend>) -> Self {
+        self.cache = Some(cache);
+        self.atomic_cache = None;
+        self
+    }
+
+    /// This store, keeping GitHub connect states in `cache` (Valkey) with TTL
+    /// and consuming each state atomically (`GETDEL`) so a state can be spent
+    /// at most once across replicas.
+    #[must_use]
+    pub fn with_atomic_cache<C>(mut self, cache: Arc<C>) -> Self
+    where
+        C: CacheBackend + AtomicCacheBackend + 'static,
+    {
+        let backend: Arc<dyn CacheBackend> = Arc::clone(&cache) as Arc<dyn CacheBackend>;
+        let atomic: Arc<dyn AtomicCacheBackend> = cache;
+        self.cache = Some(backend);
+        self.atomic_cache = Some(atomic);
+        self
     }
 
     /// This store, reading what Node encrypts at rest with `secret`: the

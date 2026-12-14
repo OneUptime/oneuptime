@@ -1645,7 +1645,7 @@ pub trait GitHubClient: Send + Sync + std::fmt::Debug {
 /// A GitHub connection someone started (Node's `WorkspaceOAuthStateRecord`
 /// for the GitHub flows): the project and the person, which the callback
 /// reads back from here, never from the redirect, until it expires.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitHubConnectStateRecord {
     pub project_id: String,
     pub user_id: String,

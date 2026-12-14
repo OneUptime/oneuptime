@@ -150,6 +150,9 @@ async fn the_all_role_mounts_what_has_real_stores() -> TestResult {
     assert!(mounted_names
         .iter()
         .any(|name| name.starts_with("ou_domain_platform")));
+    assert!(mounted_names
+        .iter()
+        .any(|name| name.starts_with("ou_domain_core::build_router")));
 
     let own = [("host", "oneuptime.example.com")];
     let accounts = get(router, "/accounts/register", &own).await?;
@@ -270,6 +273,15 @@ async fn the_all_role_mounts_what_has_real_stores() -> TestResult {
         rotate.json()?,
         json!({"message": "Blocklist Feed is not served by this OneUptime server yet."})
     );
+
+    // The core domain's routes are mounted under /api and /ip-whitelist on
+    // PgCoreStore and Valkey: unauthenticated project listing is refused (401),
+    // while public /ip-whitelist answers 200.
+    let ip_whitelist = get(router, "/ip-whitelist", &own).await?;
+    assert_eq!(ip_whitelist.status, 200, "{}", ip_whitelist.body);
+    let user_projects =
+        post_json(router, "/api/project/list-user-projects", &json!({}), &own).await?;
+    assert_eq!(user_projects.status, 401, "{}", user_projects.body);
 
     // The analytics routes are under /api, where Node's BaseAPI mounts
     // TelemetryAPI: one who says who they are not reads no log attributes.
@@ -483,6 +495,9 @@ async fn what_lacks_a_store_or_a_file_is_not_mounted() -> TestResult {
     assert!(lacking
         .iter()
         .any(|lacks| lacks.starts_with("a Valkey (VALKEY_HOST): the aggregates' cache")));
+    assert!(lacking
+        .iter()
+        .any(|lacks| lacks.starts_with("a Valkey (VALKEY_HOST): the reauthentication prompts")));
     assert!(lacking
         .iter()
         .any(|lacks| lacks.starts_with("a Valkey (VALKEY_HOST): which runs of the jobs")));

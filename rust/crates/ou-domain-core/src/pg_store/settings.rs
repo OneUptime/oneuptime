@@ -17,7 +17,8 @@
 //! this server's memory, so it is finished on the server that started it.
 
 use super::{
-    failed, flag, id_of, nonempty, required_id, text, uuid_text, PgCoreStore, SYSTEM_ACTOR,
+    failed, flag, id_of, nonempty, required_id, text, uuid_text, PgCoreStore,
+    GITHUB_CONNECT_STATE_KEY_PREFIX, STORE_UNAVAILABLE_MESSAGE, SYSTEM_ACTOR,
 };
 use crate::state::{
     AcmeChallengeRecord, CustomDomainKind, CustomDomainRecord, CustomFieldCopier,
@@ -26,9 +27,11 @@ use crate::state::{
 };
 use crate::DomainError;
 use async_trait::async_trait;
+use chrono::Utc;
 use serde_json::Value;
 use sqlx::postgres::PgRow;
 use sqlx::Row;
+use std::time::Duration;
 use uuid::Uuid;
 
 /// Each kind of record a custom field file's address names (Node's
@@ -665,6 +668,23 @@ impl SettingsStore for PgCoreStore {
         state_hash: &str,
         record: GitHubConnectStateRecord,
     ) -> Result<(), DomainError> {
+        if let Some(cache) = &self.cache {
+            let key = format!("{GITHUB_CONNECT_STATE_KEY_PREFIX}{state_hash}");
+            let remaining_ms = record
+                .expires_at_ms
+                .saturating_sub(Utc::now().timestamp_millis())
+                .max(1_000);
+            let ttl = Duration::from_millis(u64::try_from(remaining_ms).unwrap_or(600_000));
+            let serialized = serde_json::to_string(&record).map_err(|err| {
+                tracing::warn!(error = %err, "Failed to serialize GitHub connect state");
+                DomainError::ServiceUnavailable(STORE_UNAVAILABLE_MESSAGE.to_string())
+            })?;
+            cache.set(&key, serialized, ttl).await.map_err(|err| {
+                tracing::warn!(error = %err, "Failed to store GitHub connect state in cache");
+                DomainError::ServiceUnavailable(STORE_UNAVAILABLE_MESSAGE.to_string())
+            })?;
+            return Ok(());
+        }
         let mut started = self.github_connect_states.lock();
         if started.len() >= STARTED_GITHUB_CONNECTIONS && !started.contains_key(state_hash) {
             let soonest = started
@@ -683,6 +703,26 @@ impl SettingsStore for PgCoreStore {
         &self,
         state_hash: &str,
     ) -> Result<Option<GitHubConnectStateRecord>, DomainError> {
+        let key = format!("{GITHUB_CONNECT_STATE_KEY_PREFIX}{state_hash}");
+        if let Some(atomic) = &self.atomic_cache {
+            let raw = atomic.take(&key).await.map_err(|err| {
+                tracing::warn!(error = %err, "Failed to take GitHub connect state from cache");
+                DomainError::ServiceUnavailable(STORE_UNAVAILABLE_MESSAGE.to_string())
+            })?;
+            return Ok(raw.and_then(|json| serde_json::from_str(&json).ok()));
+        }
+        if let Some(cache) = &self.cache {
+            let raw = cache.get(&key).await.map_err(|err| {
+                tracing::warn!(error = %err, "Failed to read GitHub connect state from cache");
+                DomainError::ServiceUnavailable(STORE_UNAVAILABLE_MESSAGE.to_string())
+            })?;
+            if raw.is_some() {
+                if let Err(err) = cache.delete(&key).await {
+                    tracing::warn!(error = %err, "Failed to delete GitHub connect state from cache");
+                }
+            }
+            return Ok(raw.and_then(|json| serde_json::from_str(&json).ok()));
+        }
         Ok(self.github_connect_states.lock().remove(state_hash))
     }
 }

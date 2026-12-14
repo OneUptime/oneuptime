@@ -691,6 +691,9 @@ const BASE_API_ROUTER: &str = "ou_base_api::BaseApiRouter (every model's CRUD un
 /// The license answer's name in the report.
 const LICENSE_ROUTER: &str = "ou_app::licensing::router (GET /api/global-config/license: the license, whole to a master admin, as Node's GlobalConfigAPI answers it) on the Enterprise module's license, or the Community Edition's none, telling callers apart with the shared PgAuthResolver";
 
+/// The core domain routes' name in the report.
+const CORE_ROUTER: &str = "ou_domain_core::build_router (projects, monitors, teams, users, global config, files, domains, probes, network inventory and /ip-whitelist) on PgCoreStore, its challenges, reauthentication, rate limits, locks and GitHub connect states in Valkey, telling callers apart with the shared PgAuthResolver";
+
 /// The incidents, alerts and on-call routes' name in the report.
 const INCIDENTS_ROUTER: &str = "ou_domain_incidents::build_router (incidents, alerts, on-call, who is told; under /api) on PgIncidentsStore, PgOnCallStore and PgTwilioAccounts, telling callers apart with the shared PgAuthResolver";
 
@@ -777,12 +780,20 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
             "a Valkey (VALKEY_HOST): the forms', calendar feeds' and public dashboards' rate limits are counted there, the same for every replica, as Node counts them in Redis",
         ),
     }
+    match context.datastores.cache.clone() {
+        Some(valkey) => builder.mount(
+            feature_set,
+            CORE_ROUTER,
+            crate::core_domain::router(context, Arc::clone(&resolver), valkey),
+        ),
+        None => builder.lacks(
+            feature_set,
+            CORE_ROUTER,
+            "a Valkey (VALKEY_HOST): the reauthentication prompts, WebAuthn challenges, attempt counts, monitor locks and GitHub connect states are kept there, the same for every replica",
+        ),
+    }
     analytics(context, builder, resolver);
     for (router, lacks) in [
-        (
-            "ou_domain_core::build_router (projects, monitors, teams, domains and the rest of the core APIs)",
-            "the rest of PgCoreStore: it covers projects, teams, users, the server's settings and monitors, and the last three areas come with #14036",
-        ),
         (
             "the on-call pages, setup reminders and holiday calendar refreshes the incidents routes send (test pages, paging ladders)",
             "an ou_domain_incidents NotificationDispatcher that sends them (#14048): RecordingNotificationDispatcher sends nothing, answers that each page was delivered, and keeps each in memory",
