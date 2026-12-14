@@ -475,6 +475,13 @@ impl MonitorStore for TwinStore {
             .collect())
     }
 
+    async fn count_active_monitors(&self, project_id: &str) -> Result<u64, DomainError> {
+        let Some(pg) = self.pg().await? else {
+            return self.memory.count_active_monitors(project_id).await;
+        };
+        pg.count_active_monitors(project_id).await
+    }
+
     async fn upsert_monitor(&self, monitor: MonitorRecord) -> Result<(), DomainError> {
         let Some(pg) = self.pg().await? else {
             return self.memory.upsert_monitor(monitor).await;

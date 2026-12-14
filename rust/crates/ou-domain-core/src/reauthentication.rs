@@ -375,7 +375,10 @@ pub(crate) struct Methods {
 /// master admin it is) and set up; a passkey (a verified key not registered
 /// as a second step only); or, with neither, a new sign-in. A password
 /// OneUptime generated, which nobody was given, is no password.
-pub(crate) fn methods_of(state: &CoreDomainState, user: &UserRecord) -> Methods {
+pub(crate) async fn methods_of(
+    state: &CoreDomainState,
+    user: &UserRecord,
+) -> Result<Methods, DomainError> {
     let password = user.password_hash.is_some() && !user.is_password_generated;
     let apps = user
         .totp_authenticators
@@ -384,9 +387,10 @@ pub(crate) fn methods_of(state: &CoreDomainState, user: &UserRecord) -> Methods 
         .count();
     let keys = verified_keys(user);
     let passkey = keys.iter().any(|key| key.is_passkey);
-    let asks_for_a_second_step =
-        password && apps + keys.len() > 0 && two_factor_is_required_of(state, user);
-    Methods {
+    let asks_for_a_second_step = password
+        && apps + keys.len() > 0
+        && two_factor_is_required_of(state, two_factor_account(user)).await?;
+    Ok(Methods {
         password,
         second_step: asks_for_a_second_step.then_some(SecondStep {
             authenticator_app: apps > 0,
@@ -395,21 +399,35 @@ pub(crate) fn methods_of(state: &CoreDomainState, user: &UserRecord) -> Methods 
         }),
         passkey,
         sign_in_again: !password && !passkey,
+    })
+}
+
+/// What `MasterAdminTwoFactorRequirement` reads of `user`.
+pub(crate) const fn two_factor_account(user: &UserRecord) -> TwoFactorRequirementAccount {
+    TwoFactorRequirementAccount {
+        is_master_admin: user.is_master_admin,
+        enable_two_factor_auth: user.enable_two_factor_auth,
+        is_password_generated: user.is_password_generated,
     }
 }
 
 /// Node's `MasterAdminTwoFactorRequirement.isRequiredOf`: on for the
-/// account, or the server's requirement of the master admin it is.
-pub(crate) fn two_factor_is_required_of(state: &CoreDomainState, user: &UserRecord) -> bool {
-    let account = TwoFactorRequirementAccount {
-        is_master_admin: user.is_master_admin,
-        enable_two_factor_auth: user.enable_two_factor_auth,
-        is_password_generated: user.is_password_generated,
-    };
-    MasterAdminTwoFactorRequirement::is_required_of(account, || {
-        Ok(state.config.require_two_factor_for_master_admins)
-    })
-    .unwrap_or(true)
+/// account, or the server's requirement of the master admin it is, read
+/// from `GlobalConfig` now and only for an account it would cover. A read
+/// that fails is said so, as Node throws: the caller is refused rather than
+/// told it is not required.
+pub(crate) async fn two_factor_is_required_of(
+    state: &CoreDomainState,
+    account: TwoFactorRequirementAccount,
+) -> Result<bool, DomainError> {
+    if account.enable_two_factor_auth {
+        return Ok(true);
+    }
+    if !MasterAdminTwoFactorRequirement::is_covered(account) {
+        return Ok(false);
+    }
+    let config = state.store.get_global_config().await?;
+    Ok(config.require_two_factor_auth_for_master_admins)
 }
 
 /// `user`'s verified keys, as the passkey checks read them.
@@ -513,7 +531,7 @@ async fn confirmed_until(
     }
     let methods = match known {
         Some(methods) => methods,
-        None => methods_of(state, &require_user(state, &session.user_id).await?),
+        None => methods_of(state, &require_user(state, &session.user_id).await?).await?,
     };
     if kept_until.is_none() && is_unknown && !methods.sign_in_again {
         return Err(DomainError::ServiceUnavailable(
@@ -540,7 +558,7 @@ pub(crate) async fn status(
     session: &Session,
 ) -> Result<Value, DomainError> {
     let user = require_user(state, &session.user_id).await?;
-    let methods = methods_of(state, &user);
+    let methods = methods_of(state, &user).await?;
     let until = confirmed_until(state, session, Some(methods)).await?;
     let sign_in_again = if methods.sign_in_again {
         let config = state.store.get_global_config().await?;
@@ -621,7 +639,7 @@ pub(crate) async fn confirm(
 ) -> Result<i64, DomainError> {
     assert_within_rate_limit(state, session, client_ip).await?;
     let user = require_user(state, &session.user_id).await?;
-    let methods = methods_of(state, &user);
+    let methods = methods_of(state, &user).await?;
     let kind = proof_kind(&methods, proof)?;
     let attempts_key = attempts_key(session);
     let attempt = state
@@ -667,7 +685,7 @@ pub(crate) async fn webauthn_options(
         .ok_or(DomainError::BadData(KIND_REQUIRED_MESSAGE.to_string()))?;
     assert_within_rate_limit(state, session, client_ip).await?;
     let user = require_user(state, &session.user_id).await?;
-    let methods = methods_of(state, &user);
+    let methods = methods_of(state, &user).await?;
     let has_one = match kind {
         ReauthenticationWebAuthnKind::Passkey => methods.passkey,
         ReauthenticationWebAuthnKind::SecurityKey => {

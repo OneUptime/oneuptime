@@ -25,7 +25,8 @@ use super::{
     SYSTEM_ACTOR,
 };
 use crate::state::{
-    MemberOnboardingState, ProjectRecord, ProjectStore, TeamMemberRecord, TeamRecord,
+    MemberOnboardingState, ProjectPlanLimits, ProjectRecord, ProjectStore, TeamMemberRecord,
+    TeamRecord,
 };
 use crate::DomainError;
 use async_trait::async_trait;
@@ -398,6 +399,27 @@ impl ProjectStore for PgCoreStore {
             .await
             .map_err(failed)?;
         Ok(self.projects_from(rows).await?.pop())
+    }
+
+    async fn get_project_plan_limits(
+        &self,
+        project_id: &str,
+    ) -> Result<Option<ProjectPlanLimits>, DomainError> {
+        let Some(id) = id_of(project_id) else {
+            return Ok(None);
+        };
+        let row: Option<(Option<String>, Option<i32>)> = sqlx::query_as(
+            r#"SELECT "paymentProviderPlanId", "activeMonitorsLimit" FROM "Project"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(row.map(|(plan_id, limit)| ProjectPlanLimits {
+            payment_provider_plan_id: plan_id,
+            active_monitors_limit: limit.map(i64::from),
+        }))
     }
 
     async fn upsert_project(&self, project: ProjectRecord) -> Result<(), DomainError> {

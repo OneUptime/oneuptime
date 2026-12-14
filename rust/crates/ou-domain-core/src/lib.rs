@@ -10,6 +10,7 @@ pub mod not_served;
 pub mod pg_store;
 pub mod projects;
 pub mod reauthentication;
+pub mod server_config;
 pub mod state;
 pub mod users;
 
@@ -19,6 +20,7 @@ pub use reauthentication::{
     CacheReauthenticationStore, InMemoryReauthenticationStore, ReauthenticationPurpose,
     ReauthenticationStore,
 };
+pub use server_config::ServerSettings;
 
 pub use state::{
     AcmeChallengeRecord, AiQueryConverter, ApiKeyRecord, AuditLogEntry, ChannelStore,
@@ -35,7 +37,7 @@ pub use state::{
     MonitorTemplateChangeRecord, MonitorTemplateRecord, NetworkDeviceRecord,
     NetworkDiscoveredDeviceRecord, NetworkDiscoveryImportRecord, NetworkInventoryStore,
     NetworkSiteRecord, NotificationChannelRecord, OpenStackNoticeRecord, PacketCaptureRecord,
-    ProbeNotifier, ProbeRecord, ProjectInvoice, ProjectNumbering, ProjectRecord,
+    ProbeNotifier, ProbeRecord, ProjectInvoice, ProjectNumbering, ProjectPlanLimits, ProjectRecord,
     ProjectRetentionConfig, ProjectStore, ProjectTelemetryLimits, PushDeviceRecord,
     ResourceAiAgentRecord, ServerAlertDestination, SettingsStore, SslOrderer, StoredFileRecord,
     TeamMemberRecord, TeamRecord, TelegramChannelRecord, TestableChannelRecord, UserRecord,
@@ -224,8 +226,7 @@ pub fn build_api_router(state: Arc<CoreDomainState>) -> Router {
 
 /// Builds the complete Axum `Router`:
 /// - All Wave 1 & Wave 2 routes mounted under `/api`
-/// - Root mounts for `IPWhitelistAPI` (`/ip-whitelist`) and `AcmeChallengeAPI`
-///   (`/.well-known/acme-challenge/{token}` & `/acme-challenge/.well-known/{token}`).
+/// - `IPWhitelistAPI`'s `/ip-whitelist` at the root as well, as Node mounts it.
 pub fn build_router(state: Arc<CoreDomainState>) -> Router {
     Router::new()
         .nest("/api", build_api_subrouter())

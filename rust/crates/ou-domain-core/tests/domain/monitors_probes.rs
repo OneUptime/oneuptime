@@ -3,13 +3,15 @@
 
 use crate::support::*;
 use axum::http::StatusCode;
-use ou_db_pg::UserPermission;
+use ou_base_api::ProjectAuthState;
+use ou_db_pg::{PlanType, UserPermission};
+use ou_domain_core::monitors_probes::{
+    project_gone_message, NO_PLAN_YET_MESSAGE, PACKET_CAPTURE_FILE_GONE_MESSAGE,
+    PACKET_CAPTURE_NOT_FOUND_MESSAGE, PLAN_ID_INVALID_MESSAGE,
+};
 use ou_domain_core::monitors_probes::{
     MonitorStatusTimelineEngine, RecordMonitorStatusInput, TimelineDeleteResult, UptimeSummary,
     MONITOR_CURRENT_STATUS_DELETE_PROTECTED_MESSAGE, MONITOR_STATUS_SAME_AS_PREVIOUS_ERROR_MESSAGE,
-};
-use ou_domain_core::monitors_probes::{
-    PACKET_CAPTURE_FILE_GONE_MESSAGE, PACKET_CAPTURE_NOT_FOUND_MESSAGE,
 };
 use ou_domain_core::not_served::{
     AI_QUERY_CONVERSION_NOT_SERVED_MESSAGE, MONITOR_REFRESH_NOT_SERVED_MESSAGE,
@@ -18,7 +20,8 @@ use ou_domain_core::pg_store::REFERS_TO_NOTHING_MESSAGE;
 use ou_domain_core::{
     AuditLogEntry, CoreDomainConfig, DomainError, MonitorGroupRecord, MonitorRecord,
     MonitorStatusRecord, MonitorStatusTimelineRow, MonitorTemplateChangeRecord,
-    MonitorTemplateRecord, PacketCaptureRecord, ProbeRecord, StoredFileRecord,
+    MonitorTemplateRecord, PacketCaptureRecord, ProbeRecord, ProjectPlanLimits, ProjectRecord,
+    StoredFileRecord,
 };
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -1137,35 +1140,123 @@ async fn listing_telemetry_lists_the_projects_monitors() -> TestResult {
     assert_needs_a_project_principal(&fx, Verb::Post, uri).await
 }
 
-/// The project's active monitors against one configured limit. Node reads
-/// the limit of the project's plan (`ActiveMonitorLimit`), which is not
-/// ported yet.
-#[tokio::test]
-async fn the_active_monitor_limit_counts_the_projects_active_monitors() -> TestResult {
-    let uri = "/api/monitor/active-monitor-limit";
-    let fx = Fixture::new()?;
-    seed_monitors(&fx);
-    let reply = fx.get(uri).by_member().send().await?;
-    reply.assert_ok();
-    assert_eq!(
-        reply.json,
-        json!({ "currentCount": 1, "limit": 100, "remaining": 99, "isLimitReached": false })
-    );
-    assert_needs_a_project_principal(&fx, Verb::Get, uri).await?;
+/// `PROJECT` on `plan`, as the request is let in on it, with the payment
+/// provider's `plan_id` and the active monitors its own plan includes as
+/// Node's billing writes them.
+async fn on_plan(
+    fx: &Fixture,
+    plan: Option<PlanType>,
+    plan_id: Option<&str>,
+    active_monitors_limit: Option<i64>,
+) -> TestResult {
+    fx.resolver.add_project(ProjectAuthState {
+        project_id: PROJECT.to_string(),
+        is_blocked: false,
+        current_plan: plan,
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    let limits = ProjectPlanLimits {
+        payment_provider_plan_id: plan_id.map(ToString::to_string),
+        active_monitors_limit,
+    };
+    fx.store.set_project_plan_limits(PROJECT, limits).await?;
+    Ok(())
+}
 
-    let fx = Fixture::build(
+/// How many active monitors the project may have, and has (Node's
+/// `ActiveMonitorLimit.getStatus`): no limit while billing is off or the
+/// project's plan caps none; else the lower of what its own plan includes
+/// and, on the Free plan, what the server gives it (its own plan's on a
+/// tie), with every monitor of the project but the manual ones counted;
+/// never kept by a cache.
+#[tokio::test]
+async fn the_active_monitor_limit_is_the_lower_of_the_plans_limits() -> TestResult {
+    let uri = "/api/monitor/active-monitor-limit";
+    let unlimited = json!({ "limit": null, "activeMonitors": null });
+    let billing_off = Fixture::build(
         CoreDomainConfig {
-            active_monitor_limit: 1,
+            billing_enabled: false,
             ..CoreDomainConfig::default()
         },
         |_| {},
     )?;
+    seed_monitors(&billing_off);
+    let reply = billing_off.get(uri).by_member().send().await?;
+    reply.assert_ok();
+    assert_eq!(reply.json, unlimited);
+    assert_eq!(
+        [
+            reply.header("cache-control"),
+            reply.header("pragma"),
+            reply.header("expires")
+        ],
+        [
+            Some("no-store, no-cache, must-revalidate"),
+            Some("no-cache"),
+            Some("0")
+        ]
+    );
+
+    let fx = Fixture::new()?;
     seed_monitors(&fx);
-    let reply = fx.get(uri).by_owner().send().await?;
+    let limited = |limit: u64, kind: &str| json!({ "limit": { "limit": limit, "kind": kind }, "activeMonitors": 1 });
+    let cases = [
+        (PlanType::Enterprise, None, unlimited.clone()),
+        (PlanType::Enterprise, Some(0), unlimited),
+        (PlanType::Enterprise, Some(3), limited(3, "Plan")),
+        (PlanType::Free, None, limited(10, "FreePlan")),
+        (PlanType::Free, Some(4), limited(4, "Plan")),
+        (PlanType::Free, Some(10), limited(10, "Plan")),
+        (PlanType::Free, Some(11), limited(10, "FreePlan")),
+    ];
+    for (plan, own_limit, expected) in cases {
+        on_plan(&fx, Some(plan), Some("price_of_the_plan"), own_limit).await?;
+        let reply = fx.get(uri).by_member().send().await?;
+        reply.assert_ok();
+        assert_eq!(reply.json, expected, "{plan:?} {own_limit:?}");
+    }
+    assert_needs_a_project_principal(&fx, Verb::Get, uri).await?;
+
+    // A server can give the Free plan no active monitors at all.
+    let none_free = Fixture::build(
+        CoreDomainConfig {
+            free_plan_active_monitor_limit: 0,
+            ..CoreDomainConfig::default()
+        },
+        |_| {},
+    )?;
+    seed_monitors(&none_free);
+    on_plan(&none_free, Some(PlanType::Free), Some("price_free"), None).await?;
+    let reply = none_free.get(uri).by_owner().send().await?;
     assert_eq!(
         reply.json,
-        json!({ "currentCount": 1, "limit": 1, "remaining": 0, "isLimitReached": true })
+        json!({ "limit": { "limit": 0, "kind": "FreePlan" }, "activeMonitors": 1 })
     );
+    Ok(())
+}
+
+/// A project whose plan cannot be told is refused as Node's
+/// `ProjectService.getCurrentPlan` refuses it: one with no plan yet, one on
+/// a plan the server does not offer, and one no longer on the server.
+#[tokio::test]
+async fn the_active_monitor_limit_of_a_plan_that_cannot_be_told_is_refused() -> TestResult {
+    let uri = "/api/monitor/active-monitor-limit";
+    let fx = Fixture::new()?;
+    for plan_id in [None, Some("")] {
+        on_plan(&fx, Some(PlanType::Enterprise), plan_id, Some(3)).await?;
+        let reply = fx.get(uri).by_member().send().await?;
+        reply.assert_error(StatusCode::BAD_REQUEST, NO_PLAN_YET_MESSAGE);
+    }
+    on_plan(&fx, None, Some("price_retired"), None).await?;
+    let reply = fx.get(uri).by_member().send().await?;
+    reply.assert_error(StatusCode::BAD_REQUEST, PLAN_ID_INVALID_MESSAGE);
+
+    let mut gone = ProjectRecord::new(PROJECT, "Acme");
+    gone.is_deleted = true;
+    fx.store.insert_project(gone);
+    let reply = fx.get(uri).by_member().send().await?;
+    reply.assert_error(StatusCode::BAD_REQUEST, &project_gone_message(PROJECT));
     Ok(())
 }
 

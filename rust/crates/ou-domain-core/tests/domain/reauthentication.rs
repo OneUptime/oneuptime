@@ -553,13 +553,8 @@ async fn the_status_says_what_each_account_confirms_with() -> TestResult {
     );
 
     // The server's requirement of master admins asks them for their second step.
-    let strict = Fixture::build(
-        CoreDomainConfig {
-            require_two_factor_for_master_admins: true,
-            ..CoreDomainConfig::default()
-        },
-        |_| {},
-    )?;
+    let strict = Fixture::new()?;
+    strict.require_two_factor_of_master_admins().await?;
     let salt = generate_password_salt();
     let mut master = UserRecord::new(MASTER, "master@oneuptime.test", "Mara Master");
     master.is_master_admin = true;

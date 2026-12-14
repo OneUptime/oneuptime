@@ -3,8 +3,8 @@
 //!
 //! Kept in Node's columns: the master API key (its hash in `masterApiKey`,
 //! its hint, whether it is on, when and by whom it was made) and the
-//! switches for project creation, push notifications, the call voice, SSO
-//! and sign-in links. Not kept as Node keeps them, so answered as
+//! switches for project creation, push notifications, the call voice, SSO,
+//! sign-in links and master admins' two-factor authentication. Not kept as Node keeps them, so answered as
 //! `GlobalConfigState::default` holds them and never written: whether email
 //! and SMS can be sent (Node reads its SMTP and Twilio settings for that),
 //! the setup checklist (`serverSetupChoices` holds another shape), the
@@ -26,7 +26,8 @@ impl GlobalConfigStore for PgCoreStore {
             r#"SELECT "masterApiKey", "masterApiKeyHint", "isMasterApiKeyEnabled",
                "masterApiKeyCreatedAt", "masterApiKeyCreatedByUserId",
                "disableUserProjectCreation", "disablePushNotifications",
-               "letProjectsChooseCallVoice", "requireSsoForLogin", "disableMagicLinkLogin"
+               "letProjectsChooseCallVoice", "requireSsoForLogin", "disableMagicLinkLogin",
+               "requireTwoFactorAuthForMasterAdmins"
                FROM "GlobalConfig" WHERE "_id" = $1"#,
         )
         .bind(Uuid::nil())
@@ -49,6 +50,8 @@ impl GlobalConfigStore for PgCoreStore {
             config.let_projects_choose_call_voice = flag(&row, "letProjectsChooseCallVoice")?;
             config.require_sso_for_login = flag(&row, "requireSsoForLogin")?;
             config.disable_magic_link_login = flag(&row, "disableMagicLinkLogin")?;
+            config.require_two_factor_auth_for_master_admins =
+                flag(&row, "requireTwoFactorAuthForMasterAdmins")?;
             Ok(config)
         };
         read().map_err(failed)
@@ -64,8 +67,8 @@ impl GlobalConfigStore for PgCoreStore {
                "isMasterApiKeyEnabled", "masterApiKeyCreatedAt", "masterApiKeyCreatedByUserId",
                "disableUserProjectCreation", "disablePushNotifications",
                "letProjectsChooseCallVoice", "requireSsoForLogin", "disableMagicLinkLogin",
-               "version", "createdAt", "updatedAt")
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 1, now(), now())
+               "requireTwoFactorAuthForMasterAdmins", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 1, now(), now())
                ON CONFLICT ("_id") DO UPDATE SET "masterApiKey" = EXCLUDED."masterApiKey",
                "masterApiKeyHint" = EXCLUDED."masterApiKeyHint",
                "isMasterApiKeyEnabled" = EXCLUDED."isMasterApiKeyEnabled",
@@ -76,6 +79,8 @@ impl GlobalConfigStore for PgCoreStore {
                "letProjectsChooseCallVoice" = EXCLUDED."letProjectsChooseCallVoice",
                "requireSsoForLogin" = EXCLUDED."requireSsoForLogin",
                "disableMagicLinkLogin" = EXCLUDED."disableMagicLinkLogin",
+               "requireTwoFactorAuthForMasterAdmins" =
+               EXCLUDED."requireTwoFactorAuthForMasterAdmins",
                "version" = g."version" + 1, "updatedAt" = now()"#,
         )
         .bind(Uuid::nil())
@@ -89,6 +94,7 @@ impl GlobalConfigStore for PgCoreStore {
         .bind(cfg.let_projects_choose_call_voice)
         .bind(cfg.require_sso_for_login)
         .bind(cfg.disable_magic_link_login)
+        .bind(cfg.require_two_factor_auth_for_master_admins)
         .execute(&self.pool)
         .await
         .map_err(failed)?;

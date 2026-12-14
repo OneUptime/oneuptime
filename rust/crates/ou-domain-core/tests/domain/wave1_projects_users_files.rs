@@ -666,7 +666,7 @@ async fn wave1_users_channels_2fa_files_global_config_and_domains() -> TestResul
     assert_eq!(st_bad, StatusCode::BAD_REQUEST);
     assert!(bad_body.to_string().contains("code") || bad_body.to_string().contains("verification"));
 
-    // Root routes: /ip-whitelist & /.well-known/acme-challenge/{token}
+    // /ip-whitelist at the root, and an ACME challenge at Node's one path.
     let (st_ip, ip_val) = send_req(&fx.app, Method::GET, "/ip-whitelist", None, None).await?;
     assert_eq!(st_ip, StatusCode::OK);
     assert!(ip_val.to_string().contains("10.0.0.1"));
@@ -674,7 +674,7 @@ async fn wave1_users_channels_2fa_files_global_config_and_domains() -> TestResul
     let (st_acme, acme_val) = send_req(
         &fx.app,
         Method::GET,
-        "/.well-known/acme-challenge/acme-tok-1",
+        "/api/acme-challenge/.well-known/acme-tok-1",
         None,
         None,
     )
@@ -744,8 +744,6 @@ async fn wave1_users_channels_2fa_files_global_config_and_domains() -> TestResul
         ),
         (Method::GET, "/api/global-config/twilio-environment", None),
         (Method::GET, "/api/global-config/email-environment", None),
-        (Method::GET, "/api/global-config/update-status", None),
-        (Method::GET, "/api/global-config/license", None),
         (Method::GET, "/api/global-config/server-alerts", None),
         (
             Method::GET,
@@ -793,18 +791,25 @@ async fn wave1_users_channels_2fa_files_global_config_and_domains() -> TestResul
             "expected 2xx for settings/domain route {path}, got {st}"
         );
     }
-    // Connecting GitHub is not served yet.
-    for path in [
-        "/api/github/install-url",
-        "/api/github/connect-existing-url",
+    // Connecting GitHub and checking for updates are not served yet.
+    for (path, message) in [
+        (
+            "/api/github/install-url",
+            "Connecting GitHub is not served by this OneUptime server yet.",
+        ),
+        (
+            "/api/github/connect-existing-url",
+            "Connecting GitHub is not served by this OneUptime server yet.",
+        ),
+        (
+            "/api/global-config/update-status",
+            "Checking for updates is not served by this OneUptime server yet.",
+        ),
     ] {
         let (st, reply) = send_req(&fx.app, Method::GET, path, admin, None).await?;
         assert_eq!(
             (st, reply["message"].as_str()),
-            (
-                StatusCode::BAD_REQUEST,
-                Some("Connecting GitHub is not served by this OneUptime server yet.")
-            ),
+            (StatusCode::BAD_REQUEST, Some(message)),
             "{path}"
         );
     }

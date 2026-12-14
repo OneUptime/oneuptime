@@ -83,18 +83,9 @@ pub const CUSTOM_FIELD_DEFINITION_TABLES: &[&str] = &[
     "/security-case-custom-field",
 ];
 
-/// Root-mounted routes (`IPWhitelistAPI` and `AcmeChallengeAPI` mounted on `/` as well as `/api`).
+/// The routes Node mounts on `/` as well as `/api`: `IPWhitelistAPI`'s.
 pub(crate) fn root_routes() -> Router<Arc<CoreDomainState>> {
-    Router::new()
-        .route("/ip-whitelist", get(get_ip_whitelist))
-        .route(
-            "/.well-known/acme-challenge/{token}",
-            get(get_acme_challenge),
-        )
-        .route(
-            "/acme-challenge/.well-known/{token}",
-            get(get_acme_challenge),
-        )
+    Router::new().route("/ip-whitelist", get(get_ip_whitelist))
 }
 
 /// Mounts all Files, Custom Fields, GlobalConfig, IPWhitelist, Notification, Domain, ACME & GitHub routes.
@@ -163,7 +154,6 @@ pub(crate) fn routes() -> Router<Arc<CoreDomainState>> {
             "/global-config/update-status",
             get(global_config_update_status),
         )
-        .route("/global-config/license", get(global_config_license))
         .route(
             "/global-config/call-and-sms-gateway/test",
             post(global_config_test_call_sms_gateway),
@@ -196,8 +186,15 @@ pub(crate) fn routes() -> Router<Arc<CoreDomainState>> {
             "/global-config/master-api-key",
             get(global_config_get_master_api_key).post(global_config_rotate_master_api_key),
         )
-        // IPWhitelistAPI + AcmeChallengeAPI (also mounted at root)
+        // IPWhitelistAPI (also mounted at the root)
         .merge(root_routes())
+        // AcmeChallengeAPI: the one path Node serves. A request for
+        // `/.well-known/acme-challenge/...` reaches it only as nginx
+        // rewrites it to this one.
+        .route(
+            "/acme-challenge/.well-known/{token}",
+            get(get_acme_challenge),
+        )
         // NotificationAPI
         .route("/notification/recharge", post(notification_recharge))
         .route(
@@ -948,6 +945,9 @@ async fn global_config_email_environment(
     Ok(Json(json!({ "configured": cfg.email_configured })))
 }
 
+/// Whether this server should be upgraded is for master admins only, as
+/// Node's; this server does not check for updates yet, and says so rather
+/// than that it is up to date.
 async fn global_config_update_status(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
@@ -955,24 +955,15 @@ async fn global_config_update_status(
 ) -> Result<Json<Value>, DomainError> {
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     assert_master_admin(&props)?;
-    Ok(Json(json!({
-        "currentVersion": state.config.server_version,
-        "upToDate": true,
-    })))
+    Err(DomainError::BadData(
+        UPDATE_STATUS_NOT_SERVED_MESSAGE.to_string(),
+    ))
 }
 
-async fn global_config_license(
-    State(state): State<Arc<CoreDomainState>>,
-    headers: HeaderMap,
-    Query(qp): Query<HashMap<String, String>>,
-) -> Result<Json<Value>, DomainError> {
-    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
-    assert_master_admin(&props)?;
-    Ok(Json(json!({
-        "edition": if props.is_enterprise_edition { "Enterprise" } else { "Community" },
-        "active": true,
-    })))
-}
+/// What asking whether this server should be upgraded answers: this server
+/// does not check for updates yet.
+pub const UPDATE_STATUS_NOT_SERVED_MESSAGE: &str =
+    "Checking for updates is not served by this OneUptime server yet.";
 
 async fn global_config_test_call_sms_gateway(
     State(state): State<Arc<CoreDomainState>>,

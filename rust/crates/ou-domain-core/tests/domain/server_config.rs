@@ -1,0 +1,305 @@
+//! A server's core settings, read from its environment as Node's
+//! `EnvironmentConfig` reads them (`CoreDomainConfig::for_server`).
+
+use ou_auth::HttpProtocol;
+use ou_config::EnvSource;
+use ou_domain_core::server_config::{
+    cname_record_target_of, cname_target_of_host, parse_int_env_var,
+    SHIPPED_CNAME_RECORD_PLACEHOLDER, UNKNOWN_VERSION,
+};
+use ou_domain_core::{CoreDomainConfig, ServerSettings};
+
+/// The server's own settings, its secret made at run time.
+fn server() -> ServerSettings {
+    ServerSettings {
+        encryption_secret: ["core", "settings", "secret"].join("-"),
+    }
+}
+
+fn env_of(pairs: &[(&str, &str)]) -> EnvSource {
+    EnvSource::from_pairs(pairs.iter().copied())
+}
+
+/// `HOST`'s name for a CNAME record, as Node's `cnameTargetOfHost` reads
+/// it: the cases of Node's own tests, and the ports and colons around them.
+#[test]
+fn hosts_name_is_read_as_node_reads_it() {
+    let hosts = [
+        (Some("oneuptime.example.com"), "oneuptime.example.com"),
+        (Some("oneuptime.example.com:8080"), "oneuptime.example.com"),
+        (Some(" oneuptime.example.com "), "oneuptime.example.com"),
+        (Some("OneUptime.Example.com"), "OneUptime.Example.com"),
+        (Some("localhost"), ""),
+        (Some("LOCALHOST:8080"), ""),
+        (Some("127.0.0.1"), ""),
+        (Some("203.0.113.5:8080"), ""),
+        (Some("[::1]"), ""),
+        (Some("[2001:db8::1]:8443"), ""),
+        (Some(""), ""),
+        (None, ""),
+        (Some("1.2.3"), "1.2.3"),
+        (Some(":8080"), ""),
+        (Some("oneuptime.example.com:"), ""),
+        (Some("oneuptime.example.com:123456"), ""),
+        (Some("a:b:8080"), ""),
+    ];
+    for (host, name) in hosts {
+        assert_eq!(cname_target_of_host(host), name, "{host:?}");
+    }
+}
+
+/// A CNAME record setting as Node's `cnameRecordTargetOf` reads it:
+/// `HOST`'s name in place of the placeholder the examples ship, when it has
+/// a name; any other value, none among them, as it is.
+#[test]
+fn a_cname_record_setting_is_read_as_node_reads_it() {
+    let host = Some("oneuptime.example.com");
+    let placeholder = Some(SHIPPED_CNAME_RECORD_PLACEHOLDER);
+    assert_eq!(
+        cname_record_target_of(placeholder, Some("oneuptime.example.com:8080")),
+        "oneuptime.example.com"
+    );
+    assert_eq!(
+        cname_record_target_of(Some(" OneUptime.YourCompany.com "), host),
+        "oneuptime.example.com"
+    );
+    for address in ["localhost", "203.0.113.5", "[2001:db8::1]", ""] {
+        assert_eq!(
+            cname_record_target_of(placeholder, Some(address)),
+            SHIPPED_CNAME_RECORD_PLACEHOLDER
+        );
+    }
+    assert_eq!(
+        cname_record_target_of(Some("custom-domains.example.net"), host),
+        "custom-domains.example.net"
+    );
+    assert_eq!(cname_record_target_of(Some(""), host), "");
+    assert_eq!(cname_record_target_of(None, host), "");
+}
+
+/// With nothing set, a server's core routes run as Node's would.
+#[test]
+fn a_server_with_nothing_set_runs_with_nodes_defaults() {
+    let mut warnings = Vec::new();
+    let config = CoreDomainConfig::for_server(server(), &EnvSource::new(), &mut warnings);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(config.encryption_secret, server().encryption_secret);
+    assert_eq!(
+        (config.host.as_str(), config.http_protocol),
+        ("", HttpProtocol::Http)
+    );
+    assert_eq!(
+        [
+            config.status_page_cname_record,
+            config.dashboard_cname_record,
+            config.form_cname_record
+        ],
+        ["", "", ""]
+    );
+    assert_eq!(config.github_webhook_secret, None);
+    assert_eq!(config.ip_whitelist_csv, "");
+    assert_eq!(config.server_version, UNKNOWN_VERSION);
+    assert!(!config.billing_enabled);
+    assert_eq!(config.free_plan_active_monitor_limit, 10);
+    assert_eq!(
+        (
+            config.verification_code_expiry_minutes,
+            config.verification_max_attempts,
+            config.verification_resend_cooldown_seconds
+        ),
+        (15, 5, 60)
+    );
+}
+
+/// Each setting a server sets is read as Node reads it.
+#[test]
+fn a_servers_settings_are_read_as_node_reads_them() {
+    let webhook = ["webhook", "settings", "value"].join("-");
+    let env = env_of(&[
+        ("HOST", "oneuptime.example.com:8080"),
+        ("HTTP_PROTOCOL", "https"),
+        ("STATUS_PAGE_CNAME_RECORD", SHIPPED_CNAME_RECORD_PLACEHOLDER),
+        ("DASHBOARD_CNAME_RECORD", "dashboards.example.net"),
+        ("APP_VERSION", "18.9.1"),
+        ("IP_WHITELIST", "203.0.113.7,198.51.100.0/24"),
+        ("GITHUB_APP_WEBHOOK_SECRET", &webhook),
+        ("BILLING_ENABLED", "true"),
+        ("ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN", " 0 "),
+        ("NOTIFICATION_VERIFICATION_CODE_EXPIRY_MINUTES", "30"),
+        ("NOTIFICATION_VERIFICATION_MAX_ATTEMPTS", "3"),
+        ("NOTIFICATION_VERIFICATION_RESEND_COOLDOWN_SECONDS", "120"),
+    ]);
+    let mut warnings = Vec::new();
+    let config = CoreDomainConfig::for_server(server(), &env, &mut warnings);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(
+        (config.host.as_str(), config.http_protocol),
+        ("oneuptime.example.com:8080", HttpProtocol::Https)
+    );
+    // Forms point at the status pages' record while they have none of their own.
+    assert_eq!(
+        [
+            config.status_page_cname_record,
+            config.dashboard_cname_record,
+            config.form_cname_record
+        ],
+        [
+            "oneuptime.example.com",
+            "dashboards.example.net",
+            "oneuptime.example.com"
+        ]
+    );
+    assert_eq!(config.github_webhook_secret, Some(webhook));
+    assert_eq!(config.ip_whitelist_csv, "203.0.113.7,198.51.100.0/24");
+    assert_eq!(config.server_version, "18.9.1");
+    assert!(config.billing_enabled);
+    assert_eq!(config.free_plan_active_monitor_limit, 0);
+    assert_eq!(
+        (
+            config.verification_code_expiry_minutes,
+            config.verification_max_attempts,
+            config.verification_resend_cooldown_seconds
+        ),
+        (30, 3, 120)
+    );
+
+    // Forms' own record is used as it is: Node puts HOST's name in place of
+    // the placeholder in the other two only.
+    for form in ["forms.example.net", SHIPPED_CNAME_RECORD_PLACEHOLDER] {
+        let env = env_of(&[
+            ("HOST", "oneuptime.example.com"),
+            ("FORM_CNAME_RECORD", form),
+        ]);
+        let config = CoreDomainConfig::for_server(server(), &env, &mut warnings);
+        assert_eq!(config.form_cname_record, form);
+    }
+    assert!(warnings.is_empty(), "{warnings:?}");
+}
+
+/// A value Node would not take is not taken: the default is, with Node's
+/// warning in Node's words.
+#[test]
+fn a_bad_value_is_warned_of_in_nodes_words_and_not_used() {
+    let env = env_of(&[
+        ("HTTP_PROTOCOL", "HTTPS"),
+        ("BILLING_ENABLED", "TRUE"),
+        ("ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN", "ten"),
+        ("NOTIFICATION_VERIFICATION_CODE_EXPIRY_MINUTES", "15m"),
+        ("NOTIFICATION_VERIFICATION_MAX_ATTEMPTS", "0"),
+        (
+            "NOTIFICATION_VERIFICATION_RESEND_COOLDOWN_SECONDS",
+            "9007199254740992",
+        ),
+        ("APP_VERSION", ""),
+        ("GITHUB_APP_WEBHOOK_SECRET", ""),
+    ]);
+    let mut warnings = Vec::new();
+    let config = CoreDomainConfig::for_server(server(), &env, &mut warnings);
+    assert_eq!(config.http_protocol, HttpProtocol::Http);
+    assert!(!config.billing_enabled);
+    assert_eq!(config.free_plan_active_monitor_limit, 10);
+    assert_eq!(
+        (
+            config.verification_code_expiry_minutes,
+            config.verification_max_attempts,
+            config.verification_resend_cooldown_seconds
+        ),
+        (15, 5, 60)
+    );
+    assert_eq!(config.server_version, UNKNOWN_VERSION);
+    assert_eq!(config.github_webhook_secret, None);
+    let said: Vec<(&str, &str)> = warnings
+        .iter()
+        .map(|warning| (warning.key.as_str(), warning.message.as_str()))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            (
+                "NOTIFICATION_VERIFICATION_CODE_EXPIRY_MINUTES",
+                "Invalid environment variable NOTIFICATION_VERIFICATION_CODE_EXPIRY_MINUTES=\"15m\" (expected an integer >= 1). Falling back to default 15."
+            ),
+            (
+                "NOTIFICATION_VERIFICATION_MAX_ATTEMPTS",
+                "Invalid environment variable NOTIFICATION_VERIFICATION_MAX_ATTEMPTS=\"0\" (must be at least 1). Falling back to default 5."
+            ),
+            (
+                "NOTIFICATION_VERIFICATION_RESEND_COOLDOWN_SECONDS",
+                "Invalid environment variable NOTIFICATION_VERIFICATION_RESEND_COOLDOWN_SECONDS=\"9007199254740992\" (integer is out of safe range). Falling back to default 60."
+            ),
+            (
+                "ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN",
+                "Invalid environment variable ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN=\"ten\" (expected an integer >= 0). Falling back to default 10."
+            ),
+            (
+                "BILLING_ENABLED",
+                "Invalid environment variable BILLING_ENABLED=\"TRUE\" (expected true or false, exactly as written). Falling back to default false. Set BILLING_ENABLED=true or BILLING_ENABLED=false."
+            ),
+            (
+                "HTTP_PROTOCOL",
+                "Invalid environment variable HTTP_PROTOCOL=\"HTTPS\" (expected http or https, exactly as written). Falling back to default http."
+            ),
+        ]
+    );
+}
+
+/// Node's `parseIntEnvVar`: plain digits, with an optional `-` and spaces
+/// around them, for a safe integer from the least it may be.
+#[test]
+fn a_whole_number_is_read_as_node_reads_one() {
+    let read = |raw: &str, min: u64| {
+        let mut warnings = Vec::new();
+        let value = parse_int_env_var(&env_of(&[("N", raw)]), "N", 7, min, &mut warnings);
+        let said: Vec<String> = warnings
+            .into_iter()
+            .map(|warning| warning.message)
+            .collect();
+        (value, said)
+    };
+    let fallback = |raw: &str, reason: &str| {
+        (
+            7,
+            vec![format!(
+                "Invalid environment variable N=\"{raw}\" ({reason}). Falling back to default 7."
+            )],
+        )
+    };
+    assert_eq!(read("  ", 1), (7, vec![]));
+    assert_eq!(read(" 12 ", 1), (12, vec![]));
+    assert_eq!(read("0012", 1), (12, vec![]));
+    assert_eq!(read("0", 0), (0, vec![]));
+    assert_eq!(read("-0", 0), (0, vec![]));
+    assert_eq!(read("9007199254740991", 0), (9_007_199_254_740_991, vec![]));
+    assert_eq!(read("0", 1), fallback("0", "must be at least 1"));
+    assert_eq!(read("-3", 0), fallback("-3", "must be at least 0"));
+    assert_eq!(read("4", 5), fallback("4", "must be at least 5"));
+    assert_eq!(read("1e3", 1), fallback("1e3", "expected an integer >= 1"));
+    assert_eq!(read("-", 2), fallback("-", "expected an integer >= 2"));
+    assert_eq!(read("+5", 1), fallback("+5", "expected an integer >= 1"));
+    for raw in [
+        "9007199254740992",
+        "-9007199254740992",
+        "-99999999999999999999",
+    ] {
+        assert_eq!(read(raw, 1), fallback(raw, "integer is out of safe range"));
+    }
+    assert_eq!(
+        parse_int_env_var(&EnvSource::new(), "N", 7, 1, &mut Vec::new()),
+        7
+    );
+}
+
+/// A server's settings print no secret.
+#[test]
+fn a_servers_settings_print_no_secret() {
+    let settings = server();
+    let printed = format!("{settings:?}");
+    assert_eq!(printed, "ServerSettings { .. }");
+    let config = CoreDomainConfig::for_server(settings, &EnvSource::new(), &mut Vec::new());
+    let printed = format!("{config:?}");
+    assert!(!printed.contains(&server().encryption_secret), "{printed}");
+    assert!(
+        printed.contains("free_plan_active_monitor_limit: 10"),
+        "{printed}"
+    );
+}

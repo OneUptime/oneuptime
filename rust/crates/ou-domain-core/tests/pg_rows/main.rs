@@ -780,21 +780,23 @@ async fn api_keys_and_the_servers_settings_are_nodes_rows() -> TestResult {
     config.master_api_key_created_by_user_id = Some(USER.to_string());
     config.require_sso_for_login = true;
     config.disable_magic_link_login = true;
+    config.require_two_factor_auth_for_master_admins = true;
     store.set_global_config(config.clone()).await?;
-    let row = sqlx::query(r#"SELECT "masterApiKey", "isMasterApiKeyEnabled", "requireSsoForLogin" FROM "GlobalConfig""#)
+    let row = sqlx::query(r#"SELECT "masterApiKey", "isMasterApiKeyEnabled", "requireSsoForLogin", "requireTwoFactorAuthForMasterAdmins" FROM "GlobalConfig""#)
         .fetch_one(&pool)
         .await?;
     assert_eq!(row.try_get::<String, _>("masterApiKey")?, "master-hash");
     assert!(
         row.try_get::<bool, _>("isMasterApiKeyEnabled")?
             && row.try_get::<bool, _>("requireSsoForLogin")?
+            && row.try_get::<bool, _>("requireTwoFactorAuthForMasterAdmins")?
     );
     let read = store.get_global_config().await?;
     assert_eq!(
         read.master_api_key_created_by_user_id.as_deref(),
         Some(USER)
     );
-    assert!(read.disable_magic_link_login);
+    assert!(read.disable_magic_link_login && read.require_two_factor_auth_for_master_admins);
 
     // A database without the row answers the defaults and gets the row.
     sqlx::query(r#"DELETE FROM "GlobalConfig""#)

@@ -12,7 +12,7 @@ use ou_domain_core::files_settings::{
 };
 use ou_domain_core::files_settings::{
     GITHUB_CONNECT_LINK_INVALID_MESSAGE, GITHUB_CONNECT_PERMISSION_MESSAGE, PLAN_UNKNOWN_MESSAGE,
-    RECHARGE_CANNOT_BE_PAID_MESSAGE, SUBSCRIPTION_UNPAID_MESSAGE,
+    RECHARGE_CANNOT_BE_PAID_MESSAGE, SUBSCRIPTION_UNPAID_MESSAGE, UPDATE_STATUS_NOT_SERVED_MESSAGE,
 };
 use ou_domain_core::not_served::{
     CERTIFICATE_ORDER_NOT_SERVED_MESSAGE, CERTIFICATE_REISSUE_NOT_SERVED_MESSAGE,
@@ -1065,7 +1065,6 @@ const MASTER_SESSION_ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/global-config/twilio-environment"),
     ("GET", "/api/global-config/email-environment"),
     ("GET", "/api/global-config/update-status"),
-    ("GET", "/api/global-config/license"),
     ("POST", "/api/global-config/call-and-sms-gateway/test"),
     ("GET", "/api/global-config/server-alerts"),
     ("POST", "/api/global-config/server-alerts/test"),
@@ -1370,33 +1369,25 @@ async fn a_master_admin_counts_the_projects_a_retention_maximum_reaches() -> Tes
     Ok(())
 }
 
-/// What a master admin is told of this installation's version and edition.
+/// A master admin is told this server does not check for updates yet,
+/// not that it is up to date. The licence is not answered here: ou-app
+/// answers it as Node does, from the Enterprise module's licensing hook,
+/// in both editions.
 #[tokio::test]
-async fn a_master_admin_reads_the_version_and_the_edition() -> TestResult {
+async fn a_master_admin_is_told_updates_are_not_checked_yet() -> TestResult {
     let fx = Fixture::new()?;
     let reply = fx
         .get("/api/global-config/update-status")
         .by_master()
         .send()
         .await?;
-    reply.assert_ok();
-    assert_eq!(
-        reply.json,
-        json!({ "currentVersion": "18.7.0", "upToDate": true })
-    );
-    let license = "/api/global-config/license";
-    let reply = fx.get(license).by_master().send().await?;
-    reply.assert_ok();
-    assert_eq!(
-        reply.json,
-        json!({ "edition": "Enterprise", "active": true })
-    );
-    fx.resolver.set_enterprise_edition(false);
-    let reply = fx.get(license).by_master().send().await?;
-    assert_eq!(
-        reply.json,
-        json!({ "edition": "Community", "active": true })
-    );
+    reply.assert_error(StatusCode::BAD_REQUEST, UPDATE_STATUS_NOT_SERVED_MESSAGE);
+    let reply = fx
+        .get("/api/global-config/license")
+        .by_master()
+        .send()
+        .await?;
+    assert_eq!(reply.status, StatusCode::NOT_FOUND);
     Ok(())
 }
 
@@ -2798,7 +2789,9 @@ async fn verifying_a_projects_domain_is_refused_to_anybody_who_may_not() -> Test
 }
 
 /// A certificate authority reads an HTTP-01 challenge's answer as plain
-/// text at either path, at the root or under `/api`, without signing in.
+/// text at Node's one path (`AcmeChallengeAPI`), without signing in: nginx
+/// sends `/.well-known/acme-challenge/...` there, and no other path of the
+/// app answers it.
 #[tokio::test]
 async fn an_acme_challenge_is_answered_as_plain_text_to_anybody() -> TestResult {
     let fx = Fixture::new()?;
@@ -2806,29 +2799,33 @@ async fn an_acme_challenge_is_answered_as_plain_text_to_anybody() -> TestResult 
         token: "challenge-token".to_string(),
         challenge: "challenge-token.key-authorization".to_string(),
     });
-    for prefix in ["", "/api"] {
-        for path in [
-            "/.well-known/acme-challenge/challenge-token",
-            "/acme-challenge/.well-known/challenge-token",
-            "/.well-known/acme-challenge/%20challenge-token%20",
-        ] {
-            let reply = fx.get(&format!("{prefix}{path}")).send().await?;
-            reply.assert_ok();
-            assert_eq!(reply.bytes, b"challenge-token.key-authorization".to_vec());
-            assert_eq!(
-                reply.header("content-type"),
-                Some("text/plain; charset=utf-8")
-            );
-        }
-        for path in [
-            "/.well-known/acme-challenge/other-token",
-            "/acme-challenge/.well-known/other-token",
-        ] {
-            fx.get(&format!("{prefix}{path}"))
-                .send()
-                .await?
-                .assert_error(StatusCode::NOT_FOUND, "Challenge not found");
-        }
+    for path in [
+        "/api/acme-challenge/.well-known/challenge-token",
+        "/api/acme-challenge/.well-known/%20challenge-token%20",
+    ] {
+        let reply = fx.get(path).send().await?;
+        reply.assert_ok();
+        assert_eq!(reply.bytes, b"challenge-token.key-authorization".to_vec());
+        assert_eq!(
+            reply.header("content-type"),
+            Some("text/plain; charset=utf-8")
+        );
+    }
+    fx.get("/api/acme-challenge/.well-known/other-token")
+        .send()
+        .await?
+        .assert_error(StatusCode::NOT_FOUND, "Challenge not found");
+    for path in [
+        "/.well-known/acme-challenge/challenge-token",
+        "/acme-challenge/.well-known/challenge-token",
+        "/api/.well-known/acme-challenge/challenge-token",
+    ] {
+        let reply = fx.get(path).send().await?;
+        assert_eq!(
+            (reply.status, reply.bytes.len()),
+            (StatusCode::NOT_FOUND, 0),
+            "{path}"
+        );
     }
     Ok(())
 }

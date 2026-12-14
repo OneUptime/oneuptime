@@ -10,6 +10,7 @@ mod monitors_probes;
 mod network_inventory;
 mod projects;
 mod reauthentication;
+mod server_config;
 mod store;
 mod support;
 mod twin;

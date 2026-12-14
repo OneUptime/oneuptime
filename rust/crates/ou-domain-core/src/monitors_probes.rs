@@ -8,12 +8,13 @@ use crate::state::{
 use crate::{
     assert_authenticated_project_member, assert_authenticated_project_principal,
     assert_credential_can_write, assert_credentials_present, assert_master_admin,
-    assert_permitted_in_project, assert_tenant_scoped, authenticate, parse_json_object, parse_uuid,
-    refused_as, DomainError,
+    assert_permitted_in_project, assert_tenant_scoped, authenticate, no_cache_json,
+    parse_json_object, parse_uuid, refused_as, DomainError,
 };
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
+use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use base64::engine::general_purpose::STANDARD;
@@ -24,7 +25,7 @@ use ou_db_pg::table_permission::{
     may_reach_record, ModelPermissions, ALERT, CLOUD_RESOURCE, INCIDENT, MONITOR, MONITOR_GROUP,
     MONITOR_PROBE, MONITOR_STATUS_TIMELINE, MONITOR_TEMPLATE,
 };
-use ou_db_pg::{DatabaseRequestType, InteractionProps};
+use ou_db_pg::{DatabaseRequestType, InteractionProps, PlanType};
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -36,6 +37,29 @@ use uuid::Uuid;
 /// Exact duplicate-status refusal matched by Probe ingest as an idempotent no-op.
 pub const MONITOR_STATUS_SAME_AS_PREVIOUS_ERROR_MESSAGE: &str =
     "Monitor Status cannot be same as previous status.";
+
+/// What a project with no plan is refused when its plan is asked
+/// (`ProjectBillingRefusals.noPlanYet`).
+pub const NO_PLAN_YET_MESSAGE: &str = "This project has no plan yet, so OneUptime cannot tell what it may use. Choose a plan in Project Settings > Billing and Invoices > Billing.";
+
+/// What a project on a plan the server does not offer is refused when its
+/// plan is asked (`SubscriptionPlan.getPlanType`).
+pub const PLAN_ID_INVALID_MESSAGE: &str = "Plan ID is invalid";
+
+/// A project's plan sets the limit (`ActiveMonitorLimitKind.Plan`): one
+/// bought from a reseller.
+pub const ACTIVE_MONITOR_LIMIT_OF_PLAN: &str = "Plan";
+
+/// The server's Free plan sets the limit (`ActiveMonitorLimitKind.FreePlan`).
+pub const ACTIVE_MONITOR_LIMIT_OF_FREE_PLAN: &str = "FreePlan";
+
+/// What a project that is no longer on the server is refused when its plan
+/// is asked (`getProjectGoneMessage`).
+pub fn project_gone_message(project_id: &str) -> String {
+    format!(
+        "Project {project_id} is not on this server any more, so nothing was changed or charged."
+    )
+}
 
 /// Exact message returned when trying to delete the current active status row.
 pub const MONITOR_CURRENT_STATUS_DELETE_PROTECTED_MESSAGE: &str =
@@ -971,24 +995,76 @@ async fn list_telemetry(
     Ok(Json(json!({ "items": items })))
 }
 
+/// How many active monitors the project may have, and has (Node's
+/// `ActiveMonitorLimit.getStatus`, as `ActiveMonitorLimitUtil.toJSON` writes
+/// it): no limit and no count while the project's plan caps none, else the
+/// limit, with the plan that sets it, and every monitor but the manual ones.
+/// Never kept by a cache: a monitor made a moment later changes it.
 async fn active_monitor_limit(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
-) -> Result<Json<Value>, DomainError> {
+) -> Result<Response, DomainError> {
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     let project_id = assert_tenant_scoped(&props)?;
     assert_member_may_read(&props, &project_id, &MONITOR, READ_MONITORS_REFUSED_MESSAGE)?;
-    let monitors = state.store.list_monitors_in_project(&project_id).await?;
-    let current_count = monitors.iter().filter(|m| m.is_active).count() as u64;
-    let limit = state.config.active_monitor_limit;
-    let remaining = limit.saturating_sub(current_count);
-    Ok(Json(json!({
-        "currentCount": current_count,
-        "limit": limit,
-        "remaining": remaining,
-        "isLimitReached": current_count >= limit,
+    let limit = active_monitor_plan_limit(&state, &props, &project_id).await?;
+    let active_monitors = match limit {
+        Some(_) => Some(state.store.count_active_monitors(&project_id).await?),
+        None => None,
+    };
+    Ok(no_cache_json(json!({
+        "limit": limit.map(|(limit, kind)| json!({ "limit": limit, "kind": kind })),
+        "activeMonitors": active_monitors,
     })))
+}
+
+/// The limit of active monitors the project's plan holds it to, and the
+/// kind of plan that sets it (`ActiveMonitorLimit.readLimit`): none while
+/// billing is off; else, of its plan (`ProjectService.getCurrentPlan`,
+/// refused as Node refuses a project gone, one with no plan yet and one on a
+/// plan the server does not offer), the lower of what its own plan includes
+/// (`activeMonitorsLimit`, from 1) and, on the Free plan, what the server
+/// gives it; its own plan's on a tie (`getLowerLimit`).
+async fn active_monitor_plan_limit(
+    state: &CoreDomainState,
+    props: &InteractionProps,
+    project_id: &str,
+) -> Result<Option<(u64, &'static str)>, DomainError> {
+    if !state.config.billing_enabled {
+        return Ok(None);
+    }
+    let limits = state
+        .store
+        .get_project_plan_limits(project_id)
+        .await?
+        .ok_or_else(|| DomainError::BadData(project_gone_message(project_id)))?;
+    if limits
+        .payment_provider_plan_id
+        .as_deref()
+        .unwrap_or_default()
+        .is_empty()
+    {
+        return Err(DomainError::BadData(NO_PLAN_YET_MESSAGE.to_string()));
+    }
+    // The plan the request was let in on, read from the same id.
+    let plan = props
+        .current_plan
+        .ok_or_else(|| DomainError::BadData(PLAN_ID_INVALID_MESSAGE.to_string()))?;
+    let of_plan = limits
+        .active_monitors_limit
+        .and_then(|limit| u64::try_from(limit).ok())
+        .filter(|limit| *limit >= 1)
+        .map(|limit| (limit, ACTIVE_MONITOR_LIMIT_OF_PLAN));
+    let of_free_plan = (plan == PlanType::Free).then_some((
+        state.config.free_plan_active_monitor_limit,
+        ACTIVE_MONITOR_LIMIT_OF_FREE_PLAN,
+    ));
+    Ok(match (of_plan, of_free_plan) {
+        (Some(own), Some(free)) if free.0 < own.0 => Some(free),
+        (Some(own), _) => Some(own),
+        (None, free) => free,
+    })
 }
 
 async fn refresh_monitor_status(
