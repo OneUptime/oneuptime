@@ -156,7 +156,7 @@ async fn delete(
 async fn names_in_order(
     pool: &PgPool,
     table_name: &str,
-) -> Result<Vec<(String, i32)>, sqlx::Error> {
+) -> Result<Vec<(String, i16)>, sqlx::Error> {
     sqlx::query_as(&format!(
         r#"SELECT "name", "order" FROM "{table_name}" WHERE "projectId" = '{PROJECT}' AND "deletedAt" IS NULL ORDER BY "order", "name""#
     ))
@@ -164,7 +164,7 @@ async fn names_in_order(
     .await
 }
 
-fn named(rows: &[(&str, i32)]) -> Vec<(String, i32)> {
+fn named(rows: &[(&str, i16)]) -> Vec<(String, i16)> {
     rows.iter()
         .map(|(name, order)| ((*name).to_string(), *order))
         .collect()
@@ -298,6 +298,15 @@ async fn a_delete_names_its_row_and_leaves_one_of_each_built_in() -> TestResult 
     let service = lists(&pool)?;
     let ada = member(USER_A);
 
+    // Add a second alert severity so every table has multiple rows matching an unscoped delete
+    // (a single-row match is pinned to its _id by keepRowsCallerMayWrite before hooks run).
+    sqlx::query(&format!(
+        r#"INSERT INTO "AlertSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order") VALUES
+        ('c5000000-0000-4000-8000-000000000002', 1, '{PROJECT}', 'Warning', 'warning', '#FFAA00', 2)"#
+    ))
+    .execute(&pool)
+    .await?;
+
     let refusals = [
         ("IncidentState", "incident states"),
         ("AlertState", "alert states"),
@@ -307,7 +316,7 @@ async fn a_delete_names_its_row_and_leaves_one_of_each_built_in() -> TestResult 
     ];
     for (table_name, plural) in refusals {
         assert_eq!(
-            delete(&service, table_name, json!({"name": "Resolved"}), &ada).await,
+            delete(&service, table_name, json!({}), &ada).await,
             Err(DbError::BadData(format!(
                 "_id should be present when deleting {plural}. Please try the delete with objectId"
             ))),

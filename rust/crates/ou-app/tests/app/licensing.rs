@@ -809,8 +809,14 @@ impl Installation {
         router(self.license_route(licensing))
     }
 
-    /// The token of a new session of a new user.
-    async fn signed_in(&self, user_id: &str, master_admin: bool) -> TestResult<String> {
+    /// The token of a new session of a new user, saying when the session
+    /// began when `signed_in_at` (ms) does.
+    async fn signed_in(
+        &self,
+        user_id: &str,
+        master_admin: bool,
+        signed_in_at: Option<i64>,
+    ) -> TestResult<String> {
         let store = identity_store(self.pool.clone());
         store
             .upsert_user(UserRecord {
@@ -842,7 +848,7 @@ impl Installation {
             is_master_admin: master_admin,
             is_global_login: true,
             session_id: session,
-            signed_in_at: None,
+            signed_in_at,
             last_active_at: None,
         };
         Ok(JsonWebToken::sign_user_login_token(
@@ -924,10 +930,10 @@ async fn the_license_is_answered_as_nodes_global_config_api_answers_it() -> Test
     assert_eq!(LICENSE_RESPONSE_CONFIG_SELECT.len(), 11);
 
     let admin = installation
-        .signed_in("2b0f3c1e-6a4d-4e8b-9f2a-1c3d5e7f9a01", true)
+        .signed_in("2b0f3c1e-6a4d-4e8b-9f2a-1c3d5e7f9a01", true, None)
         .await?;
     let member = installation
-        .signed_in("2b0f3c1e-6a4d-4e8b-9f2a-1c3d5e7f9a02", false)
+        .signed_in("2b0f3c1e-6a4d-4e8b-9f2a-1c3d5e7f9a02", false, None)
         .await?;
     let as_admin = bearer(&admin);
     let as_member = bearer(&member);
@@ -1023,8 +1029,9 @@ async fn the_license_is_answered_as_nodes_global_config_api_answers_it() -> Test
     .await?;
     assert_eq!(refused.status, StatusCode::UNAUTHORIZED);
     assert!(refused.json()?.get("message").is_some());
-    // Session lengths that cannot be read now: the middleware's 503, saying
-    // when to ask again.
+    // Session lengths that cannot be read now, for a session that says when
+    // it began, which the lengths are counted from: the middleware's 503,
+    // saying when to ask again.
     let lengths_unread = router(LicenseRoute {
         resolver: Arc::new(
             PgAuthResolver::with_signing_key(
@@ -1036,7 +1043,20 @@ async fn the_license_is_answered_as_nodes_global_config_api_answers_it() -> Test
         ),
         ..installation.license_route(None)
     });
-    let busy = get(&lengths_unread, LICENSE_PATH, &admin_headers).await?;
+    let timed = installation
+        .signed_in(
+            "2b0f3c1e-6a4d-4e8b-9f2a-1c3d5e7f9a03",
+            true,
+            Some(Utc::now().timestamp_millis()),
+        )
+        .await?;
+    let as_timed = bearer(&timed);
+    let busy = get(
+        &lengths_unread,
+        LICENSE_PATH,
+        &[("authorization", as_timed.as_str())],
+    )
+    .await?;
     assert_eq!(
         (busy.status, busy.header("retry-after")),
         (StatusCode::SERVICE_UNAVAILABLE, "5")

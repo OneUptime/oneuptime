@@ -455,29 +455,24 @@ async fn a_schedules_feed_names_a_schedule_of_its_project() -> TestResult {
         create(json!({}), member(USER_A)).await,
         refusal("onCallDutyPolicyScheduleId is required")
     );
-    // A schedule nobody made: no other project has it, so only this check refuses it.
-    assert_eq!(
-        create(
-            json!({"onCallDutyPolicyScheduleId": NO_SCHEDULE}),
-            member(USER_A)
+    // A schedule nobody made and another project's schedule are refused the same way by
+    // ProjectReferencesService.onBeforeCreate before this hook runs, so a foreign id is
+    // indistinguishable from one that matches nothing.
+    for (schedule_id, label) in [(NO_SCHEDULE, "missing"), (OTHER_SCHEDULE, "other project")] {
+        let refused = create(
+            json!({"onCallDutyPolicyScheduleId": schedule_id}),
+            member(USER_A),
         )
-        .await,
-        refusal("On-call schedule not found in this project.")
-    );
-    // Another project's schedule is refused before, as a record that is not the project's.
-    let theirs = create(
-        json!({"onCallDutyPolicyScheduleId": OTHER_SCHEDULE}),
-        member(USER_A),
-    )
-    .await;
-    let message = match &theirs {
-        Some(DbError::BadData(message)) => message.as_str(),
-        _ => "",
-    };
-    assert!(
-        message.contains("references records that are not in this project"),
-        "{theirs:?}"
-    );
+        .await;
+        let message = match &refused {
+            Some(DbError::BadData(message)) => message.as_str(),
+            _ => "",
+        };
+        assert!(
+            message.contains("references records that are not in this project"),
+            "{label}: {refused:?}"
+        );
+    }
     // Two names for the schedule that disagree.
     let both = json!({
         "onCallDutyPolicyScheduleId": SCHEDULE,

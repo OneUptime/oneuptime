@@ -208,7 +208,7 @@ async fn a_templates_owners_are_asked_about_before_it_is_saved_and_added_after()
     // A key whose permission to add owners reaches only what it owns: it owns nothing it
     // creates.
     let mut add_owners =
-        UserPermission::allow("CreateIncidentTemplateOwnerUser").with_scope(PermissionScope::Owned);
+        UserPermission::allow("CreateIncidentTemplateOwner").with_scope(PermissionScope::Owned);
     add_owners.team_id = Some(TEAM.to_string());
     let mut grants = template_writer();
     grants.push(add_owners);
@@ -318,9 +318,7 @@ async fn a_templates_status_pages_are_ones_its_writer_can_read() -> TestResult {
     seed(&pool).await?;
     let service = service(&pool)?;
     let labelled = reads_labelled_pages();
-    let unreadable = Err(DbError::NotAuthorized(unreadable_status_pages_message(
-        "incident template",
-    )));
+    let unreadable = DbError::NotAuthorized(unreadable_status_pages_message("incident template"));
 
     let readable = template("Public", json!({"statusPages": [PAGE]}));
     let public = id(&create(&service, readable, json!({}), labelled.clone()).await?);
@@ -330,7 +328,7 @@ async fn a_templates_status_pages_are_ones_its_writer_can_read() -> TestResult {
         create(&service, data, json!({}), labelled.clone())
             .await
             .map(|_| ()),
-        unreadable.clone()
+        Err(unreadable.clone())
     );
     // One who may read no status page reads none of them.
     let blind = holding(Some(USER_A), template_writer());
@@ -339,7 +337,7 @@ async fn a_templates_status_pages_are_ones_its_writer_can_read() -> TestResult {
         create(&service, data, json!({}), blind.clone())
             .await
             .map(|_| ()),
-        unreadable.clone()
+        Err(unreadable.clone())
     );
     assert_eq!(templates(&pool).await?, before);
     let internal = template("Internal", json!({"statusPages": [OTHER_PAGE]}));
@@ -349,9 +347,15 @@ async fn a_templates_status_pages_are_ones_its_writer_can_read() -> TestResult {
     let sent = json!({"statusPages": [OTHER_PAGE, PAGE]});
     assert_eq!(update(&service, &internal, sent, &labelled).await, Ok(1));
     let sent = json!({"statusPages": [PAGE, OTHER_PAGE]});
-    assert_eq!(update(&service, &public, sent, &labelled).await, unreadable);
+    assert_eq!(
+        update(&service, &public, sent, &labelled).await,
+        Err(unreadable.clone())
+    );
     let sent = json!({"statusPages": [OTHER_PAGE]});
-    assert_eq!(update(&service, &public, sent, &blind).await, unreadable);
+    assert_eq!(
+        update(&service, &public, sent, &blind).await,
+        Err(unreadable)
+    );
     // Taking pages away asks nothing.
     let sent = json!({"statusPages": [PAGE]});
     assert_eq!(update(&service, &internal, sent, &blind).await, Ok(1));
