@@ -293,7 +293,7 @@ async fn check_status_pages_readable(
 
 /// `StatusPageReadAccess.getReadableStatusPageIds`: which of `pages` the writer can read; none
 /// when they may read no status page at all.
-async fn readable_status_pages(
+pub(super) async fn readable_status_pages(
     ctx: HookContext<'_>,
     pages: &[String],
     props: &InteractionProps,
@@ -318,6 +318,71 @@ async fn readable_status_pages(
         Err(DbError::NotAuthorized(_)) => Ok(Vec::new()),
         found => Ok(found?.rows.iter().map(|page| id_of(page, "_id")).collect()),
     }
+}
+
+/// `IncidentService.getStatusPageIdsOfTemplatesReadableByCaller`: the status pages the
+/// templates of `project_id` that `props` can read are limited to, each once. The templates
+/// are read as the caller - none when they may read no template - and their pages as
+/// OneUptime.
+pub(super) async fn status_pages_of_readable_templates(
+    ctx: HookContext<'_>,
+    project_id: &str,
+    props: &InteractionProps,
+) -> Result<Vec<String>, DbError> {
+    let templates = table("IncidentTemplate")?;
+    let of_project = object([("projectId", json!(project_id))]);
+    let readable = ctx
+        .service
+        .find_by(
+            templates,
+            of_project,
+            Some(&columns(&["_id"])),
+            None,
+            0,
+            LIMIT_MAX,
+            props,
+            false,
+        )
+        .await;
+    // A caller who may read no template, or whose plan has none, picks no page through one.
+    let Ok(readable) = readable else {
+        return Ok(Vec::new());
+    };
+    let ids: Vec<String> = readable
+        .rows
+        .iter()
+        .map(|template| id_of(template, "_id"))
+        .collect();
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let query = object([
+        ("_id", json!({"_type": "Includes", "value": ids})),
+        ("projectId", json!(project_id)),
+    ]);
+    let select = object([("_id", json!(true)), ("statusPages", json!({"_id": true}))]);
+    let root = InteractionProps::root();
+    let found = ctx
+        .service
+        .find_by(
+            templates,
+            query,
+            Some(&select),
+            None,
+            0,
+            LIMIT_MAX,
+            &root,
+            false,
+        )
+        .await?;
+    let pages: Vec<Value> = found
+        .rows
+        .iter()
+        .filter_map(|template| template.get("statusPages").and_then(Value::as_array))
+        .flatten()
+        .cloned()
+        .collect();
+    Ok(status_page_ids(Some(&Value::Array(pages))))
 }
 
 #[cfg(test)]

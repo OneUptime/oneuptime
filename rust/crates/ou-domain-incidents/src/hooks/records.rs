@@ -11,6 +11,9 @@
 //! resolve the monitors, alerts, episodes and calls it touches - is left to the crates that
 //! port them: the create and state path works without them.
 
+use super::incident_templates::{
+    readable_status_pages, status_pages_of_readable_templates, unreadable_status_pages_message,
+};
 use super::{
     columns, find_rows, id_of, is_project_member, is_set, is_uuid, millis_text, moment_of,
     now_text, object, read, refuse, table, IncidentsHookDeps,
@@ -705,6 +708,10 @@ impl RecordHooks {
         } else if let Some(state) = template_state {
             start = starting_stage(&states, &state).map(|stage| (state, stage));
         }
+        // The status pages the declarer picked, as opposed to those its template fills in.
+        let pages_picked = data
+            .get("statusPages")
+            .is_some_and(|pages| !pages.is_null());
         let scoped_to_nothing = match &template {
             Some(template) => apply_template(data, template)?,
             None => false,
@@ -736,6 +743,11 @@ impl RecordHooks {
                 StartingStage::Open,
             ),
         };
+        // The status pages the declarer picked must be pages they can read, before its number
+        // is taken too.
+        if pages_picked {
+            check_status_pages_picked(ctx, data, &project_id, &create_by.props).await?;
+        }
         // The owners the declarer picked, on the incident as it will be saved - with its
         // template's labels - before its number is taken: a pick they may not add refuses it.
         let misc = &create_by.misc_data_props;
@@ -824,6 +836,37 @@ async fn incident_template(
     ]);
     let rows = find_rows(ctx, "IncidentTemplate", query, select, None, 1).await?;
     Ok(rows.into_iter().next())
+}
+
+/// `IncidentService.assertCallerCanPickStatusPagesOnCreate`: the status pages a signed-in
+/// declarer picks for a new incident must be pages they can read, but for the pages of an
+/// incident template they can read - declaring from it picks those anyway. Asked once the
+/// pages are known to be the project's, so another project's page is refused as such.
+async fn check_status_pages_picked(
+    ctx: HookContext<'_>,
+    data: &PgRow,
+    project_id: &str,
+    props: &InteractionProps,
+) -> Result<(), DbError> {
+    let pages = status_page_ids(data.get("statusPages"));
+    if props.is_root || pages.is_empty() {
+        return Ok(());
+    }
+    let readable = readable_status_pages(ctx, &pages, props).await?;
+    let mut unreadable: Vec<&String> = pages
+        .iter()
+        .filter(|page| !readable.contains(page))
+        .collect();
+    if !unreadable.is_empty() {
+        let of_templates = status_pages_of_readable_templates(ctx, project_id, props).await?;
+        unreadable.retain(|page| !of_templates.contains(page));
+    }
+    if unreadable.is_empty() {
+        return Ok(());
+    }
+    Err(DbError::NotAuthorized(unreadable_status_pages_message(
+        "incident",
+    )))
 }
 
 /// What an incident template fills in on an incident that does not say it itself: its

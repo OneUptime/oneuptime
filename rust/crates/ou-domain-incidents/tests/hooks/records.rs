@@ -12,7 +12,8 @@ use ou_db_pg::{
     UserTenantAccessPermission,
 };
 use ou_domain_incidents::hooks::{
-    register_model_hooks, IncidentsHookDeps, MISSING_ON_CALL_POLICY_MESSAGE, NO_POSTGRES_MESSAGE,
+    register_model_hooks, unreadable_status_pages_message, IncidentsHookDeps,
+    MISSING_ON_CALL_POLICY_MESSAGE, NO_POSTGRES_MESSAGE,
 };
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -45,6 +46,12 @@ const MISSING_TEMPLATE: &str = "c9c9c9c9-0003-4000-8000-000000000003";
 const STATUS_PAGE: &str = "cacacaca-0001-4000-8000-000000000001";
 const EPISODE: &str = "cbcbcbcb-0001-4000-8000-000000000001";
 const KEY: &str = "cccccccc-0001-4000-8000-000000000001";
+/// A status page with the label `LABEL`.
+const LABELLED_PAGE: &str = "cacacaca-0002-4000-8000-000000000002";
+/// A status page `TEMPLATE` is limited to.
+const TEMPLATE_PAGE: &str = "cacacaca-0003-4000-8000-000000000003";
+/// A label no template has.
+const UNUSED_LABEL: &str = "c8c8c8c8-0002-4000-8000-000000000002";
 
 /// The project's incident and alert states, severities, postmortem statuses, people, teams,
 /// roles, an on-call policy, a label, templates, a status page and an episode; and another
@@ -1093,5 +1100,76 @@ async fn what_a_hook_that_ran_first_wrote_is_not_written_again() -> TestResult {
     .fetch_all(&pool)
     .await?;
     assert_eq!(owners, [USER_A]);
+    Ok(())
+}
+
+/// `IncidentService.assertCallerCanPickStatusPagesOnCreate`: the status pages a signed-in
+/// declarer picks must be pages they can read, but for the pages of an incident template they
+/// can read. A refused pick saves and numbers nothing; OneUptime picks any page.
+#[tokio::test]
+async fn the_status_pages_a_declarer_picks_are_pages_they_can_read() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(crate::common::database().await?);
+    seed(&pool).await?;
+    let statements = [
+        format!(
+            r#"INSERT INTO "StatusPage" ("_id", "version", "projectId", "name", "slug") VALUES ('{LABELLED_PAGE}', 1, '{PROJECT}', 'Shop', 'shop'), ('{TEMPLATE_PAGE}', 1, '{PROJECT}', 'Database', 'database')"#
+        ),
+        format!(
+            r#"INSERT INTO "StatusPageLabel" ("statusPageId", "labelId") VALUES ('{LABELLED_PAGE}', '{LABEL}')"#
+        ),
+        format!(
+            r#"INSERT INTO "IncidentTemplateStatusPage" ("incidentTemplateId", "statusPageId") VALUES ('{TEMPLATE}', '{TEMPLATE_PAGE}')"#
+        ),
+        format!(
+            r#"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color") VALUES ('{UNUSED_LABEL}', 1, '{PROJECT}', 'Unused', 'unused', '#000000')"#
+        ),
+    ];
+    for statement in statements {
+        sqlx::query(&statement).execute(&pool).await?;
+    }
+    let service = records(&pool)?;
+    let picking = |pages: Value| json!({"title": "Checkout is down", "incidentSeverityId": SEVERITY, "statusPages": pages});
+    // One who declares incidents and reads the status pages labelled `LABEL`, and `templates`.
+    let declarer = |templates: Option<UserPermission>| {
+        let mut shop_pages = UserPermission::allow("ReadProjectStatusPage");
+        shop_pages.label_ids = vec![LABEL.to_string()];
+        let mut grants = vec![UserPermission::allow("CreateProjectIncident"), shop_pages];
+        grants.extend(templates);
+        holding(Some(USER_A), grants)
+    };
+    let reads_templates = declarer(Some(UserPermission::allow("ReadIncidentTemplate")));
+    let mut unused_label = UserPermission::allow("ReadIncidentTemplate");
+    unused_label.label_ids = vec![UNUSED_LABEL.to_string()];
+    let unreadable = Err(DbError::NotAuthorized(unreadable_status_pages_message(
+        "incident",
+    )));
+
+    // Pages they can read, a template's page, and none at all.
+    for pages in [
+        json!([{"_id": LABELLED_PAGE}]),
+        json!([{"_id": TEMPLATE_PAGE}]),
+        json!([]),
+    ] {
+        create(&service, "Incident", picking(pages), &reads_templates).await?;
+    }
+    // A page they cannot read and no template they can read is limited to: refused, whether
+    // they read the template it is on or not, or read templates at all.
+    let before = records_and_numbers(&pool).await?;
+    let cases = [
+        (json!([{"_id": STATUS_PAGE}]), reads_templates.clone()),
+        (
+            json!([{"_id": TEMPLATE_PAGE}]),
+            declarer(Some(unused_label)),
+        ),
+        (json!([{"_id": TEMPLATE_PAGE}]), declarer(None)),
+    ];
+    for (pages, props) in cases {
+        let refused = create(&service, "Incident", picking(pages), &props).await;
+        assert_eq!(refused.map(drop), unreadable);
+    }
+    assert_eq!(records_and_numbers(&pool).await?, before);
+    // OneUptime picks any page.
+    let any = picking(json!([{"_id": STATUS_PAGE}]));
+    create(&service, "Incident", any, &root_in_project()).await?;
     Ok(())
 }
