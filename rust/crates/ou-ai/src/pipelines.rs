@@ -999,9 +999,11 @@ pub fn build_pipelines_router(state: Arc<AiState>) -> Router {
 /// Constructs the Axum router mounting all AI pipeline routes at their Node
 /// `/api/...` paths without duplicating routes owned by [`crate::api::build_ai_api_router`]
 /// (`/api/ai-chat/providers`, `/api/ai/recharge`, `/api/ai/daily-usage`,
-/// `/api/llm-provider/global-llms`) or `ou-domain-incidents`
+/// `/api/llm-provider/global-llms`), `ou-domain-incidents`
 /// (`/api/incident/generate-*-from-ai/*`, `/api/incident-episode/generate-postmortem-from-ai/*`,
-/// `/api/alert/generate-note-from-ai/*`, `/api/incident-video-call/*/call-summary`).
+/// `/api/alert/generate-note-from-ai/*`, `/api/incident-video-call/*/call-summary`), or
+/// `ou-domain-platform` (`/api/scheduled-maintenance/generate-note-from-ai/*`,
+/// `/api/security-case/*/ai-*`, `/api/detection-rule/draft-with-ai`).
 pub fn build_app_pipelines_router(state: Arc<AiState>) -> Router {
     let nested_api = Router::new()
         // Ask AI Chat (except /ai-chat/providers, owned by api::build_ai_api_router)
@@ -1082,11 +1084,6 @@ pub fn build_app_pipelines_router(state: Arc<AiState>) -> Router {
             "/ai-first-responder/page-now",
             post(first_responder_page_now),
         )
-        // Scheduled maintenance AI note generation (incidents/alerts owned by ou-domain-incidents)
-        .route(
-            "/scheduled-maintenance/generate-note-from-ai/{scheduledMaintenanceId}",
-            post(generate_maintenance_note),
-        )
         // AI Insights & Exceptions
         .route("/ai-insight/verdict", post(ai_insight_verdict))
         .route("/ai-insight/resolve", post(ai_insight_resolve))
@@ -1134,37 +1131,6 @@ pub fn build_app_pipelines_router(state: Arc<AiState>) -> Router {
             "/auto-remediation/try-again",
             post(auto_remediation_try_again),
         )
-        // Security AI (uses `{id}` to align with BaseApiRouter's `/api/security-case/{id}/*`)
-        .route("/security-case/{id}/ai-triage", post(security_case_triage))
-        .route(
-            "/security-case/{id}/ai-triage/start",
-            post(security_case_triage),
-        )
-        .route(
-            "/security-case/{id}/ai-triage/evidence",
-            post(security_case_evidence),
-        )
-        .route(
-            "/security-case/{id}/ai-response",
-            post(security_case_response),
-        )
-        .route(
-            "/security-case/{id}/ai-response/start",
-            post(security_case_response),
-        )
-        .route(
-            "/security-case/{id}/ai-response/take-over",
-            post(security_case_take_over),
-        )
-        .route(
-            "/security-case/{id}/ai-response/page-now",
-            post(security_case_page_now),
-        )
-        .route(
-            "/security-case/{id}/ai-response/actions/{actionId}/{decision}",
-            post(security_case_action_decision),
-        )
-        .route("/detection-rule/draft-with-ai", post(detection_rule_draft))
         // Code-Fix readiness & provider / external MCP tests
         .route("/ai-readiness/code-fix", post(code_fix_readiness))
         .route("/llm-provider/test", post(llm_provider_test))
