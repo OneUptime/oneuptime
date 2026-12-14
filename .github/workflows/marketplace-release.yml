@@ -3,7 +3,7 @@ name: Marketplace Release
 # Ships a OneUptime release to the AWS Marketplace, Microsoft Marketplace and Google Cloud
 # Marketplace listings of self-hosted OneUptime Enterprise (HelmChart/Marketplace), and to the
 # free Kubernetes agent's Amazon EKS add-on on AWS Marketplace (aws-eks-addon), as
-# packages/Common/Server/Utils/Marketplace/SELF_HOSTED_RELEASING.md describes:
+# Docs/releasing/self-hosted-marketplace.md describes:
 #
 #   1. prepare   which release, a dry run or a real one, which marketplaces
 #                (HelmChart/Marketplace/automation/release_plan.py);

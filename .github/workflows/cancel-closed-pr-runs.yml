@@ -47,29 +47,19 @@ jobs:
       matrix:
         # The name of every workflow that runs on pull_request.
         workflow:
-          - AI Benchmark
           - Android Agent Test
           - App Test
           - Browser Recorder Test
           - Build
-          - CLI Test
           - CodeQL Advanced
           - Common Jobs
           - Common Test
           - Compile
           - Crossplane Provider
-          - Data Security AI Eval
           - Dependency Audit
           - Enterprise Edition Test
-          - GitOps Revert Suite
-          - Infrastructure Agent MSI Test
-          - Infrastructure Agent Release Status
-          - Infrastructure Agent Test
           - Iron Bank Preflight
-          - Kubernetes AI Agent Test
           - Kubernetes Agent eBPF E2E
-          - Kubernetes Cost Agent Test
-          - Kubernetes Log Tailer Test
           - Mobile Recorder Native Consumer Build
           - Mobile Recorder Test
           - MobileApp Test
@@ -78,11 +68,6 @@ jobs:
           - OpenStack Agent Checksums
           - OpenStack E2E
           - Ops Config Test
-          - Postgres Schema Drift
-          - Probe Test
-          - Resource AI Agent Test
-          - Runner Test
-          - Rust Database Baseline
           - Rust Test
           - SDK Test
           - Terraform Provider E2E Tests

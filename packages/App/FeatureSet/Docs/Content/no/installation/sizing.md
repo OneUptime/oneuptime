@@ -162,20 +162,20 @@ Finn hvor mye telemetri du sender om dagen og hvor lenge du beholder den, og set
 
 | Telemetri om dagen, før komprimering | Beholdes i | `scale` | ClickHouse-volum | PostgreSQL-volum | Podene ber om minst | Docker Compose |
 | --- | --- | --- | --- | --- | --- | --- |
-| Opptil 7 GB | 15 dager | `small` | 50Gi, profilens | 25Gi, profilens | 1,9 CPU-er, 3,9 GiB | `docker-compose.yml` |
-| Opptil 7 GB | 30 dager | `small` | 100Gi | 25Gi, profilens | 1,9 CPU-er, 3,9 GiB | `docker-compose.yml` |
-| Opptil 30 GB | 15 dager | `medium` | 200Gi, profilens | 100Gi, profilens | 10,2 CPU-er, 20,8 GiB | `docker-compose.yml` og `docker-compose.scale.yml` |
-| Opptil 30 GB | 30 dager | `medium` | 400Gi | 100Gi, profilens | 10,2 CPU-er, 20,8 GiB | `docker-compose.yml` og `docker-compose.scale.yml` |
-| Opptil 30 GB | 90 dager | `medium` | 1200Gi | 100Gi, profilens | 10,2 CPU-er, 20,8 GiB | `docker-compose.yml` og `docker-compose.scale.yml` |
-| Opptil 100 GB | 30 dager | `large` | 1Ti på hver av 2 shards, profilens | 500Gi, profilens | 45,3 CPU-er, 147,3 GiB | Ingen |
-| Opptil 100 GB | 90 dager | `large` | 2Ti på hver av 2 shards | 500Gi, profilens | 45,3 CPU-er, 147,3 GiB | Ingen |
-| Opptil 400 GB | 90 dager | `petabyte` | 4Ti på hver av 4 shards, profilens | 2Ti, profilens | 121,0 CPU-er, 380,0 GiB | Ingen |
+| Opptil 7 GB | 15 dager | `small` | 50Gi, profilens | 25Gi, profilens | 2,0 CPU-er, 4,1 GiB | `docker-compose.yml` |
+| Opptil 7 GB | 30 dager | `small` | 100Gi | 25Gi, profilens | 2,0 CPU-er, 4,1 GiB | `docker-compose.yml` |
+| Opptil 30 GB | 15 dager | `medium` | 200Gi, profilens | 100Gi, profilens | 10,4 CPU-er, 21,3 GiB | `docker-compose.yml` og `docker-compose.scale.yml` |
+| Opptil 30 GB | 30 dager | `medium` | 400Gi | 100Gi, profilens | 10,4 CPU-er, 21,3 GiB | `docker-compose.yml` og `docker-compose.scale.yml` |
+| Opptil 30 GB | 90 dager | `medium` | 1200Gi | 100Gi, profilens | 10,4 CPU-er, 21,3 GiB | `docker-compose.yml` og `docker-compose.scale.yml` |
+| Opptil 100 GB | 30 dager | `large` | 1Ti på hver av 2 shards, profilens | 500Gi, profilens | 45,5 CPU-er, 148,0 GiB | Ingen |
+| Opptil 100 GB | 90 dager | `large` | 2Ti på hver av 2 shards | 500Gi, profilens | 45,5 CPU-er, 148,0 GiB | Ingen |
+| Opptil 400 GB | 90 dager | `petabyte` | 4Ti på hver av 4 shards, profilens | 2Ti, profilens | 121,4 CPU-er, 381,0 GiB | Ingen |
 
 Volumene til ClickHouse kommer fra [lagringsformelen](#lagringsformel), ikke fra en målt installasjon: Følg med på din egen disk og juster, slik [Mål før du bestemmer deg](#mål-før-du-bestemmer-deg) sier. Radene `large` og `petabyte` krever `highAvailability: true` på en ny installasjon: Det kjører ClickHouse på Altinity-operatoren, med profilens shards og to replikaer av hver. Volumene deres gjelder hver replika, satt som `clickhouseOperator.altinity.persistence.size`, og volumet til PostgreSQL som `postgresOperator.cnpg.persistence.size`.
 
 Forespørslene er det OneUptimes pods og de innebygde databasene ber om med færrest mulig pods, før autoskalering legger til noen. Med `highAvailability` kjører operatorene databasene i flere pods, som hver ber om sitt: tre PostgreSQL-instanser, to replikaer av hver ClickHouse-shard og tre ClickHouse Keeper-noder. Docker Compose kjører alt på én server, så det går opp til `medium`, med filene raden nevner (se [Docker Compose](/docs/installation/docker-compose)).
 
-Dette er forespørslene til en ny installasjon, med kø-Valkey-en (`valkey.queue`) fra `medium` og oppover. `helm upgrade` til en profil legger ikke til noen i en installasjon som kjører uten, med mindre `valkey.queue.enabled` sier det, og en slik installasjon ber om 9,9 CPU-er, 19,8 GiB på `medium`, 44,3 CPU-er, 131,3 GiB på `large` og 119,0 CPU-er, 348,0 GiB på `petabyte`.
+Dette er forespørslene til en ny installasjon, med kø-Valkey-en (`valkey.queue`) fra `medium` og oppover. `helm upgrade` til en profil legger ikke til noen i en installasjon som kjører uten, med mindre `valkey.queue.enabled` sier det, og en slik installasjon ber om 10,2 CPU-er, 20,3 GiB på `medium`, 44,5 CPU-er, 132,0 GiB på `large` og 119,4 CPU-er, 349,0 GiB på `petabyte`.
 
 En profil dimensjonerer bare nye volumer. For en installasjon som allerede har volumene sine, setter du den større størrelsen og kjører `helm upgrade`: Chartet utvider hvert volum på stedet der lagringsklassen tillater det.
 

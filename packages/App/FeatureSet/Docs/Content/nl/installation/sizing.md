@@ -162,20 +162,20 @@ Zoek op hoeveel telemetrie u per dag verstuurt en hoe lang u die bewaart, en ste
 
 | Telemetrie per dag, vóór compressie | Bewaard | `scale` | ClickHouse-volume | PostgreSQL-volume | Pods vragen minstens | Docker Compose |
 | --- | --- | --- | --- | --- | --- | --- |
-| Tot 7 GB | 15 dagen | `small` | 50Gi, van het profiel | 25Gi, van het profiel | 1,9 CPU's, 3,9 GiB | `docker-compose.yml` |
-| Tot 7 GB | 30 dagen | `small` | 100Gi | 25Gi, van het profiel | 1,9 CPU's, 3,9 GiB | `docker-compose.yml` |
-| Tot 30 GB | 15 dagen | `medium` | 200Gi, van het profiel | 100Gi, van het profiel | 10,2 CPU's, 20,8 GiB | `docker-compose.yml` en `docker-compose.scale.yml` |
-| Tot 30 GB | 30 dagen | `medium` | 400Gi | 100Gi, van het profiel | 10,2 CPU's, 20,8 GiB | `docker-compose.yml` en `docker-compose.scale.yml` |
-| Tot 30 GB | 90 dagen | `medium` | 1200Gi | 100Gi, van het profiel | 10,2 CPU's, 20,8 GiB | `docker-compose.yml` en `docker-compose.scale.yml` |
-| Tot 100 GB | 30 dagen | `large` | 1Ti op elk van 2 shards, van het profiel | 500Gi, van het profiel | 45,3 CPU's, 147,3 GiB | Geen |
-| Tot 100 GB | 90 dagen | `large` | 2Ti op elk van 2 shards | 500Gi, van het profiel | 45,3 CPU's, 147,3 GiB | Geen |
-| Tot 400 GB | 90 dagen | `petabyte` | 4Ti op elk van 4 shards, van het profiel | 2Ti, van het profiel | 121,0 CPU's, 380,0 GiB | Geen |
+| Tot 7 GB | 15 dagen | `small` | 50Gi, van het profiel | 25Gi, van het profiel | 2,0 CPU's, 4,1 GiB | `docker-compose.yml` |
+| Tot 7 GB | 30 dagen | `small` | 100Gi | 25Gi, van het profiel | 2,0 CPU's, 4,1 GiB | `docker-compose.yml` |
+| Tot 30 GB | 15 dagen | `medium` | 200Gi, van het profiel | 100Gi, van het profiel | 10,4 CPU's, 21,3 GiB | `docker-compose.yml` en `docker-compose.scale.yml` |
+| Tot 30 GB | 30 dagen | `medium` | 400Gi | 100Gi, van het profiel | 10,4 CPU's, 21,3 GiB | `docker-compose.yml` en `docker-compose.scale.yml` |
+| Tot 30 GB | 90 dagen | `medium` | 1200Gi | 100Gi, van het profiel | 10,4 CPU's, 21,3 GiB | `docker-compose.yml` en `docker-compose.scale.yml` |
+| Tot 100 GB | 30 dagen | `large` | 1Ti op elk van 2 shards, van het profiel | 500Gi, van het profiel | 45,5 CPU's, 148,0 GiB | Geen |
+| Tot 100 GB | 90 dagen | `large` | 2Ti op elk van 2 shards | 500Gi, van het profiel | 45,5 CPU's, 148,0 GiB | Geen |
+| Tot 400 GB | 90 dagen | `petabyte` | 4Ti op elk van 4 shards, van het profiel | 2Ti, van het profiel | 121,4 CPU's, 381,0 GiB | Geen |
 
 De ClickHouse-volumes komen uit de [opslagformule](#opslagformule), niet uit een gemeten installatie: houd uw eigen schijf in de gaten en stel bij, zoals [Meet voordat u zich vastlegt](#meet-voordat-u-zich-vastlegt) zegt. De rijen `large` en `petabyte` hebben op een nieuwe installatie `highAvailability: true` nodig: dat draait ClickHouse op de Altinity-operator, met de shards van het profiel en twee replica's van elk. Hun volumes zijn die van elke replica, ingesteld als `clickhouseOperator.altinity.persistence.size`, en die van PostgreSQL als `postgresOperator.cnpg.persistence.size`.
 
 De verzoeken zijn wat de pods van OneUptime en de ingebouwde databases vragen bij hun kleinste aantal pods, voordat automatisch schalen er pods bij zet. Met `highAvailability` draaien de operators de databases in meer pods, die elk hun eigen verzoek doen: drie PostgreSQL-instanties, twee replica's van elke ClickHouse-shard en drie ClickHouse Keeper-nodes. Docker Compose draait alles op één server en gaat dus tot `medium`, met de bestanden die de rij noemt (zie [Docker Compose](/docs/installation/docker-compose)).
 
-Dit zijn de verzoeken van een nieuwe installatie, vanaf `medium` met de wachtrij-Valkey (`valkey.queue`). `helm upgrade` naar een profiel voegt er geen toe aan een installatie die zonder draait, tenzij `valkey.queue.enabled` dat zegt, en zo'n installatie vraagt 9,9 CPU's, 19,8 GiB op `medium`, 44,3 CPU's, 131,3 GiB op `large` en 119,0 CPU's, 348,0 GiB op `petabyte`.
+Dit zijn de verzoeken van een nieuwe installatie, vanaf `medium` met de wachtrij-Valkey (`valkey.queue`). `helm upgrade` naar een profiel voegt er geen toe aan een installatie die zonder draait, tenzij `valkey.queue.enabled` dat zegt, en zo'n installatie vraagt 10,2 CPU's, 20,3 GiB op `medium`, 44,5 CPU's, 132,0 GiB op `large` en 119,4 CPU's, 349,0 GiB op `petabyte`.
 
 Een profiel dimensioneert alleen nieuwe volumes. Heeft een installatie haar volumes al, stel dan de grotere grootte in en voer `helm upgrade` uit: de chart vergroot elk volume ter plekke, waar de opslagklasse dat toestaat.
 

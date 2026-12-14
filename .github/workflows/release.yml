@@ -2103,7 +2103,7 @@ jobs:
             Scripts/Install
             Tests/Scripts
             packages/E2E
-            packages/Probe
+            packages/BrowserRunner
       # The same purge and jlumbroso/free-disk-space this job always ran, but
       # only on a runner that is short of space (see the action): it took 4 to
       # 11 minutes a job, and today's runners start with ~86 GB free.
@@ -2361,7 +2361,7 @@ jobs:
             Scripts/Install
             Tests/Scripts
             packages/E2E
-            packages/Probe
+            packages/BrowserRunner
       # The same purge and jlumbroso/free-disk-space this job always ran, but
       # only on a runner that is short of space (see the action): it took 4 to
       # 11 minutes a job, and today's runners start with ~86 GB free.
@@ -2560,7 +2560,7 @@ jobs:
             Scripts/Release
             Tests/Scripts
             packages/E2E
-            packages/Probe
+            packages/BrowserRunner
       - name: Free disk space if the runner is short of it
         uses: ./.github/actions/free-disk-space
         with:
@@ -2594,7 +2594,7 @@ jobs:
             Scripts/Install
             Tests/Scripts
             packages/E2E
-            packages/Probe
+            packages/BrowserRunner
       # config.env as its `npm run prerun` writes it: its template, with a
       # random value for each secret.
       - name: Configure the release before
@@ -2775,7 +2775,7 @@ jobs:
             Scripts/Install
             Tests/Scripts
             packages/E2E
-            packages/Probe
+            packages/BrowserRunner
       # The same purge and jlumbroso/free-disk-space this job always ran, but
       # only on a runner that is short of space (see the action): it took 4 to
       # 11 minutes a job, and today's runners start with ~86 GB free.
@@ -3380,80 +3380,6 @@ jobs:
           retention-days: 30
           overwrite: true
 
-  # The infrastructure agent's archives, packages, MSIs, checksums and SBOMs.
-  # GoReleaser runs in --snapshot mode: it builds, and publishes nothing.
-  infrastructure-agent-build:
-    needs: [read-version]
-    if: github.ref == 'refs/heads/release'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v4
-      - name: Free disk space if the runner is short of it
-        uses: ./.github/actions/free-disk-space
-
-      # Go, GoReleaser and syft at the exact versions every release build uses
-      # (.github/actions/setup-release-toolchain/versions.env): a second build
-      # of the same commit is then the same bytes, every archive, package,
-      # SBOM and the checksums file (#11466, #11464). It used to take the
-      # runner's own Go, the newest GoReleaser and the newest syft. syft
-      # writes the SBOMs (.goreleaser.yaml's sboms:, and build-msi.sh's).
-      # GoReleaser makes the .deb, .rpm, .apk and Arch packages itself, with
-      # the nfpm it is built with: the `go install nfpm@latest` this job had
-      # installed a program nothing ran.
-      - name: Set up the release toolchain
-        uses: ./.github/actions/setup-release-toolchain
-        with:
-          syft: 'true'
-
-      - name: Run GoReleaser
-        run: cd agents/InfrastructureAgent && export GORELEASER_CURRENT_TAG=${{needs.read-version.outputs.major_minor}} && goreleaser release --clean --snapshot
-
-      - name: Release MSI Images
-        run: cd agents/InfrastructureAgent && bash build-msi.sh ${{needs.read-version.outputs.major_minor}}
-
-      # What the release gets: the agent's files at the top of dist/ - its
-      # archives, packages, MSIs, SBOMs and GoReleaser's checksums file - and
-      # nothing else there. Not GoReleaser's own working files, artifacts.json,
-      # metadata.json and config.yaml, which every release had carried under
-      # those names since the first: they say nothing to anyone installing
-      # the agent, and metadata.json holds the time of the build, so no
-      # second build of a release could be its bytes (#11466).
-      - name: Collect the files the release attaches
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/release-infrastructure-agent"
-          find agents/InfrastructureAgent/dist -maxdepth 1 -type f \
-            \( -name 'oneuptime-infrastructure-agent*' -o -name 'oneuptime_*_checksums.txt' \) \
-            -exec cp {} "$RUNNER_TEMP/release-infrastructure-agent/" \;
-          ls -l "$RUNNER_TEMP/release-infrastructure-agent"
-
-      - name: Keep the infrastructure agent for the GitHub release
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-infrastructure-agent
-          path: ${{ runner.temp }}/release-infrastructure-agent/*
-          if-no-files-found: error
-          retention-days: 30
-          overwrite: true
-
-      # The Homebrew cask and the winget manifests GoReleaser wrote for this
-      # version (dist/homebrew, dist/winget), for the
-      # publish-infrastructure-agent-* jobs. They are not release assets:
-      # finalize-github-release does not download them.
-      - name: Keep the package manager manifests
-        uses: actions/upload-artifact@v4
-        with:
-          name: infrastructure-agent-package-manifests
-          path: |
-            agents/InfrastructureAgent/dist/homebrew
-            agents/InfrastructureAgent/dist/winget
-          if-no-files-found: error
-          retention-days: 30
-          overwrite: true
-
-
   # The Android release APK.
   # Required secrets setup guide: packages/MobileApp/docs/RELEASE_SIGNING.md
   mobile-app-android-build:
@@ -3755,7 +3681,7 @@ jobs:
   # all of this.
   finalize-github-release:
     name: Publish GitHub release
-    needs: [draft-github-release, helm-chart-deploy, generate-sboms, scan-sbom-vulnerabilities, infrastructure-agent-build, android-agent-build, mobile-app-android-build, mobile-app-ios-build, generate-build-number, read-version]
+    needs: [draft-github-release, helm-chart-deploy, generate-sboms, scan-sbom-vulnerabilities, android-agent-build, mobile-app-android-build, mobile-app-ios-build, generate-build-number, read-version]
     runs-on: ubuntu-latest
     if: >-
       ${{ !cancelled()
@@ -3763,7 +3689,6 @@ jobs:
       && needs.draft-github-release.result == 'success'
       && needs.helm-chart-deploy.result == 'success'
       && needs.generate-sboms.result == 'success'
-      && needs.infrastructure-agent-build.result == 'success'
       && needs.generate-build-number.result == 'success'
       && needs.read-version.result == 'success' }}
     permissions:
@@ -3827,19 +3752,6 @@ jobs:
           RELEASE_ID: ${{ needs.draft-github-release.outputs.release_id }}
           VERSION: ${{ needs.read-version.outputs.major_minor }}
         run: node Scripts/Release/AttachReleaseAssets.js --repository "$GITHUB_REPOSITORY" --release-id "$RELEASE_ID" --tag "$VERSION" --when-published skip release-assets/vulnerabilities/*
-
-      - name: Download the infrastructure agent
-        uses: actions/download-artifact@v4
-        with:
-          name: release-infrastructure-agent
-          path: release-assets/infrastructure-agent
-
-      - name: Attach the infrastructure agent to release
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_ID: ${{ needs.draft-github-release.outputs.release_id }}
-          VERSION: ${{ needs.read-version.outputs.major_minor }}
-        run: node Scripts/Release/AttachReleaseAssets.js --repository "$GITHUB_REPOSITORY" --release-id "$RELEASE_ID" --tag "$VERSION" --when-published verify-checksums release-assets/infrastructure-agent/*
 
       - name: Download the Android agent
         if: needs.android-agent-build.result == 'success'
@@ -4032,7 +3944,6 @@ jobs:
         with:
           sparse-checkout: |
             Scripts/MCP
-            packages/App/FeatureSet/MCP
 
       - name: Install mcp-publisher
         run: |
@@ -4096,7 +4007,7 @@ jobs:
           if [ -n "$CODING_AGENT_PLUGIN_DEPLOY_KEY" ]; then
             echo "publish=true" >> "$GITHUB_OUTPUT"
           else
-            echo "::notice title=Coding agent plugin skipped::CODING_AGENT_PLUGIN_DEPLOY_KEY is not set, so the coding agent plugin was not published to its repository. See packages/App/FeatureSet/MCP/CodingAgentPlugin/README.md."
+            echo "::notice title=Coding agent plugin skipped::CODING_AGENT_PLUGIN_DEPLOY_KEY is not set, so the coding agent plugin was not published to its repository. See Scripts/MCP/CodingAgentPlugin/README.md."
             echo "publish=false" >> "$GITHUB_OUTPUT"
           fi
 
@@ -4111,8 +4022,7 @@ jobs:
           sparse-checkout: |
             Scripts/MCP
             Scripts/PackageManagers
-            packages/App/FeatureSet/MCP
-            packages/Common/Server/Static/Brand/favicons
+            packages/Common/Static/Brand/favicons
 
       # The build is plain Node.js, which the runner has, with no packages.
       - name: Publish the plugin to its repository
@@ -4121,204 +4031,6 @@ jobs:
           PACKAGE_VERSION: ${{ needs.read-version.outputs.major_minor }}
           CODING_AGENT_PLUGIN_DEPLOY_KEY: ${{ secrets.CODING_AGENT_PLUGIN_DEPLOY_KEY }}
         run: bash ./Scripts/MCP/PublishCodingAgentPlugin.sh
-
-  # ─── The infrastructure agent in package managers ─────────────────────
-  #
-  # This release's agent, in the package managers fleet tools install from
-  # (Scripts/PackageManagers/README.md):
-  #
-  #   apt and yum  packages.oneuptime.com, the GitHub Pages site of
-  #                OneUptime/packages, signed with the release key
-  #   Homebrew     the cask in OneUptime/homebrew-tap
-  #   winget       a pull request to microsoft/winget-pkgs
-  #
-  # Each needs finalize-github-release: the packages are this run's release
-  # assets and the cask and manifests download them from the release, so
-  # nothing is published before the release is, or for a release that is not
-  # (and so only for `release`, as that job runs). Each skips a version its
-  # package manager already has, so a re-run publishes nothing twice. Each
-  # reads its secrets from the package-managers environment, and while they
-  # are not set it is skipped with a notice: they are one-time setup, and a
-  # release must not fail without them.
-  # Tests/Ops/InfrastructureAgentPackageManagers.test.js holds all of this.
-  publish-infrastructure-agent-apt-yum:
-    name: Publish the infrastructure agent to apt and yum
-    needs: [read-version, infrastructure-agent-build, finalize-github-release]
-    # Once every job it needs has succeeded, read by name after !cancelled():
-    # a plain `if` is `success() && ...`, and success() is false once any job
-    # before this one failed, needed or not. The Android agent's APK, an app
-    # build and the SBOM scan may fail without holding the release back, and
-    # each kept this job from running in 17.1.0 and 17.2.0.
-    # Tests/Ops/JobsAfterToleratedFailures.test.js holds every job to this.
-    if: >-
-      ${{ !cancelled()
-      && github.ref == 'refs/heads/release'
-      && needs.read-version.result == 'success'
-      && needs.infrastructure-agent-build.result == 'success'
-      && needs.finalize-github-release.result == 'success' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    environment: package-managers
-    # Two runs at once would each push the site as they cloned it, and the
-    # later push would be refused. One at a time; none cancelled.
-    concurrency:
-      group: infrastructure-agent-package-repository
-      cancel-in-progress: false
-    permissions:
-      contents: read
-    steps:
-      - name: Check the publishing secrets
-        id: secrets
-        env:
-          PACKAGE_REPOSITORY_DEPLOY_KEY: ${{ secrets.PACKAGE_REPOSITORY_DEPLOY_KEY }}
-          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
-        run: |
-          if [ -n "$PACKAGE_REPOSITORY_DEPLOY_KEY" ] && [ -n "$GPG_PRIVATE_KEY" ]; then
-            echo "publish=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::notice title=apt and yum skipped::PACKAGE_REPOSITORY_DEPLOY_KEY or GPG_PRIVATE_KEY is not set, so the infrastructure agent was not published to packages.oneuptime.com. See Scripts/PackageManagers/README.md."
-            echo "publish=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - uses: actions/checkout@v4
-        if: steps.secrets.outputs.publish == 'true'
-        with:
-          sparse-checkout: Scripts/PackageManagers
-
-      - name: Download the infrastructure agent
-        if: steps.secrets.outputs.publish == 'true'
-        uses: actions/download-artifact@v4
-        with:
-          name: release-infrastructure-agent
-          path: ${{ runner.temp }}/infrastructure-agent
-
-      - name: Install the repository tools
-        if: steps.secrets.outputs.publish == 'true'
-        run: |
-          sudo apt-get -o Acquire::Retries=3 update
-          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends apt-utils createrepo-c rpm
-
-      - name: Publish to packages.oneuptime.com
-        if: steps.secrets.outputs.publish == 'true'
-        env:
-          PACKAGE_VERSION: ${{ needs.read-version.outputs.major_minor }}
-          PACKAGES_DIR: ${{ runner.temp }}/infrastructure-agent
-          PACKAGE_REPOSITORY_DEPLOY_KEY: ${{ secrets.PACKAGE_REPOSITORY_DEPLOY_KEY }}
-          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
-        run: bash ./Scripts/PackageManagers/PublishPackageRepository.sh
-
-  publish-infrastructure-agent-homebrew:
-    name: Publish the infrastructure agent to Homebrew
-    needs: [read-version, infrastructure-agent-build, finalize-github-release]
-    # Once every job it needs has succeeded, read by name after !cancelled():
-    # a plain `if` is `success() && ...`, and success() is false once any job
-    # before this one failed, needed or not. The Android agent's APK, an app
-    # build and the SBOM scan may fail without holding the release back, and
-    # each kept this job from running in 17.1.0 and 17.2.0.
-    # Tests/Ops/JobsAfterToleratedFailures.test.js holds every job to this.
-    if: >-
-      ${{ !cancelled()
-      && github.ref == 'refs/heads/release'
-      && needs.read-version.result == 'success'
-      && needs.infrastructure-agent-build.result == 'success'
-      && needs.finalize-github-release.result == 'success' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    environment: package-managers
-    concurrency:
-      group: infrastructure-agent-homebrew-tap
-      cancel-in-progress: false
-    permissions:
-      contents: read
-    steps:
-      - name: Check the publishing secret
-        id: secrets
-        env:
-          HOMEBREW_TAP_DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
-        run: |
-          if [ -n "$HOMEBREW_TAP_DEPLOY_KEY" ]; then
-            echo "publish=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::notice title=Homebrew skipped::HOMEBREW_TAP_DEPLOY_KEY is not set, so the infrastructure agent's cask was not published to OneUptime/homebrew-tap. See Scripts/PackageManagers/README.md."
-            echo "publish=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - uses: actions/checkout@v4
-        if: steps.secrets.outputs.publish == 'true'
-        with:
-          sparse-checkout: Scripts/PackageManagers
-
-      - name: Download the package manager manifests
-        if: steps.secrets.outputs.publish == 'true'
-        uses: actions/download-artifact@v4
-        with:
-          name: infrastructure-agent-package-manifests
-          path: ${{ runner.temp }}/package-manifests
-
-      - name: Publish the cask to OneUptime/homebrew-tap
-        if: steps.secrets.outputs.publish == 'true'
-        env:
-          PACKAGE_VERSION: ${{ needs.read-version.outputs.major_minor }}
-          CASK_FILE: ${{ runner.temp }}/package-manifests/homebrew/Casks/oneuptime-infrastructure-agent.rb
-          HOMEBREW_TAP_DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
-        run: bash ./Scripts/PackageManagers/PublishHomebrewCask.sh
-
-  publish-infrastructure-agent-winget:
-    name: Publish the infrastructure agent to winget
-    needs: [read-version, infrastructure-agent-build, finalize-github-release]
-    # Once every job it needs has succeeded, read by name after !cancelled():
-    # a plain `if` is `success() && ...`, and success() is false once any job
-    # before this one failed, needed or not. The Android agent's APK, an app
-    # build and the SBOM scan may fail without holding the release back, and
-    # each kept this job from running in 17.1.0 and 17.2.0.
-    # Tests/Ops/JobsAfterToleratedFailures.test.js holds every job to this.
-    if: >-
-      ${{ !cancelled()
-      && github.ref == 'refs/heads/release'
-      && needs.read-version.result == 'success'
-      && needs.infrastructure-agent-build.result == 'success'
-      && needs.finalize-github-release.result == 'success' }}
-    runs-on: ubuntu-latest
-    # The 15 minutes the job had, and the 20 PublishWingetManifests.sh may
-    # wait for Microsoft's CLA bot once the pull request is open: up to 15
-    # for its Needs-CLA label, then up to 5 for the label to go.
-    timeout-minutes: 35
-    environment: package-managers
-    permissions:
-      contents: read
-    steps:
-      - name: Check the publishing secret
-        id: secrets
-        env:
-          WINGET_GITHUB_TOKEN: ${{ secrets.WINGET_GITHUB_TOKEN }}
-        run: |
-          if [ -n "$WINGET_GITHUB_TOKEN" ]; then
-            echo "publish=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::notice title=winget skipped::WINGET_GITHUB_TOKEN is not set, so no pull request was opened to add the infrastructure agent to microsoft/winget-pkgs. See Scripts/PackageManagers/README.md."
-            echo "publish=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - uses: actions/checkout@v4
-        if: steps.secrets.outputs.publish == 'true'
-        with:
-          sparse-checkout: Scripts/PackageManagers
-
-      - name: Download the package manager manifests
-        if: steps.secrets.outputs.publish == 'true'
-        uses: actions/download-artifact@v4
-        with:
-          name: infrastructure-agent-package-manifests
-          path: ${{ runner.temp }}/package-manifests
-
-      - name: Open the pull request to microsoft/winget-pkgs
-        if: steps.secrets.outputs.publish == 'true'
-        env:
-          PACKAGE_VERSION: ${{ needs.read-version.outputs.major_minor }}
-          WINGET_MANIFESTS: ${{ runner.temp }}/package-manifests/winget/manifests/o/OneUptime/InfrastructureAgent/${{ needs.read-version.outputs.major_minor }}
-          WINGET_GITHUB_TOKEN: ${{ secrets.WINGET_GITHUB_TOKEN }}
-          WINGET_FORK_OWNER: ${{ vars.WINGET_FORK_OWNER }}
-        run: bash ./Scripts/PackageManagers/PublishWingetManifests.sh
 
   # ─── The Android device agent on Google Play ──────────────────────────
   #

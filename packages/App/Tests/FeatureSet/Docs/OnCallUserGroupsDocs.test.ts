@@ -37,7 +37,7 @@ const CONTENT_DIR: string = path.resolve(
 
 const MANIFEST_PATH: string = path.resolve(
   __dirname,
-  "../../../../Common/Server/Utils/Workspace/Slack/app-manifest.json",
+  "../../../../../Docs/releasing/slack-app-manifest.json",
 );
 
 function read(page: string): string {

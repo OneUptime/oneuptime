@@ -71,8 +71,7 @@ ENV PRODUCTION=true
 
 WORKDIR /usr/src/app
 COPY ./packages/App/package*.json /usr/src/app/
-RUN --mount=type=cache,target=/tmp/npm npm ci --prefer-offline \
-    && rm -rf node_modules/aedes/examples
+RUN --mount=type=cache,target=/tmp/npm npm ci --prefer-offline
 
 WORKDIR /usr/src/app/FeatureSet/Accounts
 COPY ./packages/App/FeatureSet/Accounts/package*.json /usr/src/app/FeatureSet/Accounts/

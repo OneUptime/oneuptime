@@ -117,9 +117,8 @@ const SECRETS_ON_KUBERNETES =
  * file's alone (isConfigValueUnused): what config.env holds for them, empty
  * or a placeholder, is not the key OneUptime runs with, so it is not carried
  * either. The others other containers read from config.env as well, so it
- * keeps them, and they are carried as before. The list is
- * Common/Server/Utils/SecretFiles.ts's SECRETS_READ_FROM_FILES, and
- * DATABASE_PASSWORD, whose file the app reads for each connection
+ * keeps them, and they are carried as before. The list matches
+ * rust/crates/ou-config/src/lib.rs's SECRETS_READ_FROM_FILES
  * (Tests/Ops/ExportHelmValues.test.js keeps them the same).
  */
 const SECRETS_READ_FROM_FILES = [
@@ -127,6 +126,8 @@ const SECRETS_READ_FROM_FILES = [
   "ENCRYPTION_SECRET_PREVIOUS",
   "ONEUPTIME_SECRET",
   "REGISTER_PROBE_KEY",
+  "GLOBAL_RUNNER_KEY",
+  "ONEUPTIME_RUNNER_KEY",
   "CLICKHOUSE_PASSWORD",
   "VALKEY_PASSWORD",
   "VALKEY_SENTINEL_PASSWORD",

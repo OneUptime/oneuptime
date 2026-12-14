@@ -56,7 +56,7 @@ services:
       - ./packages/Common/UI:/usr/src/Common/UI:cached
       - ./packages/Common/Types:/usr/src/Common/Types:cached
       - ./packages/Common/Utils:/usr/src/Common/Utils:cached
-      - ./packages/Common/Server:/usr/src/Common/Server:cached
+      - ./packages/Common/Static:/usr/src/Common/Static:cached
       - ./packages/Common/Scripts:/usr/src/Common/Scripts:cached
       - ./packages/Common/Tests:/usr/src/Common/Tests:cached
       - ./packages/Common/Typings:/usr/src/Common/Typings:cached
@@ -89,7 +89,7 @@ services:
       - ./packages/Common/UI:/usr/src/Common/UI:cached
       - ./packages/Common/Types:/usr/src/Common/Types:cached
       - ./packages/Common/Utils:/usr/src/Common/Utils:cached
-      - ./packages/Common/Server:/usr/src/Common/Server:cached
+      - ./packages/Common/Static:/usr/src/Common/Static:cached
       - ./packages/Common/Scripts:/usr/src/Common/Scripts:cached
       - ./packages/Common/Tests:/usr/src/Common/Tests:cached
       - ./packages/Common/Typings:/usr/src/Common/Typings:cached
@@ -130,7 +130,7 @@ services:
       - ./packages/Common/UI:/usr/src/Common/UI:cached
       - ./packages/Common/Types:/usr/src/Common/Types:cached
       - ./packages/Common/Utils:/usr/src/Common/Utils:cached
-      - ./packages/Common/Server:/usr/src/Common/Server:cached
+      - ./packages/Common/Static:/usr/src/Common/Static:cached
       - ./packages/Common/Scripts:/usr/src/Common/Scripts:cached
       - ./packages/Common/Tests:/usr/src/Common/Tests:cached
       - ./packages/Common/Typings:/usr/src/Common/Typings:cached
@@ -155,9 +155,9 @@ services:
       - ./HelmChart/AirGap/install.sh:/usr/src/HelmChart/AirGap/install.sh:ro
       - ./HelmChart/Public/diagnose.sh:/usr/src/HelmChart/Public/diagnose.sh:ro
       # The CLI, Probe, and Runner installers (/install/cli, /install/probe, /install/runner).
-      - ./packages/CLI/Install:/usr/src/packages/CLI/Install:ro
-      - ./packages/Probe/Install:/usr/src/packages/Probe/Install:ro
-      - ./packages/Runner/Install:/usr/src/packages/Runner/Install:ro
+      - ./Install/CLI:/usr/src/Install/CLI:ro
+      - ./Install/Probe:/usr/src/Install/Probe:ro
+      - ./Install/Runner:/usr/src/Install/Runner:ro
     extends:
       file: ./docker-compose.base.yml
       service: app
@@ -180,29 +180,9 @@ services:
       - "9232:9229" # Debugging port.
     build:
       context: .
-      dockerfile: ./packages/App/Dockerfile
+      dockerfile: ./rust/Dockerfile.app
 
   probe-1:
-    volumes:
-      - ./packages/Probe:/usr/src/app:cached
-      # Use node modules of the container and not host system.
-      # https://stackoverflow.com/questions/29181032/add-a-volume-to-docker-but-exclude-a-sub-folder
-      - /usr/src/app/node_modules/
-      # See test-server above for why Common is mounted by subdirectory.
-      - ./packages/Common/Models:/usr/src/Common/Models:cached
-      - ./packages/Common/UI:/usr/src/Common/UI:cached
-      - ./packages/Common/Types:/usr/src/Common/Types:cached
-      - ./packages/Common/Utils:/usr/src/Common/Utils:cached
-      - ./packages/Common/Server:/usr/src/Common/Server:cached
-      - ./packages/Common/Scripts:/usr/src/Common/Scripts:cached
-      - ./packages/Common/Tests:/usr/src/Common/Tests:cached
-      - ./packages/Common/Typings:/usr/src/Common/Typings:cached
-      - ./packages/Common/ServiceRoute.ts:/usr/src/Common/ServiceRoute.ts:cached
-      - ./packages/Common/package.json:/usr/src/Common/package.json:cached
-      - ./packages/Common/package-lock.json:/usr/src/Common/package-lock.json:cached
-      - ./packages/Common/tsconfig.json:/usr/src/Common/tsconfig.json:cached
-      - ./packages/Common/jest.config.json:/usr/src/Common/jest.config.json:cached
-
     extends:
       file: ./docker-compose.base.yml
       service: probe-1
@@ -213,29 +193,9 @@ services:
         condition: service_healthy
     build:
       context: .
-      dockerfile: ./packages/Probe/Dockerfile
+      dockerfile: ./rust/Dockerfile.probe
 
   probe-2:
-    volumes:
-      - ./packages/Probe:/usr/src/app:cached
-      # Use node modules of the container and not host system.
-      # https://stackoverflow.com/questions/29181032/add-a-volume-to-docker-but-exclude-a-sub-folder
-      - /usr/src/app/node_modules/
-      # See test-server above for why Common is mounted by subdirectory.
-      - ./packages/Common/Models:/usr/src/Common/Models:cached
-      - ./packages/Common/UI:/usr/src/Common/UI:cached
-      - ./packages/Common/Types:/usr/src/Common/Types:cached
-      - ./packages/Common/Utils:/usr/src/Common/Utils:cached
-      - ./packages/Common/Server:/usr/src/Common/Server:cached
-      - ./packages/Common/Scripts:/usr/src/Common/Scripts:cached
-      - ./packages/Common/Tests:/usr/src/Common/Tests:cached
-      - ./packages/Common/Typings:/usr/src/Common/Typings:cached
-      - ./packages/Common/ServiceRoute.ts:/usr/src/Common/ServiceRoute.ts:cached
-      - ./packages/Common/package.json:/usr/src/Common/package.json:cached
-      - ./packages/Common/package-lock.json:/usr/src/Common/package-lock.json:cached
-      - ./packages/Common/tsconfig.json:/usr/src/Common/tsconfig.json:cached
-      - ./packages/Common/jest.config.json:/usr/src/Common/jest.config.json:cached
-
     extends:
       file: ./docker-compose.base.yml
       service: probe-2
@@ -246,28 +206,9 @@ services:
         condition: service_healthy
     build:
       context: .
-      dockerfile: ./packages/Probe/Dockerfile
+      dockerfile: ./rust/Dockerfile.probe
 
   global-runner:
-    volumes:
-      - ./packages/Runner:/usr/src/app:cached
-      # Use node modules of the container and not host system.
-      - /usr/src/app/node_modules/
-      # See test-server above for why Common is mounted by subdirectory.
-      - ./packages/Common/Models:/usr/src/Common/Models:cached
-      - ./packages/Common/UI:/usr/src/Common/UI:cached
-      - ./packages/Common/Types:/usr/src/Common/Types:cached
-      - ./packages/Common/Utils:/usr/src/Common/Utils:cached
-      - ./packages/Common/Server:/usr/src/Common/Server:cached
-      - ./packages/Common/Scripts:/usr/src/Common/Scripts:cached
-      - ./packages/Common/Tests:/usr/src/Common/Tests:cached
-      - ./packages/Common/Typings:/usr/src/Common/Typings:cached
-      - ./packages/Common/ServiceRoute.ts:/usr/src/Common/ServiceRoute.ts:cached
-      - ./packages/Common/package.json:/usr/src/Common/package.json:cached
-      - ./packages/Common/package-lock.json:/usr/src/Common/package-lock.json:cached
-      - ./packages/Common/tsconfig.json:/usr/src/Common/tsconfig.json:cached
-      - ./packages/Common/jest.config.json:/usr/src/Common/jest.config.json:cached
-
     extends:
       file: ./docker-compose.base.yml
       service: global-runner
@@ -276,7 +217,7 @@ services:
         condition: service_healthy
     build:
       context: .
-      dockerfile: ./packages/Runner/Dockerfile
+      dockerfile: ./rust/Dockerfile.runner
 
   # Fluentd. Required only for development. In  production its the responsibility of the customer to run fluentd and pipe logs to OneUptime.
   # We run this container just for development, to see if logs are piped.

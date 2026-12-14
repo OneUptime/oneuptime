@@ -24,7 +24,7 @@
 
 set -euo pipefail
 
-SERVER_JSON="packages/App/FeatureSet/MCP/server.json"
+SERVER_JSON="Scripts/MCP/server.json"
 REGISTRY_URL="https://registry.modelcontextprotocol.io"
 DOMAIN="oneuptime.com"
 
@@ -85,7 +85,7 @@ if version_is_published; then
 fi
 
 if [ -z "${MCP_REGISTRY_PRIVATE_KEY:-}" ]; then
-    echo "::error::MCP_REGISTRY_PRIVATE_KEY is not set, so ${name} ${version} cannot be published. Add it as a secret of the mcp-registry-publish environment: see packages/App/FeatureSet/MCP/README.md."
+    echo "::error::MCP_REGISTRY_PRIVATE_KEY is not set, so ${name} ${version} cannot be published. Add it as a secret of the mcp-registry-publish environment: see Scripts/MCP/README.md."
     exit 1
 fi
 

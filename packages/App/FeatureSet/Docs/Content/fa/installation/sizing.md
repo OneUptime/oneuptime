@@ -162,20 +162,20 @@ app:
 
 | تله‌متری در روز، پیش از فشرده‌سازی | مدت نگهداری | `scale` | ولوم ClickHouse | ولوم PostgreSQL | درخواست پادها، دست‌کم | Docker Compose |
 | --- | --- | --- | --- | --- | --- | --- |
-| تا ۷ GB | ۱۵ روز | `small` | 50Gi، پیش‌فرض پروفایل | 25Gi، پیش‌فرض پروفایل | ۱٫۹ CPU و ۳٫۹ GiB | `docker-compose.yml` |
-| تا ۷ GB | ۳۰ روز | `small` | 100Gi | 25Gi، پیش‌فرض پروفایل | ۱٫۹ CPU و ۳٫۹ GiB | `docker-compose.yml` |
-| تا ۳۰ GB | ۱۵ روز | `medium` | 200Gi، پیش‌فرض پروفایل | 100Gi، پیش‌فرض پروفایل | ۱۰٫۲ CPU و ۲۰٫۸ GiB | `docker-compose.yml` و `docker-compose.scale.yml` |
-| تا ۳۰ GB | ۳۰ روز | `medium` | 400Gi | 100Gi، پیش‌فرض پروفایل | ۱۰٫۲ CPU و ۲۰٫۸ GiB | `docker-compose.yml` و `docker-compose.scale.yml` |
-| تا ۳۰ GB | ۹۰ روز | `medium` | 1200Gi | 100Gi، پیش‌فرض پروفایل | ۱۰٫۲ CPU و ۲۰٫۸ GiB | `docker-compose.yml` و `docker-compose.scale.yml` |
-| تا ۱۰۰ GB | ۳۰ روز | `large` | 1Ti روی هر یک از ۲ شارد، پیش‌فرض پروفایل | 500Gi، پیش‌فرض پروفایل | ۴۵٫۳ CPU و ۱۴۷٫۳ GiB | ندارد |
-| تا ۱۰۰ GB | ۹۰ روز | `large` | 2Ti روی هر یک از ۲ شارد | 500Gi، پیش‌فرض پروفایل | ۴۵٫۳ CPU و ۱۴۷٫۳ GiB | ندارد |
-| تا ۴۰۰ GB | ۹۰ روز | `petabyte` | 4Ti روی هر یک از ۴ شارد، پیش‌فرض پروفایل | 2Ti، پیش‌فرض پروفایل | ۱۲۱٫۰ CPU و ۳۸۰٫۰ GiB | ندارد |
+| تا ۷ GB | ۱۵ روز | `small` | 50Gi، پیش‌فرض پروفایل | 25Gi، پیش‌فرض پروفایل | ۲٫۰ CPU و ۴٫۱ GiB | `docker-compose.yml` |
+| تا ۷ GB | ۳۰ روز | `small` | 100Gi | 25Gi، پیش‌فرض پروفایل | ۲٫۰ CPU و ۴٫۱ GiB | `docker-compose.yml` |
+| تا ۳۰ GB | ۱۵ روز | `medium` | 200Gi، پیش‌فرض پروفایل | 100Gi، پیش‌فرض پروفایل | ۱۰٫۴ CPU و ۲۱٫۳ GiB | `docker-compose.yml` و `docker-compose.scale.yml` |
+| تا ۳۰ GB | ۳۰ روز | `medium` | 400Gi | 100Gi، پیش‌فرض پروفایل | ۱۰٫۴ CPU و ۲۱٫۳ GiB | `docker-compose.yml` و `docker-compose.scale.yml` |
+| تا ۳۰ GB | ۹۰ روز | `medium` | 1200Gi | 100Gi، پیش‌فرض پروفایل | ۱۰٫۴ CPU و ۲۱٫۳ GiB | `docker-compose.yml` و `docker-compose.scale.yml` |
+| تا ۱۰۰ GB | ۳۰ روز | `large` | 1Ti روی هر یک از ۲ شارد، پیش‌فرض پروفایل | 500Gi، پیش‌فرض پروفایل | ۴۵٫۵ CPU و ۱۴۸٫۰ GiB | ندارد |
+| تا ۱۰۰ GB | ۹۰ روز | `large` | 2Ti روی هر یک از ۲ شارد | 500Gi، پیش‌فرض پروفایل | ۴۵٫۵ CPU و ۱۴۸٫۰ GiB | ندارد |
+| تا ۴۰۰ GB | ۹۰ روز | `petabyte` | 4Ti روی هر یک از ۴ شارد، پیش‌فرض پروفایل | 2Ti، پیش‌فرض پروفایل | ۱۲۱٫۴ CPU و ۳۸۱٫۰ GiB | ندارد |
 
 ولوم‌های ClickHouse از [فرمول ذخیره‌سازی](#فرمول-ذخیرهسازی) آمده‌اند، نه از یک نصب اندازه‌گیری‌شده: دیسک خودتان را زیر نظر بگیرید و تنظیم کنید، همان‌طور که [پیش از تصمیم، اندازه بگیرید](#پیش-از-تصمیم-اندازه-بگیرید) می‌گوید. ردیف‌های `large` و `petabyte` در یک نصب تازه به `highAvailability: true` نیاز دارند: این تنظیم ClickHouse را روی اپراتور Altinity اجرا می‌کند، با شاردهای پروفایل و دو رونوشت از هر کدام. در این ردیف‌ها، ولوم ClickHouse ولوم هر رونوشت است که با `clickhouseOperator.altinity.persistence.size` تنظیم می‌شود، و ولوم PostgreSQL با `postgresOperator.cnpg.persistence.size`.
 
 درخواست‌ها همان چیزی است که پادهای OneUptime و پایگاه‌های دادهٔ داخلی با کمترین تعداد پادهایشان، پیش از آنکه مقیاس‌دهی خودکار پادی بیفزاید، درخواست می‌کنند. با `highAvailability`، اپراتورها پایگاه‌های داده را در پادهای بیشتری اجرا می‌کنند که هر کدام درخواست خودش را دارد: سه نمونهٔ PostgreSQL، دو رونوشت از هر شارد ClickHouse و سه گره ClickHouse Keeper. Docker Compose همه چیز را روی یک سرور اجرا می‌کند، پس تا `medium` می‌رسد، با فایل‌هایی که هر ردیف نام می‌برد ([Docker Compose](/docs/installation/docker-compose) را ببینید).
 
-این‌ها درخواست‌های یک نصب تازه است، از `medium` به بالا با Valkey صف‌ها (`valkey.queue`). `helm upgrade` به یک پروفایل به نصبی که بدون آن اجرا می‌شود چیزی نمی‌افزاید، مگر آنکه `valkey.queue.enabled` چنین بگوید، و چنین نصبی ۹٫۹ CPU و ۱۹٫۸ GiB در `medium`، ۴۴٫۳ CPU و ۱۳۱٫۳ GiB در `large` و ۱۱۹٫۰ CPU و ۳۴۸٫۰ GiB در `petabyte` درخواست می‌کند.
+این‌ها درخواست‌های یک نصب تازه است، از `medium` به بالا با Valkey صف‌ها (`valkey.queue`). `helm upgrade` به یک پروفایل به نصبی که بدون آن اجرا می‌شود چیزی نمی‌افزاید، مگر آنکه `valkey.queue.enabled` چنین بگوید، و چنین نصبی ۱۰٫۲ CPU و ۲۰٫۳ GiB در `medium`، ۴۴٫۵ CPU و ۱۳۲٫۰ GiB در `large` و ۱۱۹٫۴ CPU و ۳۴۹٫۰ GiB در `petabyte` درخواست می‌کند.
 
 پروفایل فقط اندازهٔ ولوم‌های تازه را تعیین می‌کند. برای نصبی که ولوم‌هایش از پیش ساخته شده‌اند، اندازهٔ بزرگ‌تر را تنظیم کنید و `helm upgrade` را اجرا کنید: چارت هر ولوم را درجا بزرگ‌تر می‌کند، هر جا که کلاس ذخیره‌سازی آن اجازه دهد.
 

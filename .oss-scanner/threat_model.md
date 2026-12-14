@@ -27,8 +27,9 @@ It runs in two shapes, and both matter:
   many teams and projects. The operator, and the master admins they appoint,
   are trusted.
 
-Almost everything is TypeScript on Node.js. The Infrastructure Agent is Go,
-and several agents are collector configuration plus shell installers.
+The backend, probe, runner, CLI and agents are Rust (`rust/`, `ee/Rust/`).
+The web frontends, recorders and BrowserRunner are TypeScript. Several agents
+are collector configuration plus shell installers.
 
 ## Components
 
@@ -38,13 +39,13 @@ and several agents are collector configuration plus shell installers.
 | --- | --- | --- | --- |
 | `app` | `packages/App`, `packages/Common`, `ee/` | The API (`/api`), sign-in and SSO (`/identity`), MCP (`/mcp`), workflows, notifications, telemetry ingestion (OTLP over HTTP and gRPC, Fluent, syslog, MQTT, Pyroscope, session replay), background workers, the docs, and every UI: Dashboard, Accounts, Admin Dashboard, Status Page, Public Dashboard. In Kubernetes the same image also runs as the `worker` and `telemetry-writer` roles. | Internet, through `ingress` |
 | `ingress` | `packages/Nginx` | nginx in front of everything: TLS, routing, custom domains for status pages and dashboards, and the ACME certificates for them. | Internet |
-| `probe-1` | `packages/Probe` | A global probe: runs monitors (HTTP, ping, port, DNS, SSL, SNMP, SQL, custom JavaScript, synthetic browser checks, ...) and reports results to `app` with a probe key. | Outbound to monitored targets |
+| `probe-1` | `rust/crates/ou-probe` | A global probe: runs monitors (HTTP, ping, port, DNS, SSL, SNMP, SQL, custom JavaScript, synthetic browser checks, ...) and reports results to `app` with a probe key. | Outbound to monitored targets |
 | `browser-runner` | `packages/BrowserRunner` | Off unless the `browser-synthetics` Compose profile is enabled: runs Playwright Chromium and Firefox synthetic checks on behalf of `probe-1`, bound to `127.0.0.1:4100` on the host loopback and authenticated by a per-start key in a shared volume (`PROBE_BROWSER_RUNNER_KEY_FILE`). | Loopback only (`127.0.0.1:4100`); outbound to monitored targets |
-| `global-runner` | `packages/Runner` | The bundled global Runner: the Runner image started with a fixed id and its own key (`GLOBAL_RUNNER_KEY`), and nothing else (no cluster key, none of the server's settings). It runs the runbook JavaScript steps of every project that uses global Runners, each in its own isolated-vm sandbox that reaches public addresses only, inside a process started for that step alone as a user of its own (a setuid launcher the image installs, run by the Runner's group alone; `packages/Runner/Utils/JavaScriptSandbox`), and the AI code fixes of every repository on the Global Runner, each in its own workspace, written with the code agent's file tools alone: no repository command and no model-composed command ever runs on it. Never Bash, SSH or Kubernetes steps, a credential or an AI command. Any global Runner a master admin adds is held to the same. | Outbound only; Git servers on public addresses unless the installation is self-hosted |
-| `postgres` | schema in `packages/Common/Server/Infrastructure/Postgres` | Projects, users, configuration, incidents: everything but telemetry. | Internal only |
-| `clickhouse` | `Clickhouse/`, `packages/Common/Server/Utils/AnalyticsDatabase` | Telemetry: logs, traces, metrics, profiles, monitor results. | Internal only |
-| `valkey` | `packages/Common/Server/Infrastructure` | Cache, queues (BullMQ), locks and rate limits. | Internal only |
-| `clamav` | the `clamav/clamav` image; `packages/Common/Server/Utils/MalwareScan` talks to it | Off unless an installation turns malware scanning on (the `clamav` Compose profile, with `CLAMAV_HOST`): then `app` sends it every file people upload and every file a public form's answer carries before storing any, refuses a flagged one, and refuses every file while it does not answer. | Internal only |
+| `global-runner` | `rust/crates/ou-runbook` | The bundled global Runner: the Runner image started with a fixed id and its own key (`GLOBAL_RUNNER_KEY`), and nothing else (no cluster key, none of the server's settings). It runs the runbook JavaScript steps of every project that uses global Runners, each in its own sandbox (`rust/crates/ou-sandbox`) that reaches public addresses only, and the AI code fixes of every repository on the Global Runner, each in its own workspace, written with the code agent's file tools alone: no repository command and no model-composed command ever runs on it. Never Bash, SSH or Kubernetes steps, a credential or an AI command. Any global Runner a master admin adds is held to the same. | Outbound only; Git servers on public addresses unless the installation is self-hosted |
+| `postgres` | schema in `rust/crates/ou-db-pg` | Projects, users, configuration, incidents: everything but telemetry. | Internal only |
+| `clickhouse` | `Clickhouse/`, `rust/crates/ou-db-ch` | Telemetry: logs, traces, metrics, profiles, monitor results. | Internal only |
+| `valkey` | `rust/crates/ou-cache` | Cache, queues, locks and rate limits. | Internal only |
+| `clamav` | the `clamav/clamav` image; `rust/crates/ou-security` talks to it | Off unless an installation turns malware scanning on (the `clamav` Compose profile, with `CLAMAV_HOST`): then `app` sends it every file people upload and every file a public form's answer carries before storing any, refuses a flagged one, and refuses every file while it does not answer. | Internal only |
 | `sip-voice-gateway` | `packages/SipVoiceGateway` | Off unless an installation turns it on (the `sip-voice-gateway` Compose profile), for phone calls without a phone provider: `app` asks it over HTTP to call someone, and it places the call through the installation's own SIP phone system (UDP, TCP or TLS, with digest authentication), speaks the alert with a text-to-speech engine in its own container, and posts the call's outcome and the key the person pressed (acknowledge, escalate, resolve) back to `app`. For Incoming Call Policies (with `SIP_INCOMING_CALL_WEBHOOK_URL` set) it answers the calls that phone system sends it, from any address unless `SIP_INBOUND_ALLOWED_IPS` lists them, asks `app` what to do with each, and greets, bridges or hangs up. Both sides sign what they send each other with the shared `SIP_VOICE_GATEWAY_SECRET` (HMAC-SHA256); the gateway checks signatures only when that secret is set. | SIP (5060, UDP and TCP) and RTP (10000-10200, UDP) published on the host; its HTTP API internal only |
 
 `docker-compose.base.yml` defines more services for development and testing:
@@ -56,7 +57,7 @@ fixtures; `fluentd` and `fluent-bit` are example log shippers
 
 ### Outside the compose stack
 
-- **Runners** (`packages/Runner`) a project installs in its own network:
+- **Runners** (`rust/crates/ou-runbook`) a project installs in its own network:
   they run that project's runbook steps (Bash, JavaScript, SSH, kubectl) and
   the AI code fixes of the repositories that pick them (clone the repository
   and open pull requests), claimed from `app` with the Runner's own id and
@@ -75,7 +76,7 @@ fixtures; `fluentd` and `fluent-bit` are example log shippers
   replay in visitors' browsers) and `packages/App/FeatureSet/MobileRecorder`
   (React Native). They mask what users type; what they send is untrusted
   input to `app`.
-- **Clients** of the same API: the CLI (`packages/CLI`), the mobile app
+- **Clients** of the same API: the CLI (`rust/crates/ou-cli`), the mobile app
   (`packages/MobileApp`), the Terraform provider
   (`Scripts/TerraformProvider`), the TypeScript SDK (`packages/SDK`).
 - **The Enterprise Edition** (`ee/`): SCIM provisioning for projects and status
@@ -88,11 +89,10 @@ fixtures; `fluentd` and `fluent-bit` are example log shippers
 ### What matters most, and least
 
 Most: the permission layer every read and write goes through
-(`packages/Common/Server/Types/Database/Permissions`, `DatabaseService`,
-`BaseAPI`, the analytics database services and the middleware in
-`packages/Common/Server/Middleware`), authentication and SSO, the public
-status-page and dashboard paths, telemetry ingestion, the sandboxes, and every
-outbound request whose target a user chooses.
+(`rust/crates/ou-db-pg`, `rust/crates/ou-base-api`,
+`rust/crates/ou-analytics-api`, and `rust/crates/ou-auth`), authentication and
+SSO, the public status-page and dashboard paths, telemetry ingestion, the
+sandboxes, and every outbound request whose target a user chooses.
 
 Least: test code and fixtures (`**/Tests`, `packages/E2E`,
 `packages/TestServer`), `Examples/`, developer tooling (`Scripts/`), and the
@@ -157,22 +157,19 @@ transport (REST, MCP, realtime sockets, workers, AI tools, workflows):
    shares that origin with the signed-in Dashboard, so it never returns
    tenant-written script; custom HTML and JavaScript are served only on a
    project's own custom domain
-   (`packages/Common/Server/Utils/StatusPageCustomizationAccess.ts`).
+   (`rust/crates/ou-frontend-host`).
 5. **Sandboxes.** Custom JavaScript monitors, workflow JavaScript and the
    runbook JavaScript steps a global Runner runs for every project
-   (`packages/Common/Types/Runner/GlobalRunnerWork.ts`) run in isolated-vm
-   (`packages/Common/Server/Utils/VM/VMRunner.ts`); synthetic monitors run
+   (`packages/Common/Types/Runner/GlobalRunnerWork.ts`) run in a sandbox
+   (`rust/crates/ou-sandbox`); synthetic monitors run
    Playwright under a separate user per check, with resource and capability
-   limits (`packages/Probe/Utils/Monitors/SyntheticRuntime`). Code there may
+   limits (`packages/BrowserRunner`). Code there may
    do what its sandbox offers, and nothing more: no access to the host
    process, its environment, its files or credentials, other checks, other
    steps, or other projects. A global Runner is handed a step's script with
    only the runbook secrets that step's own project let global Runners use,
-   and never a credential, and runs each step in a process started for that
-   step alone, as a user of its own, with none of the Runner's environment
-   and under Node's permission model (`packages/Runner/Utils/JavaScriptSandbox`;
-   where its container forbids switching users, as the Runner's own user,
-   which its log says). The Runner works on code fixes for every project on
+   and never a credential, and runs each step in a sandboxed process
+   (`rust/crates/ou-runbook`). The Runner works on code fixes for every project on
    the Global Runner and, for each, holds a token that can push branches to
    that repository, in a workspace only the Runner's user may enter: the
    isolate, and around it the step's own process and user, keep a step from
@@ -188,16 +185,14 @@ transport (REST, MCP, realtime sockets, workers, AI tools, workflows):
 6. **Network egress from shared infrastructure.** Requests to URLs a user
    chooses (webhooks, workflow HTTP calls, sandboxed HTTP, data sources, SSO
    metadata, external status pages, monitors) go through
-   `packages/Common/Server/Utils/SSRFProtection.ts`,
-   `packages/Common/Server/Utils/DataSource/EgressGuard.ts` or the Probe's
-   `packages/Probe/Utils/PrivateNetworkMonitorPolicy.ts`. Loopback,
+   `rust/crates/ou-http-kit` and `rust/crates/ou-probe`. Loopback,
    link-local and cloud metadata addresses are refused in every deployment;
    private ranges are refused unless the operator allows them; global probes
    on OneUptime Cloud are public-only, and global Runners' JavaScript steps
    are public-only in every deployment. A global Runner's code fix reaches a
    Git server on a public address over https, or, on a self-hosted
    installation, the private ones the server itself may reach
-   (`packages/Runner/Utils/GitHostGuard.ts`). A custom probe or Runner
+   (`rust/crates/ou-runbook`). A custom probe or Runner
    reaching its own network is its purpose.
 7. **Credentials and secrets.** Session tokens, API, ingestion, probe and
    runner keys, OAuth tokens for Slack, Microsoft Teams and GitHub, LLM keys,
@@ -217,24 +212,24 @@ transport (REST, MCP, realtime sockets, workers, AI tools, workflows):
    content that attackers can write. Whatever that text says, the AI acts
    only inside the invoking project, with the permissions its user and the
    project granted it; remediation runs only allow-listed commands
-   (`packages/Common/Server/Utils/AutoRemediation`); transcripts are filtered
+   (`rust/crates/ou-ai`); transcripts are filtered
    for privacy.
 
 ## Where untrusted input enters
 
-- **The HTTP API.** Generic CRUD for every model (`BaseAPI`: list, count, get,
-  create, update, delete, with caller-supplied query, select and sort), the
-  hand-written routes in `packages/Common/Server/API`, the realtime socket,
-  and the API reference.
+- **The HTTP API.** Generic CRUD for every model (`rust/crates/ou-base-api`:
+  list, count, get, create, update, delete, with caller-supplied query, select
+  and sort), the hand-written routes in `rust/crates/ou-app`, the realtime
+  socket, and the API reference.
 - **Authentication.** Sign-up, sign-in, password reset, email verification,
   TOTP, WebAuthn and backup codes; SAML and OIDC callbacks for projects,
-  global SSO and status pages (`packages/App/FeatureSet/Identity`); SCIM
-  (`ee/Server/Identity`); OAuth callbacks for Slack, Microsoft Teams and
+  global SSO and status pages (`rust/crates/ou-auth`); SCIM
+  (`ee/Rust/ou-ee`); OAuth callbacks for Slack, Microsoft Teams and
   GitHub; status-page private-user sign-in.
 - **API keys**, project-scoped, each with its own permissions, used by the
   CLI, Terraform and scripts.
-- **MCP** (`packages/App/FeatureSet/MCP`): tools that act with an API key or
-  an OAuth 2.1 grant (`packages/App/FeatureSet/MCP/OAuth`).
+- **MCP** (`rust/crates/ou-mcp`): tools that act with an API key or
+  an OAuth 2.1 grant (`rust/crates/ou-mcp`).
 - **Public status pages and dashboards**: the pages, their JSON APIs, RSS,
   subscriber sign-up (email, SMS, webhook, Slack, Microsoft Teams),
   announcements, custom domains.
@@ -242,9 +237,9 @@ transport (REST, MCP, realtime sockets, workers, AI tools, workflows):
   per-monitor URLs, integration webhooks (Huntress, Alertmanager, Grafana,
   security-event connections), Slack, Microsoft Teams, Telegram and WhatsApp
   callbacks, Twilio voice and SMS callbacks, Stripe.
-- **Inbound email** (`packages/Common/Server/Services/InboundEmail`): incoming
+- **Inbound email** (`rust/crates/ou-ingest`): incoming
   email monitors and workflow email triggers.
-- **Telemetry ingestion** (`packages/App/FeatureSet/Telemetry`): OTLP logs,
+- **Telemetry ingestion** (`rust/crates/ou-telemetry`): OTLP logs,
   traces, metrics and profiles over HTTP and gRPC, Fluent, syslog, MQTT,
   Pyroscope, session replay, source maps, security and change events,
   Kubernetes cost, server monitor reports. The ingestion key decides the
@@ -253,14 +248,14 @@ transport (REST, MCP, realtime sockets, workers, AI tools, workflows):
   (they ship in web pages, limited to the origins a project allows), so
   holding one must let a sender add telemetry to that one project and do
   nothing else.
-- **The probe API** (`packages/App/FeatureSet/Telemetry/API/ProbeIngest`,
-  `packages/Common/Server/API/ProbeAPI.ts`): probes register, fetch the
+- **The probe API** (`rust/crates/ou-ingest`,
+  `rust/crates/ou-probe`): probes register, fetch the
   monitors they run and report results. A probe key is a credential; a
   custom probe is run by a customer. A project's own probe whose operator
   turned packet capture on also claims the captures started from the
   dashboard, runs tcpdump with the capture's filter as one argument and
-  uploads the pcap file (`packages/Probe/Utils/PacketCapture`,
-  `packages/App/FeatureSet/Telemetry/API/ProbeIngest/PacketCapture.ts`);
+  uploads the pcap file (`rust/crates/ou-probe`,
+  `rust/crates/ou-ingest`);
   global probes never capture.
 - **The runner API**: Runners register, claim runbook steps and code-fix runs,
   and report output.
@@ -273,12 +268,12 @@ transport (REST, MCP, realtime sockets, workers, AI tools, workflows):
   note Markdown, status page announcements and customization, dashboard
   widgets, labels and names in feeds, emails, SMS, calls, push, Slack and
   Microsoft Teams messages.
-- **File uploads** (`packages/Common/Server/API/FileAPI.ts`): logos, favicons,
+- **File uploads** (`rust/crates/ou-blob`): logos, favicons,
   attachments, images in Markdown, source maps.
 - **What OneUptime fetches**: monitored responses, certificates and DNS
   answers, external status pages, SAML metadata and OIDC discovery documents,
   LLM responses, Git repositories, Kubernetes API output, data sources
-  (`packages/Common/Server/Utils/DataSource`). All of it is untrusted, and
+  (`rust/crates/ou-domain-platform`). All of it is untrusted, and
   all of it may be rendered, stored or handed to the AI.
 - **Outbound requests to user-given URLs** (boundary 6), and the Runner and
   agents executing what the server sends them (boundary 8).
@@ -392,7 +387,7 @@ Findings go privately to security@oneuptime.com; never to a public issue
   point (from the list above), the deployment (OneUptime Cloud, self-hosted
   Compose, Kubernetes), and the impact.
 - Reproduce it with a test in the package's own suite (`packages/Common/Tests`,
-  `packages/App/Tests`, `packages/Probe/Tests`, `ee/Tests`, ...) or with
+  `packages/App/Tests`, `packages/BrowserRunner/Tests`, `ee/Tests`, `rust/crates`, ...) or with
   requests against the App started in the image (below). Give the exact
   commands and the output that shows the impact.
 - Patches follow `AGENTS.md`: the smallest change in the surrounding style,
@@ -417,27 +412,19 @@ suite; to run single files, export it once and call jest directly:
 
 ```sh
 cd /src && export $(grep -v '^#' config.env | xargs)
-cd /src/packages/Common && npx jest Tests/Server/Utils/SSRFProtection.test.ts
-cd /src/packages/App && npx jest Tests/Utils/EnterpriseLoader.test.ts
-cd /src/packages/Probe && npx jest Tests/Utils/Monitors/MonitorTypes/CustomCodeMonitor.test.ts
-cd /src/ee && npx jest Tests/Server/ModuleShape.test.ts
-cd /src/agents/InfrastructureAgent && go test ./...
+cd /src/packages/Common && npx jest Tests/Types/Database/MetadataStore.test.ts
+cd /src/packages/App && npx jest Tests/Dashboard/AIInsightExplorerLinks.test.ts
+cd /src/packages/App && npx jest Tests/FeatureSet/Docs/OnCallUserGroupsDocs.test.ts
+cd /src/ee && npx jest Tests/UI/Health/HealthPluginWiring.test.ts
+cd /src/packages/Common && npx jest Tests/Dependencies/NoTypeOrmOrReflectMetadataGuard.test.ts
 cd /src/packages/Nginx && npm test
 ```
 
-Suites that need Postgres, Valkey or ClickHouse have file names ending in
-`Postgres` or `Clickhouse` and are switched on by a `RUN_POSTGRES_*` variable
-or `TEST_CLICKHOUSE_URL` (already in `config.env`), as
-`.github/workflows/test.common.yaml`, `test.app.yaml` and
-`postgres-schema-drift.yaml` run them. A suite ending in `KeeperClickhouse`
-needs a ClickHouse cluster coordinated by Keeper, which this image does not
-run, and reads `TEST_CLICKHOUSE_KEEPER_CLUSTER_URL` instead. Start the
-datastores first; they listen where CI's do, and Postgres accepts any local
-password:
+Start the datastores first when exercising the live stack; they listen where
+CI's do, and Postgres accepts any local password:
 
 ```sh
 bash /src/.oss-scanner/start-services.sh
-cd /src/packages/Common && RUN_POSTGRES_PUBLISHED_IMAGES_TESTS=true npx jest --runInBand Tests/Server/Utils/File/PublishedImagesPostgres.test.ts
 ```
 
 The running product: `start-app.sh` starts the datastores and the App on
@@ -468,7 +455,7 @@ image was built.
   image's `config.env`, and the sandbox settings of the datastores in the
   image (Postgres trusts local connections there). They are this test
   environment, not OneUptime.
-- Generated files: migrations in
-  `packages/Common/Server/Infrastructure/Postgres/SchemaMigrations`, the
+- Generated files: schema baseline in
+  `rust/crates/ou-db-pg/baseline`, the
   translations under `**/Locales` and `**/i18n`, vendored assets under
-  `packages/Common/Server/Static/Vendor`.
+  `packages/Common/Static/Vendor`.

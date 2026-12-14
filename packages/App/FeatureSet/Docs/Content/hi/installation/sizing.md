@@ -162,20 +162,20 @@ app:
 
 | रोज़ की टेलीमेट्री, कंप्रेशन से पहले | कितने दिन रखी जाए | `scale` | ClickHouse वॉल्यूम | PostgreSQL वॉल्यूम | पॉड का कम से कम अनुरोध | Docker Compose |
 | --- | --- | --- | --- | --- | --- | --- |
-| 7 GB तक | 15 दिन | `small` | 50Gi, प्रोफ़ाइल का | 25Gi, प्रोफ़ाइल का | 1.9 CPU, 3.9 GiB | `docker-compose.yml` |
-| 7 GB तक | 30 दिन | `small` | 100Gi | 25Gi, प्रोफ़ाइल का | 1.9 CPU, 3.9 GiB | `docker-compose.yml` |
-| 30 GB तक | 15 दिन | `medium` | 200Gi, प्रोफ़ाइल का | 100Gi, प्रोफ़ाइल का | 10.2 CPU, 20.8 GiB | `docker-compose.yml` और `docker-compose.scale.yml` |
-| 30 GB तक | 30 दिन | `medium` | 400Gi | 100Gi, प्रोफ़ाइल का | 10.2 CPU, 20.8 GiB | `docker-compose.yml` और `docker-compose.scale.yml` |
-| 30 GB तक | 90 दिन | `medium` | 1200Gi | 100Gi, प्रोफ़ाइल का | 10.2 CPU, 20.8 GiB | `docker-compose.yml` और `docker-compose.scale.yml` |
-| 100 GB तक | 30 दिन | `large` | 2 शार्ड में से हर एक पर 1Ti, प्रोफ़ाइल का | 500Gi, प्रोफ़ाइल का | 45.3 CPU, 147.3 GiB | कोई नहीं |
-| 100 GB तक | 90 दिन | `large` | 2 शार्ड में से हर एक पर 2Ti | 500Gi, प्रोफ़ाइल का | 45.3 CPU, 147.3 GiB | कोई नहीं |
-| 400 GB तक | 90 दिन | `petabyte` | 4 शार्ड में से हर एक पर 4Ti, प्रोफ़ाइल का | 2Ti, प्रोफ़ाइल का | 121.0 CPU, 380.0 GiB | कोई नहीं |
+| 7 GB तक | 15 दिन | `small` | 50Gi, प्रोफ़ाइल का | 25Gi, प्रोफ़ाइल का | 2.0 CPU, 4.1 GiB | `docker-compose.yml` |
+| 7 GB तक | 30 दिन | `small` | 100Gi | 25Gi, प्रोफ़ाइल का | 2.0 CPU, 4.1 GiB | `docker-compose.yml` |
+| 30 GB तक | 15 दिन | `medium` | 200Gi, प्रोफ़ाइल का | 100Gi, प्रोफ़ाइल का | 10.4 CPU, 21.3 GiB | `docker-compose.yml` और `docker-compose.scale.yml` |
+| 30 GB तक | 30 दिन | `medium` | 400Gi | 100Gi, प्रोफ़ाइल का | 10.4 CPU, 21.3 GiB | `docker-compose.yml` और `docker-compose.scale.yml` |
+| 30 GB तक | 90 दिन | `medium` | 1200Gi | 100Gi, प्रोफ़ाइल का | 10.4 CPU, 21.3 GiB | `docker-compose.yml` और `docker-compose.scale.yml` |
+| 100 GB तक | 30 दिन | `large` | 2 शार्ड में से हर एक पर 1Ti, प्रोफ़ाइल का | 500Gi, प्रोफ़ाइल का | 45.5 CPU, 148.0 GiB | कोई नहीं |
+| 100 GB तक | 90 दिन | `large` | 2 शार्ड में से हर एक पर 2Ti | 500Gi, प्रोफ़ाइल का | 45.5 CPU, 148.0 GiB | कोई नहीं |
+| 400 GB तक | 90 दिन | `petabyte` | 4 शार्ड में से हर एक पर 4Ti, प्रोफ़ाइल का | 2Ti, प्रोफ़ाइल का | 121.4 CPU, 381.0 GiB | कोई नहीं |
 
 ClickHouse के वॉल्यूम [स्टोरेज फ़ॉर्मूला](#स्टोरेज-फ़ॉर्मूला) से निकले हैं, किसी मापे गए इंस्टॉलेशन से नहीं: अपनी डिस्क पर नज़र रखें और बदलाव करें, जैसा [तय करने से पहले मापें](#तय-करने-से-पहले-मापें) बताता है। `large` और `petabyte` पंक्तियों को नए इंस्टॉलेशन पर `highAvailability: true` चाहिए: यह ClickHouse को Altinity ऑपरेटर पर चलाता है, प्रोफ़ाइल के शार्ड और हर शार्ड की दो रेप्लिका के साथ। उनके वॉल्यूम हर रेप्लिका के हैं, जो `clickhouseOperator.altinity.persistence.size` के रूप में सेट होते हैं, और PostgreSQL के `postgresOperator.cnpg.persistence.size` के रूप में।
 
 अनुरोध वे हैं जो OneUptime के पॉड और बिल्ट-इन डेटाबेस अपने सबसे कम पॉड पर करते हैं, ऑटोस्केलिंग के कोई पॉड जोड़ने से पहले। `highAvailability` के साथ, ऑपरेटर डेटाबेस को ज़्यादा पॉड में चलाते हैं, और हर पॉड अपना अनुरोध करता है: तीन PostgreSQL इंस्टेंस, हर ClickHouse शार्ड की दो रेप्लिका, और तीन ClickHouse Keeper नोड। Docker Compose सब कुछ एक सर्वर पर चलाता है, इसलिए वह `medium` तक जाता है, उन फ़ाइलों के साथ जिनके नाम पंक्ति में हैं ([Docker Compose](/docs/installation/docker-compose) देखें)।
 
-ये एक नए इंस्टॉल के अनुरोध हैं, जिनमें `medium` और उससे ऊपर क्यू वाला Valkey (`valkey.queue`) शामिल है। किसी प्रोफ़ाइल पर `helm upgrade` उस इंस्टॉल में यह नहीं जोड़ता जो इसके बिना चलता है, जब तक `valkey.queue.enabled` ऐसा न कहे, और ऐसा इंस्टॉल `medium` पर 9.9 CPU, 19.8 GiB, `large` पर 44.3 CPU, 131.3 GiB और `petabyte` पर 119.0 CPU, 348.0 GiB का अनुरोध करता है।
+ये एक नए इंस्टॉल के अनुरोध हैं, जिनमें `medium` और उससे ऊपर क्यू वाला Valkey (`valkey.queue`) शामिल है। किसी प्रोफ़ाइल पर `helm upgrade` उस इंस्टॉल में यह नहीं जोड़ता जो इसके बिना चलता है, जब तक `valkey.queue.enabled` ऐसा न कहे, और ऐसा इंस्टॉल `medium` पर 10.2 CPU, 20.3 GiB, `large` पर 44.5 CPU, 132.0 GiB और `petabyte` पर 119.4 CPU, 349.0 GiB का अनुरोध करता है।
 
 प्रोफ़ाइल केवल नए वॉल्यूम का आकार तय करती है। जिस इंस्टॉलेशन के वॉल्यूम पहले से हैं, उसके लिए बड़ा आकार सेट करें और `helm upgrade` चलाएँ: जहाँ उसकी स्टोरेज क्लास अनुमति देती है, वहाँ चार्ट हर वॉल्यूम को उसी जगह बढ़ाता है।
 

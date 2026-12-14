@@ -67,8 +67,9 @@ const READ_FAILURE_TOLERANCE_MS = 60 * 1000;
 // How long one psql may take.
 const PSQL_TIMEOUT_MS = 60 * 1000;
 
-// Where a release lists its schema migrations; before 2026-09, without packages/.
+// Where a release lists its schema migrations: Rust baseline TSV first, then historical TypeScript paths.
 const MIGRATIONS_INDEX_FILES = [
+  "rust/crates/ou-db-pg/baseline/typeorm_migrations.tsv",
   "packages/Common/Server/Infrastructure/Postgres/SchemaMigrations/Index.ts",
   "Common/Server/Infrastructure/Postgres/SchemaMigrations/Index.ts",
 ];
@@ -250,36 +251,47 @@ const factsOf = (output) => {
 };
 
 /*
- * Pure: the timestamps of the migrations a release's SchemaMigrations/Index.ts
- * lists (`export default [ ... ]`), as TypeORM reads them from their names'
- * last 13 digits; null when it lists none this way.
+ * Pure: the timestamps of the migrations a release lists, either in
+ * rust/crates/ou-db-pg/baseline/typeorm_migrations.tsv (`<13 digits>\t<name>`)
+ * or a historical release's SchemaMigrations/Index.ts (`export default [ ... ]`);
+ * null when it lists none either way.
  */
 const migrationTimestampsOf = (source) => {
-  const text = String(source || "")
+  const raw = String(source || "");
+  const text = raw
     .replace(/\/\*[\s\S]*?\*\//g, " ")
     .replace(/\/\/[^\n]*/g, " ");
   const start = text.indexOf("export default [");
 
-  if (start === -1) {
-    return null;
+  if (start !== -1) {
+    const end = text.indexOf("]", start);
+    const list = text.slice(
+      start + "export default [".length,
+      end === -1 ? text.length : end,
+    );
+    const timestamps = [];
+
+    for (const name of list.match(/[A-Za-z_$][\w$]*/g) || []) {
+      const timestamp = /(\d{13})$/.exec(name);
+
+      if (timestamp) {
+        timestamps.push(Number(timestamp[1]));
+      }
+    }
+
+    return timestamps.length > 0 ? timestamps : null;
   }
 
-  const end = text.indexOf("]", start);
-  const list = text.slice(
-    start + "export default [".length,
-    end === -1 ? text.length : end,
-  );
-  const timestamps = [];
-
-  for (const name of list.match(/[A-Za-z_$][\w$]*/g) || []) {
-    const timestamp = /(\d{13})$/.exec(name);
-
-    if (timestamp) {
-      timestamps.push(Number(timestamp[1]));
+  // Rust baseline TSV: `<13-digit-timestamp>\t<MigrationName>` per line.
+  const tsvTimestamps = [];
+  for (const line of raw.split(/\r?\n/)) {
+    const match = /^(\d{13})\t\S+/.exec(line.trim());
+    if (match) {
+      tsvTimestamps.push(Number(match[1]));
     }
   }
 
-  return timestamps.length > 0 ? timestamps : null;
+  return tsvTimestamps.length > 0 ? tsvTimestamps : null;
 };
 
 // Pure: how many of a release's migrations the database has not run; null when either is unknown.

@@ -99,6 +99,12 @@ jobs:
             config-file: ./.github/codeql/codeql-config-js-common.yml
             category: /language:javascript-typescript/shard:common
           - language: javascript-typescript
+            shard: common-tests-ui
+            name: javascript-typescript / common-tests-ui
+            build-mode: none
+            config-file: ./.github/codeql/codeql-config-js-common-tests-ui.yml
+            category: /language:javascript-typescript/shard:common-tests-ui
+          - language: javascript-typescript
             shard: common-tests
             name: javascript-typescript / common-tests
             build-mode: none

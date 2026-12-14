@@ -162,20 +162,20 @@ Busca la telemetría que envías al día y cuánto tiempo la conservas, y define
 
 | Telemetría al día, antes de la compresión | Se conserva | `scale` | Volumen de ClickHouse | Volumen de PostgreSQL | Los pods solicitan, como mínimo | Docker Compose |
 | --- | --- | --- | --- | --- | --- | --- |
-| Hasta 7 GB | 15 días | `small` | 50Gi, el del perfil | 25Gi, el del perfil | 1.9 CPU, 3.9 GiB | `docker-compose.yml` |
-| Hasta 7 GB | 30 días | `small` | 100Gi | 25Gi, el del perfil | 1.9 CPU, 3.9 GiB | `docker-compose.yml` |
-| Hasta 30 GB | 15 días | `medium` | 200Gi, el del perfil | 100Gi, el del perfil | 10.2 CPU, 20.8 GiB | `docker-compose.yml` y `docker-compose.scale.yml` |
-| Hasta 30 GB | 30 días | `medium` | 400Gi | 100Gi, el del perfil | 10.2 CPU, 20.8 GiB | `docker-compose.yml` y `docker-compose.scale.yml` |
-| Hasta 30 GB | 90 días | `medium` | 1200Gi | 100Gi, el del perfil | 10.2 CPU, 20.8 GiB | `docker-compose.yml` y `docker-compose.scale.yml` |
-| Hasta 100 GB | 30 días | `large` | 1Ti en cada uno de 2 shards, el del perfil | 500Gi, el del perfil | 45.3 CPU, 147.3 GiB | Ninguno |
-| Hasta 100 GB | 90 días | `large` | 2Ti en cada uno de 2 shards | 500Gi, el del perfil | 45.3 CPU, 147.3 GiB | Ninguno |
-| Hasta 400 GB | 90 días | `petabyte` | 4Ti en cada uno de 4 shards, el del perfil | 2Ti, el del perfil | 121.0 CPU, 380.0 GiB | Ninguno |
+| Hasta 7 GB | 15 días | `small` | 50Gi, el del perfil | 25Gi, el del perfil | 2.0 CPU, 4.1 GiB | `docker-compose.yml` |
+| Hasta 7 GB | 30 días | `small` | 100Gi | 25Gi, el del perfil | 2.0 CPU, 4.1 GiB | `docker-compose.yml` |
+| Hasta 30 GB | 15 días | `medium` | 200Gi, el del perfil | 100Gi, el del perfil | 10.4 CPU, 21.3 GiB | `docker-compose.yml` y `docker-compose.scale.yml` |
+| Hasta 30 GB | 30 días | `medium` | 400Gi | 100Gi, el del perfil | 10.4 CPU, 21.3 GiB | `docker-compose.yml` y `docker-compose.scale.yml` |
+| Hasta 30 GB | 90 días | `medium` | 1200Gi | 100Gi, el del perfil | 10.4 CPU, 21.3 GiB | `docker-compose.yml` y `docker-compose.scale.yml` |
+| Hasta 100 GB | 30 días | `large` | 1Ti en cada uno de 2 shards, el del perfil | 500Gi, el del perfil | 45.5 CPU, 148.0 GiB | Ninguno |
+| Hasta 100 GB | 90 días | `large` | 2Ti en cada uno de 2 shards | 500Gi, el del perfil | 45.5 CPU, 148.0 GiB | Ninguno |
+| Hasta 400 GB | 90 días | `petabyte` | 4Ti en cada uno de 4 shards, el del perfil | 2Ti, el del perfil | 121.4 CPU, 381.0 GiB | Ninguno |
 
 Los volúmenes de ClickHouse salen de la [fórmula de almacenamiento](#fórmula-de-almacenamiento), no de una instalación medida: vigila tu propio disco y ajusta, como dice [Mide antes de comprometerte](#mide-antes-de-comprometerte). Las filas `large` y `petabyte` necesitan `highAvailability: true` en una instalación nueva: ejecuta ClickHouse en el operador Altinity, con los shards del perfil y dos réplicas de cada uno. Sus volúmenes son los de cada réplica, definidos como `clickhouseOperator.altinity.persistence.size`, y el de PostgreSQL como `postgresOperator.cnpg.persistence.size`.
 
 Las solicitudes son lo que solicitan los pods de OneUptime y las bases de datos integradas con el mínimo de pods, antes de que el escalado automático añada alguno. Con `highAvailability`, los operadores ejecutan las bases de datos en más pods, cada uno con su propia solicitud: tres instancias de PostgreSQL, dos réplicas de cada shard de ClickHouse y tres nodos de ClickHouse Keeper. Docker Compose lo ejecuta todo en un solo servidor, así que llega hasta `medium`, con los archivos que nombra la fila (consulta [Docker Compose](/docs/installation/docker-compose)).
 
-Estas son las solicitudes de una instalación nueva, con el Valkey de colas (`valkey.queue`) desde `medium`. `helm upgrade` a un perfil no añade ninguno a una instalación que funciona sin él, salvo que `valkey.queue.enabled` lo indique, y una instalación así solicita 9.9 CPU, 19.8 GiB con `medium`, 44.3 CPU, 131.3 GiB con `large` y 119.0 CPU, 348.0 GiB con `petabyte`.
+Estas son las solicitudes de una instalación nueva, con el Valkey de colas (`valkey.queue`) desde `medium`. `helm upgrade` a un perfil no añade ninguno a una instalación que funciona sin él, salvo que `valkey.queue.enabled` lo indique, y una instalación así solicita 10.2 CPU, 20.3 GiB con `medium`, 44.5 CPU, 132.0 GiB con `large` y 119.4 CPU, 349.0 GiB con `petabyte`.
 
 Un perfil solo dimensiona volúmenes nuevos. En una instalación que ya tiene sus volúmenes, define el tamaño mayor y ejecuta `helm upgrade`: el chart amplía cada volumen en su sitio, donde su clase de almacenamiento lo permite.
 

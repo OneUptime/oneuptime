@@ -162,20 +162,20 @@ app:
 
 | 每天的遥测数据（压缩前） | 保留时长 | `scale` | ClickHouse 卷 | PostgreSQL 卷 | Pod 请求（至少） | Docker Compose |
 | --- | --- | --- | --- | --- | --- | --- |
-| 最多 7 GB | 15 天 | `small` | 50Gi，配置档自带 | 25Gi，配置档自带 | 1.9 个 CPU，3.9 GiB | `docker-compose.yml` |
-| 最多 7 GB | 30 天 | `small` | 100Gi | 25Gi，配置档自带 | 1.9 个 CPU，3.9 GiB | `docker-compose.yml` |
-| 最多 30 GB | 15 天 | `medium` | 200Gi，配置档自带 | 100Gi，配置档自带 | 10.2 个 CPU，20.8 GiB | `docker-compose.yml` 和 `docker-compose.scale.yml` |
-| 最多 30 GB | 30 天 | `medium` | 400Gi | 100Gi，配置档自带 | 10.2 个 CPU，20.8 GiB | `docker-compose.yml` 和 `docker-compose.scale.yml` |
-| 最多 30 GB | 90 天 | `medium` | 1200Gi | 100Gi，配置档自带 | 10.2 个 CPU，20.8 GiB | `docker-compose.yml` 和 `docker-compose.scale.yml` |
-| 最多 100 GB | 30 天 | `large` | 2 个分片各 1Ti，配置档自带 | 500Gi，配置档自带 | 45.3 个 CPU，147.3 GiB | 不适用 |
-| 最多 100 GB | 90 天 | `large` | 2 个分片各 2Ti | 500Gi，配置档自带 | 45.3 个 CPU，147.3 GiB | 不适用 |
-| 最多 400 GB | 90 天 | `petabyte` | 4 个分片各 4Ti，配置档自带 | 2Ti，配置档自带 | 121.0 个 CPU，380.0 GiB | 不适用 |
+| 最多 7 GB | 15 天 | `small` | 50Gi，配置档自带 | 25Gi，配置档自带 | 2.0 个 CPU，4.1 GiB | `docker-compose.yml` |
+| 最多 7 GB | 30 天 | `small` | 100Gi | 25Gi，配置档自带 | 2.0 个 CPU，4.1 GiB | `docker-compose.yml` |
+| 最多 30 GB | 15 天 | `medium` | 200Gi，配置档自带 | 100Gi，配置档自带 | 10.4 个 CPU，21.3 GiB | `docker-compose.yml` 和 `docker-compose.scale.yml` |
+| 最多 30 GB | 30 天 | `medium` | 400Gi | 100Gi，配置档自带 | 10.4 个 CPU，21.3 GiB | `docker-compose.yml` 和 `docker-compose.scale.yml` |
+| 最多 30 GB | 90 天 | `medium` | 1200Gi | 100Gi，配置档自带 | 10.4 个 CPU，21.3 GiB | `docker-compose.yml` 和 `docker-compose.scale.yml` |
+| 最多 100 GB | 30 天 | `large` | 2 个分片各 1Ti，配置档自带 | 500Gi，配置档自带 | 45.5 个 CPU，148.0 GiB | 不适用 |
+| 最多 100 GB | 90 天 | `large` | 2 个分片各 2Ti | 500Gi，配置档自带 | 45.5 个 CPU，148.0 GiB | 不适用 |
+| 最多 400 GB | 90 天 | `petabyte` | 4 个分片各 4Ti，配置档自带 | 2Ti，配置档自带 | 121.4 个 CPU，381.0 GiB | 不适用 |
 
 ClickHouse 的卷来自[存储公式](#存储公式)，而不是实际测量的安装：请观察您自己的磁盘并调整，如[先测量再决定](#先测量再决定)所述。`large` 和 `petabyte` 这两行在新安装上需要 `highAvailability: true`：它会在 Altinity operator 上运行 ClickHouse，使用配置档的分片，每个分片两个副本。它们的卷是每个副本的卷，通过 `clickhouseOperator.altinity.persistence.size` 设置，PostgreSQL 的卷则通过 `postgresOperator.cnpg.persistence.size` 设置。
 
 这些请求是 OneUptime 的 Pod 和内置数据库在 Pod 数量最少时（自动伸缩增加任何 Pod 之前）的请求量。使用 `highAvailability` 时，operator 会在更多 Pod 中运行数据库，每个 Pod 各自有请求：三个 PostgreSQL 实例、每个 ClickHouse 分片的两个副本，以及三个 ClickHouse Keeper 节点。Docker Compose 在一台服务器上运行所有内容，因此最多到 `medium`，使用该行列出的文件（参见 [Docker Compose](/docs/installation/docker-compose)）。
 
-这些是新安装的请求量，从 `medium` 起包括队列专用的 Valkey（`valkey.queue`）。对于没有它也在运行的安装，`helm upgrade` 到某个配置档不会添加它，除非 `valkey.queue.enabled` 这样设置；这样的安装在 `medium` 上请求 9.9 个 CPU，19.8 GiB，在 `large` 上请求 44.3 个 CPU，131.3 GiB，在 `petabyte` 上请求 119.0 个 CPU，348.0 GiB。
+这些是新安装的请求量，从 `medium` 起包括队列专用的 Valkey（`valkey.queue`）。对于没有它也在运行的安装，`helm upgrade` 到某个配置档不会添加它，除非 `valkey.queue.enabled` 这样设置；这样的安装在 `medium` 上请求 10.2 个 CPU，20.3 GiB，在 `large` 上请求 44.5 个 CPU，132.0 GiB，在 `petabyte` 上请求 119.4 个 CPU，349.0 GiB。
 
 配置档只决定新卷的大小。对于已有卷的安装，请设置更大的大小并运行 `helm upgrade`：在存储类允许的情况下，chart 会原地扩大每个卷。
 

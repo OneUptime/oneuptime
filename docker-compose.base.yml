@@ -1469,7 +1469,7 @@ services:
       # the syscall in the profile, rather than adding the capability back,
       # keeps chroot(2) unusable for the root supervisor itself.
       # Probe/Tests/Build/ProbeContainerBrowserSandbox.test.ts pins this.
-      - seccomp=./packages/Probe/seccomp_profile.json
+      - seccomp=./packages/BrowserRunner/seccomp_profile.json
     environment:
       # stop_grace_period less 5 seconds, in milliseconds (#12921).
       GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS: "25000"
@@ -1587,7 +1587,7 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
-      - seccomp=./packages/Probe/seccomp_profile.json
+      - seccomp=./packages/BrowserRunner/seccomp_profile.json
     environment:
       BIND_HOST: 127.0.0.1
       PORT: "4100"
@@ -1634,7 +1634,7 @@ services:
       - SETUID
     security_opt:
       - no-new-privileges:true
-      - seccomp=./packages/Probe/seccomp_profile.json
+      - seccomp=./packages/BrowserRunner/seccomp_profile.json
     environment:
       # stop_grace_period less 5 seconds, in milliseconds (#12921).
       GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS: "25000"

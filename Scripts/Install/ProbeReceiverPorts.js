@@ -25,12 +25,14 @@ const PROBE_RECEIVERS = [
     name: "syslog receiver",
     logLine:
       /Syslog receiver could not (?:bind UDP|listen on TCP) port (\d+) \((\w+)\)/,
+    rustLogLine: /syslog receiver could not bind UDP\/TCP port/i,
     ports: [{ setting: "SYSLOG_RECEIVER_PORT", defaultPort: 5140 }],
     enabledSetting: "SYSLOG_RECEIVER_ENABLED",
   },
   {
     name: "flow collector",
     logLine: /Flow collector could not bind UDP port (\d+) \((\w+)\)/,
+    rustLogLine: /NetFlow collector could not bind UDP port/i,
     ports: [
       { setting: "NETFLOW_RECEIVER_PORT", defaultPort: 2055 },
       { setting: "IPFIX_RECEIVER_PORT", defaultPort: 4739 },
@@ -42,10 +44,16 @@ const PROBE_RECEIVERS = [
   {
     name: "SNMP trap receiver",
     logLine: /SNMP trap receiver could not bind UDP port (\d+) \((\w+)\)/,
+    rustLogLine: /SNMP trap receiver could not bind UDP port/i,
     ports: [{ setting: "SNMP_TRAP_RECEIVER_PORT", defaultPort: 162 }],
     enabledSetting: "SNMP_TRAP_RECEIVER_ENABLED",
   },
 ];
+
+// What Rust's ou-probe logs via tracing::warn!(%bind_addr, error = %err, "..."):
+const RUST_BIND_ADDR = /\bbind_addr=[^\s]*:(\d{1,5})\b/;
+const RUST_ADDR_IN_USE =
+  /\b(?:Address already in use|EADDRINUSE|os error 98)\b/i;
 
 /*
  * What Node.js itself says when a port is taken, as an older probe, which let
@@ -117,6 +125,14 @@ const takenReceiverPortsOf = (serviceLogs, prefix, settings) => {
 
         if (match[2] === "EADDRINUSE") {
           add(receiver, Number(match[1]));
+        }
+      } else if (receiver.rustLogLine && receiver.rustLogLine.test(text)) {
+        matched = true;
+
+        const addrMatch = RUST_BIND_ADDR.exec(text);
+
+        if (addrMatch && RUST_ADDR_IN_USE.test(text)) {
+          add(receiver, Number(addrMatch[1]));
         }
       }
     }

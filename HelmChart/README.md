@@ -139,7 +139,7 @@ Microsoft Marketplace (AKS) and Google Cloud Marketplace (GKE), billed per user
 by the hour through the marketplace. Each edition is built from this chart by
 [`Marketplace/build.py`](Marketplace/build.py) at release time; see
 [Marketplace/README.md](Marketplace/README.md) and the release runbook,
-[SELF_HOSTED_RELEASING.md](../packages/Common/Server/Utils/Marketplace/SELF_HOSTED_RELEASING.md).
+[self-hosted-marketplace.md](../Docs/releasing/self-hosted-marketplace.md).
 
 The Kubernetes agent (`Public/kubernetes-agent`) is on AWS Marketplace too, free,
 as an Amazon EKS add-on: `build.py --marketplace aws-eks-addon` builds it from
